@@ -2,7 +2,14 @@
 
 [![Checks](https://github.com/jonathanperis/jonlib/actions/workflows/checks.yml/badge.svg)](https://github.com/jonathanperis/jonlib/actions/workflows/checks.yml)
 [![Conformance](https://github.com/jonathanperis/jonlib/actions/workflows/conformance.yml/badge.svg)](https://github.com/jonathanperis/jonlib/actions/workflows/conformance.yml)
-[![License: zlib](https://img.shields.io/badge/license-zlib-blue.svg)](LICENSE)
+[![License: zlib + LGPL-2.1+](https://img.shields.io/badge/license-zlib%20%2B%20LGPL--2.1%2B-blue.svg)](LICENSE)
+
+> **License notice:** Jonlib's original code is **zlib** ([LICENSE](LICENSE)),
+> Bend compiler patches in `patches/` are **Apache-2.0**, and 8 glibc-derived
+> math modules in `src/lgpl/` are **LGPL-2.1+**. Because Bend 2 compiles whole
+> programs without dynamic linking, importing `jonmath` binary64 trigonometry
+> or `src/vorbis_tables.bend` carries LGPL-2.1+ §6 static-linking obligations
+> until those modules are replaced. See [License and credits](#license-and-credits).
 
 **A graphics and game-programming library for Bend 2, inspired by raylib.**
 
@@ -298,10 +305,19 @@ performance, platform behavior, or full raylib compatibility.
 Jonlib's original code uses the [zlib license](LICENSE). Algorithms adapted from
 raylib and the libraries it bundles retain their notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES/](LICENSES/)
-(raylib's in [LICENSES/raylib.txt](LICENSES/raylib.txt)); glibc-derived code is
-isolated in `src/lgpl/` under LGPL-2.1+.
-The separately identified Bend compiler patch is Apache-2.0, with the original
-license retained in [LICENSES/bend.txt](LICENSES/bend.txt).
+(raylib's in [LICENSES/raylib.txt](LICENSES/raylib.txt)).
+
+**Mixed-license warning (`LGPL-2.1+`):** Eight glibc-derived math modules are
+isolated in `src/lgpl/` under **LGPL-2.1+** (`acos.bend`, `acos_table.bend`,
+`asin.bend`, `sin.bend`, `sin_table.bend`, `tan.bend`, `tan_table.bend`,
+`tanf.bend`). Because Bend 2 compiles whole programs from source without dynamic
+linking, downstream projects importing `jonmath` binary64 trigonometry or
+`src/vorbis_tables.bend` are subject to **LGPL-2.1+ §6** static-linking
+obligations (source or relinkable object distribution) unless those modules
+are replaced with permissive equivalents (e.g., CORE-MATH or musl MIT).
+
+The separately identified Bend compiler patches in `patches/` are **Apache-2.0**,
+with the original license retained in [LICENSES/bend.txt](LICENSES/bend.txt).
 
 Inspired by raylib, created by Ramon Santamaria and contributors. Uses Bend 2,
 created by HigherOrderCO and contributors. Jonlib is not affiliated with or
