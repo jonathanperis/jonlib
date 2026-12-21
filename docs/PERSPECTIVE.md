@@ -27,7 +27,7 @@ its results differ from the SSE2 build's.
 
 The kernel is `src/lgpl/tan.bend` with its table `src/lgpl/tan_table.bend`,
 an altered Bend adaptation of IBM's `s_tan.c` licensed **LGPL-2.1-or-later**
-(the only LGPL files of Jonlib; see [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md)).
+(isolated in `src/lgpl/` alongside Jonlib's other glibc-derived LGPL-2.1+ math kernels; see [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md)).
 Every double operation of the source runs through Jonlib's exact binary64
 helpers in the source's order, with each contracted `a*b + c` of the FMA
 build written as one fused operation. `src/binary64_scaled.bend` (zlib)

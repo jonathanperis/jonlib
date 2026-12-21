@@ -5,11 +5,15 @@
 [![License: zlib + LGPL-2.1+](https://img.shields.io/badge/license-zlib%20%2B%20LGPL--2.1%2B-blue.svg)](LICENSE)
 
 > **License notice:** Jonlib's original code is **zlib** ([LICENSE](LICENSE)),
-> Bend compiler patches in `patches/` are **Apache-2.0**, and 8 glibc-derived
-> math modules in `src/lgpl/` are **LGPL-2.1+**. Because Bend 2 compiles whole
-> programs without dynamic linking, importing `jonmath` binary64 trigonometry
-> or `src/vorbis_tables.bend` carries LGPL-2.1+ §6 static-linking obligations
-> until those modules are replaced. See [License and credits](#license-and-credits).
+> the Bend compiler patches in `patches/` are **Apache-2.0**, and 8
+> glibc-derived math modules in `src/lgpl/` are **LGPL-2.1+** (retained
+> intentionally for bit-exact glibc 2.39 parity). Because `jonmath.bend`
+> imports those modules directly and all eight top-level modules
+> (`jonlib.bend`, `jonmath.bend`, `jongui.bend`, `joneasings.bend`,
+> `jonlights.bend`, `jonlgl.bend`, `joncamera.bend`, `jongestures.bend`)
+> transitively import `jonmath.bend`, whole-program Bend 2 builds importing
+> any top-level Jonlib module carry **LGPL-2.1+ §6** static-linking
+> obligations. See [License and credits](#license-and-credits).
 
 **A graphics and game-programming library for Bend 2, inspired by raylib.**
 
@@ -310,11 +314,18 @@ raylib and the libraries it bundles retain their notices in
 **Mixed-license warning (`LGPL-2.1+`):** Eight glibc-derived math modules are
 isolated in `src/lgpl/` under **LGPL-2.1+** (`acos.bend`, `acos_table.bend`,
 `asin.bend`, `sin.bend`, `sin_table.bend`, `tan.bend`, `tan_table.bend`,
-`tanf.bend`). Because Bend 2 compiles whole programs from source without dynamic
-linking, downstream projects importing `jonmath` binary64 trigonometry or
-`src/vorbis_tables.bend` are subject to **LGPL-2.1+ §6** static-linking
-obligations (source or relinkable object distribution) unless those modules
-are replaced with permissive equivalents (e.g., CORE-MATH or musl MIT).
+`tanf.bend`). They are retained intentionally for bit-exact parity with glibc
+2.39 x86_64 FMA, where correctly rounded permissive kernels differ
+([docs/PERSPECTIVE.md](docs/PERSPECTIVE.md),
+[docs/INVERSE-TRIG.md](docs/INVERSE-TRIG.md)). `jonmath.bend`,
+`src/shapes.bend`, and `src/stb_cubic.bend` import these modules directly, and
+all eight top-level modules (`jonlib.bend`, `jonmath.bend`, `jongui.bend`,
+`joneasings.bend`, `jonlights.bend`, `jonlgl.bend`, `joncamera.bend`,
+`jongestures.bend`) import them transitively. Because Bend 2 compiles whole
+programs from source without dynamic linking, any build importing any top-level
+Jonlib module is subject to **LGPL-2.1+ §6** obligations (distributing Bend
+source or relinkable forms so users can modify or replace the `src/lgpl/`
+modules).
 
 The separately identified Bend compiler patches in `patches/` are **Apache-2.0**,
 with the original license retained in [LICENSES/bend.txt](LICENSES/bend.txt).

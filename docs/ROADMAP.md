@@ -129,9 +129,12 @@ dependency order, not separate stages:
   (fdlibm-derived) or 2.41 (CORE-MATH) profiles, compared on Linux; Apple's
   libm is not reproducible from published sources, so Apple profiles refuse
   where they cannot be reproduced ([ANGLES.md](ANGLES.md)).
-- **LGPL isolation.** glibc's LGPL-2.1+ `tan` and `asinf` are adapted only in
-  `src/lgpl/`, with their full notices
-  ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)); every other Jonlib
-  file is zlib.
+- **LGPL isolation.** All eight glibc-derived LGPL-2.1+ math files (`tan`,
+  `sin`/`cos`, `acos`, `asinf`, `tanf`) are kept in `src/lgpl/`, with their
+  full notices ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)), for
+  bit-exact glibc 2.39 parity. Because all eight top-level `jon*.bend` modules
+  transitively import `src/lgpl/` via `jonmath.bend`, whole-program Bend 2
+  builds carry LGPL-2.1+ §6 obligations, while every other Jonlib source file
+  remains zlib (and `patches/` remains Apache-2.0).
 - **Scope changes** (dropping an API as not applicable) are not made merely
   because something is hard in Bend; they are an explicit maintainer decision.

@@ -26,7 +26,7 @@ enforces the boundary (C belongs to the reference side only).
 | [`jongui.bend`](../jongui.bend), [`joneasings.bend`](../joneasings.bend), [`jonlights.bend`](../jonlights.bend) | | raygui, reasings.h and rlights.h. |
 | [`jonlgl.bend`](../jonlgl.bend), [`joncamera.bend`](../joncamera.bend), [`jongestures.bend`](../jongestures.bend) | | rlgl.h, rcamera.h and rgestures.h as their own modules, generated over Jonlib ([MODULES.md](MODULES.md)). |
 | [`src/`](../src) | 128 files | Internal modules: codecs (PNG, JPEG, GIF, QOI, MP3, Vorbis…), DEFLATE, the software renderer (`rlgl`, `frame`, `present`), the audio mixer, float kernels (`fma`, `binary64_*`, `sincosf`…). |
-| [`src/lgpl/`](../src/lgpl) | | glibc-derived math (LGPL-2.1+), isolated from the zlib code. |
+| [`src/lgpl/`](../src/lgpl) | 8 files | glibc-derived math (LGPL-2.1+: `tan`, `sin`/`cos`, `acos`, `asinf`, `tanf`), isolated in source from the zlib code and transitively imported by all top-level `jon*.bend` modules ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). |
 
 Names follow `ray<suffix>` → `jon<suffix>`; upstream names stay in reference
 IDs and notices.

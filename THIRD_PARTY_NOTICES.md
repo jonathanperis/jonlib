@@ -690,7 +690,7 @@ Paul Zimmermann and Tom Hubrecht) are the correctly rounded oracles of
 2.39's LGPL `e_asinf.c` and `s_tan.c` are adapted separately, in the LGPL
 modules below.
 
-## glibc LGPL modules: binary64 tangent and binary32 arcsine (LGPL-2.1+)
+## glibc LGPL modules: binary64 tan/sin/cos/acos and binary32 asinf/tanf (LGPL-2.1+)
 
 `src/lgpl/tan.bend` and `src/lgpl/tan_table.bend` are an altered Bend
 adaptation of the IBM Accurate Mathematical Library's binary64 `tan` as
@@ -754,11 +754,18 @@ helpers in the source's order, the `__tan_fma` build's FMA contraction made
 explicit, errno/flags/rounding modes out of contract). They are the only LGPL
 files of Jonlib: Jonmath imports them as separate modules for `M.Libm.tan`,
 `M.Libm.tanf`, `M.Libm.sin64`, `M.Libm.cos64`, `M.Libm.acos64` and the
-`Glibc239Libm` profile of `M.Libm.asin` (which `src/shapes.bend` also
-imports, as a separate module, for the `asinf` of `DrawCircleSectorLinesEx`),
-and the rest of Jonlib and Jonmath stays under the zlib license. A combined work must
-let its users replace or modify these modules as LGPL-2.1 section 6 requires;
-the Bend sources are the preferred form for modification.
+`Glibc239Libm` profile of `M.Libm.asin`; `src/shapes.bend` directly imports
+`src/lgpl/asin.bend` for the `asinf` of `DrawCircleSectorLinesEx`, and
+`src/stb_cubic.bend` directly imports `src/lgpl/acos.bend` and
+`src/lgpl/sin.bend` for `stbtt_GetGlyphSDF`. The rest of Jonlib and Jonmath
+source files stay under the zlib license (and `patches/` under Apache-2.0).
+However, because all eight top-level modules (`jonlib.bend`, `jonmath.bend`,
+`jongui.bend`, `joneasings.bend`, `jonlights.bend`, `jonlgl.bend`,
+`joncamera.bend`, `jongestures.bend`) import `jonmath.bend` directly or
+transitively and Bend 2 compiles whole programs from source without dynamic
+linking, any combined work importing any top-level Jonlib module carries
+LGPL-2.1+ section 6 obligations and must let its users replace or modify these
+modules; the Bend sources are the preferred form for modification.
 
 Reference tooling, never part of the library: the unmodified glibc 2.39
 sources in `tools/reference/glibc239` (SHA-256 recorded in
