@@ -1047,3 +1047,135 @@ test "get_screen_to_world_ray and check_collision_ray_box pick centered cube and
     assert check_collision_ray_box(corner_ray, cube) == .None
     assert get_screen_to_world_ray(math.Vec2.ZERO, cam, 0u32, 600u32) == .None
 }
+
+test "M6 shapes, NPatch, noise generators, and 2D collisions work deterministically" {
+    let img = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        clear_background(SLATE)
+        draw_rectangle_pro(RectF.new(16.0f32, 16.0f32, 16.0f32, 10.0f32), math.Vec2.new(8.0f32, 5.0f32), 25.0f32, ORANGE)
+        draw_rectangle_gradient_v(36, 4, 24, 16, RED, BLUE)
+        draw_rectangle_gradient_h(4, 28, 24, 16, GREEN, YELLOW)
+        draw_ellipse(48, 34, 10.0f32, 6.0f32, PURPLE)
+        draw_ellipse_lines(48, 34, 10.0f32, 6.0f32, WHITE)
+        draw_circle_gradient(16, 36, 8.0f32, WHITE, BLUE)
+        draw_ring_lines(math.Vec2.new(32.0f32, 24.0f32), 6.0f32, 12.0f32, 0.0f32, 240.0f32, 16u32, 1.0f32, GOLD)
+        draw_circle_sector_lines(math.Vec2.new(48.0f32, 12.0f32), 8.0f32, 0.0f32, 120.0f32, 12u32, 1.0f32, LIME)
+        draw_line_dashed(math.Vec2.new(2.0f32, 2.0f32), math.Vec2.new(60.0f32, 2.0f32), 4.0f32, 3.0f32, 1.5f32, RAYWHITE)
+
+        let patch_src = gen_image_checked(9u32, 9u32, 3u32, 3u32, WHITE, DARKBLUE)
+        let tex = load_texture_from_image(patch_src)
+        draw_texture_npatch(
+            tex,
+            NPatchInfo { source: RectF.new(0.0f32, 0.0f32, 9.0f32, 9.0f32), left: 3.0f32, top: 3.0f32, right: 3.0f32, bottom: 3.0f32 },
+            RectF.new(2.0f32, 6.0f32, 20.0f32, 16.0f32),
+            math.Vec2.ZERO,
+            0.0f32,
+            WHITE,
+        )
+        let _ = unload_texture(tex)
+        jonlib.Headless.snapshot_image()
+    }
+    assert img.w == 64u32 && img.h == 48u32
+    assert image_get_pixel(img, 48u32, 34u32) == PURPLE
+
+    // Procedural noise + radial gradient image generators.
+    let pn = gen_image_perlin_noise(16u32, 16u32, 0.15f32, 0.0f32, 0.0f32, 42u32)
+    let sn = gen_image_simplex_noise(16u32, 16u32, 0.15f32, 0.0f32, 0.0f32, 42u32)
+    let cn = gen_image_cellular(16u32, 16u32, 0.25f32, 7u32)
+    let gr = gen_image_gradient_radial(16u32, 16u32, 0.1f32, WHITE, BLACK)
+    assert pn.pixels.len() == 1024u64 && sn.pixels.len() == 1024u64 && cn.pixels.len() == 1024u64
+    assert image_get_pixel(gr, 8u32, 8u32).r > image_get_pixel(gr, 0u32, 0u32).r
+
+    // 4 new 2D collision helpers.
+    let hit = check_collision_lines(
+        math.Vec2.new(0.0f32, 0.0f32),
+        math.Vec2.new(10.0f32, 10.0f32),
+        math.Vec2.new(0.0f32, 10.0f32),
+        math.Vec2.new(10.0f32, 0.0f32),
+    )
+    assert hit is .Some(p) && approx_eq(p.x, 5.0f32, 0.01f32) && approx_eq(p.y, 5.0f32, 0.01f32)
+    assert check_collision_lines(
+        math.Vec2.new(0.0f32, 0.0f32),
+        math.Vec2.new(10.0f32, 0.0f32),
+        math.Vec2.new(0.0f32, 2.0f32),
+        math.Vec2.new(10.0f32, 2.0f32),
+    ) == .None
+    assert check_collision_point_line(math.Vec2.new(5.0f32, 0.5f32), math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(10.0f32, 0.0f32), 1.0f32)
+    assert !check_collision_point_line(math.Vec2.new(5.0f32, 3.0f32), math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(10.0f32, 0.0f32), 1.0f32)
+    let square: [math.Vec2; 4] = [
+        math.Vec2.new(0.0f32, 0.0f32),
+        math.Vec2.new(10.0f32, 0.0f32),
+        math.Vec2.new(10.0f32, 10.0f32),
+        math.Vec2.new(0.0f32, 10.0f32),
+    ]
+    assert check_collision_point_poly(math.Vec2.new(5.0f32, 5.0f32), square)
+    assert !check_collision_point_poly(math.Vec2.new(15.0f32, 5.0f32), square)
+    assert check_collision_circle_line(math.Vec2.new(5.0f32, 1.5f32), 2.0f32, math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(10.0f32, 0.0f32))
+    assert !check_collision_circle_line(math.Vec2.new(5.0f32, 3.0f32), 2.0f32, math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(10.0f32, 0.0f32))
+}
+
+test "M6 InputState repeat keys, Unicode char queue, and cursor state work cleanly" {
+    provide { jonlib.Input.Test } {
+        jonlib.Input.Test.begin_frame()
+        assert !is_key_pressed_repeat(.A)
+        assert get_char_pressed() == 0u32
+        assert !is_cursor_hidden()
+
+        jonlib.Input.Test.set_key_repeat(.A)
+        jonlib.Input.Test.push_char(65u32)
+        jonlib.Input.Test.push_char(233u32)
+        jonlib.Input.Test.set_cursor_locked(true)
+        assert is_key_pressed_repeat(.A)
+        assert is_key_down(.A)
+        assert get_char_pressed() == 65u32
+        assert get_char_pressed() == 233u32
+        assert get_char_pressed() == 0u32
+        assert is_cursor_hidden()
+
+        jonlib.Input.Test.begin_frame()
+        assert !is_key_pressed_repeat(.A)
+        jonlib.Input.Test.set_cursor_hidden(false)
+        assert !is_cursor_hidden()
+    }
+}
+
+test "property: camera.blood movements and pitch clamping never produce NaN or collapse" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let steps = random.pick(20u64) + 1u64
+    for _i in 0..steps {
+        let fwd = random.int_span(-5i64, 5i64).to_f32() * 0.4f32
+        let right = random.int_span(-5i64, 5i64).to_f32() * 0.4f32
+        let up = random.int_span(-3i64, 3i64).to_f32() * 0.3f32
+        let yaw = random.int_span(-180i64, 180i64).to_f32()
+        let pitch = random.int_span(-240i64, 240i64).to_f32()
+        let zoom = random.int_span(-20i64, 20i64).to_f32() * 0.5f32
+        update_camera_pro(mut cam, math.Vec3.new(fwd, right, up), math.Vec3.new(yaw, pitch, 0.0f32), zoom)
+        assert cam.position.is_finite()
+        assert cam.target.is_finite()
+        assert cam.up.is_finite()
+        assert cam.position.distance(cam.target) >= 0.04f32
+    }
+}
+
+test "property: M6 2D collision helpers never trap on arbitrary coordinates" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let a1 = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let a2 = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let b1 = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let b2 = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let p = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let r = random.pick(50u64).to_f32()
+    let _hit = check_collision_lines(a1, a2, b1, b2)
+    let _pl = check_collision_point_line(p, a1, a2, r)
+    let _cl = check_collision_circle_line(p, r, b1, b2)
+    let poly: [math.Vec2; 4] = [a1, a2, b1, b2]
+    let _pp = check_collision_point_poly(p, poly)
+}

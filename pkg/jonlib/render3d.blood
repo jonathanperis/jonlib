@@ -665,7 +665,7 @@ priv fn rasterize_screen_tri_3d(
                         let final_col = if textured {
                             let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
                             let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
-                            textures.sample_nearest(tex_id, u, v).tint(vert_col)
+                            textures.sample(tex_id, u, v).tint(vert_col)
                         } else {
                             vert_col
                         }

@@ -86,6 +86,8 @@ pub const EV_MOUSE_MOVE: u32 = 5u32
 pub const EV_MOUSE_WHEEL: u32 = 6u32
 pub const EV_RESIZE: u32 = 7u32
 pub const EV_CLOSE: u32 = 8u32
+pub const EV_KEY_REPEAT: u32 = 9u32
+pub const EV_CHAR: u32 = 10u32
 
 extern service MacSys {
     fn offscreen_create(w: u32, h: u32) -> u64 = "jonlib_mac_offscreen_create"
@@ -95,10 +97,53 @@ extern service MacSys {
     fn height(handle: u64) -> u32 = "jonlib_mac_height"
     fn scale(handle: u64) -> f32 = "jonlib_mac_scale"
     fn now_ns() -> u64 = "jonlib_mac_now_ns"
+    fn set_cursor_hidden(handle: u64, hidden: i32) = "jonlib_mac_set_cursor_hidden"
+    fn set_cursor_locked(handle: u64, locked: i32) = "jonlib_mac_set_cursor_locked"
+    fn toggle_fullscreen(handle: u64) = "jonlib_mac_toggle_fullscreen"
+    fn set_title(handle: u64, title: std.ffi.CStr) = "jonlib_mac_set_title"
+    fn set_size(handle: u64, w: u32, h: u32) = "jonlib_mac_set_size"
     fn poll_events(handle: u64, mut out_events: [MacEvent]) -> u32 = "jonlib_mac_poll_events"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "jonlib_mac_tex_create"
+    fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "jonlib_mac_tex_update"
+    fn tex_update_rec(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: [u8],
+    ) -> i32 = "jonlib_mac_tex_update_rec"
+    fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "jonlib_mac_tex_set_filter"
+    fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "jonlib_mac_tex_set_wrap"
     fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_destroy"
     fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_valid"
+    fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "jonlib_mac_rt_create"
+    fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "jonlib_mac_rt_tex_packed"
+    fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_mac_rt_destroy"
+    fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_mac_rt_valid"
+    fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_mac_rt_begin"
+    fn rt_end(handle: u64) -> i32 = "jonlib_mac_rt_end"
+    fn shader_create(handle: u64, msl_src: [u8]) -> u64 = "jonlib_mac_shader_create"
+    fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_shader_destroy"
+    fn shader_draw(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+        time_sec: f32,
+        seed: f32,
+    ) -> i32 = "jonlib_mac_shader_draw"
+    fn set_blend_mode(handle: u64, mode: u32) = "jonlib_mac_set_blend_mode"
+    fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "jonlib_mac_set_scissor"
+    fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_mac_clear_active"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_mac_begin_frame"
     fn set_camera_2d(
         handle: u64,
@@ -152,6 +197,7 @@ extern service MacSys {
     ) -> i32 = "jonlib_mac_submit_batch_3d"
     fn end_frame(handle: u64) -> i32 = "jonlib_mac_end_frame"
     fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_mac_offscreen_readback"
+    fn window_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_mac_window_readback"
     fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_mac_audio_create"
     fn audio_destroy(handle: u64) = "jonlib_mac_audio_destroy"
     fn audio_is_live(handle: u64) -> i32 = "jonlib_mac_audio_is_live"

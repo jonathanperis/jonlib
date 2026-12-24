@@ -126,6 +126,28 @@ pub fn draw_line_bezier(start: math.Vec2, end: math.Vec2, thickness: f32, c: Rgb
     draw_bezier_cubic(start, p1, p2, end, thickness, 24u32, c)
 }
 
+pub fn draw_line_dashed(
+    start: math.Vec2,
+    end: math.Vec2,
+    dash_len: f32,
+    gap_len: f32,
+    thickness: f32,
+    c: Rgba,
+) needs { Draw } {
+    if thickness <= 0.0f32 || dash_len <= 0.0f32 { return }
+    let d = end.sub(start)
+    let total = d.length()
+    if total < 0.0001f32 { return }
+    let dir = d.scale(1.0f32 / total)
+    let step = dash_len + std.f32.max(gap_len, 0.0f32)
+    let pos: f32 = 0.0f32
+    while pos < total {
+        let seg_end = std.f32.min(pos + dash_len, total)
+        draw_line_ex(start.add(dir.scale(pos)), start.add(dir.scale(seg_end)), thickness, c)
+        pos = pos + step
+    }
+}
+
 pub fn draw_bezier_cubic(
     p0: math.Vec2,
     p1: math.Vec2,
@@ -183,6 +205,63 @@ pub fn draw_rectangle_rec(r: RectF, c: Rgba) needs { Draw } {
         Vertex2D.solid(math.Vec2.new(x1, y1), c),
         Vertex2D.solid(math.Vec2.new(r.x, y1), c),
         TextureId.NONE,
+    )
+}
+
+pub fn draw_rectangle_pro(r: RectF, origin: math.Vec2, rotation: f32, c: Rgba) needs { Draw } {
+    if r.w <= 0.0f32 || r.h <= 0.0f32 { return }
+    let lx0 = -origin.x
+    let ly0 = -origin.y
+    let lx1 = r.w - origin.x
+    let ly1 = r.h - origin.y
+    let sc = if rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(rotation * DEG_TO_RAD) }
+    let s = sc.0
+    let cs = sc.1
+    Draw.push_quad(
+        Vertex2D.solid(math.Vec2.new(r.x + lx0 * cs - ly0 * s, r.y + lx0 * s + ly0 * cs), c),
+        Vertex2D.solid(math.Vec2.new(r.x + lx1 * cs - ly0 * s, r.y + lx1 * s + ly0 * cs), c),
+        Vertex2D.solid(math.Vec2.new(r.x + lx1 * cs - ly1 * s, r.y + lx1 * s + ly1 * cs), c),
+        Vertex2D.solid(math.Vec2.new(r.x + lx0 * cs - ly1 * s, r.y + lx0 * s + ly1 * cs), c),
+        TextureId.NONE,
+    )
+}
+
+pub fn draw_rectangle_gradient_ex(
+    r: RectF,
+    top_left: Rgba,
+    bottom_left: Rgba,
+    bottom_right: Rgba,
+    top_right: Rgba,
+) needs { Draw } {
+    if r.w <= 0.0f32 || r.h <= 0.0f32 { return }
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    Draw.push_quad(
+        Vertex2D.solid(math.Vec2.new(r.x, r.y), top_left),
+        Vertex2D.solid(math.Vec2.new(x1, r.y), top_right),
+        Vertex2D.solid(math.Vec2.new(x1, y1), bottom_right),
+        Vertex2D.solid(math.Vec2.new(r.x, y1), bottom_left),
+        TextureId.NONE,
+    )
+}
+
+pub fn draw_rectangle_gradient_v(x: i32, y: i32, w: i32, h: i32, top: Rgba, bottom: Rgba) needs { Draw } {
+    draw_rectangle_gradient_ex(
+        RectF.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()),
+        top,
+        bottom,
+        bottom,
+        top,
+    )
+}
+
+pub fn draw_rectangle_gradient_h(x: i32, y: i32, w: i32, h: i32, left: Rgba, right: Rgba) needs { Draw } {
+    draw_rectangle_gradient_ex(
+        RectF.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()),
+        left,
+        left,
+        right,
+        right,
     )
 }
 
@@ -369,6 +448,85 @@ pub fn draw_circle_sector(
     draw_arc_fan(center, radius, start_angle * DEG_TO_RAD, end_angle * DEG_TO_RAD, segs, c)
 }
 
+pub fn draw_circle_gradient(cx: i32, cy: i32, radius: f32, inner: Rgba, outer: Rgba) needs { Draw } {
+    if radius <= 0.0f32 { return }
+    let center = math.Vec2.new(cx.to_f32(), cy.to_f32())
+    let segs = auto_circle_segments(radius)
+    let step = std.f32.TAU / segs.to_f32()
+    let center_v = Vertex2D.solid(center, inner)
+    for i in 0..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        let p0 = math.Vec2.new(center.x + sc0.1 * radius, center.y + sc0.0 * radius)
+        let p1 = math.Vec2.new(center.x + sc1.1 * radius, center.y + sc1.0 * radius)
+        Draw.push_triangle(center_v, Vertex2D.solid(p0, outer), Vertex2D.solid(p1, outer), TextureId.NONE)
+    }
+}
+
+pub fn draw_circle_sector_lines(
+    center: math.Vec2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    segments: u32,
+    thickness: f32,
+    c: Rgba,
+) needs { Draw } {
+    if radius <= 0.0f32 || thickness <= 0.0f32 || start_angle == end_angle { return }
+    let segs = if segments == 0u32 { auto_circle_segments(radius) } else { segments }
+    let start_rad = start_angle * DEG_TO_RAD
+    let end_rad = end_angle * DEG_TO_RAD
+    let step = (end_rad - start_rad) / segs.to_f32()
+    let sc_start = std.f32.sin_cos(start_rad)
+    let sc_end = std.f32.sin_cos(end_rad)
+    draw_line_ex(center, math.Vec2.new(center.x + sc_start.1 * radius, center.y + sc_start.0 * radius), thickness, c)
+    draw_line_ex(center, math.Vec2.new(center.x + sc_end.1 * radius, center.y + sc_end.0 * radius), thickness, c)
+    for i in 0..segs {
+        let a0 = start_rad + i.to_f32() * step
+        let a1 = start_rad + (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        let p0 = math.Vec2.new(center.x + sc0.1 * radius, center.y + sc0.0 * radius)
+        let p1 = math.Vec2.new(center.x + sc1.1 * radius, center.y + sc1.0 * radius)
+        draw_line_ex(p0, p1, thickness, c)
+    }
+}
+
+pub fn draw_ellipse(cx: i32, cy: i32, rx: f32, ry: f32, c: Rgba) needs { Draw } {
+    if rx <= 0.0f32 || ry <= 0.0f32 { return }
+    let center = math.Vec2.new(cx.to_f32(), cy.to_f32())
+    let segs = auto_circle_segments(std.f32.max(rx, ry))
+    let step = std.f32.TAU / segs.to_f32()
+    let center_v = Vertex2D.solid(center, c)
+    for i in 0..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        let p0 = math.Vec2.new(center.x + sc0.1 * rx, center.y + sc0.0 * ry)
+        let p1 = math.Vec2.new(center.x + sc1.1 * rx, center.y + sc1.0 * ry)
+        Draw.push_triangle(center_v, Vertex2D.solid(p0, c), Vertex2D.solid(p1, c), TextureId.NONE)
+    }
+}
+
+pub fn draw_ellipse_lines(cx: i32, cy: i32, rx: f32, ry: f32, c: Rgba) needs { Draw } {
+    if rx <= 0.0f32 || ry <= 0.0f32 { return }
+    let center = math.Vec2.new(cx.to_f32(), cy.to_f32())
+    let segs = auto_circle_segments(std.f32.max(rx, ry))
+    let step = std.f32.TAU / segs.to_f32()
+    for i in 0..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        let p0 = math.Vec2.new(center.x + sc0.1 * rx, center.y + sc0.0 * ry)
+        let p1 = math.Vec2.new(center.x + sc1.1 * rx, center.y + sc1.0 * ry)
+        draw_line_ex(p0, p1, 1.0f32, c)
+    }
+}
+
 pub fn draw_ring(
     center: math.Vec2,
     inner_radius: f32,
@@ -386,6 +544,56 @@ pub fn draw_ring(
     if inner_radius >= outer_radius { return }
     let segs = if segments == 0u32 { auto_circle_segments(outer_radius) } else { segments }
     draw_arc_ring_rad(center, inner_radius, outer_radius, start_angle * DEG_TO_RAD, end_angle * DEG_TO_RAD, segs, c)
+}
+
+pub fn draw_ring_lines(
+    center: math.Vec2,
+    inner_radius: f32,
+    outer_radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    segments: u32,
+    thickness: f32,
+    c: Rgba,
+) needs { Draw } {
+    if outer_radius <= 0.0f32 || inner_radius < 0.0f32 || inner_radius >= outer_radius ||
+       thickness <= 0.0f32 || start_angle == end_angle { return }
+    let segs = if segments == 0u32 { auto_circle_segments(outer_radius) } else { segments }
+    let start_rad = start_angle * DEG_TO_RAD
+    let end_rad = end_angle * DEG_TO_RAD
+    let step = (end_rad - start_rad) / segs.to_f32()
+    let sc_start = std.f32.sin_cos(start_rad)
+    let sc_end = std.f32.sin_cos(end_rad)
+    draw_line_ex(
+        math.Vec2.new(center.x + sc_start.1 * inner_radius, center.y + sc_start.0 * inner_radius),
+        math.Vec2.new(center.x + sc_start.1 * outer_radius, center.y + sc_start.0 * outer_radius),
+        thickness,
+        c,
+    )
+    draw_line_ex(
+        math.Vec2.new(center.x + sc_end.1 * inner_radius, center.y + sc_end.0 * inner_radius),
+        math.Vec2.new(center.x + sc_end.1 * outer_radius, center.y + sc_end.0 * outer_radius),
+        thickness,
+        c,
+    )
+    for i in 0..segs {
+        let a0 = start_rad + i.to_f32() * step
+        let a1 = start_rad + (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        draw_line_ex(
+            math.Vec2.new(center.x + sc0.1 * inner_radius, center.y + sc0.0 * inner_radius),
+            math.Vec2.new(center.x + sc1.1 * inner_radius, center.y + sc1.0 * inner_radius),
+            thickness,
+            c,
+        )
+        draw_line_ex(
+            math.Vec2.new(center.x + sc0.1 * outer_radius, center.y + sc0.0 * outer_radius),
+            math.Vec2.new(center.x + sc1.1 * outer_radius, center.y + sc1.0 * outer_radius),
+            thickness,
+            c,
+        )
+    }
 }
 
 pub fn draw_poly(center: math.Vec2, sides: u32, radius: f32, rotation: f32, c: Rgba) needs { Draw } {
@@ -461,4 +669,73 @@ pub fn check_collision_point_triangle(point: math.Vec2, p1: math.Vec2, p2: math.
 
 pub fn get_collision_rec(rec1: RectF, rec2: RectF) -> Option<RectF> {
     rec1.intersection(rec2)
+}
+
+/// Returns the intersection point of finite segments `(a1, a2)` and `(b1, b2)` if they cross.
+pub fn check_collision_lines(
+    a1: math.Vec2,
+    a2: math.Vec2,
+    b1: math.Vec2,
+    b2: math.Vec2,
+) -> Option<math.Vec2> {
+    let r = a2.sub(a1)
+    let s = b2.sub(b1)
+    let denom = r.x * s.y - r.y * s.x
+    if std.f32.abs(denom) < 1e-6f32 { return .None }
+    let diff = b1.sub(a1)
+    let t = (diff.x * s.y - diff.y * s.x) / denom
+    let u = (diff.x * r.y - diff.y * r.x) / denom
+    if t >= 0.0f32 && t <= 1.0f32 && u >= 0.0f32 && u <= 1.0f32 {
+        return .Some(a1.add(r.scale(t)))
+    }
+    .None
+}
+
+/// Returns true when `point` lies within `threshold` distance of finite segment `(p1, p2)`.
+pub fn check_collision_point_line(
+    point: math.Vec2,
+    p1: math.Vec2,
+    p2: math.Vec2,
+    threshold: f32,
+) -> bool {
+    if threshold < 0.0f32 { return false }
+    let ab = p2.sub(p1)
+    let len_sq = ab.length_sq()
+    if len_sq < 1e-8f32 {
+        return point.distance_sq(p1) <= threshold * threshold
+    }
+    let t = std.f32.clamp(point.sub(p1).dot(ab) / len_sq, 0.0f32, 1.0f32)
+    let closest = p1.add(ab.scale(t))
+    point.distance_sq(closest) <= threshold * threshold
+}
+
+/// Ray-casting point-in-polygon check; returns false for fewer than 3 vertices.
+pub fn check_collision_point_poly(point: math.Vec2, points: [math.Vec2]) -> bool {
+    let n = points.len()
+    if n < 3u64 { return false }
+    let inside = false
+    let j = n - 1u64
+    for i in 0..n {
+        let pi = points[i]
+        let pj = points[j]
+        let crosses_y = (pi.y > point.y) != (pj.y > point.y)
+        if crosses_y {
+            let x_hit = (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y) + pi.x
+            if point.x < x_hit {
+                inside = !inside
+            }
+        }
+        j = i
+    }
+    inside
+}
+
+/// Returns true when circle `(center, radius)` intersects finite segment `(p1, p2)`.
+pub fn check_collision_circle_line(
+    center: math.Vec2,
+    radius: f32,
+    p1: math.Vec2,
+    p2: math.Vec2,
+) -> bool {
+    check_collision_point_line(center, p1, p2, radius)
 }

@@ -338,3 +338,145 @@ test "offscreen Metal 3D depth occlusion matches Headless.Software" {
     let report = image.diff(sw, mtl, image.DiffOptions.within(2u8))?
     assert report.mismatched <= 16u64
 }
+
+priv fn draw_rt_blend_scissor_scene() needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(20u8, 24u8, 36u8))
+
+    // RenderTexture2D pass: draw a red+yellow badge into a 32x32 target, then stamp twice.
+    let rt = jonlib.load_render_texture(32u32, 32u32)
+    jonlib.begin_texture_mode(rt)
+    jonlib.clear_background(jonlib.Rgba.rgb(0u8, 40u8, 80u8))
+    jonlib.draw_rectangle(4, 4, 24, 24, jonlib.RED)
+    jonlib.draw_rectangle(10, 10, 12, 12, jonlib.YELLOW)
+    jonlib.end_texture_mode()
+    let rt_tex = jonlib.render_texture_color(rt)
+    jonlib.draw_texture(rt_tex, 4, 4, jonlib.WHITE)
+
+    // Scissor clips a wide gold rect down to an exact 20x16 box.
+    jonlib.begin_scissor_mode(44, 8, 20, 16)
+    jonlib.draw_rectangle(36, 0, 48, 48, jonlib.GOLD)
+    jonlib.end_scissor_mode()
+
+    // BlendMode: Additive, Multiply, and Premultiplied over a mid-blue slab.
+    jonlib.draw_rectangle(8, 40, 80, 20, jonlib.Rgba.rgb(80u8, 120u8, 200u8))
+    jonlib.begin_blend_mode(.Additive)
+    jonlib.draw_rectangle(12, 42, 20, 16, jonlib.Rgba.new(120u8, 60u8, 30u8, 255u8))
+    jonlib.end_blend_mode()
+    jonlib.begin_blend_mode(.Multiply)
+    jonlib.draw_rectangle(38, 42, 20, 16, jonlib.Rgba.new(128u8, 255u8, 128u8, 255u8))
+    jonlib.end_blend_mode()
+    jonlib.begin_blend_mode(.Premultiplied)
+    jonlib.draw_rectangle(64, 42, 20, 16, jonlib.Rgba.new(100u8, 40u8, 20u8, 128u8))
+    jonlib.end_blend_mode()
+
+    let _ = jonlib.unload_render_texture(rt)
+}
+
+@target(os: "macos")
+test "M6 RenderTexture2D, ScissorMode, and BlendModes match Headless.Software on Metal" {
+    let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        draw_rt_blend_scissor_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(96u32, 64u32) } {
+        draw_rt_blend_scissor_scene()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let report = image.diff(sw, mtl, image.DiffOptions.within(2u8))?
+    assert report.passed()
+}
+
+priv fn draw_texture_update_sampler_scene() needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.BLACK)
+    let tex = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.RED))
+    jonlib.draw_texture_pro(tex, jonlib.RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32), jonlib.RectF.new(4.0f32, 4.0f32, 16.0f32, 16.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+
+    // Mid-frame in-place update must not retroactively alter the earlier quad.
+    let green_patch: Vec<u8> = Vec.with_capacity_u8(16u64)
+    for _i in 0..4 {
+        green_patch.push(0u8); green_patch.push(255u8); green_patch.push(0u8); green_patch.push(255u8)
+    }
+    assert jonlib.update_texture_rec(tex, jonlib.Rect { x: 1, y: 1, w: 2, h: 2 }, green_patch)
+    jonlib.set_texture_wrap(tex, .Repeat)
+    jonlib.draw_texture_pro(tex, jonlib.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), jonlib.RectF.new(28.0f32, 4.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+
+    // Full update + Bilinear filter on a 2x2 black/white checkerboard.
+    let bw = jonlib.gen_image_checked(2u32, 2u32, 1u32, 1u32, jonlib.BLACK, jonlib.WHITE)
+    let btex = jonlib.load_texture_from_image(jonlib.gen_image_color(2u32, 2u32, jonlib.BLUE))
+    assert jonlib.update_texture(btex, bw)
+    jonlib.set_texture_filter(btex, .Bilinear)
+    jonlib.set_texture_wrap(btex, .Clamp)
+    jonlib.draw_texture_pro(btex, jonlib.RectF.new(0.0f32, 0.0f32, 2.0f32, 2.0f32), jonlib.RectF.new(66.0f32, 4.0f32, 24.0f32, 24.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+
+    let _ = jonlib.unload_texture(tex)
+    let _ = jonlib.unload_texture(btex)
+}
+
+@target(os: "macos")
+test "M6 UpdateTexture, UpdateTextureRec, Repeat, and Bilinear match Headless.Software on Metal" {
+    let sw = provide { jonlib.Headless.Software(96u32, 48u32) } {
+        draw_texture_update_sampler_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(96u32, 48u32) } {
+        draw_texture_update_sampler_scene()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert jonlib.image_get_pixel(mtl, 10u32, 10u32) == jonlib.RED
+    let report = image.diff(sw, mtl, image.DiffOptions.within(2u8))?
+    assert report.passed()
+}
+
+priv const M6_TEST_WGSL: str = "struct Params {\n  // @color default(#ff6b4a)\n  tint: vec3f,\n  // @range(0, 4) default(1.5)\n  gain: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let wave = 0.5 + 0.5 * sin(uv.x * 6.283185 + frame.time);\n  let col = mix(params.tint * 0.25, vec3f(uv.x, uv.y, wave), clamp(params.gain * 0.5, 0.0, 1.0));\n  return vec4f(col, 1.0);\n}\n"
+
+@target(os: "macos")
+test "M6 pkg/shader WGSL CPU interpreter matches emitted MSL 3.x on Metal" {
+    let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m6_wave", M6_TEST_WGSL)?
+        assert jonlib.is_shader_valid(sh)
+        assert jonlib.set_shader_f32(sh, "gain", 1.2f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.2f32, 0.8f32, 0.9f32))
+        jonlib.draw_shader(sh, 0.75f32, 0.0f32)
+        assert jonlib.unload_shader(sh)
+        assert !jonlib.is_shader_valid(sh)
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m6_wave", M6_TEST_WGSL)?
+        assert jonlib.is_shader_valid(sh)
+        assert jonlib.set_shader_f32(sh, "gain", 1.2f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.2f32, 0.8f32, 0.9f32))
+        jonlib.draw_shader(sh, 0.75f32, 0.0f32)
+        assert jonlib.unload_shader(sh)
+        assert !jonlib.is_shader_valid(sh)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let report = image.diff(sw, mtl, image.DiffOptions.within(1u8))?
+    assert report.passed()
+}
+
+@target(os: "macos")
+test "M6 RenderTexture and WGSL shader lifecycle clean up cleanly under ASan" {
+    provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
+        let sh = jonlib.load_shader_wgsl("m6_asan", M6_TEST_WGSL)?
+        let rt1 = jonlib.load_render_texture(32u32, 32u32)
+        let rt2 = jonlib.load_render_texture(16u32, 16u32)
+        assert jonlib.is_render_texture_valid(rt1) && jonlib.is_render_texture_valid(rt2)
+        jonlib.begin_texture_mode(rt1)
+        jonlib.clear_background(jonlib.DARKBLUE)
+        jonlib.draw_shader_quad(sh, jonlib.RectF.new(4.0f32, 4.0f32, 24.0f32, 24.0f32), 0.25f32, 1.0f32)
+        jonlib.begin_texture_mode(rt2)
+        jonlib.clear_background(jonlib.RED)
+        jonlib.end_texture_mode()
+        jonlib.draw_texture(jonlib.render_texture_color(rt2), 8, 8, jonlib.WHITE)
+        jonlib.end_texture_mode()
+        jonlib.draw_texture(jonlib.render_texture_color(rt1), 4, 4, jonlib.WHITE)
+        let img = jonlib_mac.Offscreen.snapshot_image()
+        assert jonlib.image_get_pixel(img, 14u32, 14u32) == jonlib.RED
+        assert jonlib.unload_render_texture(rt2)
+        assert jonlib.unload_render_texture(rt1)
+        assert jonlib.unload_shader(sh)
+    }
+}

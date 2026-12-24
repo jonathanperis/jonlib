@@ -8,6 +8,9 @@ pub struct LinuxContext {
     pub batch: jonlib.Batcher
     pub batch3d: jonlib.Batcher3D
     pub textures: jonlib.TextureSlotMap
+    pub render_targets: jonlib.RenderTextureSlotMap
+    pub target_stack: Vec<jonlib.RenderTextureId>
+    pub shaders: jonlib.ShaderSlotMap
     pub v2_scratch: Vec<LinuxVertex2D>
     pub v3_scratch: Vec<LinuxVertex3D>
     pub cmd_scratch: Vec<LinuxDrawCmd>
@@ -27,6 +30,7 @@ pub fn LinuxContext.new(title: str, width: u32, height: u32) -> LinuxContext nee
     let v3_scratch: Vec<LinuxVertex3D> = Vec.with_capacity(4096u64)
     let cmd_scratch: Vec<LinuxDrawCmd> = Vec.with_capacity(256u64)
     let event_scratch: Vec<LinuxEvent> = Vec.filled(64u64, LinuxEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 })
+    let target_stack: Vec<jonlib.RenderTextureId> = Vec.with_capacity(4u64)
     LinuxContext {
         handle,
         width,
@@ -34,6 +38,9 @@ pub fn LinuxContext.new(title: str, width: u32, height: u32) -> LinuxContext nee
         batch: jonlib.Batcher.new(),
         batch3d: jonlib.Batcher3D.new(),
         textures: jonlib.TextureSlotMap.new(),
+        render_targets: jonlib.RenderTextureSlotMap.new(),
+        target_stack,
+        shaders: jonlib.ShaderSlotMap.new(),
         v2_scratch,
         v3_scratch,
         cmd_scratch,
@@ -232,16 +239,110 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.textures.insert_clone(img) }
     }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.update(id, img) }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.update_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.set_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.set_wrap(id, wrap) }
+    }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.textures.remove(id) }
     }
     fn is_texture_valid(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { ctx => ctx.textures.is_valid(id) }
     }
+    fn begin_blend_mode(_mode: jonlib.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_scissor_mode(_x: i32, _y: i32, _w: i32, _h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx =>
+            if rt_w == 0u32 || rt_h == 0u32 { return jonlib.RenderTextureId.NONE }
+            let tex = ctx.textures.insert(image.Image {
+                w: rt_w,
+                h: rt_h,
+                pixels: Vec.filled(rt_w.to_u64() * rt_h.to_u64() * 4u64, 0u8),
+            })
+            ctx.render_targets.insert(rt_w, rt_h, tex)
+        }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx =>
+            match ctx.render_targets.remove(rt) {
+                .Some(tex) => {
+                    let _ = ctx.textures.remove(tex)
+                    true
+                }
+                .None => false,
+            }
+        }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.render_targets.is_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.render_targets.is_valid(rt) && ctx.target_stack.len() < 4u64 {
+                ctx.flush()
+                ctx.target_stack.push(rt)
+            }
+        }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.target_stack.len() > 0u64 {
+                ctx.flush()
+                let _ = ctx.target_stack.try_pop()
+            }
+        }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.load_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.remove(id) }
+    }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(_id: jonlib.ShaderId, _time: f32, _seed: f32) {}
+    fn draw_shader_quad(_id: jonlib.ShaderId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
     fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
     fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }
+    fn is_key_pressed_repeat(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) } }
     fn is_key_released(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) } }
     fn is_key_up(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) } }
+    fn get_char_pressed() -> u32 { Shared.with_mutex(state) { mut ctx => ctx.input.pop_char() } }
+    fn is_cursor_hidden() -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_cursor_hidden() } }
     fn is_mouse_button_down(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) } }
     fn is_mouse_button_pressed(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) } }
     fn is_mouse_button_released(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) } }

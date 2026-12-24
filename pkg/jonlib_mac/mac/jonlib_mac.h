@@ -97,6 +97,8 @@ enum {
     JONLIB_EV_MOUSE_WHEEL = 6,
     JONLIB_EV_RESIZE = 7,
     JONLIB_EV_CLOSE = 8,
+    JONLIB_EV_KEY_REPEAT = 9,
+    JONLIB_EV_CHAR = 10,
 };
 
 uint64_t jonlib_mac_offscreen_create(uint32_t w, uint32_t h);
@@ -107,6 +109,11 @@ uint32_t jonlib_mac_width(uint64_t handle);
 uint32_t jonlib_mac_height(uint64_t handle);
 float jonlib_mac_scale(uint64_t handle);
 uint64_t jonlib_mac_now_ns(void);
+void jonlib_mac_set_cursor_hidden(uint64_t handle, int32_t hidden);
+void jonlib_mac_set_cursor_locked(uint64_t handle, int32_t locked);
+void jonlib_mac_toggle_fullscreen(uint64_t handle);
+void jonlib_mac_set_title(uint64_t handle, const char *title);
+void jonlib_mac_set_size(uint64_t handle, uint32_t w, uint32_t h);
 
 uint32_t jonlib_mac_poll_events(uint64_t handle, JonlibMacEvent *out_events, size_t cap);
 
@@ -117,8 +124,58 @@ uint64_t jonlib_mac_tex_create(
     const uint8_t *rgba,
     size_t len
 );
+int32_t jonlib_mac_tex_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *rgba,
+    size_t len
+);
+int32_t jonlib_mac_tex_update_rec(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+);
+void jonlib_mac_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
+void jonlib_mac_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
 int32_t jonlib_mac_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
+
+uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h);
+uint64_t jonlib_mac_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_mac_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_mac_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_mac_rt_end(uint64_t handle);
+
+uint64_t jonlib_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_t msl_len);
+int32_t jonlib_mac_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t jonlib_mac_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+);
+
+void jonlib_mac_set_blend_mode(uint64_t handle, uint32_t mode);
+void jonlib_mac_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
+int32_t jonlib_mac_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 
 int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 void jonlib_mac_set_camera_2d(
@@ -181,6 +238,7 @@ int32_t jonlib_mac_submit_batch_3d(
 );
 int32_t jonlib_mac_end_frame(uint64_t handle);
 int32_t jonlib_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
+int32_t jonlib_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
 
 uint64_t jonlib_mac_audio_create(uint32_t sample_rate, int32_t headless_null);
 void jonlib_mac_audio_destroy(uint64_t handle);

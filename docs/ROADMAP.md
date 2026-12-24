@@ -44,3 +44,25 @@
   - `50k` bunnies: `0.14 ms` step, `4.42 ms` per-quad, `3.24 ms` bulk (`308 fps`) vs. Raylib `v6.2` `4.49 ms` (`223 fps`).
   - `100k` bunnies: `0.28 ms` step, `7.91 ms` per-quad, `5.47 ms` bulk (`182 fps`) vs. Raylib `v6.2` `7.64 ms` (`131 fps`).
   - `250k` bunnies (1M verts): `0.74 ms` step, `16.17 ms` per-quad, `10.83 ms` bulk (`92 fps`) vs. Raylib `v6.2` `16.86 ms` (`59 fps`).
+
+## M6 — Render Targets, Custom Shaders, 3D Camera & Input Polish *(Done)*
+- Parity audit & focused positioning recorded in `docs/RAYLIB-PARITY-SPIKE.md`.
+- Zero-cap Blood deps `shader` and `noise` locked in `pkg/jonlib` (`caps: []`).
+- Offscreen `RenderTextureId` targets (nested/multi-pass 2D+3D), `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `ScissorMode` in `Headless.Software` and Metal.
+- In-place GPU texture updates (`update_texture`, `update_texture_rec`) and sampler state (`TextureFilter`, `TextureWrap`), preserving the zero-mutex direct-to-Metal 2D ring hot path.
+- Custom WGSL shader bridge (`pkg/shader` -> `Headless.Software` CPU interpreter + `pkg/jonlib_mac` MSL 3.x `MTLRenderPipelineState` with `MTLMathModeSafe`).
+- `camera.blood` (`CameraMode`: `Free`, `Orbital`, `FirstPerson`, `ThirdPerson`, `update_camera_pro`, `update_camera`, yaw/pitch/roll with gimbal clamp).
+- High-ROI 2D shapes, 9-slice `NPatch`, 4 missing 2D collisions, `pkg/noise` procedural image generators, Unicode char input ring, key repeat, cursor hide/lock, fullscreen, title/size, and live screenshot readback.
+
+## M7 — 3D Models (OBJ / glTF 2.0), Multi-Light PBR, Streaming Audio (QOA / FLAC / DSP) & Gamepads *(In Progress)*
+- Zero-cap Blood deps `materials` and `flac` locked in `pkg/jonlib` (`caps: []`).
+- Bounded 4-light `LightRig` (`Directional`, `Point`, `Spot`) + `Material3D` mapped from `pkg/materials.MatSpec`, matching between `Headless.Software` and Metal 3D shader.
+- Procedural 3D meshes (cylinder, cone, torus, heightmap), 3D lines/wires/ray helpers, and ray collisions (sphere, triangle, mesh).
+- Pure-Blood Wavefront `.obj` and binary glTF 2.0 `.glb` loader (`std.json` + `pkg/image` + `math`) with pure `std.Tape` fuzz coverage.
+- Pure-Blood `QOA` encoder + zero-alloc streaming frame decoder, `FLAC` decoding via `pkg/flac`, `MusicStream`, live per-voice controls, and zero-alloc master DSP (`Gain`, `LowPass`, `HighPass`, `Delay`).
+- Cross-platform gamepad input (`GCController` on macOS, `evdev` joystick on Linux) and showcase/studio verification.
+
+## M8 — Cross-Platform Hardware GPU *(Future)*
+- Live Vulkan 2D/3D rasterizer in `pkg/jonlib_linux`.
+- WebGPU/WebGL2 browser backend in `pkg/jonlib_web`.
+- Native Windows backend (`pkg/jonlib_win`: Win32 + D3D11 + WASAPI).

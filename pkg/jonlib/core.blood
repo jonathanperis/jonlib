@@ -199,6 +199,64 @@ pub fn TextureId.is_none(t: TextureId) -> bool {
     t.gen == 0u32
 }
 
+/// Generational offscreen render-texture handle pairing a target slot with its sampled `TextureId`.
+@derive(Copy, Eq, Show)
+pub struct RenderTextureId {
+    pub id: u32
+    pub gen: u32
+    pub width: u32
+    pub height: u32
+    pub texture: TextureId
+}
+
+pub const RenderTextureId.NONE: RenderTextureId = RenderTextureId {
+    id: 0u32,
+    gen: 0u32,
+    width: 0u32,
+    height: 0u32,
+    texture: TextureId.NONE,
+}
+
+pub fn RenderTextureId.is_none(rt: RenderTextureId) -> bool {
+    rt.gen == 0u32
+}
+
+/// Generational handle referencing a loaded `pkg/shader` WGSL fragment shader.
+@derive(Copy, Eq, Show)
+pub struct ShaderId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const ShaderId.NONE: ShaderId = ShaderId { id: 0u32, gen: 0u32 }
+
+pub fn ShaderId.is_none(s: ShaderId) -> bool {
+    s.gen == 0u32
+}
+
+/// Blending modes matched identically between `Headless.Software` and Metal pipelines.
+@derive(Copy, Eq, Show)
+pub enum BlendMode {
+    Alpha
+    Additive
+    Multiply
+    Premultiplied
+}
+
+/// Texture sampling filter modes.
+@derive(Copy, Eq, Show)
+pub enum TextureFilter {
+    Point
+    Bilinear
+}
+
+/// Texture coordinate wrap modes.
+@derive(Copy, Eq, Show)
+pub enum TextureWrap {
+    Clamp
+    Repeat
+}
+
 pub const DEG_TO_RAD: f32 = 0.017453292519943295f32
 pub const RAD_TO_DEG: f32 = 57.29577951308232f32
 
@@ -308,12 +366,21 @@ pub fn MouseButton.to_index(b: MouseButton) -> u64 {
     }
 }
 
+pub const CHAR_QUEUE_CAP: u64 = 64u64
+
 /// Snapshot of current and previous-frame keyboard/mouse state for edge-triggered queries.
 pub struct InputState {
     pub curr_keys: [bool; 66]
     pub prev_keys: [bool; 66]
+    pub curr_repeat_keys: [bool; 66]
     pub curr_mouse: [bool; 5]
     pub prev_mouse: [bool; 5]
+    pub char_queue: [u32; 64]
+    pub char_head: u64 = 0u64
+    pub char_tail: u64 = 0u64
+    pub char_count: u64 = 0u64
+    pub cursor_hidden: bool = false
+    pub cursor_locked: bool = false
     pub mouse_pos: math.Vec2 = math.Vec2.ZERO
     pub mouse_prev: math.Vec2 = math.Vec2.ZERO
     pub mouse_wheel: math.Vec2 = math.Vec2.ZERO
@@ -324,14 +391,17 @@ pub fn InputState.new() -> InputState {
     InputState {
         curr_keys: [false; 66],
         prev_keys: [false; 66],
+        curr_repeat_keys: [false; 66],
         curr_mouse: [false; 5],
         prev_mouse: [false; 5],
+        char_queue: [0u32; 64],
     }
 }
 
 pub fn InputState.begin_frame(mut s: InputState) {
     for i in 0..KEY_COUNT {
         s.prev_keys[i] = s.curr_keys[i]
+        s.curr_repeat_keys[i] = false
     }
     for i in 0..MOUSE_BUTTON_COUNT {
         s.prev_mouse[i] = s.curr_mouse[i]
@@ -342,6 +412,38 @@ pub fn InputState.begin_frame(mut s: InputState) {
 
 pub fn InputState.set_key(mut s: InputState, k: Key, down: bool) {
     s.curr_keys[k.to_index()] = down
+}
+
+pub fn InputState.set_key_repeat(mut s: InputState, k: Key) {
+    let i = k.to_index()
+    s.curr_keys[i] = true
+    s.curr_repeat_keys[i] = true
+}
+
+pub fn InputState.push_char(mut s: InputState, codepoint: u32) {
+    if codepoint == 0u32 || s.char_count >= CHAR_QUEUE_CAP { return }
+    s.char_queue[s.char_tail] = codepoint
+    s.char_tail = (s.char_tail + 1u64) % CHAR_QUEUE_CAP
+    s.char_count = s.char_count + 1u64
+}
+
+pub fn InputState.pop_char(mut s: InputState) -> u32 {
+    if s.char_count == 0u64 { return 0u32 }
+    let cp = s.char_queue[s.char_head]
+    s.char_head = (s.char_head + 1u64) % CHAR_QUEUE_CAP
+    s.char_count = s.char_count - 1u64
+    cp
+}
+
+pub fn InputState.set_cursor_hidden(mut s: InputState, hidden: bool) {
+    s.cursor_hidden = hidden
+}
+
+pub fn InputState.set_cursor_locked(mut s: InputState, locked: bool) {
+    s.cursor_locked = locked
+    if locked {
+        s.cursor_hidden = true
+    }
 }
 
 pub fn InputState.set_mouse_button(mut s: InputState, b: MouseButton, down: bool) {
@@ -369,6 +471,10 @@ pub fn InputState.is_key_pressed(s: InputState, k: Key) -> bool {
     s.curr_keys[i] && !s.prev_keys[i]
 }
 
+pub fn InputState.is_key_pressed_repeat(s: InputState, k: Key) -> bool {
+    s.curr_repeat_keys[k.to_index()]
+}
+
 pub fn InputState.is_key_released(s: InputState, k: Key) -> bool {
     let i = k.to_index()
     !s.curr_keys[i] && s.prev_keys[i]
@@ -376,6 +482,10 @@ pub fn InputState.is_key_released(s: InputState, k: Key) -> bool {
 
 pub fn InputState.is_key_up(s: InputState, k: Key) -> bool {
     !s.curr_keys[k.to_index()]
+}
+
+pub fn InputState.is_cursor_hidden(s: InputState) -> bool {
+    s.cursor_hidden
 }
 
 pub fn InputState.is_mouse_button_down(s: InputState, b: MouseButton) -> bool {
@@ -416,8 +526,11 @@ pub fn InputState.window_should_close(s: InputState) -> bool {
 pub service Input {
     fn is_key_down(k: Key) -> bool
     fn is_key_pressed(k: Key) -> bool
+    fn is_key_pressed_repeat(k: Key) -> bool
     fn is_key_released(k: Key) -> bool
     fn is_key_up(k: Key) -> bool
+    fn get_char_pressed() -> u32
+    fn is_cursor_hidden() -> bool
     fn is_mouse_button_down(b: MouseButton) -> bool
     fn is_mouse_button_pressed(b: MouseButton) -> bool
     fn is_mouse_button_released(b: MouseButton) -> bool
@@ -430,8 +543,11 @@ pub service Input {
 
 pub fn is_key_down(k: Key) -> bool needs { Input } { Input.is_key_down(k) }
 pub fn is_key_pressed(k: Key) -> bool needs { Input } { Input.is_key_pressed(k) }
+pub fn is_key_pressed_repeat(k: Key) -> bool needs { Input } { Input.is_key_pressed_repeat(k) }
 pub fn is_key_released(k: Key) -> bool needs { Input } { Input.is_key_released(k) }
 pub fn is_key_up(k: Key) -> bool needs { Input } { Input.is_key_up(k) }
+pub fn get_char_pressed() -> u32 needs { Input } { Input.get_char_pressed() }
+pub fn is_cursor_hidden() -> bool needs { Input } { Input.is_cursor_hidden() }
 pub fn is_mouse_button_down(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_down(b) }
 pub fn is_mouse_button_pressed(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_pressed(b) }
 pub fn is_mouse_button_released(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_released(b) }
@@ -445,6 +561,10 @@ pub fn window_should_close() -> bool needs { Input } { Input.window_should_close
 pub service jonlib.Input.TestControl {
     fn begin_frame()
     fn set_key(k: Key, down: bool)
+    fn set_key_repeat(k: Key)
+    fn push_char(codepoint: u32)
+    fn set_cursor_hidden(hidden: bool)
+    fn set_cursor_locked(locked: bool)
     fn set_mouse_button(b: MouseButton, down: bool)
     fn set_mouse_position(pos: math.Vec2)
     fn add_mouse_wheel(delta: math.Vec2)
@@ -469,11 +589,20 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     fn is_key_pressed(k: Key) -> bool {
         Shared.with_mutex(state) { s => s.is_key_pressed(k) }
     }
+    fn is_key_pressed_repeat(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_pressed_repeat(k) }
+    }
     fn is_key_released(k: Key) -> bool {
         Shared.with_mutex(state) { s => s.is_key_released(k) }
     }
     fn is_key_up(k: Key) -> bool {
         Shared.with_mutex(state) { s => s.is_key_up(k) }
+    }
+    fn get_char_pressed() -> u32 {
+        Shared.with_mutex(state) { mut s => s.pop_char() }
+    }
+    fn is_cursor_hidden() -> bool {
+        Shared.with_mutex(state) { s => s.is_cursor_hidden() }
     }
     fn is_mouse_button_down(b: MouseButton) -> bool {
         Shared.with_mutex(state) { s => s.is_mouse_button_down(b) }
@@ -505,6 +634,18 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     fn set_key(k: Key, down: bool) {
         Shared.with_mutex(state) { mut s => s.set_key(k, down) }
     }
+    fn set_key_repeat(k: Key) {
+        Shared.with_mutex(state) { mut s => s.set_key_repeat(k) }
+    }
+    fn push_char(codepoint: u32) {
+        Shared.with_mutex(state) { mut s => s.push_char(codepoint) }
+    }
+    fn set_cursor_hidden(hidden: bool) {
+        Shared.with_mutex(state) { mut s => s.set_cursor_hidden(hidden) }
+    }
+    fn set_cursor_locked(locked: bool) {
+        Shared.with_mutex(state) { mut s => s.set_cursor_locked(locked) }
+    }
     fn set_mouse_button(b: MouseButton, down: bool) {
         Shared.with_mutex(state) { mut s => s.set_mouse_button(b, down) }
     }
@@ -525,6 +666,22 @@ pub fn jonlib.Input.Test.begin_frame() needs { jonlib.Input.TestControl } {
 
 pub fn jonlib.Input.Test.set_key(k: Key, down: bool) needs { jonlib.Input.TestControl } {
     jonlib.Input.TestControl.set_key(k, down)
+}
+
+pub fn jonlib.Input.Test.set_key_repeat(k: Key) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_key_repeat(k)
+}
+
+pub fn jonlib.Input.Test.push_char(codepoint: u32) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.push_char(codepoint)
+}
+
+pub fn jonlib.Input.Test.set_cursor_hidden(hidden: bool) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_cursor_hidden(hidden)
+}
+
+pub fn jonlib.Input.Test.set_cursor_locked(locked: bool) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_cursor_locked(locked)
 }
 
 pub fn jonlib.Input.Test.set_mouse_button(b: MouseButton, down: bool) needs { jonlib.Input.TestControl } {
@@ -645,8 +802,31 @@ pub service Draw {
     fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId)
     fn flush()
     fn load_texture_from_image(img: image.Image) -> TextureId
+    fn update_texture(id: TextureId, img: image.Image) -> bool
+    fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool
+    fn set_texture_filter(id: TextureId, filter: TextureFilter)
+    fn set_texture_wrap(id: TextureId, wrap: TextureWrap)
     fn unload_texture(id: TextureId) -> bool
     fn is_texture_valid(id: TextureId) -> bool
+    fn begin_blend_mode(mode: BlendMode)
+    fn end_blend_mode()
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32)
+    fn end_scissor_mode()
+    fn load_render_texture(width: u32, height: u32) -> RenderTextureId
+    fn unload_render_texture(rt: RenderTextureId) -> bool
+    fn is_render_texture_valid(rt: RenderTextureId) -> bool
+    fn begin_texture_mode(rt: RenderTextureId)
+    fn end_texture_mode()
+    fn load_shader_wgsl(id: str, source: str) -> ShaderId fails { ShaderError }
+    fn unload_shader(id: ShaderId) -> bool
+    fn is_shader_valid(id: ShaderId) -> bool
+    fn set_shader_f32(id: ShaderId, name: str, value: f32) -> bool
+    fn set_shader_vec2(id: ShaderId, name: str, v: math.Vec2) -> bool
+    fn set_shader_vec3(id: ShaderId, name: str, v: math.Vec3) -> bool
+    fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool
+    fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool
+    fn draw_shader(id: ShaderId, time: f32, seed: f32)
+    fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32)
 }
 
 pub fn screen_width() -> u32 needs { Draw } { Draw.width() }
@@ -655,3 +835,29 @@ pub fn clear_background(c: Rgba) needs { Draw } { Draw.clear(c) }
 pub fn begin_mode_2d(camera: Camera2D) needs { Draw } { Draw.begin_mode_2d(camera) }
 pub fn end_mode_2d() needs { Draw } { Draw.end_mode_2d() }
 pub fn flush_draw() needs { Draw } { Draw.flush() }
+pub fn update_texture(id: TextureId, img: image.Image) -> bool needs { Draw } { Draw.update_texture(id, img) }
+pub fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool needs { Draw } { Draw.update_texture_rec(id, rec, pixels) }
+pub fn set_texture_filter(id: TextureId, filter: TextureFilter) needs { Draw } { Draw.set_texture_filter(id, filter) }
+pub fn set_texture_wrap(id: TextureId, wrap: TextureWrap) needs { Draw } { Draw.set_texture_wrap(id, wrap) }
+pub fn begin_blend_mode(mode: BlendMode) needs { Draw } { Draw.begin_blend_mode(mode) }
+pub fn end_blend_mode() needs { Draw } { Draw.end_blend_mode() }
+pub fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) needs { Draw } { Draw.begin_scissor_mode(x, y, w, h) }
+pub fn end_scissor_mode() needs { Draw } { Draw.end_scissor_mode() }
+pub fn load_render_texture(width: u32, height: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture(width, height) }
+pub fn unload_render_texture(rt: RenderTextureId) -> bool needs { Draw } { Draw.unload_render_texture(rt) }
+pub fn is_render_texture_valid(rt: RenderTextureId) -> bool needs { Draw } { Draw.is_render_texture_valid(rt) }
+pub fn begin_texture_mode(rt: RenderTextureId) needs { Draw } { Draw.begin_texture_mode(rt) }
+pub fn end_texture_mode() needs { Draw } { Draw.end_texture_mode() }
+pub fn render_texture_color(rt: RenderTextureId) -> TextureId { rt.texture }
+pub fn load_shader_wgsl(id: str, source: str) -> ShaderId needs { Draw } fails { ShaderError } { Draw.load_shader_wgsl(id, source)? }
+pub fn unload_shader(id: ShaderId) -> bool needs { Draw } { Draw.unload_shader(id) }
+pub fn is_shader_valid(id: ShaderId) -> bool needs { Draw } { Draw.is_shader_valid(id) }
+pub fn set_shader_f32(id: ShaderId, name: str, value: f32) -> bool needs { Draw } { Draw.set_shader_f32(id, name, value) }
+pub fn set_shader_vec2(id: ShaderId, name: str, v: math.Vec2) -> bool needs { Draw } { Draw.set_shader_vec2(id, name, v) }
+pub fn set_shader_vec3(id: ShaderId, name: str, v: math.Vec3) -> bool needs { Draw } { Draw.set_shader_vec3(id, name, v) }
+pub fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool needs { Draw } { Draw.set_shader_vec4(id, name, v) }
+pub fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool needs { Draw } { Draw.set_shader_color(id, name, c) }
+pub fn draw_shader(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
+pub fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_quad(id, dst, time, seed) }
+pub fn begin_shader_mode(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
+pub fn end_shader_mode() needs { Draw } { Draw.flush() }
