@@ -121,6 +121,45 @@ int32_t jonlib_mac_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 
 int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+void jonlib_mac_set_camera_2d(
+    uint64_t handle,
+    float target_x,
+    float target_y,
+    float offset_x,
+    float offset_y,
+    float zoom,
+    float rot_sin,
+    float rot_cos
+);
+void jonlib_mac_clear_camera_2d(uint64_t handle);
+void jonlib_mac_clear_2d(uint64_t handle);
+int32_t jonlib_mac_push_triangle_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+);
+int32_t jonlib_mac_push_quad_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    const JonlibVertex2D *v3,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+);
+int32_t jonlib_mac_push_mesh_2d(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+);
+int32_t jonlib_mac_flush_2d(uint64_t handle);
 int32_t jonlib_mac_submit_batch(
     uint64_t handle,
     const JonlibVertex2D *verts,

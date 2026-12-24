@@ -248,7 +248,7 @@ pub fn Batcher.push_textured_quad(
     let lx1 = dst.w - origin.x
     let ly1 = dst.h - origin.y
 
-    let sc = std.f32.sin_cos(rotation * DEG_TO_RAD)
+    let sc = if rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(rotation * DEG_TO_RAD) }
     let s = sc.0
     let c = sc.1
 

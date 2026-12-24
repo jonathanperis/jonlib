@@ -217,6 +217,9 @@ pub fn Camera2D.default() -> Camera2D {
 
 pub fn Camera2D.world_to_screen(cam: Camera2D, pos: math.Vec2) -> math.Vec2 {
     let d = pos.sub(cam.target).scale(cam.zoom)
+    if cam.rotation == 0.0f32 {
+        return math.Vec2.new(d.x + cam.offset.x, d.y + cam.offset.y)
+    }
     let sc = std.f32.sin_cos(cam.rotation * DEG_TO_RAD)
     let s = sc.0
     let c = sc.1

@@ -6,7 +6,6 @@ pub struct MacContext {
     pub offscreen: bool
     pub width: u32
     pub height: u32
-    pub batch: jonlib.Batcher
     pub batch3d: jonlib.Batcher3D
     pub cmd_scratch: Vec<MetalDrawCmd>
     pub event_scratch: Vec<MacEvent>
@@ -31,7 +30,6 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         offscreen: true,
         width,
         height,
-        batch: jonlib.Batcher.new(),
         batch3d: jonlib.Batcher3D.new(),
         cmd_scratch,
         event_scratch: new_event_scratch(),
@@ -56,7 +54,6 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         offscreen: false,
         width: actual_w,
         height: actual_h,
-        batch: jonlib.Batcher.new(),
         batch3d: jonlib.Batcher3D.new(),
         cmd_scratch,
         event_scratch: new_event_scratch(),
@@ -106,21 +103,26 @@ priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
 }
 
 pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
-    ctx.batch.clear()
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle != 0u64 {
+        MacSys.clear_2d(ctx.handle)
         let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
         ctx.frame_open = true
     }
 }
 
-pub fn MacContext.begin_mode_2d(mut ctx: MacContext, cam: jonlib.Camera2D) {
-    ctx.batch.begin_camera(cam)
+priv fn push_camera_2d_to_mac(handle: u64, cam: jonlib.Camera2D) needs { MacSys } {
+    let sc = if cam.rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(cam.rotation * jonlib.DEG_TO_RAD) }
+    MacSys.set_camera_2d(handle, cam.target.x, cam.target.y, cam.offset.x, cam.offset.y, cam.zoom, sc.0, sc.1)
 }
 
-pub fn MacContext.end_mode_2d(mut ctx: MacContext) {
-    ctx.batch.end_camera()
+pub fn MacContext.begin_mode_2d(ctx: MacContext, cam: jonlib.Camera2D) needs { MacSys } {
+    push_camera_2d_to_mac(ctx.handle, cam)
+}
+
+pub fn MacContext.end_mode_2d(ctx: MacContext) needs { MacSys } {
+    MacSys.clear_camera_2d(ctx.handle)
 }
 
 pub fn MacContext.begin_mode_3d(mut ctx: MacContext, cam: jonlib.Camera3D) needs { MacSys } {
@@ -215,55 +217,39 @@ pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
 }
 
 pub fn MacContext.push_triangle(
-    mut ctx: MacContext,
+    ctx: MacContext,
     v0: jonlib.Vertex2D,
     v1: jonlib.Vertex2D,
     v2: jonlib.Vertex2D,
     texture: jonlib.TextureId,
-) {
-    ctx.batch.push_triangle(v0, v1, v2, texture)
+) needs { MacSys } {
+    let _ = MacSys.push_triangle_2d(ctx.handle, v0, v1, v2, texture.id, texture.gen)
 }
 
 pub fn MacContext.push_quad(
-    mut ctx: MacContext,
+    ctx: MacContext,
     v0: jonlib.Vertex2D,
     v1: jonlib.Vertex2D,
     v2: jonlib.Vertex2D,
     v3: jonlib.Vertex2D,
     texture: jonlib.TextureId,
-) {
-    ctx.batch.push_quad(v0, v1, v2, v3, texture)
+) needs { MacSys } {
+    let _ = MacSys.push_quad_2d(ctx.handle, v0, v1, v2, v3, texture.id, texture.gen)
 }
 
 pub fn MacContext.push_mesh(
-    mut ctx: MacContext,
+    ctx: MacContext,
     vertices: [jonlib.Vertex2D],
     indices: [u32],
     texture: jonlib.TextureId,
-) {
-    ctx.batch.push_mesh(vertices, indices, texture)
+) needs { MacSys } {
+    let _ = MacSys.push_mesh_2d(ctx.handle, vertices, indices, texture.id, texture.gen)
 }
 
 pub fn MacContext.flush(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
-    if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
-    if !ctx.frame_open {
-        let c = ctx.clear_color
-        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
-        ctx.frame_open = true
-    }
-    ctx.cmd_scratch.clear()
-    for i in 0..ctx.batch.commands.len() {
-        let cmd = ctx.batch.commands[i]
-        ctx.cmd_scratch.push(MetalDrawCmd {
-            first_index: cmd.first_index,
-            index_count: cmd.index_count,
-            tex_slot: cmd.texture.id,
-            tex_gen: cmd.texture.gen,
-        })
-    }
-    let _ = MacSys.submit_batch(ctx.handle, ctx.batch.vertices, ctx.batch.indices, ctx.cmd_scratch)
-    ctx.batch.clear_geometry()
+    if ctx.handle == 0u64 { return }
+    let _ = MacSys.flush_2d(ctx.handle)
 }
 
 pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
@@ -273,9 +259,9 @@ pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
     ctx.last_ns = now
     let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
     ctx.clock.step(dt)
-    ctx.batch.clear()
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
+        MacSys.clear_2d(ctx.handle)
         let c = ctx.clear_color
         let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
         ctx.frame_open = true
@@ -362,9 +348,14 @@ priv fn release_mac_state(move s: Shared<Mutex<MacContext>>) needs { MacSys } {
     Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
 }
 
+priv fn mac_state_handle(s: view Shared<Mutex<MacContext>>) -> u64 {
+    Shared.with_mutex(s) { ctx => ctx.handle }
+}
+
 /// Headless Metal render-to-texture provider implementing `jonlib.Draw` and `jonlib.Draw3D`.
 pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_mac.OffscreenControl needs { MacSys } {
     let state: Shared<Mutex<MacContext>> = new_offscreen_state(width, height)
+    let handle: u64 = mac_state_handle(state)
     defer release_mac_state(move state)
     fn width() -> u32 {
         Shared.with_mutex(state) { ctx => ctx.width }
@@ -376,19 +367,19 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
     }
     fn begin_mode_2d(camera: jonlib.Camera2D) {
-        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_2d(camera) }
+        push_camera_2d_to_mac(handle, camera)
     }
     fn end_mode_2d() {
-        Shared.with_mutex(state) { mut ctx => ctx.end_mode_2d() }
+        MacSys.clear_camera_2d(handle)
     }
     fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_triangle(v0, v1, v2, texture) }
+        let _ = MacSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
     }
     fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_quad(v0, v1, v2, v3, texture) }
+        let _ = MacSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
     }
     fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_mesh(vertices, indices, texture) }
+        let _ = MacSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
     }
     fn flush() {
         Shared.with_mutex(state) { mut ctx => ctx.flush() }
@@ -456,6 +447,7 @@ pub service jonlib_mac.WindowControl {
 /// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, and `Time`.
 pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_mac.WindowControl needs { MacSys } {
     let state: Shared<Mutex<MacContext>> = new_window_state(title, width, height)
+    let handle: u64 = mac_state_handle(state)
     defer release_mac_state(move state)
     fn width() -> u32 {
         Shared.with_mutex(state) { ctx => ctx.width }
@@ -467,19 +459,19 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
         Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
     }
     fn begin_mode_2d(camera: jonlib.Camera2D) {
-        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_2d(camera) }
+        push_camera_2d_to_mac(handle, camera)
     }
     fn end_mode_2d() {
-        Shared.with_mutex(state) { mut ctx => ctx.end_mode_2d() }
+        MacSys.clear_camera_2d(handle)
     }
     fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_triangle(v0, v1, v2, texture) }
+        let _ = MacSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
     }
     fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_quad(v0, v1, v2, v3, texture) }
+        let _ = MacSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
     }
     fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.push_mesh(vertices, indices, texture) }
+        let _ = MacSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
     }
     fn flush() {
         Shared.with_mutex(state) { mut ctx => ctx.flush() }

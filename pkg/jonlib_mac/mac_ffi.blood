@@ -100,6 +100,43 @@ extern service MacSys {
     fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_destroy"
     fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_valid"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_mac_begin_frame"
+    fn set_camera_2d(
+        handle: u64,
+        target_x: f32,
+        target_y: f32,
+        offset_x: f32,
+        offset_y: f32,
+        zoom: f32,
+        rot_sin: f32,
+        rot_cos: f32,
+    ) = "jonlib_mac_set_camera_2d"
+    fn clear_camera_2d(handle: u64) = "jonlib_mac_clear_camera_2d"
+    fn clear_2d(handle: u64) = "jonlib_mac_clear_2d"
+    fn push_triangle_2d(
+        handle: u64,
+        v0: jonlib.Vertex2D,
+        v1: jonlib.Vertex2D,
+        v2: jonlib.Vertex2D,
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "jonlib_mac_push_triangle_2d"
+    fn push_quad_2d(
+        handle: u64,
+        v0: jonlib.Vertex2D,
+        v1: jonlib.Vertex2D,
+        v2: jonlib.Vertex2D,
+        v3: jonlib.Vertex2D,
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "jonlib_mac_push_quad_2d"
+    fn push_mesh_2d(
+        handle: u64,
+        verts: [jonlib.Vertex2D],
+        indices: [u32],
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "jonlib_mac_push_mesh_2d"
+    fn flush_2d(handle: u64) -> i32 = "jonlib_mac_flush_2d"
     fn submit_batch(
         handle: u64,
         verts: [jonlib.Vertex2D],

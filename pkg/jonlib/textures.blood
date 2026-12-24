@@ -201,15 +201,17 @@ pub fn draw_texture(tex: TextureId, x: i32, y: i32, tint: Rgba) needs { Draw } {
 }
 
 pub fn draw_texture_v(tex: TextureId, pos: math.Vec2, tint: Rgba) needs { Draw } {
-    let w = tex.width.to_f32()
-    let h = tex.height.to_f32()
-    draw_texture_pro(
+    if tex.is_none() || tex.width == 0u32 || tex.height == 0u32 { return }
+    let x0 = pos.x
+    let y0 = pos.y
+    let x1 = x0 + tex.width.to_f32()
+    let y1 = y0 + tex.height.to_f32()
+    Draw.push_quad(
+        Vertex2D.textured(math.Vec2.new(x0, y0), math.Vec2.new(0.0f32, 0.0f32), tint),
+        Vertex2D.textured(math.Vec2.new(x1, y0), math.Vec2.new(1.0f32, 0.0f32), tint),
+        Vertex2D.textured(math.Vec2.new(x1, y1), math.Vec2.new(1.0f32, 1.0f32), tint),
+        Vertex2D.textured(math.Vec2.new(x0, y1), math.Vec2.new(0.0f32, 1.0f32), tint),
         tex,
-        RectF { x: 0.0f32, y: 0.0f32, w, h },
-        RectF { x: pos.x, y: pos.y, w, h },
-        math.Vec2.ZERO,
-        0.0f32,
-        tint,
     )
 }
 
@@ -254,7 +256,7 @@ pub fn draw_texture_pro(
     let lx1 = dst.w - origin.x
     let ly1 = dst.h - origin.y
 
-    let sc = std.f32.sin_cos(rotation * DEG_TO_RAD)
+    let sc = if rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(rotation * DEG_TO_RAD) }
     let s = sc.0
     let c = sc.1
 

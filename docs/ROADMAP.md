@@ -40,4 +40,7 @@
 ## Showcase Stress Suite (`examples/showcase/`) *(Done)*
 - Added `color_from_hsv`, `Camera3D.screen_to_world_ray`, `get_screen_to_world_ray`, and `check_collision_ray_box` in pure `pkg/jonlib` (`caps: []`).
 - Ported 20 high-stress Raylib samples from `archive/bend2` into a unified runnable + headless gallery covering throughput (`textures_bunnymark`), particles/starfield, recursion (Hilbert curve, fractal tree, kaleidoscope), 2D cameras/platformer/splines/raycast visibility lights, GPU texture churn (`textures_cellular_automata`), `composite`/`transforms`, 3D shapes/collisions/16×16 voxel maze/ray picking, pure-Blood TrueType atlas + typewriter text, 32-voice audio saturation, and zero-alloc 16-band DFT spectrum visualizer.
-- Verified: `42/42` workspace tests, `7/7` `showcase` `--asan` tests (5,000 bunnies + 15-frame `MTLTexture` churn), `12/12` `step_bunnymark_hot` loop-proved (`--prove`), live 20-scene macOS smoke (`audio_live=true`), and `50,000`-bunny `--dev` Metal benchmark (`step=0.352ms`, `per_quad=13.94ms`, `bulk=9.17ms` / `109 fps`).
+- Verified: `42/42` workspace tests, `7/7` `showcase` `--asan` tests (5,000 bunnies + 15-frame `MTLTexture` churn), `12/12` `step_bunnymark_hot` loop-proved (`--prove`), live 20-scene macOS smoke (`audio_live=true`), and zero-mutex direct-to-Metal 2D ring staging (`--release`, GPU-synced):
+  - `50k` bunnies: `0.14 ms` step, `4.42 ms` per-quad, `3.24 ms` bulk (`308 fps`) vs. Raylib `v6.2` `4.49 ms` (`223 fps`).
+  - `100k` bunnies: `0.28 ms` step, `7.91 ms` per-quad, `5.47 ms` bulk (`182 fps`) vs. Raylib `v6.2` `7.64 ms` (`131 fps`).
+  - `250k` bunnies (1M verts): `0.74 ms` step, `16.17 ms` per-quad, `10.83 ms` bulk (`92 fps`) vs. Raylib `v6.2` `16.86 ms` (`59 fps`).

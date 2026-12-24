@@ -33,7 +33,7 @@ blood run hello_frame.main
 
 ## Platform Notes
 
-- **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner`, `hello_mac`, and 20-scene `showcase` live smoke runs exit cleanly with `audio_live=true` and `win.releasedWhenClosed = NO` ARC safety), plus Metal 2D/3D `image.diff` parity, `--asan` coverage, and `50,000`-bunny benchmark (`0.352 ms` `100%` loop-proved physics step, `13.94 ms` per-quad, `9.17 ms` / `109 fps` bulk `push_mesh` in `--dev`).
+- **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner`, `hello_mac`, and 20-scene `showcase` live smoke runs exit cleanly with `audio_live=true`), zero-mutex direct-to-Metal 2D ring staging, `image.diff` parity, `--asan` coverage, and `250,000`-bunny `--release` benchmark (1M vertices, GPU-synced: `0.74 ms` physics, `16.17 ms` per-quad, `10.83 ms` / `92 fps` bulk vs. official Raylib `v6.2` `16.86 ms` / `59 fps`).
 - **Wasm32:** Freestanding zero-import release ThinLTO builds verified in Node `v26.13.1` with Homebrew `clang 23` + `lld 23` (`--opt 3`: `38,177` B raw / `15,803` B gzip; `--opt z`: `31,583` B raw / `14,114` B gzip; `fnv1a=5837910777572736257`).
 - **Linux:** C23 shim implements `__has_include` + ELF `.deplibs`-guarded Wayland, X11, Vulkan probe, PulseAudio, and ALSA paths with graceful headless fallback, compiles cleanly under `-std=c23 -Wall -Wextra -Werror`, and runs native + `--asan` tests on `ubuntu-24.04` in [CI](.github/workflows/ci.yml).
 

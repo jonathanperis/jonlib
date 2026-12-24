@@ -237,9 +237,11 @@ typedef struct JonlibTexSlot {
     NSEventModifierFlags prevMods;
 
     id<MTLBuffer> vbuf[JONLIB_RING_SLOTS];
+    uint8_t *vbufPtr[JONLIB_RING_SLOTS];
     size_t vbufCap[JONLIB_RING_SLOTS];
     size_t vbufOff[JONLIB_RING_SLOTS];
     id<MTLBuffer> ibuf[JONLIB_RING_SLOTS];
+    uint8_t *ibufPtr[JONLIB_RING_SLOTS];
     size_t ibufCap[JONLIB_RING_SLOTS];
     size_t ibufOff[JONLIB_RING_SLOTS];
     id<MTLBuffer> vbuf3d[JONLIB_RING_SLOTS];
@@ -248,6 +250,23 @@ typedef struct JonlibTexSlot {
     id<MTLBuffer> ibuf3d[JONLIB_RING_SLOTS];
     size_t ibuf3dCap[JONLIB_RING_SLOTS];
     size_t ibuf3dOff[JONLIB_RING_SLOTS];
+
+    size_t stagedVStart;
+    size_t stagedIStart;
+    uint32_t stagedVertCount;
+    uint32_t stagedIndexCount;
+    JonlibDrawCmd *stagedCmds;
+    size_t stagedCmdLen;
+    size_t stagedCmdCap;
+
+    BOOL cam2dActive;
+    float cam2dTargetX;
+    float cam2dTargetY;
+    float cam2dOffsetX;
+    float cam2dOffsetY;
+    float cam2dZoom;
+    float cam2dSin;
+    float cam2dCos;
 
     JonlibTexSlot *texSlots;
     size_t texLen;
@@ -322,6 +341,8 @@ typedef struct JonlibTexSlot {
     }
     free(texFree);
     texFree = NULL;
+    free(stagedCmds);
+    stagedCmds = NULL;
 }
 
 @end
@@ -583,7 +604,9 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
     ctx->texSlots = calloc(ctx->texCap, sizeof(JonlibTexSlot));
     ctx->texFreeCap = JONLIB_TEX_INIT_CAP;
     ctx->texFree = calloc(ctx->texFreeCap, sizeof(uint32_t));
-    if (ctx->texSlots == NULL || ctx->texFree == NULL) {
+    ctx->stagedCmdCap = 256u;
+    ctx->stagedCmds = calloc(ctx->stagedCmdCap, sizeof(JonlibDrawCmd));
+    if (ctx->texSlots == NULL || ctx->texFree == NULL || ctx->stagedCmds == NULL) {
         return NO;
     }
     return YES;
@@ -784,7 +807,9 @@ void jonlib_mac_destroy(uint64_t handle) {
         ctx->whiteTex = nil;
         for (int i = 0; i < JONLIB_RING_SLOTS; i++) {
             ctx->vbuf[i] = nil;
+            ctx->vbufPtr[i] = NULL;
             ctx->ibuf[i] = nil;
+            ctx->ibufPtr[i] = NULL;
             ctx->vbuf3d[i] = nil;
             ctx->ibuf3d[i] = nil;
         }
@@ -971,6 +996,15 @@ int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
         if (ctx->frameOpen && !ctx->hasSubmitted && ctx->currentCmdBuf == nil) {
+            uint32_t slot = ctx->ringIndex;
+            ctx->vbufOff[slot] = 0u;
+            ctx->ibufOff[slot] = 0u;
+            ctx->stagedVStart = 0u;
+            ctx->stagedIStart = 0u;
+            ctx->stagedVertCount = 0u;
+            ctx->stagedIndexCount = 0u;
+            ctx->stagedCmdLen = 0u;
+            ctx->cam2dActive = NO;
             ctx->clearColor = MTLClearColorMake(
                 (double)r / 255.0,
                 (double)g / 255.0,
@@ -997,6 +1031,12 @@ int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
         ctx->ibufOff[slot] = 0u;
         ctx->vbuf3dOff[slot] = 0u;
         ctx->ibuf3dOff[slot] = 0u;
+        ctx->stagedVStart = 0u;
+        ctx->stagedIStart = 0u;
+        ctx->stagedVertCount = 0u;
+        ctx->stagedIndexCount = 0u;
+        ctx->stagedCmdLen = 0u;
+        ctx->cam2dActive = NO;
         ctx->clearColor = MTLClearColorMake(
             (double)r / 255.0,
             (double)g / 255.0,
@@ -1015,9 +1055,55 @@ static size_t align16(size_t n) {
     return (n + 15u) & ~((size_t)15u);
 }
 
+static BOOL grow_ring_buffer(
+    id<MTLDevice> device,
+    id<MTLBuffer> __strong *buf,
+    uint8_t **ptr_out,
+    size_t *cap,
+    size_t copy_len,
+    size_t required_total,
+    JonlibMacCtx *ctx
+) {
+    @autoreleasepool {
+        // Wait for prior GPU work using this slot before reallocating a larger buffer.
+        if (ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        }
+        if (ctx->lastSubmittedCmdBuf != nil) {
+            [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+            ctx->lastSubmittedCmdBuf = nil;
+        }
+        size_t nextCap = (*cap == 0u) ? 65536u : *cap;
+        while (nextCap < required_total) {
+            if (nextCap > SIZE_MAX / 2u) {
+                nextCap = required_total;
+                break;
+            }
+            nextCap *= 2u;
+        }
+        id<MTLBuffer> nb = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
+        if (nb == nil) {
+            return NO;
+        }
+        uint8_t *newPtr = (uint8_t *)nb.contents;
+        if (*buf != nil && copy_len > 0u) {
+            memcpy(newPtr, (*buf).contents, copy_len);
+        }
+        *buf = nb;
+        if (ptr_out != NULL) {
+            *ptr_out = newPtr;
+        }
+        *cap = nextCap;
+        return YES;
+    }
+}
+
 static BOOL ensure_ring_space(
     id<MTLDevice> device,
     id<MTLBuffer> __strong *buf,
+    uint8_t **ptr_out,
     size_t *cap,
     size_t *off,
     size_t needed,
@@ -1025,38 +1111,350 @@ static BOOL ensure_ring_space(
     JonlibMacCtx *ctx
 ) {
     size_t start = align16(*off);
-    if (*buf != nil && start + needed <= *cap) {
-        *out_offset = start;
-        *off = start + needed;
-        return YES;
-    }
-    // Wait for prior GPU work using this slot before reallocating a larger buffer.
-    if (ctx->currentCmdBuf != nil) {
-        [ctx->currentCmdBuf commit];
-        [ctx->currentCmdBuf waitUntilCompleted];
-        ctx->currentCmdBuf = nil;
-    }
-    if (ctx->lastSubmittedCmdBuf != nil) {
-        [ctx->lastSubmittedCmdBuf waitUntilCompleted];
-        ctx->lastSubmittedCmdBuf = nil;
-    }
-    size_t total = start + needed;
-    size_t nextCap = (*cap == 0u) ? 8192u : *cap;
-    while (nextCap < total) {
-        nextCap *= 2u;
-    }
-    id<MTLBuffer> nb = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
-    if (nb == nil) {
+    if (needed > SIZE_MAX - start) {
         return NO;
     }
-    if (*buf != nil && *off > 0u) {
-        memcpy(nb.contents, (*buf).contents, *off);
+    size_t total = start + needed;
+    if (*buf != nil && total <= *cap) {
+        *out_offset = start;
+        *off = total;
+        return YES;
     }
-    *buf = nb;
-    *cap = nextCap;
+    if (!grow_ring_buffer(device, buf, ptr_out, cap, *off, total, ctx)) {
+        return NO;
+    }
     *out_offset = start;
-    *off = start + needed;
+    *off = total;
     return YES;
+}
+
+static inline JonlibVertex2D apply_cam2d(const JonlibMacCtx *ctx, JonlibVertex2D v) {
+    float dx = (v.px - ctx->cam2dTargetX) * ctx->cam2dZoom;
+    float dy = (v.py - ctx->cam2dTargetY) * ctx->cam2dZoom;
+    v.px = dx * ctx->cam2dCos - dy * ctx->cam2dSin + ctx->cam2dOffsetX;
+    v.py = dx * ctx->cam2dSin + dy * ctx->cam2dCos + ctx->cam2dOffsetY;
+    return v;
+}
+
+static inline BOOL append_staged_cmd(
+    JonlibMacCtx *ctx,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    uint32_t added_indices
+) {
+    if (added_indices == 0u) {
+        return YES;
+    }
+    if (ctx->stagedCmdLen > 0u) {
+        JonlibDrawCmd *last = &ctx->stagedCmds[ctx->stagedCmdLen - 1u];
+        if (last->tex_slot == tex_slot && last->tex_gen == tex_gen) {
+            last->index_count += added_indices;
+            return YES;
+        }
+    }
+    if (ctx->stagedCmdLen >= ctx->stagedCmdCap) {
+        size_t newCap = (ctx->stagedCmdCap == 0u) ? 256u : ctx->stagedCmdCap * 2u;
+        JonlibDrawCmd *next = realloc(ctx->stagedCmds, newCap * sizeof(JonlibDrawCmd));
+        if (next == NULL) {
+            return NO;
+        }
+        ctx->stagedCmds = next;
+        ctx->stagedCmdCap = newCap;
+    }
+    JonlibDrawCmd cmd = {
+        .first_index = ctx->stagedIndexCount - added_indices,
+        .index_count = added_indices,
+        .tex_slot = tex_slot,
+        .tex_gen = tex_gen,
+    };
+    ctx->stagedCmds[ctx->stagedCmdLen] = cmd;
+    ctx->stagedCmdLen += 1u;
+    return YES;
+}
+
+static inline BOOL ensure_staged_2d_space(
+    JonlibMacCtx *ctx,
+    uint32_t slot,
+    size_t vbytes,
+    size_t ibytes
+) {
+    if (ctx->stagedVertCount == 0u) {
+        ctx->vbufOff[slot] = align16(ctx->vbufOff[slot]);
+        ctx->ibufOff[slot] = align16(ctx->ibufOff[slot]);
+        ctx->stagedVStart = ctx->vbufOff[slot];
+        ctx->stagedIStart = ctx->ibufOff[slot];
+    }
+    size_t voff = ctx->vbufOff[slot];
+    size_t ioff = ctx->ibufOff[slot];
+    if (vbytes > SIZE_MAX - voff || ibytes > SIZE_MAX - ioff) {
+        return NO;
+    }
+    if (__builtin_expect(ctx->vbufPtr[slot] == NULL || voff + vbytes > ctx->vbufCap[slot], 0)) {
+        if (!grow_ring_buffer(ctx->device, &ctx->vbuf[slot], &ctx->vbufPtr[slot], &ctx->vbufCap[slot], voff, voff + vbytes, ctx)) {
+            return NO;
+        }
+    }
+    if (__builtin_expect(ctx->ibufPtr[slot] == NULL || ioff + ibytes > ctx->ibufCap[slot], 0)) {
+        if (!grow_ring_buffer(ctx->device, &ctx->ibuf[slot], &ctx->ibufPtr[slot], &ctx->ibufCap[slot], ioff, ioff + ibytes, ctx)) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+void jonlib_mac_set_camera_2d(
+    uint64_t handle,
+    float target_x,
+    float target_y,
+    float offset_x,
+    float offset_y,
+    float zoom,
+    float rot_sin,
+    float rot_cos
+) {
+    if (handle == 0u) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    ctx->cam2dActive = YES;
+    ctx->cam2dTargetX = target_x;
+    ctx->cam2dTargetY = target_y;
+    ctx->cam2dOffsetX = offset_x;
+    ctx->cam2dOffsetY = offset_y;
+    ctx->cam2dZoom = zoom;
+    ctx->cam2dSin = rot_sin;
+    ctx->cam2dCos = rot_cos;
+}
+
+void jonlib_mac_clear_camera_2d(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    ctx->cam2dActive = NO;
+}
+
+void jonlib_mac_clear_2d(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    uint32_t slot = ctx->ringIndex;
+    ctx->vbufOff[slot] = ctx->stagedVStart;
+    ctx->ibufOff[slot] = ctx->stagedIStart;
+    ctx->stagedVertCount = 0u;
+    ctx->stagedIndexCount = 0u;
+    ctx->stagedCmdLen = 0u;
+    ctx->cam2dActive = NO;
+}
+
+int32_t jonlib_mac_push_triangle_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u || v0 == NULL || v1 == NULL || v2 == NULL) {
+        return 0;
+    }
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if (UINT32_MAX - ctx->stagedVertCount < 3u || UINT32_MAX - ctx->stagedIndexCount < 3u) {
+        return 0;
+    }
+    uint32_t slot = ctx->ringIndex;
+    const size_t vbytes = 3u * sizeof(JonlibVertex2D);
+    const size_t ibytes = 3u * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        dstV[0] = apply_cam2d(ctx, *v0);
+        dstV[1] = apply_cam2d(ctx, *v1);
+        dstV[2] = apply_cam2d(ctx, *v2);
+    } else {
+        dstV[0] = *v0;
+        dstV[1] = *v1;
+        dstV[2] = *v2;
+    }
+    uint32_t base = ctx->stagedVertCount;
+    dstI[0] = base;
+    dstI[1] = base + 1u;
+    dstI[2] = base + 2u;
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + 3u;
+    ctx->stagedIndexCount += 3u;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, 3u) ? 1 : 0;
+}
+
+int32_t jonlib_mac_push_quad_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    const JonlibVertex2D *v3,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u || v0 == NULL || v1 == NULL || v2 == NULL || v3 == NULL) {
+        return 0;
+    }
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if (UINT32_MAX - ctx->stagedVertCount < 4u || UINT32_MAX - ctx->stagedIndexCount < 6u) {
+        return 0;
+    }
+    uint32_t slot = ctx->ringIndex;
+    const size_t vbytes = 4u * sizeof(JonlibVertex2D);
+    const size_t ibytes = 6u * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        dstV[0] = apply_cam2d(ctx, *v0);
+        dstV[1] = apply_cam2d(ctx, *v1);
+        dstV[2] = apply_cam2d(ctx, *v2);
+        dstV[3] = apply_cam2d(ctx, *v3);
+    } else {
+        dstV[0] = *v0;
+        dstV[1] = *v1;
+        dstV[2] = *v2;
+        dstV[3] = *v3;
+    }
+    uint32_t base = ctx->stagedVertCount;
+    dstI[0] = base;
+    dstI[1] = base + 1u;
+    dstI[2] = base + 2u;
+    dstI[3] = base;
+    dstI[4] = base + 2u;
+    dstI[5] = base + 3u;
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + 4u;
+    ctx->stagedIndexCount += 6u;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, 6u) ? 1 : 0;
+}
+
+int32_t jonlib_mac_push_mesh_2d(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u) {
+        return 0;
+    }
+    if (vert_count == 0u || index_count < 3u || (index_count % 3u) != 0u) {
+        return 1;
+    }
+    if (verts == NULL || indices == NULL) {
+        return 0;
+    }
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if (vert_count > (size_t)(UINT32_MAX - ctx->stagedVertCount) ||
+        index_count > (size_t)(UINT32_MAX - ctx->stagedIndexCount)) {
+        return 0;
+    }
+    for (size_t k = 0u; k < index_count; k++) {
+        if ((size_t)indices[k] >= vert_count) {
+            return 1;
+        }
+    }
+    uint32_t slot = ctx->ringIndex;
+    size_t vbytes = vert_count * sizeof(JonlibVertex2D);
+    size_t ibytes = index_count * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        for (size_t i = 0u; i < vert_count; i++) {
+            dstV[i] = apply_cam2d(ctx, verts[i]);
+        }
+    } else {
+        memcpy(dstV, verts, vbytes);
+    }
+    uint32_t base = ctx->stagedVertCount;
+    for (size_t k = 0u; k < index_count; k++) {
+        dstI[k] = base + indices[k];
+    }
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + (uint32_t)vert_count;
+    ctx->stagedIndexCount += (uint32_t)index_count;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, (uint32_t)index_count) ? 1 : 0;
+}
+
+int32_t jonlib_mac_flush_2d(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if (ctx->stagedIndexCount == 0u || ctx->stagedCmdLen == 0u) {
+        return 1;
+    }
+    @autoreleasepool {
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) {
+            return 0;
+        }
+        uint32_t slot = ctx->ringIndex;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = ctx->pendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = ctx->clearColor;
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = ctx->pendingDepthClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:ctx->pipeline];
+        [enc setDepthStencilState:ctx->depthState2d];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setVertexBuffer:ctx->vbuf[slot] offset:ctx->stagedVStart atIndex:0];
+        JonlibUniforms u = {
+            .viewport_w = (float)(ctx->width > 0u ? ctx->width : 1u),
+            .viewport_h = (float)(ctx->height > 0u ? ctx->height : 1u),
+            .pad0 = 0.0f,
+            .pad1 = 0.0f,
+        };
+        [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+
+        for (size_t i = 0u; i < ctx->stagedCmdLen; i++) {
+            JonlibDrawCmd cmd = ctx->stagedCmds[i];
+            if (cmd.index_count == 0u) {
+                continue;
+            }
+            if ((size_t)cmd.first_index > (size_t)ctx->stagedIndexCount ||
+                (size_t)cmd.index_count > (size_t)ctx->stagedIndexCount - (size_t)cmd.first_index) {
+                continue;
+            }
+            id<MTLTexture> tex = lookup_texture(ctx, cmd.tex_slot, cmd.tex_gen);
+            [enc setFragmentTexture:tex atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:cmd.index_count
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:ctx->ibuf[slot]
+                     indexBufferOffset:ctx->stagedIStart + (size_t)cmd.first_index * sizeof(uint32_t)];
+        }
+        [enc endEncoding];
+        ctx->stagedVertCount = 0u;
+        ctx->stagedIndexCount = 0u;
+        ctx->stagedCmdLen = 0u;
+        ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
+        ctx->hasSubmitted = YES;
+        return 1;
+    }
 }
 
 int32_t jonlib_mac_submit_batch(
@@ -1089,10 +1487,10 @@ int32_t jonlib_mac_submit_batch(
         size_t ibytes = index_count * sizeof(uint32_t);
         size_t voff = 0u;
         size_t ioff = 0u;
-        if (!ensure_ring_space(ctx->device, &ctx->vbuf[slot], &ctx->vbufCap[slot], &ctx->vbufOff[slot], vbytes, &voff, ctx)) {
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf[slot], &ctx->vbufPtr[slot], &ctx->vbufCap[slot], &ctx->vbufOff[slot], vbytes, &voff, ctx)) {
             return 0;
         }
-        if (!ensure_ring_space(ctx->device, &ctx->ibuf[slot], &ctx->ibufCap[slot], &ctx->ibufOff[slot], ibytes, &ioff, ctx)) {
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf[slot], &ctx->ibufPtr[slot], &ctx->ibufCap[slot], &ctx->ibufOff[slot], ibytes, &ioff, ctx)) {
             return 0;
         }
         memcpy((uint8_t *)ctx->vbuf[slot].contents + voff, verts, vbytes);
@@ -1162,6 +1560,7 @@ int32_t jonlib_mac_submit_batch_3d(
     if (handle == 0u) {
         return 0;
     }
+    (void)jonlib_mac_flush_2d(handle);
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) {
         return 1;
     }
@@ -1180,10 +1579,10 @@ int32_t jonlib_mac_submit_batch_3d(
         size_t ibytes = index_count * sizeof(uint32_t);
         size_t voff = 0u;
         size_t ioff = 0u;
-        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) {
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) {
             return 0;
         }
-        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) {
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) {
             return 0;
         }
         memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
@@ -1238,6 +1637,7 @@ int32_t jonlib_mac_end_frame(uint64_t handle) {
     if (handle == 0u) {
         return 0;
     }
+    (void)jonlib_mac_flush_2d(handle);
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
         if (ctx->pendingClear || !ctx->hasSubmitted) {
