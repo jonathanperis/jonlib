@@ -1006,3 +1006,44 @@ test "property: 3D near-plane clipping handles arbitrary vertices without trappi
     }
     assert fb.depth.len() == 24u64 * 18u64
 }
+
+test "color_from_hsv covers primary hues, wrap-around, and grayscale" {
+    assert color_from_hsv(0.0f32, 1.0f32, 1.0f32) == Rgba.rgb(255u8, 0u8, 0u8)
+    assert color_from_hsv(120.0f32, 1.0f32, 1.0f32) == Rgba.rgb(0u8, 255u8, 0u8)
+    assert color_from_hsv(240.0f32, 1.0f32, 1.0f32) == Rgba.rgb(0u8, 0u8, 255u8)
+    assert color_from_hsv(-120.0f32, 1.0f32, 1.0f32) == Rgba.rgb(0u8, 0u8, 255u8)
+    assert color_from_hsv(720.0f32, 1.0f32, 1.0f32) == Rgba.rgb(255u8, 0u8, 0u8)
+    assert color_from_hsv(180.0f32, 0.0f32, 0.5f32) == Rgba.rgb(128u8, 128u8, 128u8)
+}
+
+test "get_screen_to_world_ray and check_collision_ray_box pick centered cube and miss corners" {
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let cube = math.Aabb.new(
+        math.Vec3.new(-0.5f32, -0.5f32, -0.5f32),
+        math.Vec3.new(0.5f32, 0.5f32, 0.5f32),
+    )
+    let .Some(center_ray) = get_screen_to_world_ray(math.Vec2.new(400.0f32, 300.0f32), cam, 800u32, 600u32) else {
+        assert false
+        return
+    }
+    let .Some(t) = check_collision_ray_box(center_ray, cube) else {
+        assert false
+        return
+    }
+    assert t > 4.0f32 && t < 5.0f32
+
+    let .Some(corner_ray) = get_screen_to_world_ray(math.Vec2.new(4.0f32, 4.0f32), cam, 800u32, 600u32) else {
+        assert false
+        return
+    }
+    assert check_collision_ray_box(corner_ray, cube) == .None
+    assert get_screen_to_world_ray(math.Vec2.ZERO, cam, 0u32, 600u32) == .None
+}

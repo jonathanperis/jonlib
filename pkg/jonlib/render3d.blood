@@ -82,6 +82,29 @@ pub fn get_world_to_screen_3d(pos: math.Vec3, cam: Camera3D, width: u32, height:
     }
 }
 
+/// Unprojects a screen pixel position into a world-space ray under the camera's ZO `[0, 1]` frustum.
+pub fn Camera3D.screen_to_world_ray(cam: Camera3D, screen_pos: math.Vec2, width: u32, height: u32) -> Option<math.Ray> {
+    if width == 0u32 || height == 0u32 { return .None }
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let ndc_x = (screen_pos.x / w) * 2.0f32 - 1.0f32
+    let ndc_y = 1.0f32 - (screen_pos.y / h) * 2.0f32
+    let .Some(inv_vp) = cam.view_projection(w / h).try_inverse() else { return .None }
+    let near_h = inv_vp.mul_vec4(math.Vec4.new(ndc_x, ndc_y, 0.0f32, 1.0f32))
+    let far_h = inv_vp.mul_vec4(math.Vec4.new(ndc_x, ndc_y, 1.0f32, 1.0f32))
+    if std.f32.abs(near_h.w) < 1e-6f32 || std.f32.abs(far_h.w) < 1e-6f32 { return .None }
+    let near_p = math.Vec3.new(near_h.x / near_h.w, near_h.y / near_h.w, near_h.z / near_h.w)
+    let far_p = math.Vec3.new(far_h.x / far_h.w, far_h.y / far_h.w, far_h.z / far_h.w)
+    let dir = far_p.sub(near_p).normalize_or_zero()
+    let ray = math.Ray.new(near_p, dir)
+    if !ray.is_finite() || dir.length_sq() < 1e-6f32 { return .None }
+    .Some(ray)
+}
+
+pub fn get_screen_to_world_ray(screen_pos: math.Vec2, cam: Camera3D, width: u32, height: u32) -> Option<math.Ray> {
+    cam.screen_to_world_ray(screen_pos, width, height)
+}
+
 /// Directional Lambertian light + ambient term. `dir` points from surface toward the light.
 @repr(C)
 @derive(Copy, Eq)
@@ -904,4 +927,9 @@ pub fn check_collision_box_sphere(box: math.Aabb, center: math.Vec3, radius: f32
     let dy = center.y - cy
     let dz = center.z - cz
     dx * dx + dy * dy + dz * dz <= radius * radius
+}
+
+pub fn check_collision_ray_box(ray: math.Ray, box: math.Aabb) -> Option<f32> {
+    if box.is_empty() { return .None }
+    ray.intersect_aabb(box)
 }

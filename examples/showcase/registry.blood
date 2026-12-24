@@ -1,0 +1,216 @@
+namespace showcase
+
+pub const SCENE_COUNT: u32 = 20u32
+
+pub fn scene_name(idx: u32) -> str {
+    match idx % SCENE_COUNT {
+        0u32 => "textures_bunnymark",
+        1u32 => "shapes_starfield_effect",
+        2u32 => "shapes_simple_particles",
+        3u32 => "shapes_hilbert_curve",
+        4u32 => "shapes_recursive_tree",
+        5u32 => "shapes_kaleidoscope",
+        6u32 => "core_2d_camera",
+        7u32 => "core_2d_camera_mouse_zoom",
+        8u32 => "core_2d_camera_platformer",
+        9u32 => "shapes_splines_drawing",
+        10u32 => "shapes_top_down_lights",
+        11u32 => "textures_cellular_automata",
+        12u32 => "textures_srcrec_dstrec",
+        13u32 => "models_geometric_shapes",
+        14u32 => "models_box_collisions",
+        15u32 => "models_cubicmap_rendering",
+        16u32 => "core_3d_picking",
+        17u32 => "text_font_loading",
+        18u32 => "audio_sound_multi",
+        _ => "audio_spectrum_visualizer",
+    }
+}
+
+pub fn scene_index_from_name(name: str) -> Option<u32> {
+    for i in 0u32..SCENE_COUNT {
+        if scene_name(i) == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub struct ShowcaseState {
+    pub scene_idx: u32
+    pub time: f32
+    pub frame: u64
+    pub bunnies: BunnyMarkState
+    pub stars: StarfieldState
+    pub particles: ParticleState
+    pub automata: AutomataState
+    pub spectrum: SpectrumState
+    pub ttf_atlas: Option<jonlib.FontAtlas>
+    pub bunny_tex: jonlib.TextureId
+    pub sprite_tex: jonlib.TextureId
+    pub sfx_id: jonlib.SoundId
+    pub last_voices: u32
+    pub cursor: math.Vec2
+}
+
+pub fn ShowcaseState.new(
+    initial_scene: u32,
+    initial_bunnies: u64,
+    w: f32,
+    h: f32,
+) -> ShowcaseState needs { jonlib.Draw, jonlib.Audio } {
+    let bunny_tex = jonlib.load_texture_from_image(make_bunny_image())
+    let sprite_tex = jonlib.load_texture_from_image(
+        jonlib.gen_image_checked(32u32, 32u32, 8u32, 8u32, jonlib.RAYWHITE, jonlib.SKYBLUE),
+    )
+    let ttf_bytes = build_showcase_ttf()
+    let cps: [u32; 8] = [32u32, 65u32, 66u32, 73u32, 74u32, 76u32, 78u32, 79u32]
+    let atlas_opt: Option<jonlib.FontAtlas> = try {
+        let a = jonlib.build_font_atlas(ttf_bytes, if w >= 400.0f32 { 72.0f32 } else { 20.0f32 }, cps)?
+        let _ = a.upload()
+        .Some(a)
+    } catch {
+        jonlib.TtfError.Truncated | jonlib.TtfError.BadMagic | jonlib.TtfError.MissingTable | jonlib.TtfError.UnsupportedFormat | jonlib.TtfError.InvalidGlyph | jonlib.TtfError.AtlasFull => .None,
+    }
+    let sfx_id = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.25f32, 0.14f32))
+    let spec = SpectrumState.new(48000u32)
+    spec.step()
+    ShowcaseState {
+        scene_idx: initial_scene % SCENE_COUNT,
+        time: 0.0f32,
+        frame: 0u64,
+        bunnies: BunnyMarkState.new(initial_bunnies, w, h, 42u64),
+        stars: StarfieldState.new(101u64),
+        particles: ParticleState.new(w, h, 202u64),
+        automata: AutomataState.new(0u32),
+        spectrum: spec,
+        ttf_atlas: atlas_opt,
+        bunny_tex,
+        sprite_tex,
+        sfx_id,
+        last_voices: 0u32,
+        cursor: math.Vec2.new(w * 0.5f32, h * 0.5f32),
+    }
+}
+
+pub fn ShowcaseState.cleanup(mut s: ShowcaseState) needs { jonlib.Draw, jonlib.Audio } {
+    s.automata.unload()
+    match s.ttf_atlas {
+        .Some(a) => {
+            if !a.texture.is_none() {
+                let _ = jonlib.unload_texture(a.texture)
+            }
+        }
+        .None => {}
+    }
+    s.ttf_atlas = .None
+    if !s.bunny_tex.is_none() {
+        let _ = jonlib.unload_texture(s.bunny_tex)
+        s.bunny_tex = jonlib.TextureId.NONE
+    }
+    if !s.sprite_tex.is_none() {
+        let _ = jonlib.unload_texture(s.sprite_tex)
+        s.sprite_tex = jonlib.TextureId.NONE
+    }
+    if !s.sfx_id.is_none() {
+        let _ = jonlib.unload_sound(s.sfx_id)
+        s.sfx_id = jonlib.SoundId.NONE
+    }
+}
+
+pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interactive: bool) needs { jonlib.Input, jonlib.Audio } {
+    let clamped_dt = if dt > 0.0f32 && dt < 0.1f32 { dt } else { 0.016f32 }
+    s.time = s.time + clamped_dt
+    s.frame = s.frame + 1u64
+    if interactive {
+        if jonlib.is_key_pressed(.Right) || jonlib.is_key_pressed(.Tab) {
+            s.scene_idx = (s.scene_idx + 1u32) % SCENE_COUNT
+        }
+        if jonlib.is_key_pressed(.Left) {
+            s.scene_idx = (s.scene_idx + SCENE_COUNT - 1u32) % SCENE_COUNT
+        }
+        if s.scene_idx == 0u32 {
+            if jonlib.is_key_down(.Up) || jonlib.is_mouse_button_down(.Left) {
+                let mp = jonlib.get_mouse_position()
+                s.bunnies.spawn(200u64, mp.x, mp.y)
+            }
+            if jonlib.is_key_pressed(.Down) {
+                s.bunnies.clear()
+                s.bunnies.spawn(500u64, w * 0.5f32, h * 0.5f32)
+            }
+        }
+        if s.scene_idx == 16u32 {
+            s.cursor = jonlib.get_mouse_position()
+        }
+        if s.scene_idx == 18u32 && jonlib.is_key_pressed(.Space) {
+            for k in 0..8 {
+                let pitch = 0.75f32 + k.to_f32() * 0.12f32
+                let pan = -0.8f32 + k.to_f32() * 0.22f32
+                let _ = jonlib.play_sound_ex(s.sfx_id, 0.45f32, pan, pitch, false)
+            }
+        }
+    } else if s.scene_idx == 16u32 {
+        s.cursor = math.Vec2.new(
+            w * (0.5f32 + 0.22f32 * std.f32.sin(s.time * 1.1f32)),
+            h * (0.5f32 + 0.18f32 * std.f32.cos(s.time * 0.8f32)),
+        )
+    }
+
+    match s.scene_idx {
+        0u32 => s.bunnies.step(clamped_dt, w, h),
+        1u32 => s.stars.step(clamped_dt),
+        2u32 => s.particles.step(clamped_dt, w * 0.5f32, h * 0.52f32),
+        11u32 => s.automata.step_rows(2u32),
+        18u32 => {
+            if !interactive && (s.frame % 6u64) == 1u64 {
+                let _ = jonlib.play_sound_ex(s.sfx_id, 0.25f32, 0.0f32, 1.0f32 + (s.frame % 7u64).to_f32() * 0.1f32, false)
+            }
+            s.last_voices = jonlib.active_voices()
+        }
+        19u32 => s.spectrum.step(),
+        _ => {}
+    }
+}
+
+pub fn ShowcaseState.render(mut s: ShowcaseState, width: u32, height: u32, show_hud: bool) needs { jonlib.Draw, jonlib.Draw3D } {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    match s.scene_idx {
+        0u32 => {
+            jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
+            s.bunnies.render_bulk(s.bunny_tex)
+        }
+        1u32 => s.stars.render(w, h),
+        2u32 => s.particles.render(),
+        3u32 => render_hilbert_curve(w, h, s.time),
+        4u32 => render_recursive_tree(w, h, s.time),
+        5u32 => render_kaleidoscope(w, h, s.time),
+        6u32 => render_core_2d_camera(w, h, s.time),
+        7u32 => render_core_2d_camera_mouse_zoom(w, h, s.time),
+        8u32 => render_core_2d_camera_platformer(w, h, s.time),
+        9u32 => render_splines_drawing(w, h, s.time),
+        10u32 => render_top_down_lights(w, h, s.time),
+        11u32 => s.automata.upload_and_draw(w, h),
+        12u32 => render_srcrec_composite_transforms(s.sprite_tex, w, h, s.time),
+        13u32 => render_geometric_shapes(s.sprite_tex, width, height, s.time),
+        14u32 => render_box_collisions(s.time),
+        15u32 => render_cubicmap(s.time),
+        16u32 => render_3d_picking(width, height, s.time, s.cursor),
+        17u32 => render_font_loading(s.ttf_atlas, w, h, s.time),
+        18u32 => render_audio_multi(w, h, s.last_voices, s.time),
+        _ => s.spectrum.render(w, h),
+    }
+
+    if show_hud && width >= 400u32 {
+        let name = scene_name(s.scene_idx)
+        let bar_h = 34
+        jonlib.draw_rectangle(0, 0, width.to_i32(), bar_h, jonlib.Rgba.new(8u8, 10u8, 18u8, 195u8))
+        jonlib.draw_rectangle_lines(0, 0, width.to_i32(), bar_h, jonlib.SKYBLUE.fade(0.55f32))
+        let label = if s.scene_idx == 0u32 {
+            "[${s.scene_idx + 1u32}/${SCENE_COUNT}] ${name} (${s.bunnies.bunnies.len()} bunnies)"
+        } else {
+            "[${s.scene_idx + 1u32}/${SCENE_COUNT}] ${name}"
+        }
+        jonlib.draw_text(label, 12, 9, 16, jonlib.RAYWHITE)
+    }
+}

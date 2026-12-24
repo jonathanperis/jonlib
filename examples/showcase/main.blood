@@ -1,0 +1,194 @@
+namespace showcase
+
+priv fn parse_u64_ascii(s: str) -> u64 {
+    let bytes: [u8] = s
+    if bytes.len() == 0u64 { return 0u64 }
+    let acc: u64 = 0u64
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 { return 0u64 }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn top_up_audio(target_q: u32) needs { jonlib_mac.AudioControl } {
+    let cur_q = jonlib_mac.queued_frames()
+    if cur_q < target_q {
+        let _ = jonlib_mac.pump_audio((target_q - cur_q).to_u64())
+    }
+}
+
+priv fn write_png_file(path: str, img: image.Image) -> u64 needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    let png = jonlib.image_encode_png(img)?
+    std.sys.Fs.write_atomic(path, png)?
+    png.len()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    // 1. Throughput benchmark mode (Metal Offscreen + std.perf.now_ns).
+    if std.sys.Env.var_non_empty("JONLIB_BENCH_BUNNIES") is .Some(raw_n) {
+        let count = std.num.max(parse_u64_ascii(raw_n), 100u64)
+        let bench = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(800u32, 600u32) } {
+            let tex = jonlib.load_texture_from_image(make_bunny_image())
+            let state = BunnyMarkState.new(count, 800.0f32, 600.0f32, 42u64)
+            // Warmup frame
+            jonlib.clear_background(jonlib.SLATE)
+            state.render_bulk(tex)
+            jonlib_mac.Offscreen.present()
+
+            let t0 = std.perf.now_ns()
+            for _i in 0..10u64 {
+                state.step(0.016f32, 800.0f32, 600.0f32)
+            }
+            let t1 = std.perf.now_ns()
+
+            let p0 = std.perf.now_ns()
+            for _i in 0..5u64 {
+                jonlib.clear_background(jonlib.SLATE)
+                state.render_per_quad(tex)
+                jonlib_mac.Offscreen.present()
+            }
+            let p1 = std.perf.now_ns()
+
+            let b0 = std.perf.now_ns()
+            for _i in 0..5u64 {
+                jonlib.clear_background(jonlib.SLATE)
+                state.render_bulk(tex)
+                jonlib_mac.Offscreen.present()
+            }
+            let b1 = std.perf.now_ns()
+            let _ = jonlib.unload_texture(tex)
+            (t1 - t0, p1 - p0, b1 - b0, count)
+        }
+        let step_ms = bench.0.to_f64() / 10000000.0
+        let per_quad_ms = bench.1.to_f64() / 5000000.0
+        let bulk_ms = bench.2.to_f64() / 5000000.0
+        let bulk_fps = if bulk_ms > 0.0 { 1000.0 / bulk_ms } else { 0.0 }
+        try {
+            std.sys.Stdio.write_out(
+                "bunnymark (${bench.3} bunnies, ${bench.3 * 4u64} verts): step=${step_ms}ms per_quad=${per_quad_ms}ms bulk=${bulk_ms}ms (${bulk_fps.to_i32()} fps)\n",
+            )?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+        return 0u8
+    }
+
+    // 2. Snapshot gallery mode (6 iconic 800x600 Metal Offscreen PNGs).
+    if std.sys.Env.var_non_empty("JONLIB_SNAPSHOT_DIR") is .Some(dir) {
+        let snaps = provide {
+            jonlib_mac.MacSys,
+            jonlib_mac.Offscreen(800u32, 600u32),
+            jonlib.Headless.Audio(48000u32),
+            jonlib.Input.Test,
+        } {
+            let s = ShowcaseState.new(0u32, 5000u64, 800.0f32, 600.0f32)
+            for _i in 0..120u64 { s.bunnies.step(0.016f32, 800.0f32, 600.0f32) }
+            s.render(800u32, 600u32, true)
+            let img_bunny = jonlib_mac.Offscreen.snapshot_image()
+
+            s.scene_idx = 3u32
+            s.time = 0.6f32
+            s.render(800u32, 600u32, true)
+            let img_hilbert = jonlib_mac.Offscreen.snapshot_image()
+
+            s.scene_idx = 10u32
+            s.time = 1.1f32
+            s.render(800u32, 600u32, true)
+            let img_lights = jonlib_mac.Offscreen.snapshot_image()
+
+            s.scene_idx = 11u32
+            s.automata.step_rows(72u32)
+            s.render(800u32, 600u32, true)
+            let img_ca = jonlib_mac.Offscreen.snapshot_image()
+
+            s.scene_idx = 15u32
+            s.time = 1.4f32
+            s.render(800u32, 600u32, true)
+            let img_cubic = jonlib_mac.Offscreen.snapshot_image()
+
+            s.scene_idx = 19u32
+            s.spectrum.step()
+            s.render(800u32, 600u32, true)
+            let img_spec = jonlib_mac.Offscreen.snapshot_image()
+
+            s.cleanup()
+            (img_bunny, img_hilbert, img_lights, img_ca, img_cubic, img_spec)
+        }
+        try {
+            let b0 = write_png_file("${dir}/bunnymark.png", snaps.0)?
+            let b1 = write_png_file("${dir}/hilbert_curve.png", snaps.1)?
+            let b2 = write_png_file("${dir}/top_down_lights.png", snaps.2)?
+            let b3 = write_png_file("${dir}/cellular_automata.png", snaps.3)?
+            let b4 = write_png_file("${dir}/cubicmap_3d.png", snaps.4)?
+            let b5 = write_png_file("${dir}/audio_spectrum.png", snaps.5)?
+            std.sys.Stdio.write_out(
+                "showcase snapshots: bunny=${b0}B hilbert=${b1}B lights=${b2}B ca=${b3}B cubic=${b4}B spec=${b5}B -> ${dir}\n",
+            )?
+            return 0u8
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("showcase: PNG encode failed")
+                return 1u8
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("showcase: snapshot write failed")
+                return 1u8
+            }
+        }
+    }
+
+    // 3. Live AppKit + Metal + CoreAudio mode (smoke or interactive).
+    let smoke_frames: u64 = match std.sys.Env.var_non_empty("JONLIB_SMOKE_FRAMES") {
+        .Some(raw) => parse_u64_ascii(raw),
+        .None => 0u64,
+    }
+    let start_scene: u32 = match std.sys.Env.var_non_empty("JONLIB_SCENE") {
+        .Some(name) => scene_index_from_name(name) ?? 0u32,
+        .None => 0u32,
+    }
+    let result = provide {
+        jonlib_mac.MacSys,
+        jonlib_mac.Window("Jonlib Showcase (20 Stress Samples)", 800u32, 600u32),
+        jonlib_mac.CoreAudio(48000u32, false),
+    } {
+        let state = ShowcaseState.new(start_scene, 2000u64, 800.0f32, 600.0f32)
+        let frames: u64 = 0u64
+        while !jonlib.window_should_close() {
+            jonlib_mac.begin_drawing()
+            let dt = jonlib.get_frame_time()
+            let w = jonlib.screen_width()
+            let h = jonlib.screen_height()
+            if smoke_frames > 0u64 {
+                state.scene_idx = (frames.to_u32()) % SCENE_COUNT
+                state.step(dt, w.to_f32(), h.to_f32(), false)
+            } else {
+                state.step(dt, w.to_f32(), h.to_f32(), true)
+            }
+            top_up_audio(3072u32)
+            state.render(w, h, true)
+            jonlib_mac.end_drawing()
+            frames = frames + 1u64
+            if smoke_frames > 0u64 && frames >= smoke_frames {
+                break
+            }
+        }
+        let w = jonlib.screen_width()
+        let h = jonlib.screen_height()
+        let scale = jonlib_mac.backing_scale()
+        let live = jonlib_mac.is_audio_live()
+        state.cleanup()
+        (w, h, scale, frames, live)
+    }
+    if smoke_frames > 0u64 {
+        try {
+            std.sys.Stdio.write_out(
+                "showcase live smoke: ${result.0}x${result.1} scale=${result.2} frames=${result.3} audio_live=${result.4}\n",
+            )?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+    }
+    0u8
+}

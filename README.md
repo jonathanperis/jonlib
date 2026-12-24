@@ -29,10 +29,11 @@ blood run hello_frame.main
 - [examples/hello_frame/](examples/hello_frame/) — minimal runnable software-rendered frame demo
 - [examples/hello_mac/](examples/hello_mac/) — interactive macOS Metal + CoreAudio window demo
 - [examples/star_runner/](examples/star_runner/) — playable 3D+2D+audio mini-game proof with deterministic headless tests
+- [examples/showcase/](examples/showcase/) — 20-scene Raylib stress suite ported from `archive/bend2` (BunnyMark, Hilbert curve, recursive tree, kaleidoscope, 2D cameras/splines/raycast lights, cellular automata GPU texture churn, cubicmap 3D, ray picking, TTF atlas, 32-voice audio saturation, live 16-band DFT spectrum)
 
 ## Platform Notes
 
-- **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner` and `hello_mac` 20-frame live smoke runs exit cleanly with `audio_live=true` and `win.releasedWhenClosed = NO` ARC safety), plus Metal 2D/3D `image.diff` parity and `--asan` coverage.
+- **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner`, `hello_mac`, and 20-scene `showcase` live smoke runs exit cleanly with `audio_live=true` and `win.releasedWhenClosed = NO` ARC safety), plus Metal 2D/3D `image.diff` parity, `--asan` coverage, and `50,000`-bunny benchmark (`0.352 ms` `100%` loop-proved physics step, `13.94 ms` per-quad, `9.17 ms` / `109 fps` bulk `push_mesh` in `--dev`).
 - **Wasm32:** Freestanding zero-import release ThinLTO builds verified in Node `v26.13.1` with Homebrew `clang 23` + `lld 23` (`--opt 3`: `38,177` B raw / `15,803` B gzip; `--opt z`: `31,583` B raw / `14,114` B gzip; `fnv1a=5837910777572736257`).
 - **Linux:** C23 shim implements `__has_include` + ELF `.deplibs`-guarded Wayland, X11, Vulkan probe, PulseAudio, and ALSA paths with graceful headless fallback, compiles cleanly under `-std=c23 -Wall -Wextra -Werror`, and runs native + `--asan` tests on `ubuntu-24.04` in [CI](.github/workflows/ci.yml).
 

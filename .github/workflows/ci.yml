@@ -90,6 +90,8 @@ jobs:
           blood lint pkg/ examples/
           blood test
           blood test --asan pkg/jonlib_mac/
+          blood test --asan examples/showcase/
           blood run hello_frame.main
           blood build hello_mac.main --dev
           blood build star_runner.main --dev
+          blood build showcase.main --dev

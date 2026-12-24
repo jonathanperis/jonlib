@@ -1,0 +1,336 @@
+namespace showcase
+
+// ---------------------------------------------------------------------------
+// Minimal valid multi-glyph TrueType font fixture (pure Blood)
+// Glyphs: .notdef, ' ', 'A', 'B', 'I', 'J', 'L', 'N', 'O'
+// ---------------------------------------------------------------------------
+
+priv fn sfnt_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push((v & 0xFFu16).to_u8())
+}
+
+priv fn sfnt_i16(mut out: Vec<u8>, v: i16) {
+    sfnt_u16(mut out, v.to_u16())
+}
+
+priv fn sfnt_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push((v & 0xFFu32).to_u8())
+}
+
+priv fn sfnt_tag(mut out: Vec<u8>, a: u8, b: u8, c: u8, d: u8) {
+    out.push(a); out.push(b); out.push(c); out.push(d)
+}
+
+priv fn sfnt_pad4(mut out: Vec<u8>) {
+    while (out.len() & 3u64) != 0u64 { out.push(0u8) }
+}
+
+priv fn push_simple_glyph(
+    mut glyf: Vec<u8>,
+    end_pts: [u16],
+    xs: [i16],
+    ys: [i16],
+    on_curve: [bool],
+    xmin: i16,
+    ymin: i16,
+    xmax: i16,
+    ymax: i16,
+) {
+    sfnt_i16(mut glyf, end_pts.len().to_i16())
+    sfnt_i16(mut glyf, xmin); sfnt_i16(mut glyf, ymin)
+    sfnt_i16(mut glyf, xmax); sfnt_i16(mut glyf, ymax)
+    for i in 0..end_pts.len() { sfnt_u16(mut glyf, end_pts[i]) }
+    sfnt_u16(mut glyf, 0u16) // instructionLength
+    for i in 0..on_curve.len() { glyf.push(if on_curve[i] { 0x01u8 } else { 0x00u8 }) }
+    let px: i16 = 0i16
+    for i in 0..xs.len() { sfnt_i16(mut glyf, xs[i] - px); px = xs[i] }
+    let py: i16 = 0i16
+    for i in 0..ys.len() { sfnt_i16(mut glyf, ys[i] - py); py = ys[i] }
+}
+
+priv fn push_rect_glyph(mut glyf: Vec<u8>, x0: i16, y0: i16, x1: i16, y1: i16) {
+    push_simple_glyph(
+        mut glyf,
+        [3u16],
+        [x0, x1, x1, x0],
+        [y0, y0, y1, y1],
+        [true, true, true, true],
+        x0, y0, x1, y1,
+    )
+}
+
+pub fn build_showcase_ttf() -> Vec<u8> {
+    let head: Vec<u8> = []
+    sfnt_u32(mut head, 0x00010000u32); sfnt_u32(mut head, 0x00010000u32)
+    sfnt_u32(mut head, 0u32); sfnt_u32(mut head, 0x5F0F3CF5u32)
+    sfnt_u16(mut head, 0u16); sfnt_u16(mut head, 1000u16)
+    for _i in 0..4 { sfnt_u32(mut head, 0u32) }
+    sfnt_i16(mut head, 0i16); sfnt_i16(mut head, 0i16); sfnt_i16(mut head, 650i16); sfnt_i16(mut head, 700i16)
+    sfnt_u16(mut head, 0u16); sfnt_u16(mut head, 8u16); sfnt_i16(mut head, 2i16)
+    sfnt_i16(mut head, 1i16); sfnt_i16(mut head, 0i16)
+
+    let hhea: Vec<u8> = []
+    sfnt_u32(mut hhea, 0x00010000u32); sfnt_i16(mut hhea, 800i16); sfnt_i16(mut hhea, -200i16); sfnt_i16(mut hhea, 100i16)
+    sfnt_u16(mut hhea, 760u16); for _i in 0..11 { sfnt_u16(mut hhea, 0u16) }; sfnt_u16(mut hhea, 9u16)
+
+    let maxp: Vec<u8> = []
+    sfnt_u32(mut maxp, 0x00010000u32); sfnt_u16(mut maxp, 9u16); for _i in 0..13 { sfnt_u16(mut maxp, 0u16) }
+
+    let hmtx: Vec<u8> = []
+    let advances: [u16; 9] = [500u16, 360u16, 700u16, 680u16, 360u16, 600u16, 580u16, 700u16, 720u16]
+    for i in 0..9u64 { sfnt_u16(mut hmtx, advances[i]); sfnt_i16(mut hmtx, 0i16) }
+
+    // cmap format 4 mapping: ' '(32)->1, 'A'(65)->2, 'B'(66)->3, 'I'(73)->4, 'J'(74)->5, 'L'(76)->6, 'N'(78)->7, 'O'(79)->8
+    let cmap: Vec<u8> = []
+    sfnt_u16(mut cmap, 0u16); sfnt_u16(mut cmap, 1u16)
+    sfnt_u16(mut cmap, 3u16); sfnt_u16(mut cmap, 1u16); sfnt_u32(mut cmap, 12u32)
+    let seg_x2: u16 = 18u16
+    sfnt_u16(mut cmap, 4u16); sfnt_u16(mut cmap, 16u16 + 4u16 * seg_x2); sfnt_u16(mut cmap, 0u16)
+    sfnt_u16(mut cmap, seg_x2); sfnt_u16(mut cmap, 16u16); sfnt_u16(mut cmap, 3u16); sfnt_u16(mut cmap, 2u16)
+    let codes: [u16; 9] = [32u16, 65u16, 66u16, 73u16, 74u16, 76u16, 78u16, 79u16, 0xFFFFu16]
+    let deltas: [i16; 9] = [-31i16, -63i16, -63i16, -69i16, -69i16, -70i16, -71i16, -71i16, 1i16]
+    for i in 0..9u64 { sfnt_u16(mut cmap, codes[i]) }
+    sfnt_u16(mut cmap, 0u16) // reservedPad
+    for i in 0..9u64 { sfnt_u16(mut cmap, codes[i]) }
+    for i in 0..9u64 { sfnt_i16(mut cmap, deltas[i]) }
+    for _i in 0..9u64 { sfnt_u16(mut cmap, 0u16) }
+
+    let glyf: Vec<u8> = []
+    let o0: u32 = glyf.len().to_u32() // .notdef
+    let o1: u32 = glyf.len().to_u32() // ' '
+    let o2: u32 = glyf.len().to_u32() // 'A' with inner hole
+    push_simple_glyph(
+        mut glyf, [3u16, 7u16],
+        [50i16, 650i16, 650i16, 50i16, 200i16, 200i16, 500i16, 500i16],
+        [0i16, 0i16, 700i16, 700i16, 220i16, 540i16, 540i16, 220i16],
+        [true, true, true, true, true, true, true, true],
+        50i16, 0i16, 650i16, 700i16,
+    )
+    let o3: u32 = glyf.len().to_u32() // 'B' (block + 2 holes)
+    push_simple_glyph(
+        mut glyf, [3u16, 7u16, 11u16],
+        [60i16, 600i16, 600i16, 60i16, 200i16, 200i16, 460i16, 460i16, 200i16, 200i16, 460i16, 460i16],
+        [0i16, 0i16, 700i16, 700i16, 110i16, 290i16, 290i16, 110i16, 410i16, 590i16, 590i16, 410i16],
+        [true, true, true, true, true, true, true, true, true, true, true, true],
+        60i16, 0i16, 600i16, 700i16,
+    )
+    let o4: u32 = glyf.len().to_u32() // 'I'
+    push_rect_glyph(mut glyf, 110i16, 0i16, 250i16, 700i16)
+    let o5: u32 = glyf.len().to_u32() // 'J'
+    push_simple_glyph(
+        mut glyf, [5u16],
+        [60i16, 520i16, 520i16, 360i16, 360i16, 60i16],
+        [0i16, 0i16, 700i16, 700i16, 150i16, 150i16],
+        [true, true, true, true, true, true],
+        60i16, 0i16, 520i16, 700i16,
+    )
+    let o6: u32 = glyf.len().to_u32() // 'L'
+    push_simple_glyph(
+        mut glyf, [5u16],
+        [60i16, 500i16, 500i16, 210i16, 210i16, 60i16],
+        [0i16, 0i16, 150i16, 150i16, 700i16, 700i16],
+        [true, true, true, true, true, true],
+        60i16, 0i16, 500i16, 700i16,
+    )
+    let o7: u32 = glyf.len().to_u32() // 'N'
+    push_simple_glyph(
+        mut glyf, [3u16, 7u16],
+        [60i16, 210i16, 210i16, 60i16, 440i16, 590i16, 590i16, 440i16],
+        [0i16, 0i16, 700i16, 700i16, 0i16, 0i16, 700i16, 700i16],
+        [true, true, true, true, true, true, true, true],
+        60i16, 0i16, 590i16, 700i16,
+    )
+    let o8: u32 = glyf.len().to_u32() // 'O' (all off-curve quadratic Bezier outer ring + inner hole)
+    push_simple_glyph(
+        mut glyf, [3u16, 7u16],
+        [40i16, 660i16, 660i16, 40i16, 210i16, 210i16, 490i16, 490i16],
+        [0i16, 0i16, 700i16, 700i16, 170i16, 530i16, 530i16, 170i16],
+        [false, false, false, false, false, false, false, false],
+        40i16, 0i16, 660i16, 700i16,
+    )
+    let o9: u32 = glyf.len().to_u32()
+
+    let loca: Vec<u8> = []
+    sfnt_u32(mut loca, o0); sfnt_u32(mut loca, o1); sfnt_u32(mut loca, o2)
+    sfnt_u32(mut loca, o3); sfnt_u32(mut loca, o4); sfnt_u32(mut loca, o5)
+    sfnt_u32(mut loca, o6); sfnt_u32(mut loca, o7); sfnt_u32(mut loca, o8); sfnt_u32(mut loca, o9)
+
+    let header_len: u32 = 124u32 // 12 + 7 * 16
+    let data: Vec<u8> = []
+    let oc = header_len + data.len().to_u32(); for i in 0..cmap.len() { data.push(cmap[i]) }; sfnt_pad4(mut data)
+    let og = header_len + data.len().to_u32(); for i in 0..glyf.len() { data.push(glyf[i]) }; sfnt_pad4(mut data)
+    let oh = header_len + data.len().to_u32(); for i in 0..head.len() { data.push(head[i]) }; sfnt_pad4(mut data)
+    let ohh = header_len + data.len().to_u32(); for i in 0..hhea.len() { data.push(hhea[i]) }; sfnt_pad4(mut data)
+    let ohm = header_len + data.len().to_u32(); for i in 0..hmtx.len() { data.push(hmtx[i]) }; sfnt_pad4(mut data)
+    let ol = header_len + data.len().to_u32(); for i in 0..loca.len() { data.push(loca[i]) }; sfnt_pad4(mut data)
+    let om = header_len + data.len().to_u32(); for i in 0..maxp.len() { data.push(maxp[i]) }; sfnt_pad4(mut data)
+
+    let out: Vec<u8> = []
+    sfnt_u32(mut out, 0x00010000u32); sfnt_u16(mut out, 7u16)
+    sfnt_u16(mut out, 64u16); sfnt_u16(mut out, 2u16); sfnt_u16(mut out, 48u16)
+    sfnt_tag(mut out, 'c', 'm', 'a', 'p'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, oc); sfnt_u32(mut out, cmap.len().to_u32())
+    sfnt_tag(mut out, 'g', 'l', 'y', 'f'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, og); sfnt_u32(mut out, glyf.len().to_u32())
+    sfnt_tag(mut out, 'h', 'e', 'a', 'd'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, oh); sfnt_u32(mut out, head.len().to_u32())
+    sfnt_tag(mut out, 'h', 'h', 'e', 'a'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, ohh); sfnt_u32(mut out, hhea.len().to_u32())
+    sfnt_tag(mut out, 'h', 'm', 't', 'x'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, ohm); sfnt_u32(mut out, hmtx.len().to_u32())
+    sfnt_tag(mut out, 'l', 'o', 'c', 'a'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, ol); sfnt_u32(mut out, loca.len().to_u32())
+    sfnt_tag(mut out, 'm', 'a', 'x', 'p'); sfnt_u32(mut out, 0u32); sfnt_u32(mut out, om); sfnt_u32(mut out, maxp.len().to_u32())
+    for i in 0..data.len() { out.push(data[i]) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Scene 17: text_font_loading + text_writing_anim + text_rectangle_bounds
+// ---------------------------------------------------------------------------
+
+pub fn render_font_loading(atlas: Option<jonlib.FontAtlas>, w: f32, h: f32, time: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 30u8))
+    let sx = w / 800.0f32
+    let sy = h / 600.0f32
+    if atlas is .Some(a) {
+        jonlib.draw_text_ttf(a, "JONLIB", math.Vec2.new(80.0f32 * sx, 90.0f32 * sy), jonlib.GOLD)
+        jonlib.draw_text_ttf(a, "ABBA IO", math.Vec2.new(80.0f32 * sx, 200.0f32 * sy), jonlib.SKYBLUE)
+    } else {
+        jonlib.draw_text("JONLIB", (80.0f32 * sx).to_i32(), (90.0f32 * sy).to_i32(), 32, jonlib.GOLD)
+    }
+
+    // Typewriter reveal animation (text_writing_anim)
+    let stages: [str; 8] = [
+        "B",
+        "BL",
+        "BLO",
+        "BLOO",
+        "BLOOD",
+        "BLOOD 0.0",
+        "BLOOD 0.0.22",
+        "BLOOD 0.0.22 + JONLIB",
+    ]
+    let stage_idx = ((time * 2.5f32).to_i32() % 8).to_u64()
+    let box = jonlib.RectF.new(60.0f32 * sx, 340.0f32 * sy, 680.0f32 * sx, 160.0f32 * sy)
+    jonlib.draw_rectangle_rec(box, jonlib.Rgba.rgb(24u8, 32u8, 48u8))
+    jonlib.draw_rectangle_lines_ex(box, std.f32.max(2.0f32 * sx, 1.0f32), jonlib.SKYBLUE)
+    let fs = if w >= 400.0f32 { 24 } else { 8 }
+    jonlib.draw_text(stages[stage_idx], (84.0f32 * sx).to_i32(), (380.0f32 * sy).to_i32(), fs, jonlib.RAYWHITE)
+    jonlib.draw_text("PURE-BLOOD TTF + 4X4 ATLAS", (84.0f32 * sx).to_i32(), (440.0f32 * sy).to_i32(), if w >= 400.0f32 { 16 } else { 8 }, jonlib.LIME)
+}
+
+// ---------------------------------------------------------------------------
+// Scene 18: audio_sound_multi (32-voice mixer saturation & stealing visualizer)
+// ---------------------------------------------------------------------------
+
+pub fn render_audio_multi(w: f32, h: f32, active_voices: u32, time: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 16u8, 28u8))
+    let sx = w / 800.0f32
+    let sy = h / 600.0f32
+    let slots: u32 = 32u32
+    let pad = 36.0f32 * sx
+    let avail = w - pad * 2.0f32
+    let gap = std.f32.max(4.0f32 * sx, 1.0f32)
+    let bw = std.f32.max((avail - gap * (slots - 1u32).to_f32()) / slots.to_f32(), 2.0f32)
+    let base_y = h * 0.78f32
+    let max_bh = h * 0.52f32
+
+    for i in 0u32..slots {
+        let on = i < active_voices
+        let wave = 0.45f32 + 0.5f32 * std.f32.abs(std.f32.sin(time * 3.8f32 + i.to_f32() * 0.35f32))
+        let bh = if on { max_bh * wave } else { 14.0f32 * sy }
+        let x = pad + i.to_f32() * (bw + gap)
+        let col = if on { jonlib.color_from_hsv(i.to_f32() * 10.5f32, 0.85f32, 0.96f32) } else { jonlib.DARKGRAY }
+        jonlib.draw_rectangle_rec(jonlib.RectF.new(x, base_y - bh, bw, bh), col)
+    }
+    if w >= 400.0f32 {
+        jonlib.draw_text("ACTIVE VOICES: ${active_voices} / 32", 40, 64, 24, jonlib.RAYWHITE)
+        jonlib.draw_text("SPACE OR AUTO-TICK TRIGGERS POLYPHONIC CHORDS", 40, 102, 16, jonlib.GRAY)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scene 19: audio_spectrum_visualizer (zero-alloc local Mixer + 16-band DFT)
+// ---------------------------------------------------------------------------
+
+pub const SPEC_FRAMES: u64 = 256u64
+pub const SPEC_BANDS: u64 = 16u64
+
+pub struct SpectrumState {
+    pub mixer: jonlib.Mixer
+    pub chord_ids: [jonlib.SoundId; 3]
+    pub pcm: Vec<f32>
+    pub bands: Vec<f32>
+}
+
+pub fn SpectrumState.new(sample_rate: u32) -> SpectrumState {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let mixer = jonlib.Mixer.new(sr)
+    let c0 = mixer.load_sound(jonlib.SoundClip.sine(sr, 220.0f32, 1.0f32, 0.32f32))
+    let c1 = mixer.load_sound(jonlib.SoundClip.sine(sr, 440.0f32, 1.0f32, 0.28f32))
+    let c2 = mixer.load_sound(jonlib.SoundClip.sine(sr, 659.25f32, 1.0f32, 0.22f32))
+    let _ = mixer.play(c0, 1.0f32, -0.5f32, 1.0f32, true)
+    let _ = mixer.play(c1, 1.0f32, 0.0f32, 1.0f32, true)
+    let _ = mixer.play(c2, 1.0f32, 0.5f32, 1.0f32, true)
+    let pcm: Vec<f32> = Vec.filled(SPEC_FRAMES * 2u64, 0.0f32)
+    let bands: Vec<f32> = Vec.filled(SPEC_BANDS, 0.0f32)
+    SpectrumState { mixer, chord_ids: [c0, c1, c2], pcm, bands }
+}
+
+/// Zero-alloc 16-band DFT magnitude computation over `pcm` stereo frames.
+pub fn compute_spectrum_16(mut s: SpectrumState) {
+    let n = SPEC_FRAMES
+    let _ = s.mixer.render_interleaved(mut s.pcm)
+    let inv_n = 1.0f32 / n.to_f32()
+    for k in 0u64..SPEC_BANDS {
+        let freq_bin = (k + 1u64).to_f32()
+        let re: f32 = 0.0f32
+        let im: f32 = 0.0f32
+        for i in 0u64..n {
+            let sample = (s.pcm[i * 2u64] + s.pcm[i * 2u64 + 1u64]) * 0.5f32
+            let angle = std.f32.TAU * freq_bin * i.to_f32() * inv_n
+            let sc = std.f32.sin_cos(angle)
+            re = re + sample * sc.1
+            im = im - sample * sc.0
+        }
+        let mag = std.f32.sqrt(re * re + im * im) * (2.5f32 * inv_n)
+        s.bands[k] = std.f32.clamp(mag * 3.0f32, 0.0f32, 1.0f32)
+    }
+}
+
+pub fn SpectrumState.step(mut s: SpectrumState) {
+    compute_spectrum_16(mut s)
+}
+
+pub fn SpectrumState.render(s: SpectrumState, w: f32, h: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 14u8, 24u8))
+    let sx = w / 800.0f32
+    let sy = h / 600.0f32
+    // Top panel: live stereo waveform polyline
+    let mid_y = 190.0f32 * sy
+    let amp = 95.0f32 * sy
+    let x0 = 40.0f32 * sx
+    let span_w = w - 80.0f32 * sx
+    let prev = math.Vec2.new(x0, mid_y)
+    let step_x = span_w / (SPEC_FRAMES - 1u64).to_f32()
+    for i in 0u64..SPEC_FRAMES {
+        let sample = s.pcm[i * 2u64]
+        let p = math.Vec2.new(x0 + i.to_f32() * step_x, mid_y - sample * amp)
+        if i > 0u64 {
+            jonlib.draw_line_ex(prev, p, std.f32.max(2.0f32 * sx, 1.0f32), jonlib.SKYBLUE)
+        }
+        prev = p
+    }
+    // Bottom panel: 16 HSV spectrum bars
+    let gap = std.f32.max(8.0f32 * sx, 2.0f32)
+    let bw = std.f32.max((span_w - gap * (SPEC_BANDS - 1u64).to_f32()) / SPEC_BANDS.to_f32(), 3.0f32)
+    let base_y = 520.0f32 * sy
+    let max_bh = 210.0f32 * sy
+    for k in 0u64..SPEC_BANDS {
+        let mag = s.bands[k]
+        let bh = std.f32.max(mag * max_bh, 6.0f32 * sy)
+        let bx = x0 + k.to_f32() * (bw + gap)
+        let col = jonlib.color_from_hsv(k.to_f32() * 19.0f32, 0.88f32, 0.98f32)
+        jonlib.draw_rectangle_rec(jonlib.RectF.new(bx, base_y - bh, bw, bh), col)
+    }
+    jonlib.draw_rectangle_lines_ex(jonlib.RectF.new(x0 - 8.0f32 * sx, 84.0f32 * sy, span_w + 16.0f32 * sx, 210.0f32 * sy), std.f32.max(2.0f32 * sx, 1.0f32), jonlib.GRAY)
+}

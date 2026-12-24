@@ -1,0 +1,227 @@
+namespace showcase
+
+// ---------------------------------------------------------------------------
+// Scene 13: models_geometric_shapes
+// ---------------------------------------------------------------------------
+
+pub fn render_geometric_shapes(
+    sprite: jonlib.TextureId,
+    w: u32,
+    h: u32,
+    time: f32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 36u8))
+    let angle = time * 0.45f32
+    let sc = std.f32.sin_cos(angle)
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(sc.0 * 9.0f32, 4.8f32, sc.1 * 9.0f32),
+        target: math.Vec3.new(0.0f32, 0.8f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 48.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.45f32, 0.85f32, 0.35f32).normalize_or_zero(),
+        color: jonlib.WHITE,
+        ambient: 0.30f32,
+        intensity: 0.78f32,
+    })
+    // Offset plane slightly below y=0 to avoid Z-fighting with draw_grid.
+    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), jonlib.Rgba.rgb(28u8, 42u8, 68u8))
+    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(72u8, 96u8, 140u8))
+
+    let cube_mesh = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.WHITE)
+    let rot_m = math.Mat4.from_translation(math.Vec3.new(-2.4f32, 1.1f32, 0.0f32))
+        .mul(math.Mat4.from_rotation_y(time * 0.9f32))
+        .mul(math.Mat4.from_rotation_x(time * 0.5f32))
+    jonlib.draw_mesh_3d(cube_mesh, rot_m, jonlib.TextureId.NONE, jonlib.SKYBLUE)
+
+    jonlib.draw_sphere(math.Vec3.new(0.0f32, 1.0f32 + std.f32.sin(time * 1.8f32) * 0.25f32, 0.0f32), 0.9f32, 8u32, 12u32, jonlib.GOLD)
+    jonlib.draw_cube(math.Vec3.new(2.4f32, 0.75f32, 0.0f32), 1.3f32, 1.5f32, 1.3f32, jonlib.ORANGE)
+    jonlib.draw_cube(math.Vec3.new(0.0f32, 0.5f32, -2.5f32), 2.2f32, 1.0f32, 0.8f32, jonlib.LIME)
+    if !sprite.is_none() {
+        jonlib.draw_billboard_3d(cam, sprite, math.Vec3.new(0.0f32, 2.3f32, 2.2f32), math.Vec2.new(1.1f32, 1.1f32), jonlib.WHITE)
+    }
+    jonlib.end_mode_3d()
+    let _ = w
+    let _ = h
+}
+
+// ---------------------------------------------------------------------------
+// Scene 14: models_box_collisions
+// ---------------------------------------------------------------------------
+
+pub fn render_box_collisions(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 6.2f32, 9.2f32),
+        target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 46.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let player_pos = math.Vec3.new(std.f32.sin(time * 1.1f32) * 3.1f32, 0.7f32, std.f32.cos(time * 0.7f32) * 1.1f32)
+    let player_box = math.Aabb.new(
+        player_pos.sub(math.Vec3.new(0.7f32, 0.7f32, 0.7f32)),
+        player_pos.add(math.Vec3.new(0.7f32, 0.7f32, 0.7f32)),
+    )
+    let enemy_box_pos = math.Vec3.new(-1.8f32, 0.9f32, 0.0f32)
+    let enemy_box = math.Aabb.new(
+        enemy_box_pos.sub(math.Vec3.new(0.8f32, 0.9f32, 0.8f32)),
+        enemy_box_pos.add(math.Vec3.new(0.8f32, 0.9f32, 0.8f32)),
+    )
+    let sphere_pos = math.Vec3.new(1.9f32, 0.85f32, 0.0f32)
+    let sphere_r: f32 = 0.85f32
+    let hit_box = jonlib.check_collision_boxes(player_box, enemy_box)
+    let hit_sphere = jonlib.check_collision_box_sphere(player_box, sphere_pos, sphere_r)
+    let player_col = if hit_box || hit_sphere { jonlib.RED } else { jonlib.LIME }
+
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight.default())
+    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 8.0f32), jonlib.Rgba.rgb(28u8, 36u8, 54u8))
+    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(66u8, 80u8, 110u8))
+    jonlib.draw_cube(enemy_box_pos, 1.6f32, 1.8f32, 1.6f32, if hit_box { jonlib.ORANGE } else { jonlib.GRAY })
+    jonlib.draw_sphere(sphere_pos, sphere_r, 8u32, 12u32, if hit_sphere { jonlib.ORANGE } else { jonlib.SKYBLUE })
+    jonlib.draw_cube(player_pos, 1.4f32, 1.4f32, 1.4f32, player_col)
+    jonlib.end_mode_3d()
+}
+
+// ---------------------------------------------------------------------------
+// Scene 15: models_cubicmap_rendering (dense 16x16 voxel maze)
+// ---------------------------------------------------------------------------
+
+pub const MAZE_SIZE: i32 = 16
+
+priv fn is_maze_wall(gx: i32, gz: i32) -> bool {
+    if gx == 0 || gz == 0 || gx == MAZE_SIZE - 1 || gz == MAZE_SIZE - 1 {
+        return true
+    }
+    if (gx == 4 || gx == 8 || gx == 12) && gz != 3 && gz != 11 {
+        return true
+    }
+    if (gz == 5 || gz == 10) && gx != 2 && gx != 6 && gx != 10 && gx != 14 {
+        return true
+    }
+    ((gx * 7 + gz * 13) % 11) == 0 && gx != 7 && gz != 7
+}
+
+pub fn render_cubicmap(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(12u8, 16u8, 28u8))
+    let orbit = time * 0.28f32 + 0.65f32
+    let sc = std.f32.sin_cos(orbit)
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(sc.0 * 14.5f32, 11.5f32, sc.1 * 14.5f32),
+        target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 46.0f32,
+        projection: .Perspective,
+        z_near: 0.2f32,
+        z_far: 120.0f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.4f32, 0.88f32, 0.3f32).normalize_or_zero(),
+        color: jonlib.WHITE,
+        ambient: 0.30f32,
+        intensity: 0.78f32,
+    })
+    let half = (MAZE_SIZE.to_f32() - 1.0f32) * 0.5f32
+    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(17.0f32, 17.0f32), jonlib.Rgba.rgb(34u8, 44u8, 66u8))
+    for gz in 0..MAZE_SIZE {
+        for gx in 0..MAZE_SIZE {
+            if is_maze_wall(gx, gz) {
+                let wx = gx.to_f32() - half
+                let wz = gz.to_f32() - half
+                let border = gx == 0 || gz == 0 || gx == MAZE_SIZE - 1 || gz == MAZE_SIZE - 1
+                let h = if border { 1.4f32 } else { 0.85f32 + (((gx + gz) % 3).to_f32() * 0.28f32) }
+                let hue = (gx * 16 + gz * 9).to_f32()
+                let col = if border { jonlib.SKYBLUE } else { jonlib.color_from_hsv(hue, 0.52f32, 0.88f32) }
+                jonlib.draw_cube(math.Vec3.new(wx, h * 0.5f32, wz), 0.96f32, h, 0.96f32, col)
+            }
+        }
+    }
+    jonlib.end_mode_3d()
+}
+
+// ---------------------------------------------------------------------------
+// Scene 16: core_3d_picking (3x3 cube array with screen_to_world_ray)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct PickResult {
+    pub hit_index: i32
+    pub distance: f32
+}
+
+pub fn pick_cube_at(cursor: math.Vec2, cam: jonlib.Camera3D, w: u32, h: u32) -> PickResult {
+    let .Some(ray) = jonlib.get_screen_to_world_ray(cursor, cam, w, h) else {
+        return PickResult { hit_index: -1, distance: 0.0f32 }
+    }
+    let best_idx: i32 = -1
+    let best_t: f32 = 1e9f32
+    for idx in 0..9 {
+        let idx_i = idx.to_i32()
+        let col = (idx_i % 3) - 1
+        let row = (idx_i / 3) - 1
+        let cx = col.to_f32() * 2.2f32
+        let cy = 0.8f32 + row.to_f32() * 1.6f32 + 0.8f32
+        let box = math.Aabb.new(
+            math.Vec3.new(cx - 0.6f32, cy - 0.6f32, -0.6f32),
+            math.Vec3.new(cx + 0.6f32, cy + 0.6f32, 0.6f32),
+        )
+        if jonlib.check_collision_ray_box(ray, box) is .Some(t) {
+            if t >= 0.0f32 && t < best_t {
+                best_t = t
+                best_idx = idx_i
+            }
+        }
+    }
+    PickResult {
+        hit_index: best_idx,
+        distance: if best_idx >= 0 { best_t } else { 0.0f32 },
+    }
+}
+
+pub fn render_3d_picking(w: u32, h: u32, time: f32, cursor: math.Vec2) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 32u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 2.2f32, 8.8f32),
+        target: math.Vec3.new(0.0f32, 1.4f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 46.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let pick = pick_cube_at(cursor, cam, w, h)
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight.default())
+    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), jonlib.Rgba.rgb(28u8, 36u8, 52u8))
+    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(60u8, 76u8, 108u8))
+    for idx in 0..9 {
+        let idx_i = idx.to_i32()
+        let col = (idx_i % 3) - 1
+        let row = (idx_i / 3) - 1
+        let cx = col.to_f32() * 2.2f32
+        let cy = 0.8f32 + row.to_f32() * 1.6f32 + 0.8f32
+        let c = if idx_i == pick.hit_index {
+            jonlib.GOLD
+        } else {
+            jonlib.color_from_hsv(idx_i.to_f32() * 34.0f32 + 120.0f32, 0.65f32, 0.85f32)
+        }
+        let s = if idx_i == pick.hit_index { 1.32f32 + std.f32.sin(time * 6.0f32) * 0.06f32 } else { 1.2f32 }
+        jonlib.draw_cube(math.Vec3.new(cx, cy, 0.0f32), s, s, s, c)
+    }
+    jonlib.end_mode_3d()
+
+    // Crosshair at ray pick cursor
+    jonlib.draw_circle_lines_v(cursor, if w >= 400u32 { 10.0f32 } else { 4.0f32 }, if pick.hit_index >= 0 { jonlib.GOLD } else { jonlib.LIME })
+    if pick.hit_index >= 0 && w >= 400u32 {
+        jonlib.draw_text("HIT CUBE #${pick.hit_index} DIST=${pick.distance.to_i32()}", 16, h.to_i32() - 32, 16, jonlib.GOLD)
+    }
+}

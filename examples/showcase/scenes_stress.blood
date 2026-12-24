@@ -1,0 +1,487 @@
+namespace showcase
+
+/// Deterministic LCG matching classic zero-alloc game demos.
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng {
+    Rng { state: if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let x = r.state * 6364136223846793005u64 + 1442695040888963407u64
+    r.state = x
+    x
+}
+
+pub fn Rng.next_u32(mut r: Rng) -> u32 {
+    (r.next_u64() >> 32u64).to_u32()
+}
+
+pub fn Rng.next_f32(mut r: Rng) -> f32 {
+    (r.next_u32() >> 8u32).to_f32() / 16777216.0f32
+}
+
+pub fn Rng.range_f32(mut r: Rng, lo: f32, hi: f32) -> f32 {
+    lo + r.next_f32() * (hi - lo)
+}
+
+// ---------------------------------------------------------------------------
+// Scene 0: textures_bunnymark
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Bunny {
+    pub x: f32
+    pub y: f32
+    pub sx: f32
+    pub sy: f32
+    pub color: jonlib.Rgba
+}
+
+pub struct BunnyMarkState {
+    pub bunnies: Vec<Bunny>
+    pub rng: Rng
+    pub verts: Vec<jonlib.Vertex2D>
+    pub indices: Vec<u32>
+}
+
+pub fn BunnyMarkState.new(initial_count: u64, w: f32, h: f32, seed: u64) -> BunnyMarkState {
+    let bunnies: Vec<Bunny> = Vec.with_capacity(initial_count)
+    let verts: Vec<jonlib.Vertex2D> = Vec.with_capacity(initial_count * 4u64)
+    let indices: Vec<u32> = Vec.with_capacity(initial_count * 6u64)
+    let s = BunnyMarkState { bunnies, rng: Rng.new(seed), verts, indices }
+    if initial_count > 0u64 {
+        s.spawn(initial_count, w * 0.5f32, h * 0.35f32)
+    }
+    s
+}
+
+pub fn BunnyMarkState.spawn(mut s: BunnyMarkState, count: u64, x: f32, y: f32) {
+    for _i in 0..count {
+        let sx = s.rng.range_f32(-250.0f32, 250.0f32)
+        let sy = s.rng.range_f32(-200.0f32, 220.0f32)
+        let r = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
+        let g = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
+        let b = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
+        s.bunnies.push(Bunny { x, y, sx, sy, color: jonlib.Rgba.rgb(r, g, b) })
+    }
+}
+
+pub fn BunnyMarkState.clear(mut s: BunnyMarkState) {
+    s.bunnies.clear()
+}
+
+/// Zero-alloc physics tick exposed for `blood profile showcase.step_bunnymark_hot --prove`.
+pub fn step_bunnymark_hot(mut s: BunnyMarkState, dt: f32, w: f32, h: f32) {
+    let max_x = std.f32.max(w - 16.0f32, 16.0f32)
+    let max_y = std.f32.max(h - 16.0f32, 16.0f32)
+    for b in mut s.bunnies {
+        let nx = b.x + b.sx * dt
+        let ny = b.y + b.sy * dt
+        let vx = b.sx
+        let vy = b.sy
+        if nx < 0.0f32 {
+            nx = 0.0f32
+            vx = std.f32.abs(vx)
+        } else if nx > max_x {
+            nx = max_x
+            vx = -std.f32.abs(vx)
+        }
+        if ny < 0.0f32 {
+            ny = 0.0f32
+            vy = std.f32.abs(vy)
+        } else if ny > max_y {
+            ny = max_y
+            vy = -std.f32.abs(vy)
+        }
+        b.x = nx
+        b.y = ny
+        b.sx = vx
+        b.sy = vy
+    }
+}
+
+pub fn BunnyMarkState.step(mut s: BunnyMarkState, dt: f32, w: f32, h: f32) {
+    step_bunnymark_hot(mut s, dt, w, h)
+}
+
+/// Idiomatic per-bunny `draw_texture` path stressing `Draw` service dispatch overhead.
+pub fn BunnyMarkState.render_per_quad(s: BunnyMarkState, tex: jonlib.TextureId) needs { jonlib.Draw } {
+    for i in 0..s.bunnies.len() {
+        let b = s.bunnies[i]
+        jonlib.draw_texture_v(tex, math.Vec2.new(b.x, b.y), b.color)
+    }
+}
+
+/// Bulk mesh submission path filling pre-allocated buffers and calling `Draw.push_mesh` once.
+pub fn BunnyMarkState.render_bulk(mut s: BunnyMarkState, tex: jonlib.TextureId) needs { jonlib.Draw } {
+    let n = s.bunnies.len()
+    if n == 0u64 || tex.is_none() || n * 4u64 > 0xFFFFFFFFu64 { return }
+    s.verts.clear()
+    s.indices.clear()
+    let tw = tex.width.to_f32()
+    let th = tex.height.to_f32()
+    for i in 0..n {
+        let b = s.bunnies[i]
+        let base = (i * 4u64).to_u32()
+        let x0 = b.x
+        let y0 = b.y
+        let x1 = x0 + tw
+        let y1 = y0 + th
+        let c = b.color
+        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x0, y0), math.Vec2.new(0.0f32, 0.0f32), c))
+        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x1, y0), math.Vec2.new(1.0f32, 0.0f32), c))
+        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x1, y1), math.Vec2.new(1.0f32, 1.0f32), c))
+        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x0, y1), math.Vec2.new(0.0f32, 1.0f32), c))
+        s.indices.push(base)
+        s.indices.push(base + 1u32)
+        s.indices.push(base + 2u32)
+        s.indices.push(base)
+        s.indices.push(base + 2u32)
+        s.indices.push(base + 3u32)
+    }
+    jonlib.Draw.push_mesh(s.verts, s.indices, tex)
+}
+
+/// Crisp 16x16 procedural bunny sprite (ears, face, eyes, nose, dark outline).
+pub fn make_bunny_image() -> image.Image {
+    let img = jonlib.gen_image_color(16u32, 16u32, jonlib.BLANK)
+    let ink = jonlib.Rgba.rgb(28u8, 28u8, 36u8)
+    let fur = jonlib.RAYWHITE
+    let ear = jonlib.PINK
+    // Left and right ears
+    for y in 1u32..7u32 {
+        for x in 3u32..6u32 {
+            let c = if x == 4u32 && y >= 2u32 && y <= 5u32 { ear } else if x == 3u32 || x == 5u32 || y == 1u32 { ink } else { fur }
+            jonlib.image_set_pixel(mut img, x, y, c)
+        }
+        for x in 10u32..13u32 {
+            let c = if x == 11u32 && y >= 2u32 && y <= 5u32 { ear } else if x == 10u32 || x == 12u32 || y == 1u32 { ink } else { fur }
+            jonlib.image_set_pixel(mut img, x, y, c)
+        }
+    }
+    // Rounded head & body
+    for y in 6u32..15u32 {
+        for x in 2u32..14u32 {
+            let corner = (x == 2u32 || x == 13u32) && (y == 6u32 || y == 14u32)
+            if !corner {
+                let border = x == 2u32 || x == 13u32 || y == 6u32 || y == 14u32
+                jonlib.image_set_pixel(mut img, x, y, if border { ink } else { fur })
+            }
+        }
+    }
+    // Eyes + pink nose
+    jonlib.image_set_pixel(mut img, 5u32, 9u32, ink)
+    jonlib.image_set_pixel(mut img, 10u32, 9u32, ink)
+    jonlib.image_set_pixel(mut img, 7u32, 11u32, ear)
+    jonlib.image_set_pixel(mut img, 8u32, 11u32, ear)
+    img
+}
+
+// ---------------------------------------------------------------------------
+// Scene 1: shapes_starfield_effect
+// ---------------------------------------------------------------------------
+
+pub const STAR_COUNT: u64 = 512u64
+
+@derive(Copy)
+pub struct Star {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub prev_z: f32
+}
+
+pub struct StarfieldState {
+    pub stars: Vec<Star>
+    pub rng: Rng
+}
+
+pub fn StarfieldState.new(seed: u64) -> StarfieldState {
+    let rng = Rng.new(seed)
+    let stars: Vec<Star> = Vec.with_capacity(STAR_COUNT)
+    for _i in 0..STAR_COUNT {
+        let z = rng.range_f32(0.05f32, 1.0f32)
+        stars.push(Star {
+            x: rng.range_f32(-1.0f32, 1.0f32),
+            y: rng.range_f32(-1.0f32, 1.0f32),
+            z,
+            prev_z: z,
+        })
+    }
+    StarfieldState { stars, rng }
+}
+
+pub fn StarfieldState.step(mut s: StarfieldState, dt: f32) {
+    let dz = dt * 0.65f32
+    for st in mut s.stars {
+        st.prev_z = st.z
+        let nz = st.z - dz
+        if nz <= 0.04f32 {
+            let rx = s.rng.range_f32(-1.0f32, 1.0f32)
+            let ry = s.rng.range_f32(-1.0f32, 1.0f32)
+            st.x = rx
+            st.y = ry
+            st.z = 1.0f32
+            st.prev_z = 1.0f32
+        } else {
+            st.z = nz
+        }
+    }
+}
+
+pub fn StarfieldState.render(s: StarfieldState, w: f32, h: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(4u8, 6u8, 14u8))
+    let cx = w * 0.5f32
+    let cy = h * 0.5f32
+    let scale = std.f32.min(w, h) * 0.48f32
+    for i in 0..s.stars.len() {
+        let st = s.stars[i]
+        let inv_z = 1.0f32 / st.z
+        let inv_pz = 1.0f32 / st.prev_z
+        let sx = cx + st.x * inv_z * scale
+        let sy = cy + st.y * inv_z * scale
+        let px = cx + st.x * inv_pz * scale
+        let py = cy + st.y * inv_pz * scale
+        if sx >= -20.0f32 && sx <= w + 20.0f32 && sy >= -20.0f32 && sy <= h + 20.0f32 {
+            let bright = std.f32.clamp(1.0f32 - st.z, 0.15f32, 1.0f32)
+            let c_val = (bright * 255.0f32).to_u8()
+            let streak_col = jonlib.Rgba.new(c_val, c_val, 255u8, (bright * 220.0f32).to_u8())
+            jonlib.draw_line_ex(math.Vec2.new(px, py), math.Vec2.new(sx, sy), 1.0f32 + bright * 1.4f32, streak_col)
+            jonlib.draw_circle_v(math.Vec2.new(sx, sy), 0.8f32 + bright * 1.8f32, jonlib.RAYWHITE.with_alpha(c_val))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scene 2: shapes_simple_particles
+// ---------------------------------------------------------------------------
+
+pub const PARTICLE_COUNT: u64 = 512u64
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub life: f32
+    pub max_life: f32
+    pub radius: f32
+    pub color: jonlib.Rgba
+}
+
+pub struct ParticleState {
+    pub particles: Vec<Particle>
+    pub rng: Rng
+}
+
+priv fn respawn_particle(mut rng: Rng, cx: f32, cy: f32) -> Particle {
+    let angle = rng.range_f32(0.0f32, std.f32.TAU)
+    let speed = rng.range_f32(45.0f32, 220.0f32)
+    let sc = std.f32.sin_cos(angle)
+    let max_life = rng.range_f32(0.7f32, 2.2f32)
+    let hue = rng.range_f32(0.0f32, 360.0f32)
+    Particle {
+        x: cx,
+        y: cy,
+        vx: sc.1 * speed,
+        vy: sc.0 * speed - 60.0f32,
+        life: max_life,
+        max_life,
+        radius: rng.range_f32(2.5f32, 7.5f32),
+        color: jonlib.color_from_hsv(hue, 0.85f32, 1.0f32),
+    }
+}
+
+pub fn ParticleState.new(w: f32, h: f32, seed: u64) -> ParticleState {
+    let rng = Rng.new(seed)
+    let particles: Vec<Particle> = Vec.with_capacity(PARTICLE_COUNT)
+    for _i in 0..PARTICLE_COUNT {
+        let p = respawn_particle(mut rng, w * 0.5f32, h * 0.52f32)
+        p.life = rng.range_f32(0.1f32, p.max_life)
+        let age = p.max_life - p.life
+        p.x = p.x + p.vx * age * 0.6f32
+        p.y = p.y + p.vy * age * 0.6f32
+        particles.push(p)
+    }
+    ParticleState { particles, rng }
+}
+
+pub fn ParticleState.step(mut s: ParticleState, dt: f32, cx: f32, cy: f32) {
+    let gravity = 150.0f32
+    for p in mut s.particles {
+        let nl = p.life - dt
+        if nl <= 0.0f32 {
+            let fresh = respawn_particle(mut s.rng, cx, cy)
+            p.x = fresh.x
+            p.y = fresh.y
+            p.vx = fresh.vx
+            p.vy = fresh.vy
+            p.life = fresh.life
+            p.max_life = fresh.max_life
+            p.radius = fresh.radius
+            p.color = fresh.color
+        } else {
+            p.life = nl
+            p.x = p.x + p.vx * dt
+            p.y = p.y + p.vy * dt
+            p.vy = p.vy + gravity * dt
+        }
+    }
+}
+
+pub fn ParticleState.render(s: ParticleState) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(12u8, 12u8, 22u8))
+    for i in 0..s.particles.len() {
+        let p = s.particles[i]
+        let t = std.f32.clamp(p.life / p.max_life, 0.0f32, 1.0f32)
+        let c = p.color.fade(t * 0.85f32)
+        jonlib.draw_circle_v(math.Vec2.new(p.x, p.y), p.radius * (0.4f32 + 0.8f32 * t), c)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scene 3: shapes_hilbert_curve (from archive/bend2:examples/shapes_hilbert_curve.bend)
+// ---------------------------------------------------------------------------
+
+priv fn hilbert_point(index: u32, order: u32) -> math.Vec2 {
+    let q = index & 3u32
+    let x: f32 = if q == 2u32 || q == 3u32 { 1.0f32 } else { 0.0f32 }
+    let y: f32 = if q == 1u32 || q == 2u32 { 1.0f32 } else { 0.0f32 }
+    let cur = index
+    for j in 1u32..order {
+        cur = cur >> 2u32
+        let len = (1u32 << j).to_f32()
+        let kind = cur & 3u32
+        let nx = if kind == 0u32 {
+            y
+        } else if kind == 1u32 {
+            x
+        } else if kind == 2u32 {
+            x + len
+        } else {
+            (2.0f32 * len - 1.0f32) - y
+        }
+        let ny = if kind == 0u32 {
+            x
+        } else if kind == 3u32 {
+            (len - 1.0f32) - x
+        } else {
+            y + len
+        }
+        x = nx
+        y = ny
+    }
+    math.Vec2.new(x, y)
+}
+
+pub fn render_hilbert_curve(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 18u8, 28u8))
+    let order: u32 = 5u32
+    let total: u32 = 1024u32 // 4^5
+    let side = (1u32 << order).to_f32()
+    let board = std.f32.min(w, h) * 0.84f32
+    let cell = board / side
+    let ox = (w - cell * (side - 1.0f32)) * 0.5f32
+    let oy = (h - cell * (side - 1.0f32)) * 0.5f32
+    let thick = std.f32.clamp(cell * 0.24f32, 1.0f32, 3.5f32)
+    let hue_shift = time * 40.0f32
+
+    let prev_raw = hilbert_point(0u32, order)
+    let prev = math.Vec2.new(ox + prev_raw.x * cell, oy + prev_raw.y * cell)
+    for i in 1u32..total {
+        let p_raw = hilbert_point(i, order)
+        let curr = math.Vec2.new(ox + p_raw.x * cell, oy + p_raw.y * cell)
+        let hue = (i.to_f32() / total.to_f32()) * 360.0f32 + hue_shift
+        jonlib.draw_line_ex(prev, curr, thick, jonlib.color_from_hsv(hue, 0.9f32, 0.98f32))
+        prev = curr
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scene 4: shapes_recursive_tree
+// ---------------------------------------------------------------------------
+
+priv fn draw_tree_branch(
+    pos: math.Vec2,
+    angle: f32,
+    length: f32,
+    thickness: f32,
+    depth: u32,
+    max_depth: u32,
+    sway: f32,
+) needs { jonlib.Draw } {
+    if depth == 0u32 || length < 1.5f32 { return }
+    let sc = std.f32.sin_cos(angle)
+    let end = math.Vec2.new(pos.x + sc.1 * length, pos.y + sc.0 * length)
+    let t = (max_depth - depth).to_f32() / max_depth.to_f32()
+    let hue = 28.0f32 + t * 115.0f32
+    let sat = 0.55f32 + t * 0.4f32
+    let val = 0.58f32 + t * 0.4f32
+    jonlib.draw_line_ex(pos, end, thickness, jonlib.color_from_hsv(hue, sat, val))
+    let next_len = length * 0.72f32
+    let next_t = std.f32.max(thickness * 0.72f32, 1.0f32)
+    draw_tree_branch(end, angle - 0.36f32 + sway, next_len, next_t, depth - 1u32, max_depth, sway)
+    draw_tree_branch(end, angle + 0.34f32 + sway, next_len, next_t, depth - 1u32, max_depth, sway)
+}
+
+pub fn render_recursive_tree(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 34u8))
+    let trunk_len = h * 0.24f32
+    let sway = std.f32.sin(time * 1.4f32) * 0.08f32
+    let thick = std.f32.clamp(h * 0.016f32, 2.0f32, 10.0f32)
+    draw_tree_branch(
+        math.Vec2.new(w * 0.5f32, h * 0.92f32),
+        -std.f32.PI * 0.5f32,
+        trunk_len,
+        thick,
+        9u32,
+        9u32,
+        sway,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Scene 5: shapes_kaleidoscope
+// ---------------------------------------------------------------------------
+
+pub fn render_kaleidoscope(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 10u8, 20u8))
+    let cx = w * 0.5f32
+    let cy = h * 0.5f32
+    let center = math.Vec2.new(cx, cy)
+    let max_r = std.f32.min(w, h) * 0.44f32
+    let slices: u32 = 12u32
+    let step = std.f32.TAU / slices.to_f32()
+
+    for ring in 0u32..3u32 {
+        let rf = ring.to_f32()
+        let inner = max_r * (0.2f32 + rf * 0.26f32)
+        let outer = inner + max_r * 0.12f32
+        let hue = rf * 95.0f32 + time * 45.0f32
+        jonlib.draw_ring(center, inner, outer, time * 30.0f32, 300.0f32 + time * 30.0f32, 32u32, jonlib.color_from_hsv(hue, 0.75f32, 0.65f32).fade(0.45f32))
+    }
+
+    for i in 0u32..slices {
+        let a = i.to_f32() * step + time * 0.35f32
+        let sc0 = std.f32.sin_cos(a)
+        let sc1 = std.f32.sin_cos(a + step * 0.42f32)
+        let sc2 = std.f32.sin_cos(a - step * 0.42f32)
+        let pulse = 0.75f32 + 0.22f32 * std.f32.sin(time * 2.2f32 + i.to_f32() * 0.6f32)
+        let tip = math.Vec2.new(cx + sc0.1 * max_r * pulse, cy + sc0.0 * max_r * pulse)
+        let mid_r = max_r * 0.48f32
+        let left = math.Vec2.new(cx + sc1.1 * mid_r, cy + sc1.0 * mid_r)
+        let right = math.Vec2.new(cx + sc2.1 * mid_r, cy + sc2.0 * mid_r)
+        let c1 = jonlib.color_from_hsv(i.to_f32() * 30.0f32 + time * 60.0f32, 0.9f32, 0.95f32).fade(0.75f32)
+        let c2 = jonlib.color_from_hsv(i.to_f32() * 30.0f32 + 150.0f32 - time * 45.0f32, 0.85f32, 0.95f32).fade(0.75f32)
+        jonlib.draw_triangle(center, left, tip, c1)
+        jonlib.draw_triangle(center, tip, right, c2)
+        jonlib.draw_circle_sector(tip, max_r * 0.09f32, 0.0f32, 240.0f32, 8u32, jonlib.RAYWHITE.fade(0.7f32))
+    }
+    jonlib.draw_circle_v(center, max_r * 0.1f32, jonlib.GOLD)
+}
