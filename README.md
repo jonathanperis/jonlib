@@ -22,10 +22,19 @@ blood run hello_frame.main
 - [AGENTS.md](AGENTS.md) — rules, workflow, and Blood `0.0.22` idioms for contributors & agents
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — ground-up architecture specification
 - [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M5
-- [pkg/jonlib/](pkg/jonlib/) — pure-Blood core types, 2D batcher, shapes, textures, bitmap + TrueType fonts, audio mixer, and headless software framebuffer (`caps: []`, zero FFI)
-- [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, Metal 2D renderer, and CoreAudio `AudioQueue` bridge (composing on `abi` and `audio`)
+- [pkg/jonlib/](pkg/jonlib/) — pure-Blood 2D/3D core, batchers, shapes, textures, bitmap + TrueType fonts, audio mixer, and depth-buffered software framebuffer (`caps: []`, zero FFI)
+- [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, Metal 2D/3D renderer (depth buffer + 3-slot rings), and CoreAudio `AudioQueue` bridge (composing on `abi` and `audio`)
+- [pkg/jonlib_web/](pkg/jonlib_web/) — freestanding zero-import Wasm32 `cdylib` (`abi.Wgsl`) + browser Canvas/WebAudio bridge
+- [pkg/jonlib_linux/](pkg/jonlib_linux/) — Linux Wayland/X11 + Vulkan/wgpu + Pulse/ALSA backend (`abi.C`/`abi.Wgsl`, runtime tested on Linux via `@target(os: "linux")`)
 - [examples/hello_frame/](examples/hello_frame/) — minimal runnable software-rendered frame demo
 - [examples/hello_mac/](examples/hello_mac/) — interactive macOS Metal + CoreAudio window demo
+- [examples/star_runner/](examples/star_runner/) — playable 3D+2D+audio mini-game proof with deterministic headless tests
+
+## Platform Notes
+
+- **macOS:** Full Metal 2D/3D parity (`image.diff`) and CoreAudio callback tests pass with `--asan`.
+- **Wasm32:** `--dev` builds link cleanly into a `96K` zero-import module verified under Node `v26.13.1`. Release ThinLTO Wasm32 builds require matching `lld 23` alongside Homebrew `clang 23`.
+- **Linux:** C23 shim compiles cleanly under `-Wall -Wextra -Werror` and ABI/evdev tests run on all hosts; native window/audio smoke tests are gated via `@target(os: "linux")` for Linux CI.
 
 ## License
 

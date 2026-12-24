@@ -41,19 +41,29 @@ pkg/
     textures.blood # generational TextureSlotMap + CPU Image helpers over pkg/image
     ttf.blood      # pure-Blood TTF parser (head/maxp/hhea/hmtx/cmap 4+12/loca/glyf/kern) + shelf atlas
     audio.blood    # pure-Blood generational SoundSlotMap, WAV decoder, zero-alloc stereo Mixer, Audio service
-    software.blood # pure-Blood RGBA8 Framebuffer + Headless.Software renderer
+    render3d.blood # Camera3D, DirLight, Mesh3D, Batcher3D, depth-buffered 3D rasterizer, Draw3D service
+    software.blood # pure-Blood RGBA8 Framebuffer + ZO depth buffer + Headless.Software renderer
     jonlib_tests.blood
-  jonlib_mac/      # macOS AppKit/CAMetalLayer + Metal 2D + CoreAudio AudioQueue thin .m shim (caps: [.Fs] via pkg/audio)
+  jonlib_mac/      # macOS AppKit/CAMetalLayer + Metal 2D/3D (depth + 3-slot rings) + CoreAudio (caps: [.Fs] via pkg/audio)
     mac/jonlib_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
-    renderer.blood # Offscreen & Window layers
+    renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time)
     audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
     jonlib_mac_tests.blood
-  jonlib_linux/    # (M5) Wayland/X11 + wgpu/Vulkan + Pulse/ALSA
-  jonlib_web/      # (M5) Wasm32 + WebGPU + WebAudio
+  jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebAudio/Canvas bridge (caps: [], abi.Wgsl)
+    web_exports.blood
+    web/{bridge.mjs,index.html,verify.mjs}
+    jonlib_web_tests.blood
+  jonlib_linux/    # Linux Wayland/X11 + Vulkan/wgpu + Pulse/ALSA backend (caps: [], abi.C/abi.Wgsl)
+    linux/jonlib_linux.{h,c}
+    linux_ffi.blood
+    window_linux.blood
+    audio_linux.blood
+    jonlib_linux_tests.blood
 examples/
   hello_frame/     # M0/M1 headless software demo
   hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
+  star_runner/     # M4 playable 3D+2D+audio mini-game proof
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.

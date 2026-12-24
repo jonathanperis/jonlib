@@ -1,0 +1,92 @@
+namespace jonlib_linux
+
+pub struct LinuxAudioState {
+    pub handle: u64
+    pub mixer: jonlib.Mixer
+    pub scratch: Vec<f32>
+}
+
+pub fn LinuxAudioState.new(sample_rate: u32, headless: bool) -> LinuxAudioState needs { LinuxSys } {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let handle = LinuxSys.audio_create(sr, if headless { 1 } else { 0 })
+    let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+    LinuxAudioState { handle, mixer: jonlib.Mixer.new(sr), scratch }
+}
+
+pub fn LinuxAudioState.destroy(move s: LinuxAudioState) needs { LinuxSys } {
+    if s.handle != 0u64 {
+        LinuxSys.audio_destroy(s.handle)
+    }
+}
+
+pub service jonlib_linux.AudioControl {
+    fn pump_audio(frames: u64) -> u64
+    fn queued_frames() -> u32
+}
+
+priv fn new_linux_audio_state(sample_rate: u32, headless: bool) -> Shared<Mutex<LinuxAudioState>> needs { LinuxSys } {
+    Shared.new_mutex(LinuxAudioState.new(sample_rate, headless))
+}
+
+priv fn release_linux_audio_state(move s: Shared<Mutex<LinuxAudioState>>) needs { LinuxSys } {
+    Shared.release_mutex_with(move s) { move a => a.destroy() }
+}
+
+/// Linux PulseAudio/ALSA audio output layer mirroring `jonlib_mac.CoreAudio`.
+pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Audio, jonlib_linux.AudioControl needs { LinuxSys } {
+    let state: Shared<Mutex<LinuxAudioState>> = new_linux_audio_state(sample_rate, headless)
+    defer release_linux_audio_state(move state)
+    fn load_sound_wav(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_wav_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_clip(clip: jonlib.SoundClip) -> jonlib.SoundId {
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
+    }
+    fn unload_sound(id: jonlib.SoundId) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.unload_sound(id) }
+    }
+    fn is_sound_valid(id: jonlib.SoundId) -> bool {
+        Shared.with_mutex(state) { s => s.mixer.is_sound_valid(id) }
+    }
+    fn play_sound(id: jonlib.SoundId) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, 1.0f32, 0.0f32, 1.0f32, false) }
+    }
+    fn play_sound_ex(id: jonlib.SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, volume, pan, pitch, looping) }
+    }
+    fn stop_sound(id: jonlib.SoundId) {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_sound(id) }
+    }
+    fn stop_all_sounds() {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_all() }
+    }
+    fn set_master_volume(volume: f32) {
+        Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) }
+    }
+    fn active_voices() -> u32 {
+        Shared.with_mutex(state) { s => s.mixer.active_voice_count() }
+    }
+    fn pump_audio(frames: u64) -> u64 {
+        Shared.with_mutex(state) { mut s =>
+            let max_chunk = s.scratch.len() / 2u64
+            let remaining = frames
+            let total: u64 = 0u64
+            while remaining > 0u64 && max_chunk > 0u64 {
+                let chunk = std.num.min(remaining, max_chunk)
+                let n = chunk * 2u64
+                let _ = s.mixer.render_interleaved(mut s.scratch[0..n])
+                let pushed = LinuxSys.audio_push(s.handle, s.scratch[0..n]).to_u64()
+                total = total + pushed
+                if pushed < chunk { break }
+                remaining = remaining - chunk
+            }
+            total
+        }
+    }
+    fn queued_frames() -> u32 {
+        Shared.with_mutex(state) { s =>
+            if s.handle != 0u64 { LinuxSys.audio_queued_frames(s.handle) } else { 0u32 }
+        }
+    }
+}

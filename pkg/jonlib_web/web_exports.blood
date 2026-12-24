@@ -1,0 +1,104 @@
+namespace jonlib_web
+
+/// WGSL storage-buffer compatible 20-byte 2D vertex (`rgba` packed little-endian `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// WGSL storage-buffer compatible 36-byte 3D vertex (`rgba` packed little-endian `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+pub fn root() {}
+
+/// Renders a deterministic 3D + 2D + bitmap-text frame into caller-owned RGBA8 memory.
+/// Safe for single-threaded freestanding Wasm32 (zero `Shared<Mutex>` or OS calls).
+@export("jonlib_web_render_demo_rgba")
+pub fn jonlib_web_render_demo_rgba(w: u32, h: u32, tick: u32, mut out_rgba: [u8]) -> u64 {
+    if w == 0u32 || h == 0u32 { return 0u64 }
+    let fb = jonlib.Framebuffer.new(w, h)
+    fb.clear(jonlib.SLATE)
+    let textures = jonlib.TextureSlotMap.new()
+
+    // 3D lit cube rotating by `tick`.
+    let angle = tick.to_f32() * 0.05f32
+    let sc = std.f32.sin_cos(angle)
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(sc.0 * 4.5f32, 2.0f32, sc.1 * 4.5f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 50.0f32,
+    }
+    let b3 = jonlib.Batcher3D.with_capacity(256u64, 512u64, 16u64)
+    b3.begin_camera(cam)
+    b3.push_plane(math.Vec3.new(0.0f32, -0.8f32, 0.0f32), math.Vec2.new(6.0f32, 6.0f32), jonlib.DARKBLUE)
+    b3.push_cube(math.Vec3.ZERO, math.Vec3.new(1.2f32, 1.2f32, 1.2f32), jonlib.GOLD)
+    b3.end_camera()
+    b3.begin_camera(cam)
+    fb.rasterize_batch_3d(b3, textures)
+
+    // 2D border + bitmap label overlaid on top.
+    let b2 = jonlib.Batcher.with_capacity(512u64, 768u64, 16u64)
+    b2.push_rect_lines(jonlib.RectF { x: 1.0f32, y: 1.0f32, w: w.to_f32() - 2.0f32, h: h.to_f32() - 2.0f32 }, 1.0f32, jonlib.SKYBLUE)
+    b2.push_text("WEB", 4, 4, 8, jonlib.RAYWHITE)
+    fb.rasterize_batch(b2, textures)
+
+    let count = std.num.min(out_rgba.len(), fb.pixels.len())
+    for i in 0..count {
+        out_rgba[i] = fb.pixels[i]
+    }
+    fb.checksum()
+}
+
+/// Mixes a stereo `f32` sine tone using `jonlib.Mixer` into caller-owned Wasm/JS PCM memory.
+@export("jonlib_web_mix_sine_stereo")
+pub fn jonlib_web_mix_sine_stereo(sample_rate: u32, freq_hz: f32, mut out_pcm: [f32]) -> u64 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let frames = out_pcm.len() / 2u64
+    if frames == 0u64 { return 0u64 }
+    let dur = (frames.to_f32() / sr.to_f32()) + 0.05f32
+    let mixer = jonlib.Mixer.new(sr)
+    let sid = mixer.load_sound(jonlib.SoundClip.sine(sr, freq_hz, dur, 0.5f32))
+    let _ = mixer.play(sid, 1.0f32, 0.0f32, 1.0f32, false)
+    mixer.render_interleaved(mut out_pcm)
+}
+
+/// Measures embedded 8x8 ASCII bitmap text width from raw UTF-8 bytes.
+@export("jonlib_web_measure_ascii")
+pub fn jonlib_web_measure_ascii(utf8: [u8], font_size: i32) -> i32 {
+    if utf8.len() == 0u64 { return 0 }
+    let scale = jonlib.font_scale_for_size(font_size)
+    let cur: i32 = 0
+    let max_cols: i32 = 0
+    for i in 0..utf8.len() {
+        let b = utf8[i]
+        if b == '\n' {
+            if cur > max_cols { max_cols = cur }
+            cur = 0
+        } else if b != '\r' {
+            cur += 1
+        }
+    }
+    if cur > max_cols { max_cols = cur }
+    max_cols * jonlib.FONT_GLYPH_W * scale
+}

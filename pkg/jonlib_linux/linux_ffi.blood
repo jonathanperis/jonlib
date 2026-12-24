@@ -1,0 +1,144 @@
+namespace jonlib_linux
+
+/// C + WGSL layout-verified 20-byte 2D vertex matching `jonlib.Vertex2D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// C + WGSL layout-verified 36-byte 3D vertex matching `jonlib.Vertex3D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct LinuxUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub light_dir: [f32; 4]
+    pub light_color: [f32; 4]
+    pub ambient: f32
+    pub intensity: f32
+    pub pad0: f32
+    pub pad1: f32
+}
+
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct LinuxEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+/// Reports compile-time Linux backend libraries discovered via `__has_include`.
+@derive(Copy, Eq, Show)
+pub struct LinuxCapabilities {
+    pub wayland: bool
+    pub vulkan: bool
+    pub pulse: bool
+    pub alsa: bool
+}
+
+pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
+    c.r.to_u32() |
+        (c.g.to_u32() << 8u32) |
+        (c.b.to_u32() << 16u32) |
+        (c.a.to_u32() << 24u32)
+}
+
+/// Maps standard Linux evdev key codes (`linux/input-event-codes.h`) to `jonlib.Key`.
+pub fn linux_evdev_to_key(code: u32) -> Option<jonlib.Key> {
+    match code {
+        1u32 => .Some(.Escape),
+        14u32 => .Some(.Backspace),
+        15u32 => .Some(.Tab),
+        16u32 => .Some(.Q), 17u32 => .Some(.W), 18u32 => .Some(.E), 19u32 => .Some(.R),
+        20u32 => .Some(.T), 21u32 => .Some(.Y), 22u32 => .Some(.U), 23u32 => .Some(.I),
+        24u32 => .Some(.O), 25u32 => .Some(.P), 28u32 => .Some(.Enter),
+        29u32 => .Some(.LeftControl),
+        30u32 => .Some(.A), 31u32 => .Some(.S), 32u32 => .Some(.D), 33u32 => .Some(.F),
+        34u32 => .Some(.G), 35u32 => .Some(.H), 36u32 => .Some(.J), 37u32 => .Some(.K),
+        38u32 => .Some(.L), 42u32 => .Some(.LeftShift),
+        44u32 => .Some(.Z), 45u32 => .Some(.X), 46u32 => .Some(.C), 47u32 => .Some(.V),
+        48u32 => .Some(.B), 49u32 => .Some(.N), 50u32 => .Some(.M),
+        54u32 => .Some(.RightShift), 56u32 => .Some(.LeftAlt), 57u32 => .Some(.Space),
+        59u32 => .Some(.F1), 60u32 => .Some(.F2), 61u32 => .Some(.F3), 62u32 => .Some(.F4),
+        63u32 => .Some(.F5), 64u32 => .Some(.F6), 65u32 => .Some(.F7), 66u32 => .Some(.F8),
+        67u32 => .Some(.F9), 68u32 => .Some(.F10), 87u32 => .Some(.F11), 88u32 => .Some(.F12),
+        97u32 => .Some(.RightControl), 100u32 => .Some(.RightAlt),
+        103u32 => .Some(.Up), 105u32 => .Some(.Left), 106u32 => .Some(.Right),
+        108u32 => .Some(.Down), 111u32 => .Some(.Delete),
+        125u32 => .Some(.LeftSuper), 126u32 => .Some(.RightSuper),
+        _ => .None,
+    }
+}
+
+extern service LinuxSys {
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "jonlib_linux_window_create"
+    fn window_destroy(handle: u64) = "jonlib_linux_window_destroy"
+    fn width(handle: u64) -> u32 = "jonlib_linux_width"
+    fn height(handle: u64) -> u32 = "jonlib_linux_height"
+    fn now_ns() -> u64 = "jonlib_linux_now_ns"
+    fn poll_events(handle: u64, mut out_events: [LinuxEvent]) -> u32 = "jonlib_linux_poll_events"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_linux_begin_frame"
+    fn submit_batch(
+        handle: u64,
+        verts: [LinuxVertex2D],
+        indices: [u32],
+        cmds: [LinuxDrawCmd],
+    ) -> i32 = "jonlib_linux_submit_batch"
+    fn submit_batch_3d(
+        handle: u64,
+        verts: [LinuxVertex3D],
+        indices: [u32],
+        cmds: [LinuxDrawCmd],
+        uniforms: LinuxUniforms3D,
+    ) -> i32 = "jonlib_linux_submit_batch_3d"
+    fn end_frame(handle: u64) -> i32 = "jonlib_linux_end_frame"
+    fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_linux_audio_create"
+    fn audio_destroy(handle: u64) = "jonlib_linux_audio_destroy"
+    fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_linux_audio_push"
+    fn audio_queued_frames(handle: u64) -> u32 = "jonlib_linux_audio_queued_frames"
+    fn has_wayland() -> i32 = "jonlib_linux_has_wayland"
+    fn has_vulkan() -> i32 = "jonlib_linux_has_vulkan"
+    fn has_pulse() -> i32 = "jonlib_linux_has_pulse"
+    fn has_alsa() -> i32 = "jonlib_linux_has_alsa"
+}
+
+pub fn probe_capabilities() -> LinuxCapabilities needs { LinuxSys } {
+    LinuxCapabilities {
+        wayland: LinuxSys.has_wayland() != 0,
+        vulkan: LinuxSys.has_vulkan() != 0,
+        pulse: LinuxSys.has_pulse() != 0,
+        alsa: LinuxSys.has_alsa() != 0,
+    }
+}

@@ -1,0 +1,30 @@
+namespace jonlib_web
+
+test "abi.Wgsl generates valid storage-buffer declarations for WebVertex2D and WebVertex3D" {
+    let v2 = abi.Wgsl.wgsl_decl(Option<WebVertex2D>.None)
+    let v3 = abi.Wgsl.wgsl_decl(Option<WebVertex3D>.None)
+    assert v2.contains("struct WebVertex2D") && v2.contains("u32")
+    assert v3.contains("struct WebVertex3D") && v3.contains("f32")
+}
+
+test "Web exports produce deterministic RGBA8 frames, stereo PCM, and ASCII widths" {
+    let w: u32 = 64u32
+    let h: u32 = 48u32
+    let buf_a: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let buf_b: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let sum_a = jonlib_web_render_demo_rgba(w, h, 0u32, mut buf_a)
+    let sum_b = jonlib_web_render_demo_rgba(w, h, 0u32, mut buf_b)
+    assert sum_a != 0u64 && sum_a == sum_b
+
+    let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let frames = jonlib_web_mix_sine_stereo(48000u32, 440.0f32, mut pcm)
+    assert frames == 256u64
+    let peak: f32 = 0.0f32
+    for i in 0..pcm.len() {
+        peak = std.f32.max(peak, std.f32.abs(pcm[i]))
+    }
+    assert peak > 0.2f32
+
+    assert jonlib_web_measure_ascii(b"JONLIB", 8) == 48
+    assert jonlib_web_measure_ascii(b"AB\nCDEF", 16) == 64
+}

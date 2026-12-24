@@ -32,6 +32,6 @@
 - ZO depth buffer + Sutherland-Hodgman near-plane clipping + perspective-correct rasterizer in `Headless.Software`, plus Metal 3D depth-tested pipeline & 3-slot staging ring buffers in `pkg/jonlib_mac` (`image.diff` parity & `--asan` verified).
 - Playable 3D+2D mini-game proof (`examples/star_runner/`) with headless deterministic simulation tests, audio SFX triggers, and `@budget(max_heap_allocs: 0)` frame step verification.
 
-## M5 — Portability (Linux & Wasm32) *(Next)*
-- `pkg/jonlib_linux`: Wayland/X11 + Vulkan/wgpu + Pulse/ALSA.
-- `pkg/jonlib_web`: Wasm32 + WebGPU + WebAudio (install matching `lld` for ThinLTO release builds).
+## M5 — Portability (Linux & Wasm32) *(Done)*
+- `pkg/jonlib_web`: freestanding zero-import Wasm32 `cdylib` (`caps: []`, `abi.Wgsl` vertex structs, 3D+2D+text RGBA8 export, stereo `f32` `Mixer` export, ASCII measure export) + zero-bundler browser host (`web/bridge.mjs`, `web/index.html`) verified live in Node `v26.13.1` (`98,509` bytes, `0` imports). Release ThinLTO Wasm32 builds require matching `lld 23` alongside Homebrew `clang 23`.
+- `pkg/jonlib_linux`: Wayland/X11 + Vulkan/wgpu + Pulse/ALSA backend package (`caps: []`, `abi.C`/`abi.Wgsl` layouts, evdev keycode mapping, `__has_include`-guarded C23 shim under `linux: Link`) mirroring `Draw`/`Draw3D`/`Input`/`Time`/`Audio`. C23 syntax & ABI tests pass on macOS; native runtime test is gated via `@target(os: "linux")` for Linux CI.

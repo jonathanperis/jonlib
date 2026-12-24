@@ -1,0 +1,106 @@
+#ifndef JONLIB_LINUX_H
+#define JONLIB_LINUX_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct JonlibLinuxVertex2D {
+    float px;
+    float py;
+    float u;
+    float v;
+    uint32_t rgba;
+} JonlibLinuxVertex2D;
+
+_Static_assert(sizeof(JonlibLinuxVertex2D) == 20, "JonlibLinuxVertex2D must be 20 bytes");
+
+typedef struct JonlibLinuxVertex3D {
+    float px;
+    float py;
+    float pz;
+    float nx;
+    float ny;
+    float nz;
+    float u;
+    float v;
+    uint32_t rgba;
+} JonlibLinuxVertex3D;
+
+_Static_assert(sizeof(JonlibLinuxVertex3D) == 36, "JonlibLinuxVertex3D must be 36 bytes");
+
+typedef struct JonlibLinuxDrawCmd {
+    uint32_t first_index;
+    uint32_t index_count;
+    uint32_t tex_slot;
+    uint32_t tex_gen;
+} JonlibLinuxDrawCmd;
+
+_Static_assert(sizeof(JonlibLinuxDrawCmd) == 16, "JonlibLinuxDrawCmd must be 16 bytes");
+
+typedef struct JonlibLinuxUniforms3D {
+    float mvp[16];
+    float light_dir[4];
+    float light_color[4];
+    float ambient;
+    float intensity;
+    float pad0;
+    float pad1;
+} JonlibLinuxUniforms3D;
+
+_Static_assert(sizeof(JonlibLinuxUniforms3D) == 112, "JonlibLinuxUniforms3D must be 112 bytes");
+
+typedef struct JonlibLinuxEvent {
+    uint32_t kind;
+    uint32_t code;
+    float a;
+    float b;
+} JonlibLinuxEvent;
+
+_Static_assert(sizeof(JonlibLinuxEvent) == 16, "JonlibLinuxEvent must be 16 bytes");
+
+uint64_t jonlib_linux_window_create(const char *title, uint32_t w, uint32_t h);
+void jonlib_linux_window_destroy(uint64_t handle);
+uint32_t jonlib_linux_width(uint64_t handle);
+uint32_t jonlib_linux_height(uint64_t handle);
+uint64_t jonlib_linux_now_ns(void);
+uint32_t jonlib_linux_poll_events(uint64_t handle, JonlibLinuxEvent *out_events, size_t cap);
+int32_t jonlib_linux_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+int32_t jonlib_linux_submit_batch(
+    uint64_t handle,
+    const JonlibLinuxVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibLinuxDrawCmd *cmds,
+    size_t cmd_count
+);
+int32_t jonlib_linux_submit_batch_3d(
+    uint64_t handle,
+    const JonlibLinuxVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibLinuxDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibLinuxUniforms3D *uniforms
+);
+int32_t jonlib_linux_end_frame(uint64_t handle);
+
+uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null);
+void jonlib_linux_audio_destroy(uint64_t handle);
+uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sample_count);
+uint32_t jonlib_linux_audio_queued_frames(uint64_t handle);
+int32_t jonlib_linux_has_wayland(void);
+int32_t jonlib_linux_has_vulkan(void);
+int32_t jonlib_linux_has_pulse(void);
+int32_t jonlib_linux_has_alsa(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // JONLIB_LINUX_H

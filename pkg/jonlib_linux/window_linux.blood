@@ -1,0 +1,242 @@
+namespace jonlib_linux
+
+/// Linux window/renderer state owning the native handle plus reusable zero-alloc batch buffers.
+pub struct LinuxContext {
+    pub handle: u64
+    pub width: u32
+    pub height: u32
+    pub batch: jonlib.Batcher
+    pub batch3d: jonlib.Batcher3D
+    pub textures: jonlib.TextureSlotMap
+    pub v2_scratch: Vec<LinuxVertex2D>
+    pub v3_scratch: Vec<LinuxVertex3D>
+    pub cmd_scratch: Vec<LinuxDrawCmd>
+    pub event_scratch: Vec<LinuxEvent>
+    pub input: jonlib.InputState
+    pub clock: jonlib.FrameClock
+    pub last_ns: u64
+    pub clear_color: jonlib.Rgba
+}
+
+pub fn LinuxContext.new(title: str, width: u32, height: u32) -> LinuxContext needs { LinuxSys } {
+    let handle = provide { std.mem.Arena } {
+        let cs = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"jonlib" }
+        LinuxSys.window_create(cs, width, height)
+    }
+    let v2_scratch: Vec<LinuxVertex2D> = Vec.with_capacity(4096u64)
+    let v3_scratch: Vec<LinuxVertex3D> = Vec.with_capacity(4096u64)
+    let cmd_scratch: Vec<LinuxDrawCmd> = Vec.with_capacity(256u64)
+    let event_scratch: Vec<LinuxEvent> = Vec.filled(64u64, LinuxEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 })
+    LinuxContext {
+        handle,
+        width,
+        height,
+        batch: jonlib.Batcher.new(),
+        batch3d: jonlib.Batcher3D.new(),
+        textures: jonlib.TextureSlotMap.new(),
+        v2_scratch,
+        v3_scratch,
+        cmd_scratch,
+        event_scratch,
+        input: jonlib.InputState.new(),
+        clock: jonlib.FrameClock.new(60u32),
+        last_ns: LinuxSys.now_ns(),
+        clear_color: jonlib.BLACK,
+    }
+}
+
+pub fn LinuxContext.destroy(move ctx: LinuxContext) needs { LinuxSys } {
+    if ctx.handle != 0u64 {
+        LinuxSys.window_destroy(ctx.handle)
+    }
+}
+
+pub fn LinuxContext.flush_3d(mut ctx: LinuxContext) needs { LinuxSys } {
+    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    let .Some(cam) = ctx.batch3d.camera else { return }
+    ctx.v3_scratch.clear()
+    for i in 0..ctx.batch3d.vertices.len() {
+        let v = ctx.batch3d.vertices[i]
+        ctx.v3_scratch.push(LinuxVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch3d.commands.len() {
+        let cmd = ctx.batch3d.commands[i]
+        ctx.cmd_scratch.push(LinuxDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let aspect = if ctx.height > 0u32 { ctx.width.to_f32() / ctx.height.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let ldir = ctx.batch3d.light.dir.normalize_or_zero()
+    let u = LinuxUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        light_dir: [ldir.x, ldir.y, ldir.z, 0.0f32],
+        light_color: [
+            ctx.batch3d.light.color.r.to_f32() / 255.0f32,
+            ctx.batch3d.light.color.g.to_f32() / 255.0f32,
+            ctx.batch3d.light.color.b.to_f32() / 255.0f32,
+            ctx.batch3d.light.color.a.to_f32() / 255.0f32,
+        ],
+        ambient: ctx.batch3d.light.ambient,
+        intensity: ctx.batch3d.light.intensity,
+        pad0: 0.0f32,
+        pad1: 0.0f32,
+    }
+    let _ = LinuxSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    ctx.batch3d.clear_geometry()
+}
+
+pub fn LinuxContext.flush(mut ctx: LinuxContext) needs { LinuxSys } {
+    ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
+    ctx.v2_scratch.clear()
+    for i in 0..ctx.batch.vertices.len() {
+        let v = ctx.batch.vertices[i]
+        ctx.v2_scratch.push(LinuxVertex2D {
+            px: v.pos.x, py: v.pos.y,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch.commands.len() {
+        let cmd = ctx.batch.commands[i]
+        ctx.cmd_scratch.push(LinuxDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let _ = LinuxSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch)
+    ctx.batch.clear_geometry()
+}
+
+pub service jonlib_linux.WindowControl {
+    fn begin_drawing()
+    fn end_drawing()
+}
+
+priv fn new_linux_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<LinuxContext>> needs { LinuxSys } {
+    Shared.new_mutex(LinuxContext.new(title, width, height))
+}
+
+priv fn release_linux_window_state(move s: Shared<Mutex<LinuxContext>>) needs { LinuxSys } {
+    Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
+}
+
+/// Linux Wayland/X11 + Vulkan/wgpu window provider mirroring `jonlib_mac.Window` contracts.
+pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_linux.WindowControl needs { LinuxSys } {
+    let state: Shared<Mutex<LinuxContext>> = new_linux_window_state(title, width, height)
+    defer release_linux_window_state(move state)
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            ctx.clear_color = c
+            let _ = LinuxSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() }
+    }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush()
+            ctx.batch3d.begin_camera(camera)
+        }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.end_camera()
+        }
+    }
+    fn set_light_3d(light: jonlib.DirLight) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light(light) }
+    }
+    fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, v3: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.insert_clone(img) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.textures.remove(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.textures.is_valid(id) }
+    }
+    fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
+    fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }
+    fn is_key_released(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) } }
+    fn is_key_up(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) } }
+    fn is_mouse_button_down(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) } }
+    fn is_mouse_button_pressed(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) } }
+    fn is_mouse_button_released(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) } }
+    fn is_mouse_button_up(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_up(b) } }
+    fn mouse_position() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_position() } }
+    fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() } }
+    fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() } }
+    fn window_should_close() -> bool { Shared.with_mutex(state) { ctx => ctx.input.window_should_close() } }
+    fn frame_time() -> f32 { Shared.with_mutex(state) { ctx => ctx.clock.dt } }
+    fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
+    fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }
+    fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
+    fn begin_drawing() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.input.begin_frame()
+            let now = LinuxSys.now_ns()
+            let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+            ctx.last_ns = now
+            ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            let _ = LinuxSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a)
+        }
+    }
+    fn end_drawing() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush()
+            let _ = LinuxSys.end_frame(ctx.handle)
+        }
+    }
+}
