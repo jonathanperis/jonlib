@@ -1,0 +1,589 @@
+namespace jonlib
+
+/// Generational sound handle (`Copy`, checked by `SoundSlotMap` inside `Mixer`).
+@derive(Copy, Eq, Show)
+pub struct SoundId {
+    pub id: u32
+    pub gen: u32
+    pub sample_rate: u32
+    pub frames: u32
+}
+
+pub const SoundId.NONE: SoundId = SoundId { id: 0u32, gen: 0u32, sample_rate: 0u32, frames: 0u32 }
+
+pub fn SoundId.is_none(s: SoundId) -> bool {
+    s.gen == 0u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum AudioError {
+    InvalidWav
+    UnsupportedFormat
+    InvalidSound
+}
+
+/// Decoded interleaved stereo `f32` PCM clip normalized to `[-1.0, 1.0]`.
+pub struct SoundClip {
+    pub sample_rate: u32
+    pub channels: u32
+    pub samples: Vec<f32>
+}
+
+pub fn SoundClip.frames(c: SoundClip) -> u64 {
+    c.samples.len() / 2u64
+}
+
+pub fn SoundClip.from_mono_f32(sample_rate: u32, mono: [f32]) -> SoundClip {
+    let samples: Vec<f32> = Vec.with_capacity(mono.len() * 2u64)
+    for i in 0..mono.len() {
+        let s = mono[i]
+        samples.push(s)
+        samples.push(s)
+    }
+    SoundClip { sample_rate, channels: 2u32, samples }
+}
+
+pub fn SoundClip.from_stereo_f32(sample_rate: u32, stereo: [f32]) -> SoundClip {
+    let pairs = stereo.len() / 2u64
+    let samples: Vec<f32> = Vec.with_capacity(pairs * 2u64)
+    for i in 0..(pairs * 2u64) {
+        samples.push(stereo[i])
+    }
+    SoundClip { sample_rate, channels: 2u32, samples }
+}
+
+pub fn SoundClip.sine(sample_rate: u32, freq_hz: f32, duration_sec: f32, gain: f32) -> SoundClip {
+    if sample_rate == 0u32 || duration_sec <= 0.0f32 {
+        let empty: Vec<f32> = []
+        return SoundClip { sample_rate, channels: 2u32, samples: empty }
+    }
+    let count = (sample_rate.to_f32() * duration_sec).to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(count * 2u64)
+    let phase_step = std.f32.TAU * freq_hz / sample_rate.to_f32()
+    for i in 0..count {
+        let s = std.f32.sin(i.to_f32() * phase_step) * gain
+        samples.push(s)
+        samples.push(s)
+    }
+    SoundClip { sample_rate, channels: 2u32, samples }
+}
+
+priv fn read_wav_u16_le(bytes: [u8], pos: u64) -> Option<u16> {
+    if pos > bytes.len() || bytes.len() - pos < 2u64 { return .None }
+    .Some(bytes[pos].to_u16() | (bytes[pos + 1u64].to_u16() << 8u16))
+}
+
+priv fn read_wav_u32_le(bytes: [u8], pos: u64) -> Option<u32> {
+    if pos > bytes.len() || bytes.len() - pos < 4u64 { return .None }
+    .Some(
+        bytes[pos].to_u32() |
+        (bytes[pos + 1u64].to_u32() << 8u32) |
+        (bytes[pos + 2u64].to_u32() << 16u32) |
+        (bytes[pos + 3u64].to_u32() << 24u32),
+    )
+}
+
+priv fn wav_tag_eq(bytes: [u8], pos: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    pos <= bytes.len() && bytes.len() - pos >= 4u64 &&
+        bytes[pos] == a && bytes[pos + 1u64] == b &&
+        bytes[pos + 2u64] == c && bytes[pos + 3u64] == d
+}
+
+/// Bounds-checked RIFF/WAVE decoder supporting PCM8, PCM16, and IEEE float32 (mono or stereo).
+pub fn SoundClip.from_wav_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
+    if bytes.len() < 12u64 { fail AudioError.InvalidWav }
+    if !wav_tag_eq(bytes, 0u64, 'R', 'I', 'F', 'F') ||
+       !wav_tag_eq(bytes, 8u64, 'W', 'A', 'V', 'E') {
+        fail AudioError.InvalidWav
+    }
+
+    let audio_fmt: u16 = 0u16
+    let channels: u16 = 0u16
+    let sample_rate: u32 = 0u32
+    let bits_per_sample: u16 = 0u16
+    let have_fmt = false
+    let data_off: u64 = 0u64
+    let data_len: u64 = 0u64
+    let have_data = false
+
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let .Some(chunk_size_u32) = read_wav_u32_le(bytes, pos + 4u64) else { fail AudioError.InvalidWav }
+        let chunk_size = chunk_size_u32.to_u64()
+        let payload = pos + 8u64
+        if chunk_size > bytes.len() - payload {
+            fail AudioError.InvalidWav
+        }
+        if wav_tag_eq(bytes, pos, 'f', 'm', 't', ' ') {
+            if chunk_size < 16u64 { fail AudioError.InvalidWav }
+            audio_fmt = read_wav_u16_le(bytes, payload) ?? 0u16
+            channels = read_wav_u16_le(bytes, payload + 2u64) ?? 0u16
+            sample_rate = read_wav_u32_le(bytes, payload + 4u64) ?? 0u32
+            bits_per_sample = read_wav_u16_le(bytes, payload + 14u64) ?? 0u16
+            have_fmt = true
+        } else if wav_tag_eq(bytes, pos, 'd', 'a', 't', 'a') {
+            data_off = payload
+            data_len = chunk_size
+            have_data = true
+        }
+        let padded = chunk_size + (chunk_size & 1u64)
+        if padded > bytes.len() - payload { break }
+        pos = payload + padded
+    }
+
+    if !have_fmt || !have_data || sample_rate == 0u32 {
+        fail AudioError.InvalidWav
+    }
+    if channels != 1u16 && channels != 2u16 {
+        fail AudioError.UnsupportedFormat
+    }
+
+    let bytes_per_sample = (bits_per_sample / 8u16).to_u64()
+    if (audio_fmt == 1u16 && (bits_per_sample == 8u16 || bits_per_sample == 16u16)) ||
+       (audio_fmt == 3u16 && bits_per_sample == 32u16) {
+        let frame_stride = bytes_per_sample * channels.to_u64()
+        if frame_stride == 0u64 { fail AudioError.InvalidWav }
+        let frame_count = data_len / frame_stride
+        let samples: Vec<f32> = Vec.with_capacity(frame_count * 2u64)
+        for f in 0..frame_count {
+            let f_off = data_off + f * frame_stride
+            let l = decode_wav_sample(bytes, f_off, audio_fmt, bits_per_sample)
+            let r = if channels == 2u16 {
+                decode_wav_sample(bytes, f_off + bytes_per_sample, audio_fmt, bits_per_sample)
+            } else {
+                l
+            }
+            samples.push(l)
+            samples.push(r)
+        }
+        return SoundClip { sample_rate, channels: 2u32, samples }
+    }
+    fail AudioError.UnsupportedFormat
+}
+
+priv fn decode_wav_sample(bytes: [u8], off: u64, audio_fmt: u16, bits: u16) -> f32 {
+    if audio_fmt == 1u16 && bits == 8u16 {
+        (bytes[off].to_f32() - 128.0f32) / 128.0f32
+    } else if audio_fmt == 1u16 && bits == 16u16 {
+        let raw = (bytes[off].to_u16() | (bytes[off + 1u64].to_u16() << 8u16)).to_i16()
+        raw.to_f32() / 32768.0f32
+    } else {
+        let bits32 = bytes[off].to_u32() |
+            (bytes[off + 1u64].to_u32() << 8u32) |
+            (bytes[off + 2u64].to_u32() << 16u32) |
+            (bytes[off + 3u64].to_u32() << 24u32)
+        let s = std.f32.from_bits(bits32)
+        if std.f32.is_finite(s) { std.f32.clamp(s, -1.0f32, 1.0f32) } else { 0.0f32 }
+    }
+}
+
+priv struct SoundSlot {
+    gen: u32
+    alive: bool
+    clip: Option<SoundClip>
+}
+
+/// Generational slotmap owning decoded `SoundClip`s behind `@derive(Copy)` `SoundId` handles.
+pub struct SoundSlotMap {
+    slots: Vec<SoundSlot>
+    free_list: Vec<u32>
+    live_count: u64
+}
+
+pub fn SoundSlotMap.new() -> SoundSlotMap {
+    let slots: Vec<SoundSlot> = []
+    let free_list: Vec<u32> = []
+    SoundSlotMap { slots, free_list, live_count: 0u64 }
+}
+
+pub fn SoundSlotMap.len(m: SoundSlotMap) -> u64 {
+    m.live_count
+}
+
+priv fn next_sound_gen(gen: u32) -> u32 {
+    if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
+}
+
+pub fn SoundSlotMap.insert(mut m: SoundSlotMap, move clip: SoundClip) -> SoundId {
+    let sample_rate = clip.sample_rate
+    let frames = clip.frames().to_u32()
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].clip = .Some(move clip)
+        m.live_count = m.live_count + 1u64
+        return SoundId { id: idx, gen, sample_rate, frames }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    m.slots.push(SoundSlot { gen, alive: true, clip: .Some(move clip) })
+    m.live_count = m.live_count + 1u64
+    SoundId { id: idx, gen, sample_rate, frames }
+}
+
+pub fn SoundSlotMap.insert_clone(mut m: SoundSlotMap, clip: SoundClip) -> SoundId {
+    m.insert(clip.clone())
+}
+
+pub fn SoundSlotMap.remove(mut m: SoundSlotMap, id: SoundId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return false }
+    m.slots[idx].alive = false
+    m.slots[idx].clip = .None
+    m.slots[idx].gen = next_sound_gen(m.slots[idx].gen)
+    m.free_list.push(id.id)
+    m.live_count = m.live_count - 1u64
+    true
+}
+
+pub fn SoundSlotMap.is_valid(m: SoundSlotMap, id: SoundId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    m.slots[idx].alive && m.slots[idx].gen == id.gen
+}
+
+pub const MAX_VOICES: u64 = 32u64
+
+@derive(Copy)
+pub struct Voice {
+    pub active: bool = false
+    pub sound: SoundId = SoundId.NONE
+    pub pos_frames: f64 = 0.0
+    pub volume: f32 = 1.0f32
+    pub pan: f32 = 0.0f32
+    pub pitch: f32 = 1.0f32
+    pub looping: bool = false
+    pub paused: bool = false
+}
+
+/// Pure-Blood multi-voice stereo audio mixer with zero-allocation rendering.
+pub struct Mixer {
+    pub sample_rate: u32
+    pub master_volume: f32
+    pub sounds: SoundSlotMap
+    pub voices: [Voice; 32]
+}
+
+pub fn Mixer.new(sample_rate: u32) -> Mixer {
+    Mixer {
+        sample_rate: if sample_rate == 0u32 { 48000u32 } else { sample_rate },
+        master_volume: 1.0f32,
+        sounds: SoundSlotMap.new(),
+        voices: [Voice {}; 32],
+    }
+}
+
+pub fn Mixer.load_sound(mut m: Mixer, move clip: SoundClip) -> SoundId {
+    m.sounds.insert(move clip)
+}
+
+pub fn Mixer.load_sound_clone(mut m: Mixer, clip: SoundClip) -> SoundId {
+    m.sounds.insert_clone(clip)
+}
+
+pub fn Mixer.unload_sound(mut m: Mixer, id: SoundId) -> bool {
+    m.stop_sound(id)
+    m.sounds.remove(id)
+}
+
+pub fn Mixer.is_sound_valid(m: Mixer, id: SoundId) -> bool {
+    m.sounds.is_valid(id)
+}
+
+pub fn Mixer.set_master_volume(mut m: Mixer, volume: f32) {
+    m.master_volume = std.f32.clamp(volume, 0.0f32, 2.0f32)
+}
+
+pub fn Mixer.play(
+    mut m: Mixer,
+    id: SoundId,
+    volume: f32,
+    pan: f32,
+    pitch: f32,
+    looping: bool,
+) -> i32 {
+    if !m.sounds.is_valid(id) || id.frames == 0u32 { return -1 }
+    let clamped_pitch = std.f32.clamp(pitch, 0.05f32, 8.0f32)
+    for i in 0..MAX_VOICES {
+        if !m.voices[i].active {
+            m.voices[i] = Voice {
+                active: true,
+                sound: id,
+                pos_frames: 0.0,
+                volume: std.f32.clamp(volume, 0.0f32, 2.0f32),
+                pan: std.f32.clamp(pan, -1.0f32, 1.0f32),
+                pitch: clamped_pitch,
+                looping,
+                paused: false,
+            }
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+pub fn Mixer.stop_voice(mut m: Mixer, voice_idx: i32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    m.voices[voice_idx.to_u64()].active = false
+}
+
+pub fn Mixer.stop_sound(mut m: Mixer, id: SoundId) {
+    for i in 0..MAX_VOICES {
+        if m.voices[i].active && m.voices[i].sound == id {
+            m.voices[i].active = false
+        }
+    }
+}
+
+pub fn Mixer.stop_all(mut m: Mixer) {
+    for i in 0..MAX_VOICES {
+        m.voices[i].active = false
+    }
+}
+
+pub fn Mixer.pause_voice(mut m: Mixer, voice_idx: i32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    if m.voices[voice_idx.to_u64()].active {
+        m.voices[voice_idx.to_u64()].paused = true
+    }
+}
+
+pub fn Mixer.resume_voice(mut m: Mixer, voice_idx: i32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    if m.voices[voice_idx.to_u64()].active {
+        m.voices[voice_idx.to_u64()].paused = false
+    }
+}
+
+pub fn Mixer.active_voice_count(m: Mixer) -> u32 {
+    let n: u32 = 0u32
+    for i in 0..MAX_VOICES {
+        if m.voices[i].active { n += 1u32 }
+    }
+    n
+}
+
+priv fn equal_power_gains(pan: f32) -> (f32, f32) {
+    let angle = (std.f32.clamp(pan, -1.0f32, 1.0f32) + 1.0f32) * 0.7853981633974483f32
+    let sc = std.f32.sin_cos(angle)
+    // cos(angle) = left, sin(angle) = right; pan == 0 gives (0.7071, 0.7071).
+    (sc.1, sc.0)
+}
+
+/// Renders interleaved stereo `f32` frames into `out` with zero heap allocations.
+/// Returns the number of stereo frames written (`out.len() / 2`).
+pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
+    let out_frames = out.len() / 2u64
+    let sample_count = out_frames * 2u64
+    for i in 0..sample_count {
+        out[i] = 0.0f32
+    }
+    if out_frames == 0u64 { return 0u64 }
+
+    let master = m.master_volume
+    let dst_sr = m.sample_rate.to_f64()
+    if dst_sr <= 0.0 { return out_frames }
+
+    for vi in 0..MAX_VOICES {
+        if m.voices[vi].active && !m.voices[vi].paused {
+            let sid = m.voices[vi].sound
+            let idx = sid.id.to_u64()
+            if sid.gen == 0u32 || idx >= m.sounds.slots.len() ||
+               !m.sounds.slots[idx].alive || m.sounds.slots[idx].gen != sid.gen {
+                m.voices[vi].active = false
+            } else {
+                match m.sounds.slots[idx].clip {
+                    .Some(clip) => {
+                        let total_frames = clip.samples.len() / 2u64
+                        if total_frames == 0u64 {
+                            m.voices[vi].active = false
+                        } else {
+                            let gains = equal_power_gains(m.voices[vi].pan)
+                            let gain_l = gains.0 * m.voices[vi].volume * master
+                            let gain_r = gains.1 * m.voices[vi].volume * master
+                            let step = (clip.sample_rate.to_f64() / dst_sr) * m.voices[vi].pitch.to_f64()
+                            let pos = m.voices[vi].pos_frames
+                            let looping = m.voices[vi].looping
+                            let total_f = total_frames.to_f64()
+                            let still_active = true
+                            for fi in 0..out_frames {
+                                if !still_active { break }
+                                if pos >= total_f {
+                                    if looping {
+                                        pos = pos - std.f64.floor(pos / total_f) * total_f
+                                    } else {
+                                        still_active = false
+                                        break
+                                    }
+                                }
+                                let i0 = std.f64.floor(pos).to_u64()
+                                if i0 >= total_frames {
+                                    if looping {
+                                        i0 = 0u64
+                                    } else {
+                                        still_active = false
+                                        break
+                                    }
+                                }
+                                let frac = (pos - i0.to_f64()).to_f32()
+                                let i1 = if i0 + 1u64 < total_frames {
+                                    i0 + 1u64
+                                } else if looping {
+                                    0u64
+                                } else {
+                                    i0
+                                }
+                                let l0 = clip.samples[i0 * 2u64]
+                                let r0 = clip.samples[i0 * 2u64 + 1u64]
+                                let l1 = clip.samples[i1 * 2u64]
+                                let r1 = clip.samples[i1 * 2u64 + 1u64]
+                                let sl = l0 + (l1 - l0) * frac
+                                let sr = r0 + (r1 - r0) * frac
+                                let base = fi * 2u64
+                                out[base] = out[base] + sl * gain_l
+                                out[base + 1u64] = out[base + 1u64] + sr * gain_r
+                                pos = pos + step
+                            }
+                            m.voices[vi].pos_frames = pos
+                            m.voices[vi].active = still_active
+                        }
+                    }
+                    .None => {
+                        m.voices[vi].active = false
+                    }
+                }
+            }
+        }
+    }
+
+    for i in 0..sample_count {
+        out[i] = std.f32.clamp(out[i], -1.0f32, 1.0f32)
+    }
+    out_frames
+}
+
+/// Immediate-mode audio service implemented by `Headless.Audio` and `jonlib_mac.CoreAudio`.
+pub service Audio {
+    fn load_sound_wav(bytes: [u8]) -> SoundId fails { AudioError }
+    fn load_sound_clip(clip: SoundClip) -> SoundId
+    fn unload_sound(id: SoundId) -> bool
+    fn is_sound_valid(id: SoundId) -> bool
+    fn play_sound(id: SoundId) -> i32
+    fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32
+    fn stop_sound(id: SoundId)
+    fn stop_all_sounds()
+    fn set_master_volume(volume: f32)
+    fn active_voices() -> u32
+}
+
+pub fn load_sound_wav(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } {
+    Audio.load_sound_wav(bytes)?
+}
+
+pub fn load_sound_clip(clip: SoundClip) -> SoundId needs { Audio } {
+    Audio.load_sound_clip(clip)
+}
+
+pub fn unload_sound(id: SoundId) -> bool needs { Audio } {
+    Audio.unload_sound(id)
+}
+
+pub fn is_sound_valid(id: SoundId) -> bool needs { Audio } {
+    Audio.is_sound_valid(id)
+}
+
+pub fn play_sound(id: SoundId) -> i32 needs { Audio } {
+    Audio.play_sound(id)
+}
+
+pub fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 needs { Audio } {
+    Audio.play_sound_ex(id, volume, pan, pitch, looping)
+}
+
+pub fn stop_sound(id: SoundId) needs { Audio } {
+    Audio.stop_sound(id)
+}
+
+pub fn stop_all_sounds() needs { Audio } {
+    Audio.stop_all_sounds()
+}
+
+pub fn set_master_volume(volume: f32) needs { Audio } {
+    Audio.set_master_volume(volume)
+}
+
+pub fn active_voices() -> u32 needs { Audio } {
+    Audio.active_voices()
+}
+
+/// Control service paired with `jonlib.Headless.Audio` for deterministic PCM rendering tests.
+pub service jonlib.Headless.AudioControl {
+    fn render_frames(frames: u64) -> Vec<f32>
+}
+
+priv fn new_mixer_state(sample_rate: u32) -> Shared<Mutex<Mixer>> {
+    Shared.new_mutex(Mixer.new(sample_rate))
+}
+
+priv fn release_mixer_state(move s: Shared<Mutex<Mixer>>) {
+    Shared.release_mutex(move s)
+}
+
+/// Pure-Blood in-memory `Audio` provider for deterministic headless mixer tests.
+pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioControl {
+    let state: Shared<Mutex<Mixer>> = new_mixer_state(sample_rate)
+    defer release_mixer_state(move state)
+    fn load_sound_wav(bytes: [u8]) -> SoundId fails { AudioError } {
+        let clip = SoundClip.from_wav_bytes(bytes)?
+        Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
+    }
+    fn load_sound_clip(clip: SoundClip) -> SoundId {
+        Shared.with_mutex(state) { mut m => m.load_sound_clone(clip) }
+    }
+    fn unload_sound(id: SoundId) -> bool {
+        Shared.with_mutex(state) { mut m => m.unload_sound(id) }
+    }
+    fn is_sound_valid(id: SoundId) -> bool {
+        Shared.with_mutex(state) { m => m.is_sound_valid(id) }
+    }
+    fn play_sound(id: SoundId) -> i32 {
+        Shared.with_mutex(state) { mut m => m.play(id, 1.0f32, 0.0f32, 1.0f32, false) }
+    }
+    fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut m => m.play(id, volume, pan, pitch, looping) }
+    }
+    fn stop_sound(id: SoundId) {
+        Shared.with_mutex(state) { mut m => m.stop_sound(id) }
+    }
+    fn stop_all_sounds() {
+        Shared.with_mutex(state) { mut m => m.stop_all() }
+    }
+    fn set_master_volume(volume: f32) {
+        Shared.with_mutex(state) { mut m => m.set_master_volume(volume) }
+    }
+    fn active_voices() -> u32 {
+        Shared.with_mutex(state) { m => m.active_voice_count() }
+    }
+    fn render_frames(frames: u64) -> Vec<f32> {
+        Shared.with_mutex(state) { mut m =>
+            let buf: Vec<f32> = Vec.filled(frames * 2u64, 0.0f32)
+            let _ = m.render_interleaved(mut buf)
+            buf
+        }
+    }
+}
+
+pub fn jonlib.Headless.audio_render_frames(mut out: [f32]) -> u64 needs { jonlib.Headless.AudioControl } {
+    let frames = out.len() / 2u64
+    let rendered = jonlib.Headless.AudioControl.render_frames(frames)
+    let count = std.num.min(rendered.len(), frames * 2u64)
+    for i in 0..count {
+        out[i] = rendered[i]
+    }
+    count / 2u64
+}

@@ -3,10 +3,12 @@
 #endif
 
 #import <AppKit/AppKit.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <mach/mach_time.h>
+#include <os/lock.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -985,4 +987,193 @@ int32_t jonlib_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t
                         mipmapLevel:0];
         return 1;
     }
+}
+
+#define JONLIB_AUDIO_BUF_COUNT 3
+#define JONLIB_AUDIO_BUF_FRAMES 1024u
+
+typedef struct JonlibAudioCtx {
+    os_unfair_lock lock;
+    float *ring;
+    uint32_t cap_frames;
+    uint32_t read_pos;
+    uint32_t write_pos;
+    uint32_t count_frames;
+    uint32_t sample_rate;
+    int32_t stopping;
+    int32_t queue_live;
+    AudioQueueRef queue;
+    AudioQueueBufferRef bufs[JONLIB_AUDIO_BUF_COUNT];
+} JonlibAudioCtx;
+
+static uint32_t jonlib_audio_pull_locked(JonlibAudioCtx *ac, float *dst, uint32_t frames) {
+    uint32_t got = 0u;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t avail = ac->count_frames;
+    uint32_t take = (frames < avail) ? frames : avail;
+    for (uint32_t i = 0u; i < take; i++) {
+        uint32_t idx = ac->read_pos * 2u;
+        dst[i * 2u] = ac->ring[idx];
+        dst[i * 2u + 1u] = ac->ring[idx + 1u];
+        ac->read_pos = (ac->read_pos + 1u) % ac->cap_frames;
+    }
+    ac->count_frames -= take;
+    got = take;
+    os_unfair_lock_unlock(&ac->lock);
+    for (uint32_t i = got; i < frames; i++) {
+        dst[i * 2u] = 0.0f;
+        dst[i * 2u + 1u] = 0.0f;
+    }
+    return got;
+}
+
+static void jonlib_audio_queue_cb(
+    void *in_user_data,
+    AudioQueueRef in_aq,
+    AudioQueueBufferRef in_buf
+) {
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)in_user_data;
+    if (ac == NULL) {
+        return;
+    }
+    os_unfair_lock_lock(&ac->lock);
+    int32_t stopping = ac->stopping;
+    os_unfair_lock_unlock(&ac->lock);
+    if (stopping) {
+        return;
+    }
+    float *out = (float *)in_buf->mAudioData;
+    (void)jonlib_audio_pull_locked(ac, out, JONLIB_AUDIO_BUF_FRAMES);
+    in_buf->mAudioDataByteSize = JONLIB_AUDIO_BUF_FRAMES * 2u * (uint32_t)sizeof(float);
+    AudioQueueEnqueueBuffer(in_aq, in_buf, 0u, NULL);
+}
+
+uint64_t jonlib_mac_audio_create(uint32_t sample_rate, int32_t headless_null) {
+    uint32_t sr = (sample_rate == 0u) ? 48000u : sample_rate;
+    JonlibAudioCtx *ac = calloc(1u, sizeof(JonlibAudioCtx));
+    if (ac == NULL) {
+        return 0u;
+    }
+    ac->lock = OS_UNFAIR_LOCK_INIT;
+    ac->sample_rate = sr;
+    ac->cap_frames = sr; // 1 second stereo ring buffer
+    ac->ring = calloc((size_t)ac->cap_frames * 2u, sizeof(float));
+    if (ac->ring == NULL) {
+        free(ac);
+        return 0u;
+    }
+    if (!headless_null) {
+        AudioStreamBasicDescription fmt;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.mSampleRate = (Float64)sr;
+        fmt.mFormatID = kAudioFormatLinearPCM;
+        fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+        fmt.mBytesPerPacket = 8u;
+        fmt.mFramesPerPacket = 1u;
+        fmt.mBytesPerFrame = 8u;
+        fmt.mChannelsPerFrame = 2u;
+        fmt.mBitsPerChannel = 32u;
+
+        AudioQueueRef aq = NULL;
+        OSStatus st = AudioQueueNewOutput(&fmt, jonlib_audio_queue_cb, ac, NULL, NULL, 0u, &aq);
+        if (st == noErr && aq != NULL) {
+            ac->queue = aq;
+            BOOL ok = YES;
+            UInt32 bufBytes = JONLIB_AUDIO_BUF_FRAMES * 2u * (UInt32)sizeof(float);
+            for (int i = 0; i < JONLIB_AUDIO_BUF_COUNT; i++) {
+                st = AudioQueueAllocateBuffer(aq, bufBytes, &ac->bufs[i]);
+                if (st != noErr || ac->bufs[i] == NULL) {
+                    ok = NO;
+                    break;
+                }
+                memset(ac->bufs[i]->mAudioData, 0, bufBytes);
+                ac->bufs[i]->mAudioDataByteSize = bufBytes;
+                st = AudioQueueEnqueueBuffer(aq, ac->bufs[i], 0u, NULL);
+                if (st != noErr) {
+                    ok = NO;
+                    break;
+                }
+            }
+            if (ok && AudioQueueStart(aq, NULL) == noErr) {
+                ac->queue_live = 1;
+            } else {
+                ac->stopping = 1;
+                AudioQueueStop(aq, true);
+                AudioQueueDispose(aq, true);
+                ac->queue = NULL;
+                ac->stopping = 0;
+            }
+        }
+    }
+    return (uint64_t)(uintptr_t)ac;
+}
+
+void jonlib_mac_audio_destroy(uint64_t handle) {
+    if (handle == 0u) {
+        return;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    os_unfair_lock_lock(&ac->lock);
+    ac->stopping = 1;
+    AudioQueueRef aq = ac->queue;
+    ac->queue = NULL;
+    ac->queue_live = 0;
+    os_unfair_lock_unlock(&ac->lock);
+    if (aq != NULL) {
+        AudioQueueStop(aq, true);
+        AudioQueueDispose(aq, true);
+    }
+    free(ac->ring);
+    ac->ring = NULL;
+    free(ac);
+}
+
+int32_t jonlib_mac_audio_is_live(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    return ac->queue_live;
+}
+
+uint32_t jonlib_mac_audio_push(uint64_t handle, const float *pcm, size_t sample_count) {
+    if (handle == 0u || pcm == NULL || sample_count < 2u) {
+        return 0u;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    uint32_t req_frames = (uint32_t)(sample_count / 2u);
+    uint32_t pushed = 0u;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t space = ac->cap_frames - ac->count_frames;
+    uint32_t take = (req_frames < space) ? req_frames : space;
+    for (uint32_t i = 0u; i < take; i++) {
+        uint32_t dst_idx = ac->write_pos * 2u;
+        ac->ring[dst_idx] = pcm[i * 2u];
+        ac->ring[dst_idx + 1u] = pcm[i * 2u + 1u];
+        ac->write_pos = (ac->write_pos + 1u) % ac->cap_frames;
+    }
+    ac->count_frames += take;
+    pushed = take;
+    os_unfair_lock_unlock(&ac->lock);
+    return pushed;
+}
+
+uint32_t jonlib_mac_audio_pull_test(uint64_t handle, float *out_pcm, size_t sample_count) {
+    if (handle == 0u || out_pcm == NULL || sample_count < 2u) {
+        return 0u;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    uint32_t req_frames = (uint32_t)(sample_count / 2u);
+    return jonlib_audio_pull_locked(ac, out_pcm, req_frames);
+}
+
+uint32_t jonlib_mac_audio_queued_frames(uint64_t handle) {
+    if (handle == 0u) {
+        return 0u;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t q = ac->count_frames;
+    os_unfair_lock_unlock(&ac->lock);
+    return q;
 }

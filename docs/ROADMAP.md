@@ -22,11 +22,12 @@
 - `provide { jonlib_mac.MacSys, jonlib_mac.Window(...) }` driving `window_should_close()`, `begin_drawing()`, `end_drawing()`, `is_key_down()`, `is_key_pressed()`, mouse deltas, and FPS timing.
 - `--asan` smoke test covering native shim lifetime & teardown.
 
-## M3 — TrueType Fonts & Live Audio Output *(Next)*
-- Pure-Blood TTF rasterizer (`stb_truetype` port) + rect-pack glyph atlas (deterministic across OSes).
-- Thin CoreAudio (`AudioQueue`/`AudioUnit`) callback feeding Blood's pure-Blood `pkg/audio` mixer (sound pool + streaming music + basic volume/pan/pitch).
+## M3 — TrueType Fonts & Live Audio Output *(Done)*
+- Pure-Blood TTF parser & 4×4 supersampled quadratic Bezier rasterizer (`ttf.blood`, `caps: []`) + deterministic shelf RGBA8 glyph atlas (`FontAtlas`, `load_font_from_ttf`, `measure_text_ttf`, `draw_text_ttf`).
+- Pure-Blood zero-alloc multi-voice stereo audio mixer (`audio.blood`, `caps: []`) + generational `SoundId`, RIFF/WAVE decoder, `service Audio`, and `Headless.Audio` test layer.
+- Thin CoreAudio `AudioQueue` output bridge in `pkg/jonlib_mac` (`audio_mac.blood`, composing on Blood's `pkg/audio` WAV codec) with `--asan` pull-callback & lifecycle coverage.
 
-## M4 — Focused 3D Core & Real Mini-Game Proof
+## M4 — Focused 3D Core & Real Mini-Game Proof *(Next)*
 - `Camera3D`, basic perspective/ortho projections (via `pkg/math`), procedural meshes (cube, sphere, plane, grid, billboard), basic lighting shader.
 - Build one real playable mini-game inside `examples/` to prove ergonomics, zero-alloc frame budgets, and hot-path performance (`blood profile --prove` / `--static`).
 

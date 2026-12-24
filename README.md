@@ -22,8 +22,10 @@ blood run hello_frame.main
 - [AGENTS.md](AGENTS.md) — rules, workflow, and Blood `0.0.22` idioms for contributors & agents
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — ground-up architecture specification
 - [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M5
-- [pkg/jonlib/](pkg/jonlib/) — pure-Blood core types, contracts, and headless software framebuffer (`caps: []`, zero FFI)
+- [pkg/jonlib/](pkg/jonlib/) — pure-Blood core types, 2D batcher, shapes, textures, bitmap + TrueType fonts, audio mixer, and headless software framebuffer (`caps: []`, zero FFI)
+- [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, Metal 2D renderer, and CoreAudio `AudioQueue` bridge (composing on `abi` and `audio`)
 - [examples/hello_frame/](examples/hello_frame/) — minimal runnable software-rendered frame demo
+- [examples/hello_mac/](examples/hello_mac/) — interactive macOS Metal + CoreAudio window demo
 
 ## License
 

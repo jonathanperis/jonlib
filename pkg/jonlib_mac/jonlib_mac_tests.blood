@@ -132,3 +132,156 @@ test "Metal offscreen lifecycle cleans up cleanly across multiple frames and tex
         }
     }
 }
+
+priv fn m_u16_be(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push((v & 0xFFu16).to_u8())
+}
+
+priv fn m_i16_be(mut out: Vec<u8>, v: i16) {
+    m_u16_be(mut out, v.to_u16())
+}
+
+priv fn m_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push((v & 0xFFu32).to_u8())
+}
+
+priv fn m_tag(mut out: Vec<u8>, a: u8, b: u8, c: u8, d: u8) {
+    out.push(a); out.push(b); out.push(c); out.push(d)
+}
+
+priv fn m_pad4(mut out: Vec<u8>) {
+    while (out.len() & 3u64) != 0u64 { out.push(0u8) }
+}
+
+priv fn build_minimal_ttf_for_parity() -> Vec<u8> {
+    let head: Vec<u8> = []
+    m_u32_be(mut head, 0x00010000u32); m_u32_be(mut head, 0x00010000u32)
+    m_u32_be(mut head, 0u32); m_u32_be(mut head, 0x5F0F3CF5u32)
+    m_u16_be(mut head, 0u16); m_u16_be(mut head, 1000u16)
+    for _i in 0..4 { m_u32_be(mut head, 0u32) }
+    m_i16_be(mut head, 0i16); m_i16_be(mut head, 0i16); m_i16_be(mut head, 600i16); m_i16_be(mut head, 700i16)
+    m_u16_be(mut head, 0u16); m_u16_be(mut head, 8u16); m_i16_be(mut head, 2i16); m_i16_be(mut head, 1i16); m_i16_be(mut head, 0i16)
+
+    let hhea: Vec<u8> = []
+    m_u32_be(mut hhea, 0x00010000u32); m_i16_be(mut hhea, 800i16); m_i16_be(mut hhea, -200i16); m_i16_be(mut hhea, 100i16)
+    m_u16_be(mut hhea, 700u16); for _i in 0..11 { m_u16_be(mut hhea, 0u16) }; m_u16_be(mut hhea, 2u16)
+
+    let maxp: Vec<u8> = []
+    m_u32_be(mut maxp, 0x00010000u32); m_u16_be(mut maxp, 2u16); for _i in 0..13 { m_u16_be(mut maxp, 0u16) }
+
+    let hmtx: Vec<u8> = []
+    m_u16_be(mut hmtx, 500u16); m_i16_be(mut hmtx, 0i16)
+    m_u16_be(mut hmtx, 700u16); m_i16_be(mut hmtx, 0i16)
+
+    // cmap format 4 mapping 'A' (65) -> 1
+    let cmap: Vec<u8> = []
+    m_u16_be(mut cmap, 0u16); m_u16_be(mut cmap, 1u16); m_u16_be(mut cmap, 3u16); m_u16_be(mut cmap, 1u16); m_u32_be(mut cmap, 12u32)
+    m_u16_be(mut cmap, 4u16); m_u16_be(mut cmap, 32u16); m_u16_be(mut cmap, 0u16)
+    m_u16_be(mut cmap, 4u16); m_u16_be(mut cmap, 4u16); m_u16_be(mut cmap, 1u16); m_u16_be(mut cmap, 0u16)
+    m_u16_be(mut cmap, 65u16); m_u16_be(mut cmap, 0xFFFFu16); m_u16_be(mut cmap, 0u16)
+    m_u16_be(mut cmap, 65u16); m_u16_be(mut cmap, 0xFFFFu16)
+    m_i16_be(mut cmap, -64i16); m_i16_be(mut cmap, 1i16)
+    m_u16_be(mut cmap, 0u16); m_u16_be(mut cmap, 0u16)
+
+    let glyf: Vec<u8> = []
+    let o0: u32 = 0u32
+    let o1: u32 = 0u32
+    // gid 1 ('A'): square block with inner hole
+    m_i16_be(mut glyf, 2i16); m_i16_be(mut glyf, 50i16); m_i16_be(mut glyf, 50i16); m_i16_be(mut glyf, 650i16); m_i16_be(mut glyf, 700i16)
+    m_u16_be(mut glyf, 3u16); m_u16_be(mut glyf, 7u16); m_u16_be(mut glyf, 0u16)
+    for _i in 0..8 { glyf.push(0x01u8) }
+    let xs: [i16; 8] = [50i16, 650i16, 650i16, 50i16, 220i16, 220i16, 480i16, 480i16]
+    let ys: [i16; 8] = [50i16, 50i16, 700i16, 700i16, 220i16, 520i16, 520i16, 220i16]
+    let px: i16 = 0i16
+    for i in 0..8 { m_i16_be(mut glyf, xs[i] - px); px = xs[i] }
+    let py: i16 = 0i16
+    for i in 0..8 { m_i16_be(mut glyf, ys[i] - py); py = ys[i] }
+    let o2: u32 = glyf.len().to_u32()
+
+    let loca: Vec<u8> = []
+    m_u32_be(mut loca, o0); m_u32_be(mut loca, o1); m_u32_be(mut loca, o2)
+
+    let header_len: u32 = 124u32 // 12 + 7*16
+    let data: Vec<u8> = []
+    let oc = header_len + data.len().to_u32(); for i in 0..cmap.len() { data.push(cmap[i]) }; m_pad4(mut data)
+    let og = header_len + data.len().to_u32(); for i in 0..glyf.len() { data.push(glyf[i]) }; m_pad4(mut data)
+    let oh = header_len + data.len().to_u32(); for i in 0..head.len() { data.push(head[i]) }; m_pad4(mut data)
+    let ohh = header_len + data.len().to_u32(); for i in 0..hhea.len() { data.push(hhea[i]) }; m_pad4(mut data)
+    let ohm = header_len + data.len().to_u32(); for i in 0..hmtx.len() { data.push(hmtx[i]) }; m_pad4(mut data)
+    let ol = header_len + data.len().to_u32(); for i in 0..loca.len() { data.push(loca[i]) }; m_pad4(mut data)
+    let om = header_len + data.len().to_u32(); for i in 0..maxp.len() { data.push(maxp[i]) }; m_pad4(mut data)
+
+    let out: Vec<u8> = []
+    m_u32_be(mut out, 0x00010000u32); m_u16_be(mut out, 7u16); m_u16_be(mut out, 64u16); m_u16_be(mut out, 2u16); m_u16_be(mut out, 48u16)
+    m_tag(mut out, 'c', 'm', 'a', 'p'); m_u32_be(mut out, 0u32); m_u32_be(mut out, oc); m_u32_be(mut out, cmap.len().to_u32())
+    m_tag(mut out, 'g', 'l', 'y', 'f'); m_u32_be(mut out, 0u32); m_u32_be(mut out, og); m_u32_be(mut out, glyf.len().to_u32())
+    m_tag(mut out, 'h', 'e', 'a', 'd'); m_u32_be(mut out, 0u32); m_u32_be(mut out, oh); m_u32_be(mut out, head.len().to_u32())
+    m_tag(mut out, 'h', 'h', 'e', 'a'); m_u32_be(mut out, 0u32); m_u32_be(mut out, ohh); m_u32_be(mut out, hhea.len().to_u32())
+    m_tag(mut out, 'h', 'm', 't', 'x'); m_u32_be(mut out, 0u32); m_u32_be(mut out, ohm); m_u32_be(mut out, hmtx.len().to_u32())
+    m_tag(mut out, 'l', 'o', 'c', 'a'); m_u32_be(mut out, 0u32); m_u32_be(mut out, ol); m_u32_be(mut out, loca.len().to_u32())
+    m_tag(mut out, 'm', 'a', 'x', 'p'); m_u32_be(mut out, 0u32); m_u32_be(mut out, om); m_u32_be(mut out, maxp.len().to_u32())
+    for i in 0..data.len() { out.push(data[i]) }
+    out
+}
+
+test "TrueType atlas text matches between Headless.Software and Metal offscreen" {
+    let ttf = build_minimal_ttf_for_parity()
+    let cps: [u32; 1] = [65u32]
+    let sw = provide { jonlib.Headless.Software(64u32, 32u32) } {
+        jonlib.clear_background(jonlib.SLATE)
+        let atlas = jonlib.build_font_atlas(ttf, 20.0f32, cps)?
+        let _ = atlas.upload()
+        jonlib.draw_text_ttf(atlas, "AA", math.Vec2.new(4.0f32, 4.0f32), jonlib.GOLD)
+        let _ = atlas.unload()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 32u32) } {
+        jonlib.clear_background(jonlib.SLATE)
+        let atlas = jonlib.build_font_atlas(ttf, 20.0f32, cps)?
+        let _ = atlas.upload()
+        jonlib.draw_text_ttf(atlas, "AA", math.Vec2.new(4.0f32, 4.0f32), jonlib.GOLD)
+        let _ = atlas.unload()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert image.diff(sw, mtl, image.DiffOptions.within(1u8))?.passed()
+}
+
+test "CoreAudio bridge composes with pkg/audio WAV codec and passes ring pull cleanly under ASan" {
+    // Build a 48kHz stereo sine via jonlib.SoundClip, wrap as audio.Buffer, encode via pkg/audio.
+    let sine = jonlib.SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.5f32)
+    let abuf = audio.Buffer { sample_rate: sine.sample_rate, samples: sine.samples }
+    let wav = audio.encode_wav_i16(abuf)?
+    let decoded = decode_wav_via_blood_audio(wav)?
+    assert decoded.frames() == 960u64
+
+    provide { jonlib_mac.MacSys, jonlib_mac.CoreAudio(48000u32, true) } {
+        let sid = jonlib.load_sound_clip(decoded)
+        assert jonlib.is_sound_valid(sid)
+        assert jonlib.play_sound(sid) >= 0
+        let pushed = jonlib_mac.pump_audio(512u64)
+        assert pushed == 512u64
+        assert jonlib_mac.queued_frames() == 512u32
+        let pulled = jonlib_mac.pull_test_frames(512u64)
+        assert pulled.len() == 1024u64
+        assert jonlib_mac.queued_frames() == 0u32
+        let peak: f32 = 0.0f32
+        for i in 0..pulled.len() {
+            peak = std.f32.max(peak, std.f32.abs(pulled[i]))
+        }
+        assert peak > 0.2f32
+        assert jonlib.unload_sound(sid)
+    }
+
+    // Exercise live CoreAudio AudioQueue init/pump/stop/dispose path (tolerates headless CI without speakers).
+    provide { jonlib_mac.MacSys, jonlib_mac.CoreAudio(48000u32, false) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 523.25f32, 0.05f32, 0.2f32))
+        assert jonlib.play_sound(sid) >= 0
+        let _ = jonlib_mac.pump_audio(256u64)
+        let _ = jonlib_mac.is_audio_live()
+        assert jonlib.unload_sound(sid)
+    }
+}

@@ -1,0 +1,147 @@
+namespace jonlib_mac
+
+/// Converts a Blood `pkg/audio` stereo `audio.Buffer` into a `jonlib.SoundClip`.
+pub fn clip_from_audio_buffer(buf: audio.Buffer) -> jonlib.SoundClip {
+    jonlib.SoundClip {
+        sample_rate: buf.sample_rate,
+        channels: 2u32,
+        samples: buf.samples.clone(),
+    }
+}
+
+/// Decodes RIFF/WAVE bytes via Blood's `pkg/audio` decoder into a `jonlib.SoundClip`.
+pub fn decode_wav_via_blood_audio(bytes: [u8]) -> jonlib.SoundClip fails { audio.Error } {
+    let buf = audio.decode_wav(bytes)?
+    clip_from_audio_buffer(buf)
+}
+
+pub struct MacAudioState {
+    pub handle: u64
+    pub mixer: jonlib.Mixer
+    pub scratch: Vec<f32>
+}
+
+pub fn MacAudioState.new(sample_rate: u32, headless: bool) -> MacAudioState needs { MacSys } {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let handle = MacSys.audio_create(sr, if headless { 1 } else { 0 })
+    let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+    MacAudioState {
+        handle,
+        mixer: jonlib.Mixer.new(sr),
+        scratch,
+    }
+}
+
+pub fn MacAudioState.destroy(move s: MacAudioState) needs { MacSys } {
+    if s.handle != 0u64 {
+        MacSys.audio_destroy(s.handle)
+    }
+}
+
+pub fn MacAudioState.pump(mut s: MacAudioState, frames: u64) -> u64 needs { MacSys } {
+    if s.handle == 0u64 || frames == 0u64 { return 0u64 }
+    let remaining = frames
+    let total_pushed: u64 = 0u64
+    let max_chunk: u64 = s.scratch.len() / 2u64
+    while remaining > 0u64 && max_chunk > 0u64 {
+        let chunk = std.num.min(remaining, max_chunk)
+        let n = chunk * 2u64
+        let _ = s.mixer.render_interleaved(mut s.scratch[0..n])
+        let pushed = MacSys.audio_push(s.handle, s.scratch[0..n]).to_u64()
+        total_pushed = total_pushed + pushed
+        if pushed < chunk { break }
+        remaining = remaining - chunk
+    }
+    total_pushed
+}
+
+/// Control service paired with `jonlib_mac.CoreAudio`.
+pub service jonlib_mac.AudioControl {
+    fn pump_audio(frames: u64) -> u64
+    fn queued_frames() -> u32
+    fn is_audio_live() -> bool
+    fn pull_test_frames(frames: u64) -> Vec<f32>
+}
+
+priv fn new_audio_state(sample_rate: u32, headless: bool) -> Shared<Mutex<MacAudioState>> needs { MacSys } {
+    Shared.new_mutex(MacAudioState.new(sample_rate, headless))
+}
+
+priv fn release_audio_state(move s: Shared<Mutex<MacAudioState>>) needs { MacSys } {
+    Shared.release_mutex_with(move s) { move a => a.destroy() }
+}
+
+/// CoreAudio `AudioQueue` output layer bridging `jonlib.Mixer` to macOS audio hardware.
+pub layer jonlib_mac.CoreAudio(sample_rate: u32, headless: bool): jonlib.Audio, jonlib_mac.AudioControl needs { MacSys } {
+    let state: Shared<Mutex<MacAudioState>> = new_audio_state(sample_rate, headless)
+    defer release_audio_state(move state)
+    fn load_sound_wav(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_wav_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_clip(clip: jonlib.SoundClip) -> jonlib.SoundId {
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
+    }
+    fn unload_sound(id: jonlib.SoundId) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.unload_sound(id) }
+    }
+    fn is_sound_valid(id: jonlib.SoundId) -> bool {
+        Shared.with_mutex(state) { s => s.mixer.is_sound_valid(id) }
+    }
+    fn play_sound(id: jonlib.SoundId) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, 1.0f32, 0.0f32, 1.0f32, false) }
+    }
+    fn play_sound_ex(id: jonlib.SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, volume, pan, pitch, looping) }
+    }
+    fn stop_sound(id: jonlib.SoundId) {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_sound(id) }
+    }
+    fn stop_all_sounds() {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_all() }
+    }
+    fn set_master_volume(volume: f32) {
+        Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) }
+    }
+    fn active_voices() -> u32 {
+        Shared.with_mutex(state) { s => s.mixer.active_voice_count() }
+    }
+    fn pump_audio(frames: u64) -> u64 {
+        Shared.with_mutex(state) { mut s => s.pump(frames) }
+    }
+    fn queued_frames() -> u32 {
+        Shared.with_mutex(state) { s =>
+            if s.handle != 0u64 { MacSys.audio_queued_frames(s.handle) } else { 0u32 }
+        }
+    }
+    fn is_audio_live() -> bool {
+        Shared.with_mutex(state) { s =>
+            s.handle != 0u64 && MacSys.audio_is_live(s.handle) != 0
+        }
+    }
+    fn pull_test_frames(frames: u64) -> Vec<f32> {
+        Shared.with_mutex(state) { s =>
+            let out: Vec<f32> = Vec.filled(frames * 2u64, 0.0f32)
+            if s.handle != 0u64 {
+                let _ = MacSys.audio_pull_test(s.handle, mut out)
+            }
+            out
+        }
+    }
+}
+
+pub fn pump_audio(frames: u64) -> u64 needs { jonlib_mac.AudioControl } {
+    jonlib_mac.AudioControl.pump_audio(frames)
+}
+
+pub fn queued_frames() -> u32 needs { jonlib_mac.AudioControl } {
+    jonlib_mac.AudioControl.queued_frames()
+}
+
+pub fn is_audio_live() -> bool needs { jonlib_mac.AudioControl } {
+    jonlib_mac.AudioControl.is_audio_live()
+}
+
+pub fn pull_test_frames(frames: u64) -> Vec<f32> needs { jonlib_mac.AudioControl } {
+    jonlib_mac.AudioControl.pull_test_frames(frames)
+}

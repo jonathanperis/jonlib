@@ -34,18 +34,26 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 ```text
 pkg/
   jonlib/          # pure Blood, caps: [], zero FFI
-    core.blood     # Rgba, Rect, Camera2D, TextureId, Key, MouseButton, InputState
-    software.blood # pure-Blood RGBA8 Framebuffer + immediate-mode Draw service/layer
-    batch.blood    # (M1) zero-alloc vertex/index immediate-mode 2D batcher (jonlgl)
-    shapes.blood   # (M1) Raylib-feel 2D primitives & collision helpers
-    text.blood     # (M1/M3) embedded 8x8 bitmap font -> pure-Blood TTF atlas
-    textures.blood # (M1) CPU Image blitting/sprites over pkg/image + slotmap
+    core.blood     # Rgba, Rect/RectF, Camera2D, TextureId, Key, MouseButton, Input/Time/Draw services
+    batch.blood    # zero-alloc @repr(C) 20-byte Vertex2D & index/DrawCmd batcher
+    shapes.blood   # Raylib-feel 2D primitives & collision helpers
+    text.blood     # embedded 8x8 ASCII bitmap font
+    textures.blood # generational TextureSlotMap + CPU Image helpers over pkg/image
+    ttf.blood      # pure-Blood TTF parser (head/maxp/hhea/hmtx/cmap 4+12/loca/glyf/kern) + shelf atlas
+    audio.blood    # pure-Blood generational SoundSlotMap, WAV decoder, zero-alloc stereo Mixer, Audio service
+    software.blood # pure-Blood RGBA8 Framebuffer + Headless.Software renderer
     jonlib_tests.blood
-  jonlib_mac/      # (M2/M3) macOS AppKit/CVDisplayLink + Metal + CoreAudio thin .m/.c shim
+  jonlib_mac/      # macOS AppKit/CAMetalLayer + Metal 2D + CoreAudio AudioQueue thin .m shim (caps: [.Fs] via pkg/audio)
+    mac/jonlib_mac.{h,m}
+    mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
+    renderer.blood # Offscreen & Window layers
+    audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
+    jonlib_mac_tests.blood
   jonlib_linux/    # (M5) Wayland/X11 + wgpu/Vulkan + Pulse/ALSA
   jonlib_web/      # (M5) Wasm32 + WebGPU + WebAudio
 examples/
-  hello_frame/     # M0 runnable headless demo
+  hello_frame/     # M0/M1 headless software demo
+  hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.

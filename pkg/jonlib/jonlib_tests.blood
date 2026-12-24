@@ -524,3 +524,368 @@ test "property: TextureSlotMap keeps live count exact and retired handles invali
         }
     }
 }
+
+priv fn push_u16_be(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8u16).to_u8())
+    out.push((v & 0xFFu16).to_u8())
+}
+
+priv fn push_i16_be(mut out: Vec<u8>, v: i16) {
+    push_u16_be(mut out, v.to_u16())
+}
+
+priv fn push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24u32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push((v & 0xFFu32).to_u8())
+}
+
+priv fn push_tag(mut out: Vec<u8>, a: u8, b: u8, c: u8, d: u8) {
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(d)
+}
+
+priv fn pad4(mut out: Vec<u8>) {
+    while (out.len() & 3u64) != 0u64 {
+        out.push(0u8)
+    }
+}
+
+priv fn append_simple_glyph(
+    mut glyf: Vec<u8>,
+    end_pts: [u16],
+    xs: [i16],
+    ys: [i16],
+    on_curve: [bool],
+    x_min: i16,
+    y_min: i16,
+    x_max: i16,
+    y_max: i16,
+) {
+    push_i16_be(mut glyf, end_pts.len().to_i16())
+    push_i16_be(mut glyf, x_min)
+    push_i16_be(mut glyf, y_min)
+    push_i16_be(mut glyf, x_max)
+    push_i16_be(mut glyf, y_max)
+    for i in 0..end_pts.len() {
+        push_u16_be(mut glyf, end_pts[i])
+    }
+    push_u16_be(mut glyf, 0u16) // instructionLength
+    for i in 0..xs.len() {
+        glyf.push(if on_curve[i] { 0x01u8 } else { 0x00u8 })
+    }
+    let prev_x: i16 = 0i16
+    for i in 0..xs.len() {
+        push_i16_be(mut glyf, xs[i] - prev_x)
+        prev_x = xs[i]
+    }
+    let prev_y: i16 = 0i16
+    for i in 0..ys.len() {
+        push_i16_be(mut glyf, ys[i] - prev_y)
+        prev_y = ys[i]
+    }
+}
+
+/// Builds a compact spec-compliant TrueType fixture with space, hollow 'A', Bezier 'O',
+/// compound 'B' (scaled 'A' + 'O'), and an ('A','O') kerning pair (-120).
+priv fn build_synthetic_ttf() -> Vec<u8> {
+    // head (54 bytes)
+    let head: Vec<u8> = []
+    push_u32_be(mut head, 0x00010000u32) // major/minor
+    push_u32_be(mut head, 0x00010000u32) // fontRevision
+    push_u32_be(mut head, 0u32)          // checksumAdjustment
+    push_u32_be(mut head, 0x5F0F3CF5u32) // magicNumber
+    push_u16_be(mut head, 0u16)          // flags
+    push_u16_be(mut head, 1000u16)       // unitsPerEm
+    push_u32_be(mut head, 0u32); push_u32_be(mut head, 0u32) // created
+    push_u32_be(mut head, 0u32); push_u32_be(mut head, 0u32) // modified
+    push_i16_be(mut head, 0i16); push_i16_be(mut head, 0i16)
+    push_i16_be(mut head, 700i16); push_i16_be(mut head, 800i16)
+    push_u16_be(mut head, 0u16); push_u16_be(mut head, 8u16)
+    push_i16_be(mut head, 2i16)
+    push_i16_be(mut head, 1i16) // indexToLocFormat = long (u32)
+    push_i16_be(mut head, 0i16)
+
+    // hhea (36 bytes)
+    let hhea: Vec<u8> = []
+    push_u32_be(mut hhea, 0x00010000u32)
+    push_i16_be(mut hhea, 800i16)  // ascent
+    push_i16_be(mut hhea, -200i16) // descent
+    push_i16_be(mut hhea, 100i16)  // lineGap
+    push_u16_be(mut hhea, 700u16)  // advanceWidthMax
+    for _i in 0..11 { push_u16_be(mut hhea, 0u16) }
+    push_u16_be(mut hhea, 5u16)    // numberOfHMetrics
+
+    // maxp (32 bytes)
+    let maxp: Vec<u8> = []
+    push_u32_be(mut maxp, 0x00010000u32)
+    push_u16_be(mut maxp, 5u16) // numGlyphs
+    for _i in 0..13 { push_u16_be(mut maxp, 0u16) }
+
+    // hmtx (5 glyphs)
+    let hmtx: Vec<u8> = []
+    push_u16_be(mut hmtx, 500u16); push_i16_be(mut hmtx, 0i16) // 0 .notdef
+    push_u16_be(mut hmtx, 300u16); push_i16_be(mut hmtx, 0i16) // 1 ' '
+    push_u16_be(mut hmtx, 700u16); push_i16_be(mut hmtx, 0i16) // 2 'A'
+    push_u16_be(mut hmtx, 700u16); push_i16_be(mut hmtx, 0i16) // 3 'O'
+    push_u16_be(mut hmtx, 700u16); push_i16_be(mut hmtx, 0i16) // 4 'B'
+
+    // cmap format 4 mapping ' '->1, 'A'->2, 'B'->4, 'O'->3
+    let cmap: Vec<u8> = []
+    push_u16_be(mut cmap, 0u16)  // version
+    push_u16_be(mut cmap, 1u16)  // numTables
+    push_u16_be(mut cmap, 3u16)  // platformID Windows
+    push_u16_be(mut cmap, 1u16)  // encodingID Unicode BMP
+    push_u32_be(mut cmap, 12u32) // subtable offset
+    let seg_count_x2: u16 = 10u16
+    let sub_len: u16 = 16u16 + 4u16 * seg_count_x2
+    push_u16_be(mut cmap, 4u16)          // format
+    push_u16_be(mut cmap, sub_len)       // length
+    push_u16_be(mut cmap, 0u16)          // language
+    push_u16_be(mut cmap, seg_count_x2)  // segCountX2
+    push_u16_be(mut cmap, 8u16)          // searchRange
+    push_u16_be(mut cmap, 2u16)          // entrySelector
+    push_u16_be(mut cmap, 2u16)          // rangeShift
+    // endCode
+    push_u16_be(mut cmap, 32u16); push_u16_be(mut cmap, 65u16)
+    push_u16_be(mut cmap, 66u16); push_u16_be(mut cmap, 79u16); push_u16_be(mut cmap, 0xFFFFu16)
+    push_u16_be(mut cmap, 0u16) // reservedPad
+    // startCode
+    push_u16_be(mut cmap, 32u16); push_u16_be(mut cmap, 65u16)
+    push_u16_be(mut cmap, 66u16); push_u16_be(mut cmap, 79u16); push_u16_be(mut cmap, 0xFFFFu16)
+    // idDelta
+    push_i16_be(mut cmap, -31i16); push_i16_be(mut cmap, -63i16)
+    push_i16_be(mut cmap, -62i16); push_i16_be(mut cmap, -76i16); push_i16_be(mut cmap, 1i16)
+    // idRangeOffset (all 0)
+    for _i in 0..5 { push_u16_be(mut cmap, 0u16) }
+
+    // glyf
+    let glyf: Vec<u8> = []
+    let o0: u32 = glyf.len().to_u32() // .notdef empty
+    let o1: u32 = glyf.len().to_u32() // ' ' empty
+    let o2: u32 = glyf.len().to_u32() // 'A': square with inner hole (opposite winding)
+    append_simple_glyph(
+        mut glyf,
+        [3u16, 7u16],
+        [50i16, 650i16, 650i16, 50i16, 220i16, 220i16, 480i16, 480i16],
+        [50i16, 50i16, 700i16, 700i16, 220i16, 520i16, 520i16, 220i16],
+        [true, true, true, true, true, true, true, true],
+        50i16, 50i16, 650i16, 700i16,
+    )
+    let o3: u32 = glyf.len().to_u32() // 'O': all off-curve quadratic Bezier ring
+    append_simple_glyph(
+        mut glyf,
+        [3u16],
+        [50i16, 650i16, 650i16, 50i16],
+        [50i16, 50i16, 700i16, 700i16],
+        [false, false, false, false],
+        50i16, 50i16, 650i16, 700i16,
+    )
+    let o4: u32 = glyf.len().to_u32() // 'B': compound glyph (scaled 'A' + shifted scaled 'O')
+    push_i16_be(mut glyf, -1i16)
+    push_i16_be(mut glyf, 0i16); push_i16_be(mut glyf, 0i16)
+    push_i16_be(mut glyf, 650i16); push_i16_be(mut glyf, 400i16)
+    // comp 1: gid 2 ('A'), scale 0.5 (0x2000), dx=0, dy=0, more components
+    push_u16_be(mut glyf, 0x002Bu16) // WORDS | XY | SCALE | MORE
+    push_u16_be(mut glyf, 2u16)
+    push_i16_be(mut glyf, 0i16); push_i16_be(mut glyf, 0i16)
+    push_i16_be(mut glyf, 0x2000i16)
+    // comp 2: gid 3 ('O'), scale 0.5, dx=280, dy=0
+    push_u16_be(mut glyf, 0x000Bu16) // WORDS | XY | SCALE
+    push_u16_be(mut glyf, 3u16)
+    push_i16_be(mut glyf, 280i16); push_i16_be(mut glyf, 0i16)
+    push_i16_be(mut glyf, 0x2000i16)
+    let o5: u32 = glyf.len().to_u32()
+
+    // loca (format 1: 6 u32 offsets)
+    let loca: Vec<u8> = []
+    push_u32_be(mut loca, o0); push_u32_be(mut loca, o1); push_u32_be(mut loca, o2)
+    push_u32_be(mut loca, o3); push_u32_be(mut loca, o4); push_u32_be(mut loca, o5)
+
+    // kern (format 0, pair 'A'(2) + 'O'(3) = -120)
+    let kern: Vec<u8> = []
+    push_u16_be(mut kern, 0u16)  // version
+    push_u16_be(mut kern, 1u16)  // nTables
+    push_u16_be(mut kern, 0u16)  // subtable version
+    push_u16_be(mut kern, 20u16) // subtable length
+    push_u16_be(mut kern, 1u16)  // coverage (format 0 horizontal)
+    push_u16_be(mut kern, 1u16)  // nPairs
+    push_u16_be(mut kern, 6u16); push_u16_be(mut kern, 0u16); push_u16_be(mut kern, 0u16)
+    push_u16_be(mut kern, 2u16); push_u16_be(mut kern, 3u16); push_i16_be(mut kern, -120i16)
+
+    // Assemble sfnt with 8 tables (12 + 8*16 = 140 bytes header).
+    let header_len: u32 = 140u32
+    let data: Vec<u8> = []
+    let off_cmap = header_len + data.len().to_u32()
+    for i in 0..cmap.len() { data.push(cmap[i]) }; pad4(mut data)
+    let off_glyf = header_len + data.len().to_u32()
+    for i in 0..glyf.len() { data.push(glyf[i]) }; pad4(mut data)
+    let off_head = header_len + data.len().to_u32()
+    for i in 0..head.len() { data.push(head[i]) }; pad4(mut data)
+    let off_hhea = header_len + data.len().to_u32()
+    for i in 0..hhea.len() { data.push(hhea[i]) }; pad4(mut data)
+    let off_hmtx = header_len + data.len().to_u32()
+    for i in 0..hmtx.len() { data.push(hmtx[i]) }; pad4(mut data)
+    let off_kern = header_len + data.len().to_u32()
+    for i in 0..kern.len() { data.push(kern[i]) }; pad4(mut data)
+    let off_loca = header_len + data.len().to_u32()
+    for i in 0..loca.len() { data.push(loca[i]) }; pad4(mut data)
+    let off_maxp = header_len + data.len().to_u32()
+    for i in 0..maxp.len() { data.push(maxp[i]) }; pad4(mut data)
+
+    let out: Vec<u8> = []
+    push_u32_be(mut out, 0x00010000u32)
+    push_u16_be(mut out, 8u16)
+    push_u16_be(mut out, 128u16)
+    push_u16_be(mut out, 3u16)
+    push_u16_be(mut out, 0u16)
+
+    push_tag(mut out, 'c', 'm', 'a', 'p'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_cmap); push_u32_be(mut out, cmap.len().to_u32())
+    push_tag(mut out, 'g', 'l', 'y', 'f'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_glyf); push_u32_be(mut out, glyf.len().to_u32())
+    push_tag(mut out, 'h', 'e', 'a', 'd'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_head); push_u32_be(mut out, head.len().to_u32())
+    push_tag(mut out, 'h', 'h', 'e', 'a'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_hhea); push_u32_be(mut out, hhea.len().to_u32())
+    push_tag(mut out, 'h', 'm', 't', 'x'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_hmtx); push_u32_be(mut out, hmtx.len().to_u32())
+    push_tag(mut out, 'k', 'e', 'r', 'n'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_kern); push_u32_be(mut out, kern.len().to_u32())
+    push_tag(mut out, 'l', 'o', 'c', 'a'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_loca); push_u32_be(mut out, loca.len().to_u32())
+    push_tag(mut out, 'm', 'a', 'x', 'p'); push_u32_be(mut out, 0u32); push_u32_be(mut out, off_maxp); push_u32_be(mut out, maxp.len().to_u32())
+
+    for i in 0..data.len() { out.push(data[i]) }
+    out
+}
+
+test "TrueType parser decodes simple holes, Bezier curves, compound glyphs, kerning, and renders deterministically" {
+    let ttf = build_synthetic_ttf()
+    let info = parse_ttf_info(ttf)?
+    assert info.units_per_em == 1000u16
+    assert info.num_glyphs == 5u16
+    assert info.ascent == 800i16
+    assert info.descent == -200i16
+
+    let cps: [u32; 4] = [32u32, 65u32, 79u32, 66u32]
+    let atlas = build_font_atlas(ttf, 24.0f32, cps)?
+    assert atlas.glyphs.len() == 4u64
+    // 'A' (index 1) has a hollow center inside its inner contour.
+    let ga = atlas.glyphs[1u64]
+    assert ga.width > 8u32 && ga.height > 8u32
+    let hole_px = image_get_pixel(atlas.atlas_image, ga.atlas_x + ga.width / 2u32, ga.atlas_y + ga.height / 2u32)
+    let edge_px = image_get_pixel(atlas.atlas_image, ga.atlas_x + 1u32, ga.atlas_y + ga.height / 2u32)
+    assert hole_px.a == 0u8
+    assert edge_px.a > 200u8
+
+    // 'O' (index 2) quadratic Bezier glyph has non-empty rasterized pixels.
+    let go = atlas.glyphs[2u64]
+    assert go.width > 4u32 && go.height > 4u32
+    // 'B' (index 3) compound glyph renders both components cleanly.
+    let gb = atlas.glyphs[3u64]
+    assert gb.width > 8u32 && gb.height > 4u32
+
+    // Kerning pair ('A', 'O') reduces advance by 120 * 24 / 1000 = 2.88 px.
+    let w_aa = measure_text_ttf(atlas, "AA").x
+    let w_ao = measure_text_ttf(atlas, "AO").x
+    assert approx_eq(w_aa - w_ao, 2.88f32, 0.01f32)
+
+    let r1 = provide { jonlib.Headless.Software(96u32, 40u32) } {
+        clear_background(SLATE)
+        let f = load_font_from_ttf(ttf, 24.0f32)?
+        draw_text_ttf(f, "AOB", math.Vec2.new(4.0f32, 4.0f32), GOLD)
+        let _ = f.unload()
+        jonlib.Headless.snapshot_image()
+    }
+    let r2 = provide { jonlib.Headless.Software(96u32, 40u32) } {
+        clear_background(SLATE)
+        let f = load_font_from_ttf(ttf, 24.0f32)?
+        draw_text_ttf(f, "AOB", math.Vec2.new(4.0f32, 4.0f32), GOLD)
+        let _ = f.unload()
+        jonlib.Headless.snapshot_image()
+    }
+    assert image.diff(r1, r2, image.DiffOptions.exact())?.passed()
+}
+
+test "property: TrueType parser handles arbitrary malformed bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let junk: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n {
+        junk.push(random.pick(256u64).to_u8())
+    }
+    let r1 = try parse_ttf_info(junk)
+    let r2 = try build_font_atlas_ascii(junk, 16.0f32)
+    assert (r1 is .Ok(_)) || (r1 is .Err(_))
+    assert (r2 is .Ok(_)) || (r2 is .Err(_))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_mixer_zero_alloc(mut m: Mixer, mut out: [f32]) -> u64 {
+    m.render_interleaved(mut out)
+}
+
+test "Audio Mixer handles generational sounds, pan, pitch, looping, and zero-alloc render" {
+    let m = Mixer.new(48000u32)
+    let clip = SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.5f32)
+    let s1 = m.load_sound(clip.clone())
+    assert m.is_sound_valid(s1)
+
+    // Hard left pan places energy on L channel only.
+    let v_left = m.play(s1, 1.0f32, -1.0f32, 1.0f32, false)
+    assert v_left >= 0
+    let out: Vec<f32> = Vec.filled(256u64, 0.0f32)
+    assert m.render_interleaved(mut out) == 128u64
+    let sum_l: f32 = 0.0f32
+    let sum_r: f32 = 0.0f32
+    for f in 0..128u64 {
+        sum_l = sum_l + std.f32.abs(out[f * 2u64])
+        sum_r = sum_r + std.f32.abs(out[f * 2u64 + 1u64])
+    }
+    assert sum_l > 5.0f32 && sum_r < 0.001f32
+
+    // Hard right pan + looping stays active after playing past clip length.
+    m.stop_all()
+    let _ = m.play(s1, 1.0f32, 1.0f32, 2.0f32, true)
+    let loop_buf: Vec<f32> = Vec.filled(2400u64, 0.0f32)
+    let _ = m.render_interleaved(mut loop_buf)
+    assert m.active_voice_count() == 1u32
+    assert std.f32.abs(loop_buf[20u64]) < 0.001f32
+
+    // Zero heap allocations on render callback path.
+    let zbuf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let rendered = run_mixer_zero_alloc(mut m, mut zbuf)
+    assert rendered == 256u64
+
+    // Unloading stops active voice and bumps generation on reuse.
+    assert m.unload_sound(s1)
+    assert !m.is_sound_valid(s1)
+    assert m.active_voice_count() == 0u32
+    let s2 = m.load_sound(clip)
+    assert s2.id == s1.id && s2.gen != s1.gen && !m.is_sound_valid(s1)
+
+    // Headless.Audio service layer smoke test.
+    provide { jonlib.Headless.Audio(48000u32) } {
+        let sid = load_sound_clip(SoundClip.sine(48000u32, 440.0f32, 0.01f32, 0.5f32))
+        assert is_sound_valid(sid)
+        assert play_sound(sid) >= 0
+        assert active_voices() == 1u32
+        let pcm: Vec<f32> = Vec.filled(128u64, 0.0f32)
+        assert jonlib.Headless.audio_render_frames(mut pcm) == 64u64
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            peak = std.f32.max(peak, std.f32.abs(pcm[i]))
+        }
+        assert peak > 0.01f32
+        stop_all_sounds()
+        assert active_voices() == 0u32
+    }
+}
+
+test "property: WAV decoder handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let junk: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n {
+        junk.push(random.pick(256u64).to_u8())
+    }
+    let res = try SoundClip.from_wav_bytes(junk)
+    assert (res is .Ok(_)) || (res is .Err(_))
+}

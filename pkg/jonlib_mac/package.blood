@@ -1,13 +1,14 @@
 Package {
     name: "jonlib_mac"
     version: "0.1.0"
-    caps: []
+    caps: [.Fs]
     test_caps: [.Stdio]
     deps: [
         Dep { name: "jonlib" },
         Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },
         Dep { name: "abi", source: .Blood },
+        Dep { name: "audio", source: .Blood, caps: [.Fs] },
     ]
     ffi: Ffi {
         symbols: ["jonlib_mac_*"]
