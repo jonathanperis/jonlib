@@ -1,0 +1,273 @@
+namespace jonlib
+
+priv struct TextureSlot {
+    gen: u32
+    alive: bool
+    img: Option<image.Image>
+}
+
+/// Generational slotmap owning CPU RGBA8 images behind `@derive(Copy)` `TextureId` handles.
+pub struct TextureSlotMap {
+    slots: Vec<TextureSlot>
+    free_list: Vec<u32>
+    live_count: u64
+}
+
+pub fn TextureSlotMap.new() -> TextureSlotMap {
+    let slots: Vec<TextureSlot> = []
+    let free_list: Vec<u32> = []
+    TextureSlotMap { slots, free_list, live_count: 0u64 }
+}
+
+pub fn TextureSlotMap.len(m: TextureSlotMap) -> u64 {
+    m.live_count
+}
+
+priv fn next_texture_gen(gen: u32) -> u32 {
+    if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
+}
+
+pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> TextureId {
+    let width = img.w
+    let height = img.h
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].img = .Some(move img)
+        m.live_count = m.live_count + 1u64
+        return TextureId { id: idx, gen, width, height }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    m.slots.push(TextureSlot { gen, alive: true, img: .Some(move img) })
+    m.live_count = m.live_count + 1u64
+    TextureId { id: idx, gen, width, height }
+}
+
+pub fn TextureSlotMap.insert_clone(mut m: TextureSlotMap, img: image.Image) -> TextureId {
+    m.insert(img.clone())
+}
+
+pub fn TextureSlotMap.remove(mut m: TextureSlotMap, id: TextureId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return false }
+    m.slots[idx].alive = false
+    m.slots[idx].img = .None
+    m.slots[idx].gen = next_texture_gen(m.slots[idx].gen)
+    m.free_list.push(id.id)
+    m.live_count = m.live_count - 1u64
+    true
+}
+
+pub fn TextureSlotMap.is_valid(m: TextureSlotMap, id: TextureId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    m.slots[idx].alive && m.slots[idx].gen == id.gen
+}
+
+pub fn TextureSlotMap.sample_nearest(m: TextureSlotMap, id: TextureId, u: f32, v: f32) -> Rgba {
+    if id.gen == 0u32 { return BLANK }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return BLANK }
+    if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return BLANK }
+    match m.slots[idx].img {
+        .Some(ref_img) => {
+            if ref_img.w == 0u32 || ref_img.h == 0u32 { return BLANK }
+            let cu = std.f32.clamp(u, 0.0f32, 1.0f32)
+            let cv = std.f32.clamp(v, 0.0f32, 1.0f32)
+            let max_x = ref_img.w.to_i64() - 1i64
+            let max_y = ref_img.h.to_i64() - 1i64
+            let tx = std.num.clamp(std.f32.floor(cu * ref_img.w.to_f32()).to_i64(), 0i64, max_x).to_u64()
+            let ty = std.num.clamp(std.f32.floor(cv * ref_img.h.to_f32()).to_i64(), 0i64, max_y).to_u64()
+            let base = (ty * ref_img.w.to_u64() + tx) * 4u64
+            if base + 3u64 >= ref_img.pixels.len() { return BLANK }
+            Rgba {
+                r: ref_img.pixels[base],
+                g: ref_img.pixels[base + 1u64],
+                b: ref_img.pixels[base + 2u64],
+                a: ref_img.pixels[base + 3u64],
+            }
+        }
+        .None => BLANK,
+    }
+}
+
+pub fn gen_image_color(w: u32, h: u32, c: Rgba) -> image.Image {
+    let total = w.to_u64() * h.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity_u8(total * 4u64)
+    for _i in 0..total {
+        pixels.push(c.r)
+        pixels.push(c.g)
+        pixels.push(c.b)
+        pixels.push(c.a)
+    }
+    image.Image { w, h, pixels }
+}
+
+pub fn gen_image_checked(w: u32, h: u32, checks_x: u32, checks_y: u32, col1: Rgba, col2: Rgba) -> image.Image {
+    if checks_x == 0u32 || checks_y == 0u32 {
+        return gen_image_color(w, h, col1)
+    }
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    for y in 0..h {
+        let cy = y / checks_y
+        for x in 0..w {
+            let cx = x / checks_x
+            let c = if ((cx + cy) & 1u32) == 0u32 { col1 } else { col2 }
+            pixels.push(c.r)
+            pixels.push(c.g)
+            pixels.push(c.b)
+            pixels.push(c.a)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+priv fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let v = a.to_f32() + (b.to_f32() - a.to_f32()) * t + 0.5f32
+    std.f32.clamp(v, 0.0f32, 255.0f32).to_u8()
+}
+
+pub fn gen_image_gradient_v(w: u32, h: u32, top: Rgba, bottom: Rgba) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    let denom = if h > 1u32 { (h - 1u32).to_f32() } else { 1.0f32 }
+    for y in 0..h {
+        let t = y.to_f32() / denom
+        let c = Rgba {
+            r: lerp_u8(top.r, bottom.r, t),
+            g: lerp_u8(top.g, bottom.g, t),
+            b: lerp_u8(top.b, bottom.b, t),
+            a: lerp_u8(top.a, bottom.a, t),
+        }
+        for _x in 0..w {
+            pixels.push(c.r)
+            pixels.push(c.g)
+            pixels.push(c.b)
+            pixels.push(c.a)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+pub fn image_get_pixel(img: image.Image, x: u32, y: u32) -> Rgba {
+    if x >= img.w || y >= img.h { return BLANK }
+    let base = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    if base + 3u64 >= img.pixels.len() { return BLANK }
+    Rgba {
+        r: img.pixels[base],
+        g: img.pixels[base + 1u64],
+        b: img.pixels[base + 2u64],
+        a: img.pixels[base + 3u64],
+    }
+}
+
+pub fn image_set_pixel(mut img: image.Image, x: u32, y: u32, c: Rgba) {
+    if x >= img.w || y >= img.h { return }
+    let base = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    if base + 3u64 >= img.pixels.len() { return }
+    img.pixels[base] = c.r
+    img.pixels[base + 1u64] = c.g
+    img.pixels[base + 2u64] = c.b
+    img.pixels[base + 3u64] = c.a
+}
+
+pub fn image_decode_bytes(bytes: [u8]) -> image.Image fails { image.Error } {
+    image.decode(bytes, image.Caps.default())?
+}
+
+pub fn image_encode_png(img: image.Image) -> Vec<u8> fails { image.Error } {
+    image.png_encode(img)?
+}
+
+pub fn load_texture_from_image(img: image.Image) -> TextureId needs { Draw } {
+    Draw.load_texture_from_image(img)
+}
+
+pub fn unload_texture(id: TextureId) -> bool needs { Draw } {
+    Draw.unload_texture(id)
+}
+
+pub fn is_texture_valid(id: TextureId) -> bool needs { Draw } {
+    Draw.is_texture_valid(id)
+}
+
+pub fn draw_texture(tex: TextureId, x: i32, y: i32, tint: Rgba) needs { Draw } {
+    draw_texture_v(tex, math.Vec2.new(x.to_f32(), y.to_f32()), tint)
+}
+
+pub fn draw_texture_v(tex: TextureId, pos: math.Vec2, tint: Rgba) needs { Draw } {
+    let w = tex.width.to_f32()
+    let h = tex.height.to_f32()
+    draw_texture_pro(
+        tex,
+        RectF { x: 0.0f32, y: 0.0f32, w, h },
+        RectF { x: pos.x, y: pos.y, w, h },
+        math.Vec2.ZERO,
+        0.0f32,
+        tint,
+    )
+}
+
+pub fn draw_texture_rec(tex: TextureId, src: RectF, pos: math.Vec2, tint: Rgba) needs { Draw } {
+    draw_texture_pro(
+        tex,
+        src,
+        RectF { x: pos.x, y: pos.y, w: std.f32.abs(src.w), h: std.f32.abs(src.h) },
+        math.Vec2.ZERO,
+        0.0f32,
+        tint,
+    )
+}
+
+/// Draws a textured rectangle with source-rect flipping, origin pivot, rotation (degrees), and tint.
+pub fn draw_texture_pro(
+    tex: TextureId,
+    src: RectF,
+    dst: RectF,
+    origin: math.Vec2,
+    rotation: f32,
+    tint: Rgba,
+) needs { Draw } {
+    if tex.is_none() || tex.width == 0u32 || tex.height == 0u32 { return }
+    let tw = tex.width.to_f32()
+    let th = tex.height.to_f32()
+    let flip_x = src.w < 0.0f32
+    let flip_y = src.h < 0.0f32
+    let abs_w = std.f32.abs(src.w)
+    let abs_h = std.f32.abs(src.h)
+    let u_min = src.x / tw
+    let u_max = (src.x + abs_w) / tw
+    let v_min = src.y / th
+    let v_max = (src.y + abs_h) / th
+    let u0 = if flip_x { u_max } else { u_min }
+    let u1 = if flip_x { u_min } else { u_max }
+    let v0 = if flip_y { v_max } else { v_min }
+    let v1 = if flip_y { v_min } else { v_max }
+
+    let lx0 = -origin.x
+    let ly0 = -origin.y
+    let lx1 = dst.w - origin.x
+    let ly1 = dst.h - origin.y
+
+    let sc = std.f32.sin_cos(rotation * DEG_TO_RAD)
+    let s = sc.0
+    let c = sc.1
+
+    let p0 = math.Vec2.new(dst.x + lx0 * c - ly0 * s, dst.y + lx0 * s + ly0 * c)
+    let p1 = math.Vec2.new(dst.x + lx1 * c - ly0 * s, dst.y + lx1 * s + ly0 * c)
+    let p2 = math.Vec2.new(dst.x + lx1 * c - ly1 * s, dst.y + lx1 * s + ly1 * c)
+    let p3 = math.Vec2.new(dst.x + lx0 * c - ly1 * s, dst.y + lx0 * s + ly1 * c)
+
+    Draw.push_quad(
+        Vertex2D.textured(p0, math.Vec2.new(u0, v0), tint),
+        Vertex2D.textured(p1, math.Vec2.new(u1, v0), tint),
+        Vertex2D.textured(p2, math.Vec2.new(u1, v1), tint),
+        Vertex2D.textured(p3, math.Vec2.new(u0, v1), tint),
+        tex,
+    )
+}

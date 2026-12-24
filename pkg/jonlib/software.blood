@@ -13,6 +13,10 @@ pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer {
     Framebuffer { width, height, pixels }
 }
 
+pub fn Framebuffer.to_image(fb: Framebuffer) -> image.Image {
+    image.Image { w: fb.width, h: fb.height, pixels: fb.pixels.clone() }
+}
+
 pub fn Framebuffer.clear(mut fb: Framebuffer, c: Rgba) {
     let count = fb.width.to_u64() * fb.height.to_u64()
     for i in 0..count {
@@ -117,6 +121,201 @@ pub fn Framebuffer.draw_circle_filled(mut fb: Framebuffer, cx: i32, cy: i32, rad
     }
 }
 
+/// Integer Bresenham line using `i64` arithmetic so extreme `i32` endpoints never overflow.
+pub fn Framebuffer.draw_line(mut fb: Framebuffer, x0: i32, y0: i32, x1: i32, y1: i32, c: Rgba) {
+    let lx0 = x0.to_i64()
+    let ly0 = y0.to_i64()
+    let lx1 = x1.to_i64()
+    let ly1 = y1.to_i64()
+    let dx = (lx1 - lx0).abs()
+    let dy = -(ly1 - ly0).abs()
+    let sx: i64 = if lx0 < lx1 { 1i64 } else { -1i64 }
+    let sy: i64 = if ly0 < ly1 { 1i64 } else { -1i64 }
+    let err = dx + dy
+    let w = fb.width.to_i64()
+    let h = fb.height.to_i64()
+    loop {
+        if lx0 >= 0i64 && ly0 >= 0i64 && lx0 < w && ly0 < h {
+            fb.set_pixel(lx0.to_i32(), ly0.to_i32(), c)
+        }
+        if lx0 == lx1 && ly0 == ly1 { break }
+        let e2 = err * 2i64
+        if e2 >= dy {
+            if lx0 == lx1 { break }
+            err += dy
+            lx0 += sx
+        }
+        if e2 <= dx {
+            if ly0 == ly1 { break }
+            err += dx
+            ly0 += sy
+        }
+    }
+}
+
+/// Clips and blits an `image.Image` region into `fb` with optional tint multiplication.
+pub fn Framebuffer.blit_image(
+    mut fb: Framebuffer,
+    src_img: image.Image,
+    src: Rect,
+    dst_x: i32,
+    dst_y: i32,
+    tint: Rgba,
+) {
+    if src.w <= 0 || src.h <= 0 || src_img.w == 0u32 || src_img.h == 0u32 { return }
+    let sw = src_img.w.to_i32()
+    let sh = src_img.h.to_i32()
+    let sx0 = std.num.max(src.x, 0)
+    let sy0 = std.num.max(src.y, 0)
+    let sx1 = std.num.min(src.x + src.w, sw)
+    let sy1 = std.num.min(src.y + src.h, sh)
+    if sx0 >= sx1 || sy0 >= sy1 { return }
+
+    let off_x = sx0 - src.x
+    let off_y = sy0 - src.y
+    let y = sy0
+    while y < sy1 {
+        let dy = dst_y + off_y + (y - sy0)
+        if dy >= 0 && dy < fb.height.to_i32() {
+            let x = sx0
+            while x < sx1 {
+                let dx = dst_x + off_x + (x - sx0)
+                if dx >= 0 && dx < fb.width.to_i32() {
+                    let px = image_get_pixel(src_img, x.to_u32(), y.to_u32()).tint(tint)
+                    fb.set_pixel(dx, dy, px)
+                }
+                x += 1
+            }
+        }
+        y += 1
+    }
+}
+
+priv fn edge_fn(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn is_top_left_edge(a: math.Vec2, b: math.Vec2) -> bool {
+    (b.y < a.y) || (b.y == a.y && b.x > a.x)
+}
+
+priv fn edge_inside(w: f32, top_left: bool) -> bool {
+    w > 0.0f32 || (w == 0.0f32 && top_left)
+}
+
+priv fn interp_u8(c0: u8, c1: u8, c2: u8, b0: f32, b1: f32, b2: f32) -> u8 {
+    let v = c0.to_f32() * b0 + c1.to_f32() * b1 + c2.to_f32() * b2 + 0.5f32
+    std.f32.clamp(v, 0.0f32, 255.0f32).to_u8()
+}
+
+/// Half-space triangle rasterizer with top-left fill rule, barycentric interpolation, and optional textures.
+pub fn Framebuffer.rasterize_triangle(
+    mut fb: Framebuffer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    textures: TextureSlotMap,
+    tex_id: TextureId,
+) {
+    if !v0.pos.is_finite() || !v1.pos.is_finite() || !v2.pos.is_finite() { return }
+    let a = v0
+    let b = v1
+    let c = v2
+    let area = edge_fn(a.pos, b.pos, c.pos)
+    if std.f32.abs(area) < 0.000001f32 { return }
+    if area < 0.0f32 {
+        let tmp = b
+        b = c
+        c = tmp
+        area = -area
+    }
+
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let min_xf = std.f32.floor(std.f32.min(a.pos.x, std.f32.min(b.pos.x, c.pos.x)))
+    let max_xf = std.f32.ceil(std.f32.max(a.pos.x, std.f32.max(b.pos.x, c.pos.x)))
+    let min_yf = std.f32.floor(std.f32.min(a.pos.y, std.f32.min(b.pos.y, c.pos.y)))
+    let max_yf = std.f32.ceil(std.f32.max(a.pos.y, std.f32.max(b.pos.y, c.pos.y)))
+    if max_xf <= 0.0f32 || max_yf <= 0.0f32 || min_xf >= fw || min_yf >= fh { return }
+
+    let x0 = std.f32.clamp(min_xf, 0.0f32, fw).to_i32()
+    let x1 = std.f32.clamp(max_xf, 0.0f32, fw).to_i32()
+    let y0 = std.f32.clamp(min_yf, 0.0f32, fh).to_i32()
+    let y1 = std.f32.clamp(max_yf, 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let tl0 = is_top_left_edge(b.pos, c.pos)
+    let tl1 = is_top_left_edge(c.pos, a.pos)
+    let tl2 = is_top_left_edge(a.pos, b.pos)
+    let inv_area = 1.0f32 / area
+    let flat_color = a.color == b.color && b.color == c.color
+    let textured = !tex_id.is_none()
+
+    let y = y0
+    while y < y1 {
+        let py = y.to_f32() + 0.5f32
+        let x = x0
+        while x < x1 {
+            let p = math.Vec2.new(x.to_f32() + 0.5f32, py)
+            let w0 = edge_fn(b.pos, c.pos, p)
+            let w1 = edge_fn(c.pos, a.pos, p)
+            let w2 = edge_fn(a.pos, b.pos, p)
+            if edge_inside(w0, tl0) && edge_inside(w1, tl1) && edge_inside(w2, tl2) {
+                let b0 = w0 * inv_area
+                let b1 = w1 * inv_area
+                let b2 = w2 * inv_area
+                let vert_col = if flat_color {
+                    a.color
+                } else {
+                    Rgba {
+                        r: interp_u8(a.color.r, b.color.r, c.color.r, b0, b1, b2),
+                        g: interp_u8(a.color.g, b.color.g, c.color.g, b0, b1, b2),
+                        b: interp_u8(a.color.b, b.color.b, c.color.b, b0, b1, b2),
+                        a: interp_u8(a.color.a, b.color.a, c.color.a, b0, b1, b2),
+                    }
+                }
+                let final_col = if textured {
+                    let u = a.uv.x * b0 + b.uv.x * b1 + c.uv.x * b2
+                    let v = a.uv.y * b0 + b.uv.y * b1 + c.uv.y * b2
+                    textures.sample_nearest(tex_id, u, v).tint(vert_col)
+                } else {
+                    vert_col
+                }
+                fb.set_pixel(x, y, final_col)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Zero-allocation software rasterization of every `DrawCmd` inside a `Batcher`.
+pub fn Framebuffer.rasterize_batch(mut fb: Framebuffer, batch: Batcher, textures: TextureSlotMap) {
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let start = cmd.first_index.to_u64()
+        let end = start + cmd.index_count.to_u64()
+        let idx = start
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                fb.rasterize_triangle(
+                    batch.vertices[i0],
+                    batch.vertices[i1],
+                    batch.vertices[i2],
+                    textures,
+                    cmd.texture,
+                )
+            }
+            idx += 3u64
+        }
+    }
+}
+
 /// FNV-1a 64-bit checksum of RGBA8 pixel bytes for compact golden-frame assertions.
 @overflow(wrap)
 pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 {
@@ -127,31 +326,214 @@ pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 {
     h
 }
 
-priv fn new_canvas_state(width: u32, height: u32) -> Shared<Mutex<Framebuffer>> {
-    Shared.new_mutex(Framebuffer.new(width, height))
+/// Explicit deterministic renderer bundling a framebuffer, zero-alloc batcher, and texture slotmap.
+pub struct SoftwareRenderer {
+    pub fb: Framebuffer
+    pub batch: Batcher
+    pub textures: TextureSlotMap
+    pub draw_calls: u64
+    pub total_vertices: u64
+    pub total_indices: u64
 }
 
-priv fn release_canvas_state(move s: Shared<Mutex<Framebuffer>>) {
+pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
+    SoftwareRenderer {
+        fb: Framebuffer.new(width, height),
+        batch: Batcher.new(),
+        textures: TextureSlotMap.new(),
+        draw_calls: 0u64,
+        total_vertices: 0u64,
+        total_indices: 0u64,
+    }
+}
+
+pub fn SoftwareRenderer.clear(mut r: SoftwareRenderer, c: Rgba) {
+    r.batch.clear()
+    r.draw_calls = 0u64
+    r.total_vertices = 0u64
+    r.total_indices = 0u64
+    r.fb.clear(c)
+}
+
+pub fn SoftwareRenderer.begin_mode_2d(mut r: SoftwareRenderer, cam: Camera2D) {
+    r.batch.begin_camera(cam)
+}
+
+pub fn SoftwareRenderer.end_mode_2d(mut r: SoftwareRenderer) {
+    r.batch.end_camera()
+}
+
+pub fn SoftwareRenderer.push_triangle(
+    mut r: SoftwareRenderer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    texture: TextureId,
+) {
+    r.batch.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn SoftwareRenderer.push_quad(
+    mut r: SoftwareRenderer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    v3: Vertex2D,
+    texture: TextureId,
+) {
+    r.batch.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn SoftwareRenderer.push_mesh(
+    mut r: SoftwareRenderer,
+    vertices: [Vertex2D],
+    indices: [u32],
+    texture: TextureId,
+) {
+    r.batch.push_mesh(vertices, indices, texture)
+}
+
+pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
+    if r.batch.is_empty() { return }
+    r.draw_calls = r.draw_calls + r.batch.command_count()
+    r.total_vertices = r.total_vertices + r.batch.vertex_count()
+    r.total_indices = r.total_indices + r.batch.index_count()
+    r.fb.rasterize_batch(r.batch, r.textures)
+    r.batch.clear_geometry()
+}
+
+pub fn SoftwareRenderer.load_texture_from_image(mut r: SoftwareRenderer, img: image.Image) -> TextureId {
+    r.textures.insert_clone(img)
+}
+
+pub fn SoftwareRenderer.unload_texture(mut r: SoftwareRenderer, id: TextureId) -> bool {
+    // Flush pending textured draws before invalidating the slot.
+    r.flush()
+    r.textures.remove(id)
+}
+
+pub fn SoftwareRenderer.is_texture_valid(r: SoftwareRenderer, id: TextureId) -> bool {
+    r.textures.is_valid(id)
+}
+
+pub fn SoftwareRenderer.snapshot_image(mut r: SoftwareRenderer) -> image.Image {
+    r.flush()
+    r.fb.to_image()
+}
+
+pub fn SoftwareRenderer.checksum(mut r: SoftwareRenderer) -> u64 {
+    r.flush()
+    r.fb.checksum()
+}
+
+pub fn SoftwareRenderer.get_pixel(mut r: SoftwareRenderer, x: u32, y: u32) -> Rgba {
+    r.flush()
+    r.fb.get_pixel(x, y)
+}
+
+/// Inspection/control service paired with `jonlib.Headless.Software` for deterministic tests and snapshots.
+pub service jonlib.Headless.Control {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn get_pixel(x: u32, y: u32) -> Rgba
+    fn draw_call_count() -> u64
+    fn vertex_count() -> u64
+    fn index_count() -> u64
+}
+
+priv fn new_software_state(width: u32, height: u32) -> Shared<Mutex<SoftwareRenderer>> {
+    Shared.new_mutex(SoftwareRenderer.new(width, height))
+}
+
+priv fn release_software_state(move s: Shared<Mutex<SoftwareRenderer>>) {
     Shared.release_mutex(move s)
 }
 
-/// Pure-Blood `Canvas` provider backed by an in-memory `Framebuffer`.
-/// Uses `Shared<Mutex<Framebuffer>>` released via `defer`, matching `std.sys.MemFs`.
-pub layer SoftwareCanvas(width: u32, height: u32): Canvas {
-    let state: Shared<Mutex<Framebuffer>> = new_canvas_state(width, height)
-    defer release_canvas_state(move state)
+/// Pure-Blood `Draw` provider backed by `SoftwareRenderer` for headless golden-frame testing.
+pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, jonlib.Headless.Control {
+    let state: Shared<Mutex<SoftwareRenderer>> = new_software_state(width, height)
+    defer release_software_state(move state)
     fn width() -> u32 { width }
     fn height() -> u32 { height }
     fn clear(c: Rgba) {
-        Shared.with_mutex(state) { mut fb => fb.clear(c) }
+        Shared.with_mutex(state) { mut r => r.clear(c) }
     }
-    fn fill_rect(r: Rect, c: Rgba) {
-        Shared.with_mutex(state) { mut fb => fb.fill_rect(r, c) }
+    fn begin_mode_2d(camera: Camera2D) {
+        Shared.with_mutex(state) { mut r => r.begin_mode_2d(camera) }
     }
-    fn draw_rect_lines(r: Rect, c: Rgba) {
-        Shared.with_mutex(state) { mut fb => fb.draw_rect_lines(r, c) }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut r => r.end_mode_2d() }
     }
-    fn draw_circle_filled(cx: i32, cy: i32, radius: i32, c: Rgba) {
-        Shared.with_mutex(state) { mut fb => fb.draw_circle_filled(cx, cy, radius, c) }
+    fn push_triangle(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_triangle(v0, v1, v2, texture) }
     }
+    fn push_quad(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, v3: Vertex2D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut r => r.flush() }
+    }
+    fn load_texture_from_image(img: image.Image) -> TextureId {
+        Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) }
+    }
+    fn unload_texture(id: TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_texture(id) }
+    }
+    fn is_texture_valid(id: TextureId) -> bool {
+        Shared.with_mutex(state) { r => r.is_texture_valid(id) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut r => r.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        Shared.with_mutex(state) { mut r => r.checksum() }
+    }
+    fn get_pixel(x: u32, y: u32) -> Rgba {
+        Shared.with_mutex(state) { mut r => r.get_pixel(x, y) }
+    }
+    fn draw_call_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.draw_calls
+        }
+    }
+    fn vertex_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.total_vertices
+        }
+    }
+    fn index_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.total_indices
+        }
+    }
+}
+
+pub fn jonlib.Headless.snapshot_image() -> image.Image needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.snapshot_image()
+}
+
+pub fn jonlib.Headless.checksum() -> u64 needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.checksum()
+}
+
+pub fn jonlib.Headless.get_pixel(x: u32, y: u32) -> Rgba needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.get_pixel(x, y)
+}
+
+pub fn jonlib.Headless.draw_call_count() -> u64 needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.draw_call_count()
+}
+
+pub fn jonlib.Headless.vertex_count() -> u64 needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.vertex_count()
+}
+
+pub fn jonlib.Headless.index_count() -> u64 needs { jonlib.Headless.Control } {
+    jonlib.Headless.Control.index_count()
 }

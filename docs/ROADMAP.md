@@ -7,7 +7,7 @@
 - Seed `pkg/jonlib` (`core.blood`, `software.blood`, `jonlib_tests.blood`) and `examples/hello_frame`.
 - Green gate: `blood check`, `blood lint pkg/ examples/`, `blood test`, `blood run hello_frame.main`.
 
-## M1 — Pure-Blood 2D Engine & Golden Frames *(Next)*
+## M1 — Pure-Blood 2D Engine & Golden Frames *(Done)*
 - Complete `service Draw` / `service Input` / `service Time` contracts matching Raylib ergonomics cleanly.
 - Zero-alloc immediate-mode 2D batcher (`batch.blood`) storing `@repr(C)` colored/textured vertices + indices (`@budget(max_heap_allocs: 0)` verified in tests).
 - Full 2D shapes & collisions (`shapes.blood`): rects (rounded/lines), circles/rings/sectors, triangles, polygons, lines/strips, Bezier/splines, `check_collision_*`.
@@ -16,7 +16,7 @@
 - Embedded 8×8 ASCII bitmap font (`text.blood`) for instant debug HUDs and text rendering without external font files.
 - Deterministic `Headless.Software` rendering tests verified with `pkg/image` `image.diff` (and optional golden PNG snapshots).
 
-## M2 — macOS Native Window, Input & Metal Renderer (`pkg/jonlib_mac`)
+## M2 — macOS Native Window, Input & Metal Renderer (`pkg/jonlib_mac`) *(Next)*
 - Thin Obj-C ARC shim (`AppKit` window + `CAMetalLayer` + keyboard/mouse/resize/HiDPI/VSync events), following Blood's `pkg/ui/mac/` `package.blood` pattern.
 - Metal renderer consuming M1's exact `@repr(C)` vertex/index batcher buffers via `@derive(abi.Metal)`.
 - `provide { jonlib_mac.Window(...) }` driving `window_should_close()`, `begin_drawing()`, `end_drawing()`, `is_key_down()`, `is_key_pressed()`, mouse deltas, and FPS timing.

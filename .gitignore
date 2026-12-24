@@ -2,7 +2,7 @@
 *.dSYM/
 target/
 .DS_Store
-hello_frame
+/hello_frame
 *.wasm
 *.dylib
 *.so

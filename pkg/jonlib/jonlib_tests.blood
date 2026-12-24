@@ -1,6 +1,90 @@
 namespace jonlib
 
-test "Rect contains and intersects handle edges cleanly" {
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn vec_approx_eq(a: math.Vec2, b: math.Vec2, eps: f32) -> bool {
+    approx_eq(a.x, b.x, eps) && approx_eq(a.y, b.y, eps)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_batch_zero_alloc(mut b: Batcher, tex: TextureId, cam: Camera2D) {
+    b.clear()
+    b.begin_camera(cam)
+    b.push_rect(RectF { x: 4.0f32, y: 4.0f32, w: 20.0f32, h: 12.0f32 }, BLUE)
+    b.push_rect_lines(RectF { x: 4.0f32, y: 4.0f32, w: 20.0f32, h: 12.0f32 }, 2.0f32, RAYWHITE)
+    b.push_line_ex(math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(30.0f32, 20.0f32), 2.0f32, GOLD)
+    b.push_circle(math.Vec2.new(16.0f32, 16.0f32), 6.0f32, RED)
+    b.push_text("OK", 2, 2, 8, WHITE)
+    b.push_textured_quad(
+        tex,
+        RectF { x: 0.0f32, y: 0.0f32, w: tex.width.to_f32(), h: tex.height.to_f32() },
+        RectF { x: 8.0f32, y: 8.0f32, w: 8.0f32, h: 8.0f32 },
+        math.Vec2.ZERO,
+        0.0f32,
+        WHITE,
+    )
+    b.end_camera()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_raster_zero_alloc(mut fb: Framebuffer, b: Batcher, textures: TextureSlotMap) {
+    fb.clear(SLATE)
+    fb.rasterize_batch(b, textures)
+}
+
+priv fn render_golden_scene() -> (image.Image, u64) {
+    provide { jonlib.Headless.Software(96u32, 64u32) } {
+        clear_background(SLATE)
+        let tex_img = gen_image_checked(8u32, 8u32, 2u32, 2u32, WHITE, SKYBLUE)
+        let tex = load_texture_from_image(tex_img)
+
+        let cam = Camera2D {
+            offset: math.Vec2.new(48.0f32, 32.0f32),
+            target: math.Vec2.new(48.0f32, 32.0f32),
+            rotation: 0.0f32,
+            zoom: 1.0f32,
+        }
+        begin_mode_2d(cam)
+        draw_rectangle_rounded(RectF { x: 6.0f32, y: 12.0f32, w: 40.0f32, h: 36.0f32 }, 0.3f32, 6u32, DARKBLUE)
+        draw_rectangle_rounded_lines(RectF { x: 6.0f32, y: 12.0f32, w: 40.0f32, h: 36.0f32 }, 0.3f32, 6u32, 2.0f32, RAYWHITE)
+        draw_ring(math.Vec2.new(68.0f32, 28.0f32), 6.0f32, 13.0f32, 0.0f32, 270.0f32, 16u32, GOLD)
+        draw_poly(math.Vec2.new(26.0f32, 30.0f32), 6u32, 10.0f32, 15.0f32, ORANGE)
+        draw_line_bezier(math.Vec2.new(10.0f32, 54.0f32), math.Vec2.new(86.0f32, 50.0f32), 2.0f32, LIME)
+        draw_texture_pro(
+            tex,
+            RectF { x: 0.0f32, y: 0.0f32, w: 8.0f32, h: 8.0f32 },
+            RectF { x: 68.0f32, y: 28.0f32, w: 12.0f32, h: 12.0f32 },
+            math.Vec2.new(6.0f32, 6.0f32),
+            25.0f32,
+            GOLD,
+        )
+        end_mode_2d()
+
+        draw_rectangle_lines_ex(RectF { x: 0.0f32, y: 0.0f32, w: 96.0f32, h: 64.0f32 }, 1.0f32, GRAY)
+        draw_text("JONLIB", 4, 2, 8, RAYWHITE)
+
+        let img = jonlib.Headless.snapshot_image()
+        let sum = jonlib.Headless.checksum()
+        (img, sum)
+    }
+}
+
+priv fn draw_m1_showcase_scene() needs { Draw } {
+    clear_background(SLATE)
+    draw_rectangle_rounded(RectF { x: 8.0f32, y: 8.0f32, w: 28.0f32, h: 20.0f32 }, 0.35f32, 6u32, BLUE)
+    draw_circle(22, 18, 6.0f32, GOLD)
+    draw_triangle(
+        math.Vec2.new(44.0f32, 26.0f32),
+        math.Vec2.new(58.0f32, 10.0f32),
+        math.Vec2.new(64.0f32, 26.0f32),
+        RED,
+    )
+    draw_text("OK", 4, 30, 8, WHITE)
+}
+
+test "Rect and RectF contains, intersects, and intersection handle edges" {
     let a = Rect { x: 10, y: 10, w: 20, h: 15 }
     let b = Rect { x: 25, y: 20, w: 10, h: 10 }
     let c = Rect { x: 30, y: 10, w: 5, h: 5 }
@@ -9,14 +93,178 @@ test "Rect contains and intersects handle edges cleanly" {
     assert !a.contains(30, 10)
     assert a.intersects(b)
     assert !a.intersects(c)
+
+    let af = a.to_f32()
+    let bf = b.to_f32()
+    let cf = c.to_f32()
+    assert af.contains(math.Vec2.new(10.0f32, 10.0f32))
+    assert !af.contains(math.Vec2.new(30.0f32, 10.0f32))
+    assert af.intersects(bf)
+    assert !af.intersects(cf)
+    assert af.intersection(bf) == .Some(RectF { x: 25.0f32, y: 20.0f32, w: 5.0f32, h: 5.0f32 })
+    assert af.intersection(cf) == .None
 }
 
-test "Framebuffer clears, clips, and draws shapes deterministically" {
+test "Rgba tint, fade, and pkg/color linear round-trip behave accurately" {
+    assert Rgba.tint(RED, WHITE) == RED
+    let half = Rgba.tint(WHITE, Rgba.new(128u8, 64u8, 0u8, 255u8))
+    assert half == Rgba.new(128u8, 64u8, 0u8, 255u8)
+    let faded = Rgba.fade(WHITE, 0.5f32)
+    assert faded.r == 255u8 && faded.a == 128u8
+    assert Rgba.fade(WHITE, -2.0f32).a == 0u8
+    assert Rgba.fade(WHITE, 5.0f32).a == 255u8
+
+    let lin = SKYBLUE.to_linear()
+    let back = Rgba.from_linear(lin)
+    assert back == SKYBLUE
+}
+
+test "Camera2D transforms match matrix and round-trip cleanly" {
+    let id = Camera2D.default()
+    let p = math.Vec2.new(17.5f32, -9.25f32)
+    assert vec_approx_eq(get_world_to_screen_2d(p, id), p, 0.0001f32)
+    assert vec_approx_eq(get_screen_to_world_2d(p, id), p, 0.0001f32)
+
+    let cams = [
+        Camera2D { offset: math.Vec2.new(40.0f32, 30.0f32), target: math.Vec2.new(10.0f32, -5.0f32), rotation: 0.0f32, zoom: 2.0f32 },
+        Camera2D { offset: math.Vec2.new(64.0f32, 32.0f32), target: math.Vec2.new(12.0f32, 8.0f32), rotation: 45.0f32, zoom: 1.5f32 },
+        Camera2D { offset: math.Vec2.new(10.0f32, 20.0f32), target: math.Vec2.new(-3.0f32, 7.0f32), rotation: 90.0f32, zoom: 0.5f32 },
+        Camera2D { offset: math.Vec2.new(50.0f32, 50.0f32), target: math.Vec2.new(25.0f32, 15.0f32), rotation: 180.0f32, zoom: 3.0f32 },
+    ]
+    for i in 0..cams.len() {
+        let cam = cams[i]
+        let s = get_world_to_screen_2d(p, cam)
+        let w = get_screen_to_world_2d(s, cam)
+        assert vec_approx_eq(w, p, 0.001f32)
+
+        let m = cam.matrix()
+        let mp = m.transform_point3(math.Vec3.new(p.x, p.y, 0.0f32))
+        assert vec_approx_eq(math.Vec2.new(mp.x, mp.y), s, 0.001f32)
+    }
+
+    let zero_zoom = Camera2D { target: math.Vec2.new(3.0f32, 4.0f32), zoom: 0.0f32 }
+    assert zero_zoom.screen_to_world(math.Vec2.new(99.0f32, 88.0f32)) == math.Vec2.new(3.0f32, 4.0f32)
+}
+
+test "Input and Time services track edges, deltas, wheel reset, and FPS" {
+    provide { jonlib.Input.Test, jonlib.Time.Test(60u32) } {
+        assert is_key_up(.Space)
+        assert !window_should_close()
+        assert get_frame_count() == 0u64
+        assert get_fps() == 0u32
+
+        jonlib.Input.Test.set_key(.Space, true)
+        jonlib.Input.Test.set_mouse_button(.Left, true)
+        jonlib.Input.Test.set_mouse_position(math.Vec2.new(10.0f32, 20.0f32))
+        jonlib.Input.Test.add_mouse_wheel(math.Vec2.new(0.0f32, 2.0f32))
+        jonlib.Time.Test.step(0.016666668f32)
+
+        assert is_key_down(.Space)
+        assert is_key_pressed(.Space)
+        assert !is_key_released(.Space)
+        assert is_mouse_button_pressed(.Left)
+        assert vec_approx_eq(get_mouse_position(), math.Vec2.new(10.0f32, 20.0f32), 0.0001f32)
+        assert vec_approx_eq(get_mouse_delta(), math.Vec2.new(10.0f32, 20.0f32), 0.0001f32)
+        assert vec_approx_eq(get_mouse_wheel_move(), math.Vec2.new(0.0f32, 2.0f32), 0.0001f32)
+        assert get_frame_count() == 1u64
+        assert get_fps() == 60u32
+
+        jonlib.Input.Test.begin_frame()
+        jonlib.Input.Test.set_mouse_position(math.Vec2.new(15.0f32, 18.0f32))
+        jonlib.Input.Test.set_key(.Space, false)
+        jonlib.Input.Test.request_close(true)
+        jonlib.Time.Test.step(0.02f32)
+
+        assert !is_key_pressed(.Space)
+        assert is_key_released(.Space)
+        assert is_mouse_button_down(.Left)
+        assert !is_mouse_button_pressed(.Left)
+        assert vec_approx_eq(get_mouse_delta(), math.Vec2.new(5.0f32, -2.0f32), 0.0001f32)
+        assert get_mouse_wheel_move() == math.Vec2.ZERO
+        assert window_should_close()
+        assert get_frame_count() == 2u64
+        assert approx_eq(get_time().to_f32(), 0.036666668f32, 0.001f32)
+
+        jonlib.Time.Test.reset()
+        assert get_frame_count() == 0u64 && get_frame_time() == 0.0f32
+    }
+}
+
+test "Batcher coalesces matching textures and runs frame batch+raster with zero heap allocs" {
+    let textures = TextureSlotMap.new()
+    let tex_a = textures.insert(gen_image_color(4u32, 4u32, WHITE))
+    let tex_b = textures.insert(gen_image_color(4u32, 4u32, GOLD))
+
+    let b = Batcher.with_capacity(2048u64, 3072u64, 64u64)
+    b.push_rect(RectF { x: 0.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 }, RED)
+    b.push_rect(RectF { x: 4.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 }, BLUE)
+    assert b.command_count() == 1u64
+    assert b.index_count() == 12u64
+
+    b.push_textured_quad(tex_a, RectF { x: 0.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 }, RectF { x: 0.0f32, y: 4.0f32, w: 4.0f32, h: 4.0f32 }, math.Vec2.ZERO, 0.0f32, WHITE)
+    b.push_textured_quad(tex_a, RectF { x: 0.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 }, RectF { x: 4.0f32, y: 4.0f32, w: 4.0f32, h: 4.0f32 }, math.Vec2.ZERO, 0.0f32, WHITE)
+    assert b.command_count() == 2u64
+
+    b.push_textured_quad(tex_b, RectF { x: 0.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 }, RectF { x: 8.0f32, y: 4.0f32, w: 4.0f32, h: 4.0f32 }, math.Vec2.ZERO, 0.0f32, WHITE)
+    assert b.command_count() == 3u64
+
+    // Out-of-bounds mesh indices are rejected without mutating batch state or trapping.
+    let bad_verts = [Vertex2D.solid(math.Vec2.ZERO, RED)]
+    let bad_indices = [0u32, 1u32, 2u32]
+    let prev_verts = b.vertex_count()
+    b.push_mesh(bad_verts, bad_indices, TextureId.NONE)
+    assert b.vertex_count() == prev_verts
+
+    let fb = Framebuffer.new(48u32, 32u32)
+    let cam = Camera2D { offset: math.Vec2.new(24.0f32, 16.0f32), target: math.Vec2.new(16.0f32, 12.0f32), rotation: 0.0f32, zoom: 1.0f32 }
+    // Warm up then enforce strict zero heap allocations under @budget.
+    run_batch_zero_alloc(mut b, tex_a, cam)
+    run_raster_zero_alloc(mut fb, b, textures)
+    for _i in 0..4 {
+        run_batch_zero_alloc(mut b, tex_a, cam)
+        run_raster_zero_alloc(mut fb, b, textures)
+    }
+    assert !b.is_empty() && fb.pixels.len() == 48u64 * 32u64 * 4u64
+}
+
+test "Collision helpers cover inside, outside, tangent, degenerate, and CW/CCW cases" {
+    let r1 = RectF { x: 0.0f32, y: 0.0f32, w: 10.0f32, h: 10.0f32 }
+    let r2 = RectF { x: 5.0f32, y: 5.0f32, w: 10.0f32, h: 10.0f32 }
+    let r3 = RectF { x: 10.0f32, y: 0.0f32, w: 5.0f32, h: 5.0f32 }
+    let bad = RectF { x: 0.0f32, y: 0.0f32, w: -2.0f32, h: 5.0f32 }
+    assert check_collision_recs(r1, r2)
+    assert !check_collision_recs(r1, r3)
+    assert !check_collision_recs(r1, bad)
+    assert get_collision_rec(r1, r2) == .Some(RectF { x: 5.0f32, y: 5.0f32, w: 5.0f32, h: 5.0f32 })
+    assert get_collision_rec(r1, r3) == .None
+
+    assert check_collision_circles(math.Vec2.new(0.0f32, 0.0f32), 5.0f32, math.Vec2.new(10.0f32, 0.0f32), 5.0f32)
+    assert !check_collision_circles(math.Vec2.new(0.0f32, 0.0f32), 5.0f32, math.Vec2.new(10.1f32, 0.0f32), 5.0f32)
+    assert !check_collision_circles(math.Vec2.ZERO, -1.0f32, math.Vec2.ZERO, 2.0f32)
+
+    assert check_collision_circle_rec(math.Vec2.new(12.0f32, 5.0f32), 2.0f32, r1)
+    assert !check_collision_circle_rec(math.Vec2.new(13.0f32, 5.0f32), 2.0f32, r1)
+    assert !check_collision_circle_rec(math.Vec2.new(5.0f32, 5.0f32), 1.0f32, bad)
+
+    assert check_collision_point_rec(math.Vec2.new(0.0f32, 0.0f32), r1)
+    assert !check_collision_point_rec(math.Vec2.new(10.0f32, 5.0f32), r1)
+    assert check_collision_point_circle(math.Vec2.new(3.0f32, 4.0f32), math.Vec2.ZERO, 5.0f32)
+    assert !check_collision_point_circle(math.Vec2.new(3.0f32, 4.1f32), math.Vec2.ZERO, 5.0f32)
+
+    let a = math.Vec2.new(0.0f32, 0.0f32)
+    let b = math.Vec2.new(10.0f32, 0.0f32)
+    let c = math.Vec2.new(0.0f32, 10.0f32)
+    assert check_collision_point_triangle(math.Vec2.new(2.0f32, 2.0f32), a, b, c)
+    assert check_collision_point_triangle(math.Vec2.new(2.0f32, 2.0f32), a, c, b)
+    assert !check_collision_point_triangle(math.Vec2.new(8.0f32, 8.0f32), a, b, c)
+    assert !check_collision_point_triangle(math.Vec2.new(1.0f32, 0.0f32), a, b, math.Vec2.new(5.0f32, 0.0f32))
+}
+
+test "Framebuffer clips, blends alpha, draws Bresenham lines, and blits images" {
     let fb = Framebuffer.new(32u32, 24u32)
     fb.clear(SLATE)
     assert fb.get_pixel(0u32, 0u32) == SLATE
 
-    // Partially off-screen rect clips safely without trapping.
     fb.fill_rect(Rect { x: -4, y: -2, w: 10, h: 8 }, RED)
     assert fb.get_pixel(0u32, 0u32) == RED
     assert fb.get_pixel(5u32, 5u32) == RED
@@ -30,22 +278,249 @@ test "Framebuffer clears, clips, and draws shapes deterministically" {
     fb.draw_circle_filled(16, 12, 3, BLUE)
     assert fb.get_pixel(16u32, 12u32) == BLUE
     assert fb.get_pixel(19u32, 12u32) == BLUE
-}
 
-test "alpha blending composites semi-transparent source over opaque destination" {
-    let fb = Framebuffer.new(4u32, 4u32)
-    fb.clear(Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 })
-    fb.set_pixel(1, 1, Rgba { r: 255u8, g: 0u8, b: 0u8, a: 128u8 })
-    let px = fb.get_pixel(1u32, 1u32)
+    fb.draw_line(0, 23, 23, 0, LIME)
+    assert fb.get_pixel(0u32, 23u32) == LIME
+    assert fb.get_pixel(23u32, 0u32) == LIME
+
+    // Alpha blending over opaque destination.
+    fb.set_pixel(2, 20, BLACK)
+    fb.set_pixel(2, 20, Rgba.new(255u8, 0u8, 0u8, 128u8))
+    let px = fb.get_pixel(2u32, 20u32)
     assert px.r == 128u8 && px.g == 0u8 && px.b == 0u8 && px.a == 255u8
+
+    // Blit tinted sprite region with clipping.
+    let sprite = gen_image_color(4u32, 4u32, WHITE)
+    fb.blit_image(sprite, Rect { x: -1, y: 0, w: 4, h: 4 }, 28, 20, GREEN)
+    assert fb.get_pixel(29u32, 20u32) == GREEN
+    assert fb.get_pixel(31u32, 23u32) == GREEN
 }
 
-test "SoftwareCanvas layer provides Raylib-feel Canvas service" {
-    provide { SoftwareCanvas(16u32, 16u32) } {
-        assert Canvas.width() == 16u32 && Canvas.height() == 16u32
-        Canvas.clear(RAYWHITE)
-        Canvas.fill_rect(Rect { x: 2, y: 2, w: 4, h: 4 }, GREEN)
-        Canvas.draw_rect_lines(Rect { x: 1, y: 1, w: 6, h: 6 }, BLACK)
-        Canvas.draw_circle_filled(10, 10, 3, RED)
+test "Shapes rasterizer matches CW/CCW triangles and avoids corner double-blending" {
+    let cw = provide { jonlib.Headless.Software(24u32, 24u32) } {
+        clear_background(BLACK)
+        draw_triangle(
+            math.Vec2.new(4.0f32, 4.0f32),
+            math.Vec2.new(20.0f32, 6.0f32),
+            math.Vec2.new(10.0f32, 20.0f32),
+            RED,
+        )
+        jonlib.Headless.snapshot_image()
+    }
+    let ccw = provide { jonlib.Headless.Software(24u32, 24u32) } {
+        clear_background(BLACK)
+        draw_triangle(
+            math.Vec2.new(4.0f32, 4.0f32),
+            math.Vec2.new(10.0f32, 20.0f32),
+            math.Vec2.new(20.0f32, 6.0f32),
+            RED,
+        )
+        jonlib.Headless.snapshot_image()
+    }
+    assert image.diff(cw, ccw, image.DiffOptions.exact())?.passed()
+
+    provide { jonlib.Headless.Software(40u32, 40u32) } {
+        clear_background(BLACK)
+        draw_rectangle_lines_ex(RectF { x: 4.0f32, y: 4.0f32, w: 20.0f32, h: 20.0f32 }, 2.0f32, Rgba.new(255u8, 0u8, 0u8, 128u8))
+        let corner = jonlib.Headless.get_pixel(4u32, 4u32)
+        let edge = jonlib.Headless.get_pixel(12u32, 4u32)
+        assert corner == edge
+        assert corner.r == 128u8
+
+        // Exercise degenerate thick line, strips, splines, circles, sectors, rings, polygons.
+        draw_line_ex(math.Vec2.new(30.0f32, 30.0f32), math.Vec2.new(30.0f32, 30.0f32), 2.0f32, YELLOW)
+        assert jonlib.Headless.get_pixel(30u32, 30u32) == YELLOW
+
+        let strip = [
+            math.Vec2.new(2.0f32, 35.0f32),
+            math.Vec2.new(10.0f32, 30.0f32),
+            math.Vec2.new(20.0f32, 36.0f32),
+            math.Vec2.new(32.0f32, 28.0f32),
+        ]
+        draw_line_strip(strip, SKYBLUE)
+        draw_spline_catmull_rom(strip, 1.5f32, GREEN)
+        draw_circle(16, 16, 5.0f32, BLUE)
+        draw_circle_lines(16, 16, 7.0f32, WHITE)
+        draw_circle_sector(math.Vec2.new(30.0f32, 10.0f32), 6.0f32, 0.0f32, 120.0f32, 8u32, ORANGE)
+        draw_ring(math.Vec2.new(30.0f32, 10.0f32), 3.0f32, 6.0f32, 120.0f32, 300.0f32, 8u32, PURPLE)
+        draw_poly_lines(math.Vec2.new(14.0f32, 14.0f32), 5u32, 6.0f32, 0.0f32, 1.0f32, PINK)
+        assert jonlib.Headless.draw_call_count() > 0u64
+        assert jonlib.Headless.vertex_count() > 0u64
+        assert jonlib.Headless.index_count() % 3u64 == 0u64
+    }
+}
+
+test "TextureSlotMap generational handles and pkg/image PNG round-trip" {
+    let map = TextureSlotMap.new()
+    let t1 = map.insert(gen_image_color(2u32, 2u32, RED))
+    assert map.len() == 1u64 && map.is_valid(t1)
+    assert map.remove(t1)
+    assert !map.remove(t1)
+    assert map.len() == 0u64 && !map.is_valid(t1)
+
+    let t2 = map.insert(gen_image_color(2u32, 2u32, BLUE))
+    assert t2.id == t1.id
+    assert t2.gen != t1.gen
+    assert !map.is_valid(t1)
+    assert map.is_valid(t2)
+    assert map.sample_nearest(t2, 0.5f32, 0.5f32) == BLUE
+    assert map.sample_nearest(t1, 0.5f32, 0.5f32) == BLANK
+
+    let checked = gen_image_checked(16u32, 16u32, 4u32, 4u32, RED, GOLD)
+    let png = image_encode_png(checked)?
+    let decoded = image_decode_bytes(png)?
+    assert image.diff(checked, decoded, image.DiffOptions.exact())?.passed()
+
+    // Negative src.w flips horizontally when rendered.
+    let split = gen_image_color(4u32, 2u32, RED)
+    image_set_pixel(mut split, 2u32, 0u32, BLUE)
+    image_set_pixel(mut split, 3u32, 0u32, BLUE)
+    image_set_pixel(mut split, 2u32, 1u32, BLUE)
+    image_set_pixel(mut split, 3u32, 1u32, BLUE)
+    provide { jonlib.Headless.Software(16u32, 8u32) } {
+        clear_background(BLACK)
+        let tex = load_texture_from_image(split)
+        assert is_texture_valid(tex)
+        draw_texture(tex, 0, 0, WHITE)
+        draw_texture_rec(tex, RectF { x: 0.0f32, y: 0.0f32, w: -4.0f32, h: 2.0f32 }, math.Vec2.new(8.0f32, 0.0f32), WHITE)
+        assert jonlib.Headless.get_pixel(0u32, 0u32) == RED
+        assert jonlib.Headless.get_pixel(3u32, 0u32) == BLUE
+        assert jonlib.Headless.get_pixel(8u32, 0u32) == BLUE
+        assert jonlib.Headless.get_pixel(11u32, 0u32) == RED
+        assert unload_texture(tex)
+        assert !is_texture_valid(tex)
+    }
+}
+
+test "Bitmap font measures accurately and matches Framebuffer vs Headless.Software exactly" {
+    assert measure_text("", 8) == 0
+    assert measure_text("HI", 8) == 16
+    assert measure_text("HI", 16) == 32
+    assert measure_text_ex("AB\nCDEX", 8) == math.Vec2.new(32.0f32, 17.0f32)
+    assert measure_text_ex("AB\nCDEX", 16) == math.Vec2.new(64.0f32, 34.0f32)
+
+    let fb = Framebuffer.new(96u32, 40u32)
+    fb.clear(SLATE)
+    fb.draw_text("Hi!\n09", 4, 4, 8, GOLD)
+    fb.draw_text("Z", 64, 8, 16, SKYBLUE)
+    let img_fb = fb.to_image()
+
+    let img_sw = provide { jonlib.Headless.Software(96u32, 40u32) } {
+        clear_background(SLATE)
+        draw_text("Hi!\n09", 4, 4, 8, GOLD)
+        draw_text("Z", 64, 8, 16, SKYBLUE)
+        jonlib.Headless.snapshot_image()
+    }
+    assert image.diff(img_fb, img_sw, image.DiffOptions.exact())?.passed()
+}
+
+test "Golden scene is deterministic, PNG round-trips exactly, and diff detects 1px drift" {
+    let first = render_golden_scene()
+    let second = render_golden_scene()
+    assert first.1 == second.1
+    assert image.diff(first.0, second.0, image.DiffOptions.exact())?.passed()
+
+    let png = image_encode_png(first.0)?
+    let decoded = image_decode_bytes(png)?
+    assert image.diff(first.0, decoded, image.DiffOptions.exact())?.passed()
+
+    let mutated = first.0.clone()
+    image_set_pixel(mut mutated, 48u32, 32u32, MAGENTA)
+    let report = image.diff(first.0, mutated, image.DiffOptions.exact())?
+    assert !report.passed()
+    assert report.mismatched == 1u64
+
+    // Verify draw_m1_showcase_scene works cleanly against any Draw provider.
+    let showcase = provide { jonlib.Headless.Software(68u32, 42u32) } {
+        draw_m1_showcase_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    assert image_get_pixel(showcase, 22u32, 18u32) == GOLD
+}
+
+test "property: random shapes and triangles never trap and preserve buffer length" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let w: u32 = 24u32
+    let h: u32 = 16u32
+    let expected_len = w.to_u64() * h.to_u64() * 4u64
+    let fb = Framebuffer.new(w, h)
+    fb.clear(SLATE)
+    let b = Batcher.with_capacity(128u64, 256u64, 32u64)
+    let textures = TextureSlotMap.new()
+    let tex = textures.insert(gen_image_checked(4u32, 4u32, 2u32, 2u32, RED, WHITE))
+
+    let ops = random.pick(8u64) + 1u64
+    for _i in 0..ops {
+        let kind = random.pick(4u64)
+        let x0 = random.int_span(-40i64, 60i64).to_i32()
+        let y0 = random.int_span(-40i64, 60i64).to_i32()
+        let x1 = random.int_span(-40i64, 60i64).to_i32()
+        let y1 = random.int_span(-40i64, 60i64).to_i32()
+        let x2 = random.int_span(-40i64, 60i64).to_i32()
+        let y2 = random.int_span(-40i64, 60i64).to_i32()
+        let c = Rgba.new(random.pick(256u64).to_u8(), random.pick(256u64).to_u8(), random.pick(256u64).to_u8(), random.pick(256u64).to_u8())
+        if kind == 0u64 {
+            fb.fill_rect(Rect { x: x0, y: y0, w: x1, h: y1 }, c)
+        } else if kind == 1u64 {
+            fb.draw_line(x0, y0, x1, y1, c)
+        } else if kind == 2u64 {
+            b.push_triangle(
+                Vertex2D.solid(math.Vec2.new(x0.to_f32(), y0.to_f32()), c),
+                Vertex2D.solid(math.Vec2.new(x1.to_f32(), y1.to_f32()), c),
+                Vertex2D.solid(math.Vec2.new(x2.to_f32(), y2.to_f32()), c),
+                TextureId.NONE,
+            )
+        } else {
+            b.push_textured_quad(
+                tex,
+                RectF { x: 0.0f32, y: 0.0f32, w: 4.0f32, h: 4.0f32 },
+                RectF { x: x0.to_f32(), y: y0.to_f32(), w: 8.0f32, h: 8.0f32 },
+                math.Vec2.ZERO,
+                random.int_span(-180i64, 180i64).to_f32(),
+                c,
+            )
+        }
+    }
+    fb.rasterize_batch(b, textures)
+    assert fb.pixels.len() == expected_len
+}
+
+test "property: Camera2D world-screen transform round-trips" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let cam = Camera2D {
+        offset: math.Vec2.new(random.int_span(-200i64, 200i64).to_f32(), random.int_span(-200i64, 200i64).to_f32()),
+        target: math.Vec2.new(random.int_span(-200i64, 200i64).to_f32(), random.int_span(-200i64, 200i64).to_f32()),
+        rotation: random.int_span(-360i64, 360i64).to_f32(),
+        zoom: (random.int_span(1i64, 16i64).to_f32()) * 0.25f32,
+    }
+    let p = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
+    let back = cam.screen_to_world(cam.world_to_screen(p))
+    assert p.distance(back) < 0.01f32
+}
+
+test "property: TextureSlotMap keeps live count exact and retired handles invalid" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let map = TextureSlotMap.new()
+    let live: Vec<TextureId> = []
+    let retired: Vec<TextureId> = []
+    let steps = random.pick(20u64) + 1u64
+    for _i in 0..steps {
+        let do_insert = live.len() == 0u64 || random.bool()
+        if do_insert {
+            let id = map.insert(gen_image_color(1u32, 1u32, WHITE))
+            live.push(id)
+        } else {
+            let pick_i = random.pick(live.len())
+            let id = live.swap_remove(pick_i)?
+            assert map.remove(id)
+            retired.push(id)
+        }
+        assert map.len() == live.len()
+        for j in 0..live.len() {
+            assert map.is_valid(live[j])
+        }
+        for k in 0..retired.len() {
+            assert !map.is_valid(retired[k])
+        }
     }
 }
