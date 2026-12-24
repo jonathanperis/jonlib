@@ -1,0 +1,988 @@
+#if !__has_feature(objc_arc)
+#error "pkg/jonlib_mac requires -fobjc-arc"
+#endif
+
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#include <mach/mach_time.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "jonlib_mac.h"
+
+#define JONLIB_EV_CAP 512u
+#define JONLIB_TEX_INIT_CAP 32u
+
+static const char *const kJonlibMetalShaderSource =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct JonlibVertex2D {\n"
+    "    float px;\n"
+    "    float py;\n"
+    "    float u;\n"
+    "    float v;\n"
+    "    uchar r;\n"
+    "    uchar g;\n"
+    "    uchar b;\n"
+    "    uchar a;\n"
+    "};\n"
+    "\n"
+    "struct JonlibUniforms {\n"
+    "    float viewport_w;\n"
+    "    float viewport_h;\n"
+    "    float pad0;\n"
+    "    float pad1;\n"
+    "};\n"
+    "\n"
+    "struct Varyings {\n"
+    "    float4 position [[position]];\n"
+    "    float2 uv;\n"
+    "    float4 color;\n"
+    "};\n"
+    "\n"
+    "vertex Varyings jonlib_vs(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex2D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms &u [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex2D v = verts[vid];\n"
+    "    Varyings out;\n"
+    "    float nx = (v.px / u.viewport_w) * 2.0f - 1.0f;\n"
+    "    float ny = 1.0f - (v.py / u.viewport_h) * 2.0f;\n"
+    "    out.position = float4(nx, ny, 0.0f, 1.0f);\n"
+    "    out.uv = float2(v.u, v.v);\n"
+    "    out.color = float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs(\n"
+    "    Varyings in [[stage_in]],\n"
+    "    texture2d<float> tex [[texture(0)]]\n"
+    ") {\n"
+    "    constexpr sampler s(filter::nearest, address::clamp_to_edge, coord::normalized);\n"
+    "    return tex.sample(s, in.uv) * in.color;\n"
+    "}\n";
+
+static int32_t map_mac_keycode(unsigned short keycode) {
+    switch (keycode) {
+        case 0: return 0;     // A
+        case 11: return 1;    // B
+        case 8: return 2;     // C
+        case 2: return 3;     // D
+        case 14: return 4;    // E
+        case 3: return 5;     // F
+        case 5: return 6;     // G
+        case 4: return 7;     // H
+        case 34: return 8;    // I
+        case 38: return 9;    // J
+        case 40: return 10;   // K
+        case 37: return 11;   // L
+        case 46: return 12;   // M
+        case 45: return 13;   // N
+        case 31: return 14;   // O
+        case 35: return 15;   // P
+        case 12: return 16;   // Q
+        case 15: return 17;   // R
+        case 1: return 18;    // S
+        case 17: return 19;   // T
+        case 32: return 20;   // U
+        case 9: return 21;    // V
+        case 13: return 22;   // W
+        case 7: return 23;    // X
+        case 16: return 24;   // Y
+        case 6: return 25;    // Z
+        case 29: return 26;   // 0
+        case 18: return 27;   // 1
+        case 19: return 28;   // 2
+        case 20: return 29;   // 3
+        case 21: return 30;   // 4
+        case 23: return 31;   // 5
+        case 22: return 32;   // 6
+        case 26: return 33;   // 7
+        case 28: return 34;   // 8
+        case 25: return 35;   // 9
+        case 126: return 36;  // Up
+        case 125: return 37;  // Down
+        case 123: return 38;  // Left
+        case 124: return 39;  // Right
+        case 49: return 40;   // Space
+        case 36: return 41;   // Enter
+        case 53: return 42;   // Escape
+        case 48: return 43;   // Tab
+        case 51: return 44;   // Backspace
+        case 117: return 45;  // Delete
+        case 56: return 46;   // LeftShift
+        case 60: return 47;   // RightShift
+        case 59: return 48;   // LeftControl
+        case 62: return 49;   // RightControl
+        case 58: return 50;   // LeftAlt
+        case 61: return 51;   // RightAlt
+        case 55: return 52;   // LeftSuper
+        case 54: return 53;   // RightSuper
+        case 122: return 54;  // F1
+        case 120: return 55;  // F2
+        case 99: return 56;   // F3
+        case 118: return 57;  // F4
+        case 96: return 58;   // F5
+        case 97: return 59;   // F6
+        case 98: return 60;   // F7
+        case 100: return 61;  // F8
+        case 101: return 62;  // F9
+        case 109: return 63;  // F10
+        case 103: return 64;  // F11
+        case 111: return 65;  // F12
+        default: return -1;
+    }
+}
+
+typedef struct JonlibTexSlot {
+    __strong id<MTLTexture> tex;
+    uint32_t gen;
+    uint32_t alive;
+} JonlibTexSlot;
+
+@interface JonlibMacCtx : NSObject <NSWindowDelegate> {
+@public
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLRenderPipelineState> pipeline;
+    id<MTLTexture> whiteTex;
+    id<MTLTexture> offscreenTex;
+    id<MTLCommandBuffer> currentCmdBuf;
+    id<CAMetalDrawable> currentDrawable;
+
+    NSWindow *window;
+    NSView *metalView;
+    CAMetalLayer *metalLayer;
+
+    BOOL offscreen;
+    BOOL frameOpen;
+    BOOL pendingClear;
+    BOOL hasSubmitted;
+    uint32_t width;
+    uint32_t height;
+    float scale;
+    MTLClearColor clearColor;
+    NSEventModifierFlags prevMods;
+
+    id<MTLBuffer> vbuf;
+    size_t vbufCap;
+    id<MTLBuffer> ibuf;
+    size_t ibufCap;
+
+    JonlibTexSlot *texSlots;
+    size_t texLen;
+    size_t texCap;
+    uint32_t *texFree;
+    size_t texFreeLen;
+    size_t texFreeCap;
+
+    JonlibMacEvent events[JONLIB_EV_CAP];
+    uint32_t evHead;
+    uint32_t evTail;
+    uint32_t evCount;
+}
+- (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b;
+@end
+
+@interface JonlibMetalView : NSView {
+@public
+    __weak JonlibMacCtx *ctx;
+}
+@end
+
+@implementation JonlibMacCtx
+
+- (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b {
+    if (evCount >= JONLIB_EV_CAP) {
+        return;
+    }
+    JonlibMacEvent ev;
+    ev.kind = kind;
+    ev.code = code;
+    ev.a = a;
+    ev.b = b;
+    events[evTail] = ev;
+    evTail = (evTail + 1u) % JONLIB_EV_CAP;
+    evCount += 1u;
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    [self pushEventKind:JONLIB_EV_CLOSE code:0u a:0.0f b:0.0f];
+    return NO;
+}
+
+- (void)windowDidResize:(NSNotification *)notification {
+    (void)notification;
+    if (metalView == nil || metalLayer == nil || window == nil) {
+        return;
+    }
+    CGFloat s = window.backingScaleFactor;
+    if (s <= 0.0) {
+        s = 1.0;
+    }
+    NSRect bounds = metalView.bounds;
+    uint32_t newW = (uint32_t)(bounds.size.width > 1.0 ? bounds.size.width : 1.0);
+    uint32_t newH = (uint32_t)(bounds.size.height > 1.0 ? bounds.size.height : 1.0);
+    width = newW;
+    height = newH;
+    scale = (float)s;
+    metalLayer.contentsScale = s;
+    metalLayer.drawableSize = CGSizeMake((CGFloat)newW * s, (CGFloat)newH * s);
+    [self pushEventKind:JONLIB_EV_RESIZE code:0u a:(float)newW b:(float)newH];
+}
+
+- (void)dealloc {
+    if (texSlots != NULL) {
+        for (size_t i = 0; i < texLen; i++) {
+            texSlots[i].tex = nil;
+        }
+        free(texSlots);
+        texSlots = NULL;
+    }
+    free(texFree);
+    texFree = NULL;
+}
+
+@end
+
+@implementation JonlibMetalView
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
+}
+
+- (CALayer *)makeBackingLayer {
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly = YES;
+    return layer;
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (NSPoint)toTopLeft:(NSEvent *)event {
+    NSPoint loc = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect bounds = self.bounds;
+    return NSMakePoint(loc.x, bounds.size.height - loc.y);
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (event.isARepeat) {
+        return;
+    }
+    JonlibMacCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key >= 0) {
+        [c pushEventKind:JONLIB_EV_KEY_DOWN code:(uint32_t)key a:0.0f b:0.0f];
+    }
+}
+
+- (void)keyUp:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key >= 0) {
+        [c pushEventKind:JONLIB_EV_KEY_UP code:(uint32_t)key a:0.0f b:0.0f];
+    }
+}
+
+- (void)flagsChanged:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    NSEventModifierFlags mods = event.modifierFlags;
+    NSEventModifierFlags diff = mods ^ c->prevMods;
+    c->prevMods = mods;
+    if (diff == 0) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key < 0) {
+        return;
+    }
+    BOOL down = NO;
+    if (diff & NSEventModifierFlagShift) {
+        down = (mods & NSEventModifierFlagShift) != 0;
+    } else if (diff & NSEventModifierFlagControl) {
+        down = (mods & NSEventModifierFlagControl) != 0;
+    } else if (diff & NSEventModifierFlagOption) {
+        down = (mods & NSEventModifierFlagOption) != 0;
+    } else if (diff & NSEventModifierFlagCommand) {
+        down = (mods & NSEventModifierFlagCommand) != 0;
+    } else {
+        return;
+    }
+    [c pushEventKind:(down ? JONLIB_EV_KEY_DOWN : JONLIB_EV_KEY_UP) code:(uint32_t)key a:0.0f b:0.0f];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_EV_MOUSE_DOWN code:0u a:(float)p.x b:(float)p.y];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_EV_MOUSE_UP code:0u a:(float)p.x b:(float)p.y];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_EV_MOUSE_DOWN code:1u a:(float)p.x b:(float)p.y];
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_EV_MOUSE_UP code:1u a:(float)p.x b:(float)p.y];
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    uint32_t btn = (uint32_t)(event.buttonNumber < 5 ? event.buttonNumber : 4);
+    [c pushEventKind:JONLIB_EV_MOUSE_DOWN code:btn a:(float)p.x b:(float)p.y];
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    uint32_t btn = (uint32_t)(event.buttonNumber < 5 ? event.buttonNumber : 4);
+    [c pushEventKind:JONLIB_EV_MOUSE_UP code:btn a:(float)p.x b:(float)p.y];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)rightMouseDragged:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    JonlibMacCtx *c = ctx;
+    if (c == nil) return;
+    [c pushEventKind:JONLIB_EV_MOUSE_WHEEL
+                code:0u
+                   a:(float)event.scrollingDeltaX
+                   b:(float)event.scrollingDeltaY];
+}
+
+@end
+
+static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (dev == nil) {
+        return NO;
+    }
+    id<MTLCommandQueue> q = [dev newCommandQueue];
+    if (q == nil) {
+        return NO;
+    }
+    NSError *err = nil;
+    NSString *src = [NSString stringWithUTF8String:kJonlibMetalShaderSource];
+    MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+    if (lib == nil) {
+        return NO;
+    }
+    id<MTLFunction> vs = [lib newFunctionWithName:@"jonlib_vs"];
+    id<MTLFunction> fs = [lib newFunctionWithName:@"jonlib_fs"];
+    if (vs == nil || fs == nil) {
+        return NO;
+    }
+
+    MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vs;
+    desc.fragmentFunction = fs;
+    MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
+    att.pixelFormat = colorFormat;
+    att.blendingEnabled = YES;
+    // Straight-alpha src-over matching jonlib.Framebuffer.set_pixel.
+    att.rgbBlendOperation = MTLBlendOperationAdd;
+    att.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    att.alphaBlendOperation = MTLBlendOperationAdd;
+    att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+
+    id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+    if (pso == nil) {
+        return NO;
+    }
+
+    MTLTextureDescriptor *wdesc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                         width:1
+                                                        height:1
+                                                     mipmapped:NO];
+    wdesc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> wt = [dev newTextureWithDescriptor:wdesc];
+    if (wt == nil) {
+        return NO;
+    }
+    uint8_t whitePx[4] = {255u, 255u, 255u, 255u};
+    [wt replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:whitePx bytesPerRow:4];
+
+    ctx->device = dev;
+    ctx->queue = q;
+    ctx->pipeline = pso;
+    ctx->whiteTex = wt;
+    ctx->clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+    ctx->texCap = JONLIB_TEX_INIT_CAP;
+    ctx->texSlots = calloc(ctx->texCap, sizeof(JonlibTexSlot));
+    ctx->texFreeCap = JONLIB_TEX_INIT_CAP;
+    ctx->texFree = calloc(ctx->texFreeCap, sizeof(uint32_t));
+    if (ctx->texSlots == NULL || ctx->texFree == NULL) {
+        return NO;
+    }
+    return YES;
+}
+
+static id<MTLTexture> lookup_texture(JonlibMacCtx *ctx, uint32_t slot, uint32_t gen) {
+    if (gen == 0u || (size_t)slot >= ctx->texLen) {
+        return ctx->whiteTex;
+    }
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    if (!s->alive || s->gen != gen || s->tex == nil) {
+        return ctx->whiteTex;
+    }
+    return s->tex;
+}
+
+static id<MTLTexture> active_target_texture(JonlibMacCtx *ctx) {
+    if (ctx->offscreen) {
+        return ctx->offscreenTex;
+    }
+    if (ctx->currentDrawable == nil && ctx->metalLayer != nil) {
+        ctx->currentDrawable = [ctx->metalLayer nextDrawable];
+    }
+    return ctx->currentDrawable != nil ? ctx->currentDrawable.texture : nil;
+}
+
+static void encode_empty_clear(JonlibMacCtx *ctx) {
+    id<MTLTexture> target = active_target_texture(ctx);
+    if (target == nil) {
+        return;
+    }
+    if (ctx->currentCmdBuf == nil) {
+        ctx->currentCmdBuf = [ctx->queue commandBuffer];
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = ctx->clearColor;
+    id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+    [enc endEncoding];
+    ctx->pendingClear = NO;
+    ctx->hasSubmitted = YES;
+}
+
+uint64_t jonlib_mac_offscreen_create(uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = [[JonlibMacCtx alloc] init];
+        if (!init_metal_common(ctx, MTLPixelFormatRGBA8Unorm)) {
+            return 0u;
+        }
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> target = [ctx->device newTextureWithDescriptor:td];
+        if (target == nil) {
+            return 0u;
+        }
+        ctx->offscreen = YES;
+        ctx->offscreenTex = target;
+        ctx->width = w;
+        ctx->height = h;
+        ctx->scale = 1.0f;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(ctx);
+    }
+}
+
+uint64_t jonlib_mac_window_create(const char *title, uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+        JonlibMacCtx *ctx = [[JonlibMacCtx alloc] init];
+        if (!init_metal_common(ctx, MTLPixelFormatBGRA8Unorm)) {
+            return 0u;
+        }
+
+        NSRect rect = NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h);
+        NSWindowStyleMask style =
+            NSWindowStyleMaskTitled |
+            NSWindowStyleMaskClosable |
+            NSWindowStyleMaskMiniaturizable |
+            NSWindowStyleMaskResizable;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
+                                                    styleMask:style
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        NSString *nsTitle = (title != NULL) ? [NSString stringWithUTF8String:title] : @"jonlib";
+        win.title = nsTitle != nil ? nsTitle : @"jonlib";
+        win.acceptsMouseMovedEvents = YES;
+        win.delegate = ctx;
+
+        JonlibMetalView *view = [[JonlibMetalView alloc] initWithFrame:rect];
+        view.wantsLayer = YES;
+        view->ctx = ctx;
+        CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+        layer.device = ctx->device;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        CGFloat s = win.backingScaleFactor;
+        if (s <= 0.0) {
+            s = 1.0;
+        }
+        layer.contentsScale = s;
+        layer.drawableSize = CGSizeMake((CGFloat)w * s, (CGFloat)h * s);
+        win.contentView = view;
+        [win center];
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:view];
+        [NSApp activateIgnoringOtherApps:YES];
+
+        ctx->offscreen = NO;
+        ctx->window = win;
+        ctx->metalView = view;
+        ctx->metalLayer = layer;
+        ctx->width = w;
+        ctx->height = h;
+        ctx->scale = (float)s;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(ctx);
+    }
+}
+
+void jonlib_mac_destroy(uint64_t handle) {
+    if (handle == 0u) {
+        return;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge_transfer JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        }
+        ctx->currentDrawable = nil;
+        if (ctx->window != nil) {
+            ctx->window.delegate = nil;
+            [ctx->window close];
+            ctx->window = nil;
+        }
+        if (ctx->metalView != nil) {
+            ((JonlibMetalView *)ctx->metalView)->ctx = nil;
+            ctx->metalView = nil;
+        }
+        ctx->metalLayer = nil;
+        ctx->offscreenTex = nil;
+        ctx->whiteTex = nil;
+        ctx->vbuf = nil;
+        ctx->ibuf = nil;
+        ctx->pipeline = nil;
+        ctx->queue = nil;
+        ctx->device = nil;
+    }
+}
+
+uint32_t jonlib_mac_width(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    return ctx->width;
+}
+
+uint32_t jonlib_mac_height(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    return ctx->height;
+}
+
+float jonlib_mac_scale(uint64_t handle) {
+    if (handle == 0u) return 1.0f;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    return ctx->scale;
+}
+
+uint64_t jonlib_mac_now_ns(void) {
+    static mach_timebase_info_data_t info = {0, 0};
+    if (info.denom == 0u) {
+        mach_timebase_info(&info);
+    }
+    uint64_t ticks = mach_absolute_time();
+    return (uint64_t)(((__uint128_t)ticks * info.numer) / info.denom);
+}
+
+uint32_t jonlib_mac_poll_events(uint64_t handle, JonlibMacEvent *out_events, size_t cap) {
+    if (handle == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (!ctx->offscreen) {
+            NSEvent *ev = nil;
+            while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate distantPast]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES]) != nil) {
+                [NSApp sendEvent:ev];
+            }
+            [NSApp updateWindows];
+        }
+        if (out_events == NULL || cap == 0u) {
+            return 0u;
+        }
+        uint32_t n = 0u;
+        while (ctx->evCount > 0u && (size_t)n < cap) {
+            out_events[n] = ctx->events[ctx->evHead];
+            ctx->evHead = (ctx->evHead + 1u) % JONLIB_EV_CAP;
+            ctx->evCount -= 1u;
+            n += 1u;
+        }
+        return n;
+    }
+}
+
+uint64_t jonlib_mac_tex_create(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    if (handle == 0u || w == 0u || h == 0u || rgba == NULL) {
+        return 0u;
+    }
+    size_t needed = (size_t)w * (size_t)h * 4u;
+    if (len < needed) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = [ctx->device newTextureWithDescriptor:td];
+        if (tex == nil) {
+            return 0u;
+        }
+        [tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+               mipmapLevel:0
+                 withBytes:rgba
+               bytesPerRow:(size_t)w * 4u];
+
+        uint32_t slot = 0u;
+        uint32_t gen = 1u;
+        if (ctx->texFreeLen > 0u) {
+            ctx->texFreeLen -= 1u;
+            slot = ctx->texFree[ctx->texFreeLen];
+            gen = ctx->texSlots[slot].gen;
+            ctx->texSlots[slot].tex = tex;
+            ctx->texSlots[slot].alive = 1u;
+        } else {
+            if (ctx->texLen >= ctx->texCap) {
+                size_t newCap = ctx->texCap * 2u;
+                JonlibTexSlot *next = calloc(newCap, sizeof(JonlibTexSlot));
+                if (next == NULL) {
+                    return 0u;
+                }
+                for (size_t i = 0; i < ctx->texCap; i++) {
+                    next[i].tex = ctx->texSlots[i].tex;
+                    next[i].gen = ctx->texSlots[i].gen;
+                    next[i].alive = ctx->texSlots[i].alive;
+                    ctx->texSlots[i].tex = nil;
+                }
+                free(ctx->texSlots);
+                ctx->texSlots = next;
+                ctx->texCap = newCap;
+            }
+            slot = (uint32_t)ctx->texLen;
+            ctx->texLen += 1u;
+            ctx->texSlots[slot].tex = tex;
+            ctx->texSlots[slot].gen = 1u;
+            ctx->texSlots[slot].alive = 1u;
+        }
+        return ((uint64_t)gen << 32) | (uint64_t)slot;
+    }
+}
+
+int32_t jonlib_mac_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) {
+            return 0;
+        }
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen) {
+            return 0;
+        }
+        s->tex = nil;
+        s->alive = 0u;
+        s->gen = (s->gen == UINT32_MAX) ? 1u : (s->gen + 1u);
+        if (ctx->texFreeLen >= ctx->texFreeCap) {
+            size_t newCap = ctx->texFreeCap * 2u;
+            uint32_t *next = realloc(ctx->texFree, newCap * sizeof(uint32_t));
+            if (next != NULL) {
+                ctx->texFree = next;
+                ctx->texFreeCap = newCap;
+            } else {
+                return 1;
+            }
+        }
+        ctx->texFree[ctx->texFreeLen] = slot;
+        ctx->texFreeLen += 1u;
+        return 1;
+    }
+}
+
+int32_t jonlib_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) {
+        return 0;
+    }
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) {
+        return 0;
+    }
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    return (s->alive && s->gen == gen) ? 1 : 0;
+}
+
+int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (handle == 0u) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->frameOpen && ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+            ctx->currentDrawable = nil;
+        }
+        ctx->clearColor = MTLClearColorMake(
+            (double)r / 255.0,
+            (double)g / 255.0,
+            (double)b / 255.0,
+            (double)a / 255.0
+        );
+        ctx->frameOpen = YES;
+        ctx->pendingClear = YES;
+        ctx->hasSubmitted = NO;
+        return 1;
+    }
+}
+
+static BOOL ensure_buffer(
+    id<MTLDevice> device,
+    id<MTLBuffer> __strong *buf,
+    size_t *cap,
+    size_t needed
+) {
+    if (*buf != nil && *cap >= needed) {
+        return YES;
+    }
+    size_t nextCap = (*cap == 0u) ? 4096u : *cap;
+    while (nextCap < needed) {
+        nextCap *= 2u;
+    }
+    id<MTLBuffer> nb = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
+    if (nb == nil) {
+        return NO;
+    }
+    *buf = nb;
+    *cap = nextCap;
+    return YES;
+}
+
+int32_t jonlib_mac_submit_batch(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count
+) {
+    if (handle == 0u) {
+        return 0;
+    }
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) {
+        return 1;
+    }
+    if (verts == NULL || indices == NULL || cmds == NULL) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        id<MTLTexture> target = active_target_texture(ctx);
+        if (target == nil) {
+            return 0;
+        }
+        size_t vbytes = vert_count * sizeof(JonlibVertex2D);
+        size_t ibytes = index_count * sizeof(uint32_t);
+        // Allocate new command buffer if none active so earlier GPU work is never overwritten.
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (!ensure_buffer(ctx->device, &ctx->vbuf, &ctx->vbufCap, vbytes)) {
+            return 0;
+        }
+        if (!ensure_buffer(ctx->device, &ctx->ibuf, &ctx->ibufCap, ibytes)) {
+            return 0;
+        }
+        memcpy(ctx->vbuf.contents, verts, vbytes);
+        memcpy(ctx->ibuf.contents, indices, ibytes);
+
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = ctx->pendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = ctx->clearColor;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:ctx->pipeline];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setVertexBuffer:ctx->vbuf offset:0 atIndex:0];
+        JonlibUniforms u = {
+            .viewport_w = (float)(ctx->width > 0u ? ctx->width : 1u),
+            .viewport_h = (float)(ctx->height > 0u ? ctx->height : 1u),
+            .pad0 = 0.0f,
+            .pad1 = 0.0f,
+        };
+        [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+
+        for (size_t i = 0; i < cmd_count; i++) {
+            JonlibDrawCmd cmd = cmds[i];
+            if (cmd.index_count == 0u) {
+                continue;
+            }
+            if ((size_t)cmd.first_index > index_count ||
+                (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) {
+                continue;
+            }
+            id<MTLTexture> tex = lookup_texture(ctx, cmd.tex_slot, cmd.tex_gen);
+            [enc setFragmentTexture:tex atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:cmd.index_count
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:ctx->ibuf
+                     indexBufferOffset:(size_t)cmd.first_index * sizeof(uint32_t)];
+        }
+        [enc endEncoding];
+        ctx->pendingClear = NO;
+        ctx->hasSubmitted = YES;
+
+        // Flush per submit in offscreen mode when multiple flushes happen in one frame so
+        // staging buffers can be safely reused by subsequent submits.
+        [ctx->currentCmdBuf commit];
+        [ctx->currentCmdBuf waitUntilCompleted];
+        ctx->currentCmdBuf = nil;
+        return 1;
+    }
+}
+
+int32_t jonlib_mac_end_frame(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->pendingClear || !ctx->hasSubmitted) {
+            encode_empty_clear(ctx);
+        }
+        if (ctx->currentCmdBuf != nil) {
+            if (!ctx->offscreen && ctx->currentDrawable != nil) {
+                [ctx->currentCmdBuf presentDrawable:ctx->currentDrawable];
+            }
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        } else if (!ctx->offscreen && ctx->currentDrawable != nil) {
+            id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+            [cb presentDrawable:ctx->currentDrawable];
+            [cb commit];
+            [cb waitUntilCompleted];
+        }
+        ctx->currentDrawable = nil;
+        ctx->frameOpen = NO;
+        ctx->pendingClear = NO;
+        ctx->hasSubmitted = NO;
+        return 1;
+    }
+}
+
+int32_t jonlib_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len) {
+    if (handle == 0u || out_rgba == NULL) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (!ctx->offscreen || ctx->offscreenTex == nil) {
+            return 0;
+        }
+        size_t rowBytes = (size_t)ctx->width * 4u;
+        size_t needed = rowBytes * (size_t)ctx->height;
+        if (out_len < needed) {
+            return 0;
+        }
+        if (ctx->pendingClear || ctx->currentCmdBuf != nil) {
+            jonlib_mac_end_frame(handle);
+        }
+        [ctx->offscreenTex getBytes:out_rgba
+                        bytesPerRow:rowBytes
+                         fromRegion:MTLRegionMake2D(0, 0, ctx->width, ctx->height)
+                        mipmapLevel:0];
+        return 1;
+    }
+}

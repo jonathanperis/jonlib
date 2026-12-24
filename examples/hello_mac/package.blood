@@ -1,0 +1,10 @@
+Package {
+    name: "hello_mac"
+    version: "0.1.0"
+    entry: "hello_mac.main"
+    deps: [
+        Dep { name: "jonlib" },
+        Dep { name: "jonlib_mac", allow_ffi: true },
+        Dep { name: "math", source: .Blood },
+    ]
+}

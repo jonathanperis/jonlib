@@ -1,0 +1,110 @@
+#ifndef JONLIB_MAC_H
+#define JONLIB_MAC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct JonlibVertex2D {
+    float px;
+    float py;
+    float u;
+    float v;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+} JonlibVertex2D;
+
+_Static_assert(sizeof(JonlibVertex2D) == 20, "JonlibVertex2D must match jonlib.Vertex2D (20 bytes)");
+_Static_assert(_Alignof(JonlibVertex2D) == 4, "JonlibVertex2D alignment must be 4");
+_Static_assert(offsetof(JonlibVertex2D, px) == 0, "px offset");
+_Static_assert(offsetof(JonlibVertex2D, py) == 4, "py offset");
+_Static_assert(offsetof(JonlibVertex2D, u) == 8, "u offset");
+_Static_assert(offsetof(JonlibVertex2D, v) == 12, "v offset");
+_Static_assert(offsetof(JonlibVertex2D, r) == 16, "r offset");
+_Static_assert(offsetof(JonlibVertex2D, g) == 17, "g offset");
+_Static_assert(offsetof(JonlibVertex2D, b) == 18, "b offset");
+_Static_assert(offsetof(JonlibVertex2D, a) == 19, "a offset");
+
+typedef struct JonlibDrawCmd {
+    uint32_t first_index;
+    uint32_t index_count;
+    uint32_t tex_slot;
+    uint32_t tex_gen;
+} JonlibDrawCmd;
+
+_Static_assert(sizeof(JonlibDrawCmd) == 16, "JonlibDrawCmd must be 16 bytes");
+_Static_assert(_Alignof(JonlibDrawCmd) == 4, "JonlibDrawCmd alignment must be 4");
+
+typedef struct JonlibUniforms {
+    float viewport_w;
+    float viewport_h;
+    float pad0;
+    float pad1;
+} JonlibUniforms;
+
+_Static_assert(sizeof(JonlibUniforms) == 16, "JonlibUniforms must be 16 bytes");
+
+typedef struct JonlibMacEvent {
+    uint32_t kind;
+    uint32_t code;
+    float a;
+    float b;
+} JonlibMacEvent;
+
+_Static_assert(sizeof(JonlibMacEvent) == 16, "JonlibMacEvent must be 16 bytes");
+
+enum {
+    JONLIB_EV_KEY_DOWN = 1,
+    JONLIB_EV_KEY_UP = 2,
+    JONLIB_EV_MOUSE_DOWN = 3,
+    JONLIB_EV_MOUSE_UP = 4,
+    JONLIB_EV_MOUSE_MOVE = 5,
+    JONLIB_EV_MOUSE_WHEEL = 6,
+    JONLIB_EV_RESIZE = 7,
+    JONLIB_EV_CLOSE = 8,
+};
+
+uint64_t jonlib_mac_offscreen_create(uint32_t w, uint32_t h);
+uint64_t jonlib_mac_window_create(const char *title, uint32_t w, uint32_t h);
+void jonlib_mac_destroy(uint64_t handle);
+
+uint32_t jonlib_mac_width(uint64_t handle);
+uint32_t jonlib_mac_height(uint64_t handle);
+float jonlib_mac_scale(uint64_t handle);
+uint64_t jonlib_mac_now_ns(void);
+
+uint32_t jonlib_mac_poll_events(uint64_t handle, JonlibMacEvent *out_events, size_t cap);
+
+uint64_t jonlib_mac_tex_create(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+);
+int32_t jonlib_mac_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t jonlib_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
+
+int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+int32_t jonlib_mac_submit_batch(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count
+);
+int32_t jonlib_mac_end_frame(uint64_t handle);
+int32_t jonlib_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // JONLIB_MAC_H

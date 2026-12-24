@@ -1,0 +1,51 @@
+namespace hello_mac
+
+pub fn main() -> u8 {
+    provide { jonlib_mac.MacSys, jonlib_mac.Window("Jonlib M2 Metal", 640u32, 480u32) } {
+        let sprite_img = jonlib.gen_image_checked(32u32, 32u32, 8u32, 8u32, jonlib.RAYWHITE, jonlib.SKYBLUE)
+        let sprite = jonlib.load_texture_from_image(sprite_img)
+        let pos = math.Vec2.new(320.0f32, 240.0f32)
+        let angle: f32 = 0.0f32
+
+        while !jonlib.window_should_close() {
+            jonlib_mac.begin_drawing()
+            let dt = jonlib.get_frame_time()
+            let speed = 180.0f32 * dt
+            if jonlib.is_key_down(.Right) || jonlib.is_key_down(.D) { pos.x = pos.x + speed }
+            if jonlib.is_key_down(.Left) || jonlib.is_key_down(.A) { pos.x = pos.x - speed }
+            if jonlib.is_key_down(.Down) || jonlib.is_key_down(.S) { pos.y = pos.y + speed }
+            if jonlib.is_key_down(.Up) || jonlib.is_key_down(.W) { pos.y = pos.y - speed }
+            angle = angle + 45.0f32 * dt
+
+            jonlib.clear_background(jonlib.SLATE)
+            jonlib.draw_rectangle_rounded(
+                jonlib.RectF { x: 40.0f32, y: 60.0f32, w: 560.0f32, h: 380.0f32 },
+                0.06f32,
+                8u32,
+                jonlib.DARKBLUE,
+            )
+            jonlib.draw_rectangle_rounded_lines(
+                jonlib.RectF { x: 40.0f32, y: 60.0f32, w: 560.0f32, h: 380.0f32 },
+                0.06f32,
+                8u32,
+                2.0f32,
+                jonlib.GRAY,
+            )
+            jonlib.draw_ring(pos, 26.0f32, 34.0f32, 0.0f32, 270.0f32, 32u32, jonlib.GOLD)
+            jonlib.draw_texture_pro(
+                sprite,
+                jonlib.RectF { x: 0.0f32, y: 0.0f32, w: 32.0f32, h: 32.0f32 },
+                jonlib.RectF { x: pos.x, y: pos.y, w: 40.0f32, h: 40.0f32 },
+                math.Vec2.new(20.0f32, 20.0f32),
+                angle,
+                jonlib.WHITE,
+            )
+            let mouse = jonlib.get_mouse_position()
+            jonlib.draw_circle_lines_v(mouse, 10.0f32, jonlib.LIME)
+            jonlib.draw_text("JONLIB M2 METAL - WASD/ARROWS", 16, 16, 16, jonlib.RAYWHITE)
+            jonlib_mac.end_drawing()
+        }
+        let _ = jonlib.unload_texture(sprite)
+        0u8
+    }
+}

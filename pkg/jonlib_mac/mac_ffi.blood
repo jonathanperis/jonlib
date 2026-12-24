@@ -1,0 +1,112 @@
+namespace jonlib_mac
+
+/// Metal/C ABI-verified 20-byte vertex matching `jonlib.Vertex2D` byte-for-byte.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// Draw command span passed straight to `jonlib_mac_submit_batch`.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+/// Orthographic viewport uniforms uploaded to Metal vertex buffer index 1.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalUniforms {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub pad0: f32
+    pub pad1: f32
+}
+
+/// Input/window event drained from AppKit into `jonlib.InputState`.
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct MacEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+pub const EV_KEY_DOWN: u32 = 1u32
+pub const EV_KEY_UP: u32 = 2u32
+pub const EV_MOUSE_DOWN: u32 = 3u32
+pub const EV_MOUSE_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_WHEEL: u32 = 6u32
+pub const EV_RESIZE: u32 = 7u32
+pub const EV_CLOSE: u32 = 8u32
+
+extern service MacSys {
+    fn offscreen_create(w: u32, h: u32) -> u64 = "jonlib_mac_offscreen_create"
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "jonlib_mac_window_create"
+    fn destroy(handle: u64) = "jonlib_mac_destroy"
+    fn width(handle: u64) -> u32 = "jonlib_mac_width"
+    fn height(handle: u64) -> u32 = "jonlib_mac_height"
+    fn scale(handle: u64) -> f32 = "jonlib_mac_scale"
+    fn now_ns() -> u64 = "jonlib_mac_now_ns"
+    fn poll_events(handle: u64, mut out_events: [MacEvent]) -> u32 = "jonlib_mac_poll_events"
+    fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "jonlib_mac_tex_create"
+    fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_destroy"
+    fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_valid"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_mac_begin_frame"
+    fn submit_batch(
+        handle: u64,
+        verts: [jonlib.Vertex2D],
+        indices: [u32],
+        cmds: [MetalDrawCmd],
+    ) -> i32 = "jonlib_mac_submit_batch"
+    fn end_frame(handle: u64) -> i32 = "jonlib_mac_end_frame"
+    fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_mac_offscreen_readback"
+}
+
+pub fn mac_key_from_index(idx: u32) -> Option<jonlib.Key> {
+    match idx {
+        0u32 => .Some(.A), 1u32 => .Some(.B), 2u32 => .Some(.C), 3u32 => .Some(.D),
+        4u32 => .Some(.E), 5u32 => .Some(.F), 6u32 => .Some(.G), 7u32 => .Some(.H),
+        8u32 => .Some(.I), 9u32 => .Some(.J), 10u32 => .Some(.K), 11u32 => .Some(.L),
+        12u32 => .Some(.M), 13u32 => .Some(.N), 14u32 => .Some(.O), 15u32 => .Some(.P),
+        16u32 => .Some(.Q), 17u32 => .Some(.R), 18u32 => .Some(.S), 19u32 => .Some(.T),
+        20u32 => .Some(.U), 21u32 => .Some(.V), 22u32 => .Some(.W), 23u32 => .Some(.X),
+        24u32 => .Some(.Y), 25u32 => .Some(.Z),
+        26u32 => .Some(.Key0), 27u32 => .Some(.Key1), 28u32 => .Some(.Key2), 29u32 => .Some(.Key3),
+        30u32 => .Some(.Key4), 31u32 => .Some(.Key5), 32u32 => .Some(.Key6), 33u32 => .Some(.Key7),
+        34u32 => .Some(.Key8), 35u32 => .Some(.Key9),
+        36u32 => .Some(.Up), 37u32 => .Some(.Down), 38u32 => .Some(.Left), 39u32 => .Some(.Right),
+        40u32 => .Some(.Space), 41u32 => .Some(.Enter), 42u32 => .Some(.Escape), 43u32 => .Some(.Tab),
+        44u32 => .Some(.Backspace), 45u32 => .Some(.Delete),
+        46u32 => .Some(.LeftShift), 47u32 => .Some(.RightShift), 48u32 => .Some(.LeftControl),
+        49u32 => .Some(.RightControl), 50u32 => .Some(.LeftAlt), 51u32 => .Some(.RightAlt),
+        52u32 => .Some(.LeftSuper), 53u32 => .Some(.RightSuper),
+        54u32 => .Some(.F1), 55u32 => .Some(.F2), 56u32 => .Some(.F3), 57u32 => .Some(.F4),
+        58u32 => .Some(.F5), 59u32 => .Some(.F6), 60u32 => .Some(.F7), 61u32 => .Some(.F8),
+        62u32 => .Some(.F9), 63u32 => .Some(.F10), 64u32 => .Some(.F11), 65u32 => .Some(.F12),
+        _ => .None,
+    }
+}
+
+pub fn mac_mouse_button_from_code(code: u32) -> jonlib.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
+}

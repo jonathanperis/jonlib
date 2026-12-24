@@ -16,13 +16,13 @@
 - Embedded 8×8 ASCII bitmap font (`text.blood`) for instant debug HUDs and text rendering without external font files.
 - Deterministic `Headless.Software` rendering tests verified with `pkg/image` `image.diff` (and optional golden PNG snapshots).
 
-## M2 — macOS Native Window, Input & Metal Renderer (`pkg/jonlib_mac`) *(Next)*
+## M2 — macOS Native Window, Input & Metal Renderer (`pkg/jonlib_mac`) *(Done)*
 - Thin Obj-C ARC shim (`AppKit` window + `CAMetalLayer` + keyboard/mouse/resize/HiDPI/VSync events), following Blood's `pkg/ui/mac/` `package.blood` pattern.
 - Metal renderer consuming M1's exact `@repr(C)` vertex/index batcher buffers via `@derive(abi.Metal)`.
-- `provide { jonlib_mac.Window(...) }` driving `window_should_close()`, `begin_drawing()`, `end_drawing()`, `is_key_down()`, `is_key_pressed()`, mouse deltas, and FPS timing.
+- `provide { jonlib_mac.MacSys, jonlib_mac.Window(...) }` driving `window_should_close()`, `begin_drawing()`, `end_drawing()`, `is_key_down()`, `is_key_pressed()`, mouse deltas, and FPS timing.
 - `--asan` smoke test covering native shim lifetime & teardown.
 
-## M3 — TrueType Fonts & Live Audio Output
+## M3 — TrueType Fonts & Live Audio Output *(Next)*
 - Pure-Blood TTF rasterizer (`stb_truetype` port) + rect-pack glyph atlas (deterministic across OSes).
 - Thin CoreAudio (`AudioQueue`/`AudioUnit`) callback feeding Blood's pure-Blood `pkg/audio` mixer (sound pool + streaming music + basic volume/pan/pitch).
 

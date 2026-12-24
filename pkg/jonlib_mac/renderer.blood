@@ -1,0 +1,449 @@
+namespace jonlib_mac
+
+/// Owns a Metal offscreen or AppKit window context plus reusable zero-alloc batch/event buffers.
+pub struct MacContext {
+    pub handle: u64
+    pub offscreen: bool
+    pub width: u32
+    pub height: u32
+    pub batch: jonlib.Batcher
+    pub cmd_scratch: Vec<MetalDrawCmd>
+    pub event_scratch: Vec<MacEvent>
+    pub input: jonlib.InputState
+    pub clock: jonlib.FrameClock
+    pub last_ns: u64
+    pub frame_open: bool
+    pub clear_color: jonlib.Rgba
+}
+
+priv fn new_event_scratch() -> Vec<MacEvent> {
+    let ev: MacEvent = MacEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 }
+    Vec.filled(128u64, ev)
+}
+
+pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { MacSys } {
+    let handle = MacSys.offscreen_create(width, height)
+    let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
+    let _ = MacSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
+    MacContext {
+        handle,
+        offscreen: true,
+        width,
+        height,
+        batch: jonlib.Batcher.new(),
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        input: jonlib.InputState.new(),
+        clock: jonlib.FrameClock.new(60u32),
+        last_ns: MacSys.now_ns(),
+        frame_open: true,
+        clear_color: jonlib.BLACK,
+    }
+}
+
+pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext needs { MacSys } {
+    let handle = provide { std.mem.Arena } {
+        let cs = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"jonlib" }
+        MacSys.window_create(cs, width, height)
+    }
+    let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
+    let actual_w = if handle != 0u64 { MacSys.width(handle) } else { width }
+    let actual_h = if handle != 0u64 { MacSys.height(handle) } else { height }
+    MacContext {
+        handle,
+        offscreen: false,
+        width: actual_w,
+        height: actual_h,
+        batch: jonlib.Batcher.new(),
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        input: jonlib.InputState.new(),
+        clock: jonlib.FrameClock.new(60u32),
+        last_ns: MacSys.now_ns(),
+        frame_open: false,
+        clear_color: jonlib.BLACK,
+    }
+}
+
+pub fn MacContext.destroy(move ctx: MacContext) needs { MacSys } {
+    if ctx.handle != 0u64 {
+        MacSys.destroy(ctx.handle)
+    }
+}
+
+priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
+    ctx.input.begin_frame()
+    if ctx.handle == 0u64 { return }
+    let n = MacSys.poll_events(ctx.handle, mut ctx.event_scratch)
+    for i in 0..n.to_u64() {
+        let ev = ctx.event_scratch[i]
+        if ev.kind == EV_KEY_DOWN {
+            if mac_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, true)
+            }
+        } else if ev.kind == EV_KEY_UP {
+            if mac_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, false)
+            }
+        } else if ev.kind == EV_MOUSE_DOWN {
+            ctx.input.set_mouse_button(mac_mouse_button_from_code(ev.code), true)
+        } else if ev.kind == EV_MOUSE_UP {
+            ctx.input.set_mouse_button(mac_mouse_button_from_code(ev.code), false)
+        } else if ev.kind == EV_MOUSE_MOVE {
+            ctx.input.set_mouse_position(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_MOUSE_WHEEL {
+            ctx.input.add_mouse_wheel(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_RESIZE {
+            ctx.width = ev.a.to_u32_sat()
+            ctx.height = ev.b.to_u32_sat()
+        } else if ev.kind == EV_CLOSE {
+            ctx.input.request_close(true)
+        }
+    }
+}
+
+pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
+    ctx.batch.clear()
+    ctx.clear_color = c
+    if ctx.handle != 0u64 {
+        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+}
+
+pub fn MacContext.begin_mode_2d(mut ctx: MacContext, cam: jonlib.Camera2D) {
+    ctx.batch.begin_camera(cam)
+}
+
+pub fn MacContext.end_mode_2d(mut ctx: MacContext) {
+    ctx.batch.end_camera()
+}
+
+pub fn MacContext.push_triangle(
+    mut ctx: MacContext,
+    v0: jonlib.Vertex2D,
+    v1: jonlib.Vertex2D,
+    v2: jonlib.Vertex2D,
+    texture: jonlib.TextureId,
+) {
+    ctx.batch.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn MacContext.push_quad(
+    mut ctx: MacContext,
+    v0: jonlib.Vertex2D,
+    v1: jonlib.Vertex2D,
+    v2: jonlib.Vertex2D,
+    v3: jonlib.Vertex2D,
+    texture: jonlib.TextureId,
+) {
+    ctx.batch.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn MacContext.push_mesh(
+    mut ctx: MacContext,
+    vertices: [jonlib.Vertex2D],
+    indices: [u32],
+    texture: jonlib.TextureId,
+) {
+    ctx.batch.push_mesh(vertices, indices, texture)
+}
+
+pub fn MacContext.flush(mut ctx: MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch.commands.len() {
+        let cmd = ctx.batch.commands[i]
+        ctx.cmd_scratch.push(MetalDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let _ = MacSys.submit_batch(ctx.handle, ctx.batch.vertices, ctx.batch.indices, ctx.cmd_scratch)
+    ctx.batch.clear_geometry()
+}
+
+pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
+    drain_events(mut ctx)
+    let now = MacSys.now_ns()
+    let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+    ctx.last_ns = now
+    let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+    ctx.clock.step(dt)
+    ctx.batch.clear()
+    if ctx.handle != 0u64 {
+        let c = ctx.clear_color
+        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+}
+
+pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        let _ = MacSys.end_frame(ctx.handle)
+        ctx.frame_open = false
+    }
+}
+
+pub fn MacContext.load_texture_from_image(mut ctx: MacContext, img: image.Image) -> jonlib.TextureId needs { MacSys } {
+    if ctx.handle == 0u64 || img.w == 0u32 || img.h == 0u32 {
+        return jonlib.TextureId.NONE
+    }
+    let packed = MacSys.tex_create(ctx.handle, img.w, img.h, img.pixels)
+    if packed == 0u64 {
+        return jonlib.TextureId.NONE
+    }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    jonlib.TextureId { id: slot, gen, width: img.w, height: img.h }
+}
+
+pub fn MacContext.unload_texture(mut ctx: MacContext, id: jonlib.TextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    // Flush queued textured draws before releasing the MTLTexture slot.
+    ctx.flush()
+    MacSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.is_texture_valid(ctx: MacContext, id: jonlib.TextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    MacSys.tex_valid(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { MacSys } {
+    ctx.flush()
+    let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    if ctx.handle != 0u64 && ctx.offscreen {
+        if ctx.frame_open {
+            let _ = MacSys.end_frame(ctx.handle)
+            ctx.frame_open = false
+        }
+        let _ = MacSys.offscreen_readback(ctx.handle, mut pixels)
+    }
+    image.Image { w: ctx.width, h: ctx.height, pixels }
+}
+
+@overflow(wrap)
+priv fn fnv1a_bytes(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+pub fn MacContext.checksum(mut ctx: MacContext) -> u64 needs { MacSys } {
+    let img = ctx.snapshot_image()
+    fnv1a_bytes(img.pixels)
+}
+
+/// Control service paired with `jonlib_mac.Offscreen` for deterministic GPU readback tests.
+pub service jonlib_mac.OffscreenControl {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn present_offscreen()
+}
+
+priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
+    Shared.new_mutex(MacContext.new_offscreen(width, height))
+}
+
+priv fn new_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
+    Shared.new_mutex(MacContext.new_window(title, width, height))
+}
+
+priv fn release_mac_state(move s: Shared<Mutex<MacContext>>) needs { MacSys } {
+    Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
+}
+
+/// Headless Metal render-to-texture provider implementing `jonlib.Draw`.
+pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib_mac.OffscreenControl needs { MacSys } {
+    let state: Shared<Mutex<MacContext>> = new_offscreen_state(width, height)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.width }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.height }
+    }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_2d(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_2d() }
+    }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        Shared.with_mutex(state) { mut ctx => ctx.checksum() }
+    }
+    fn present_offscreen() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+}
+
+pub fn jonlib_mac.Offscreen.snapshot_image() -> image.Image needs { jonlib_mac.OffscreenControl } {
+    jonlib_mac.OffscreenControl.snapshot_image()
+}
+
+pub fn jonlib_mac.Offscreen.checksum() -> u64 needs { jonlib_mac.OffscreenControl } {
+    jonlib_mac.OffscreenControl.checksum()
+}
+
+pub fn jonlib_mac.Offscreen.present() needs { jonlib_mac.OffscreenControl } {
+    jonlib_mac.OffscreenControl.present_offscreen()
+}
+
+/// Frame lifecycle service paired with `jonlib_mac.Window`.
+pub service jonlib_mac.WindowControl {
+    fn begin_drawing()
+    fn end_drawing()
+    fn backing_scale() -> f32
+}
+
+/// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Input`, and `Time`.
+pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Input, jonlib.Time, jonlib_mac.WindowControl needs { MacSys } {
+    let state: Shared<Mutex<MacContext>> = new_window_state(title, width, height)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.width }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.height }
+    }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_2d(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_2d() }
+    }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn is_key_down(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) }
+    }
+    fn is_key_pressed(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) }
+    }
+    fn is_key_released(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) }
+    }
+    fn is_key_up(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) }
+    }
+    fn is_mouse_button_down(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) }
+    }
+    fn is_mouse_button_pressed(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) }
+    }
+    fn is_mouse_button_released(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) }
+    }
+    fn is_mouse_button_up(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_up(b) }
+    }
+    fn mouse_position() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_position() }
+    }
+    fn mouse_delta() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() }
+    }
+    fn mouse_wheel_move() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() }
+    }
+    fn window_should_close() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.window_should_close() }
+    }
+    fn frame_time() -> f32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.dt }
+    }
+    fn elapsed() -> f64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.elapsed }
+    }
+    fn frame_count() -> u64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.frame }
+    }
+    fn fps() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.fps() }
+    }
+    fn begin_drawing() {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_drawing() }
+    }
+    fn end_drawing() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+    fn backing_scale() -> f32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.scale(ctx.handle) } else { 1.0f32 }
+        }
+    }
+}
+
+pub fn begin_drawing() needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.begin_drawing()
+}
+
+pub fn end_drawing() needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.end_drawing()
+}
+
+pub fn backing_scale() -> f32 needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.backing_scale()
+}
