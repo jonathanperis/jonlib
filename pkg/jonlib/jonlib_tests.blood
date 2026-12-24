@@ -1,0 +1,51 @@
+namespace jonlib
+
+test "Rect contains and intersects handle edges cleanly" {
+    let a = Rect { x: 10, y: 10, w: 20, h: 15 }
+    let b = Rect { x: 25, y: 20, w: 10, h: 10 }
+    let c = Rect { x: 30, y: 10, w: 5, h: 5 }
+    assert a.contains(10, 10)
+    assert a.contains(29, 24)
+    assert !a.contains(30, 10)
+    assert a.intersects(b)
+    assert !a.intersects(c)
+}
+
+test "Framebuffer clears, clips, and draws shapes deterministically" {
+    let fb = Framebuffer.new(32u32, 24u32)
+    fb.clear(SLATE)
+    assert fb.get_pixel(0u32, 0u32) == SLATE
+
+    // Partially off-screen rect clips safely without trapping.
+    fb.fill_rect(Rect { x: -4, y: -2, w: 10, h: 8 }, RED)
+    assert fb.get_pixel(0u32, 0u32) == RED
+    assert fb.get_pixel(5u32, 5u32) == RED
+    assert fb.get_pixel(6u32, 5u32) == SLATE
+
+    fb.draw_rect_lines(Rect { x: 10, y: 4, w: 12, h: 10 }, GOLD)
+    assert fb.get_pixel(10u32, 4u32) == GOLD
+    assert fb.get_pixel(21u32, 13u32) == GOLD
+    assert fb.get_pixel(15u32, 8u32) == SLATE
+
+    fb.draw_circle_filled(16, 12, 3, BLUE)
+    assert fb.get_pixel(16u32, 12u32) == BLUE
+    assert fb.get_pixel(19u32, 12u32) == BLUE
+}
+
+test "alpha blending composites semi-transparent source over opaque destination" {
+    let fb = Framebuffer.new(4u32, 4u32)
+    fb.clear(Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 })
+    fb.set_pixel(1, 1, Rgba { r: 255u8, g: 0u8, b: 0u8, a: 128u8 })
+    let px = fb.get_pixel(1u32, 1u32)
+    assert px.r == 128u8 && px.g == 0u8 && px.b == 0u8 && px.a == 255u8
+}
+
+test "SoftwareCanvas layer provides Raylib-feel Canvas service" {
+    provide { SoftwareCanvas(16u32, 16u32) } {
+        assert Canvas.width() == 16u32 && Canvas.height() == 16u32
+        Canvas.clear(RAYWHITE)
+        Canvas.fill_rect(Rect { x: 2, y: 2, w: 4, h: 4 }, GREEN)
+        Canvas.draw_rect_lines(Rect { x: 1, y: 1, w: 6, h: 6 }, BLACK)
+        Canvas.draw_circle_filled(10, 10, 3, RED)
+    }
+}

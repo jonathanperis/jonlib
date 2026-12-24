@@ -1,33 +1,29 @@
-# Jonlib and Jonmath engineering
+# Jonlib (Blood)
 
-- Name modules `jon<suffix>` after their upstream `ray<suffix>` counterparts.
-  Jonlib (`jonlib.bend`) owns the core library; Jonmath (`jonmath.bend`) owns
-  math APIs and shared vector/matrix types. Keep upstream names in reference
-  IDs, source includes/URLs and required notices. See `docs/MODULES.md` for
-  imports.
+Raylib-inspired immediate-mode game/graphics library **native to Blood `0.0.22`**. Previously written in Bend 2 (preserved at git tag `archive/bend2`).
 
-- Implement the library in Bend 2. Keep raylib in the reference tooling;
-  compiler/code-generation changes belong in the separately declared Bend overlay.
-- Read `toolchain.json`, `docs/API.md` and `docs/COMPATIBILITY.md` before changing a contract.
-- Use the pinned revisions and exact declared Bend compiler overlay; never
-  install/update a toolchain or repair its source as a side effect of verification.
-- Consult the pinned compiler's `guide` and Base signatures. Keep durable
-  properties in `LAWS.bend` and run the pinned CLI on `PROOF.bend` before an
-  implementation commit, checking the complete proof verdict.
-- Prefer balanced parallel work for independent partitions when measurements
-  support it. Preserve affine ownership and reference arithmetic order.
-- Run `python3 -m unittest discover -s tests -v` for harness changes and
-  `python3 tools/conformance.py` for affected library/fixture changes.
-- Run `python3 tools/check_project.py` for project metadata/documentation changes.
-- Select API work by stable IDs in `docs/PROGRESS.md`. Update
-  `api/progress.json` with scope, gaps and evidence, then regenerate with
-  `python3 tools/api_plan.py build`. Base delivery updates on ledger deltas;
-  proposed mappings and partial profiles never count as completed APIs.
-- GPU evidence requires `python3 tools/conformance.py --gpu`; a CPU fallback
-  does not establish GPU correctness or performance.
-- Do not change expected results or loosen tolerances to hide a mismatch.
-  Diagnose raylib semantics, Jonlib, fixtures and backend differences first.
-- Preserve upstream notices and mark adapted algorithms. No borrowed assets
-  without their specific licenses/provenance.
-- `.specs/` and `.build/` are local artifacts. Keep durable API docs and the
-  compatibility ledger in `docs/`.
+## Toolchain & References
+
+- **Pinned compiler:** `toolchain: "0.0.22"` in [workspace.blood](workspace.blood).
+- **PATH:** Always run `export PATH="$HOME/.blood/bin:$PATH"` before invoking `blood`.
+- **Blood mastery skill:** Read `~/.agents/skills/blood-lang/SKILL.md` (and relevant `references/*.md`) before writing non-trivial Blood code.
+- **Design docs:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+- **Live API lookup:** Never guess `v0.0.x` signatures from `dev` docs. Run `blood map --sig 'math.*'` / `blood show --docs <sym>` inside the workspace.
+
+## Workflow
+
+- **Inner loop:** `blood test` (auto-routes `std.Tape`/fiber tests to VM and host/MemFs/SimDisk tests to native, skipping cached unchanged tests).
+- **Finish gate:** `blood check && blood lint pkg/ examples/` (always pass paths to `blood lint` so it doesn't lint `.blood/pkgs/`).
+- **Run demo:** `blood run hello_frame.main`.
+- **Hot-loop proof:** `blood profile <fn> --prove` (standalone — cannot mix with `--fn`/`--static`/`--asm`/`--release`).
+- **Packages:** `pkg/jonlib` stays pure (`caps: []`, zero FFI). Isolate OS/GPU/audio C or Obj-C shims in dedicated backend packages (e.g., `pkg/jonlib_mac` with explicit minimal `ffi`).
+
+## Non-Negotiable Conventions
+
+1. **Compose on Blood first-party packages:** use `math`, `color`, `image`, `audio`, `gpu`, `objc`, and `abi` instead of reimplementing decoders, DSP, or vector math.
+2. **No ambient mutable globals:** expose Raylib ergonomics via `service` + `layer` + `provide`, with explicit lower-level structs underneath.
+3. **Handles:** use `@derive(Copy)` generational IDs backed by internal slotmaps (`TextureId`, etc.), never force game state into linear maps everywhere.
+4. **No stored capturing closures** (Ownership Rule 15 unbuilt) and **no `dyn` traits**: model callbacks as `service`s and dispatch statically or via tagged `enum`s.
+5. **Blood syntax reminders:** `pub`/`priv` explicit, no imports or `::`, no `let mut`, no `as`, no `usize`, `.Some(x)`/`.None`, `let v: view str = s` (no `.view_of()` on `str`), fallible tail calls still require `?`, wrap `provide` when layer init can fail, `@budget(max_heap_allocs: 0)` on hot-loop test wrappers, `priv fn` for test-only helpers.
+6. **Pre-alpha discipline:** Blood has no back-compat before `1.0` and known ownership soundness gaps. Keep FFI shims tiny, verify with `--asan` when touching native code, and upgrade `toolchain` only at deliberate milestones.
+7. **No AI attribution** in commits, tags, PRs, or issues.

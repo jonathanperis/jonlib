@@ -1,0 +1,6 @@
+Package {
+    name: "jonlib"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "math", source: .Blood }, Dep { name: "color", source: .Blood }, Dep { name: "image", source: .Blood }]
+}

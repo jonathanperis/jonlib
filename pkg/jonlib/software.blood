@@ -1,0 +1,157 @@
+namespace jonlib
+
+/// Pure-Blood RGBA8 framebuffer backing deterministic headless rendering and golden-frame tests.
+pub struct Framebuffer {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer {
+    let total = width.to_u64() * height.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    Framebuffer { width, height, pixels }
+}
+
+pub fn Framebuffer.clear(mut fb: Framebuffer, c: Rgba) {
+    let count = fb.width.to_u64() * fb.height.to_u64()
+    for i in 0..count {
+        let base = i * 4u64
+        fb.pixels[base] = c.r
+        fb.pixels[base + 1u64] = c.g
+        fb.pixels[base + 2u64] = c.b
+        fb.pixels[base + 3u64] = c.a
+    }
+}
+
+priv fn blend_chan(src: u8, dst: u8, alpha: u64) -> u8 {
+    let inv = 255u64 - alpha
+    ((src.to_u64() * alpha + dst.to_u64() * inv + 127u64) / 255u64).to_u8()
+}
+
+pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: i32, y: i32, c: Rgba) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= fb.width.to_u64() || uy >= fb.height.to_u64() { return }
+    if c.a == 0u8 { return }
+    let base = (uy * fb.width.to_u64() + ux) * 4u64
+    if c.a == 255u8 {
+        fb.pixels[base] = c.r
+        fb.pixels[base + 1u64] = c.g
+        fb.pixels[base + 2u64] = c.b
+        fb.pixels[base + 3u64] = 255u8
+    } else {
+        let a = c.a.to_u64()
+        fb.pixels[base] = blend_chan(c.r, fb.pixels[base], a)
+        fb.pixels[base + 1u64] = blend_chan(c.g, fb.pixels[base + 1u64], a)
+        fb.pixels[base + 2u64] = blend_chan(c.b, fb.pixels[base + 2u64], a)
+        let out_a = a + (fb.pixels[base + 3u64].to_u64() * (255u64 - a) + 127u64) / 255u64
+        fb.pixels[base + 3u64] = std.num.min(out_a, 255u64).to_u8()
+    }
+}
+
+pub fn Framebuffer.get_pixel(fb: Framebuffer, x: u32, y: u32) -> Rgba {
+    let base = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4u64
+    Rgba {
+        r: fb.pixels[base],
+        g: fb.pixels[base + 1u64],
+        b: fb.pixels[base + 2u64],
+        a: fb.pixels[base + 3u64],
+    }
+}
+
+pub fn Framebuffer.fill_rect(mut fb: Framebuffer, r: Rect, c: Rgba) {
+    if r.w <= 0 || r.h <= 0 { return }
+    let x0 = std.num.max(r.x, 0)
+    let y0 = std.num.max(r.y, 0)
+    let x1 = std.num.min(r.x + r.w, fb.width.to_i32())
+    let y1 = std.num.min(r.y + r.h, fb.height.to_i32())
+    if x0 >= x1 || y0 >= y1 { return }
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            fb.set_pixel(x, y, c)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn Framebuffer.draw_rect_lines(mut fb: Framebuffer, r: Rect, c: Rgba) {
+    if r.w <= 0 || r.h <= 0 { return }
+    let x0 = r.x
+    let y0 = r.y
+    let x1 = r.x + r.w - 1
+    let y1 = r.y + r.h - 1
+    let x = x0
+    while x <= x1 {
+        fb.set_pixel(x, y0, c)
+        fb.set_pixel(x, y1, c)
+        x += 1
+    }
+    let y = y0 + 1
+    while y < y1 {
+        fb.set_pixel(x0, y, c)
+        fb.set_pixel(x1, y, c)
+        y += 1
+    }
+}
+
+pub fn Framebuffer.draw_circle_filled(mut fb: Framebuffer, cx: i32, cy: i32, radius: i32, c: Rgba) {
+    if radius < 0 { return }
+    let r2 = radius.to_i64() * radius.to_i64()
+    let y = -radius
+    while y <= radius {
+        let dy = y.to_i64()
+        let x = -radius
+        while x <= radius {
+            let dx = x.to_i64()
+            if dx * dx + dy * dy <= r2 {
+                fb.set_pixel(cx + x, cy + y, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// FNV-1a 64-bit checksum of RGBA8 pixel bytes for compact golden-frame assertions.
+@overflow(wrap)
+pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..fb.pixels.len() {
+        h = (h ^ fb.pixels[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+priv fn new_canvas_state(width: u32, height: u32) -> Shared<Mutex<Framebuffer>> {
+    Shared.new_mutex(Framebuffer.new(width, height))
+}
+
+priv fn release_canvas_state(move s: Shared<Mutex<Framebuffer>>) {
+    Shared.release_mutex(move s)
+}
+
+/// Pure-Blood `Canvas` provider backed by an in-memory `Framebuffer`.
+/// Uses `Shared<Mutex<Framebuffer>>` released via `defer`, matching `std.sys.MemFs`.
+pub layer SoftwareCanvas(width: u32, height: u32): Canvas {
+    let state: Shared<Mutex<Framebuffer>> = new_canvas_state(width, height)
+    defer release_canvas_state(move state)
+    fn width() -> u32 { width }
+    fn height() -> u32 { height }
+    fn clear(c: Rgba) {
+        Shared.with_mutex(state) { mut fb => fb.clear(c) }
+    }
+    fn fill_rect(r: Rect, c: Rgba) {
+        Shared.with_mutex(state) { mut fb => fb.fill_rect(r, c) }
+    }
+    fn draw_rect_lines(r: Rect, c: Rgba) {
+        Shared.with_mutex(state) { mut fb => fb.draw_rect_lines(r, c) }
+    }
+    fn draw_circle_filled(cx: i32, cy: i32, radius: i32, c: Rgba) {
+        Shared.with_mutex(state) { mut fb => fb.draw_circle_filled(cx, cy, radius, c) }
+    }
+}

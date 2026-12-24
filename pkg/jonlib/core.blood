@@ -1,0 +1,68 @@
+namespace jonlib
+
+/// Tightly packed straight-alpha RGBA8 pixel color (4 bytes, C-layout).
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8 = 255u8
+}
+
+pub const BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+pub const WHITE: Rgba = Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+pub const RAYWHITE: Rgba = Rgba { r: 245u8, g: 245u8, b: 245u8, a: 255u8 }
+pub const RED: Rgba = Rgba { r: 230u8, g: 41u8, b: 55u8, a: 255u8 }
+pub const GREEN: Rgba = Rgba { r: 0u8, g: 228u8, b: 48u8, a: 255u8 }
+pub const BLUE: Rgba = Rgba { r: 0u8, g: 121u8, b: 241u8, a: 255u8 }
+pub const GOLD: Rgba = Rgba { r: 255u8, g: 203u8, b: 0u8, a: 255u8 }
+pub const SLATE: Rgba = Rgba { r: 24u8, g: 28u8, b: 36u8, a: 255u8 }
+
+/// Integer axis-aligned screen rectangle.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+}
+
+pub fn Rect.contains(r: Rect, px: i32, py: i32) -> bool {
+    r.w > 0 && r.h > 0 && px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0 &&
+        a.x < b.x + b.w && a.x + a.w > b.x &&
+        a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+/// Raylib-style generational texture handle (`Copy`, checked by an internal slotmap).
+@derive(Copy, Eq, Show)
+pub struct TextureId {
+    pub id: u32
+    pub gen: u32
+    pub width: u32
+    pub height: u32
+}
+
+/// 2D camera matching Raylib's `(offset, target, rotation, zoom)` model.
+@derive(Copy)
+pub struct Camera2D {
+    pub offset: math.Vec2 = math.Vec2.ZERO
+    pub target: math.Vec2 = math.Vec2.ZERO
+    pub rotation: f32 = 0.0f32
+    pub zoom: f32 = 1.0f32
+}
+
+/// Core immediate-mode drawing contract implemented by headless software and native GPU backends.
+pub service Canvas {
+    fn width() -> u32
+    fn height() -> u32
+    fn clear(c: Rgba)
+    fn fill_rect(r: Rect, c: Rgba)
+    fn draw_rect_lines(r: Rect, c: Rgba)
+    fn draw_circle_filled(cx: i32, cy: i32, radius: i32, c: Rgba)
+}
