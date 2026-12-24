@@ -1,7 +1,79 @@
 namespace star_runner
 
-pub fn main() -> u8 {
-    provide {
+priv fn parse_u64_ascii(s: str) -> u64 {
+    let bytes: [u8] = s
+    if bytes.len() == 0u64 { return 0u64 }
+    let acc: u64 = 0u64
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 { return 0u64 }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn top_up_audio(target_q: u32) needs { jonlib_mac.AudioControl } {
+    let cur_q = jonlib_mac.queued_frames()
+    if cur_q < target_q {
+        let _ = jonlib_mac.pump_audio((target_q - cur_q).to_u64())
+    }
+}
+
+priv fn write_png_file(path: str, img: image.Image) -> u64 needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    let png = jonlib.image_encode_png(img)?
+    std.sys.Fs.write_atomic(path, png)?
+    png.len()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("JONLIB_SNAPSHOT_DIR") is .Some(dir) {
+        let gameplay_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(800u32, 600u32) } {
+            let g = StarRunner.new(42u64)
+            for i in 0..75u64 {
+                let dir_x = if i < 25u64 { -0.35f32 } else if i < 55u64 { 0.45f32 } else { 0.0f32 }
+                let _ = g.step_pure(dir_x, 0.016f32)
+            }
+            if g.score == 0u32 {
+                g.crystals[0u64] = Crystal { active: true, x: g.ship_x, z: -0.2f32, radius: 0.45f32 }
+                let _ = g.step_pure(0.0f32, 0.016f32)
+            }
+            g.render(800u32, 600u32)
+            jonlib_mac.Offscreen.snapshot_image()
+        }
+        let gameover_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(800u32, 600u32) } {
+            let g = StarRunner.new(42u64)
+            for _i in 0..40u64 {
+                let _ = g.step_pure(0.25f32, 0.016f32)
+            }
+            g.score = 300u32
+            g.hp = 0
+            g.game_over = true
+            g.render(800u32, 600u32)
+            jonlib_mac.Offscreen.snapshot_image()
+        }
+        try {
+            let gp_len = write_png_file("${dir}/star_runner_gameplay.png", gameplay_img)?
+            let go_len = write_png_file("${dir}/star_runner_gameover.png", gameover_img)?
+            std.sys.Stdio.write_out(
+                "star_runner snapshots: gameplay=${gp_len}B gameover=${go_len}B -> ${dir}\n",
+            )?
+            return 0u8
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("star_runner: PNG encode failed")
+                return 1u8
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("star_runner: snapshot write failed")
+                return 1u8
+            }
+        }
+    }
+    let smoke_frames: u64 = match std.sys.Env.var_non_empty("JONLIB_SMOKE_FRAMES") {
+        .Some(raw) => parse_u64_ascii(raw),
+        .None => 0u64,
+    }
+    let result = provide {
         jonlib_mac.MacSys,
         jonlib_mac.Window("Star Runner — Jonlib M4", 800u32, 600u32),
         jonlib_mac.CoreAudio(48000u32, false),
@@ -9,17 +81,43 @@ pub fn main() -> u8 {
         let collect_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 880.0f32, 0.09f32, 0.25f32))
         let hit_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 140.0f32, 0.16f32, 0.35f32))
         let game = StarRunner.new(42u64)
+        let frames: u64 = 0u64
 
         while !jonlib.window_should_close() {
             jonlib_mac.begin_drawing()
             let dt = jonlib.get_frame_time()
-            game.update(dt, collect_sfx, hit_sfx)
-            let _ = jonlib_mac.pump_audio(1024u64)
+            if smoke_frames > 0u64 {
+                let _ = game.step_pure(0.3f32, if dt > 0.0f32 { dt } else { 0.016f32 })
+                if frames == 1u64 {
+                    let _ = jonlib.play_sound(collect_sfx)
+                }
+            } else {
+                game.update(dt, collect_sfx, hit_sfx)
+            }
+            top_up_audio(3072u32)
             game.render(jonlib.screen_width(), jonlib.screen_height())
             jonlib_mac.end_drawing()
+            frames = frames + 1u64
+            if smoke_frames > 0u64 && frames >= smoke_frames {
+                break
+            }
         }
+        let w = jonlib.screen_width()
+        let h = jonlib.screen_height()
+        let scale = jonlib_mac.backing_scale()
+        let live = jonlib_mac.is_audio_live()
         let _ = jonlib.unload_sound(collect_sfx)
         let _ = jonlib.unload_sound(hit_sfx)
-        0u8
+        (w, h, scale, frames, live)
     }
+    if smoke_frames > 0u64 {
+        try {
+            std.sys.Stdio.write_out(
+                "star_runner live smoke: ${result.0}x${result.1} scale=${result.2} frames=${result.3} audio_live=${result.4}\n",
+            )?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+    }
+    0u8
 }

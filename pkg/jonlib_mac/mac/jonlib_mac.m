@@ -692,6 +692,11 @@ uint64_t jonlib_mac_window_create(const char *title, uint32_t w, uint32_t h) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        static BOOL s_app_launched = NO;
+        if (!s_app_launched) {
+            [NSApp finishLaunching];
+            s_app_launched = YES;
+        }
 
         JonlibMacCtx *ctx = [[JonlibMacCtx alloc] init];
         if (!init_metal_common(ctx, MTLPixelFormatBGRA8Unorm)) {
@@ -708,6 +713,7 @@ uint64_t jonlib_mac_window_create(const char *title, uint32_t w, uint32_t h) {
                                                     styleMask:style
                                                       backing:NSBackingStoreBuffered
                                                         defer:NO];
+        win.releasedWhenClosed = NO;
         NSString *nsTitle = (title != NULL) ? [NSString stringWithUTF8String:title] : @"jonlib";
         win.title = nsTitle != nil ? nsTitle : @"jonlib";
         win.acceptsMouseMovedEvents = YES;
@@ -719,6 +725,7 @@ uint64_t jonlib_mac_window_create(const char *title, uint32_t w, uint32_t h) {
         CAMetalLayer *layer = (CAMetalLayer *)view.layer;
         layer.device = ctx->device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.displaySyncEnabled = YES;
         CGFloat s = win.backingScaleFactor;
         if (s <= 0.0) {
             s = 1.0;
@@ -963,6 +970,17 @@ int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
     }
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->frameOpen && !ctx->hasSubmitted && ctx->currentCmdBuf == nil) {
+            ctx->clearColor = MTLClearColorMake(
+                (double)r / 255.0,
+                (double)g / 255.0,
+                (double)b / 255.0,
+                (double)a / 255.0
+            );
+            ctx->pendingClear = YES;
+            ctx->pendingDepthClear = YES;
+            return 1;
+        }
         if (ctx->frameOpen && ctx->currentCmdBuf != nil) {
             [ctx->currentCmdBuf commit];
             [ctx->currentCmdBuf waitUntilCompleted];

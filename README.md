@@ -32,9 +32,9 @@ blood run hello_frame.main
 
 ## Platform Notes
 
-- **macOS:** Full Metal 2D/3D parity (`image.diff`) and CoreAudio callback tests pass with `--asan`.
-- **Wasm32:** `--dev` builds link cleanly into a `96K` zero-import module verified under Node `v26.13.1`. Release ThinLTO Wasm32 builds require matching `lld 23` alongside Homebrew `clang 23`.
-- **Linux:** C23 shim compiles cleanly under `-Wall -Wextra -Werror` and ABI/evdev tests run on all hosts; native window/audio smoke tests are gated via `@target(os: "linux")` for Linux CI.
+- **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner` and `hello_mac` 20-frame live smoke runs exit cleanly with `audio_live=true` and `win.releasedWhenClosed = NO` ARC safety), plus Metal 2D/3D `image.diff` parity and `--asan` coverage.
+- **Wasm32:** Freestanding zero-import release ThinLTO builds verified in Node `v26.13.1` with Homebrew `clang 23` + `lld 23` (`--opt 3`: `38,177` B raw / `15,803` B gzip; `--opt z`: `31,583` B raw / `14,114` B gzip; `fnv1a=5837910777572736257`).
+- **Linux:** C23 shim implements `__has_include` + ELF `.deplibs`-guarded Wayland, X11, Vulkan probe, PulseAudio, and ALSA paths with graceful headless fallback, compiles cleanly under `-std=c23 -Wall -Wextra -Werror`, and runs native + `--asan` tests on `ubuntu-24.04` in [CI](.github/workflows/ci.yml).
 
 ## License
 

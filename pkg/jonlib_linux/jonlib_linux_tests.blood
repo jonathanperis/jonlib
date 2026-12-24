@@ -24,14 +24,43 @@ test "Linux C and WGSL ABI layouts and evdev key mapping" {
 @target(os: "linux")
 test "Linux native window and headless audio bridge smoke check" {
     provide { LinuxSys, jonlib_linux.Window("Jonlib Linux", 64u32, 48u32), jonlib_linux.AudioOutput(48000u32, true) } {
+        let caps = probe_capabilities()
+        let _ = caps
+        let backend = jonlib_linux.WindowControl.window_backend()
+        let _ = jonlib_linux.WindowControl.vulkan_devices()
+        assert backend <= 2u32
+
         jonlib_linux.WindowControl.begin_drawing()
         jonlib.clear_background(jonlib.SLATE)
+        let cam = jonlib.Camera3D {
+            position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+            target: math.Vec3.ZERO,
+            up: math.Vec3.Y,
+            fovy: 50.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 100.0f32,
+        }
+        jonlib.begin_mode_3d(cam)
+        jonlib.draw_cube(math.Vec3.ZERO, 1.0f32, 1.0f32, 1.0f32, jonlib.SKYBLUE)
+        jonlib.end_mode_3d()
         jonlib.draw_rectangle(4, 4, 16, 16, jonlib.GOLD)
         jonlib_linux.WindowControl.end_drawing()
+
         let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.3f32))
         assert jonlib.play_sound(sid) >= 0
         assert jonlib_linux.AudioControl.pump_audio(256u64) == 256u64
         assert jonlib_linux.AudioControl.queued_frames() == 256u32
+        assert !jonlib_linux.AudioControl.is_audio_live()
+        assert jonlib.unload_sound(sid)
+    }
+
+    // Exercise live PulseAudio/ALSA probe + graceful fallback on headless CI runners.
+    provide { LinuxSys, jonlib_linux.AudioOutput(48000u32, false) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 523.25f32, 0.02f32, 0.25f32))
+        assert jonlib.play_sound(sid) >= 0
+        let _ = jonlib_linux.AudioControl.pump_audio(128u64)
+        let _ = jonlib_linux.AudioControl.is_audio_live()
         assert jonlib.unload_sound(sid)
     }
 }

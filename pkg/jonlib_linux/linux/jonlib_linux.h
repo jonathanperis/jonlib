@@ -94,10 +94,14 @@ uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null);
 void jonlib_linux_audio_destroy(uint64_t handle);
 uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sample_count);
 uint32_t jonlib_linux_audio_queued_frames(uint64_t handle);
+int32_t jonlib_linux_audio_is_live(uint64_t handle);
 int32_t jonlib_linux_has_wayland(void);
+int32_t jonlib_linux_has_x11(void);
 int32_t jonlib_linux_has_vulkan(void);
 int32_t jonlib_linux_has_pulse(void);
 int32_t jonlib_linux_has_alsa(void);
+uint32_t jonlib_linux_window_backend(uint64_t handle);
+uint32_t jonlib_linux_vulkan_devices(uint64_t handle);
 
 #ifdef __cplusplus
 }

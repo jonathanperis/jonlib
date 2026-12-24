@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop, audio, and LLVM/LLD toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev libx11-dev libxkbcommon-dev \
+            libvulkan-dev libpulse-dev libasound2-dev \
+            clang lld
+
+      - name: Install Blood 0.0.22
+        run: |
+          set -euo pipefail
+          URL="https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz"
+          EXPECTED="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+          curl -fsSL "$URL" -o /tmp/blood.tar.gz
+          echo "${EXPECTED}  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
+          if [ -f /tmp/blood-extract/blood ]; then
+            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v0.0.22/"
+          else
+            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v0.0.22/"
+          fi
+          rm -rf /tmp/blood.tar.gz /tmp/blood-extract
+          ln -sf "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/default"
+          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch deps, check, lint, and run tests
+        run: |
+          blood pkg fetch
+          blood check
+          blood lint pkg/ examples/
+          blood test
+          blood test --asan pkg/jonlib_linux/
+          blood test --seeds 0:64 -k property:
+          blood run hello_frame.main
+
+      - name: Build and verify Wasm32 release ThinLTO
+        run: |
+          BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
+            blood build jonlib_web.root \
+              --target wasm32-unknown-unknown --emit cdylib --release --opt z \
+              -o /tmp/jonlib_web-optz.wasm
+          node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm
+          rm -f /tmp/jonlib_web-optz.wasm
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.22
+        run: |
+          set -euo pipefail
+          URL="https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz"
+          EXPECTED="c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4"
+          curl -fsSL "$URL" -o /tmp/blood.tar.gz
+          echo "${EXPECTED}  /tmp/blood.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
+          if [ -f /tmp/blood-extract/blood ]; then
+            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v0.0.22/"
+          else
+            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v0.0.22/"
+          fi
+          rm -rf /tmp/blood.tar.gz /tmp/blood-extract
+          ln -sf "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/default"
+          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch deps, check, lint, test, and build examples
+        run: |
+          blood pkg fetch
+          blood check
+          blood lint pkg/ examples/
+          blood test
+          blood test --asan pkg/jonlib_mac/
+          blood run hello_frame.main
+          blood build hello_mac.main --dev
+          blood build star_runner.main --dev

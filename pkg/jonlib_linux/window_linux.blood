@@ -124,9 +124,42 @@ pub fn LinuxContext.flush(mut ctx: LinuxContext) needs { LinuxSys } {
     ctx.batch.clear_geometry()
 }
 
+priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
+    ctx.input.begin_frame()
+    if ctx.handle == 0u64 { return }
+    let n = LinuxSys.poll_events(ctx.handle, mut ctx.event_scratch)
+    for i in 0..n.to_u64() {
+        let ev = ctx.event_scratch[i]
+        if ev.kind == EV_KEY_DOWN {
+            if linux_evdev_to_key(ev.code) is .Some(k) {
+                ctx.input.set_key(k, true)
+            }
+        } else if ev.kind == EV_KEY_UP {
+            if linux_evdev_to_key(ev.code) is .Some(k) {
+                ctx.input.set_key(k, false)
+            }
+        } else if ev.kind == EV_MOUSE_DOWN {
+            ctx.input.set_mouse_button(linux_mouse_button_from_code(ev.code), true)
+        } else if ev.kind == EV_MOUSE_UP {
+            ctx.input.set_mouse_button(linux_mouse_button_from_code(ev.code), false)
+        } else if ev.kind == EV_MOUSE_MOVE {
+            ctx.input.set_mouse_position(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_MOUSE_WHEEL {
+            ctx.input.add_mouse_wheel(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_RESIZE {
+            ctx.width = ev.a.to_u32_sat()
+            ctx.height = ev.b.to_u32_sat()
+        } else if ev.kind == EV_CLOSE {
+            ctx.input.request_close(true)
+        }
+    }
+}
+
 pub service jonlib_linux.WindowControl {
     fn begin_drawing()
     fn end_drawing()
+    fn window_backend() -> u32
+    fn vulkan_devices() -> u32
 }
 
 priv fn new_linux_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<LinuxContext>> needs { LinuxSys } {
@@ -223,7 +256,7 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx =>
-            ctx.input.begin_frame()
+            drain_linux_events(mut ctx)
             let now = LinuxSys.now_ns()
             let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
             ctx.last_ns = now
@@ -237,6 +270,16 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush()
             let _ = LinuxSys.end_frame(ctx.handle)
+        }
+    }
+    fn window_backend() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { LinuxSys.window_backend(ctx.handle) } else { 0u32 }
+        }
+    }
+    fn vulkan_devices() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { LinuxSys.vulkan_devices(ctx.handle) } else { 0u32 }
         }
     }
 }

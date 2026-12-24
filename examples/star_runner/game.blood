@@ -202,8 +202,8 @@ pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { jonlib.
         intensity: 0.82f32,
     })
 
-    // Track floor + guide grid.
-    jonlib.draw_plane(math.Vec3.new(0.0f32, 0.0f32, -24.0f32), math.Vec2.new(TRACK_HALF_W * 2.0f32, 64.0f32), jonlib.DARKBLUE)
+    // Track floor (slightly below y=0 to prevent Z-fighting with the guide grid).
+    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, -24.0f32), math.Vec2.new(TRACK_HALF_W * 2.0f32, 64.0f32), jonlib.DARKBLUE)
     jonlib.draw_grid(12u32, 2.0f32, jonlib.Rgba.new(60u8, 90u8, 150u8, 255u8))
 
     // Player ship composed from crisp geometric cubes.
@@ -228,24 +228,28 @@ pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { jonlib.
     }
     jonlib.end_mode_3d()
 
-    // 2D HUD overlay.
+    // 2D HUD overlay (2x scale at desktop resolutions for crisp legibility).
     let w = width.to_i32()
     let h = height.to_i32()
-    jonlib.draw_rectangle(8, 8, 176, 28, jonlib.Rgba.new(10u8, 14u8, 22u8, 180u8))
-    jonlib.draw_rectangle_lines(8, 8, 176, 28, jonlib.SKYBLUE)
-    jonlib.draw_text("SCORE ${g.score}", 16, 18, 8, jonlib.RAYWHITE)
+    let s: i32 = if width >= 400u32 { 2 } else { 1 }
+    let pad = 8 * s
+    jonlib.draw_rectangle(pad, pad, 128 * s, 24 * s, jonlib.Rgba.new(10u8, 14u8, 22u8, 180u8))
+    jonlib.draw_rectangle_lines(pad, pad, 128 * s, 24 * s, jonlib.SKYBLUE)
+    jonlib.draw_text("SCORE ${g.score}", pad + 8 * s, pad + 8 * s, 8 * s, jonlib.RAYWHITE)
 
     for p in 0..3 {
         let col = if p.to_i32() < g.hp { jonlib.LIME } else { jonlib.DARKGRAY }
-        jonlib.draw_rectangle(w - 64 + p.to_i32() * 18, 12, 14, 14, col)
+        jonlib.draw_rectangle(w - 64 * s + p.to_i32() * 18 * s, 12 * s, 14 * s, 14 * s, col)
     }
 
     if g.game_over {
-        let bx = (w - 160) / 2
-        let by = (h - 48) / 2
-        jonlib.draw_rectangle(bx, by, 160, 48, jonlib.Rgba.new(20u8, 10u8, 14u8, 220u8))
-        jonlib.draw_rectangle_lines(bx, by, 160, 48, jonlib.RED)
-        jonlib.draw_text("GAME OVER", bx + 44, by + 12, 8, jonlib.RED)
-        jonlib.draw_text("PRESS R", bx + 52, by + 28, 8, jonlib.RAYWHITE)
+        let bw = 160 * s
+        let bh = 48 * s
+        let bx = (w - bw) / 2
+        let by = (h - bh) / 2
+        jonlib.draw_rectangle(bx, by, bw, bh, jonlib.Rgba.new(20u8, 10u8, 14u8, 220u8))
+        jonlib.draw_rectangle_lines(bx, by, bw, bh, jonlib.RED)
+        jonlib.draw_text("GAME OVER", bx + 44 * s, by + 12 * s, 8 * s, jonlib.RED)
+        jonlib.draw_text("PRESS R", bx + 52 * s, by + 28 * s, 8 * s, jonlib.RAYWHITE)
     }
 }

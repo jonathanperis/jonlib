@@ -59,13 +59,33 @@ pub struct LinuxEvent {
     pub b: f32
 }
 
+pub const EV_KEY_DOWN: u32 = 1u32
+pub const EV_KEY_UP: u32 = 2u32
+pub const EV_MOUSE_DOWN: u32 = 3u32
+pub const EV_MOUSE_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_WHEEL: u32 = 6u32
+pub const EV_RESIZE: u32 = 7u32
+pub const EV_CLOSE: u32 = 8u32
+
 /// Reports compile-time Linux backend libraries discovered via `__has_include`.
 @derive(Copy, Eq, Show)
 pub struct LinuxCapabilities {
     pub wayland: bool
+    pub x11: bool
     pub vulkan: bool
     pub pulse: bool
     pub alsa: bool
+}
+
+pub fn linux_mouse_button_from_code(code: u32) -> jonlib.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
 }
 
 pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
@@ -128,15 +148,20 @@ extern service LinuxSys {
     fn audio_destroy(handle: u64) = "jonlib_linux_audio_destroy"
     fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_linux_audio_push"
     fn audio_queued_frames(handle: u64) -> u32 = "jonlib_linux_audio_queued_frames"
+    fn audio_is_live(handle: u64) -> i32 = "jonlib_linux_audio_is_live"
     fn has_wayland() -> i32 = "jonlib_linux_has_wayland"
+    fn has_x11() -> i32 = "jonlib_linux_has_x11"
     fn has_vulkan() -> i32 = "jonlib_linux_has_vulkan"
     fn has_pulse() -> i32 = "jonlib_linux_has_pulse"
     fn has_alsa() -> i32 = "jonlib_linux_has_alsa"
+    fn window_backend(handle: u64) -> u32 = "jonlib_linux_window_backend"
+    fn vulkan_devices(handle: u64) -> u32 = "jonlib_linux_vulkan_devices"
 }
 
 pub fn probe_capabilities() -> LinuxCapabilities needs { LinuxSys } {
     LinuxCapabilities {
         wayland: LinuxSys.has_wayland() != 0,
+        x11: LinuxSys.has_x11() != 0,
         vulkan: LinuxSys.has_vulkan() != 0,
         pulse: LinuxSys.has_pulse() != 0,
         alsa: LinuxSys.has_alsa() != 0,

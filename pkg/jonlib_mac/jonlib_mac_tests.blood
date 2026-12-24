@@ -53,12 +53,17 @@ test "abi.C and abi.Metal declarations match jonlib_mac.h layouts" {
     let v_m = abi.Metal.metal_decl(Option<MetalVertex2D>.None)
     let cmd_m = abi.Metal.metal_decl(Option<MetalDrawCmd>.None)
     let uni_m = abi.Metal.metal_decl(Option<MetalUniforms>.None)
+    let v3_m = abi.Metal.metal_decl(Option<MetalVertex3D>.None)
+    let u3_m = abi.Metal.metal_decl(Option<MetalUniforms3D>.None)
     assert v_c.contains("MetalVertex2D") && v_c.contains("20")
     assert v_m.contains("MetalVertex2D") && v_m.contains("20")
     assert cmd_m.contains("MetalDrawCmd") && cmd_m.contains("16")
     assert uni_m.contains("MetalUniforms") && uni_m.contains("16")
+    assert v3_m.contains("MetalVertex3D") && v3_m.contains("36")
+    assert u3_m.contains("MetalUniforms3D") && u3_m.contains("112")
 }
 
+@target(os: "macos")
 test "Metal offscreen matches Headless.Software within 1 LSB on composite scene" {
     let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
         draw_parity_scene()
@@ -72,6 +77,7 @@ test "Metal offscreen matches Headless.Software within 1 LSB on composite scene"
     assert report.passed()
 }
 
+@target(os: "macos")
 test "Metal offscreen renders curved shapes matching Headless.Software" {
     let sw = provide { jonlib.Headless.Software(96u32, 48u32) } {
         draw_curved_scene()
@@ -89,6 +95,7 @@ test "Metal offscreen renders curved shapes matching Headless.Software" {
     assert report.mismatched <= 8u64
 }
 
+@target(os: "macos")
 test "Metal texture slotmap rejects stale handles and reuses slots safely" {
     provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
         jonlib.clear_background(jonlib.BLACK)
@@ -113,6 +120,7 @@ test "Metal texture slotmap rejects stale handles and reuses slots safely" {
     }
 }
 
+@target(os: "macos")
 test "Metal offscreen lifecycle cleans up cleanly across multiple frames and textures" {
     for _round in 0..3 {
         provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
@@ -228,6 +236,7 @@ priv fn build_minimal_ttf_for_parity() -> Vec<u8> {
     out
 }
 
+@target(os: "macos")
 test "TrueType atlas text matches between Headless.Software and Metal offscreen" {
     let ttf = build_minimal_ttf_for_parity()
     let cps: [u32; 1] = [65u32]
@@ -250,6 +259,7 @@ test "TrueType atlas text matches between Headless.Software and Metal offscreen"
     assert image.diff(sw, mtl, image.DiffOptions.within(1u8))?.passed()
 }
 
+@target(os: "macos")
 test "CoreAudio bridge composes with pkg/audio WAV codec and passes ring pull cleanly under ASan" {
     // Build a 48kHz stereo sine via jonlib.SoundClip, wrap as audio.Buffer, encode via pkg/audio.
     let sine = jonlib.SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.5f32)
@@ -311,12 +321,8 @@ priv fn draw_3d_parity_scene() needs { jonlib.Draw, jonlib.Draw3D } {
     jonlib.draw_rectangle(2, 2, 14, 6, jonlib.GOLD)
 }
 
-test "abi.Metal 3D layouts and offscreen Metal 3D depth occlusion match Headless.Software" {
-    let v3_m = abi.Metal.metal_decl(Option<MetalVertex3D>.None)
-    let u3_m = abi.Metal.metal_decl(Option<MetalUniforms3D>.None)
-    assert v3_m.contains("MetalVertex3D") && v3_m.contains("36")
-    assert u3_m.contains("MetalUniforms3D") && u3_m.contains("112")
-
+@target(os: "macos")
+test "offscreen Metal 3D depth occlusion matches Headless.Software" {
     let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
         draw_3d_parity_scene()
         jonlib.Headless.snapshot_image()

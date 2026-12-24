@@ -22,6 +22,7 @@ pub fn LinuxAudioState.destroy(move s: LinuxAudioState) needs { LinuxSys } {
 pub service jonlib_linux.AudioControl {
     fn pump_audio(frames: u64) -> u64
     fn queued_frames() -> u32
+    fn is_audio_live() -> bool
 }
 
 priv fn new_linux_audio_state(sample_rate: u32, headless: bool) -> Shared<Mutex<LinuxAudioState>> needs { LinuxSys } {
@@ -87,6 +88,11 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
     fn queued_frames() -> u32 {
         Shared.with_mutex(state) { s =>
             if s.handle != 0u64 { LinuxSys.audio_queued_frames(s.handle) } else { 0u32 }
+        }
+    }
+    fn is_audio_live() -> bool {
+        Shared.with_mutex(state) { s =>
+            s.handle != 0u64 && LinuxSys.audio_is_live(s.handle) != 0
         }
     }
 }

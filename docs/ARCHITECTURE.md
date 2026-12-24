@@ -76,5 +76,5 @@ examples/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) require ThinLTO and matching LLVM/LLD major versions (`brew install lld` when using Homebrew `clang 23`).
-- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims.
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `31,583` B raw / `14,114` B gzip at `--opt z` with zero imports).
+- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across macOS and Linux in `.github/workflows/ci.yml`).

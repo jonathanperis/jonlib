@@ -14,13 +14,15 @@ Package {
         linux: Link {
             c_sources: ["linux/jonlib_linux.c"]
             include_dirs: ["linux"]
-            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
             libs: [
                 "m",
                 "optional=wayland-client",
+                "optional=X11",
                 "optional=xkbcommon",
                 "optional=vulkan",
                 "optional=pulse-simple",
+                "optional=pulse",
                 "optional=asound",
             ]
         }
