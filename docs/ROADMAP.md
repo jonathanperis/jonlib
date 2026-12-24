@@ -27,10 +27,11 @@
 - Pure-Blood zero-alloc multi-voice stereo audio mixer (`audio.blood`, `caps: []`) + generational `SoundId`, RIFF/WAVE decoder, `service Audio`, and `Headless.Audio` test layer.
 - Thin CoreAudio `AudioQueue` output bridge in `pkg/jonlib_mac` (`audio_mac.blood`, composing on Blood's `pkg/audio` WAV codec) with `--asan` pull-callback & lifecycle coverage.
 
-## M4 — Focused 3D Core & Real Mini-Game Proof *(Next)*
-- `Camera3D`, basic perspective/ortho projections (via `pkg/math`), procedural meshes (cube, sphere, plane, grid, billboard), basic lighting shader.
-- Build one real playable mini-game inside `examples/` to prove ergonomics, zero-alloc frame budgets, and hot-path performance (`blood profile --prove` / `--static`).
+## M4 — Focused 3D Core & Real Mini-Game Proof *(Done)*
+- Pure-Blood 3D core (`render3d.blood`, `caps: []`): `Camera3D` (`look_at_rh`, `perspective_rh_zo`, `orthographic_rh_zo`), `@repr(C)` `Vertex3D` (36B), procedural meshes (cube, plane, sphere), grid, billboard, directional Lambertian + ambient lighting, `Batcher3D`, and 3D collision helpers.
+- ZO depth buffer + Sutherland-Hodgman near-plane clipping + perspective-correct rasterizer in `Headless.Software`, plus Metal 3D depth-tested pipeline & 3-slot staging ring buffers in `pkg/jonlib_mac` (`image.diff` parity & `--asan` verified).
+- Playable 3D+2D mini-game proof (`examples/star_runner/`) with headless deterministic simulation tests, audio SFX triggers, and `@budget(max_heap_allocs: 0)` frame step verification.
 
-## M5 — Portability (Linux & Wasm32)
+## M5 — Portability (Linux & Wasm32) *(Next)*
 - `pkg/jonlib_linux`: Wayland/X11 + Vulkan/wgpu + Pulse/ALSA.
 - `pkg/jonlib_web`: Wasm32 + WebGPU + WebAudio (install matching `lld` for ThinLTO release builds).

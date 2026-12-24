@@ -49,6 +49,36 @@ typedef struct JonlibUniforms {
 
 _Static_assert(sizeof(JonlibUniforms) == 16, "JonlibUniforms must be 16 bytes");
 
+typedef struct JonlibVertex3D {
+    float px;
+    float py;
+    float pz;
+    float nx;
+    float ny;
+    float nz;
+    float u;
+    float v;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+} JonlibVertex3D;
+
+_Static_assert(sizeof(JonlibVertex3D) == 36, "JonlibVertex3D must match jonlib.Vertex3D (36 bytes)");
+_Static_assert(_Alignof(JonlibVertex3D) == 4, "JonlibVertex3D alignment must be 4");
+
+typedef struct JonlibUniforms3D {
+    float mvp[16];
+    float light_dir[4];
+    float light_color[4];
+    float ambient;
+    float intensity;
+    float pad0;
+    float pad1;
+} JonlibUniforms3D;
+
+_Static_assert(sizeof(JonlibUniforms3D) == 112, "JonlibUniforms3D must be 112 bytes");
+
 typedef struct JonlibMacEvent {
     uint32_t kind;
     uint32_t code;
@@ -99,6 +129,16 @@ int32_t jonlib_mac_submit_batch(
     size_t index_count,
     const JonlibDrawCmd *cmds,
     size_t cmd_count
+);
+int32_t jonlib_mac_submit_batch_3d(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibUniforms3D *uniforms
 );
 int32_t jonlib_mac_end_frame(uint64_t handle);
 int32_t jonlib_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);

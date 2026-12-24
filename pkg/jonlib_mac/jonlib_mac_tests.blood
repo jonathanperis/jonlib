@@ -285,3 +285,50 @@ test "CoreAudio bridge composes with pkg/audio WAV codec and passes ring pull cl
         assert jonlib.unload_sound(sid)
     }
 }
+
+priv fn draw_3d_parity_scene() needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.SLATE)
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 6.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.0f32, 0.3f32, 1.0f32).normalize_or_zero(),
+        color: jonlib.WHITE,
+        ambient: 0.3f32,
+        intensity: 0.7f32,
+    })
+    // Far blue cube behind near red cube tests hardware depth buffer vs software depth buffer.
+    jonlib.draw_cube(math.Vec3.new(0.0f32, 0.0f32, -2.0f32), 3.0f32, 3.0f32, 1.0f32, jonlib.BLUE)
+    jonlib.draw_cube(math.Vec3.new(0.0f32, 0.0f32, 1.0f32), 1.4f32, 1.4f32, 1.0f32, jonlib.RED)
+    jonlib.end_mode_3d()
+    jonlib.draw_rectangle(2, 2, 14, 6, jonlib.GOLD)
+}
+
+test "abi.Metal 3D layouts and offscreen Metal 3D depth occlusion match Headless.Software" {
+    let v3_m = abi.Metal.metal_decl(Option<MetalVertex3D>.None)
+    let u3_m = abi.Metal.metal_decl(Option<MetalUniforms3D>.None)
+    assert v3_m.contains("MetalVertex3D") && v3_m.contains("36")
+    assert u3_m.contains("MetalUniforms3D") && u3_m.contains("112")
+
+    let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        draw_3d_parity_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
+        draw_3d_parity_scene()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let center = jonlib.image_get_pixel(mtl, 32u32, 24u32)
+    assert center.r > center.b
+    assert jonlib.image_get_pixel(mtl, 4u32, 4u32) == jonlib.GOLD
+    // Allow minor slanted 3D silhouette edge rounding differences.
+    let report = image.diff(sw, mtl, image.DiffOptions.within(2u8))?
+    assert report.mismatched <= 16u64
+}

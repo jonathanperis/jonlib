@@ -1,16 +1,24 @@
 namespace jonlib
 
-/// Pure-Blood RGBA8 framebuffer backing deterministic headless rendering and golden-frame tests.
+/// Pure-Blood RGBA8 framebuffer + ZO depth buffer backing deterministic headless rendering.
 pub struct Framebuffer {
     pub width: u32
     pub height: u32
     pub pixels: Vec<u8>
+    pub depth: Vec<f32>
 }
 
 pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer {
-    let total = width.to_u64() * height.to_u64() * 4u64
-    let pixels: Vec<u8> = Vec.filled(total, 0u8)
-    Framebuffer { width, height, pixels }
+    let pixel_count = width.to_u64() * height.to_u64()
+    let pixels: Vec<u8> = Vec.filled(pixel_count * 4u64, 0u8)
+    let depth: Vec<f32> = Vec.filled(pixel_count, 1.0f32)
+    Framebuffer { width, height, pixels, depth }
+}
+
+pub fn Framebuffer.clear_depth(mut fb: Framebuffer) {
+    for d in mut fb.depth {
+        d = 1.0f32
+    }
 }
 
 pub fn Framebuffer.to_image(fb: Framebuffer) -> image.Image {
@@ -26,6 +34,7 @@ pub fn Framebuffer.clear(mut fb: Framebuffer, c: Rgba) {
         fb.pixels[base + 2u64] = c.b
         fb.pixels[base + 3u64] = c.a
     }
+    fb.clear_depth()
 }
 
 priv fn blend_chan(src: u8, dst: u8, alpha: u64) -> u8 {
@@ -326,10 +335,11 @@ pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 {
     h
 }
 
-/// Explicit deterministic renderer bundling a framebuffer, zero-alloc batcher, and texture slotmap.
+/// Explicit deterministic renderer bundling a framebuffer, zero-alloc 2D/3D batchers, and texture slotmap.
 pub struct SoftwareRenderer {
     pub fb: Framebuffer
     pub batch: Batcher
+    pub batch3d: Batcher3D
     pub textures: TextureSlotMap
     pub draw_calls: u64
     pub total_vertices: u64
@@ -340,6 +350,7 @@ pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
     SoftwareRenderer {
         fb: Framebuffer.new(width, height),
         batch: Batcher.new(),
+        batch3d: Batcher3D.new(),
         textures: TextureSlotMap.new(),
         draw_calls: 0u64,
         total_vertices: 0u64,
@@ -349,6 +360,7 @@ pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
 
 pub fn SoftwareRenderer.clear(mut r: SoftwareRenderer, c: Rgba) {
     r.batch.clear()
+    r.batch3d.clear()
     r.draw_calls = 0u64
     r.total_vertices = 0u64
     r.total_indices = 0u64
@@ -361,6 +373,60 @@ pub fn SoftwareRenderer.begin_mode_2d(mut r: SoftwareRenderer, cam: Camera2D) {
 
 pub fn SoftwareRenderer.end_mode_2d(mut r: SoftwareRenderer) {
     r.batch.end_camera()
+}
+
+pub fn SoftwareRenderer.begin_mode_3d(mut r: SoftwareRenderer, cam: Camera3D) {
+    r.flush()
+    r.batch3d.begin_camera(cam)
+}
+
+pub fn SoftwareRenderer.end_mode_3d(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    r.batch3d.end_camera()
+}
+
+pub fn SoftwareRenderer.set_light_3d(mut r: SoftwareRenderer, light: DirLight) {
+    r.batch3d.set_light(light)
+}
+
+pub fn SoftwareRenderer.push_triangle_3d(
+    mut r: SoftwareRenderer,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    texture: TextureId,
+) {
+    r.batch3d.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn SoftwareRenderer.push_quad_3d(
+    mut r: SoftwareRenderer,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    v3: Vertex3D,
+    texture: TextureId,
+) {
+    r.batch3d.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn SoftwareRenderer.push_mesh_3d(
+    mut r: SoftwareRenderer,
+    mesh: Mesh3D,
+    transform: math.Mat4,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    r.batch3d.push_mesh(mesh, transform, texture, tint)
+}
+
+pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
+    if r.batch3d.is_empty() { return }
+    r.draw_calls = r.draw_calls + r.batch3d.command_count()
+    r.total_vertices = r.total_vertices + r.batch3d.vertex_count()
+    r.total_indices = r.total_indices + r.batch3d.index_count()
+    r.fb.rasterize_batch_3d(r.batch3d, r.textures)
+    r.batch3d.clear_geometry()
 }
 
 pub fn SoftwareRenderer.push_triangle(
@@ -394,6 +460,7 @@ pub fn SoftwareRenderer.push_mesh(
 }
 
 pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
+    r.flush_3d()
     if r.batch.is_empty() { return }
     r.draw_calls = r.draw_calls + r.batch.command_count()
     r.total_vertices = r.total_vertices + r.batch.vertex_count()
@@ -449,8 +516,8 @@ priv fn release_software_state(move s: Shared<Mutex<SoftwareRenderer>>) {
     Shared.release_mutex(move s)
 }
 
-/// Pure-Blood `Draw` provider backed by `SoftwareRenderer` for headless golden-frame testing.
-pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, jonlib.Headless.Control {
+/// Pure-Blood `Draw` + `Draw3D` provider backed by `SoftwareRenderer` for headless golden-frame testing.
+pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, Draw3D, jonlib.Headless.Control {
     let state: Shared<Mutex<SoftwareRenderer>> = new_software_state(width, height)
     defer release_software_state(move state)
     fn width() -> u32 { width }
@@ -475,6 +542,27 @@ pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, jonlib.Headle
     }
     fn flush() {
         Shared.with_mutex(state) { mut r => r.flush() }
+    }
+    fn begin_mode_3d(camera: Camera3D) {
+        Shared.with_mutex(state) { mut r => r.begin_mode_3d(camera) }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut r => r.end_mode_3d() }
+    }
+    fn set_light_3d(light: DirLight) {
+        Shared.with_mutex(state) { mut r => r.set_light_3d(light) }
+    }
+    fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_triangle_3d(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, v3: Vertex3D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_quad_3d(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba) {
+        Shared.with_mutex(state) { mut r => r.push_mesh_3d(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut r => r.flush_3d() }
     }
     fn load_texture_from_image(img: image.Image) -> TextureId {
         Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) }

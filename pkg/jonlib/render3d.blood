@@ -1,0 +1,907 @@
+namespace jonlib
+
+/// 36-byte tightly packed 3D vertex shared by the software rasterizer, Metal, and WGSL backends.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vertex3D {
+    pub pos: math.Vec3
+    pub normal: math.Vec3
+    pub uv: math.Vec2
+    pub color: Rgba
+}
+
+pub fn Vertex3D.new(pos: math.Vec3, normal: math.Vec3, uv: math.Vec2, color: Rgba) -> Vertex3D {
+    Vertex3D { pos, normal, uv, color }
+}
+
+pub fn Vertex3D.solid(pos: math.Vec3, normal: math.Vec3, color: Rgba) -> Vertex3D {
+    Vertex3D { pos, normal, uv: math.Vec2.ZERO, color }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Projection3D {
+    Perspective
+    Orthographic
+}
+
+/// Right-handed 3D camera composing on `math.Mat4.{look_at_rh, perspective_rh_zo, orthographic_rh_zo}`.
+/// Uses zero-to-one `[0, 1]` clip depth matching Metal, Vulkan, and WGSL.
+@derive(Copy, Eq)
+pub struct Camera3D {
+    pub position: math.Vec3
+    pub target: math.Vec3 = math.Vec3.ZERO
+    pub up: math.Vec3 = math.Vec3.Y
+    pub fovy: f32 = 45.0f32
+    pub projection: Projection3D = .Perspective
+    pub z_near: f32 = 0.1f32
+    pub z_far: f32 = 1000.0f32
+}
+
+pub fn Camera3D.view_matrix(cam: Camera3D) -> math.Mat4 {
+    math.Mat4.look_at_rh(cam.position, cam.target, cam.up)
+}
+
+pub fn Camera3D.projection_matrix(cam: Camera3D, aspect: f32) -> math.Mat4 {
+    let safe_aspect = if aspect <= 0.0001f32 { 1.0f32 } else { aspect }
+    let z_near = std.f32.max(cam.z_near, 0.001f32)
+    let z_far = std.f32.max(cam.z_far, z_near + 0.1f32)
+    match cam.projection {
+        .Perspective => math.Mat4.perspective_rh_zo(cam.fovy * DEG_TO_RAD, safe_aspect, z_near, z_far),
+        .Orthographic => {
+            let half_h = std.f32.max(cam.fovy * 0.5f32, 0.01f32)
+            let half_w = half_h * safe_aspect
+            math.Mat4.orthographic_rh_zo(-half_w, half_w, -half_h, half_h, z_near, z_far)
+        }
+    }
+}
+
+pub fn Camera3D.view_projection(cam: Camera3D, aspect: f32) -> math.Mat4 {
+    cam.projection_matrix(aspect).mul(cam.view_matrix())
+}
+
+pub fn Camera3D.world_to_screen(cam: Camera3D, pos: math.Vec3, width: u32, height: u32) -> Option<math.Vec3> {
+    if width == 0u32 || height == 0u32 { return .None }
+    let vp = cam.view_projection(width.to_f32() / height.to_f32())
+    let clip = vp.mul_vec4(pos.extend(1.0f32))
+    if clip.w <= 0.0001f32 { return .None }
+    let inv_w = 1.0f32 / clip.w
+    let ndc_x = clip.x * inv_w
+    let ndc_y = clip.y * inv_w
+    let ndc_z = clip.z * inv_w
+    .Some(math.Vec3.new(
+        (ndc_x + 1.0f32) * 0.5f32 * width.to_f32(),
+        (1.0f32 - ndc_y) * 0.5f32 * height.to_f32(),
+        ndc_z,
+    ))
+}
+
+pub fn get_world_to_screen_3d(pos: math.Vec3, cam: Camera3D, width: u32, height: u32) -> Option<math.Vec2> {
+    match cam.world_to_screen(pos, width, height) {
+        .Some(v) => .Some(math.Vec2.new(v.x, v.y)),
+        .None => .None,
+    }
+}
+
+/// Directional Lambertian light + ambient term. `dir` points from surface toward the light.
+@repr(C)
+@derive(Copy, Eq)
+pub struct DirLight {
+    pub dir: math.Vec3
+    pub color: Rgba = WHITE
+    pub ambient: f32 = 0.25f32
+    pub intensity: f32 = 0.85f32
+}
+
+pub fn DirLight.default() -> DirLight {
+    DirLight {
+        dir: math.Vec3.new(0.4f32, 0.8f32, 0.5f32).normalize_or_zero(),
+        color: WHITE,
+        ambient: 0.28f32,
+        intensity: 0.78f32,
+    }
+}
+
+pub fn DirLight.shade(light: DirLight, normal: math.Vec3, base: Rgba) -> Rgba {
+    let n = normal.normalize_or_zero()
+    let l = light.dir.normalize_or_zero()
+    let ndl = std.f32.max(n.dot(l), 0.0f32)
+    let factor = std.f32.clamp(light.ambient + light.intensity * ndl, 0.0f32, 1.0f32)
+    let lr = light.color.r.to_f32() / 255.0f32
+    let lg = light.color.g.to_f32() / 255.0f32
+    let lb = light.color.b.to_f32() / 255.0f32
+    let r = std.f32.clamp(base.r.to_f32() * lr * factor + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let g = std.f32.clamp(base.g.to_f32() * lg * factor + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let b = std.f32.clamp(base.b.to_f32() * lb * factor + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    Rgba { r, g, b, a: base.a }
+}
+
+/// Indexed triangle mesh in local object space.
+pub struct Mesh3D {
+    pub vertices: Vec<Vertex3D>
+    pub indices: Vec<u32>
+}
+
+priv fn push_face_quad(
+    mut verts: Vec<Vertex3D>,
+    mut idxs: Vec<u32>,
+    p0: math.Vec3,
+    p1: math.Vec3,
+    p2: math.Vec3,
+    p3: math.Vec3,
+    normal: math.Vec3,
+    c: Rgba,
+) {
+    let base = verts.len().to_u32()
+    verts.push(Vertex3D.new(p0, normal, math.Vec2.new(0.0f32, 0.0f32), c))
+    verts.push(Vertex3D.new(p1, normal, math.Vec2.new(1.0f32, 0.0f32), c))
+    verts.push(Vertex3D.new(p2, normal, math.Vec2.new(1.0f32, 1.0f32), c))
+    verts.push(Vertex3D.new(p3, normal, math.Vec2.new(0.0f32, 1.0f32), c))
+    idxs.push(base)
+    idxs.push(base + 1u32)
+    idxs.push(base + 2u32)
+    idxs.push(base)
+    idxs.push(base + 2u32)
+    idxs.push(base + 3u32)
+}
+
+pub fn gen_mesh_cube(w: f32, h: f32, d: f32, c: Rgba) -> Mesh3D {
+    let hx = w * 0.5f32
+    let hy = h * 0.5f32
+    let hz = d * 0.5f32
+    let verts: Vec<Vertex3D> = Vec.with_capacity(24u64)
+    let idxs: Vec<u32> = Vec.with_capacity(36u64)
+    // +Z front
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(-hx, -hy, hz), math.Vec3.new(hx, -hy, hz),
+        math.Vec3.new(hx, hy, hz), math.Vec3.new(-hx, hy, hz), math.Vec3.Z, c)
+    // -Z back
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(hx, -hy, -hz), math.Vec3.new(-hx, -hy, -hz),
+        math.Vec3.new(-hx, hy, -hz), math.Vec3.new(hx, hy, -hz), math.Vec3.NEG_Z, c)
+    // +X right
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(hx, -hy, hz), math.Vec3.new(hx, -hy, -hz),
+        math.Vec3.new(hx, hy, -hz), math.Vec3.new(hx, hy, hz), math.Vec3.X, c)
+    // -X left
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(-hx, -hy, -hz), math.Vec3.new(-hx, -hy, hz),
+        math.Vec3.new(-hx, hy, hz), math.Vec3.new(-hx, hy, -hz), math.Vec3.NEG_X, c)
+    // +Y top
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(-hx, hy, hz), math.Vec3.new(hx, hy, hz),
+        math.Vec3.new(hx, hy, -hz), math.Vec3.new(-hx, hy, -hz), math.Vec3.Y, c)
+    // -Y bottom
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(-hx, -hy, -hz), math.Vec3.new(hx, -hy, -hz),
+        math.Vec3.new(hx, -hy, hz), math.Vec3.new(-hx, -hy, hz), math.Vec3.NEG_Y, c)
+    Mesh3D { vertices: verts, indices: idxs }
+}
+
+pub fn gen_mesh_plane(w: f32, d: f32, c: Rgba) -> Mesh3D {
+    let hx = w * 0.5f32
+    let hz = d * 0.5f32
+    let verts: Vec<Vertex3D> = Vec.with_capacity(4u64)
+    let idxs: Vec<u32> = Vec.with_capacity(6u64)
+    push_face_quad(mut verts, mut idxs,
+        math.Vec3.new(-hx, 0.0f32, hz), math.Vec3.new(hx, 0.0f32, hz),
+        math.Vec3.new(hx, 0.0f32, -hz), math.Vec3.new(-hx, 0.0f32, -hz), math.Vec3.Y, c)
+    Mesh3D { vertices: verts, indices: idxs }
+}
+
+pub fn gen_mesh_sphere(radius: f32, rings: u32, slices: u32, c: Rgba) -> Mesh3D {
+    let r = std.f32.max(radius, 0.001f32)
+    let rg = std.num.clamp(rings, 3u32, 64u32)
+    let sl = std.num.clamp(slices, 4u32, 64u32)
+    let verts: Vec<Vertex3D> = Vec.with_capacity((rg + 1u32).to_u64() * (sl + 1u32).to_u64())
+    let idxs: Vec<u32> = Vec.with_capacity(rg.to_u64() * sl.to_u64() * 6u64)
+    for ri in 0..=rg {
+        let v = ri.to_f32() / rg.to_f32()
+        let phi = v * std.f32.PI
+        let sc_p = std.f32.sin_cos(phi)
+        let sin_p = sc_p.0
+        let cos_p = sc_p.1
+        for si in 0..=sl {
+            let u = si.to_f32() / sl.to_f32()
+            let theta = u * std.f32.TAU
+            let sc_t = std.f32.sin_cos(theta)
+            let nx = sin_p * sc_t.1
+            let ny = cos_p
+            let nz = sin_p * sc_t.0
+            let n = math.Vec3.new(nx, ny, nz)
+            verts.push(Vertex3D.new(n.scale(r), n, math.Vec2.new(u, v), c))
+        }
+    }
+    let row = sl + 1u32
+    for ri in 0..rg {
+        for si in 0..sl {
+            let a = ri * row + si
+            let b = a + 1u32
+            let d = (ri + 1u32) * row + si
+            let e = d + 1u32
+            idxs.push(a); idxs.push(d); idxs.push(b)
+            idxs.push(b); idxs.push(d); idxs.push(e)
+        }
+    }
+    Mesh3D { vertices: verts, indices: idxs }
+}
+
+/// Zero-allocation immediate-mode 3D batcher reusing pre-allocated buffers across frames.
+pub struct Batcher3D {
+    pub vertices: Vec<Vertex3D>
+    pub indices: Vec<u32>
+    pub commands: Vec<DrawCmd>
+    pub camera: Option<Camera3D> = .None
+    pub light: DirLight
+}
+
+pub fn Batcher3D.with_capacity(max_verts: u64, max_indices: u64, max_cmds: u64) -> Batcher3D {
+    let vertices: Vec<Vertex3D> = Vec.with_capacity(max_verts)
+    let indices: Vec<u32> = Vec.with_capacity(max_indices)
+    let commands: Vec<DrawCmd> = Vec.with_capacity(max_cmds)
+    Batcher3D { vertices, indices, commands, camera: .None, light: DirLight.default() }
+}
+
+pub fn Batcher3D.new() -> Batcher3D {
+    Batcher3D.with_capacity(4096u64, 6144u64, 256u64)
+}
+
+pub fn Batcher3D.clear(mut b: Batcher3D) {
+    b.vertices.clear()
+    b.indices.clear()
+    b.commands.clear()
+    b.camera = .None
+}
+
+pub fn Batcher3D.clear_geometry(mut b: Batcher3D) {
+    b.vertices.clear()
+    b.indices.clear()
+    b.commands.clear()
+}
+
+pub fn Batcher3D.begin_camera(mut b: Batcher3D, cam: Camera3D) {
+    b.camera = .Some(cam)
+}
+
+pub fn Batcher3D.end_camera(mut b: Batcher3D) {
+    b.camera = .None
+}
+
+pub fn Batcher3D.set_light(mut b: Batcher3D, light: DirLight) {
+    b.light = light
+}
+
+pub fn Batcher3D.vertex_count(b: Batcher3D) -> u64 { b.vertices.len() }
+pub fn Batcher3D.index_count(b: Batcher3D) -> u64 { b.indices.len() }
+pub fn Batcher3D.command_count(b: Batcher3D) -> u64 { b.commands.len() }
+pub fn Batcher3D.is_empty(b: Batcher3D) -> bool { b.indices.len() == 0u64 }
+
+priv fn append_cmd_3d(mut b: Batcher3D, texture: TextureId, added_indices: u32) {
+    if added_indices == 0u32 { return }
+    let cmd_len = b.commands.len()
+    if cmd_len > 0u64 {
+        let last_idx = cmd_len - 1u64
+        if b.commands[last_idx].texture == texture {
+            b.commands[last_idx].index_count = b.commands[last_idx].index_count + added_indices
+            return
+        }
+    }
+    let first = (b.indices.len() - added_indices.to_u64()).to_u32()
+    b.commands.push(DrawCmd { first_index: first, index_count: added_indices, texture })
+}
+
+pub fn Batcher3D.push_triangle(mut b: Batcher3D, v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
+    let base_u64 = b.vertices.len()
+    if base_u64 + 3u64 > 0xFFFFFFFFu64 { return }
+    let base = base_u64.to_u32()
+    b.vertices.push(v0)
+    b.vertices.push(v1)
+    b.vertices.push(v2)
+    b.indices.push(base)
+    b.indices.push(base + 1u32)
+    b.indices.push(base + 2u32)
+    append_cmd_3d(mut b, texture, 3u32)
+}
+
+pub fn Batcher3D.push_quad(
+    mut b: Batcher3D,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    v3: Vertex3D,
+    texture: TextureId,
+) {
+    let base_u64 = b.vertices.len()
+    if base_u64 + 4u64 > 0xFFFFFFFFu64 { return }
+    let base = base_u64.to_u32()
+    b.vertices.push(v0)
+    b.vertices.push(v1)
+    b.vertices.push(v2)
+    b.vertices.push(v3)
+    b.indices.push(base)
+    b.indices.push(base + 1u32)
+    b.indices.push(base + 2u32)
+    b.indices.push(base)
+    b.indices.push(base + 2u32)
+    b.indices.push(base + 3u32)
+    append_cmd_3d(mut b, texture, 6u32)
+}
+
+pub fn Batcher3D.push_mesh(
+    mut b: Batcher3D,
+    mesh: Mesh3D,
+    transform: math.Mat4,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    let v_len = mesh.vertices.len()
+    let i_len = mesh.indices.len()
+    if v_len == 0u64 || i_len < 3u64 || i_len % 3u64 != 0u64 { return }
+    let base_u64 = b.vertices.len()
+    if base_u64 + v_len > 0xFFFFFFFFu64 { return }
+    for k in 0..i_len {
+        if mesh.indices[k].to_u64() >= v_len { return }
+    }
+    let base = base_u64.to_u32()
+    for i in 0..v_len {
+        let v = mesh.vertices[i]
+        let p = transform.transform_point3(v.pos)
+        let n = transform.transform_vector3(v.normal).normalize_or_zero()
+        b.vertices.push(Vertex3D.new(p, n, v.uv, v.color.tint(tint)))
+    }
+    for k in 0..i_len {
+        b.indices.push(base + mesh.indices[k])
+    }
+    append_cmd_3d(mut b, texture, i_len.to_u32())
+}
+
+pub fn Batcher3D.push_cube(mut b: Batcher3D, center: math.Vec3, size: math.Vec3, c: Rgba) {
+    let hx = size.x * 0.5f32
+    let hy = size.y * 0.5f32
+    let hz = size.z * 0.5f32
+    let cx = center.x
+    let cy = center.y
+    let cz = center.z
+    // Emit directly without allocating a temporary Mesh3D.
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.Z, c),
+        TextureId.NONE,
+    )
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.NEG_Z, c),
+        TextureId.NONE,
+    )
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.X, c),
+        TextureId.NONE,
+    )
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.NEG_X, c),
+        TextureId.NONE,
+    )
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.Y, c),
+        TextureId.NONE,
+    )
+    b.push_quad(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.NEG_Y, c),
+        TextureId.NONE,
+    )
+}
+
+pub fn Batcher3D.push_plane(mut b: Batcher3D, center: math.Vec3, size: math.Vec2, c: Rgba) {
+    let hx = size.x * 0.5f32
+    let hz = size.y * 0.5f32
+    let y = center.y
+    b.push_quad(
+        Vertex3D.new(math.Vec3.new(center.x - hx, y, center.z + hz), math.Vec3.Y, math.Vec2.new(0.0f32, 0.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x + hx, y, center.z + hz), math.Vec3.Y, math.Vec2.new(1.0f32, 0.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x + hx, y, center.z - hz), math.Vec3.Y, math.Vec2.new(1.0f32, 1.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x - hx, y, center.z - hz), math.Vec3.Y, math.Vec2.new(0.0f32, 1.0f32), c),
+        TextureId.NONE,
+    )
+}
+
+pub fn Batcher3D.push_sphere(mut b: Batcher3D, center: math.Vec3, radius: f32, rings: u32, slices: u32, c: Rgba) {
+    let r = std.f32.max(radius, 0.001f32)
+    let rg = std.num.clamp(rings, 3u32, 32u32)
+    let sl = std.num.clamp(slices, 4u32, 32u32)
+    for ri in 0..rg {
+        let v0 = ri.to_f32() / rg.to_f32()
+        let v1 = (ri + 1u32).to_f32() / rg.to_f32()
+        let sc_p0 = std.f32.sin_cos(v0 * std.f32.PI)
+        let sc_p1 = std.f32.sin_cos(v1 * std.f32.PI)
+        for si in 0..sl {
+            let u0 = si.to_f32() / sl.to_f32()
+            let u1 = (si + 1u32).to_f32() / sl.to_f32()
+            let sc_t0 = std.f32.sin_cos(u0 * std.f32.TAU)
+            let sc_t1 = std.f32.sin_cos(u1 * std.f32.TAU)
+            let n00 = math.Vec3.new(sc_p0.0 * sc_t0.1, sc_p0.1, sc_p0.0 * sc_t0.0)
+            let n10 = math.Vec3.new(sc_p0.0 * sc_t1.1, sc_p0.1, sc_p0.0 * sc_t1.0)
+            let n11 = math.Vec3.new(sc_p1.0 * sc_t1.1, sc_p1.1, sc_p1.0 * sc_t1.0)
+            let n01 = math.Vec3.new(sc_p1.0 * sc_t0.1, sc_p1.1, sc_p1.0 * sc_t0.0)
+            b.push_quad(
+                Vertex3D.new(center.add(n00.scale(r)), n00, math.Vec2.new(u0, v0), c),
+                Vertex3D.new(center.add(n01.scale(r)), n01, math.Vec2.new(u0, v1), c),
+                Vertex3D.new(center.add(n11.scale(r)), n11, math.Vec2.new(u1, v1), c),
+                Vertex3D.new(center.add(n10.scale(r)), n10, math.Vec2.new(u1, v0), c),
+                TextureId.NONE,
+            )
+        }
+    }
+}
+
+pub fn Batcher3D.push_grid(mut b: Batcher3D, slices: u32, spacing: f32, y: f32, c: Rgba) {
+    let half = (slices.to_f32() * spacing) * 0.5f32
+    let hw = std.f32.max(spacing * 0.025f32, 0.015f32)
+    let count = slices.to_i32()
+    let i = -count / 2
+    let end = count / 2
+    while i <= end {
+        let offset = i.to_f32() * spacing
+        b.push_plane(math.Vec3.new(offset, y, 0.0f32), math.Vec2.new(hw * 2.0f32, half * 2.0f32), c)
+        b.push_plane(math.Vec3.new(0.0f32, y, offset), math.Vec2.new(half * 2.0f32, hw * 2.0f32), c)
+        i += 1
+    }
+}
+
+pub fn Batcher3D.push_billboard(
+    mut b: Batcher3D,
+    cam: Camera3D,
+    tex: TextureId,
+    pos: math.Vec3,
+    size: math.Vec2,
+    tint: Rgba,
+) {
+    let forward = cam.target.sub(cam.position).normalize_or_zero()
+    let right = forward.cross(cam.up).normalize_or_zero()
+    let up = right.cross(forward).normalize_or_zero()
+    let hr = right.scale(size.x * 0.5f32)
+    let hu = up.scale(size.y * 0.5f32)
+    let n = forward.neg()
+    b.push_quad(
+        Vertex3D.new(pos.sub(hr).sub(hu), n, math.Vec2.new(0.0f32, 1.0f32), tint),
+        Vertex3D.new(pos.add(hr).sub(hu), n, math.Vec2.new(1.0f32, 1.0f32), tint),
+        Vertex3D.new(pos.add(hr).add(hu), n, math.Vec2.new(1.0f32, 0.0f32), tint),
+        Vertex3D.new(pos.sub(hr).add(hu), n, math.Vec2.new(0.0f32, 0.0f32), tint),
+        tex,
+    )
+}
+
+@derive(Copy)
+priv struct ClipVert {
+    clip: math.Vec4
+    uv: math.Vec2
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+priv fn lerp_clip(a: ClipVert, b: ClipVert, t: f32) -> ClipVert {
+    ClipVert {
+        clip: math.Vec4.lerp(a.clip, b.clip, t),
+        uv: math.Vec2.lerp(a.uv, b.uv, t),
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+priv fn clip_poly_plane(
+    in_verts: [ClipVert; 6],
+    in_count: u64,
+    use_z_plane: bool,
+) -> ([ClipVert; 6], u64) {
+    let empty = ClipVert { clip: math.Vec4.ZERO, uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
+    let out: [ClipVert; 6] = [empty; 6]
+    let out_count: u64 = 0u64
+    if in_count == 0u64 { return (out, 0u64) }
+    for i in 0..in_count {
+        let a = in_verts[i]
+        let b = in_verts[(i + 1u64) % in_count]
+        let da = if use_z_plane { a.clip.z } else { a.clip.w - 0.001f32 }
+        let db = if use_z_plane { b.clip.z } else { b.clip.w - 0.001f32 }
+        let a_in = da >= 0.0f32
+        let b_in = db >= 0.0f32
+        if a_in && b_in {
+            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+        } else if a_in && !b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_clip(a, b, t); out_count += 1u64 }
+        } else if !a_in && b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_clip(a, b, t); out_count += 1u64 }
+            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+        }
+    }
+    (out, out_count)
+}
+
+@derive(Copy)
+priv struct ScreenVert3D {
+    sx: f32
+    sy: f32
+    sz: f32
+    inv_w: f32
+    uv: math.Vec2
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+priv fn project_clip_vert(cv: ClipVert, fw: f32, fh: f32) -> ScreenVert3D {
+    let inv_w = 1.0f32 / cv.clip.w
+    ScreenVert3D {
+        sx: (cv.clip.x * inv_w + 1.0f32) * 0.5f32 * fw,
+        sy: (1.0f32 - cv.clip.y * inv_w) * 0.5f32 * fh,
+        sz: cv.clip.z * inv_w,
+        inv_w,
+        uv: cv.uv,
+        r: cv.r,
+        g: cv.g,
+        b: cv.b,
+        a: cv.a,
+    }
+}
+
+priv fn edge_2d(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+priv fn rasterize_screen_tri_3d(
+    mut fb: Framebuffer,
+    v0: ScreenVert3D,
+    v1: ScreenVert3D,
+    v2: ScreenVert3D,
+    textures: TextureSlotMap,
+    tex_id: TextureId,
+) {
+    let a = v0
+    let b = v1
+    let c = v2
+    let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
+    if std.f32.abs(area) < 0.000001f32 { return }
+    if area < 0.0f32 {
+        let tmp = b
+        b = c
+        c = tmp
+        area = -area
+    }
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let min_xf = std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx)))
+    let max_xf = std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx)))
+    let min_yf = std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy)))
+    let max_yf = std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy)))
+    if max_xf <= 0.0f32 || max_yf <= 0.0f32 || min_xf >= fw || min_yf >= fh { return }
+
+    let x0 = std.f32.clamp(min_xf, 0.0f32, fw).to_i32()
+    let x1 = std.f32.clamp(max_xf, 0.0f32, fw).to_i32()
+    let y0 = std.f32.clamp(min_yf, 0.0f32, fh).to_i32()
+    let y1 = std.f32.clamp(max_yf, 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let tl0 = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
+    let tl1 = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
+    let tl2 = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
+    let inv_area = 1.0f32 / area
+    let textured = !tex_id.is_none()
+    let w_u64 = fb.width.to_u64()
+
+    let y = y0
+    while y < y1 {
+        let py = y.to_f32() + 0.5f32
+        let row_base = y.to_u64() * w_u64
+        let x = x0
+        while x < x1 {
+            let px = x.to_f32() + 0.5f32
+            let w0 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
+            let w1 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
+            let w2 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
+            let in0 = w0 > 0.0f32 || (w0 == 0.0f32 && tl0)
+            let in1 = w1 > 0.0f32 || (w1 == 0.0f32 && tl1)
+            let in2 = w2 > 0.0f32 || (w2 == 0.0f32 && tl2)
+            if in0 && in1 && in2 {
+                let b0 = w0 * inv_area
+                let b1 = w1 * inv_area
+                let b2 = w2 * inv_area
+                let z = a.sz * b0 + b.sz * b1 + c.sz * b2
+                let d_idx = row_base + x.to_u64()
+                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                    let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
+                    if denom > 0.000000001f32 {
+                        let inv_d = 1.0f32 / denom
+                        let pc0 = a.inv_w * b0 * inv_d
+                        let pc1 = b.inv_w * b1 * inv_d
+                        let pc2 = c.inv_w * b2 * inv_d
+                        let vr = std.f32.clamp(a.r * pc0 + b.r * pc1 + c.r * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        let vg = std.f32.clamp(a.g * pc0 + b.g * pc1 + c.g * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        let vb = std.f32.clamp(a.b * pc0 + b.b * pc1 + c.b * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        let va = std.f32.clamp(a.a * pc0 + b.a * pc1 + c.a * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        let vert_col = Rgba { r: vr, g: vg, b: vb, a: va }
+                        let final_col = if textured {
+                            let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
+                            let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
+                            textures.sample_nearest(tex_id, u, v).tint(vert_col)
+                        } else {
+                            vert_col
+                        }
+                        if final_col.a > 0u8 {
+                            fb.depth[d_idx] = z
+                            fb.set_pixel(x, y, final_col)
+                        }
+                    }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+priv fn to_clip_vert(v: Vertex3D, vp: math.Mat4, light: DirLight) -> ClipVert {
+    let lit = light.shade(v.normal, v.color)
+    ClipVert {
+        clip: vp.mul_vec4(v.pos.extend(1.0f32)),
+        uv: v.uv,
+        r: lit.r.to_f32(),
+        g: lit.g.to_f32(),
+        b: lit.b.to_f32(),
+        a: lit.a.to_f32(),
+    }
+}
+
+/// Depth-buffered 3D triangle rasterizer with near-plane clipping and perspective-correct interpolation.
+pub fn Framebuffer.rasterize_triangle_3d(
+    mut fb: Framebuffer,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    vp: math.Mat4,
+    light: DirLight,
+    textures: TextureSlotMap,
+    tex_id: TextureId,
+) {
+    if !v0.pos.is_finite() || !v1.pos.is_finite() || !v2.pos.is_finite() { return }
+    let empty = ClipVert { clip: math.Vec4.ZERO, uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
+    let poly: [ClipVert; 6] = [
+        to_clip_vert(v0, vp, light),
+        to_clip_vert(v1, vp, light),
+        to_clip_vert(v2, vp, light),
+        empty, empty, empty,
+    ]
+    let c1 = clip_poly_plane(poly, 3u64, false)
+    if c1.1 < 3u64 { return }
+    let c2 = clip_poly_plane(c1.0, c1.1, true)
+    if c2.1 < 3u64 { return }
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let p0 = project_clip_vert(c2.0[0u64], fw, fh)
+    for i in 1u64..(c2.1 - 1u64) {
+        let p1 = project_clip_vert(c2.0[i], fw, fh)
+        let p2 = project_clip_vert(c2.0[i + 1u64], fw, fh)
+        rasterize_screen_tri_3d(mut fb, p0, p1, p2, textures, tex_id)
+    }
+}
+
+/// Zero-allocation depth-buffered software rasterization of every `DrawCmd` in a `Batcher3D`.
+pub fn Framebuffer.rasterize_batch_3d(mut fb: Framebuffer, batch: Batcher3D, textures: TextureSlotMap) {
+    let .Some(cam) = batch.camera else { return }
+    if fb.width == 0u32 || fb.height == 0u32 { return }
+    let vp = cam.view_projection(fb.width.to_f32() / fb.height.to_f32())
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let start = cmd.first_index.to_u64()
+        let end = start + cmd.index_count.to_u64()
+        let idx = start
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                fb.rasterize_triangle_3d(
+                    batch.vertices[i0],
+                    batch.vertices[i1],
+                    batch.vertices[i2],
+                    vp,
+                    batch.light,
+                    textures,
+                    cmd.texture,
+                )
+            }
+            idx += 3u64
+        }
+    }
+}
+
+/// Immediate-mode 3D drawing contract implemented by `Headless.Software` and GPU backends.
+pub service Draw3D {
+    fn begin_mode_3d(camera: Camera3D)
+    fn end_mode_3d()
+    fn set_light_3d(light: DirLight)
+    fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId)
+    fn push_quad_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, v3: Vertex3D, texture: TextureId)
+    fn push_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba)
+    fn flush_3d()
+}
+
+pub fn begin_mode_3d(camera: Camera3D) needs { Draw3D } { Draw3D.begin_mode_3d(camera) }
+pub fn end_mode_3d() needs { Draw3D } { Draw3D.end_mode_3d() }
+pub fn set_light_3d(light: DirLight) needs { Draw3D } { Draw3D.set_light_3d(light) }
+pub fn flush_draw_3d() needs { Draw3D } { Draw3D.flush_3d() }
+
+pub fn draw_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba) needs { Draw3D } {
+    Draw3D.push_mesh_3d(mesh, transform, texture, tint)
+}
+
+pub fn draw_cube(center: math.Vec3, width: f32, height: f32, length: f32, c: Rgba) needs { Draw3D } {
+    let hx = width * 0.5f32
+    let hy = height * 0.5f32
+    let hz = length * 0.5f32
+    let cx = center.x
+    let cy = center.y
+    let cz = center.z
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.Z, c),
+        TextureId.NONE,
+    )
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.NEG_Z, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.NEG_Z, c),
+        TextureId.NONE,
+    )
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.X, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.X, c),
+        TextureId.NONE,
+    )
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.NEG_X, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.NEG_X, c),
+        TextureId.NONE,
+    )
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz + hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz + hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy + hy, cz - hz), math.Vec3.Y, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy + hy, cz - hz), math.Vec3.Y, c),
+        TextureId.NONE,
+    )
+    Draw3D.push_quad_3d(
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz - hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz - hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx + hx, cy - hy, cz + hz), math.Vec3.NEG_Y, c),
+        Vertex3D.solid(math.Vec3.new(cx - hx, cy - hy, cz + hz), math.Vec3.NEG_Y, c),
+        TextureId.NONE,
+    )
+}
+
+pub fn draw_plane(center: math.Vec3, size: math.Vec2, c: Rgba) needs { Draw3D } {
+    let hx = size.x * 0.5f32
+    let hz = size.y * 0.5f32
+    let y = center.y
+    Draw3D.push_quad_3d(
+        Vertex3D.new(math.Vec3.new(center.x - hx, y, center.z + hz), math.Vec3.Y, math.Vec2.new(0.0f32, 0.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x + hx, y, center.z + hz), math.Vec3.Y, math.Vec2.new(1.0f32, 0.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x + hx, y, center.z - hz), math.Vec3.Y, math.Vec2.new(1.0f32, 1.0f32), c),
+        Vertex3D.new(math.Vec3.new(center.x - hx, y, center.z - hz), math.Vec3.Y, math.Vec2.new(0.0f32, 1.0f32), c),
+        TextureId.NONE,
+    )
+}
+
+pub fn draw_sphere(center: math.Vec3, radius: f32, rings: u32, slices: u32, c: Rgba) needs { Draw3D } {
+    let r = std.f32.max(radius, 0.001f32)
+    let rg = std.num.clamp(rings, 3u32, 32u32)
+    let sl = std.num.clamp(slices, 4u32, 32u32)
+    for ri in 0..rg {
+        let v0 = ri.to_f32() / rg.to_f32()
+        let v1 = (ri + 1u32).to_f32() / rg.to_f32()
+        let sc_p0 = std.f32.sin_cos(v0 * std.f32.PI)
+        let sc_p1 = std.f32.sin_cos(v1 * std.f32.PI)
+        for si in 0..sl {
+            let u0 = si.to_f32() / sl.to_f32()
+            let u1 = (si + 1u32).to_f32() / sl.to_f32()
+            let sc_t0 = std.f32.sin_cos(u0 * std.f32.TAU)
+            let sc_t1 = std.f32.sin_cos(u1 * std.f32.TAU)
+            let n00 = math.Vec3.new(sc_p0.0 * sc_t0.1, sc_p0.1, sc_p0.0 * sc_t0.0)
+            let n10 = math.Vec3.new(sc_p0.0 * sc_t1.1, sc_p0.1, sc_p0.0 * sc_t1.0)
+            let n11 = math.Vec3.new(sc_p1.0 * sc_t1.1, sc_p1.1, sc_p1.0 * sc_t1.0)
+            let n01 = math.Vec3.new(sc_p1.0 * sc_t0.1, sc_p1.1, sc_p1.0 * sc_t0.0)
+            Draw3D.push_quad_3d(
+                Vertex3D.new(center.add(n00.scale(r)), n00, math.Vec2.new(u0, v0), c),
+                Vertex3D.new(center.add(n01.scale(r)), n01, math.Vec2.new(u0, v1), c),
+                Vertex3D.new(center.add(n11.scale(r)), n11, math.Vec2.new(u1, v1), c),
+                Vertex3D.new(center.add(n10.scale(r)), n10, math.Vec2.new(u1, v0), c),
+                TextureId.NONE,
+            )
+        }
+    }
+}
+
+pub fn draw_grid(slices: u32, spacing: f32, c: Rgba) needs { Draw3D } {
+    let half = (slices.to_f32() * spacing) * 0.5f32
+    let hw = std.f32.max(spacing * 0.025f32, 0.015f32)
+    let count = slices.to_i32()
+    let i = -count / 2
+    let end = count / 2
+    while i <= end {
+        let offset = i.to_f32() * spacing
+        draw_plane(math.Vec3.new(offset, 0.0f32, 0.0f32), math.Vec2.new(hw * 2.0f32, half * 2.0f32), c)
+        draw_plane(math.Vec3.new(0.0f32, 0.0f32, offset), math.Vec2.new(half * 2.0f32, hw * 2.0f32), c)
+        i += 1
+    }
+}
+
+pub fn draw_billboard_3d(
+    cam: Camera3D,
+    tex: TextureId,
+    pos: math.Vec3,
+    size: math.Vec2,
+    tint: Rgba,
+) needs { Draw3D } {
+    let forward = cam.target.sub(cam.position).normalize_or_zero()
+    let right = forward.cross(cam.up).normalize_or_zero()
+    let up = right.cross(forward).normalize_or_zero()
+    let hr = right.scale(size.x * 0.5f32)
+    let hu = up.scale(size.y * 0.5f32)
+    let n = forward.neg()
+    Draw3D.push_quad_3d(
+        Vertex3D.new(pos.sub(hr).sub(hu), n, math.Vec2.new(0.0f32, 1.0f32), tint),
+        Vertex3D.new(pos.add(hr).sub(hu), n, math.Vec2.new(1.0f32, 1.0f32), tint),
+        Vertex3D.new(pos.add(hr).add(hu), n, math.Vec2.new(1.0f32, 0.0f32), tint),
+        Vertex3D.new(pos.sub(hr).add(hu), n, math.Vec2.new(0.0f32, 0.0f32), tint),
+        tex,
+    )
+}
+
+pub fn check_collision_spheres(c1: math.Vec3, r1: f32, c2: math.Vec3, r2: f32) -> bool {
+    if r1 < 0.0f32 || r2 < 0.0f32 { return false }
+    let r = r1 + r2
+    c1.distance_sq(c2) <= r * r
+}
+
+pub fn check_collision_boxes(a: math.Aabb, b: math.Aabb) -> bool {
+    a.intersects(b)
+}
+
+pub fn check_collision_box_sphere(box: math.Aabb, center: math.Vec3, radius: f32) -> bool {
+    if radius < 0.0f32 || box.is_empty() { return false }
+    let cx = std.f32.clamp(center.x, box.min.x, box.max.x)
+    let cy = std.f32.clamp(center.y, box.min.y, box.max.y)
+    let cz = std.f32.clamp(center.z, box.min.z, box.max.z)
+    let dx = center.x - cx
+    let dy = center.y - cy
+    let dz = center.z - cz
+    dx * dx + dy * dy + dz * dz <= radius * radius
+}

@@ -7,6 +7,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <stddef.h>
@@ -18,6 +19,7 @@
 
 #define JONLIB_EV_CAP 512u
 #define JONLIB_TEX_INIT_CAP 32u
+#define JONLIB_RING_SLOTS 3
 
 static const char *const kJonlibMetalShaderSource =
     "#include <metal_stdlib>\n"
@@ -41,6 +43,31 @@ static const char *const kJonlibMetalShaderSource =
     "    float pad1;\n"
     "};\n"
     "\n"
+    "struct JonlibVertex3D {\n"
+    "    float px;\n"
+    "    float py;\n"
+    "    float pz;\n"
+    "    float nx;\n"
+    "    float ny;\n"
+    "    float nz;\n"
+    "    float u;\n"
+    "    float v;\n"
+    "    uchar r;\n"
+    "    uchar g;\n"
+    "    uchar b;\n"
+    "    uchar a;\n"
+    "};\n"
+    "\n"
+    "struct JonlibUniforms3D {\n"
+    "    float mvp[16];\n"
+    "    float4 light_dir;\n"
+    "    float4 light_color;\n"
+    "    float ambient;\n"
+    "    float intensity;\n"
+    "    float pad0;\n"
+    "    float pad1;\n"
+    "};\n"
+    "\n"
     "struct Varyings {\n"
     "    float4 position [[position]];\n"
     "    float2 uv;\n"
@@ -59,6 +86,34 @@ static const char *const kJonlibMetalShaderSource =
     "    out.position = float4(nx, ny, 0.0f, 1.0f);\n"
     "    out.uv = float2(v.u, v.v);\n"
     "    out.color = float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "vertex Varyings jonlib_vs_3d(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4x4 mvp = float4x4(\n"
+    "        float4(u.mvp[0], u.mvp[1], u.mvp[2], u.mvp[3]),\n"
+    "        float4(u.mvp[4], u.mvp[5], u.mvp[6], u.mvp[7]),\n"
+    "        float4(u.mvp[8], u.mvp[9], u.mvp[10], u.mvp[11]),\n"
+    "        float4(u.mvp[12], u.mvp[13], u.mvp[14], u.mvp[15])\n"
+    "    );\n"
+    "    Varyings out;\n"
+    "    out.position = mvp * float4(v.px, v.py, v.pz, 1.0f);\n"
+    "    out.uv = float2(v.u, v.v);\n"
+    "    float3 n = float3(v.nx, v.ny, v.nz);\n"
+    "    float nlen = length(n);\n"
+    "    float3 nn = (nlen > 1e-8f) ? (n / nlen) : float3(0.0f);\n"
+    "    float3 ldir = u.light_dir.xyz;\n"
+    "    float llen = length(ldir);\n"
+    "    float3 ln = (llen > 1e-8f) ? (ldir / llen) : float3(0.0f);\n"
+    "    float ndl = max(dot(nn, ln), 0.0f);\n"
+    "    float factor = clamp(u.ambient + u.intensity * ndl, 0.0f, 1.0f);\n"
+    "    float3 base_rgb = float3(float(v.r), float(v.g), float(v.b)) * (1.0f / 255.0f);\n"
+    "    out.color = float4(clamp(base_rgb * u.light_color.xyz * factor, 0.0f, 1.0f), float(v.a) * (1.0f / 255.0f));\n"
     "    return out;\n"
     "}\n"
     "\n"
@@ -153,10 +208,17 @@ typedef struct JonlibTexSlot {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipeline;
+    id<MTLRenderPipelineState> pipeline3d;
+    id<MTLDepthStencilState> depthState2d;
+    id<MTLDepthStencilState> depthState3d;
     id<MTLTexture> whiteTex;
     id<MTLTexture> offscreenTex;
+    id<MTLTexture> depthTex;
     id<MTLCommandBuffer> currentCmdBuf;
+    id<MTLCommandBuffer> lastSubmittedCmdBuf;
     id<CAMetalDrawable> currentDrawable;
+    dispatch_semaphore_t frameSem;
+    uint32_t ringIndex;
 
     NSWindow *window;
     NSView *metalView;
@@ -165,17 +227,27 @@ typedef struct JonlibTexSlot {
     BOOL offscreen;
     BOOL frameOpen;
     BOOL pendingClear;
+    BOOL pendingDepthClear;
     BOOL hasSubmitted;
+    BOOL semAcquired;
     uint32_t width;
     uint32_t height;
     float scale;
     MTLClearColor clearColor;
     NSEventModifierFlags prevMods;
 
-    id<MTLBuffer> vbuf;
-    size_t vbufCap;
-    id<MTLBuffer> ibuf;
-    size_t ibufCap;
+    id<MTLBuffer> vbuf[JONLIB_RING_SLOTS];
+    size_t vbufCap[JONLIB_RING_SLOTS];
+    size_t vbufOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> ibuf[JONLIB_RING_SLOTS];
+    size_t ibufCap[JONLIB_RING_SLOTS];
+    size_t ibufOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> vbuf3d[JONLIB_RING_SLOTS];
+    size_t vbuf3dCap[JONLIB_RING_SLOTS];
+    size_t vbuf3dOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> ibuf3d[JONLIB_RING_SLOTS];
+    size_t ibuf3dCap[JONLIB_RING_SLOTS];
+    size_t ibuf3dOff[JONLIB_RING_SLOTS];
 
     JonlibTexSlot *texSlots;
     size_t texLen;
@@ -431,6 +503,7 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
     MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
     desc.vertexFunction = vs;
     desc.fragmentFunction = fs;
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
     att.pixelFormat = colorFormat;
     att.blendingEnabled = YES;
@@ -444,6 +517,42 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
 
     id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
     if (pso == nil) {
+        return NO;
+    }
+
+    id<MTLFunction> vs3d = [lib newFunctionWithName:@"jonlib_vs_3d"];
+    if (vs3d == nil) {
+        return NO;
+    }
+    MTLRenderPipelineDescriptor *desc3d = [[MTLRenderPipelineDescriptor alloc] init];
+    desc3d.vertexFunction = vs3d;
+    desc3d.fragmentFunction = fs;
+    desc3d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    MTLRenderPipelineColorAttachmentDescriptor *att3d = desc3d.colorAttachments[0];
+    att3d.pixelFormat = colorFormat;
+    att3d.blendingEnabled = YES;
+    att3d.rgbBlendOperation = MTLBlendOperationAdd;
+    att3d.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    att3d.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    att3d.alphaBlendOperation = MTLBlendOperationAdd;
+    att3d.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    att3d.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+
+    id<MTLRenderPipelineState> pso3d = [dev newRenderPipelineStateWithDescriptor:desc3d error:&err];
+    if (pso3d == nil) {
+        return NO;
+    }
+
+    MTLDepthStencilDescriptor *ds2 = [[MTLDepthStencilDescriptor alloc] init];
+    ds2.depthCompareFunction = MTLCompareFunctionAlways;
+    ds2.depthWriteEnabled = NO;
+    id<MTLDepthStencilState> dss2 = [dev newDepthStencilStateWithDescriptor:ds2];
+
+    MTLDepthStencilDescriptor *ds3 = [[MTLDepthStencilDescriptor alloc] init];
+    ds3.depthCompareFunction = MTLCompareFunctionLess;
+    ds3.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> dss3 = [dev newDepthStencilStateWithDescriptor:ds3];
+    if (dss2 == nil || dss3 == nil) {
         return NO;
     }
 
@@ -463,7 +572,12 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
     ctx->device = dev;
     ctx->queue = q;
     ctx->pipeline = pso;
+    ctx->pipeline3d = pso3d;
+    ctx->depthState2d = dss2;
+    ctx->depthState3d = dss3;
     ctx->whiteTex = wt;
+    ctx->frameSem = dispatch_semaphore_create(JONLIB_RING_SLOTS);
+    ctx->ringIndex = 0u;
     ctx->clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
     ctx->texCap = JONLIB_TEX_INIT_CAP;
     ctx->texSlots = calloc(ctx->texCap, sizeof(JonlibTexSlot));
@@ -496,9 +610,31 @@ static id<MTLTexture> active_target_texture(JonlibMacCtx *ctx) {
     return ctx->currentDrawable != nil ? ctx->currentDrawable.texture : nil;
 }
 
+static id<MTLTexture> ensure_depth_texture(JonlibMacCtx *ctx, id<MTLTexture> target) {
+    if (target == nil) {
+        return nil;
+    }
+    if (ctx->depthTex != nil &&
+        ctx->depthTex.width == target.width &&
+        ctx->depthTex.height == target.height) {
+        return ctx->depthTex;
+    }
+    MTLTextureDescriptor *dd =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                         width:target.width
+                                                        height:target.height
+                                                     mipmapped:NO];
+    dd.storageMode = MTLStorageModePrivate;
+    dd.usage = MTLTextureUsageRenderTarget;
+    ctx->depthTex = [ctx->device newTextureWithDescriptor:dd];
+    ctx->pendingDepthClear = YES;
+    return ctx->depthTex;
+}
+
 static void encode_empty_clear(JonlibMacCtx *ctx) {
     id<MTLTexture> target = active_target_texture(ctx);
-    if (target == nil) {
+    id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+    if (target == nil || depth == nil) {
         return;
     }
     if (ctx->currentCmdBuf == nil) {
@@ -509,9 +645,14 @@ static void encode_empty_clear(JonlibMacCtx *ctx) {
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = ctx->clearColor;
+    rp.depthAttachment.texture = depth;
+    rp.depthAttachment.loadAction = MTLLoadActionClear;
+    rp.depthAttachment.storeAction = MTLStoreActionStore;
+    rp.depthAttachment.clearDepth = 1.0;
     id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
     [enc endEncoding];
     ctx->pendingClear = NO;
+    ctx->pendingDepthClear = NO;
     ctx->hasSubmitted = YES;
 }
 
@@ -612,6 +753,14 @@ void jonlib_mac_destroy(uint64_t handle) {
             [ctx->currentCmdBuf waitUntilCompleted];
             ctx->currentCmdBuf = nil;
         }
+        if (ctx->lastSubmittedCmdBuf != nil) {
+            [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+            ctx->lastSubmittedCmdBuf = nil;
+        }
+        if (ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_signal(ctx->frameSem);
+            ctx->semAcquired = NO;
+        }
         ctx->currentDrawable = nil;
         if (ctx->window != nil) {
             ctx->window.delegate = nil;
@@ -624,10 +773,18 @@ void jonlib_mac_destroy(uint64_t handle) {
         }
         ctx->metalLayer = nil;
         ctx->offscreenTex = nil;
+        ctx->depthTex = nil;
         ctx->whiteTex = nil;
-        ctx->vbuf = nil;
-        ctx->ibuf = nil;
+        for (int i = 0; i < JONLIB_RING_SLOTS; i++) {
+            ctx->vbuf[i] = nil;
+            ctx->ibuf[i] = nil;
+            ctx->vbuf3d[i] = nil;
+            ctx->ibuf3d[i] = nil;
+        }
+        ctx->depthState2d = nil;
+        ctx->depthState3d = nil;
         ctx->pipeline = nil;
+        ctx->pipeline3d = nil;
         ctx->queue = nil;
         ctx->device = nil;
     }
@@ -812,6 +969,16 @@ int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
             ctx->currentCmdBuf = nil;
             ctx->currentDrawable = nil;
         }
+        if (!ctx->offscreen && !ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_wait(ctx->frameSem, DISPATCH_TIME_FOREVER);
+            ctx->semAcquired = YES;
+        }
+        ctx->ringIndex = (ctx->ringIndex + 1u) % JONLIB_RING_SLOTS;
+        uint32_t slot = ctx->ringIndex;
+        ctx->vbufOff[slot] = 0u;
+        ctx->ibufOff[slot] = 0u;
+        ctx->vbuf3dOff[slot] = 0u;
+        ctx->ibuf3dOff[slot] = 0u;
         ctx->clearColor = MTLClearColorMake(
             (double)r / 255.0,
             (double)g / 255.0,
@@ -820,30 +987,57 @@ int32_t jonlib_mac_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
         );
         ctx->frameOpen = YES;
         ctx->pendingClear = YES;
+        ctx->pendingDepthClear = YES;
         ctx->hasSubmitted = NO;
         return 1;
     }
 }
 
-static BOOL ensure_buffer(
+static size_t align16(size_t n) {
+    return (n + 15u) & ~((size_t)15u);
+}
+
+static BOOL ensure_ring_space(
     id<MTLDevice> device,
     id<MTLBuffer> __strong *buf,
     size_t *cap,
-    size_t needed
+    size_t *off,
+    size_t needed,
+    size_t *out_offset,
+    JonlibMacCtx *ctx
 ) {
-    if (*buf != nil && *cap >= needed) {
+    size_t start = align16(*off);
+    if (*buf != nil && start + needed <= *cap) {
+        *out_offset = start;
+        *off = start + needed;
         return YES;
     }
-    size_t nextCap = (*cap == 0u) ? 4096u : *cap;
-    while (nextCap < needed) {
+    // Wait for prior GPU work using this slot before reallocating a larger buffer.
+    if (ctx->currentCmdBuf != nil) {
+        [ctx->currentCmdBuf commit];
+        [ctx->currentCmdBuf waitUntilCompleted];
+        ctx->currentCmdBuf = nil;
+    }
+    if (ctx->lastSubmittedCmdBuf != nil) {
+        [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+        ctx->lastSubmittedCmdBuf = nil;
+    }
+    size_t total = start + needed;
+    size_t nextCap = (*cap == 0u) ? 8192u : *cap;
+    while (nextCap < total) {
         nextCap *= 2u;
     }
     id<MTLBuffer> nb = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
     if (nb == nil) {
         return NO;
     }
+    if (*buf != nil && *off > 0u) {
+        memcpy(nb.contents, (*buf).contents, *off);
+    }
     *buf = nb;
     *cap = nextCap;
+    *out_offset = start;
+    *off = start + needed;
     return YES;
 }
 
@@ -868,34 +1062,42 @@ int32_t jonlib_mac_submit_batch(
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
         id<MTLTexture> target = active_target_texture(ctx);
-        if (target == nil) {
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) {
             return 0;
         }
+        uint32_t slot = ctx->ringIndex;
         size_t vbytes = vert_count * sizeof(JonlibVertex2D);
         size_t ibytes = index_count * sizeof(uint32_t);
-        // Allocate new command buffer if none active so earlier GPU work is never overwritten.
+        size_t voff = 0u;
+        size_t ioff = 0u;
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf[slot], &ctx->vbufCap[slot], &ctx->vbufOff[slot], vbytes, &voff, ctx)) {
+            return 0;
+        }
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf[slot], &ctx->ibufCap[slot], &ctx->ibufOff[slot], ibytes, &ioff, ctx)) {
+            return 0;
+        }
+        memcpy((uint8_t *)ctx->vbuf[slot].contents + voff, verts, vbytes);
+        memcpy((uint8_t *)ctx->ibuf[slot].contents + ioff, indices, ibytes);
+
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
-        if (!ensure_buffer(ctx->device, &ctx->vbuf, &ctx->vbufCap, vbytes)) {
-            return 0;
-        }
-        if (!ensure_buffer(ctx->device, &ctx->ibuf, &ctx->ibufCap, ibytes)) {
-            return 0;
-        }
-        memcpy(ctx->vbuf.contents, verts, vbytes);
-        memcpy(ctx->ibuf.contents, indices, ibytes);
-
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = ctx->pendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         rp.colorAttachments[0].clearColor = ctx->clearColor;
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = ctx->pendingDepthClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
         [enc setRenderPipelineState:ctx->pipeline];
+        [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
-        [enc setVertexBuffer:ctx->vbuf offset:0 atIndex:0];
+        [enc setVertexBuffer:ctx->vbuf[slot] offset:voff atIndex:0];
         JonlibUniforms u = {
             .viewport_w = (float)(ctx->width > 0u ? ctx->width : 1u),
             .viewport_h = (float)(ctx->height > 0u ? ctx->height : 1u),
@@ -918,18 +1120,98 @@ int32_t jonlib_mac_submit_batch(
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                             indexCount:cmd.index_count
                              indexType:MTLIndexTypeUInt32
-                           indexBuffer:ctx->ibuf
-                     indexBufferOffset:(size_t)cmd.first_index * sizeof(uint32_t)];
+                           indexBuffer:ctx->ibuf[slot]
+                     indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)];
         }
         [enc endEncoding];
         ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
         ctx->hasSubmitted = YES;
+        return 1;
+    }
+}
 
-        // Flush per submit in offscreen mode when multiple flushes happen in one frame so
-        // staging buffers can be safely reused by subsequent submits.
-        [ctx->currentCmdBuf commit];
-        [ctx->currentCmdBuf waitUntilCompleted];
-        ctx->currentCmdBuf = nil;
+int32_t jonlib_mac_submit_batch_3d(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibUniforms3D *uniforms
+) {
+    if (handle == 0u) {
+        return 0;
+    }
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) {
+        return 1;
+    }
+    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) {
+            return 0;
+        }
+        uint32_t slot = ctx->ringIndex;
+        size_t vbytes = vert_count * sizeof(JonlibVertex3D);
+        size_t ibytes = index_count * sizeof(uint32_t);
+        size_t voff = 0u;
+        size_t ioff = 0u;
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) {
+            return 0;
+        }
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) {
+            return 0;
+        }
+        memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
+        memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
+
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = ctx->pendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = ctx->clearColor;
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = ctx->pendingDepthClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:ctx->pipeline3d];
+        [enc setDepthStencilState:ctx->depthState3d];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+        [enc setVertexBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
+
+        for (size_t i = 0; i < cmd_count; i++) {
+            JonlibDrawCmd cmd = cmds[i];
+            if (cmd.index_count == 0u) {
+                continue;
+            }
+            if ((size_t)cmd.first_index > index_count ||
+                (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) {
+                continue;
+            }
+            id<MTLTexture> tex = lookup_texture(ctx, cmd.tex_slot, cmd.tex_gen);
+            [enc setFragmentTexture:tex atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:cmd.index_count
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:ctx->ibuf3d[slot]
+                     indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)];
+        }
+        [enc endEncoding];
+        ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
+        ctx->hasSubmitted = YES;
         return 1;
     }
 }
@@ -944,21 +1226,33 @@ int32_t jonlib_mac_end_frame(uint64_t handle) {
             encode_empty_clear(ctx);
         }
         if (ctx->currentCmdBuf != nil) {
-            if (!ctx->offscreen && ctx->currentDrawable != nil) {
-                [ctx->currentCmdBuf presentDrawable:ctx->currentDrawable];
-            }
-            [ctx->currentCmdBuf commit];
-            [ctx->currentCmdBuf waitUntilCompleted];
+            id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
-        } else if (!ctx->offscreen && ctx->currentDrawable != nil) {
-            id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
-            [cb presentDrawable:ctx->currentDrawable];
-            [cb commit];
-            [cb waitUntilCompleted];
+            if (!ctx->offscreen && ctx->currentDrawable != nil) {
+                [cb presentDrawable:ctx->currentDrawable];
+            }
+            if (ctx->offscreen) {
+                [cb commit];
+                [cb waitUntilCompleted];
+                ctx->lastSubmittedCmdBuf = nil;
+            } else {
+                dispatch_semaphore_t sem = ctx->frameSem;
+                [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+                    (void)completed;
+                    dispatch_semaphore_signal(sem);
+                }];
+                ctx->semAcquired = NO;
+                [cb commit];
+                ctx->lastSubmittedCmdBuf = cb;
+            }
+        } else if (!ctx->offscreen && ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_signal(ctx->frameSem);
+            ctx->semAcquired = NO;
         }
         ctx->currentDrawable = nil;
         ctx->frameOpen = NO;
         ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
         ctx->hasSubmitted = NO;
         return 1;
     }

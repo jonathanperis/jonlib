@@ -1,0 +1,51 @@
+namespace star_runner
+
+@budget(max_heap_allocs: 0)
+priv fn step_zero_alloc(mut g: StarRunner, move_dir: f32, dt: f32) -> StepEvents {
+    g.step_pure(move_dir, dt)
+}
+
+test "StarRunner steps zero-alloc, collects crystals, handles hits, game over, and resets" {
+    let g = StarRunner.new(7u64)
+    // Enforce zero heap allocations during gameplay tick.
+    let _ev = step_zero_alloc(mut g, 1.0f32, 0.016f32)
+    assert g.ship_x > 0.0f32 && g.distance > 0.0f32
+
+    // Place a crystal directly in front of the ship and verify pickup + audio SFX trigger.
+    provide { jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
+        let collect_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 880.0f32, 0.05f32, 0.3f32))
+        let hit_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 140.0f32, 0.05f32, 0.3f32))
+        g.crystals[0u64] = Crystal { active: true, x: g.ship_x, z: -0.1f32, radius: 0.45f32 }
+        g.update(0.02f32, collect_sfx, hit_sfx)
+        assert g.score == 100u32
+        assert jonlib.active_voices() == 1u32
+
+        // Trigger 3 obstacle hits -> game over -> press R -> reset.
+        for h in 0..3 {
+            let _ = h
+            g.obstacles[0u64] = Obstacle { active: true, x: g.ship_x, z: -0.1f32, half: 0.65f32 }
+            g.update(0.02f32, collect_sfx, hit_sfx)
+        }
+        assert g.game_over && g.hp == 0
+
+        jonlib.Input.Test.set_key(.R, true)
+        g.update(0.016f32, collect_sfx, hit_sfx)
+        assert !g.game_over && g.hp == 3 && g.score == 0u32
+    }
+}
+
+test "StarRunner renders deterministically in Headless.Software" {
+    let f1 = provide { jonlib.Headless.Software(128u32, 96u32) } {
+        let g = StarRunner.new(99u64)
+        let _ = g.step_pure(0.25f32, 0.05f32)
+        g.render(128u32, 96u32)
+        jonlib.Headless.snapshot_image()
+    }
+    let f2 = provide { jonlib.Headless.Software(128u32, 96u32) } {
+        let g = StarRunner.new(99u64)
+        let _ = g.step_pure(0.25f32, 0.05f32)
+        g.render(128u32, 96u32)
+        jonlib.Headless.snapshot_image()
+    }
+    assert image.diff(f1, f2, image.DiffOptions.exact())?.passed()
+}

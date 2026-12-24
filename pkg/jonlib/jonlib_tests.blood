@@ -889,3 +889,120 @@ test "property: WAV decoder handles arbitrary bytes without trapping" (seed: u64
     let res = try SoundClip.from_wav_bytes(junk)
     assert (res is .Ok(_)) || (res is .Err(_))
 }
+
+@budget(max_heap_allocs: 0)
+priv fn run_batch3d_zero_alloc(mut b: Batcher3D, cam: Camera3D) {
+    b.clear()
+    b.begin_camera(cam)
+    b.push_plane(math.Vec3.new(0.0f32, -1.0f32, 0.0f32), math.Vec2.new(10.0f32, 10.0f32), DARKGRAY)
+    b.push_cube(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.5f32, 1.5f32, 1.5f32), BLUE)
+    b.push_sphere(math.Vec3.new(2.0f32, 0.0f32, 0.0f32), 0.7f32, 6u32, 8u32, GOLD)
+    b.end_camera()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_raster3d_zero_alloc(mut fb: Framebuffer, b: Batcher3D, textures: TextureSlotMap) {
+    fb.clear(SLATE)
+    fb.rasterize_batch_3d(b, textures)
+}
+
+test "3D core projections, lighting, procedural meshes, depth occlusion, and zero-alloc batching" {
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 0.5f32, 6.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let proj = get_world_to_screen_3d(math.Vec3.ZERO, cam, 64u32, 48u32)
+    assert proj is .Some(_)
+    assert get_world_to_screen_3d(math.Vec3.new(0.0f32, 0.0f32, 20.0f32), cam, 64u32, 48u32) == .None
+
+    let light = DirLight.default()
+    let lit_up = light.shade(math.Vec3.Y, WHITE)
+    let lit_dn = light.shade(math.Vec3.NEG_Y, WHITE)
+    assert lit_up.r > lit_dn.r
+
+    let cube = gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, WHITE)
+    assert cube.vertices.len() == 24u64 && cube.indices.len() == 36u64
+    let plane = gen_mesh_plane(4.0f32, 4.0f32, GREEN)
+    assert plane.vertices.len() == 4u64 && plane.indices.len() == 6u64
+    let sphere = gen_mesh_sphere(1.0f32, 6u32, 8u32, GOLD)
+    assert sphere.vertices.len() > 0u64 && sphere.indices.len() % 3u64 == 0u64
+
+    // Depth occlusion: draw far blue cube first, then near red cube; center pixel must be red.
+    // Reverse draw order must produce the exact same image!
+    let order_a = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        clear_background(SLATE)
+        begin_mode_3d(cam)
+        draw_cube(math.Vec3.new(0.0f32, 0.0f32, -2.0f32), 3.0f32, 3.0f32, 1.0f32, BLUE)
+        draw_cube(math.Vec3.new(0.0f32, 0.0f32, 1.0f32), 1.5f32, 1.5f32, 1.0f32, RED)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let order_b = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        clear_background(SLATE)
+        begin_mode_3d(cam)
+        draw_cube(math.Vec3.new(0.0f32, 0.0f32, 1.0f32), 1.5f32, 1.5f32, 1.0f32, RED)
+        draw_cube(math.Vec3.new(0.0f32, 0.0f32, -2.0f32), 3.0f32, 3.0f32, 1.0f32, BLUE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let center_px = image_get_pixel(order_a, 32u32, 24u32)
+    assert center_px.r > center_px.b
+    assert image.diff(order_a, order_b, image.DiffOptions.exact())?.passed()
+
+    // 3D collisions.
+    assert check_collision_spheres(math.Vec3.ZERO, 1.0f32, math.Vec3.new(1.5f32, 0.0f32, 0.0f32), 1.0f32)
+    assert !check_collision_spheres(math.Vec3.ZERO, 1.0f32, math.Vec3.new(2.5f32, 0.0f32, 0.0f32), 1.0f32)
+    let b1 = math.Aabb.new(math.Vec3.new(-1.0f32, -1.0f32, -1.0f32), math.Vec3.new(1.0f32, 1.0f32, 1.0f32))
+    let b2 = math.Aabb.new(math.Vec3.new(0.5f32, 0.0f32, 0.0f32), math.Vec3.new(2.0f32, 1.0f32, 1.0f32))
+    assert check_collision_boxes(b1, b2)
+    assert check_collision_box_sphere(b1, math.Vec3.new(1.4f32, 0.0f32, 0.0f32), 0.5f32)
+    assert !check_collision_box_sphere(b1, math.Vec3.new(1.6f32, 0.0f32, 0.0f32), 0.5f32)
+
+    // Zero heap allocations on 3D batch + rasterize.
+    let b3 = Batcher3D.with_capacity(2048u64, 4096u64, 64u64)
+    let fb = Framebuffer.new(48u32, 32u32)
+    let textures = TextureSlotMap.new()
+    run_batch3d_zero_alloc(mut b3, cam)
+    b3.begin_camera(cam)
+    run_raster3d_zero_alloc(mut fb, b3, textures)
+    assert b3.vertex_count() > 0u64
+}
+
+test "property: 3D near-plane clipping handles arbitrary vertices without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 1.0f32, 5.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 60.0f32,
+        projection: .Perspective,
+        z_near: 0.2f32,
+        z_far: 50.0f32,
+    }
+    let vp = cam.view_projection(4.0f32 / 3.0f32)
+    let light = DirLight.default()
+    let fb = Framebuffer.new(24u32, 18u32)
+    fb.clear(SLATE)
+    let textures = TextureSlotMap.new()
+    let n = random.pick(8u64) + 1u64
+    for _i in 0..n {
+        let p0 = math.Vec3.new(random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32())
+        let p1 = math.Vec3.new(random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32())
+        let p2 = math.Vec3.new(random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32())
+        fb.rasterize_triangle_3d(
+            Vertex3D.solid(p0, math.Vec3.Y, RED),
+            Vertex3D.solid(p1, math.Vec3.Y, GREEN),
+            Vertex3D.solid(p2, math.Vec3.Y, BLUE),
+            vp,
+            light,
+            textures,
+            TextureId.NONE,
+        )
+    }
+    assert fb.depth.len() == 24u64 * 18u64
+}
