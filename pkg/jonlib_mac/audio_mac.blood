@@ -79,6 +79,14 @@ pub layer jonlib_mac.CoreAudio(sample_rate: u32, headless: bool): jonlib.Audio, 
         let clip = jonlib.SoundClip.from_wav_bytes(bytes)?
         Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
     }
+    fn load_sound_qoa(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_qoa_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_flac(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_flac_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
     fn load_sound_clip(clip: jonlib.SoundClip) -> jonlib.SoundId {
         Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
     }
@@ -100,6 +108,32 @@ pub layer jonlib_mac.CoreAudio(sample_rate: u32, headless: bool): jonlib.Audio, 
     fn stop_all_sounds() {
         Shared.with_mutex(state) { mut s => s.mixer.stop_all() }
     }
+    fn pause_voice(voice_idx: i32) { Shared.with_mutex(state) { mut s => s.mixer.pause_voice(voice_idx) } }
+    fn resume_voice(voice_idx: i32) { Shared.with_mutex(state) { mut s => s.mixer.resume_voice(voice_idx) } }
+    fn is_voice_playing(voice_idx: i32) -> bool { Shared.with_mutex(state) { s => s.mixer.is_voice_playing(voice_idx) } }
+    fn is_sound_playing(id: jonlib.SoundId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_sound_playing(id) } }
+    fn set_voice_volume(voice_idx: i32, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_volume(voice_idx, volume) } }
+    fn set_voice_pan(voice_idx: i32, pan: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pan(voice_idx, pan) } }
+    fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pitch(voice_idx, pitch) } }
+    fn load_music_qoa(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_qoa(bytes)? } }
+    fn load_music_wav(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_wav(bytes)? } }
+    fn unload_music(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
+    fn is_music_valid(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
+    fn play_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }
+    fn pause_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.pause_music(id) } }
+    fn resume_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.resume_music(id) } }
+    fn stop_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.stop_music(id) } }
+    fn seek_music(id: jonlib.MusicId, seconds: f32) -> bool { Shared.with_mutex(state) { mut s => s.mixer.seek_music(id, seconds) } }
+    fn is_music_playing(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_playing(id) } }
+    fn set_music_volume(id: jonlib.MusicId, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_volume(id, volume) } }
+    fn set_music_pitch(id: jonlib.MusicId, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_pitch(id, pitch) } }
+    fn set_music_pan(id: jonlib.MusicId, pan: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_pan(id, pan) } }
+    fn set_music_looping(id: jonlib.MusicId, looping: bool) { Shared.with_mutex(state) { mut s => s.mixer.set_music_looping(id, looping) } }
+    fn get_music_time_length(id: jonlib.MusicId) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_music_time_length(id) } }
+    fn get_music_time_played(id: jonlib.MusicId) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_music_time_played(id) } }
+    fn update_music_stream(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.update_music_stream(id) } }
+    fn set_master_effect(slot: u32, effect: jonlib.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_master_effect(slot, effect) } }
+    fn clear_master_effects() { Shared.with_mutex(state) { mut s => s.mixer.clear_master_effects() } }
     fn set_master_volume(volume: f32) {
         Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) }
     }

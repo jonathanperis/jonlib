@@ -69,15 +69,30 @@ _Static_assert(_Alignof(JonlibVertex3D) == 4, "JonlibVertex3D alignment must be 
 
 typedef struct JonlibUniforms3D {
     float mvp[16];
-    float light_dir[4];
-    float light_color[4];
-    float ambient;
-    float intensity;
-    float pad0;
-    float pad1;
+    float camera_pos[4];
+    float ambient[4];
+    float mat_albedo[4];
+    float mat_pbr[4];
+    float mat_emissive[4];
+    float l0_pos_kind[4];
+    float l0_dir_range[4];
+    float l0_color_int[4];
+    float l0_cone[4];
+    float l1_pos_kind[4];
+    float l1_dir_range[4];
+    float l1_color_int[4];
+    float l1_cone[4];
+    float l2_pos_kind[4];
+    float l2_dir_range[4];
+    float l2_color_int[4];
+    float l2_cone[4];
+    float l3_pos_kind[4];
+    float l3_dir_range[4];
+    float l3_color_int[4];
+    float l3_cone[4];
 } JonlibUniforms3D;
 
-_Static_assert(sizeof(JonlibUniforms3D) == 112, "JonlibUniforms3D must be 112 bytes");
+_Static_assert(sizeof(JonlibUniforms3D) == 400, "JonlibUniforms3D must be 400 bytes");
 
 typedef struct JonlibMacEvent {
     uint32_t kind;
@@ -115,7 +130,17 @@ void jonlib_mac_toggle_fullscreen(uint64_t handle);
 void jonlib_mac_set_title(uint64_t handle, const char *title);
 void jonlib_mac_set_size(uint64_t handle, uint32_t w, uint32_t h);
 
+typedef struct JonlibMacGamepad {
+    uint32_t connected;
+    uint8_t buttons[16];
+    float axes[6];
+    uint8_t name[64];
+} JonlibMacGamepad;
+
+_Static_assert(sizeof(JonlibMacGamepad) == 108, "JonlibMacGamepad must be 108 bytes");
+
 uint32_t jonlib_mac_poll_events(uint64_t handle, JonlibMacEvent *out_events, size_t cap);
+uint32_t jonlib_mac_poll_gamepads(JonlibMacGamepad *out_pads, size_t cap);
 
 uint64_t jonlib_mac_tex_create(
     uint64_t handle,

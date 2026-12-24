@@ -15,6 +15,7 @@ pub struct LinuxContext {
     pub v3_scratch: Vec<LinuxVertex3D>
     pub cmd_scratch: Vec<LinuxDrawCmd>
     pub event_scratch: Vec<LinuxEvent>
+    pub gamepad_scratch: Vec<LinuxGamepad>
     pub input: jonlib.InputState
     pub clock: jonlib.FrameClock
     pub last_ns: u64
@@ -30,6 +31,10 @@ pub fn LinuxContext.new(title: str, width: u32, height: u32) -> LinuxContext nee
     let v3_scratch: Vec<LinuxVertex3D> = Vec.with_capacity(4096u64)
     let cmd_scratch: Vec<LinuxDrawCmd> = Vec.with_capacity(256u64)
     let event_scratch: Vec<LinuxEvent> = Vec.filled(64u64, LinuxEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 })
+    let gamepad_scratch: Vec<LinuxGamepad> = Vec.with_capacity(jonlib.MAX_GAMEPADS)
+    for _i in 0..jonlib.MAX_GAMEPADS {
+        gamepad_scratch.push(LinuxGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+    }
     let target_stack: Vec<jonlib.RenderTextureId> = Vec.with_capacity(4u64)
     LinuxContext {
         handle,
@@ -45,6 +50,7 @@ pub fn LinuxContext.new(title: str, width: u32, height: u32) -> LinuxContext nee
         v3_scratch,
         cmd_scratch,
         event_scratch,
+        gamepad_scratch,
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: LinuxSys.now_ns(),
@@ -56,6 +62,30 @@ pub fn LinuxContext.destroy(move ctx: LinuxContext) needs { LinuxSys } {
     if ctx.handle != 0u64 {
         LinuxSys.window_destroy(ctx.handle)
     }
+}
+
+priv fn pack_linux_light_pos_kind(lt: jonlib.Light3D) -> [f32; 4] {
+    let k = match lt.kind {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+    [lt.position.x, lt.position.y, lt.position.z, k]
+}
+
+priv fn pack_linux_light_dir_range(lt: jonlib.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn pack_linux_light_color_int(lt: jonlib.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
 }
 
 pub fn LinuxContext.flush_3d(mut ctx: LinuxContext) needs { LinuxSys } {
@@ -83,23 +113,53 @@ pub fn LinuxContext.flush_3d(mut ctx: LinuxContext) needs { LinuxSys } {
     }
     let aspect = if ctx.height > 0u32 { ctx.width.to_f32() / ctx.height.to_f32() } else { 1.0f32 }
     let vp = cam.view_projection(aspect)
-    let ldir = ctx.batch3d.light.dir.normalize_or_zero()
+    let rig = ctx.batch3d.light_rig
+    let mat = ctx.batch3d.material
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
     let u = LinuxUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        light_dir: [ldir.x, ldir.y, ldir.z, 0.0f32],
-        light_color: [
-            ctx.batch3d.light.color.r.to_f32() / 255.0f32,
-            ctx.batch3d.light.color.g.to_f32() / 255.0f32,
-            ctx.batch3d.light.color.b.to_f32() / 255.0f32,
-            ctx.batch3d.light.color.a.to_f32() / 255.0f32,
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
         ],
-        ambient: ctx.batch3d.light.ambient,
-        intensity: ctx.batch3d.light.intensity,
-        pad0: 0.0f32,
-        pad1: 0.0f32,
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_linux_light_pos_kind(l0),
+        l0_dir_range: pack_linux_light_dir_range(l0),
+        l0_color_int: pack_linux_light_color_int(l0),
+        l0_cone: [l0.inner_cos, l0.outer_cos, 0.0f32, 0.0f32],
+        l1_pos_kind: pack_linux_light_pos_kind(l1),
+        l1_dir_range: pack_linux_light_dir_range(l1),
+        l1_color_int: pack_linux_light_color_int(l1),
+        l1_cone: [l1.inner_cos, l1.outer_cos, 0.0f32, 0.0f32],
+        l2_pos_kind: pack_linux_light_pos_kind(l2),
+        l2_dir_range: pack_linux_light_dir_range(l2),
+        l2_color_int: pack_linux_light_color_int(l2),
+        l2_cone: [l2.inner_cos, l2.outer_cos, 0.0f32, 0.0f32],
+        l3_pos_kind: pack_linux_light_pos_kind(l3),
+        l3_dir_range: pack_linux_light_dir_range(l3),
+        l3_color_int: pack_linux_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
     }
     let _ = LinuxSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u)
     ctx.batch3d.clear_geometry()
@@ -158,6 +218,20 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
             ctx.height = ev.b.to_u32_sat()
         } else if ev.kind == EV_CLOSE {
             ctx.input.request_close(true)
+        }
+    }
+    let _ = LinuxSys.poll_gamepads(ctx.handle, mut ctx.gamepad_scratch)
+    for gi in 0..jonlib.MAX_GAMEPADS {
+        if ctx.gamepad_scratch[gi].connected != 0u32 {
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, "evdev-js")
+            for bi in 0..jonlib.GAMEPAD_BUTTON_COUNT {
+                ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
+            }
+            for ai in 0..jonlib.GAMEPAD_AXIS_COUNT {
+                ctx.input.set_gamepad_axis_index(gi.to_u32(), ai, ctx.gamepad_scratch[gi].axes[ai])
+            }
+        } else {
+            ctx.input.set_gamepad_connected(gi.to_u32(), false, "")
         }
     }
 }
@@ -222,7 +296,22 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
         }
     }
     fn set_light_3d(light: jonlib.DirLight) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light(light) }
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_light(light)
+        }
+    }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_light_rig(rig)
+        }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_material(mat)
+        }
     }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
@@ -351,6 +440,14 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() } }
     fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() } }
     fn window_should_close() -> bool { Shared.with_mutex(state) { ctx => ctx.input.window_should_close() } }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: jonlib.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
     fn frame_time() -> f32 { Shared.with_mutex(state) { ctx => ctx.clock.dt } }
     fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
     fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }

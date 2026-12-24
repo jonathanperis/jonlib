@@ -29,6 +29,15 @@ Lock {
       path: "pkg/color"
     }
     LockedDep {
+      name: "flac"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:5a656833932e08b0574dc443b070535ee0d69800941b37805eaa5192aa305d3d"
+      path: "pkg/flac"
+    }
+    LockedDep {
       name: "image"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -36,6 +45,16 @@ Lock {
       commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
       hash: "blake3:6e666691341a1532843ef5886159b703fc119ce0335d5c1684ff2fca79112ba9"
       path: "pkg/image"
+    }
+    LockedDep {
+      name: "materials"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:7978f7ec4a1675e424558016a92d2454e7ee329989394f1b23bbbf2b391c4674"
+      path: "pkg/materials"
+      deps: ["noise"]
     }
     LockedDep {
       name: "math"

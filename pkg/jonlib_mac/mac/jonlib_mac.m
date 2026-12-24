@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
+#import <GameController/GameController.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <dispatch/dispatch.h>
@@ -60,12 +61,27 @@ static const char *const kJonlibMetalShaderSource =
     "\n"
     "struct JonlibUniforms3D {\n"
     "    float mvp[16];\n"
-    "    float4 light_dir;\n"
-    "    float4 light_color;\n"
-    "    float ambient;\n"
-    "    float intensity;\n"
-    "    float pad0;\n"
-    "    float pad1;\n"
+    "    float4 camera_pos;\n"
+    "    float4 ambient;\n"
+    "    float4 mat_albedo;\n"
+    "    float4 mat_pbr;\n"
+    "    float4 mat_emissive;\n"
+    "    float4 l0_pos_kind;\n"
+    "    float4 l0_dir_range;\n"
+    "    float4 l0_color_int;\n"
+    "    float4 l0_cone;\n"
+    "    float4 l1_pos_kind;\n"
+    "    float4 l1_dir_range;\n"
+    "    float4 l1_color_int;\n"
+    "    float4 l1_cone;\n"
+    "    float4 l2_pos_kind;\n"
+    "    float4 l2_dir_range;\n"
+    "    float4 l2_color_int;\n"
+    "    float4 l2_cone;\n"
+    "    float4 l3_pos_kind;\n"
+    "    float4 l3_dir_range;\n"
+    "    float4 l3_color_int;\n"
+    "    float4 l3_cone;\n"
     "};\n"
     "\n"
     "struct Varyings {\n"
@@ -73,6 +89,59 @@ static const char *const kJonlibMetalShaderSource =
     "    float2 uv;\n"
     "    float4 color;\n"
     "};\n"
+    "\n"
+    "static inline float3 jonlib_eval_light(\n"
+    "    float3 wpos,\n"
+    "    float3 nn,\n"
+    "    float3 vdir,\n"
+    "    float3 base_rgb,\n"
+    "    float diff_factor,\n"
+    "    float3 spec_tint,\n"
+    "    float shininess,\n"
+    "    float mat_spec,\n"
+    "    float4 pos_kind,\n"
+    "    float4 dir_range,\n"
+    "    float4 color_int,\n"
+    "    float4 cone_p\n"
+    ") {\n"
+    "    int kind = int(pos_kind.w + 0.5f);\n"
+    "    if (kind == 0) return float3(0.0f);\n"
+    "    float3 lvec = float3(0.0f);\n"
+    "    float atten = 0.0f;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dir_range.xyz);\n"
+    "        lvec = (ll > 1e-8f) ? (dir_range.xyz / ll) : float3(0.0f);\n"
+    "        atten = 1.0f;\n"
+    "    } else {\n"
+    "        float3 to_l = pos_kind.xyz - wpos;\n"
+    "        float dist = length(to_l);\n"
+    "        if (dist <= 0.0001f) return float3(0.0f);\n"
+    "        lvec = to_l / dist;\n"
+    "        float norm = (dir_range.w > 0.001f) ? clamp(1.0f - dist / dir_range.w, 0.0f, 1.0f) : 1.0f;\n"
+    "        float d_att = (norm * norm) / (1.0f + 0.09f * dist + 0.032f * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dir_range.xyz);\n"
+    "            float3 axis = (al > 1e-8f) ? (dir_range.xyz / al) : float3(0.0f);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cone_p.x - cone_p.y, 0.0001f);\n"
+    "            float c_att = clamp((ct - cone_p.y) / span, 0.0f, 1.0f);\n"
+    "            atten = d_att * c_att;\n"
+    "        } else {\n"
+    "            atten = d_att;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0f) return float3(0.0f);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0f);\n"
+    "    float spec = 0.0f;\n"
+    "    if (ndl > 0.0f && mat_spec > 0.0f) {\n"
+    "        float3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        float3 hn = (hl > 1e-8f) ? (hv / hl) : float3(0.0f);\n"
+    "        float ndh = max(dot(nn, hn), 0.0f);\n"
+    "        if (ndh > 0.0f) spec = pow(ndh, shininess) * mat_spec;\n"
+    "    }\n"
+    "    return (base_rgb * diff_factor * ndl + spec_tint * spec) * color_int.xyz * (color_int.w * atten);\n"
+    "}\n"
     "\n"
     "vertex Varyings jonlib_vs(\n"
     "    uint vid [[vertex_id]],\n"
@@ -102,18 +171,29 @@ static const char *const kJonlibMetalShaderSource =
     "        float4(u.mvp[12], u.mvp[13], u.mvp[14], u.mvp[15])\n"
     "    );\n"
     "    Varyings out;\n"
-    "    out.position = mvp * float4(v.px, v.py, v.pz, 1.0f);\n"
+    "    float3 wpos = float3(v.px, v.py, v.pz);\n"
+    "    out.position = mvp * float4(wpos, 1.0f);\n"
     "    out.uv = float2(v.u, v.v);\n"
     "    float3 n = float3(v.nx, v.ny, v.nz);\n"
     "    float nlen = length(n);\n"
     "    float3 nn = (nlen > 1e-8f) ? (n / nlen) : float3(0.0f);\n"
-    "    float3 ldir = u.light_dir.xyz;\n"
-    "    float llen = length(ldir);\n"
-    "    float3 ln = (llen > 1e-8f) ? (ldir / llen) : float3(0.0f);\n"
-    "    float ndl = max(dot(nn, ln), 0.0f);\n"
-    "    float factor = clamp(u.ambient + u.intensity * ndl, 0.0f, 1.0f);\n"
-    "    float3 base_rgb = float3(float(v.r), float(v.g), float(v.b)) * (1.0f / 255.0f);\n"
-    "    out.color = float4(clamp(base_rgb * u.light_color.xyz * factor, 0.0f, 1.0f), float(v.a) * (1.0f / 255.0f));\n"
+    "    float3 vd = u.camera_pos.xyz - wpos;\n"
+    "    float vlen = length(vd);\n"
+    "    float3 vdir = (vlen > 1e-8f) ? (vd / vlen) : float3(0.0f);\n"
+    "    float3 base_rgb = (float3(float(v.r), float(v.g), float(v.b)) * (1.0f / 255.0f)) * u.mat_albedo.xyz;\n"
+    "    float base_a = (float(v.a) * (1.0f / 255.0f)) * u.mat_albedo.w;\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "    float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "    float shininess = 4.0f + 124.0f * smooth * smooth;\n"
+    "    float diff_factor = 1.0f - 0.5f * metal;\n"
+    "    float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * metal;\n"
+    "    float3 lit = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "    lit += u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "    out.color = float4(clamp(lit, 0.0f, 1.0f), clamp(base_a, 0.0f, 1.0f));\n"
     "    return out;\n"
     "}\n"
     "\n"
@@ -2774,4 +2854,66 @@ uint32_t jonlib_mac_audio_queued_frames(uint64_t handle) {
     uint32_t q = ac->count_frames;
     os_unfair_lock_unlock(&ac->lock);
     return q;
+}
+
+uint32_t jonlib_mac_poll_gamepads(JonlibMacGamepad *out_pads, size_t cap) {
+    if (out_pads == NULL || cap == 0u) {
+        return 0u;
+    }
+    size_t max_pads = cap < 4u ? cap : 4u;
+    memset(out_pads, 0, max_pads * sizeof(JonlibMacGamepad));
+    @autoreleasepool {
+        NSArray<GCController *> *controllers = [GCController controllers];
+        uint32_t count = 0u;
+        for (GCController *ctrl in controllers) {
+            if ((size_t)count >= max_pads) {
+                break;
+            }
+            GCExtendedGamepad *gp = ctrl.extendedGamepad;
+            if (gp == nil) {
+                continue;
+            }
+            JonlibMacGamepad *dst = &out_pads[count];
+            dst->connected = 1u;
+            NSString *vendor = ctrl.vendorName != nil ? ctrl.vendorName : @"GameController";
+            const char *cstr = [vendor UTF8String];
+            if (cstr != NULL) {
+                size_t len = strnlen(cstr, 63u);
+                memcpy(dst->name, cstr, len);
+                dst->name[len] = 0u;
+            }
+            dst->buttons[0] = gp.buttonA.pressed ? 1u : 0u;
+            dst->buttons[1] = gp.buttonB.pressed ? 1u : 0u;
+            dst->buttons[2] = gp.buttonX.pressed ? 1u : 0u;
+            dst->buttons[3] = gp.buttonY.pressed ? 1u : 0u;
+            dst->buttons[4] = gp.leftShoulder.pressed ? 1u : 0u;
+            dst->buttons[5] = gp.rightShoulder.pressed ? 1u : 0u;
+            if (gp.buttonOptions != nil) {
+                dst->buttons[6] = gp.buttonOptions.pressed ? 1u : 0u;
+            }
+            dst->buttons[7] = gp.buttonMenu.pressed ? 1u : 0u;
+            if (gp.buttonHome != nil) {
+                dst->buttons[8] = gp.buttonHome.pressed ? 1u : 0u;
+            }
+            if (gp.leftThumbstickButton != nil) {
+                dst->buttons[9] = gp.leftThumbstickButton.pressed ? 1u : 0u;
+            }
+            if (gp.rightThumbstickButton != nil) {
+                dst->buttons[10] = gp.rightThumbstickButton.pressed ? 1u : 0u;
+            }
+            dst->buttons[11] = gp.dpad.up.pressed ? 1u : 0u;
+            dst->buttons[12] = gp.dpad.right.pressed ? 1u : 0u;
+            dst->buttons[13] = gp.dpad.down.pressed ? 1u : 0u;
+            dst->buttons[14] = gp.dpad.left.pressed ? 1u : 0u;
+            dst->buttons[15] = 0u;
+            dst->axes[0] = gp.leftThumbstick.xAxis.value;
+            dst->axes[1] = -gp.leftThumbstick.yAxis.value;
+            dst->axes[2] = gp.rightThumbstick.xAxis.value;
+            dst->axes[3] = -gp.rightThumbstick.yAxis.value;
+            dst->axes[4] = gp.leftTrigger.value;
+            dst->axes[5] = gp.rightTrigger.value;
+            count += 1u;
+        }
+        return count;
+    }
 }

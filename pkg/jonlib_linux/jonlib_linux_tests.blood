@@ -5,10 +5,12 @@ test "Linux C and WGSL ABI layouts and evdev key mapping" {
     let v3 = abi.Wgsl.wgsl_decl(Option<LinuxVertex3D>.None)
     let cmd = abi.C.c_decl(Option<LinuxDrawCmd>.None)
     let uni = abi.C.c_decl(Option<LinuxUniforms3D>.None)
+    let gp = abi.C.c_decl(Option<LinuxGamepad>.None)
     assert v2.contains("LinuxVertex2D") && v2.contains("20")
     assert v3.contains("LinuxVertex3D") && v3.contains("36")
     assert cmd.contains("LinuxDrawCmd") && cmd.contains("16")
-    assert uni.contains("LinuxUniforms3D") && uni.contains("112")
+    assert uni.contains("LinuxUniforms3D") && uni.contains("400")
+    assert gp.contains("LinuxGamepad") && gp.contains("108")
 
     assert linux_evdev_to_key(1u32) == .Some(.Escape)
     assert linux_evdev_to_key(17u32) == .Some(.W)

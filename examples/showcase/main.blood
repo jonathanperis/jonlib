@@ -113,8 +113,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             s.render(800u32, 600u32, true)
             let img_spec = jonlib_mac.Offscreen.snapshot_image()
 
+            s.scene_idx = 20u32
+            s.time = 1.2f32
+            s.render(800u32, 600u32, true)
+            let img_studio = jonlib_mac.Offscreen.snapshot_image()
+
             s.cleanup()
-            (img_bunny, img_hilbert, img_lights, img_ca, img_cubic, img_spec)
+            (img_bunny, img_hilbert, img_lights, img_ca, img_cubic, img_spec, img_studio)
         }
         try {
             let b0 = write_png_file("${dir}/bunnymark.png", snaps.0)?
@@ -123,8 +128,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let b3 = write_png_file("${dir}/cellular_automata.png", snaps.3)?
             let b4 = write_png_file("${dir}/cubicmap_3d.png", snaps.4)?
             let b5 = write_png_file("${dir}/audio_spectrum.png", snaps.5)?
+            let b6 = write_png_file("${dir}/studio_m7.png", snaps.6)?
             std.sys.Stdio.write_out(
-                "showcase snapshots: bunny=${b0}B hilbert=${b1}B lights=${b2}B ca=${b3}B cubic=${b4}B spec=${b5}B -> ${dir}\n",
+                "showcase snapshots: bunny=${b0}B hilbert=${b1}B lights=${b2}B ca=${b3}B cubic=${b4}B spec=${b5}B studio=${b6}B -> ${dir}\n",
             )?
             return 0u8
         } catch {

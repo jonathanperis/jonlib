@@ -999,7 +999,9 @@ test "property: 3D near-plane clipping handles arbitrary vertices without trappi
             Vertex3D.solid(p1, math.Vec3.Y, GREEN),
             Vertex3D.solid(p2, math.Vec3.Y, BLUE),
             vp,
-            light,
+            LightRig.from_dir_light(light),
+            cam.position,
+            Material3D.default(),
             textures,
             TextureId.NONE,
         )
@@ -1178,4 +1180,299 @@ test "property: M6 2D collision helpers never trap on arbitrary coordinates" (se
     let _cl = check_collision_circle_line(p, r, b1, b2)
     let poly: [math.Vec2; 4] = [a1, a2, b1, b2]
     let _pp = check_collision_point_poly(p, poly)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn qoa_decode_frame_zero_alloc(mut s: QoaStream, mut out: [f32]) -> u64 {
+    s.decode_next_frame(mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mixer_render_dsp_zero_alloc(mut m: Mixer, mut out: [f32]) -> u64 {
+    m.render_interleaved(mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn batch_push_quad_zero_alloc(mut b: Batcher, v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, v3: Vertex2D) {
+    b.push_quad(v0, v1, v2, v3, TextureId.NONE)
+}
+
+priv fn make_test_obj_bytes() -> Vec<u8> {
+    let s = "v 0.0 1.0 0.0\nv -1.0 0.0 1.0\nv 1.0 0.0 1.0\nv 1.0 0.0 -1.0\nv -1.0 0.0 -1.0\nf 1 2 3\nf 1 3 4\nf 1 4 5\nf 1 5 2\nf 2 5 4 3\n"
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+priv fn m7_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn m7_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn m7_f32_le(mut out: Vec<u8>, v: f32) {
+    m7_u32_le(mut out, std.f32.to_bits(v))
+}
+
+priv fn build_minimal_glb_triangle_with_png() -> Vec<u8> {
+    let img = gen_image_checked(4u32, 4u32, 2u32, 2u32, WHITE, SKYBLUE)
+    let png: Vec<u8> = try { image_encode_png(img)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
+    }
+    let bin: Vec<u8> = []
+    let p_off = 0u64
+    m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  0.0f32); m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32)
+    let p_len = bin.len() - p_off
+    let t_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.5f32); m7_f32_le(mut bin, 0.0f32)
+    let t_len = bin.len() - t_off
+    let i_off = bin.len()
+    m7_u16_le(mut bin, 0u16); m7_u16_le(mut bin, 1u16); m7_u16_le(mut bin, 2u16)
+    let i_len = bin.len() - i_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img_off = bin.len()
+    let img_len = png.len()
+    for i in 0..img_len { bin.push(png[i]) }
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+
+    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0,\"translation\":[0,0.5,0]}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${t_off},\"byteLength\":${t_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${img_off},\"byteLength\":${img_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"images\":[{\"bufferView\":3,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.5,\"roughnessFactor\":0.3,\"baseColorTexture\":{\"index\":0}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},\"indices\":2,\"material\":0}]}]}"
+    let jb: Vec<u8> = []
+    for i in 0..js.len() { jb.push(js.byte(i)) }
+    while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
+    let total = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32); m7_u32_le(mut out, 2u32); m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jb.len().to_u32()); m7_u32_le(mut out, 0x4E4F534Au32)
+    for i in 0..jb.len() { out.push(jb[i]) }
+    m7_u32_le(mut out, bin.len().to_u32()); m7_u32_le(mut out, 0x004E4942u32)
+    for i in 0..bin.len() { out.push(bin[i]) }
+    out
+}
+
+test "M7 procedural 3D meshes, pkg/materials mapping, OBJ/GLB load, and ray collisions" {
+    let cyl = gen_mesh_cylinder(0.5f32, 2.0f32, 12u32, RED)
+    let cone = gen_mesh_cone(0.6f32, 1.8f32, 10u32, GREEN)
+    let torus = gen_mesh_torus(1.0f32, 0.25f32, 12u32, 8u32, BLUE)
+    let himg = gen_image_gradient_radial(8u32, 8u32, 0.5f32, WHITE, BLACK)
+    let hmesh = gen_mesh_heightmap(himg, math.Vec3.new(4.0f32, 2.0f32, 4.0f32), GRAY)
+    assert cyl.indices.len() > 0u64 && cone.indices.len() > 0u64 && torus.indices.len() > 0u64 && hmesh.indices.len() > 0u64
+
+    let cbox = get_mesh_bounding_box(cyl)
+    assert cbox.min.y < -0.9f32 && cbox.max.y > 0.9f32
+
+    let cat = materials.catalog()
+    assert cat.len() > 0u64
+    let m3 = Material3D.from_blood_material(cat[0u64])
+    assert m3.roughness >= 0.04f32 && m3.roughness <= 1.0f32
+
+    // Ray collisions: sphere, triangle, and mesh.
+    let ray = math.Ray.new(math.Vec3.new(0.0f32, 0.0f32, 5.0f32), math.Vec3.new(0.0f32, 0.0f32, -1.0f32))
+    assert check_collision_ray_sphere(ray, math.Vec3.ZERO, 1.0f32) is .Some(t) && std.f32.abs(t - 4.0f32) < 0.01f32
+    assert check_collision_ray_triangle(ray, math.Vec3.new(-1.0f32, -1.0f32, 0.0f32), math.Vec3.new(1.0f32, -1.0f32, 0.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32)) is .Some(tt) && std.f32.abs(tt - 5.0f32) < 0.01f32
+    assert check_collision_ray_mesh(ray, cyl, math.Mat4.IDENTITY) is .Some(tm) && tm > 4.0f32 && tm < 5.0f32
+
+    // OBJ load + bounding box.
+    let obj = load_obj_bytes(make_test_obj_bytes())?
+    assert obj.parts.len() == 1u64 && obj.parts[0u64].mesh.indices.len() == 18u64
+    let obb = get_model_bounding_box(obj)
+    assert obb.max.y >= 0.99f32
+
+    // GLB v2 parse + embedded PNG texture upload.
+    let glb_bytes = build_minimal_glb_triangle_with_png()
+    let parsed = parse_glb_bytes(glb_bytes)?
+    assert parsed.parts.len() == 1u64 && parsed.images.len() == 1u64
+    provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let model = load_glb_bytes(glb_bytes)?
+        assert model.owned_textures.len() == 1u64 && is_texture_valid(model.owned_textures[0u64])
+        unload_model(model)
+        assert !is_texture_valid(model.owned_textures[0u64])
+    }
+
+    // Batcher zero-alloc smoke wrapper for profile --prove.
+    let b = Batcher.with_capacity(64u64, 96u64, 8u64)
+    batch_push_quad_zero_alloc(
+        mut b,
+        Vertex2D.solid(math.Vec2.new(0.0f32, 0.0f32), RED),
+        Vertex2D.solid(math.Vec2.new(10.0f32, 0.0f32), RED),
+        Vertex2D.solid(math.Vec2.new(10.0f32, 10.0f32), RED),
+        Vertex2D.solid(math.Vec2.new(0.0f32, 10.0f32), RED),
+    )
+    assert b.index_count() == 6u64
+}
+
+test "M7 QOA SNR, streaming seek, FLAC round-trip, MusicStream, voice controls, and zero-alloc DSP" {
+    let sr: u32 = 48000u32
+    let n_frames: u64 = 6000u64
+    let src: Vec<f32> = Vec.with_capacity(n_frames * 2u64)
+    for i in 0..n_frames {
+        let t = i.to_f32() / sr.to_f32()
+        let l = 0.5f32 * std.f32.sin(std.f32.TAU * 440.0f32 * t)
+        let r = 0.5f32 * std.f32.sin(std.f32.TAU * 660.0f32 * t)
+        src.push(l); src.push(r)
+    }
+    let qoa = qoa_encode_stereo_f32(sr, src)
+    assert qoa.len() > 16u64 && qoa.len() < n_frames * 2u64 // ~5x smaller than 16-bit stereo PCM
+    let qclip = SoundClip.from_qoa_bytes(qoa)?
+    assert qclip.frames() == n_frames
+
+    let sig_e: f64 = 0.0
+    let err_e: f64 = 0.0
+    for i in 0..(n_frames * 2u64) {
+        let s = src[i].to_f64()
+        let d = qclip.samples[i].to_f64() - s
+        sig_e = sig_e + s * s
+        err_e = err_e + d * d
+    }
+    assert err_e > 0.0
+    let snr_db = 10.0 * std.f64.log10(sig_e / err_e)
+    assert snr_db > 25.0
+
+    // Zero-alloc QoaStream decode + seek.
+    let qstream = QoaStream.open(qoa)?
+    let fbuf: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
+    let got1 = qoa_decode_frame_zero_alloc(mut qstream, mut fbuf)
+    assert got1 == QOA_FRAME_LEN
+    assert qstream.seek_frame(5500u64)
+    let got2 = qoa_decode_frame_zero_alloc(mut qstream, mut fbuf)
+    assert got2 == n_frames - QOA_FRAME_LEN
+
+    // FLAC round-trip using Blood's pkg/flac encoder -> jonlib.SoundClip.from_flac_bytes.
+    let pcm_le: Vec<u8> = Vec.with_capacity_u8(512u64 * 4u64)
+    for i in 0..512u64 {
+        let sv = (std.f32.sin(i.to_f32() * 0.1f32) * 16000.0f32).to_i32().to_i16().to_u16()
+        pcm_le.push((sv & 0xFFu16).to_u8()); pcm_le.push(((sv >> 8u16) & 0xFFu16).to_u8())
+        pcm_le.push((sv & 0xFFu16).to_u8()); pcm_le.push(((sv >> 8u16) & 0xFFu16).to_u8())
+    }
+    let flac_bytes = flac.encode(flac.Format { sample_rate: 48000u32, channels: 2u8, bits_per_sample: 16u8 }, pcm_le)?
+    let fclip = SoundClip.from_flac_bytes(flac_bytes)?
+    assert fclip.frames() == 512u64
+
+    // Direct zero-alloc Mixer render with active voice + QOA MusicStream + LowPass + Delay.
+    let mixer = Mixer.new(48000u32)
+    let sid = mixer.load_sound_clone(SoundClip.sine(48000u32, 440.0f32, 0.25f32, 0.3f32))
+    let v0 = mixer.play(sid, 0.8f32, -0.25f32, 1.0f32, true)
+    assert v0 >= 0 && mixer.is_voice_playing(v0) && mixer.is_sound_playing(sid)
+    mixer.set_voice_volume(v0, 0.5f32)
+    mixer.set_voice_pan(v0, 0.3f32)
+    mixer.set_voice_pitch(v0, 1.25f32)
+    let mid = mixer.load_music_qoa(qoa)?
+    mixer.play_music(mid)
+    assert mixer.is_music_playing(mid)
+    mixer.set_master_effect(0u32, .LowPass { cutoff_hz: 900.0f32 })
+    mixer.set_master_effect(1u32, .Delay { delay_ms: 40.0f32, feedback: 0.35f32, mix: 0.3f32 })
+    let out_pcm: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    assert mixer_render_dsp_zero_alloc(mut mixer, mut out_pcm) == 512u64
+    let peak: f32 = 0.0f32
+    for i in 0..out_pcm.len() { peak = std.f32.max(peak, std.f32.abs(out_pcm[i])) }
+    assert peak > 0.05f32
+    mixer.pause_music(mid)
+    assert !mixer.is_music_playing(mid)
+    mixer.resume_music(mid)
+    assert mixer.seek_music(mid, 0.05f32)
+    assert mixer.get_music_time_length(mid) > 0.1f32
+    mixer.stop_music(mid)
+    assert mixer.unload_music(mid)
+    assert !mixer.is_music_valid(mid)
+
+    // Service-level smoke check through Headless.Audio.
+    provide { jonlib.Headless.Audio(48000u32) } {
+        let qs = load_sound_qoa(qoa)?
+        let fs = load_sound_flac(flac_bytes)?
+        assert is_sound_valid(qs) && is_sound_valid(fs)
+        set_master_effect(0u32, .HighPass { cutoff_hz: 120.0f32 })
+        set_master_effect(1u32, .Gain { gain: 0.8f32 })
+        clear_master_effects()
+        let _ = unload_sound(qs)
+        let _ = unload_sound(fs)
+    }
+}
+
+test "M7 gamepad deadzone and button edge transitions work via Input.Test" {
+    provide { jonlib.Input.Test } {
+        assert !is_gamepad_available(0u32)
+        jonlib.Input.Test.set_gamepad_connected(0u32, true, "TestPad")
+        assert is_gamepad_available(0u32)
+        assert get_gamepad_name(0u32) == "TestPad"
+        set_gamepad_deadzone(0.2f32)
+        jonlib.Input.Test.set_gamepad_axis(0u32, .LeftX, 0.15f32)
+        assert get_gamepad_axis_movement(0u32, .LeftX) == 0.0f32
+        jonlib.Input.Test.set_gamepad_axis(0u32, .LeftX, 0.6f32)
+        assert std.f32.abs(get_gamepad_axis_movement(0u32, .LeftX) - 0.5f32) < 0.01f32
+
+        jonlib.Input.Test.set_gamepad_button(0u32, .FaceDown, true)
+        assert is_gamepad_button_pressed(0u32, .FaceDown)
+        assert is_gamepad_button_down(0u32, .FaceDown)
+        jonlib.Input.Test.begin_frame()
+        assert !is_gamepad_button_pressed(0u32, .FaceDown)
+        assert is_gamepad_button_down(0u32, .FaceDown)
+        jonlib.Input.Test.set_gamepad_button(0u32, .FaceDown, false)
+        assert is_gamepad_button_released(0u32, .FaceDown)
+        assert is_gamepad_button_up(0u32, .FaceDown)
+    }
+}
+
+test "property: OBJ parser handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let m = load_obj_bytes(buf)?
+        m.parts.len() > 0u64
+    } catch {
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => true,
+    }
+    assert ok
+}
+
+test "property: GLB parser handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let m = parse_glb_bytes(buf)?
+        m.parts.len() > 0u64
+    } catch {
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => true,
+    }
+    assert ok
+}
+
+test "property: QOA decoder handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let c = SoundClip.from_qoa_bytes(buf)?
+        c.frames() > 0u64
+    } catch {
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+    }
+    assert ok
+}
+
+test "property: 3D ray collisions never trap on arbitrary rays" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let ox = random.int_span(-50i64, 50i64).to_f32()
+    let oy = random.int_span(-50i64, 50i64).to_f32()
+    let oz = random.int_span(-50i64, 50i64).to_f32()
+    let dx = random.int_span(-10i64, 10i64).to_f32()
+    let dy = random.int_span(-10i64, 10i64).to_f32()
+    let dz = random.int_span(-10i64, 10i64).to_f32()
+    let ray = math.Ray.new(math.Vec3.new(ox, oy, oz), math.Vec3.new(dx, dy, dz).normalize_or_zero())
+    let r = random.pick(20u64).to_f32()
+    let _hs = check_collision_ray_sphere(ray, math.Vec3.ZERO, r)
+    let _ht = check_collision_ray_triangle(ray, math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32))
 }

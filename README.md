@@ -2,7 +2,7 @@
 
 **Raylib's ergonomics, native to Blood.**
 
-`jonlib` is a clean-slate reboot of Jonlib in **Blood `0.0.22`** (pinned in [workspace.blood](workspace.blood)). Instead of chasing a literal 500-symbol C Raylib 6.2 clone or fighting Bend 2's pure-functional constraints, `jonlib` builds the high-leverage game/graphics core *on top of* Blood's existing zero-alloc packages (`math`, `color`, `image`, and later `audio`, `gpu`, `objc`, `abi`).
+`jonlib` is a clean-slate reboot of Jonlib in **Blood `0.0.22`** (pinned in [workspace.blood](workspace.blood)). Instead of chasing a literal 500-symbol C Raylib 6.2 clone or fighting Bend 2's pure-functional constraints, `jonlib` builds the high-leverage game/graphics core *on top of* Blood's existing zero-alloc packages (`math`, `color`, `image`, `shader`, `noise`, `materials`, `flac`, `audio`, and `abi`).
 
 > The previous Bend 2 implementation is preserved intact at git tag **`archive/bend2`**.
 
@@ -21,20 +21,21 @@ blood run hello_frame.main
 - [workspace.blood](workspace.blood) — workspace root pinning Blood `0.0.22`
 - [AGENTS.md](AGENTS.md) — rules, workflow, and Blood `0.0.22` idioms for contributors & agents
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — ground-up architecture specification
-- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M5
-- [pkg/jonlib/](pkg/jonlib/) — pure-Blood 2D/3D core, batchers, shapes, textures, bitmap + TrueType fonts, audio mixer, and depth-buffered software framebuffer (`caps: []`, zero FFI)
-- [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, Metal 2D/3D renderer (depth buffer + 3-slot rings), and CoreAudio `AudioQueue` bridge (composing on `abi` and `audio`)
+- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M8
+- [docs/RAYLIB-PARITY-SPIKE.md](docs/RAYLIB-PARITY-SPIKE.md) — Raylib `v6.2` parity audit & positioning strategy
+- [pkg/jonlib/](pkg/jonlib/) — pure-Blood 2D/3D core, batchers, render targets, WGSL shader bridge (`pkg/shader`), `rcamera`, shapes, textures (`pkg/noise`), bitmap + TrueType fonts, `.obj`/`.glb` 3D models, 4-light `LightRig` + `pkg/materials` PBR, `QOA`/`FLAC`/`WAV` streaming audio + zero-alloc DSP, gamepad state, and depth-buffered software framebuffer (`caps: []`, zero FFI)
+- [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, `GameController`, Metal 2D/3D renderer (400B multi-light PBR, render targets, WGSL→MSL 3.x pipelines, 3-slot rings), and CoreAudio `AudioQueue` bridge (composing on `abi` and `audio`)
 - [pkg/jonlib_web/](pkg/jonlib_web/) — freestanding zero-import Wasm32 `cdylib` (`abi.Wgsl`) + browser Canvas/WebAudio bridge
-- [pkg/jonlib_linux/](pkg/jonlib_linux/) — Linux Wayland/X11 + Vulkan/wgpu + Pulse/ALSA backend (`abi.C`/`abi.Wgsl`, runtime tested on Linux via `@target(os: "linux")`)
+- [pkg/jonlib_linux/](pkg/jonlib_linux/) — Linux Wayland/X11 + Vulkan probe + Pulse/ALSA + `evdev` joystick backend (`abi.C`/`abi.Wgsl`, runtime tested on Linux via `@target(os: "linux")`)
 - [examples/hello_frame/](examples/hello_frame/) — minimal runnable software-rendered frame demo
 - [examples/hello_mac/](examples/hello_mac/) — interactive macOS Metal + CoreAudio window demo
 - [examples/star_runner/](examples/star_runner/) — playable 3D+2D+audio mini-game proof with deterministic headless tests
-- [examples/showcase/](examples/showcase/) — 20-scene Raylib stress suite ported from `archive/bend2` (BunnyMark, Hilbert curve, recursive tree, kaleidoscope, 2D cameras/splines/raycast lights, cellular automata GPU texture churn, cubicmap 3D, ray picking, TTF atlas, 32-voice audio saturation, live 16-band DFT spectrum)
+- [examples/showcase/](examples/showcase/) — 21-scene stress suite (20 ported Bend/Raylib samples + `studio_m7` exercising `.glb`/`.obj`, OpenPBR `pkg/materials`, 3-light rig, `RenderTexture2D`, WGSL→MSL shader, `pkg/noise`, streaming `QOA`, live DSP, and gamepad input)
 
 ## Platform Notes
 
 - **macOS:** Live AppKit window + `CAMetalLayer` (VSync) + CoreAudio `AudioQueue` playback verified (`star_runner`, `hello_mac`, and 20-scene `showcase` live smoke runs exit cleanly with `audio_live=true`), zero-mutex direct-to-Metal 2D ring staging, `image.diff` parity, `--asan` coverage, and `250,000`-bunny `--release` benchmark (1M vertices, GPU-synced: `0.74 ms` physics, `16.17 ms` per-quad, `10.83 ms` / `92 fps` bulk vs. official Raylib `v6.2` `16.86 ms` / `59 fps`).
-- **Wasm32:** Freestanding zero-import release ThinLTO builds verified in Node `v26.13.1` with Homebrew `clang 23` + `lld 23` (`--opt 3`: `38,177` B raw / `15,803` B gzip; `--opt z`: `31,583` B raw / `14,114` B gzip; `fnv1a=5837910777572736257`).
+- **Wasm32:** Freestanding zero-import release ThinLTO builds verified in Node `v26.13.1` with Homebrew `clang 23` + `lld 23` (M7 `--opt z`: `55,257` B raw, `0` imports, `fnv1a=5837910777572736257`, including `MusicStream` and master DSP).
 - **Linux:** C23 shim implements `__has_include` + ELF `.deplibs`-guarded Wayland, X11, Vulkan probe, PulseAudio, and ALSA paths with graceful headless fallback, compiles cleanly under `-std=c23 -Wall -Wextra -Werror`, and runs native + `--asan` tests on `ubuntu-24.04` in [CI](.github/workflows/ci.yml).
 
 ## License

@@ -52,7 +52,7 @@ pub struct MetalVertex3D {
     pub a: u8
 }
 
-/// 112-byte 3D MVP + directional light uniforms uploaded to Metal vertex buffer index 1.
+/// 400-byte 3D MVP + multi-light PBR uniform block uploaded to Metal vertex buffer index 1.
 @repr(C)
 @derive(abi.C, abi.Metal, Eq)
 pub struct MetalUniforms3D {
@@ -60,12 +60,27 @@ pub struct MetalUniforms3D {
     pub mvp_y: [f32; 4]
     pub mvp_z: [f32; 4]
     pub mvp_w: [f32; 4]
-    pub light_dir: [f32; 4]
-    pub light_color: [f32; 4]
-    pub ambient: f32
-    pub intensity: f32
-    pub pad0: f32
-    pub pad1: f32
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
 }
 
 /// Input/window event drained from AppKit into `jonlib.InputState`.
@@ -76,6 +91,16 @@ pub struct MacEvent {
     pub code: u32
     pub a: f32
     pub b: f32
+}
+
+/// 108-byte GameController snapshot matching `JonlibMacGamepad` byte-for-byte.
+@repr(C)
+@derive(abi.C, Eq)
+pub struct MacGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
 }
 
 pub const EV_KEY_DOWN: u32 = 1u32
@@ -103,6 +128,7 @@ extern service MacSys {
     fn set_title(handle: u64, title: std.ffi.CStr) = "jonlib_mac_set_title"
     fn set_size(handle: u64, w: u32, h: u32) = "jonlib_mac_set_size"
     fn poll_events(handle: u64, mut out_events: [MacEvent]) -> u32 = "jonlib_mac_poll_events"
+    fn poll_gamepads(mut out_pads: [MacGamepad]) -> u32 = "jonlib_mac_poll_gamepads"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "jonlib_mac_tex_create"
     fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "jonlib_mac_tex_update"
     fn tex_update_rec(

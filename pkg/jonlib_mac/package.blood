@@ -16,7 +16,7 @@ Package {
             c_sources: ["mac/jonlib_mac.m"]
             include_dirs: ["mac"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["AppKit", "Metal", "QuartzCore", "AudioToolbox"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "AudioToolbox", "GameController"]
         }
     }
 }

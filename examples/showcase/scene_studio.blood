@@ -1,0 +1,365 @@
+namespace showcase
+
+priv const STUDIO_WGSL: str = "struct Params {\n  // @range(0, 4) default(1.2)\n  speed: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let w1 = 0.5 + 0.5 * sin(uv.x * 12.56637 + frame.time * params.speed);\n  let w2 = 0.5 + 0.5 * cos(uv.y * 9.42478 - frame.time * 0.7);\n  return vec4f(0.12 + 0.65 * w1, 0.22 + 0.48 * w2, 0.55 + 0.35 * (w1 * w2), 1.0);\n}\n"
+
+priv const STUDIO_OBJ_SRC: str = "v 0.0 1.4 0.0\nv -0.8 0.0 0.8\nv 0.8 0.0 0.8\nv 0.8 0.0 -0.8\nv -0.8 0.0 -0.8\nf 1 2 3\nf 1 3 4\nf 1 4 5\nf 1 5 2\nf 2 5 4 3\n"
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn push_f32_le(mut out: Vec<u8>, v: f32) {
+    push_u32_le(mut out, std.f32.to_bits(v))
+}
+
+priv fn pad4_zero(mut out: Vec<u8>) {
+    while (out.len() & 3u64) != 0u64 { out.push(0u8) }
+}
+
+priv fn pad4_space(mut out: Vec<u8>) {
+    while (out.len() & 3u64) != 0u64 { out.push(32u8) }
+}
+
+/// Builds a valid binary glTF 2.0 (`.glb`) textured cube with an embedded PNG texture.
+pub fn build_studio_cube_glb() -> Vec<u8> {
+    let png_img = jonlib.gen_image_checked(16u32, 16u32, 4u32, 4u32, jonlib.RAYWHITE, jonlib.SKYBLUE)
+    let png_bytes: Vec<u8> = try {
+        jonlib.image_encode_png(png_img)?
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
+    }
+
+    let pos: [f32; 72] = [
+        // +Z
+        -0.7f32, -0.7f32,  0.7f32,  0.7f32, -0.7f32,  0.7f32,  0.7f32,  0.7f32,  0.7f32, -0.7f32,  0.7f32,  0.7f32,
+        // -Z
+         0.7f32, -0.7f32, -0.7f32, -0.7f32, -0.7f32, -0.7f32, -0.7f32,  0.7f32, -0.7f32,  0.7f32,  0.7f32, -0.7f32,
+        // +X
+         0.7f32, -0.7f32,  0.7f32,  0.7f32, -0.7f32, -0.7f32,  0.7f32,  0.7f32, -0.7f32,  0.7f32,  0.7f32,  0.7f32,
+        // -X
+        -0.7f32, -0.7f32, -0.7f32, -0.7f32, -0.7f32,  0.7f32, -0.7f32,  0.7f32,  0.7f32, -0.7f32,  0.7f32, -0.7f32,
+        // +Y
+        -0.7f32,  0.7f32,  0.7f32,  0.7f32,  0.7f32,  0.7f32,  0.7f32,  0.7f32, -0.7f32, -0.7f32,  0.7f32, -0.7f32,
+        // -Y
+        -0.7f32, -0.7f32, -0.7f32,  0.7f32, -0.7f32, -0.7f32,  0.7f32, -0.7f32,  0.7f32, -0.7f32, -0.7f32,  0.7f32,
+    ]
+    let nrm: [f32; 72] = [
+        0.0f32, 0.0f32, 1.0f32,  0.0f32, 0.0f32, 1.0f32,  0.0f32, 0.0f32, 1.0f32,  0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32,-1.0f32,  0.0f32, 0.0f32,-1.0f32,  0.0f32, 0.0f32,-1.0f32,  0.0f32, 0.0f32,-1.0f32,
+        1.0f32, 0.0f32, 0.0f32,  1.0f32, 0.0f32, 0.0f32,  1.0f32, 0.0f32, 0.0f32,  1.0f32, 0.0f32, 0.0f32,
+       -1.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32,  0.0f32, 1.0f32, 0.0f32,  0.0f32, 1.0f32, 0.0f32,  0.0f32, 1.0f32, 0.0f32,
+        0.0f32,-1.0f32, 0.0f32,  0.0f32,-1.0f32, 0.0f32,  0.0f32,-1.0f32, 0.0f32,  0.0f32,-1.0f32, 0.0f32,
+    ]
+    let bin: Vec<u8> = []
+    let pos_off = 0u64
+    for i in 0..72u64 { push_f32_le(mut bin, pos[i]) }
+    let pos_len = bin.len() - pos_off
+
+    let nrm_off = bin.len()
+    for i in 0..72u64 { push_f32_le(mut bin, nrm[i]) }
+    let nrm_len = bin.len() - nrm_off
+
+    let uv_off = bin.len()
+    for _f in 0..6u64 {
+        push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 1.0f32)
+        push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 1.0f32)
+        push_f32_le(mut bin, 1.0f32); push_f32_le(mut bin, 0.0f32)
+        push_f32_le(mut bin, 0.0f32); push_f32_le(mut bin, 0.0f32)
+    }
+    let uv_len = bin.len() - uv_off
+
+    let idx_off = bin.len()
+    for f in 0u16..6u16 {
+        let b = f * 4u16
+        push_u16_le(mut bin, b); push_u16_le(mut bin, b + 1u16); push_u16_le(mut bin, b + 2u16)
+        push_u16_le(mut bin, b); push_u16_le(mut bin, b + 2u16); push_u16_le(mut bin, b + 3u16)
+    }
+    let idx_len = bin.len() - idx_off
+    pad4_zero(mut bin)
+
+    let img_off = bin.len()
+    let img_len = png_bytes.len()
+    for i in 0..img_len { bin.push(png_bytes[i]) }
+    pad4_zero(mut bin)
+
+    let json_str = if img_len > 0u64 {
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${pos_off},\"byteLength\":${pos_len}},{\"buffer\":0,\"byteOffset\":${nrm_off},\"byteLength\":${nrm_len}},{\"buffer\":0,\"byteOffset\":${uv_off},\"byteLength\":${uv_len}},{\"buffer\":0,\"byteOffset\":${idx_off},\"byteLength\":${idx_len}},{\"buffer\":0,\"byteOffset\":${img_off},\"byteLength\":${img_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":24,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5123,\"count\":36,\"type\":\"SCALAR\"}],\"images\":[{\"bufferView\":4,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,0.92,0.82,1.0],\"metallicFactor\":0.25,\"roughnessFactor\":0.45,\"baseColorTexture\":{\"index\":0}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}]}"
+    } else {
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${pos_off},\"byteLength\":${pos_len}},{\"buffer\":0,\"byteOffset\":${nrm_off},\"byteLength\":${nrm_len}},{\"buffer\":0,\"byteOffset\":${uv_off},\"byteLength\":${uv_len}},{\"buffer\":0,\"byteOffset\":${idx_off},\"byteLength\":${idx_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":24,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":24,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5123,\"count\":36,\"type\":\"SCALAR\"}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.85,0.75,0.55,1.0],\"metallicFactor\":0.3,\"roughnessFactor\":0.4}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}]}"
+    }
+    let json_bytes: Vec<u8> = []
+    for i in 0..json_str.len() { json_bytes.push(json_str.byte(i)) }
+    pad4_space(mut json_bytes)
+
+    let total_len = 12u64 + 8u64 + json_bytes.len() + 8u64 + bin.len()
+    let out: Vec<u8> = Vec.with_capacity_u8(total_len)
+    push_u32_le(mut out, 0x46546C67u32)
+    push_u32_le(mut out, 2u32)
+    push_u32_le(mut out, total_len.to_u32())
+    push_u32_le(mut out, json_bytes.len().to_u32())
+    push_u32_le(mut out, 0x4E4F534Au32)
+    for i in 0..json_bytes.len() { out.push(json_bytes[i]) }
+    push_u32_le(mut out, bin.len().to_u32())
+    push_u32_le(mut out, 0x004E4942u32)
+    for i in 0..bin.len() { out.push(bin[i]) }
+    out
+}
+
+priv fn make_studio_qoa_bytes() -> Vec<u8> {
+    let sr: u32 = 48000u32
+    let frames: u64 = 5120u64 // 1 full QOA frame (~106 ms looping arpeggio pad)
+    let pcm: Vec<f32> = Vec.with_capacity(frames * 2u64)
+    for i in 0..frames {
+        let t = i.to_f32() / sr.to_f32()
+        let v = 0.16f32 * std.f32.sin(std.f32.TAU * 220.0f32 * t)
+            + 0.10f32 * std.f32.sin(std.f32.TAU * 329.63f32 * t)
+        pcm.push(v)
+        pcm.push(v * 0.9f32)
+    }
+    jonlib.qoa_encode_stereo_f32(sr, pcm)
+}
+
+pub struct StudioState {
+    pub glb_model: Option<jonlib.Model3D>
+    pub obj_model: Option<jonlib.Model3D>
+    pub torus: jonlib.Mesh3D
+    pub brass_mat: jonlib.Material3D
+    pub noise_tex: jonlib.TextureId
+    pub rt: jonlib.RenderTextureId
+    pub shader_id: jonlib.ShaderId
+    pub music_id: jonlib.MusicId
+    pub cam: jonlib.Camera3D
+    pub dsp_mode: u32
+}
+
+pub fn StudioState.new() -> StudioState needs { jonlib.Draw, jonlib.Audio } {
+    let glb_bytes = build_studio_cube_glb()
+    let glb_opt: Option<jonlib.Model3D> = try {
+        .Some(jonlib.load_glb_bytes(glb_bytes)?)
+    } catch {
+        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => .None,
+    }
+    let obj_bytes: Vec<u8> = []
+    for i in 0..STUDIO_OBJ_SRC.len() { obj_bytes.push(STUDIO_OBJ_SRC.byte(i)) }
+    let obj_opt: Option<jonlib.Model3D> = try {
+        let om = jonlib.load_obj_bytes(obj_bytes)?
+        if om.parts.len() > 0u64 {
+            om.parts[0u64].material = jonlib.Material3D {
+                albedo: jonlib.ORANGE,
+                metallic: 0.25f32,
+                roughness: 0.32f32,
+                specular: 0.65f32,
+                emissive: jonlib.BLACK,
+                emissive_strength: 0.0f32,
+            }
+        }
+        .Some(move om)
+    } catch {
+        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => .None,
+    }
+    let brass_mat = match materials.find("brass_brushed") {
+        .Some(spec) => jonlib.Material3D.from_blood_material(spec),
+        .None => jonlib.Material3D {
+            albedo: jonlib.GOLD,
+            metallic: 0.85f32,
+            roughness: 0.28f32,
+            specular: 0.8f32,
+            emissive: jonlib.BLACK,
+            emissive_strength: 0.0f32,
+        },
+    }
+    let noise_img = jonlib.gen_image_simplex_noise(32u32, 32u32, 0.14f32, 0.0f32, 0.0f32, 7u32)
+    let noise_tex = jonlib.load_texture_from_image(noise_img)
+    let rt = jonlib.load_render_texture(128u32, 96u32)
+    let sh_id = try {
+        jonlib.load_shader_wgsl("studio_plasma", STUDIO_WGSL)?
+    } catch {
+        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+    }
+    let qoa = make_studio_qoa_bytes()
+    let mid = try {
+        jonlib.load_music_qoa(qoa)?
+    } catch {
+        jonlib.AudioError.InvalidWav | jonlib.AudioError.InvalidQoa | jonlib.AudioError.InvalidFlac | jonlib.AudioError.InvalidMusic | jonlib.AudioError.UnsupportedFormat | jonlib.AudioError.InvalidSound => jonlib.MusicId.NONE,
+    }
+    if !mid.is_none() {
+        jonlib.set_music_looping(mid, true)
+        jonlib.set_music_volume(mid, 0.25f32)
+    }
+    StudioState {
+        glb_model: glb_opt,
+        obj_model: obj_opt,
+        torus: jonlib.gen_mesh_torus(0.75f32, 0.24f32, 20u32, 14u32, jonlib.WHITE),
+        brass_mat,
+        noise_tex,
+        rt,
+        shader_id: sh_id,
+        music_id: mid,
+        cam: jonlib.Camera3D {
+            position: math.Vec3.new(0.0f32, 2.2f32, 6.2f32),
+            target: math.Vec3.new(0.0f32, 0.3f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 46.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 100.0f32,
+        },
+        dsp_mode: 0u32,
+    }
+}
+
+pub fn StudioState.cleanup(mut s: StudioState) needs { jonlib.Draw, jonlib.Audio } {
+    if s.glb_model is .Some(m) { jonlib.unload_model(m) }
+    s.glb_model = .None
+    if s.obj_model is .Some(m) { jonlib.unload_model(m) }
+    s.obj_model = .None
+    if !s.noise_tex.is_none() {
+        let _ = jonlib.unload_texture(s.noise_tex)
+        s.noise_tex = jonlib.TextureId.NONE
+    }
+    if !s.rt.is_none() {
+        let _ = jonlib.unload_render_texture(s.rt)
+        s.rt = jonlib.RenderTextureId.NONE
+    }
+    if !s.shader_id.is_none() {
+        let _ = jonlib.unload_shader(s.shader_id)
+        s.shader_id = jonlib.ShaderId.NONE
+    }
+    if !s.music_id.is_none() {
+        let _ = jonlib.unload_music(s.music_id)
+        s.music_id = jonlib.MusicId.NONE
+    }
+}
+
+pub fn StudioState.step(mut s: StudioState, dt: f32, time: f32, interactive: bool) needs { jonlib.Input, jonlib.Audio } {
+    if !s.music_id.is_none() {
+        if !jonlib.is_music_playing(s.music_id) {
+            jonlib.play_music(s.music_id)
+        }
+        jonlib.update_music_stream(s.music_id)
+    }
+    if interactive {
+        if jonlib.is_key_pressed(.Key0) || jonlib.is_gamepad_button_pressed(0u32, .FaceUp) {
+            s.dsp_mode = 0u32
+            jonlib.clear_master_effects()
+        } else if jonlib.is_key_pressed(.Key1) || jonlib.is_gamepad_button_pressed(0u32, .FaceDown) {
+            s.dsp_mode = 1u32
+            jonlib.set_master_effect(0u32, .LowPass { cutoff_hz: 620.0f32 })
+        } else if jonlib.is_key_pressed(.Key2) || jonlib.is_gamepad_button_pressed(0u32, .FaceRight) {
+            s.dsp_mode = 2u32
+            jonlib.set_master_effect(0u32, .Delay { delay_ms: 180.0f32, feedback: 0.45f32, mix: 0.45f32 })
+        }
+        let gx = jonlib.get_gamepad_axis_movement(0u32, .LeftX)
+        let gy = jonlib.get_gamepad_axis_movement(0u32, .LeftY)
+        if std.f32.abs(gx) > 0.01f32 || std.f32.abs(gy) > 0.01f32 {
+            jonlib.update_camera_pro(mut s.cam, math.Vec3.new(-gy * dt * 3.0f32, gx * dt * 3.0f32, 0.0f32), math.Vec3.ZERO, 0.0f32)
+        }
+    }
+    let sc = std.f32.sin_cos(time * 0.45f32)
+    s.cam.position = math.Vec3.new(sc.0 * 6.0f32, 2.15f32, sc.1 * 6.0f32)
+}
+
+pub fn StudioState.render(s: view StudioState, width: u32, height: u32, time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 18u8, 28u8))
+
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.45f32, 0.85f32, 0.5f32), jonlib.Rgba.rgb(255u8, 248u8, 232u8), 0.72f32),
+            jonlib.Light3D.point(math.Vec3.new(-2.8f32, 1.8f32, 2.4f32), jonlib.Rgba.rgb(255u8, 150u8, 80u8), 1.35f32, 12.0f32),
+            jonlib.Light3D.spot(math.Vec3.new(3.0f32, 3.6f32, 2.2f32), math.Vec3.new(-0.6f32, -0.8f32, -0.4f32), jonlib.SKYBLUE, 1.5f32, 14.0f32, 18.0f32, 38.0f32),
+            jonlib.Light3D.off(),
+        ],
+        ambient_color: jonlib.Rgba.rgb(150u8, 175u8, 220u8),
+        ambient_strength: 0.24f32,
+    }
+
+    // Mini RenderTexture2D pass showing a shader backdrop.
+    if !s.rt.is_none() {
+        jonlib.begin_texture_mode(s.rt)
+        jonlib.clear_background(jonlib.DARKBLUE)
+        if !s.shader_id.is_none() {
+            jonlib.draw_shader(s.shader_id, time, 0.0f32)
+        }
+        jonlib.draw_rectangle_lines(0, 0, s.rt.width.to_i32(), s.rt.height.to_i32(), jonlib.RAYWHITE)
+        jonlib.end_texture_mode()
+    }
+
+    jonlib.begin_mode_3d(s.cam)
+    jonlib.set_light_rig_3d(rig)
+    jonlib.set_material_3d(jonlib.Material3D.default())
+    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(52u8, 62u8, 86u8))
+
+    // Left: procedural glTF 2.0 (.glb) textured cube.
+    if s.glb_model is .Some(m) {
+        jonlib.draw_model_ex(m, math.Vec3.new(-1.85f32, 0.7f32, 0.0f32), math.Vec3.Y, time * 35.0f32, math.Vec3.ONE, jonlib.WHITE)
+    }
+
+    // Center: torus shaded with calibrated OpenPBR `pkg/materials` brass spec.
+    jonlib.set_material_3d(s.brass_mat)
+    let torus_xf = math.Mat4.from_scale_rotation_translation(
+        math.Vec3.ONE,
+        math.Quat.from_euler(.Yxz, 0.55f32 + time * 0.6f32, time * 0.9f32, 0.0f32),
+        math.Vec3.new(0.0f32, 0.95f32, 0.0f32),
+    )
+    jonlib.draw_mesh_3d(s.torus, torus_xf, jonlib.TextureId.NONE, jonlib.WHITE)
+
+    // Right: procedural Wavefront (.obj) pyramid (colored via part.material on load).
+    if s.obj_model is .Some(m) {
+        jonlib.draw_model_ex(m, math.Vec3.new(1.9f32, 0.0f32, 0.0f32), math.Vec3.Y, -time * 28.0f32, math.Vec3.ONE, jonlib.WHITE)
+    }
+    jonlib.set_material_3d(jonlib.Material3D.default())
+    jonlib.end_mode_3d()
+
+    // Corner panels (when rendering at full desktop/snapshot resolution).
+    let w = width.to_f32()
+    let h = height.to_f32()
+    if width >= 256u32 && height >= 160u32 {
+        let pw = std.f32.min(128.0f32, w * 0.2f32)
+        let ph = pw * 0.75f32
+        if !s.rt.is_none() {
+            jonlib.draw_texture_pro(
+                jonlib.render_texture_color(s.rt),
+                jonlib.RectF.new(0.0f32, 0.0f32, s.rt.width.to_f32(), s.rt.height.to_f32()),
+                jonlib.RectF.new(14.0f32, h - ph - 14.0f32, pw, ph),
+                math.Vec2.ZERO,
+                0.0f32,
+                jonlib.WHITE,
+            )
+        }
+        if !s.noise_tex.is_none() {
+            let nw = std.f32.min(80.0f32, w * 0.14f32)
+            jonlib.draw_texture_pro(
+                s.noise_tex,
+                jonlib.RectF.new(0.0f32, 0.0f32, s.noise_tex.width.to_f32(), s.noise_tex.height.to_f32()),
+                jonlib.RectF.new(w - nw - 14.0f32, h - nw - 14.0f32, nw, nw),
+                math.Vec2.ZERO,
+                0.0f32,
+                jonlib.WHITE,
+            )
+            jonlib.draw_rectangle_lines(
+                (w - nw - 14.0f32).to_i32(),
+                (h - nw - 14.0f32).to_i32(),
+                nw.to_i32(),
+                nw.to_i32(),
+                jonlib.SKYBLUE,
+            )
+        }
+        if width >= 400u32 {
+            let dsp_label = match s.dsp_mode {
+                1u32 => "DSP: LOWPASS [0=DRY 1=LP 2=DELAY]",
+                2u32 => "DSP: DELAY [0=DRY 1=LP 2=DELAY]",
+                _ => "DSP: DRY [0=DRY 1=LP 2=DELAY]",
+            }
+            jonlib.draw_text("GLB + OBJ + OPENPBR + WGSL + QOA | ${dsp_label}", 14, 44, 14, jonlib.RAYWHITE)
+        }
+    }
+}

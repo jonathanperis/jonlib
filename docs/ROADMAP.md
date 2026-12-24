@@ -54,13 +54,13 @@
 - `camera.blood` (`CameraMode`: `Free`, `Orbital`, `FirstPerson`, `ThirdPerson`, `update_camera_pro`, `update_camera`, yaw/pitch/roll with gimbal clamp).
 - High-ROI 2D shapes, 9-slice `NPatch`, 4 missing 2D collisions, `pkg/noise` procedural image generators, Unicode char input ring, key repeat, cursor hide/lock, fullscreen, title/size, and live screenshot readback.
 
-## M7 — 3D Models (OBJ / glTF 2.0), Multi-Light PBR, Streaming Audio (QOA / FLAC / DSP) & Gamepads *(In Progress)*
+## M7 — 3D Models (OBJ / glTF 2.0), Multi-Light PBR, Streaming Audio (QOA / FLAC / DSP) & Gamepads *(Done)*
 - Zero-cap Blood deps `materials` and `flac` locked in `pkg/jonlib` (`caps: []`).
-- Bounded 4-light `LightRig` (`Directional`, `Point`, `Spot`) + `Material3D` mapped from `pkg/materials.MatSpec`, matching between `Headless.Software` and Metal 3D shader.
-- Procedural 3D meshes (cylinder, cone, torus, heightmap), 3D lines/wires/ray helpers, and ray collisions (sphere, triangle, mesh).
+- Bounded 4-light `LightRig` (`Directional`, `Point`, `Spot`) + `Material3D` mapped from `pkg/materials.MatSpec`, matching between `Headless.Software` and Metal 3D shader (`400`-byte ABI-verified uniform block).
+- Procedural 3D meshes (cylinder, cone, torus, heightmap), 3D lines/wires/ray helpers, and ray collisions (sphere, Möller–Trumbore triangle, mesh).
 - Pure-Blood Wavefront `.obj` and binary glTF 2.0 `.glb` loader (`std.json` + `pkg/image` + `math`) with pure `std.Tape` fuzz coverage.
 - Pure-Blood `QOA` encoder + zero-alloc streaming frame decoder, `FLAC` decoding via `pkg/flac`, `MusicStream`, live per-voice controls, and zero-alloc master DSP (`Gain`, `LowPass`, `HighPass`, `Delay`).
-- Cross-platform gamepad input (`GCController` on macOS, `evdev` joystick on Linux) and showcase/studio verification.
+- Cross-platform gamepad input (`GameController` on macOS, `evdev` joystick on Linux) and showcase `studio_m7` scene verification.
 
 ## M8 — Cross-Platform Hardware GPU *(Future)*
 - Live Vulkan 2D/3D rasterizer in `pkg/jonlib_linux`.

@@ -42,12 +42,27 @@ pub struct LinuxUniforms3D {
     pub mvp_y: [f32; 4]
     pub mvp_z: [f32; 4]
     pub mvp_w: [f32; 4]
-    pub light_dir: [f32; 4]
-    pub light_color: [f32; 4]
-    pub ambient: f32
-    pub intensity: f32
-    pub pad0: f32
-    pub pad1: f32
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
 }
 
 @repr(C)
@@ -57,6 +72,15 @@ pub struct LinuxEvent {
     pub code: u32
     pub a: f32
     pub b: f32
+}
+
+@repr(C)
+@derive(abi.C, Eq)
+pub struct LinuxGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
 }
 
 pub const EV_KEY_DOWN: u32 = 1u32
@@ -129,6 +153,7 @@ extern service LinuxSys {
     fn height(handle: u64) -> u32 = "jonlib_linux_height"
     fn now_ns() -> u64 = "jonlib_linux_now_ns"
     fn poll_events(handle: u64, mut out_events: [LinuxEvent]) -> u32 = "jonlib_linux_poll_events"
+    fn poll_gamepads(handle: u64, mut out_pads: [LinuxGamepad]) -> u32 = "jonlib_linux_poll_gamepads"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_linux_begin_frame"
     fn submit_batch(
         handle: u64,

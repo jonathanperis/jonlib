@@ -18,6 +18,9 @@ pub fn SoundId.is_none(s: SoundId) -> bool {
 @derive(Copy, Eq, Show)
 pub enum AudioError {
     InvalidWav
+    InvalidQoa
+    InvalidFlac
+    InvalidMusic
     UnsupportedFormat
     InvalidSound
 }
@@ -177,6 +180,53 @@ priv fn decode_wav_sample(bytes: [u8], off: u64, audio_fmt: u16, bits: u16) -> f
     }
 }
 
+priv fn decode_flac_signed_sample(pcm: [u8], off: u64, bits: u64, bytes_per_sample: u64) -> f32 {
+    let raw: i64 = 0i64
+    for i in 0..bytes_per_sample {
+        raw = raw | (pcm[off + i].to_i64() << (i * 8u64).to_i64())
+    }
+    let sign_bit = 1i64 << (bytes_per_sample * 8u64 - 1u64).to_i64()
+    let full_range = 1i64 << (bytes_per_sample * 8u64).to_i64()
+    let signed = if (raw & sign_bit) != 0i64 { raw - full_range } else { raw }
+    let shift_scale = (1i64 << (if bits > 1u64 { bits - 1u64 } else { 1u64 }).to_i64()).to_f32()
+    std.f32.clamp(signed.to_f32() / shift_scale, -1.0f32, 1.0f32)
+}
+
+/// Decodes a native RFC 9639 FLAC byte buffer via Blood's `pkg/flac` into stereo `f32` PCM.
+pub fn SoundClip.from_flac_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
+    let decoded = try {
+        flac.decode(bytes, 64u64 * 1024u64 * 1024u64)?
+    } catch {
+        flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.OutputTooLarge | flac.Error.InvalidInput => {
+            fail AudioError.InvalidFlac
+        }
+        flac.Error.Unsupported => fail AudioError.UnsupportedFormat,
+    }
+    let sr = decoded.format.sample_rate
+    let ch = decoded.format.channels.to_u64()
+    let bits = decoded.format.bits_per_sample.to_u64()
+    if sr == 0u32 || ch == 0u64 || bits < 4u64 || bits > 32u64 {
+        fail AudioError.UnsupportedFormat
+    }
+    let bps = (bits + 7u64) / 8u64
+    let frame_stride = ch * bps
+    if frame_stride == 0u64 { fail AudioError.InvalidFlac }
+    let frame_count = decoded.pcm_le.len() / frame_stride
+    let samples: Vec<f32> = Vec.with_capacity(frame_count * 2u64)
+    for fi in 0..frame_count {
+        let base = fi * frame_stride
+        let l = decode_flac_signed_sample(decoded.pcm_le, base, bits, bps)
+        let r = if ch >= 2u64 {
+            decode_flac_signed_sample(decoded.pcm_le, base + bps, bits, bps)
+        } else {
+            l
+        }
+        samples.push(l)
+        samples.push(r)
+    }
+    SoundClip { sample_rate: sr, channels: 2u32, samples }
+}
+
 priv struct SoundSlot {
     gen: u32
     alive: bool
@@ -248,6 +298,97 @@ pub fn SoundSlotMap.is_valid(m: SoundSlotMap, id: SoundId) -> bool {
 }
 
 pub const MAX_VOICES: u64 = 32u64
+pub const MAX_MUSIC_STREAMS: u64 = 4u64
+pub const MAX_EFFECT_SLOTS: u64 = 4u64
+pub const DELAY_BUF_FLOATS: u64 = 96000u64 // 1.0s stereo at 48 kHz
+
+/// Generational music stream handle (`Copy`, backed by pre-allocated buffers in `Mixer`).
+@derive(Copy, Eq, Show)
+pub struct MusicId {
+    pub id: u32
+    pub gen: u32
+    pub sample_rate: u32
+    pub total_frames: u32
+}
+
+pub const MusicId.NONE: MusicId = MusicId { id: 0u32, gen: 0u32, sample_rate: 0u32, total_frames: 0u32 }
+
+pub fn MusicId.is_none(m: MusicId) -> bool {
+    m.gen == 0u32
+}
+
+/// Zero-allocation master bus DSP effect descriptor.
+@derive(Copy, Eq)
+pub enum AudioEffect {
+    None
+    Gain { gain: f32 }
+    LowPass { cutoff_hz: f32 }
+    HighPass { cutoff_hz: f32 }
+    Delay { delay_ms: f32, feedback: f32, mix: f32 }
+}
+
+@derive(Copy)
+priv struct EffectSlot {
+    effect: AudioEffect = .None
+    lp_l: f32 = 0.0f32
+    lp_r: f32 = 0.0f32
+    hp_in_l: f32 = 0.0f32
+    hp_in_r: f32 = 0.0f32
+    hp_out_l: f32 = 0.0f32
+    hp_out_r: f32 = 0.0f32
+}
+
+@derive(Copy, Eq)
+priv enum MusicKind {
+    None
+    Qoa
+    Wav
+}
+
+priv struct MusicSlot {
+    gen: u32 = 1u32
+    alive: bool = false
+    kind: MusicKind = .None
+    playing: bool = false
+    paused: bool = false
+    looping: bool = true
+    volume: f32 = 1.0f32
+    pan: f32 = 0.0f32
+    pitch: f32 = 1.0f32
+    sample_rate: u32 = 48000u32
+    total_frames: u64 = 0u64
+    played_frames: f64 = 0.0
+    buf_pos: f64 = 0.0
+    buf_frames: u64 = 0u64
+    pcm_buf: Vec<f32>
+    qoa: Option<QoaStream> = .None
+    wav: Option<SoundClip> = .None
+}
+
+priv fn new_music_slot() -> MusicSlot {
+    let empty_buf: Vec<f32> = []
+    MusicSlot { pcm_buf: empty_buf }
+}
+
+priv fn refill_music_qoa(mut slot: MusicSlot) -> bool {
+    if slot.kind != .Qoa { return false }
+    let prev = std.mem.replace(mut slot.qoa, .None)
+    match prev {
+        .Some(stream) => {
+            let got = stream.decode_next_frame(mut slot.pcm_buf)
+            if got == 0u64 && slot.looping {
+                stream.rewind()
+                slot.played_frames = 0.0
+                got = stream.decode_next_frame(mut slot.pcm_buf)
+            }
+            slot.buf_frames = got
+            slot.buf_pos = 0.0
+            slot.qoa = .Some(move stream)
+            got > 0u64
+        }
+        .None => false,
+    }
+}
 
 @derive(Copy)
 pub struct Voice {
@@ -261,20 +402,33 @@ pub struct Voice {
     pub paused: bool = false
 }
 
-/// Pure-Blood multi-voice stereo audio mixer with zero-allocation rendering.
+/// Pure-Blood multi-voice stereo audio mixer with streaming music and zero-alloc master DSP.
 pub struct Mixer {
     pub sample_rate: u32
     pub master_volume: f32
     pub sounds: SoundSlotMap
     pub voices: [Voice; 32]
+    music: Vec<MusicSlot>
+    effects: [EffectSlot; 4]
+    delay_buf: Vec<f32>
+    delay_write: u64
 }
 
 pub fn Mixer.new(sample_rate: u32) -> Mixer {
+    let music: Vec<MusicSlot> = Vec.with_capacity(MAX_MUSIC_STREAMS)
+    for _i in 0..MAX_MUSIC_STREAMS {
+        music.push(new_music_slot())
+    }
+    let delay_buf: Vec<f32> = Vec.filled(DELAY_BUF_FLOATS, 0.0f32)
     Mixer {
         sample_rate: if sample_rate == 0u32 { 48000u32 } else { sample_rate },
         master_volume: 1.0f32,
         sounds: SoundSlotMap.new(),
         voices: [Voice {}; 32],
+        music,
+        effects: [EffectSlot {}; 4],
+        delay_buf,
+        delay_write: 0u64,
     }
 }
 
@@ -357,6 +511,268 @@ pub fn Mixer.resume_voice(mut m: Mixer, voice_idx: i32) {
     if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
     if m.voices[voice_idx.to_u64()].active {
         m.voices[voice_idx.to_u64()].paused = false
+    }
+}
+
+pub fn Mixer.is_voice_playing(m: Mixer, voice_idx: i32) -> bool {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return false }
+    let v = m.voices[voice_idx.to_u64()]
+    v.active && !v.paused
+}
+
+pub fn Mixer.is_sound_playing(m: Mixer, id: SoundId) -> bool {
+    if id.gen == 0u32 { return false }
+    for i in 0..MAX_VOICES {
+        let v = m.voices[i]
+        if v.active && !v.paused && v.sound == id { return true }
+    }
+    false
+}
+
+pub fn Mixer.set_voice_volume(mut m: Mixer, voice_idx: i32, volume: f32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    if m.voices[voice_idx.to_u64()].active {
+        m.voices[voice_idx.to_u64()].volume = std.f32.clamp(volume, 0.0f32, 2.0f32)
+    }
+}
+
+pub fn Mixer.set_voice_pan(mut m: Mixer, voice_idx: i32, pan: f32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    if m.voices[voice_idx.to_u64()].active {
+        m.voices[voice_idx.to_u64()].pan = std.f32.clamp(pan, -1.0f32, 1.0f32)
+    }
+}
+
+pub fn Mixer.set_voice_pitch(mut m: Mixer, voice_idx: i32, pitch: f32) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    if m.voices[voice_idx.to_u64()].active {
+        m.voices[voice_idx.to_u64()].pitch = std.f32.clamp(pitch, 0.05f32, 8.0f32)
+    }
+}
+
+pub fn Mixer.set_master_effect(mut m: Mixer, slot: u32, effect: AudioEffect) {
+    let idx = slot.to_u64()
+    if idx >= MAX_EFFECT_SLOTS { return }
+    m.effects[idx] = EffectSlot { effect }
+}
+
+pub fn Mixer.clear_master_effects(mut m: Mixer) {
+    for i in 0..MAX_EFFECT_SLOTS {
+        m.effects[i] = EffectSlot {}
+    }
+    for elem in mut m.delay_buf {
+        elem = 0.0f32
+    }
+    m.delay_write = 0u64
+}
+
+priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u64) {
+    let buf: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
+    slot.alive = true
+    slot.kind = kind
+    slot.playing = false
+    slot.paused = false
+    slot.looping = true
+    slot.volume = 1.0f32
+    slot.pan = 0.0f32
+    slot.pitch = 1.0f32
+    slot.sample_rate = sr
+    slot.total_frames = total
+    slot.played_frames = 0.0
+    slot.buf_pos = 0.0
+    slot.buf_frames = 0u64
+    slot.pcm_buf = move buf
+    slot.qoa = .None
+    slot.wav = .None
+}
+
+pub fn Mixer.load_music_qoa(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
+    let stream = try {
+        QoaStream.open(bytes)?
+    } catch {
+        QoaError.InvalidHeader | QoaError.InvalidFrame | QoaError.Truncated | QoaError.UnsupportedChannels => {
+            fail AudioError.InvalidQoa
+        }
+    }
+    let sr = stream.sample_rate
+    let total = stream.total_frames
+    for i in 0..m.music.len() {
+        if !m.music[i].alive {
+            let gen = m.music[i].gen
+            reset_music_slot(mut m.music[i], .Qoa, sr, total)
+            m.music[i].qoa = .Some(move stream)
+            return MusicId { id: i.to_u32(), gen, sample_rate: sr, total_frames: total.to_u32() }
+        }
+    }
+    fail AudioError.InvalidMusic
+}
+
+pub fn Mixer.load_music_wav(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
+    let clip = SoundClip.from_wav_bytes(bytes)?
+    let sr = clip.sample_rate
+    let total = clip.samples.len() / 2u64
+    for i in 0..m.music.len() {
+        if !m.music[i].alive {
+            let gen = m.music[i].gen
+            reset_music_slot(mut m.music[i], .Wav, sr, total)
+            m.music[i].wav = .Some(move clip)
+            return MusicId { id: i.to_u32(), gen, sample_rate: sr, total_frames: total.to_u32() }
+        }
+    }
+    fail AudioError.InvalidMusic
+}
+
+pub fn Mixer.is_music_valid(m: Mixer, id: MusicId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    idx < m.music.len() && m.music[idx].alive && m.music[idx].gen == id.gen
+}
+
+pub fn Mixer.unload_music(mut m: Mixer, id: MusicId) -> bool {
+    if !m.is_music_valid(id) { return false }
+    let idx = id.id.to_u64()
+    m.music[idx].alive = false
+    m.music[idx].kind = .None
+    m.music[idx].playing = false
+    m.music[idx].paused = false
+    m.music[idx].qoa = .None
+    m.music[idx].wav = .None
+    let empty_buf: Vec<f32> = []
+    m.music[idx].pcm_buf = move empty_buf
+    m.music[idx].gen = next_sound_gen(m.music[idx].gen)
+    true
+}
+
+pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
+    if !m.is_music_valid(id) { return }
+    let idx = id.id.to_u64()
+    m.music[idx].playing = true
+    m.music[idx].paused = false
+    if m.music[idx].kind == .Qoa && m.music[idx].buf_frames == 0u64 {
+        let _ = refill_music_qoa(mut m.music[idx])
+    }
+}
+
+pub fn Mixer.pause_music(mut m: Mixer, id: MusicId) {
+    if !m.is_music_valid(id) { return }
+    m.music[id.id.to_u64()].paused = true
+}
+
+pub fn Mixer.resume_music(mut m: Mixer, id: MusicId) {
+    if !m.is_music_valid(id) { return }
+    let idx = id.id.to_u64()
+    if m.music[idx].playing { m.music[idx].paused = false }
+}
+
+pub fn Mixer.stop_music(mut m: Mixer, id: MusicId) {
+    if !m.is_music_valid(id) { return }
+    let idx = id.id.to_u64()
+    m.music[idx].playing = false
+    m.music[idx].paused = false
+    m.music[idx].played_frames = 0.0
+    m.music[idx].buf_pos = 0.0
+    m.music[idx].buf_frames = 0u64
+    let prev = std.mem.replace(mut m.music[idx].qoa, .None)
+    match prev {
+        .Some(stream) => {
+            stream.rewind()
+            m.music[idx].qoa = .Some(move stream)
+        }
+        .None => {}
+    }
+}
+
+pub fn Mixer.seek_music(mut m: Mixer, id: MusicId, seconds: f32) -> bool {
+    if !m.is_music_valid(id) { return false }
+    let idx = id.id.to_u64()
+    let sr = m.music[idx].sample_rate.to_f32()
+    if sr <= 0.0f32 { return false }
+    let target_f = std.f32.clamp(seconds, 0.0f32, 1000000.0f32) * sr
+    let max_f = if m.music[idx].total_frames > 0u64 { m.music[idx].total_frames - 1u64 } else { 0u64 }
+    let target_u = std.num.min(target_f.to_u64(), max_f)
+    match m.music[idx].kind {
+        .Qoa => {
+            let prev = std.mem.replace(mut m.music[idx].qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    let ok = stream.seek_frame(target_u)
+                    if ok {
+                        let got = stream.decode_next_frame(mut m.music[idx].pcm_buf)
+                        m.music[idx].buf_frames = got
+                        let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
+                        let in_frame = if target_u >= start_f { target_u - start_f } else { 0u64 }
+                        let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+                        m.music[idx].buf_pos = std.num.min(in_frame, max_in).to_f64()
+                        m.music[idx].played_frames = target_u.to_f64()
+                    }
+                    m.music[idx].qoa = .Some(move stream)
+                    ok
+                }
+                .None => false,
+            }
+        }
+        .Wav => {
+            let prev = std.mem.replace(mut m.music[idx].wav, .None)
+            match prev {
+                .Some(clip) => {
+                    let total = clip.samples.len() / 2u64
+                    let clamped = if total > 0u64 { std.num.min(target_u, total - 1u64) } else { 0u64 }
+                    m.music[idx].played_frames = clamped.to_f64()
+                    m.music[idx].wav = .Some(move clip)
+                    total > 0u64
+                }
+                .None => false,
+            }
+        }
+        .None => false,
+    }
+}
+
+pub fn Mixer.is_music_playing(m: Mixer, id: MusicId) -> bool {
+    if !m.is_music_valid(id) { return false }
+    let slot = m.music[id.id.to_u64()]
+    slot.playing && !slot.paused
+}
+
+pub fn Mixer.set_music_volume(mut m: Mixer, id: MusicId, volume: f32) {
+    if !m.is_music_valid(id) { return }
+    m.music[id.id.to_u64()].volume = std.f32.clamp(volume, 0.0f32, 2.0f32)
+}
+
+pub fn Mixer.set_music_pitch(mut m: Mixer, id: MusicId, pitch: f32) {
+    if !m.is_music_valid(id) { return }
+    m.music[id.id.to_u64()].pitch = std.f32.clamp(pitch, 0.05f32, 8.0f32)
+}
+
+pub fn Mixer.set_music_pan(mut m: Mixer, id: MusicId, pan: f32) {
+    if !m.is_music_valid(id) { return }
+    m.music[id.id.to_u64()].pan = std.f32.clamp(pan, -1.0f32, 1.0f32)
+}
+
+pub fn Mixer.set_music_looping(mut m: Mixer, id: MusicId, looping: bool) {
+    if !m.is_music_valid(id) { return }
+    m.music[id.id.to_u64()].looping = looping
+}
+
+pub fn Mixer.get_music_time_length(m: Mixer, id: MusicId) -> f32 {
+    if !m.is_music_valid(id) { return 0.0f32 }
+    let slot = m.music[id.id.to_u64()]
+    if slot.sample_rate == 0u32 { return 0.0f32 }
+    slot.total_frames.to_f32() / slot.sample_rate.to_f32()
+}
+
+pub fn Mixer.get_music_time_played(m: Mixer, id: MusicId) -> f32 {
+    if !m.is_music_valid(id) { return 0.0f32 }
+    let slot = m.music[id.id.to_u64()]
+    if slot.sample_rate == 0u32 { return 0.0f32 }
+    (slot.played_frames / slot.sample_rate.to_f64()).to_f32()
+}
+
+pub fn Mixer.update_music_stream(mut m: Mixer, id: MusicId) {
+    if !m.is_music_valid(id) { return }
+    let idx = id.id.to_u64()
+    if m.music[idx].playing && !m.music[idx].paused && m.music[idx].buf_frames == 0u64 {
+        let _ = refill_music_qoa(mut m.music[idx])
     }
 }
 
@@ -461,15 +877,206 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
         }
     }
 
+    // Mix active streaming MusicStreams with zero heap allocations.
+    for mi in 0..m.music.len() {
+        if m.music[mi].alive && m.music[mi].playing && !m.music[mi].paused {
+            let gains = equal_power_gains(m.music[mi].pan)
+            let gain_l = gains.0 * m.music[mi].volume * master
+            let gain_r = gains.1 * m.music[mi].volume * master
+            let step = (m.music[mi].sample_rate.to_f64() / dst_sr) * m.music[mi].pitch.to_f64()
+            match m.music[mi].kind {
+                .Wav => {
+                    let prev = std.mem.replace(mut m.music[mi].wav, .None)
+                    match prev {
+                        .Some(clip) => {
+                            let total_frames = clip.samples.len() / 2u64
+                            if total_frames > 0u64 {
+                                let total_f = total_frames.to_f64()
+                                let pos = m.music[mi].played_frames
+                                let looping = m.music[mi].looping
+                                let still = true
+                                for fi in 0..out_frames {
+                                    if !still { break }
+                                    if pos >= total_f {
+                                        if looping {
+                                            pos = pos - std.f64.floor(pos / total_f) * total_f
+                                        } else {
+                                            still = false
+                                            break
+                                        }
+                                    }
+                                    let i0 = std.f64.floor(pos).to_u64()
+                                    if i0 >= total_frames { i0 = 0u64 }
+                                    let frac = (pos - i0.to_f64()).to_f32()
+                                    let i1 = if i0 + 1u64 < total_frames { i0 + 1u64 } else if looping { 0u64 } else { i0 }
+                                    let l0 = clip.samples[i0 * 2u64]
+                                    let r0 = clip.samples[i0 * 2u64 + 1u64]
+                                    let sl = l0 + (clip.samples[i1 * 2u64] - l0) * frac
+                                    let sr = r0 + (clip.samples[i1 * 2u64 + 1u64] - r0) * frac
+                                    let base = fi * 2u64
+                                    out[base] = out[base] + sl * gain_l
+                                    out[base + 1u64] = out[base + 1u64] + sr * gain_r
+                                    pos = pos + step
+                                }
+                                m.music[mi].played_frames = pos
+                                m.music[mi].playing = still
+                            } else {
+                                m.music[mi].playing = false
+                            }
+                            m.music[mi].wav = .Some(move clip)
+                        }
+                        .None => {
+                            m.music[mi].playing = false
+                        }
+                    }
+                }
+                .Qoa => {
+                    let prev = std.mem.replace(mut m.music[mi].qoa, .None)
+                    match prev {
+                        .Some(stream) => {
+                            let bpos = m.music[mi].buf_pos
+                            let bframes = m.music[mi].buf_frames
+                            let played = m.music[mi].played_frames
+                            let looping = m.music[mi].looping
+                            let still = true
+                            for fi in 0..out_frames {
+                                if !still { break }
+                                while bpos >= bframes.to_f64() {
+                                    let overflow = if bframes > 0u64 { bpos - bframes.to_f64() } else { 0.0 }
+                                    let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                    if got == 0u64 {
+                                        if looping {
+                                            stream.rewind()
+                                            played = 0.0
+                                            got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                        }
+                                        if got == 0u64 {
+                                            still = false
+                                            break
+                                        }
+                                    }
+                                    bframes = got
+                                    bpos = overflow
+                                }
+                                if !still { break }
+                                let i0 = std.f64.floor(bpos).to_u64()
+                                if i0 >= bframes { i0 = 0u64 }
+                                let l0 = m.music[mi].pcm_buf[i0 * 2u64]
+                                let r0 = m.music[mi].pcm_buf[i0 * 2u64 + 1u64]
+                                let base = fi * 2u64
+                                out[base] = out[base] + l0 * gain_l
+                                out[base + 1u64] = out[base + 1u64] + r0 * gain_r
+                                bpos = bpos + step
+                                played = played + step
+                            }
+                            m.music[mi].buf_pos = bpos
+                            m.music[mi].buf_frames = bframes
+                            m.music[mi].played_frames = played
+                            m.music[mi].playing = still
+                            m.music[mi].qoa = .Some(move stream)
+                        }
+                        .None => {
+                            m.music[mi].playing = false
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+
+    // Apply zero-allocation master DSP effect slots in order.
+    let delay_cap_frames = m.delay_buf.len() / 2u64
+    let dt = 1.0f32 / m.sample_rate.to_f32()
+    for ei in 0..MAX_EFFECT_SLOTS {
+        match m.effects[ei].effect {
+            .None => {}
+            .Gain { gain } => {
+                let g = std.f32.clamp(gain, 0.0f32, 4.0f32)
+                for i in 0..sample_count {
+                    out[i] = out[i] * g
+                }
+            }
+            .LowPass { cutoff_hz } => {
+                let fc = std.f32.clamp(cutoff_hz, 20.0f32, m.sample_rate.to_f32() * 0.45f32)
+                let rc = 1.0f32 / (std.f32.TAU * fc)
+                let alpha = dt / (rc + dt)
+                let yl = m.effects[ei].lp_l
+                let yr = m.effects[ei].lp_r
+                for fi in 0..out_frames {
+                    let b = fi * 2u64
+                    yl = yl + alpha * (out[b] - yl)
+                    yr = yr + alpha * (out[b + 1u64] - yr)
+                    out[b] = yl
+                    out[b + 1u64] = yr
+                }
+                m.effects[ei].lp_l = yl
+                m.effects[ei].lp_r = yr
+            }
+            .HighPass { cutoff_hz } => {
+                let fc = std.f32.clamp(cutoff_hz, 20.0f32, m.sample_rate.to_f32() * 0.45f32)
+                let rc = 1.0f32 / (std.f32.TAU * fc)
+                let alpha = rc / (rc + dt)
+                let xl_prev = m.effects[ei].hp_in_l
+                let xr_prev = m.effects[ei].hp_in_r
+                let yl_prev = m.effects[ei].hp_out_l
+                let yr_prev = m.effects[ei].hp_out_r
+                for fi in 0..out_frames {
+                    let b = fi * 2u64
+                    let xl = out[b]
+                    let xr = out[b + 1u64]
+                    let yl = alpha * (yl_prev + xl - xl_prev)
+                    let yr = alpha * (yr_prev + xr - xr_prev)
+                    out[b] = yl
+                    out[b + 1u64] = yr
+                    xl_prev = xl; xr_prev = xr; yl_prev = yl; yr_prev = yr
+                }
+                m.effects[ei].hp_in_l = xl_prev
+                m.effects[ei].hp_in_r = xr_prev
+                m.effects[ei].hp_out_l = yl_prev
+                m.effects[ei].hp_out_r = yr_prev
+            }
+            .Delay { delay_ms, feedback, mix } => {
+                if delay_cap_frames > 1u64 {
+                    let max_d = (delay_cap_frames - 1u64).to_f32()
+                    let d_frames = std.f32.clamp(delay_ms * 0.001f32 * m.sample_rate.to_f32(), 1.0f32, max_d).to_u64()
+                    let fb = std.f32.clamp(feedback, 0.0f32, 0.95f32)
+                    let mx = std.f32.clamp(mix, 0.0f32, 1.0f32)
+                    let dry = 1.0f32 - mx
+                    let wp = m.delay_write
+                    for fi in 0..out_frames {
+                        let rp = if wp >= d_frames { wp - d_frames } else { wp + delay_cap_frames - d_frames }
+                        let rb = rp * 2u64
+                        let wb = wp * 2u64
+                        let dl = m.delay_buf[rb]
+                        let dr = m.delay_buf[rb + 1u64]
+                        let b = fi * 2u64
+                        let il = out[b]
+                        let ir = out[b + 1u64]
+                        m.delay_buf[wb] = std.f32.clamp(il + dl * fb, -2.0f32, 2.0f32)
+                        m.delay_buf[wb + 1u64] = std.f32.clamp(ir + dr * fb, -2.0f32, 2.0f32)
+                        out[b] = il * dry + dl * mx
+                        out[b + 1u64] = ir * dry + dr * mx
+                        wp = wp + 1u64
+                        if wp >= delay_cap_frames { wp = 0u64 }
+                    }
+                    m.delay_write = wp
+                }
+            }
+        }
+    }
+
     for i in 0..sample_count {
         out[i] = std.f32.clamp(out[i], -1.0f32, 1.0f32)
     }
     out_frames
 }
 
-/// Immediate-mode audio service implemented by `Headless.Audio` and `jonlib_mac.CoreAudio`.
+/// Immediate-mode audio service implemented by `Headless.Audio`, `CoreAudio`, and `AudioOutput`.
 pub service Audio {
     fn load_sound_wav(bytes: [u8]) -> SoundId fails { AudioError }
+    fn load_sound_qoa(bytes: [u8]) -> SoundId fails { AudioError }
+    fn load_sound_flac(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_clip(clip: SoundClip) -> SoundId
     fn unload_sound(id: SoundId) -> bool
     fn is_sound_valid(id: SoundId) -> bool
@@ -477,49 +1084,74 @@ pub service Audio {
     fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32
     fn stop_sound(id: SoundId)
     fn stop_all_sounds()
+    fn pause_voice(voice_idx: i32)
+    fn resume_voice(voice_idx: i32)
+    fn is_voice_playing(voice_idx: i32) -> bool
+    fn is_sound_playing(id: SoundId) -> bool
+    fn set_voice_volume(voice_idx: i32, volume: f32)
+    fn set_voice_pan(voice_idx: i32, pan: f32)
+    fn set_voice_pitch(voice_idx: i32, pitch: f32)
+    fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError }
+    fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError }
+    fn unload_music(id: MusicId) -> bool
+    fn is_music_valid(id: MusicId) -> bool
+    fn play_music(id: MusicId)
+    fn pause_music(id: MusicId)
+    fn resume_music(id: MusicId)
+    fn stop_music(id: MusicId)
+    fn seek_music(id: MusicId, seconds: f32) -> bool
+    fn is_music_playing(id: MusicId) -> bool
+    fn set_music_volume(id: MusicId, volume: f32)
+    fn set_music_pitch(id: MusicId, pitch: f32)
+    fn set_music_pan(id: MusicId, pan: f32)
+    fn set_music_looping(id: MusicId, looping: bool)
+    fn get_music_time_length(id: MusicId) -> f32
+    fn get_music_time_played(id: MusicId) -> f32
+    fn update_music_stream(id: MusicId)
+    fn set_master_effect(slot: u32, effect: AudioEffect)
+    fn clear_master_effects()
     fn set_master_volume(volume: f32)
     fn active_voices() -> u32
 }
 
-pub fn load_sound_wav(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } {
-    Audio.load_sound_wav(bytes)?
-}
-
-pub fn load_sound_clip(clip: SoundClip) -> SoundId needs { Audio } {
-    Audio.load_sound_clip(clip)
-}
-
-pub fn unload_sound(id: SoundId) -> bool needs { Audio } {
-    Audio.unload_sound(id)
-}
-
-pub fn is_sound_valid(id: SoundId) -> bool needs { Audio } {
-    Audio.is_sound_valid(id)
-}
-
-pub fn play_sound(id: SoundId) -> i32 needs { Audio } {
-    Audio.play_sound(id)
-}
-
-pub fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 needs { Audio } {
-    Audio.play_sound_ex(id, volume, pan, pitch, looping)
-}
-
-pub fn stop_sound(id: SoundId) needs { Audio } {
-    Audio.stop_sound(id)
-}
-
-pub fn stop_all_sounds() needs { Audio } {
-    Audio.stop_all_sounds()
-}
-
-pub fn set_master_volume(volume: f32) needs { Audio } {
-    Audio.set_master_volume(volume)
-}
-
-pub fn active_voices() -> u32 needs { Audio } {
-    Audio.active_voices()
-}
+pub fn load_sound_wav(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_wav(bytes)? }
+pub fn load_sound_qoa(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_qoa(bytes)? }
+pub fn load_sound_flac(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_flac(bytes)? }
+pub fn load_sound_clip(clip: SoundClip) -> SoundId needs { Audio } { Audio.load_sound_clip(clip) }
+pub fn unload_sound(id: SoundId) -> bool needs { Audio } { Audio.unload_sound(id) }
+pub fn is_sound_valid(id: SoundId) -> bool needs { Audio } { Audio.is_sound_valid(id) }
+pub fn play_sound(id: SoundId) -> i32 needs { Audio } { Audio.play_sound(id) }
+pub fn play_sound_ex(id: SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 needs { Audio } { Audio.play_sound_ex(id, volume, pan, pitch, looping) }
+pub fn stop_sound(id: SoundId) needs { Audio } { Audio.stop_sound(id) }
+pub fn stop_all_sounds() needs { Audio } { Audio.stop_all_sounds() }
+pub fn pause_voice(voice_idx: i32) needs { Audio } { Audio.pause_voice(voice_idx) }
+pub fn resume_voice(voice_idx: i32) needs { Audio } { Audio.resume_voice(voice_idx) }
+pub fn is_voice_playing(voice_idx: i32) -> bool needs { Audio } { Audio.is_voice_playing(voice_idx) }
+pub fn is_sound_playing(id: SoundId) -> bool needs { Audio } { Audio.is_sound_playing(id) }
+pub fn set_voice_volume(voice_idx: i32, volume: f32) needs { Audio } { Audio.set_voice_volume(voice_idx, volume) }
+pub fn set_voice_pan(voice_idx: i32, pan: f32) needs { Audio } { Audio.set_voice_pan(voice_idx, pan) }
+pub fn set_voice_pitch(voice_idx: i32, pitch: f32) needs { Audio } { Audio.set_voice_pitch(voice_idx, pitch) }
+pub fn load_music_qoa(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_qoa(bytes)? }
+pub fn load_music_wav(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_wav(bytes)? }
+pub fn unload_music(id: MusicId) -> bool needs { Audio } { Audio.unload_music(id) }
+pub fn is_music_valid(id: MusicId) -> bool needs { Audio } { Audio.is_music_valid(id) }
+pub fn play_music(id: MusicId) needs { Audio } { Audio.play_music(id) }
+pub fn pause_music(id: MusicId) needs { Audio } { Audio.pause_music(id) }
+pub fn resume_music(id: MusicId) needs { Audio } { Audio.resume_music(id) }
+pub fn stop_music(id: MusicId) needs { Audio } { Audio.stop_music(id) }
+pub fn seek_music(id: MusicId, seconds: f32) -> bool needs { Audio } { Audio.seek_music(id, seconds) }
+pub fn is_music_playing(id: MusicId) -> bool needs { Audio } { Audio.is_music_playing(id) }
+pub fn set_music_volume(id: MusicId, volume: f32) needs { Audio } { Audio.set_music_volume(id, volume) }
+pub fn set_music_pitch(id: MusicId, pitch: f32) needs { Audio } { Audio.set_music_pitch(id, pitch) }
+pub fn set_music_pan(id: MusicId, pan: f32) needs { Audio } { Audio.set_music_pan(id, pan) }
+pub fn set_music_looping(id: MusicId, looping: bool) needs { Audio } { Audio.set_music_looping(id, looping) }
+pub fn get_music_time_length(id: MusicId) -> f32 needs { Audio } { Audio.get_music_time_length(id) }
+pub fn get_music_time_played(id: MusicId) -> f32 needs { Audio } { Audio.get_music_time_played(id) }
+pub fn update_music_stream(id: MusicId) needs { Audio } { Audio.update_music_stream(id) }
+pub fn set_master_effect(slot: u32, effect: AudioEffect) needs { Audio } { Audio.set_master_effect(slot, effect) }
+pub fn clear_master_effects() needs { Audio } { Audio.clear_master_effects() }
+pub fn set_master_volume(volume: f32) needs { Audio } { Audio.set_master_volume(volume) }
+pub fn active_voices() -> u32 needs { Audio } { Audio.active_voices() }
 
 /// Control service paired with `jonlib.Headless.Audio` for deterministic PCM rendering tests.
 pub service jonlib.Headless.AudioControl {
@@ -540,6 +1172,14 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
     defer release_mixer_state(move state)
     fn load_sound_wav(bytes: [u8]) -> SoundId fails { AudioError } {
         let clip = SoundClip.from_wav_bytes(bytes)?
+        Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
+    }
+    fn load_sound_qoa(bytes: [u8]) -> SoundId fails { AudioError } {
+        let clip = SoundClip.from_qoa_bytes(bytes)?
+        Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
+    }
+    fn load_sound_flac(bytes: [u8]) -> SoundId fails { AudioError } {
+        let clip = SoundClip.from_flac_bytes(bytes)?
         Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
     }
     fn load_sound_clip(clip: SoundClip) -> SoundId {
@@ -563,6 +1203,32 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
     fn stop_all_sounds() {
         Shared.with_mutex(state) { mut m => m.stop_all() }
     }
+    fn pause_voice(voice_idx: i32) { Shared.with_mutex(state) { mut m => m.pause_voice(voice_idx) } }
+    fn resume_voice(voice_idx: i32) { Shared.with_mutex(state) { mut m => m.resume_voice(voice_idx) } }
+    fn is_voice_playing(voice_idx: i32) -> bool { Shared.with_mutex(state) { m => m.is_voice_playing(voice_idx) } }
+    fn is_sound_playing(id: SoundId) -> bool { Shared.with_mutex(state) { m => m.is_sound_playing(id) } }
+    fn set_voice_volume(voice_idx: i32, volume: f32) { Shared.with_mutex(state) { mut m => m.set_voice_volume(voice_idx, volume) } }
+    fn set_voice_pan(voice_idx: i32, pan: f32) { Shared.with_mutex(state) { mut m => m.set_voice_pan(voice_idx, pan) } }
+    fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut m => m.set_voice_pitch(voice_idx, pitch) } }
+    fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_qoa(bytes)? } }
+    fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_wav(bytes)? } }
+    fn unload_music(id: MusicId) -> bool { Shared.with_mutex(state) { mut m => m.unload_music(id) } }
+    fn is_music_valid(id: MusicId) -> bool { Shared.with_mutex(state) { m => m.is_music_valid(id) } }
+    fn play_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.play_music(id) } }
+    fn pause_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.pause_music(id) } }
+    fn resume_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.resume_music(id) } }
+    fn stop_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.stop_music(id) } }
+    fn seek_music(id: MusicId, seconds: f32) -> bool { Shared.with_mutex(state) { mut m => m.seek_music(id, seconds) } }
+    fn is_music_playing(id: MusicId) -> bool { Shared.with_mutex(state) { m => m.is_music_playing(id) } }
+    fn set_music_volume(id: MusicId, volume: f32) { Shared.with_mutex(state) { mut m => m.set_music_volume(id, volume) } }
+    fn set_music_pitch(id: MusicId, pitch: f32) { Shared.with_mutex(state) { mut m => m.set_music_pitch(id, pitch) } }
+    fn set_music_pan(id: MusicId, pan: f32) { Shared.with_mutex(state) { mut m => m.set_music_pan(id, pan) } }
+    fn set_music_looping(id: MusicId, looping: bool) { Shared.with_mutex(state) { mut m => m.set_music_looping(id, looping) } }
+    fn get_music_time_length(id: MusicId) -> f32 { Shared.with_mutex(state) { m => m.get_music_time_length(id) } }
+    fn get_music_time_played(id: MusicId) -> f32 { Shared.with_mutex(state) { m => m.get_music_time_played(id) } }
+    fn update_music_stream(id: MusicId) { Shared.with_mutex(state) { mut m => m.update_music_stream(id) } }
+    fn set_master_effect(slot: u32, effect: AudioEffect) { Shared.with_mutex(state) { mut m => m.set_master_effect(slot, effect) } }
+    fn clear_master_effects() { Shared.with_mutex(state) { mut m => m.clear_master_effects() } }
     fn set_master_volume(volume: f32) {
         Shared.with_mutex(state) { mut m => m.set_master_volume(volume) }
     }

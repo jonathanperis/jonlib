@@ -367,14 +367,68 @@ pub fn MouseButton.to_index(b: MouseButton) -> u64 {
 }
 
 pub const CHAR_QUEUE_CAP: u64 = 64u64
+pub const MAX_GAMEPADS: u64 = 4u64
+pub const GAMEPAD_BUTTON_COUNT: u64 = 16u64
+pub const GAMEPAD_AXIS_COUNT: u64 = 6u64
 
-/// Snapshot of current and previous-frame keyboard/mouse state for edge-triggered queries.
+@derive(Copy, Eq, Show)
+pub enum GamepadButton {
+    FaceDown, FaceRight, FaceLeft, FaceUp,
+    LeftBumper, RightBumper,
+    Select, Start, Guide,
+    LeftThumb, RightThumb,
+    DpadUp, DpadRight, DpadDown, DpadLeft,
+    Misc
+}
+
+pub fn GamepadButton.to_index(b: GamepadButton) -> u64 {
+    match b {
+        .FaceDown => 0u64, .FaceRight => 1u64, .FaceLeft => 2u64, .FaceUp => 3u64,
+        .LeftBumper => 4u64, .RightBumper => 5u64,
+        .Select => 6u64, .Start => 7u64, .Guide => 8u64,
+        .LeftThumb => 9u64, .RightThumb => 10u64,
+        .DpadUp => 11u64, .DpadRight => 12u64, .DpadDown => 13u64, .DpadLeft => 14u64,
+        .Misc => 15u64,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum GamepadAxis {
+    LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger
+}
+
+pub fn GamepadAxis.to_index(a: GamepadAxis) -> u64 {
+    match a {
+        .LeftX => 0u64, .LeftY => 1u64, .RightX => 2u64, .RightY => 3u64,
+        .LeftTrigger => 4u64, .RightTrigger => 5u64,
+    }
+}
+
+pub struct GamepadState {
+    pub connected: bool = false
+    pub name: str = ""
+    pub curr_buttons: [bool; 16]
+    pub prev_buttons: [bool; 16]
+    pub axes: [f32; 6]
+}
+
+pub fn GamepadState.new() -> GamepadState {
+    GamepadState {
+        curr_buttons: [false; 16],
+        prev_buttons: [false; 16],
+        axes: [0.0f32; 6],
+    }
+}
+
+/// Snapshot of current and previous-frame keyboard/mouse/gamepad state for edge-triggered queries.
 pub struct InputState {
     pub curr_keys: [bool; 66]
     pub prev_keys: [bool; 66]
     pub curr_repeat_keys: [bool; 66]
     pub curr_mouse: [bool; 5]
     pub prev_mouse: [bool; 5]
+    pub gamepads: Vec<GamepadState>
+    pub gamepad_deadzone: f32 = 0.1f32
     pub char_queue: [u32; 64]
     pub char_head: u64 = 0u64
     pub char_tail: u64 = 0u64
@@ -388,12 +442,17 @@ pub struct InputState {
 }
 
 pub fn InputState.new() -> InputState {
+    let gamepads: Vec<GamepadState> = Vec.with_capacity(MAX_GAMEPADS)
+    for _i in 0..MAX_GAMEPADS {
+        gamepads.push(GamepadState.new())
+    }
     InputState {
         curr_keys: [false; 66],
         prev_keys: [false; 66],
         curr_repeat_keys: [false; 66],
         curr_mouse: [false; 5],
         prev_mouse: [false; 5],
+        gamepads,
         char_queue: [0u32; 64],
     }
 }
@@ -405,6 +464,11 @@ pub fn InputState.begin_frame(mut s: InputState) {
     }
     for i in 0..MOUSE_BUTTON_COUNT {
         s.prev_mouse[i] = s.curr_mouse[i]
+    }
+    for gi in 0..s.gamepads.len() {
+        for bi in 0..GAMEPAD_BUTTON_COUNT {
+            s.gamepads[gi].prev_buttons[bi] = s.gamepads[gi].curr_buttons[bi]
+        }
     }
     s.mouse_prev = s.mouse_pos
     s.mouse_wheel = math.Vec2.ZERO
@@ -522,6 +586,96 @@ pub fn InputState.window_should_close(s: InputState) -> bool {
     s.close_requested
 }
 
+pub fn InputState.set_gamepad_connected(mut s: InputState, pad: u32, connected: bool, name: str) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    s.gamepads[idx].connected = connected
+    s.gamepads[idx].name = name.clone()
+    if !connected {
+        for bi in 0..GAMEPAD_BUTTON_COUNT {
+            s.gamepads[idx].curr_buttons[bi] = false
+        }
+        for ai in 0..GAMEPAD_AXIS_COUNT {
+            s.gamepads[idx].axes[ai] = 0.0f32
+        }
+    }
+}
+
+pub fn InputState.set_gamepad_button(mut s: InputState, pad: u32, btn: GamepadButton, down: bool) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    s.gamepads[idx].curr_buttons[btn.to_index()] = down
+}
+
+pub fn InputState.set_gamepad_button_index(mut s: InputState, pad: u32, btn_idx: u64, down: bool) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || btn_idx >= GAMEPAD_BUTTON_COUNT { return }
+    s.gamepads[idx].curr_buttons[btn_idx] = down
+}
+
+pub fn InputState.set_gamepad_axis(mut s: InputState, pad: u32, axis: GamepadAxis, value: f32) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    let v = if std.f32.is_finite(value) { std.f32.clamp(value, -1.0f32, 1.0f32) } else { 0.0f32 }
+    s.gamepads[idx].axes[axis.to_index()] = v
+}
+
+pub fn InputState.set_gamepad_axis_index(mut s: InputState, pad: u32, axis_idx: u64, value: f32) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || axis_idx >= GAMEPAD_AXIS_COUNT { return }
+    let v = if std.f32.is_finite(value) { std.f32.clamp(value, -1.0f32, 1.0f32) } else { 0.0f32 }
+    s.gamepads[idx].axes[axis_idx] = v
+}
+
+pub fn InputState.set_gamepad_deadzone(mut s: InputState, deadzone: f32) {
+    s.gamepad_deadzone = std.f32.clamp(deadzone, 0.0f32, 0.9f32)
+}
+
+pub fn InputState.is_gamepad_available(s: InputState, pad: u32) -> bool {
+    let idx = pad.to_u64()
+    idx < s.gamepads.len() && s.gamepads[idx].connected
+}
+
+pub fn InputState.get_gamepad_name(s: InputState, pad: u32) -> str {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return "" }
+    s.gamepads[idx].name.clone()
+}
+
+pub fn InputState.is_gamepad_button_down(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    idx < s.gamepads.len() && s.gamepads[idx].connected && s.gamepads[idx].curr_buttons[btn.to_index()]
+}
+
+pub fn InputState.is_gamepad_button_pressed(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return false }
+    let bi = btn.to_index()
+    s.gamepads[idx].curr_buttons[bi] && !s.gamepads[idx].prev_buttons[bi]
+}
+
+pub fn InputState.is_gamepad_button_released(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return false }
+    let bi = btn.to_index()
+    !s.gamepads[idx].curr_buttons[bi] && s.gamepads[idx].prev_buttons[bi]
+}
+
+pub fn InputState.is_gamepad_button_up(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    !s.is_gamepad_button_down(pad, btn)
+}
+
+pub fn InputState.get_gamepad_axis_movement(s: InputState, pad: u32, axis: GamepadAxis) -> f32 {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return 0.0f32 }
+    let raw = s.gamepads[idx].axes[axis.to_index()]
+    let dz = s.gamepad_deadzone
+    let mag = std.f32.abs(raw)
+    if mag <= dz { return 0.0f32 }
+    let scaled = std.f32.clamp((mag - dz) / std.f32.max(1.0f32 - dz, 0.001f32), 0.0f32, 1.0f32)
+    if raw < 0.0f32 { -scaled } else { scaled }
+}
+
 /// Immediate-mode input service implemented by headless tests and native window backends.
 pub service Input {
     fn is_key_down(k: Key) -> bool
@@ -539,6 +693,14 @@ pub service Input {
     fn mouse_delta() -> math.Vec2
     fn mouse_wheel_move() -> math.Vec2
     fn window_should_close() -> bool
+    fn is_gamepad_available(pad: u32) -> bool
+    fn get_gamepad_name(pad: u32) -> str
+    fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool
+    fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32
+    fn set_gamepad_deadzone(deadzone: f32)
 }
 
 pub fn is_key_down(k: Key) -> bool needs { Input } { Input.is_key_down(k) }
@@ -556,6 +718,14 @@ pub fn get_mouse_position() -> math.Vec2 needs { Input } { Input.mouse_position(
 pub fn get_mouse_delta() -> math.Vec2 needs { Input } { Input.mouse_delta() }
 pub fn get_mouse_wheel_move() -> math.Vec2 needs { Input } { Input.mouse_wheel_move() }
 pub fn window_should_close() -> bool needs { Input } { Input.window_should_close() }
+pub fn is_gamepad_available(pad: u32) -> bool needs { Input } { Input.is_gamepad_available(pad) }
+pub fn get_gamepad_name(pad: u32) -> str needs { Input } { Input.get_gamepad_name(pad) }
+pub fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_down(pad, btn) }
+pub fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_pressed(pad, btn) }
+pub fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_released(pad, btn) }
+pub fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_up(pad, btn) }
+pub fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 needs { Input } { Input.get_gamepad_axis_movement(pad, axis) }
+pub fn set_gamepad_deadzone(deadzone: f32) needs { Input } { Input.set_gamepad_deadzone(deadzone) }
 
 /// Internal control service paired with `jonlib.Input.Test`.
 pub service jonlib.Input.TestControl {
@@ -568,6 +738,9 @@ pub service jonlib.Input.TestControl {
     fn set_mouse_button(b: MouseButton, down: bool)
     fn set_mouse_position(pos: math.Vec2)
     fn add_mouse_wheel(delta: math.Vec2)
+    fn set_gamepad_connected(pad: u32, connected: bool, name: str)
+    fn set_gamepad_button(pad: u32, btn: GamepadButton, down: bool)
+    fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32)
     fn request_close(should_close: bool)
 }
 
@@ -628,6 +801,14 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     fn window_should_close() -> bool {
         Shared.with_mutex(state) { s => s.window_should_close() }
     }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { s => s.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.set_gamepad_deadzone(deadzone) } }
     fn begin_frame() {
         Shared.with_mutex(state) { mut s => s.begin_frame() }
     }
@@ -654,6 +835,15 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     }
     fn add_mouse_wheel(delta: math.Vec2) {
         Shared.with_mutex(state) { mut s => s.add_mouse_wheel(delta) }
+    }
+    fn set_gamepad_connected(pad: u32, connected: bool, name: str) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_connected(pad, connected, name) }
+    }
+    fn set_gamepad_button(pad: u32, btn: GamepadButton, down: bool) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_button(pad, btn, down) }
+    }
+    fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_axis(pad, axis, value) }
     }
     fn request_close(should_close: bool) {
         Shared.with_mutex(state) { mut s => s.request_close(should_close) }
@@ -694,6 +884,15 @@ pub fn jonlib.Input.Test.set_mouse_position(pos: math.Vec2) needs { jonlib.Input
 
 pub fn jonlib.Input.Test.add_mouse_wheel(delta: math.Vec2) needs { jonlib.Input.TestControl } {
     jonlib.Input.TestControl.add_mouse_wheel(delta)
+}
+pub fn jonlib.Input.Test.set_gamepad_connected(pad: u32, connected: bool, name: str) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_gamepad_connected(pad, connected, name)
+}
+pub fn jonlib.Input.Test.set_gamepad_button(pad: u32, btn: GamepadButton, down: bool) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_gamepad_button(pad, btn, down)
+}
+pub fn jonlib.Input.Test.set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_gamepad_axis(pad, axis, value)
 }
 
 pub fn jonlib.Input.Test.request_close(should_close: bool) needs { jonlib.Input.TestControl } {

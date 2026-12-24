@@ -10,6 +10,10 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`math`** (`caps: []`, zero-alloc `@repr(C)` `Vec2/3/4`, `Mat4`, `Quat`, `Aabb`, `Ray`, right-handed GL `[-1,1]` & Metal/Vulkan/WGSL `[0,1]` projections).
 - **`color`** (`caps: []`, color spaces & conversions).
 - **`image`** (`caps: []`, pure-Blood PNG/JPEG/GIF/WebP/BMP/QOI/PPM decode/encode, 8 resamplers, SIMD `image.diff`).
+- **`shader`** (`caps: []`, WGSL fragment parser, CPU interpreter, and MSL 3.x emitter).
+- **`noise`** (`caps: []`, deterministic Perlin, Simplex, and Cellular noise).
+- **`materials`** (`caps: []`, calibrated OpenPBR 1.0 `MatSpec` material catalog).
+- **`flac`** (`caps: []`, RFC 9639 lossless FLAC encoder/decoder).
 - **`audio`** (zero-alloc DSP, WAV codec, polyphase resampler, FFT, ring buffers — no OS output device yet).
 - **`gpu`** (typestate `service Gpu`, linear handles, `Gpu.Sim` — no hardware driver yet).
 - **`objc` & `abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, Darwin Obj-C ARC interop).
@@ -34,27 +38,31 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 ```text
 pkg/
   jonlib/          # pure Blood, caps: [], zero FFI
-    core.blood     # Rgba, Rect/RectF, Camera2D, TextureId, Key, MouseButton, Input/Time/Draw services
+    core.blood     # Rgba, Rect/RectF, Camera2D, TextureId/RenderTextureId/ShaderId, Blend/Filter/Wrap, Gamepad, Input/Time/Draw
     batch.blood    # zero-alloc @repr(C) 20-byte Vertex2D & index/DrawCmd batcher
-    shapes.blood   # Raylib-feel 2D primitives & collision helpers
+    shapes.blood   # Raylib-feel 2D primitives, gradients, ellipses & collision helpers
     text.blood     # embedded 8x8 ASCII bitmap font
-    textures.blood # generational TextureSlotMap + CPU Image helpers over pkg/image
+    textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
+    shader_bridge.blood # pkg/shader WGSL -> CPU interpreter & MSL 3.x uniform packing bridge
+    camera.blood   # rcamera-style CameraMode (Free/Orbital/FirstPerson/ThirdPerson) with gimbal clamp
     ttf.blood      # pure-Blood TTF parser (head/maxp/hhea/hmtx/cmap 4+12/loca/glyf/kern) + shelf atlas
-    audio.blood    # pure-Blood generational SoundSlotMap, WAV decoder, zero-alloc stereo Mixer, Audio service
-    render3d.blood # Camera3D, DirLight, Mesh3D, Batcher3D, depth-buffered 3D rasterizer, Draw3D service
-    software.blood # pure-Blood RGBA8 Framebuffer + ZO depth buffer + Headless.Software renderer
+    qoa.blood      # pure-Blood QOA encoder & zero-alloc streaming frame decoder
+    audio.blood    # SoundSlotMap, WAV/QOA/FLAC decode, MusicStream, live voice controls, zero-alloc master DSP
+    render3d.blood # Camera3D, 4-light LightRig, Material3D (pkg/materials), procedural meshes, ray collisions, Draw3D
+    model.blood    # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader
+    software.blood # pure-Blood RGBA8 Framebuffer + ZO depth buffer + RT stack + Headless.Software
     jonlib_tests.blood
-  jonlib_mac/      # macOS AppKit/CAMetalLayer + Metal 2D/3D (depth + 3-slot rings) + CoreAudio (caps: [.Fs] via pkg/audio)
+  jonlib_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, RTs, WGSL->MSL, 3-slot rings) + CoreAudio + GameController
     mac/jonlib_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
-    renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time)
+    renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
     audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
     jonlib_mac_tests.blood
   jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebAudio/Canvas bridge (caps: [], abi.Wgsl)
     web_exports.blood
     web/{bridge.mjs,index.html,verify.mjs}
     jonlib_web_tests.blood
-  jonlib_linux/    # Linux Wayland/X11 + Vulkan/wgpu + Pulse/ALSA backend (caps: [], abi.C/abi.Wgsl)
+  jonlib_linux/    # Wayland/X11 + Vulkan probe + Pulse/ALSA + evdev joystick backend (caps: [], abi.C/abi.Wgsl)
     linux/jonlib_linux.{h,c}
     linux_ffi.blood
     window_linux.blood
@@ -64,6 +72,7 @@ examples/
   hello_frame/     # M0/M1 headless software demo
   hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
   star_runner/     # M4 playable 3D+2D+audio mini-game proof
+  showcase/        # 21-scene stress suite including studio_m7 (GLB/OBJ/OpenPBR/WGSL/QOA/DSP/Gamepad)
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.

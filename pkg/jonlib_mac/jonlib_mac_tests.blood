@@ -60,7 +60,7 @@ test "abi.C and abi.Metal declarations match jonlib_mac.h layouts" {
     assert cmd_m.contains("MetalDrawCmd") && cmd_m.contains("16")
     assert uni_m.contains("MetalUniforms") && uni_m.contains("16")
     assert v3_m.contains("MetalVertex3D") && v3_m.contains("36")
-    assert u3_m.contains("MetalUniforms3D") && u3_m.contains("112")
+    assert u3_m.contains("MetalUniforms3D") && u3_m.contains("400")
 }
 
 @target(os: "macos")
@@ -478,5 +478,77 @@ test "M6 RenderTexture and WGSL shader lifecycle clean up cleanly under ASan" {
         assert jonlib.unload_render_texture(rt2)
         assert jonlib.unload_render_texture(rt1)
         assert jonlib.unload_shader(sh)
+    }
+}
+
+priv fn draw_m7_multilight_pbr_scene() needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 30u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 1.8f32, 5.2f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 48.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.4f32, 0.8f32, 0.5f32), jonlib.WHITE, 0.65f32),
+            jonlib.Light3D.point(math.Vec3.new(-2.0f32, 1.4f32, 2.2f32), jonlib.Rgba.rgb(255u8, 130u8, 80u8), 1.2f32, 10.0f32),
+            jonlib.Light3D.spot(math.Vec3.new(2.2f32, 2.4f32, 2.0f32), math.Vec3.new(-0.5f32, -0.6f32, -0.5f32), jonlib.SKYBLUE, 1.3f32, 12.0f32, 20.0f32, 42.0f32),
+            jonlib.Light3D.off(),
+        ],
+        ambient_color: jonlib.Rgba.rgb(140u8, 160u8, 200u8),
+        ambient_strength: 0.25f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_rig_3d(rig)
+    jonlib.set_material_3d(jonlib.Material3D {
+        albedo: jonlib.GOLD,
+        metallic: 0.7f32,
+        roughness: 0.32f32,
+        specular: 0.85f32,
+        emissive: jonlib.BLACK,
+        emissive_strength: 0.0f32,
+    })
+    jonlib.draw_cube(math.Vec3.new(-1.1f32, 0.0f32, 0.0f32), 1.2f32, 1.2f32, 1.2f32, jonlib.WHITE)
+    jonlib.set_material_3d(jonlib.Material3D {
+        albedo: jonlib.SKYBLUE,
+        metallic: 0.1f32,
+        roughness: 0.5f32,
+        specular: 0.4f32,
+        emissive: jonlib.Rgba.rgb(10u8, 30u8, 45u8),
+        emissive_strength: 0.5f32,
+    })
+    jonlib.draw_sphere(math.Vec3.new(1.1f32, 0.0f32, 0.0f32), 0.75f32, 12u32, 16u32, jonlib.WHITE)
+    jonlib.end_mode_3d()
+}
+
+@target(os: "macos")
+test "M7 multi-light PBR shading matches between Headless.Software and Metal offscreen" {
+    let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        draw_m7_multilight_pbr_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(96u32, 64u32) } {
+        draw_m7_multilight_pbr_scene()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let report = image.diff(sw, mtl, image.DiffOptions.within(3u8))?
+    assert report.mismatched <= 32u64
+}
+
+@target(os: "macos")
+test "M7 GameController polling and 108-byte MacGamepad ABI run cleanly under ASan" {
+    let gp_c = abi.C.c_decl(Option<MacGamepad>.None)
+    assert gp_c.contains("MacGamepad") && gp_c.contains("108")
+    provide { jonlib_mac.MacSys } {
+        let pads: Vec<MacGamepad> = []
+        for _i in 0..4u64 {
+            pads.push(MacGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+        }
+        let n = jonlib_mac.MacSys.poll_gamepads(mut pads)
+        assert n <= 4u32
     }
 }

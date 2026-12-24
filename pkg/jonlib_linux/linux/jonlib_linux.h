@@ -43,15 +43,30 @@ _Static_assert(sizeof(JonlibLinuxDrawCmd) == 16, "JonlibLinuxDrawCmd must be 16 
 
 typedef struct JonlibLinuxUniforms3D {
     float mvp[16];
-    float light_dir[4];
-    float light_color[4];
-    float ambient;
-    float intensity;
-    float pad0;
-    float pad1;
+    float camera_pos[4];
+    float ambient[4];
+    float mat_albedo[4];
+    float mat_pbr[4];
+    float mat_emissive[4];
+    float l0_pos_kind[4];
+    float l0_dir_range[4];
+    float l0_color_int[4];
+    float l0_cone[4];
+    float l1_pos_kind[4];
+    float l1_dir_range[4];
+    float l1_color_int[4];
+    float l1_cone[4];
+    float l2_pos_kind[4];
+    float l2_dir_range[4];
+    float l2_color_int[4];
+    float l2_cone[4];
+    float l3_pos_kind[4];
+    float l3_dir_range[4];
+    float l3_color_int[4];
+    float l3_cone[4];
 } JonlibLinuxUniforms3D;
 
-_Static_assert(sizeof(JonlibLinuxUniforms3D) == 112, "JonlibLinuxUniforms3D must be 112 bytes");
+_Static_assert(sizeof(JonlibLinuxUniforms3D) == 400, "JonlibLinuxUniforms3D must be 400 bytes");
 
 typedef struct JonlibLinuxEvent {
     uint32_t kind;
@@ -67,7 +82,17 @@ void jonlib_linux_window_destroy(uint64_t handle);
 uint32_t jonlib_linux_width(uint64_t handle);
 uint32_t jonlib_linux_height(uint64_t handle);
 uint64_t jonlib_linux_now_ns(void);
+typedef struct JonlibLinuxGamepad {
+    uint32_t connected;
+    uint8_t buttons[16];
+    float axes[6];
+    uint8_t name[64];
+} JonlibLinuxGamepad;
+
+_Static_assert(sizeof(JonlibLinuxGamepad) == 108, "JonlibLinuxGamepad must be 108 bytes");
+
 uint32_t jonlib_linux_poll_events(uint64_t handle, JonlibLinuxEvent *out_events, size_t cap);
+uint32_t jonlib_linux_poll_gamepads(uint64_t handle, JonlibLinuxGamepad *out_pads, size_t cap);
 int32_t jonlib_linux_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_linux_submit_batch(
     uint64_t handle,

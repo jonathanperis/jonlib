@@ -1,6 +1,6 @@
 namespace showcase
 
-pub const SCENE_COUNT: u32 = 20u32
+pub const SCENE_COUNT: u32 = 21u32
 
 pub fn scene_name(idx: u32) -> str {
     match idx % SCENE_COUNT {
@@ -23,7 +23,8 @@ pub fn scene_name(idx: u32) -> str {
         16u32 => "core_3d_picking",
         17u32 => "text_font_loading",
         18u32 => "audio_sound_multi",
-        _ => "audio_spectrum_visualizer",
+        19u32 => "audio_spectrum_visualizer",
+        _ => "studio_m7",
     }
 }
 
@@ -45,6 +46,7 @@ pub struct ShowcaseState {
     pub particles: ParticleState
     pub automata: AutomataState
     pub spectrum: SpectrumState
+    pub studio: StudioState
     pub ttf_atlas: Option<jonlib.FontAtlas>
     pub bunny_tex: jonlib.TextureId
     pub sprite_tex: jonlib.TextureId
@@ -84,6 +86,7 @@ pub fn ShowcaseState.new(
         particles: ParticleState.new(w, h, 202u64),
         automata: AutomataState.new(0u32),
         spectrum: spec,
+        studio: StudioState.new(),
         ttf_atlas: atlas_opt,
         bunny_tex,
         sprite_tex,
@@ -94,6 +97,7 @@ pub fn ShowcaseState.new(
 }
 
 pub fn ShowcaseState.cleanup(mut s: ShowcaseState) needs { jonlib.Draw, jonlib.Audio } {
+    s.studio.cleanup()
     s.automata.unload()
     match s.ttf_atlas {
         .Some(a) => {
@@ -168,6 +172,7 @@ pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interac
             s.last_voices = jonlib.active_voices()
         }
         19u32 => s.spectrum.step(),
+        20u32 => s.studio.step(clamped_dt, s.time, interactive),
         _ => {}
     }
 }
@@ -198,7 +203,8 @@ pub fn ShowcaseState.render(mut s: ShowcaseState, width: u32, height: u32, show_
         16u32 => render_3d_picking(width, height, s.time, s.cursor),
         17u32 => render_font_loading(s.ttf_atlas, w, h, s.time),
         18u32 => render_audio_multi(w, h, s.last_voices, s.time),
-        _ => s.spectrum.render(w, h),
+        19u32 => s.spectrum.render(w, h),
+        _ => s.studio.render(width, height, s.time),
     }
 
     if show_hud && width >= 400u32 {

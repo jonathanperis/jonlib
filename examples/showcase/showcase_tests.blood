@@ -20,7 +20,7 @@ priv fn spectrum_dft_zero_alloc(mut s: SpectrumState) {
     compute_spectrum_16(mut s)
 }
 
-test "all 20 showcase scenes render deterministically in Headless.Software" {
+test "all 21 showcase scenes render deterministically in Headless.Software" {
     for idx in 0u32..SCENE_COUNT {
         let a = provide { jonlib.Headless.Software(128u32, 96u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 120u64, 128.0f32, 96.0f32)
@@ -114,8 +114,8 @@ test "core_3d_picking hits center cube and misses empty margin" {
 
 @target(os: "macos")
 test "Metal offscreen matches Headless.Software on key showcase scenes" {
-    let scenes: [u32; 3] = [3u32, 12u32, 19u32]
-    for i in 0..3u64 {
+    let scenes: [u32; 4] = [3u32, 12u32, 19u32, 20u32]
+    for i in 0..4u64 {
         let idx = scenes[i]
         let sw = provide { jonlib.Headless.Software(96u32, 72u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 60u64, 96.0f32, 72.0f32)

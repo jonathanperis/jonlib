@@ -10,6 +10,7 @@ pub struct MacContext {
     pub shaders: jonlib.ShaderSlotMap
     pub cmd_scratch: Vec<MetalDrawCmd>
     pub event_scratch: Vec<MacEvent>
+    pub gamepad_scratch: Vec<MacGamepad>
     pub input: jonlib.InputState
     pub clock: jonlib.FrameClock
     pub last_ns: u64
@@ -20,6 +21,14 @@ pub struct MacContext {
 priv fn new_event_scratch() -> Vec<MacEvent> {
     let ev: MacEvent = MacEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 }
     Vec.filled(128u64, ev)
+}
+
+priv fn new_gamepad_scratch() -> Vec<MacGamepad> {
+    let out: Vec<MacGamepad> = Vec.with_capacity(jonlib.MAX_GAMEPADS)
+    for _i in 0..jonlib.MAX_GAMEPADS {
+        out.push(MacGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+    }
+    out
 }
 
 pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { MacSys } {
@@ -35,6 +44,7 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         shaders: jonlib.ShaderSlotMap.new(),
         cmd_scratch,
         event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: MacSys.now_ns(),
@@ -60,6 +70,7 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         shaders: jonlib.ShaderSlotMap.new(),
         cmd_scratch,
         event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: MacSys.now_ns(),
@@ -112,6 +123,20 @@ priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
             ctx.height = ev.b.to_u32_sat()
         } else if ev.kind == EV_CLOSE {
             ctx.input.request_close(true)
+        }
+    }
+    let gp_count = MacSys.poll_gamepads(mut ctx.gamepad_scratch)
+    for gi in 0..jonlib.MAX_GAMEPADS {
+        if gi < gp_count.to_u64() && ctx.gamepad_scratch[gi].connected != 0u32 {
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, "GameController")
+            for bi in 0..jonlib.GAMEPAD_BUTTON_COUNT {
+                ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
+            }
+            for ai in 0..jonlib.GAMEPAD_AXIS_COUNT {
+                ctx.input.set_gamepad_axis_index(gi.to_u32(), ai, ctx.gamepad_scratch[gi].axes[ai])
+            }
+        } else {
+            ctx.input.set_gamepad_connected(gi.to_u32(), false, "")
         }
     }
 }
@@ -331,8 +356,19 @@ pub fn MacContext.end_mode_3d(mut ctx: MacContext) needs { MacSys } {
     ctx.batch3d.end_camera()
 }
 
-pub fn MacContext.set_light_3d(mut ctx: MacContext, light: jonlib.DirLight) {
+pub fn MacContext.set_light_3d(mut ctx: MacContext, light: jonlib.DirLight) needs { MacSys } {
+    ctx.flush_3d()
     ctx.batch3d.set_light(light)
+}
+
+pub fn MacContext.set_light_rig_3d(mut ctx: MacContext, rig: jonlib.LightRig) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_light_rig(rig)
+}
+
+pub fn MacContext.set_material_3d(mut ctx: MacContext, mat: jonlib.Material3D) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material(mat)
 }
 
 pub fn MacContext.push_triangle_3d(
@@ -366,26 +402,91 @@ pub fn MacContext.push_mesh_3d(
     ctx.batch3d.push_mesh(mesh, transform, texture, tint)
 }
 
-priv fn uniforms_from_camera(cam: jonlib.Camera3D, light: jonlib.DirLight, w: u32, h: u32) -> MetalUniforms3D {
+priv fn light_kind_code(k: jonlib.LightKind) -> f32 {
+    match k {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+}
+
+priv fn pack_light_pos_kind(lt: jonlib.Light3D) -> [f32; 4] {
+    [lt.position.x, lt.position.y, lt.position.z, light_kind_code(lt.kind)]
+}
+
+priv fn pack_light_dir_range(lt: jonlib.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn pack_light_color_int(lt: jonlib.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
+}
+
+priv fn pack_light_cone(lt: jonlib.Light3D) -> [f32; 4] {
+    [lt.inner_cos, lt.outer_cos, 0.0f32, 0.0f32]
+}
+
+priv fn uniforms_from_camera(
+    cam: jonlib.Camera3D,
+    rig: jonlib.LightRig,
+    mat: jonlib.Material3D,
+    w: u32,
+    h: u32,
+) -> MetalUniforms3D {
     let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
     let vp = cam.view_projection(aspect)
-    let ldir = light.dir.normalize_or_zero()
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
     MetalUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        light_dir: [ldir.x, ldir.y, ldir.z, 0.0f32],
-        light_color: [
-            light.color.r.to_f32() / 255.0f32,
-            light.color.g.to_f32() / 255.0f32,
-            light.color.b.to_f32() / 255.0f32,
-            light.color.a.to_f32() / 255.0f32,
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
         ],
-        ambient: light.ambient,
-        intensity: light.intensity,
-        pad0: 0.0f32,
-        pad1: 0.0f32,
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_light_pos_kind(l0),
+        l0_dir_range: pack_light_dir_range(l0),
+        l0_color_int: pack_light_color_int(l0),
+        l0_cone: pack_light_cone(l0),
+        l1_pos_kind: pack_light_pos_kind(l1),
+        l1_dir_range: pack_light_dir_range(l1),
+        l1_color_int: pack_light_color_int(l1),
+        l1_cone: pack_light_cone(l1),
+        l2_pos_kind: pack_light_pos_kind(l2),
+        l2_dir_range: pack_light_dir_range(l2),
+        l2_color_int: pack_light_color_int(l2),
+        l2_cone: pack_light_cone(l2),
+        l3_pos_kind: pack_light_pos_kind(l3),
+        l3_dir_range: pack_light_dir_range(l3),
+        l3_color_int: pack_light_color_int(l3),
+        l3_cone: pack_light_cone(l3),
     }
 }
 
@@ -409,7 +510,7 @@ pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
-    let u = uniforms_from_camera(cam, ctx.batch3d.light, aw, ah)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, aw, ah)
     let _ = MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
     ctx.batch3d.clear_geometry()
 }
@@ -603,6 +704,12 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn set_light_3d(light: jonlib.DirLight) {
         Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
     }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
     }
@@ -776,6 +883,12 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn set_light_3d(light: jonlib.DirLight) {
         Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
     }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
     }
@@ -911,6 +1024,14 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn window_should_close() -> bool {
         Shared.with_mutex(state) { ctx => ctx.input.window_should_close() }
     }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: jonlib.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
     fn frame_time() -> f32 {
         Shared.with_mutex(state) { ctx => ctx.clock.dt }
     }

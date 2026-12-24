@@ -531,7 +531,18 @@ pub fn SoftwareRenderer.end_mode_3d(mut r: SoftwareRenderer) {
 }
 
 pub fn SoftwareRenderer.set_light_3d(mut r: SoftwareRenderer, light: DirLight) {
+    r.flush_3d()
     r.batch3d.set_light(light)
+}
+
+pub fn SoftwareRenderer.set_light_rig_3d(mut r: SoftwareRenderer, rig: LightRig) {
+    r.flush_3d()
+    r.batch3d.set_light_rig(rig)
+}
+
+pub fn SoftwareRenderer.set_material_3d(mut r: SoftwareRenderer, mat: Material3D) {
+    r.flush_3d()
+    r.batch3d.set_material(mat)
 }
 
 pub fn SoftwareRenderer.push_triangle_3d(
@@ -914,6 +925,12 @@ pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, Draw3D, jonli
     }
     fn set_light_3d(light: DirLight) {
         Shared.with_mutex(state) { mut r => r.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: LightRig) {
+        Shared.with_mutex(state) { mut r => r.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: Material3D) {
+        Shared.with_mutex(state) { mut r => r.set_material_3d(mat) }
     }
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.push_triangle_3d(v0, v1, v2, texture) }

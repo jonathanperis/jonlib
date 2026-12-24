@@ -46,6 +46,18 @@ JONLIB_LINUX_DEP_LIB("pulse");
 #include <alsa/asoundlib.h>
 JONLIB_LINUX_DEP_LIB("asound");
 #endif
+#if __has_include(<linux/joystick.h>) && __has_include(<sys/ioctl.h>) && __has_include(<fcntl.h>) && __has_include(<unistd.h>)
+#define JONLIB_HAVE_JOYSTICK 1
+#include <fcntl.h>
+#include <linux/joystick.h>
+#include <stdio.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
+#endif
+
+#ifndef JONLIB_HAVE_JOYSTICK
+#define JONLIB_HAVE_JOYSTICK 0
 #endif
 
 #ifndef JONLIB_HAVE_WAYLAND
@@ -111,6 +123,10 @@ typedef struct JonlibLinuxWindow {
 
 #if JONLIB_HAVE_VULKAN
     VkInstance vk_instance;
+#endif
+#if JONLIB_HAVE_JOYSTICK
+    int js_fds[4];
+    JonlibLinuxGamepad js_state[4];
 #endif
 } JonlibLinuxWindow;
 
@@ -527,6 +543,11 @@ uint64_t jonlib_linux_window_create(const char *title, uint32_t w, uint32_t h) {
     win->width = w;
     win->height = h;
     win->backend = JONLIB_BACKEND_HEADLESS;
+#if JONLIB_HAVE_JOYSTICK
+    for (int i = 0; i < 4; i++) {
+        win->js_fds[i] = -1;
+    }
+#endif
 
 #if JONLIB_HAVE_WAYLAND
     (void)try_init_wayland(win);
@@ -563,6 +584,14 @@ void jonlib_linux_window_destroy(uint64_t handle) {
         XDestroyWindow(win->x11_display, win->x11_window);
         XCloseDisplay(win->x11_display);
         win->x11_display = NULL;
+    }
+#endif
+#if JONLIB_HAVE_JOYSTICK
+    for (int i = 0; i < 4; i++) {
+        if (win->js_fds[i] >= 0) {
+            (void)close(win->js_fds[i]);
+            win->js_fds[i] = -1;
+        }
     }
 #endif
     free(win);
@@ -866,4 +895,63 @@ uint32_t jonlib_linux_window_backend(uint64_t handle) {
 uint32_t jonlib_linux_vulkan_devices(uint64_t handle) {
     if (handle == 0u) return 0u;
     return ((JonlibLinuxWindow *)(uintptr_t)handle)->vk_device_count;
+}
+
+uint32_t jonlib_linux_poll_gamepads(uint64_t handle, JonlibLinuxGamepad *out_pads, size_t cap) {
+    if (handle == 0u || out_pads == NULL || cap == 0u) {
+        return 0u;
+    }
+    size_t max_pads = cap < 4u ? cap : 4u;
+    memset(out_pads, 0, max_pads * sizeof(JonlibLinuxGamepad));
+#if JONLIB_HAVE_JOYSTICK
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
+    uint32_t count = 0u;
+    for (size_t i = 0u; i < max_pads; i++) {
+        if (win->js_fds[i] < 0) {
+            char path[32];
+            (void)snprintf(path, sizeof(path), "/dev/input/js%zu", i);
+            int fd = open(path, O_RDONLY | O_NONBLOCK);
+            if (fd >= 0) {
+                win->js_fds[i] = fd;
+                memset(&win->js_state[i], 0, sizeof(JonlibLinuxGamepad));
+                win->js_state[i].connected = 1u;
+                char namebuf[64];
+                memset(namebuf, 0, sizeof(namebuf));
+                if (ioctl(fd, JSIOCGNAME(63), namebuf) >= 0) {
+                    memcpy(win->js_state[i].name, namebuf, 63u);
+                }
+            }
+        }
+        if (win->js_fds[i] >= 0) {
+            struct js_event ev;
+            errno = 0;
+            ssize_t n = 0;
+            while ((n = read(win->js_fds[i], &ev, sizeof(ev))) == (ssize_t)sizeof(ev)) {
+                uint8_t t = ev.type & (uint8_t)~JS_EVENT_INIT;
+                if (t == JS_EVENT_BUTTON && ev.number < 16u) {
+                    win->js_state[i].buttons[ev.number] = ev.value != 0 ? 1u : 0u;
+                } else if (t == JS_EVENT_AXIS && ev.number < 6u) {
+                    float v = (float)ev.value / 32767.0f;
+                    if (v < -1.0f) v = -1.0f;
+                    if (v > 1.0f) v = 1.0f;
+                    win->js_state[i].axes[ev.number] = v;
+                }
+                errno = 0;
+            }
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                (void)close(win->js_fds[i]);
+                win->js_fds[i] = -1;
+                win->js_state[i].connected = 0u;
+            }
+            if (win->js_state[i].connected) {
+                out_pads[i] = win->js_state[i];
+                count += 1u;
+            }
+        }
+    }
+    return count;
+#else
+    (void)handle;
+    return 0u;
+#endif
 }
