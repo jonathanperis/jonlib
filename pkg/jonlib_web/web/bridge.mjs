@@ -1305,3 +1305,1733 @@ export async function mountNebulaWeb({
     },
   };
 }
+
+// =====================================================================
+// M15 Full Modern GPU Parity (PCF Shadows, IBL, Skybox, Instancing,
+// Offscreen GPU RenderTexture2D, Blend/Scissor, and 7 GPU PostFX Presets)
+// =====================================================================
+
+const M15_MAX_V3 = 8192;
+const M15_MAX_I3 = 24576;
+const M15_MAX_D3 = 64;
+const M15_MAX_U3 = 32;
+const M15_U3_STRIDE = 512;
+const M15_MAX_V2 = 4096;
+const M15_MAX_I2 = 8192;
+const M15_MAX_D2 = 64;
+const M15_MAX_TD = 16;
+const M15_MAX_TP = 65536;
+const M15_MAX_SD3 = 32;
+const M15_MAX_D3X = 32;
+const M15_MAX_INST = 64;
+const M15_MAX_D2X = 128;
+const M15_MAX_RTD = 8;
+const M15_MAX_PFX = 16;
+const M15_ENV_BYTES = 144;
+const M15_ENV_BUF_BYTES = 160;
+const M15_SKY_BYTES = 80;
+const M15_VP_STRIDE = 256;
+const M15_PFX_STRIDE = 256;
+
+const WGSL_M15_COMMON = WGSL_COMMON + `
+struct EnvU {
+  light_vp: mat4x4f,
+  shadow_params: vec4f,
+  sky_zenith: vec4f,
+  sky_horizon: vec4f,
+  sky_ground: vec4f,
+  sun_dir_ibl: vec4f,
+};
+
+fn eval_sky_rgb(dir: vec3f, env: EnvU) -> vec3f {
+  let dl = length(dir);
+  let d = select(vec3f(0.0), dir / dl, dl > 1e-8);
+  let up = clamp(d.y, 0.0, 1.0);
+  let dn = clamp(-d.y, 0.0, 1.0);
+  let mid = 1.0 - up - dn;
+  var col = env.sky_horizon.xyz * mid + env.sky_zenith.xyz * up + env.sky_ground.xyz * dn;
+  let sun_glow = env.sun_dir_ibl.w;
+  if (sun_glow > 0.0) {
+    let sl = length(env.sun_dir_ibl.xyz);
+    let sdir = select(vec3f(0.0, 1.0, 0.0), env.sun_dir_ibl.xyz / sl, sl > 1e-8);
+    let sd = max(dot(d, sdir), 0.0);
+    let g2 = sd * sd;
+    let g8 = g2 * g2 * g2 * g2;
+    let g32 = g8 * g8 * g8 * g8;
+    col += vec3f(1.0, 0.96, 0.85) * (g32 * sun_glow);
+  }
+  return clamp(col, vec3f(0.0), vec3f(1.0));
+}
+`;
+
+const WGSL_M15_SHADOW = WGSL_M15_COMMON + `
+@group(0) @binding(0) var<uniform> env: EnvU;
+
+@vertex fn vs_shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
+  return env.light_vp * vec4f(p, 1.0);
+}
+
+@vertex fn vs_shadow_inst(
+  @location(0) p: vec3f,
+  @location(4) mx: vec4f,
+  @location(5) my: vec4f,
+  @location(6) mz: vec4f,
+  @location(7) mw: vec4f,
+  @location(8) _tint: vec4f,
+) -> @builtin(position) vec4f {
+  let modm = mat4x4f(mx, my, mz, mw);
+  return env.light_vp * (modm * vec4f(p, 1.0));
+}
+`;
+
+const WGSL_M15_3D = WGSL_M15_COMMON + `
+struct U3D {
+  mvp: mat4x4f,
+  camera_pos: vec4f,
+  ambient: vec4f,
+  mat_albedo: vec4f,
+  mat_pbr: vec4f,
+  mat_emissive: vec4f,
+  l0_pos_kind: vec4f, l0_dir_range: vec4f, l0_color_int: vec4f, l0_cone: vec4f,
+  l1_pos_kind: vec4f, l1_dir_range: vec4f, l1_color_int: vec4f, l1_cone: vec4f,
+  l2_pos_kind: vec4f, l2_dir_range: vec4f, l2_color_int: vec4f, l2_cone: vec4f,
+  l3_pos_kind: vec4f, l3_dir_range: vec4f, l3_color_int: vec4f, l3_cone: vec4f,
+};
+
+struct Vary3D {
+  @builtin(position) pos: vec4f,
+  @location(0) wpos: vec3f,
+  @location(1) wnrm: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) other: vec3f,
+  @location(4) dir0: vec3f,
+  @location(5) base_rgb: vec3f,
+  @location(6) alpha: f32,
+};
+
+@group(0) @binding(0) var<uniform> u3: U3D;
+@group(1) @binding(0) var samp: sampler;
+@group(1) @binding(1) var tex: texture_2d<f32>;
+@group(2) @binding(0) var<uniform> env: EnvU;
+@group(2) @binding(1) var shadow_tex: texture_depth_2d;
+
+fn eval_light(
+  wpos: vec3f, nn: vec3f, vdir: vec3f, base_rgb: vec3f,
+  diff_factor: f32, spec_tint: vec3f, shininess: f32, mat_spec: f32,
+  pos_kind: vec4f, dir_range: vec4f, color_int: vec4f, cone_p: vec4f,
+) -> vec3f {
+  let kind = i32(pos_kind.w + 0.5);
+  if (kind == 0) { return vec3f(0.0); }
+  var lvec = vec3f(0.0);
+  var atten = 0.0;
+  if (kind == 1) {
+    let ll = length(dir_range.xyz);
+    lvec = select(vec3f(0.0), dir_range.xyz / ll, ll > 1e-8);
+    atten = 1.0;
+  } else {
+    let to_l = pos_kind.xyz - wpos;
+    let dist = length(to_l);
+    if (dist <= 0.0001) { return vec3f(0.0); }
+    lvec = to_l / dist;
+    let norm = select(1.0, clamp(1.0 - dist / dir_range.w, 0.0, 1.0), dir_range.w > 0.001);
+    let d_att = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);
+    if (kind == 3) {
+      let al = length(dir_range.xyz);
+      let axis = select(vec3f(0.0), dir_range.xyz / al, al > 1e-8);
+      let ct = dot(-lvec, axis);
+      let span = max(cone_p.x - cone_p.y, 0.0001);
+      atten = d_att * clamp((ct - cone_p.y) / span, 0.0, 1.0);
+    } else {
+      atten = d_att;
+    }
+  }
+  if (atten <= 0.0) { return vec3f(0.0); }
+  let ndl = max(dot(nn, lvec), 0.0);
+  var spec = 0.0;
+  if (ndl > 0.0 && mat_spec > 0.0) {
+    let hv = lvec + vdir;
+    let hl = length(hv);
+    let hn = select(vec3f(0.0), hv / hl, hl > 1e-8);
+    let ndh = max(dot(nn, hn), 0.0);
+    if (ndh > 0.0) { spec = pow(ndh, shininess) * mat_spec; }
+  }
+  return (base_rgb * diff_factor * ndl + spec_tint * spec) * color_int.xyz * (color_int.w * atten);
+}
+
+fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
+  var out: Vary3D;
+  out.pos = u3.mvp * vec4f(wpos, 1.0);
+  out.wpos = wpos;
+  let nlen = length(n);
+  let nn = select(vec3f(0.0), n / nlen, nlen > 1e-8);
+  out.wnrm = nn;
+  out.uv = uv;
+  let vd = u3.camera_pos.xyz - wpos;
+  let vlen = length(vd);
+  let vdir = select(vec3f(0.0), vd / vlen, vlen > 1e-8);
+  let base_rgb = vcol.rgb * u3.mat_albedo.rgb;
+  let base_a = vcol.a * u3.mat_albedo.a;
+  let metal = clamp(u3.mat_pbr.x, 0.0, 1.0);
+  let sm = clamp(1.0 - u3.mat_pbr.y, 0.0, 1.0);
+  let shininess = 4.0 + 124.0 * sm * sm;
+  let diff_factor = 1.0 - 0.5 * metal;
+  let spec_tint = vec3f(1.0) + (base_rgb - vec3f(1.0)) * metal;
+  var other = base_rgb * (u3.ambient.rgb * u3.ambient.w);
+  let dir0 = eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u3.mat_pbr.z, u3.l0_pos_kind, u3.l0_dir_range, u3.l0_color_int, u3.l0_cone);
+  other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u3.mat_pbr.z, u3.l1_pos_kind, u3.l1_dir_range, u3.l1_color_int, u3.l1_cone);
+  other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u3.mat_pbr.z, u3.l2_pos_kind, u3.l2_dir_range, u3.l2_color_int, u3.l2_cone);
+  other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u3.mat_pbr.z, u3.l3_pos_kind, u3.l3_dir_range, u3.l3_color_int, u3.l3_cone);
+  other += u3.mat_emissive.rgb * u3.mat_pbr.w;
+  if (env.shadow_params.x < 0.5) {
+    out.other = clamp(other + dir0, vec3f(0.0), vec3f(1.0));
+    out.dir0 = vec3f(0.0);
+  } else {
+    out.other = other;
+    out.dir0 = dir0;
+  }
+  out.base_rgb = base_rgb;
+  out.alpha = clamp(base_a, 0.0, 1.0);
+  return out;
+}
+
+@vertex fn vs_3d(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) rgba: u32,
+) -> Vary3D {
+  return shade_3d_vert(p, n, uv, unpack_rgba(rgba));
+}
+
+@vertex fn vs_3d_inst(
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) rgba: u32,
+  @location(4) mx: vec4f,
+  @location(5) my: vec4f,
+  @location(6) mz: vec4f,
+  @location(7) mw: vec4f,
+  @location(8) tint: vec4f,
+) -> Vary3D {
+  let modm = mat4x4f(mx, my, mz, mw);
+  let wpos = (modm * vec4f(p, 1.0)).xyz;
+  let wn = (modm * vec4f(n, 0.0)).xyz;
+  return shade_3d_vert(wpos, wn, uv, unpack_rgba(rgba) * tint);
+}
+
+@fragment fn fs_3d(in: Vary3D) -> @location(0) vec4f {
+  var sh = 1.0;
+  if (env.shadow_params.x > 0.5) {
+    let lc = env.light_vp * vec4f(in.wpos, 1.0);
+    if (lc.w > 1e-6) {
+      let ndc = lc.xyz / lc.w;
+      let uvx = ndc.x * 0.5 + 0.5;
+      let uvy = 0.5 - ndc.y * 0.5;
+      if (ndc.z >= 0.0 && ndc.z <= 1.0 && uvx >= 0.0 && uvx <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {
+        let dims = vec2i(textureDimensions(shadow_tex));
+        let base = vec2i(floor(vec2f(uvx * f32(dims.x), uvy * f32(dims.y))));
+        let bias = env.shadow_params.y;
+        var occ = 0.0;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            let sc = clamp(base + vec2i(dx, dy), vec2i(0), dims - vec2i(1));
+            let md = textureLoad(shadow_tex, sc, 0);
+            if (ndc.z - bias > md) { occ += 1.0; }
+          }
+        }
+        sh = 1.0 - (occ / 9.0) * env.shadow_params.z;
+      }
+    }
+  }
+  var lit = in.other + in.dir0 * sh;
+  if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {
+    let nlen = length(in.wnrm);
+    let wn = select(vec3f(0.0, 1.0, 0.0), in.wnrm / nlen, nlen > 1e-8);
+    let hemi = eval_sky_rgb(wn, env);
+    let vd = u3.camera_pos.xyz - in.wpos;
+    let vl = length(vd);
+    let vdir = select(vec3f(0.0, 0.0, 1.0), vd / vl, vl > 1e-8);
+    let refl = wn * (2.0 * dot(wn, vdir)) - vdir;
+    let env_s = eval_sky_rgb(refl, env);
+    let metal = clamp(u3.mat_pbr.x, 0.0, 1.0);
+    let sm = clamp(1.0 - u3.mat_pbr.y, 0.0, 1.0);
+    let spec_w = (0.25 + 0.75 * metal) * sm;
+    lit += (in.base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;
+  }
+  let out_col = textureSampleLevel(tex, samp, in.uv, 0.0) * vec4f(clamp(lit, vec3f(0.0), vec3f(1.0)), in.alpha);
+  if (out_col.a <= 0.0) { discard; }
+  return out_col;
+}
+`;
+
+const WGSL_M15_SKYBOX = WGSL_M15_COMMON + `
+struct SkyU {
+  inv_vp: mat4x4f,
+  cam_pos: vec4f,
+};
+struct SkyVary {
+  @builtin(position) pos: vec4f,
+  @location(0) ndc: vec2f,
+};
+
+@group(0) @binding(0) var<uniform> su: SkyU;
+@group(0) @binding(1) var<uniform> env: EnvU;
+
+@vertex fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyVary {
+  let x = select(-1.0, 3.0, vid == 1u);
+  let y = select(-1.0, 3.0, vid == 2u);
+  var out: SkyVary;
+  out.pos = vec4f(x, y, 1.0, 1.0);
+  out.ndc = vec2f(x, y);
+  return out;
+}
+
+@fragment fn fs_sky(in: SkyVary) -> @location(0) vec4f {
+  let far_h = su.inv_vp * vec4f(in.ndc.x, in.ndc.y, 1.0, 1.0);
+  let far_p = select(vec3f(0.0, 1.0, 0.0), far_h.xyz / far_h.w, abs(far_h.w) > 1e-6);
+  let dir = far_p - su.cam_pos.xyz;
+  return vec4f(eval_sky_rgb(dir, env), 1.0);
+}
+`;
+
+const WGSL_M15_POSTFX = `
+struct PfxU {
+  vp: vec4f,    // (vpW, vpH, dstW, dstH)
+  cfg: vec4f,   // (kind, time, 0, 0)
+  p: vec4f,     // (p0, p1, p2, p3)
+  tint: vec4f,  // (tintR, tintG, tintB, 1.0)
+};
+struct PfxVary {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+};
+
+@group(0) @binding(0) var<uniform> pfx: PfxU;
+@group(1) @binding(0) var samp: sampler;
+@group(1) @binding(1) var src_tex: texture_2d<f32>;
+
+fn luma_rgb(c: vec3f) -> f32 {
+  return c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
+}
+
+fn sample_clamped(uv: vec2f) -> vec4f {
+  return textureSampleLevel(src_tex, samp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0);
+}
+
+fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
+  let s = sample_clamped(uv).rgb;
+  let lum = luma_rgb(s);
+  let w = clamp((lum - thr) / max(1.0 - thr, 0.001), 0.0, 1.0);
+  return s * w;
+}
+
+@vertex fn vs_pfx(@location(0) pos: vec2f, @location(1) uv: vec2f) -> PfxVary {
+  var out: PfxVary;
+  let nx = (pos.x / pfx.vp.x) * 2.0 - 1.0;
+  let ny = 1.0 - (pos.y / pfx.vp.y) * 2.0;
+  out.pos = vec4f(nx, ny, 0.0, 1.0);
+  out.uv = uv;
+  return out;
+}
+
+@fragment fn fs_pfx(in: PfxVary) -> @location(0) vec4f {
+  let u = in.uv.x;
+  let v = in.uv.y;
+  let fw = max(pfx.vp.z, 1.0);
+  let fh = max(pfx.vp.w, 1.0);
+  let py = v * fh;
+  let kind = i32(pfx.cfg.x + 0.5);
+  let time = pfx.cfg.y;
+  let tr = pfx.tint.rgb;
+  var col = vec4f(0.0, 0.0, 0.0, 1.0);
+  switch (kind) {
+    case 0: {
+      let c = sample_clamped(in.uv);
+      col = vec4f(c.rgb * tr, c.a);
+    }
+    case 1: {
+      let base = sample_clamped(in.uv);
+      let tx = pfx.p.z / fw;
+      let ty = pfx.p.z / fh;
+      let s0 = bloom_tap(vec2f(u + tx, v), pfx.p.x);
+      let s1 = bloom_tap(vec2f(u - tx, v), pfx.p.x);
+      let s2 = bloom_tap(vec2f(u, v + ty), pfx.p.x);
+      let s3 = bloom_tap(vec2f(u, v - ty), pfx.p.x);
+      let k = pfx.p.y * 0.25;
+      col = vec4f(base.rgb + (s0 + s1 + s2 + s3) * k, base.a);
+    }
+    case 2: {
+      let dx = u * 2.0 - 1.0;
+      let dy = v * 2.0 - 1.0;
+      let r2 = dx * dx + dy * dy;
+      let w = 1.0 + pfx.p.y * r2;
+      let cu = dx * w * 0.5 + 0.5;
+      let cv = dy * w * 0.5 + 0.5;
+      let oob = cu < 0.0 || cu > 1.0 || cv < 0.0 || cv > 1.0;
+      let src = sample_clamped(vec2f(cu, cv));
+      let scan = 1.0 - pfx.p.x * (0.5 + 0.5 * sin(py * 3.14159265));
+      let vig = clamp(1.0 - pfx.p.z * r2 * 0.5, 0.0, 1.0);
+      let rgb = select(src.rgb * (scan * vig) * tr, vec3f(0.0), oob);
+      col = vec4f(rgb, src.a);
+    }
+    case 3: {
+      let dx = pfx.p.x / fw;
+      let c = sample_clamped(in.uv);
+      let rr = sample_clamped(vec2f(u + dx, v)).r;
+      let bb = sample_clamped(vec2f(u - dx, v)).b;
+      col = vec4f(rr * tr.r, c.g * tr.g, bb * tr.b, c.a);
+    }
+    case 4: {
+      let src = sample_clamped(in.uv);
+      let er = (src.r * pfx.p.x - 0.5) * pfx.p.y + 0.5;
+      let eg = (src.g * pfx.p.x - 0.5) * pfx.p.y + 0.5;
+      let eb = (src.b * pfx.p.x - 0.5) * pfx.p.y + 0.5;
+      let e = vec3f(er, eg, eb);
+      let lum = luma_rgb(e);
+      let s = vec3f(lum) + (e - vec3f(lum)) * pfx.p.z;
+      let dx = u * 2.0 - 1.0;
+      let dy = v * 2.0 - 1.0;
+      let vig = clamp(1.0 - pfx.p.w * (dx * dx + dy * dy) * 0.5, 0.0, 1.0);
+      col = vec4f(s * tr * vig, src.a);
+    }
+    case 5: {
+      let ax = pfx.p.x / fw;
+      let ay = pfx.p.x / fh;
+      let ox = sin(v * pfx.p.y + time * pfx.p.z) * ax;
+      let oy = cos(u * pfx.p.y + time * pfx.p.z * 0.8) * ay;
+      let c = sample_clamped(vec2f(u + ox, v + oy));
+      col = vec4f(c.rgb * tr, c.a);
+    }
+    default: {
+      let tx = 1.0 / fw;
+      let ty = 1.0 / fh;
+      let c0 = sample_clamped(in.uv);
+      let ll = sample_clamped(vec2f(u - tx, v)).rgb;
+      let rr = sample_clamped(vec2f(u + tx, v)).rgb;
+      let uu = sample_clamped(vec2f(u, v - ty)).rgb;
+      let dd = sample_clamped(vec2f(u, v + ty)).rgb;
+      let g = clamp((abs(luma_rgb(rr) - luma_rgb(ll)) + abs(luma_rgb(dd) - luma_rgb(uu))) * pfx.p.x, 0.0, 1.0);
+      col = vec4f(tr * g, c0.a);
+    }
+  }
+  return vec4f(clamp(col.rgb, vec3f(0.0), vec3f(1.0)), clamp(col.a, 0.0, 1.0));
+}
+`;
+
+const GLSL_M15_SKY_HELPER = `
+vec3 evalSkyRgb(vec3 dir, vec4 skyZenith, vec4 skyHorizon, vec4 skyGround, vec4 sunDirIbl) {
+  float dl = length(dir);
+  vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);
+  float up = clamp(d.y, 0.0, 1.0);
+  float dn = clamp(-d.y, 0.0, 1.0);
+  float mid = 1.0 - up - dn;
+  vec3 col = skyHorizon.xyz * mid + skyZenith.xyz * up + skyGround.xyz * dn;
+  float sunGlow = sunDirIbl.w;
+  if (sunGlow > 0.0) {
+    float sl = length(sunDirIbl.xyz);
+    vec3 sdir = (sl > 1e-8) ? (sunDirIbl.xyz / sl) : vec3(0.0, 1.0, 0.0);
+    float sd = max(dot(d, sdir), 0.0);
+    float g2 = sd * sd;
+    float g8 = g2 * g2 * g2 * g2;
+    float g32 = g8 * g8 * g8 * g8;
+    col += vec3(1.0, 0.96, 0.85) * (g32 * sunGlow);
+  }
+  return clamp(col, 0.0, 1.0);
+}
+`;
+
+const GLSL_M15_VS_SHADOW = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+uniform vec4 u_env[9];
+void main() {
+  mat4 lvp = mat4(u_env[0], u_env[1], u_env[2], u_env[3]);
+  vec4 lc = lvp * vec4(a_pos, 1.0);
+  lc.z = lc.z * 2.0 - lc.w;
+  gl_Position = lc;
+}`;
+
+const GLSL_M15_VS_SHADOW_INST = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=4) in vec4 a_mx;
+layout(location=5) in vec4 a_my;
+layout(location=6) in vec4 a_mz;
+layout(location=7) in vec4 a_mw;
+layout(location=8) in vec4 a_tint;
+uniform vec4 u_env[9];
+void main() {
+  mat4 modm = mat4(a_mx, a_my, a_mz, a_mw);
+  mat4 lvp = mat4(u_env[0], u_env[1], u_env[2], u_env[3]);
+  vec4 lc = lvp * (modm * vec4(a_pos, 1.0));
+  lc.z = lc.z * 2.0 - lc.w;
+  gl_Position = lc;
+}`;
+
+const GLSL_M15_FS_SHADOW = `#version 300 es
+precision mediump float;
+out vec4 o_col;
+void main() { o_col = vec4(1.0); }`;
+
+const GLSL_M15_VS_3D_BODY = `
+uniform vec4 u_data[25];
+uniform vec4 u_env[9];
+uniform float u_flip_y;
+out vec3 v_wpos;
+out vec3 v_wnrm;
+out vec2 v_uv;
+out vec3 v_other;
+out vec3 v_dir0;
+out vec3 v_base_rgb;
+out float v_alpha;
+vec3 evalLight(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float diffFactor, vec3 specTint, float shininess, float matSpec, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {
+  int kind = int(pk.w + 0.5);
+  if (kind == 0) return vec3(0.0);
+  vec3 lvec = vec3(0.0);
+  float atten = 0.0;
+  if (kind == 1) {
+    float ll = length(dr.xyz);
+    lvec = (ll > 1e-8) ? (dr.xyz / ll) : vec3(0.0);
+    atten = 1.0;
+  } else {
+    vec3 toL = pk.xyz - wpos;
+    float dist = length(toL);
+    if (dist <= 0.0001) return vec3(0.0);
+    lvec = toL / dist;
+    float norm = (dr.w > 0.001) ? clamp(1.0 - dist / dr.w, 0.0, 1.0) : 1.0;
+    float dAtt = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);
+    if (kind == 3) {
+      float al = length(dr.xyz);
+      vec3 axis = (al > 1e-8) ? (dr.xyz / al) : vec3(0.0);
+      float ct = dot(-lvec, axis);
+      float span = max(cp.x - cp.y, 0.0001);
+      atten = dAtt * clamp((ct - cp.y) / span, 0.0, 1.0);
+    } else {
+      atten = dAtt;
+    }
+  }
+  if (atten <= 0.0) return vec3(0.0);
+  float ndl = max(dot(nn, lvec), 0.0);
+  float spec = 0.0;
+  if (ndl > 0.0 && matSpec > 0.0) {
+    vec3 hv = lvec + vdir;
+    float hl = length(hv);
+    vec3 hn = (hl > 1e-8) ? (hv / hl) : vec3(0.0);
+    float ndh = max(dot(nn, hn), 0.0);
+    if (ndh > 0.0) spec = pow(ndh, shininess) * matSpec;
+  }
+  return (baseRgb * diffFactor * ndl + specTint * spec) * ci.xyz * (ci.w * atten);
+}
+void shadeVert(vec3 wpos, vec3 n, vec2 uv, vec4 vcol) {
+  mat4 mvp = mat4(u_data[0], u_data[1], u_data[2], u_data[3]);
+  vec4 clip = mvp * vec4(wpos, 1.0);
+  clip.z = clip.z * 2.0 - clip.w;
+  clip.y *= u_flip_y;
+  gl_Position = clip;
+  v_wpos = wpos;
+  float nl = length(n);
+  vec3 nn = (nl > 1e-8) ? (n / nl) : vec3(0.0);
+  v_wnrm = nn;
+  v_uv = uv;
+  vec3 vd = u_data[4].xyz - wpos;
+  float vl = length(vd);
+  vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0);
+  vec3 baseRgb = vcol.rgb * u_data[6].rgb;
+  float baseA = vcol.a * u_data[6].a;
+  float metal = clamp(u_data[7].x, 0.0, 1.0);
+  float sm = clamp(1.0 - u_data[7].y, 0.0, 1.0);
+  float shininess = 4.0 + 124.0 * sm * sm;
+  float diffFactor = 1.0 - 0.5 * metal;
+  vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;
+  vec3 other = baseRgb * (u_data[5].rgb * u_data[5].w);
+  vec3 dir0 = evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u_data[7].z, u_data[9], u_data[10], u_data[11], u_data[12]);
+  for (int i = 1; i < 4; i++) {
+    int b = 9 + i * 4;
+    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u_data[7].z, u_data[b], u_data[b+1], u_data[b+2], u_data[b+3]);
+  }
+  other += u_data[8].rgb * u_data[7].w;
+  if (u_env[4].x < 0.5) {
+    v_other = clamp(other + dir0, 0.0, 1.0);
+    v_dir0 = vec3(0.0);
+  } else {
+    v_other = other;
+    v_dir0 = dir0;
+  }
+  v_base_rgb = baseRgb;
+  v_alpha = clamp(baseA, 0.0, 1.0);
+}`;
+
+const GLSL_M15_VS_3D = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_nrm;
+layout(location=2) in vec2 a_uv;
+layout(location=3) in vec4 a_col;
+` + GLSL_M15_VS_3D_BODY + `
+void main() { shadeVert(a_pos, a_nrm, a_uv, a_col); }`;
+
+const GLSL_M15_VS_3D_INST = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_nrm;
+layout(location=2) in vec2 a_uv;
+layout(location=3) in vec4 a_col;
+layout(location=4) in vec4 a_mx;
+layout(location=5) in vec4 a_my;
+layout(location=6) in vec4 a_mz;
+layout(location=7) in vec4 a_mw;
+layout(location=8) in vec4 a_tint;
+` + GLSL_M15_VS_3D_BODY + `
+void main() {
+  mat4 modm = mat4(a_mx, a_my, a_mz, a_mw);
+  vec3 wpos = (modm * vec4(a_pos, 1.0)).xyz;
+  vec3 wn = (modm * vec4(a_nrm, 0.0)).xyz;
+  shadeVert(wpos, wn, a_uv, a_col * a_tint);
+}`;
+
+const GLSL_M15_FS_3D = `#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_wnrm;
+in vec2 v_uv;
+in vec3 v_other;
+in vec3 v_dir0;
+in vec3 v_base_rgb;
+in float v_alpha;
+uniform vec4 u_data[25];
+uniform vec4 u_env[9];
+uniform sampler2D u_tex;
+uniform sampler2D u_shadow_tex;
+out vec4 o_col;
+` + GLSL_M15_SKY_HELPER + `
+void main() {
+  float sh = 1.0;
+  if (u_env[4].x > 0.5) {
+    mat4 lvp = mat4(u_env[0], u_env[1], u_env[2], u_env[3]);
+    vec4 lc = lvp * vec4(v_wpos, 1.0);
+    if (lc.w > 1e-6) {
+      vec3 ndc = lc.xyz / lc.w;
+      float uvx = ndc.x * 0.5 + 0.5;
+      float uvy = ndc.y * 0.5 + 0.5;
+      if (ndc.z >= 0.0 && ndc.z <= 1.0 && uvx >= 0.0 && uvx <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {
+        float invSz = u_env[4].w;
+        float bias = u_env[4].y;
+        float occ = 0.0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            float md = texture(u_shadow_tex, clamp(vec2(uvx + float(dx) * invSz, uvy + float(dy) * invSz), 0.0, 1.0)).r;
+            if (ndc.z - bias > md) occ += 1.0;
+          }
+        }
+        sh = 1.0 - (occ / 9.0) * u_env[4].z;
+      }
+    }
+  }
+  vec3 lit = v_other + v_dir0 * sh;
+  if (u_env[5].w > 0.5 && u_env[6].w > 0.0) {
+    float nl = length(v_wnrm);
+    vec3 wn = (nl > 1e-8) ? (v_wnrm / nl) : vec3(0.0, 1.0, 0.0);
+    vec3 hemi = evalSkyRgb(wn, u_env[5], u_env[6], u_env[7], u_env[8]);
+    vec3 vd = u_data[4].xyz - v_wpos;
+    float vl = length(vd);
+    vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);
+    vec3 refl = wn * (2.0 * dot(wn, vdir)) - vdir;
+    vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8]);
+    float metal = clamp(u_data[7].x, 0.0, 1.0);
+    float sm = clamp(1.0 - u_data[7].y, 0.0, 1.0);
+    float specW = (0.25 + 0.75 * metal) * sm;
+    lit += (v_base_rgb * hemi * 0.5 + envS * specW) * u_env[6].w;
+  }
+  vec4 col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);
+  if (col.a <= 0.0) discard;
+  o_col = col;
+}`;
+
+const GLSL_M15_VS_SKY = `#version 300 es
+precision highp float;
+uniform float u_flip_y;
+out vec2 v_ndc;
+void main() {
+  float x = (gl_VertexID == 1) ? 3.0 : -1.0;
+  float y = (gl_VertexID == 2) ? 3.0 : -1.0;
+  gl_Position = vec4(x, y * u_flip_y, 1.0, 1.0);
+  v_ndc = vec2(x, y);
+}`;
+
+const GLSL_M15_FS_SKY = `#version 300 es
+precision highp float;
+in vec2 v_ndc;
+uniform vec4 u_sky[5];
+uniform vec4 u_env[9];
+out vec4 o_col;
+` + GLSL_M15_SKY_HELPER + `
+void main() {
+  mat4 invVp = mat4(u_sky[0], u_sky[1], u_sky[2], u_sky[3]);
+  vec4 farH = invVp * vec4(v_ndc.x, v_ndc.y, 1.0, 1.0);
+  vec3 farP = (abs(farH.w) > 1e-6) ? (farH.xyz / farH.w) : vec3(0.0, 1.0, 0.0);
+  vec3 dir = farP - u_sky[4].xyz;
+  o_col = vec4(evalSkyRgb(dir, u_env[5], u_env[6], u_env[7], u_env[8]), 1.0);
+}`;
+
+const GLSL_M15_VS_2D = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+layout(location=2) in vec4 a_col;
+uniform vec2 u_viewport;
+uniform float u_flip_y;
+out vec2 v_uv;
+out vec4 v_col;
+void main() {
+  float nx = (a_pos.x / u_viewport.x) * 2.0 - 1.0;
+  float ny = (1.0 - (a_pos.y / u_viewport.y) * 2.0) * u_flip_y;
+  gl_Position = vec4(nx, ny, 0.0, 1.0);
+  v_uv = a_uv;
+  v_col = a_col;
+}`;
+
+const GLSL_M15_VS_POSTFX = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+uniform vec4 u_vp;
+uniform float u_flip_y;
+out vec2 v_uv;
+void main() {
+  float nx = (a_pos.x / u_vp.x) * 2.0 - 1.0;
+  float ny = (1.0 - (a_pos.y / u_vp.y) * 2.0) * u_flip_y;
+  gl_Position = vec4(nx, ny, 0.0, 1.0);
+  v_uv = a_uv;
+}`;
+
+const GLSL_M15_FS_POSTFX = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform vec4 u_vp;
+uniform vec4 u_meta;
+uniform vec4 u_p;
+uniform vec4 u_tint;
+uniform sampler2D u_src;
+out vec4 o_col;
+float lumaRgb(vec3 c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114; }
+vec4 sampleClamped(vec2 uv) { return texture(u_src, clamp(uv, 0.0, 1.0)); }
+vec3 bloomTap(vec2 uv, float thr) {
+  vec3 s = sampleClamped(uv).rgb;
+  float w = clamp((lumaRgb(s) - thr) / max(1.0 - thr, 0.001), 0.0, 1.0);
+  return s * w;
+}
+void main() {
+  float u = v_uv.x, v = v_uv.y;
+  float fw = max(u_vp.z, 1.0), fh = max(u_vp.w, 1.0);
+  float py = v * fh;
+  int kind = int(u_meta.x + 0.5);
+  float time = u_meta.y;
+  vec3 tr = u_tint.rgb;
+  vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
+  if (kind == 0) {
+    vec4 c = sampleClamped(v_uv);
+    col = vec4(c.rgb * tr, c.a);
+  } else if (kind == 1) {
+    vec4 b = sampleClamped(v_uv);
+    float tx = u_p.z / fw, ty = u_p.z / fh;
+    vec3 sum = bloomTap(vec2(u + tx, v), u_p.x) + bloomTap(vec2(u - tx, v), u_p.x)
+             + bloomTap(vec2(u, v + ty), u_p.x) + bloomTap(vec2(u, v - ty), u_p.x);
+    col = vec4(b.rgb + sum * (u_p.y * 0.25), b.a);
+  } else if (kind == 2) {
+    float dx = u * 2.0 - 1.0, dy = v * 2.0 - 1.0;
+    float r2 = dx * dx + dy * dy;
+    float w = 1.0 + u_p.y * r2;
+    float cu = dx * w * 0.5 + 0.5, cv = dy * w * 0.5 + 0.5;
+    bool oob = cu < 0.0 || cu > 1.0 || cv < 0.0 || cv > 1.0;
+    vec4 src = sampleClamped(vec2(cu, cv));
+    float scan = 1.0 - u_p.x * (0.5 + 0.5 * sin(py * 3.14159265));
+    float vig = clamp(1.0 - u_p.z * r2 * 0.5, 0.0, 1.0);
+    col = vec4(oob ? vec3(0.0) : (src.rgb * (scan * vig) * tr), src.a);
+  } else if (kind == 3) {
+    float dx = u_p.x / fw;
+    vec4 c = sampleClamped(v_uv);
+    col = vec4(sampleClamped(vec2(u + dx, v)).r * tr.r, c.g * tr.g, sampleClamped(vec2(u - dx, v)).b * tr.b, c.a);
+  } else if (kind == 4) {
+    vec4 src = sampleClamped(v_uv);
+    vec3 e = (src.rgb * u_p.x - 0.5) * u_p.y + 0.5;
+    float lum = lumaRgb(e);
+    vec3 s = vec3(lum) + (e - vec3(lum)) * u_p.z;
+    float dx = u * 2.0 - 1.0, dy = v * 2.0 - 1.0;
+    float vig = clamp(1.0 - u_p.w * (dx * dx + dy * dy) * 0.5, 0.0, 1.0);
+    col = vec4(s * tr * vig, src.a);
+  } else if (kind == 5) {
+    float ax = u_p.x / fw, ay = u_p.x / fh;
+    float ox = sin(v * u_p.y + time * u_p.z) * ax;
+    float oy = cos(u * u_p.y + time * u_p.z * 0.8) * ay;
+    vec4 c = sampleClamped(vec2(u + ox, v + oy));
+    col = vec4(c.rgb * tr, c.a);
+  } else {
+    float tx = 1.0 / fw, ty = 1.0 / fh;
+    vec4 c0 = sampleClamped(v_uv);
+    vec3 ll = sampleClamped(vec2(u - tx, v)).rgb;
+    vec3 rr = sampleClamped(vec2(u + tx, v)).rgb;
+    vec3 uu = sampleClamped(vec2(u, v - ty)).rgb;
+    vec3 dd = sampleClamped(vec2(u, v + ty)).rgb;
+    float g = clamp((abs(lumaRgb(rr) - lumaRgb(ll)) + abs(lumaRgb(dd) - lumaRgb(uu))) * u_p.x, 0.0, 1.0);
+    col = vec4(tr * g, c0.a);
+  }
+  o_col = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
+}`;
+
+function allocM15Scratch(e) {
+  const must = (bytes) => {
+    const p = e.blood_alloc(bytes, 16) >>> 0;
+    if (!p) throw new Error(`blood_alloc(${bytes}) failed`);
+    return { p, bytes };
+  };
+  return {
+    v3: must(M15_MAX_V3 * 36),
+    i3: must(M15_MAX_I3 * 4),
+    d3: must(M15_MAX_D3 * 16),
+    u3: must(M15_MAX_U3 * UNIFORMS_3D_BYTES),
+    v2: must(M15_MAX_V2 * 20),
+    i2: must(M15_MAX_I2 * 4),
+    d2: must(M15_MAX_D2 * 16),
+    td: must(M15_MAX_TD * 16),
+    tp: must(M15_MAX_TP),
+    hdr: must(64),
+    sd3: must(M15_MAX_SD3 * 32),
+    d3x: must(M15_MAX_D3X * 32),
+    inst: must(M15_MAX_INST * 80),
+    d2x: must(M15_MAX_D2X * 32),
+    rtd: must(M15_MAX_RTD * 32),
+    pfx: must(M15_MAX_PFX * 64),
+    env: must(M15_ENV_BYTES),
+    sky: must(M15_SKY_BYTES),
+    ehdr: must(64),
+  };
+}
+
+function freeM15Scratch(e, s) {
+  for (const k of Object.keys(s)) {
+    if (s[k] && s[k].p) e.blood_free(s[k].p, s[k].bytes);
+  }
+}
+
+function callM15Scene(e, s, width, height, tick) {
+  return e.jonlib_web_build_m15_scene(
+    width >>> 0, height >>> 0, tick >>> 0,
+    s.v3.p, M15_MAX_V3, s.i3.p, M15_MAX_I3, s.d3.p, M15_MAX_D3, s.u3.p, M15_MAX_U3,
+    s.v2.p, M15_MAX_V2, s.i2.p, M15_MAX_I2, s.d2.p, M15_MAX_D2,
+    s.td.p, M15_MAX_TD, s.tp.p, M15_MAX_TP, s.hdr.p,
+    s.sd3.p, M15_MAX_SD3, s.d3x.p, M15_MAX_D3X, s.inst.p, M15_MAX_INST,
+    s.d2x.p, M15_MAX_D2X, s.rtd.p, M15_MAX_RTD, s.pfx.p, M15_MAX_PFX,
+    s.env.p, s.sky.p, s.ehdr.p,
+  ) >>> 0;
+}
+
+function readM15ExtHdr(memory, ptr) {
+  const u = new Uint32Array(memory.buffer, ptr, 16);
+  return {
+    shadowD3Count: u[0], d3ExCount: u[1], instCount: u[2], d2ExCount: u[3],
+    rtCount: u[4], postfxCount: u[5], hasSkybox: u[6], hasShadow: u[7],
+    shadowMapSize: u[8],
+  };
+}
+
+function readM15D3Ex(memory, ptr, count) {
+  const u = new Uint32Array(memory.buffer, ptr, count * 8);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const b = i * 8;
+    out.push({
+      firstIndex: u[b], indexCount: u[b + 1], uniformIdx: u[b + 2], texSlot: u[b + 3],
+      firstInstance: u[b + 4], instanceCount: u[b + 5], targetRt: u[b + 6], flags: u[b + 7],
+    });
+  }
+  return out;
+}
+
+function readM15D2Ex(memory, ptr, count) {
+  const u = new Uint32Array(memory.buffer, ptr, count * 8);
+  const iv = new Int32Array(memory.buffer, ptr, count * 8);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const b = i * 8;
+    out.push({
+      firstIndex: u[b], indexCount: u[b + 1], texSlot: u[b + 2], flags: u[b + 3],
+      scX: iv[b + 4], scY: iv[b + 5], scW: iv[b + 6], scH: iv[b + 7],
+    });
+  }
+  return out;
+}
+
+function readM15RtDescs(memory, ptr, count) {
+  const u = new Uint32Array(memory.buffer, ptr, count * 8);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const b = i * 8;
+    out.push({ rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3], clearRgba: u[b + 4], samples: u[b + 5] });
+  }
+  return out;
+}
+
+function readM15PostFx(memory, ptr, count) {
+  const u = new Uint32Array(memory.buffer, ptr, count * 16);
+  const f = new Float32Array(memory.buffer, ptr, count * 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const b = i * 16;
+    out.push({
+      kind: u[b], srcTexSlot: u[b + 1], targetRt: u[b + 2], flags: u[b + 3],
+      dstX: f[b + 4], dstY: f[b + 5], dstW: f[b + 6], dstH: f[b + 7],
+      p0: f[b + 8], p1: f[b + 9], p2: f[b + 10], p3: f[b + 11],
+      tintR: f[b + 12], tintG: f[b + 13], tintB: f[b + 14], timeSec: f[b + 15],
+    });
+  }
+  return out;
+}
+
+function clampScissor(x, y, w, h, vpW, vpH) {
+  const x0 = Math.max(0, Math.min(vpW, x));
+  const y0 = Math.max(0, Math.min(vpH, y));
+  const x1 = Math.max(0, Math.min(vpW, x + w));
+  const y1 = Math.max(0, Math.min(vpH, y + h));
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+const M15_WEBGPU_BLENDS = [
+  { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } },
+  { color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" }, alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" } },
+  { color: { srcFactor: "dst", dstFactor: "one-minus-src-alpha", operation: "add" }, alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" } },
+  { color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } },
+];
+
+async function createM15WebGpuBackend(canvas, width, height) {
+  if (!navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return null;
+  const device = await adapter.requestDevice();
+  const ctx = canvas.getContext("webgpu");
+  if (!ctx) return null;
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: "opaque" });
+
+  const modShadow = device.createShaderModule({ code: WGSL_M15_SHADOW });
+  const mod3 = device.createShaderModule({ code: WGSL_M15_3D });
+  const modSky = device.createShaderModule({ code: WGSL_M15_SKYBOX });
+  const mod2 = device.createShaderModule({ code: WGSL_2D });
+  const modPfx = device.createShaderModule({ code: WGSL_M15_POSTFX });
+
+  const v3Layout = {
+    arrayStride: 36,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: "float32x3" },
+      { shaderLocation: 1, offset: 12, format: "float32x3" },
+      { shaderLocation: 2, offset: 24, format: "float32x2" },
+      { shaderLocation: 3, offset: 32, format: "uint32" },
+    ],
+  };
+  const instLayout = {
+    arrayStride: 80,
+    stepMode: "instance",
+    attributes: [
+      { shaderLocation: 4, offset: 0, format: "float32x4" },
+      { shaderLocation: 5, offset: 16, format: "float32x4" },
+      { shaderLocation: 6, offset: 32, format: "float32x4" },
+      { shaderLocation: 7, offset: 48, format: "float32x4" },
+      { shaderLocation: 8, offset: 64, format: "float32x4" },
+    ],
+  };
+  const v2Layout = {
+    arrayStride: 20,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: "float32x2" },
+      { shaderLocation: 1, offset: 8, format: "float32x2" },
+      { shaderLocation: 2, offset: 16, format: "uint32" },
+    ],
+  };
+
+  const bglShadow = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
+  });
+  const bglU3 = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: UNIFORMS_3D_BYTES } }],
+  });
+  const bglTex = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+    ],
+  });
+  const bglEnv = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: M15_ENV_BYTES } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
+    ],
+  });
+  const bglSky = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: M15_SKY_BYTES } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: M15_ENV_BYTES } },
+    ],
+  });
+  const bgl2 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 16 } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+    ],
+  });
+  const bglPfxU = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: 64 } }],
+  });
+
+  const shadowPipe = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglShadow] }),
+    vertex: { module: modShadow, entryPoint: "vs_shadow", buffers: [v3Layout] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const shadowInstPipe = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglShadow] }),
+    vertex: { module: modShadow, entryPoint: "vs_shadow_inst", buffers: [v3Layout, instLayout] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+  });
+
+  const mkPipe3 = (fmt, entry, bufs) => device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglU3, bglTex, bglEnv] }),
+    vertex: { module: mod3, entryPoint: entry, buffers: bufs },
+    fragment: { module: mod3, entryPoint: "fs_3d", targets: [{ format: fmt, blend: M15_WEBGPU_BLENDS[0] }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const mkPipeSky = (fmt) => device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglSky] }),
+    vertex: { module: modSky, entryPoint: "vs_sky" },
+    fragment: { module: modSky, entryPoint: "fs_sky", targets: [{ format: fmt }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less-equal" },
+  });
+  const mkPipe2Set = (fmt) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl2] }),
+    vertex: { module: mod2, entryPoint: "vs_2d", buffers: [v2Layout] },
+    fragment: { module: mod2, entryPoint: "fs_main", targets: [{ format: fmt, blend }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+  }));
+  const mkPipePfxSet = (fmt) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglPfxU, bglTex] }),
+    vertex: { module: modPfx, entryPoint: "vs_pfx", buffers: [{ arrayStride: 16, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }, { shaderLocation: 1, offset: 8, format: "float32x2" }] }] },
+    fragment: { module: modPfx, entryPoint: "fs_pfx", targets: [{ format: fmt, blend }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+  }));
+
+  const pipeCache = new Map();
+  const getPipesForFormat = (fmt) => {
+    if (!pipeCache.has(fmt)) {
+      pipeCache.set(fmt, {
+        p3: mkPipe3(fmt, "vs_3d", [v3Layout]),
+        p3Inst: mkPipe3(fmt, "vs_3d_inst", [v3Layout, instLayout]),
+        pSky: mkPipeSky(fmt),
+        p2: mkPipe2Set(fmt),
+        pPfx: mkPipePfxSet(fmt),
+      });
+    }
+    return pipeCache.get(fmt);
+  };
+  getPipesForFormat(format);
+  getPipesForFormat("rgba8unorm");
+
+  const vb3 = device.createBuffer({ size: M15_MAX_V3 * 36, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const ib3 = device.createBuffer({ size: M15_MAX_I3 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  const instBuf = device.createBuffer({ size: M15_MAX_INST * 80, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const ub3 = device.createBuffer({ size: M15_MAX_U3 * M15_U3_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const vb2 = device.createBuffer({ size: M15_MAX_V2 * 20, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const ib2 = device.createBuffer({ size: M15_MAX_I2 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  const ub2 = device.createBuffer({ size: (1 + M15_MAX_RTD) * M15_VP_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const ubEnv = device.createBuffer({ size: M15_ENV_BUF_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const ubSky = device.createBuffer({ size: M15_SKY_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const vbPfx = device.createBuffer({ size: M15_MAX_PFX * 6 * 16, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const ubPfx = device.createBuffer({ size: M15_MAX_PFX * M15_PFX_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+  const depthTex = device.createTexture({ size: [width, height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  const dummyShadow = device.createTexture({ size: [1, 1], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  let shadowTex = null;
+  let shadowSize = 0;
+  let envBg = null;
+  const shadowBg = device.createBindGroup({ layout: bglShadow, entries: [{ binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }] });
+  const skyBg = device.createBindGroup({ layout: bglSky, entries: [{ binding: 0, resource: { buffer: ubSky, size: M15_SKY_BYTES } }, { binding: 1, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }] });
+  const u3Bg = device.createBindGroup({ layout: bglU3, entries: [{ binding: 0, resource: { buffer: ub3, offset: 0, size: UNIFORMS_3D_BYTES } }] });
+  const pfxUBg = device.createBindGroup({ layout: bglPfxU, entries: [{ binding: 0, resource: { buffer: ubPfx, offset: 0, size: 64 } }] });
+
+  const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const sampNearRep = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "repeat", addressModeV: "repeat" });
+  const sampLinRep = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
+
+  const whiteTex = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  device.queue.writeTexture({ texture: whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
+  const makeTexEntries = (view) => ({
+    bg3: device.createBindGroup({ layout: bglTex, entries: [{ binding: 0, resource: sampNear }, { binding: 1, resource: view }] }),
+    bgPfx: device.createBindGroup({ layout: bglTex, entries: [{ binding: 0, resource: sampLin }, { binding: 1, resource: view }] }),
+    bg2Near: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNear }, { binding: 2, resource: view }] }),
+    bg2Lin: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLin }, { binding: 2, resource: view }] }),
+    bg2NearRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNearRep }, { binding: 2, resource: view }] }),
+    bg2LinRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLinRep }, { binding: 2, resource: view }] }),
+  });
+  const whiteEnt = makeTexEntries(whiteTex.createView());
+  const u3Staging = new Uint8Array(M15_MAX_U3 * M15_U3_STRIDE);
+  const vpStaging = new Float32Array(((1 + M15_MAX_RTD) * M15_VP_STRIDE) / 4);
+  const pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
+  const pfxUStaging = new Float32Array((M15_MAX_PFX * M15_PFX_STRIDE) / 4);
+  const envStaging = new Uint8Array(M15_ENV_BUF_BYTES);
+
+  const ensureShadow = (sz) => {
+    if (sz <= 0) {
+      if (!envBg) {
+        envBg = device.createBindGroup({ layout: bglEnv, entries: [{ binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }, { binding: 1, resource: dummyShadow.createView() }] });
+      }
+      return dummyShadow;
+    }
+    if (!shadowTex || shadowSize !== sz) {
+      if (shadowTex) shadowTex.destroy();
+      shadowTex = device.createTexture({ size: [sz, sz], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+      shadowSize = sz;
+      envBg = device.createBindGroup({ layout: bglEnv, entries: [{ binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }, { binding: 1, resource: shadowTex.createView() }] });
+    }
+    return shadowTex;
+  };
+
+  return {
+    name: "webgpu",
+    render(e, s, tick) {
+      if (!callM15Scene(e, s, width, height, tick)) return null;
+      const d = readSceneHdr(e.memory, s.hdr.p);
+      const ex = readM15ExtHdr(e.memory, s.ehdr.p);
+      const sd3 = readM15D3Ex(e.memory, s.sd3.p, ex.shadowD3Count);
+      const d3x = readM15D3Ex(e.memory, s.d3x.p, ex.d3ExCount);
+      const d2x = readM15D2Ex(e.memory, s.d2x.p, ex.d2ExCount);
+      const rtds = readM15RtDescs(e.memory, s.rtd.p, ex.rtCount);
+      const pfxs = readM15PostFx(e.memory, s.pfx.p, ex.postfxCount);
+
+      const frameTexs = [];
+      const texMap = new Map();
+      const td = new Uint32Array(e.memory.buffer, s.td.p, d.texCount * 4);
+      for (let i = 0; i < d.texCount; i++) {
+        const slot = td[i * 4], tw = td[i * 4 + 1], th = td[i * 4 + 2], off = td[i * 4 + 3];
+        if (!tw || !th) continue;
+        const t = device.createTexture({ size: [tw, th], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        device.queue.writeTexture({ texture: t }, new Uint8Array(e.memory.buffer, s.tp.p + off, tw * th * 4), { bytesPerRow: tw * 4 }, [tw, th]);
+        frameTexs.push(t);
+        texMap.set(slot, makeTexEntries(t.createView()));
+      }
+
+      const rtMap = new Map();
+      vpStaging[0] = width; vpStaging[1] = height;
+      for (const rt of rtds) {
+        const colorTex = device.createTexture({ size: [rt.width, rt.height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+        const dTex = device.createTexture({ size: [rt.width, rt.height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+        frameTexs.push(colorTex, dTex);
+        const cv = colorTex.createView();
+        rtMap.set(rt.rtSlot, { desc: rt, colorView: cv, depthView: dTex.createView() });
+        texMap.set(rt.texSlot, makeTexEntries(cv));
+        const b = (rt.rtSlot * M15_VP_STRIDE) / 4;
+        vpStaging[b] = rt.width; vpStaging[b + 1] = rt.height;
+      }
+
+      if (d.v3Count > 0) device.queue.writeBuffer(vb3, 0, new Uint8Array(e.memory.buffer, s.v3.p, d.v3Count * 36));
+      if (d.i3Count > 0) device.queue.writeBuffer(ib3, 0, new Uint8Array(e.memory.buffer, s.i3.p, d.i3Count * 4));
+      if (ex.instCount > 0) device.queue.writeBuffer(instBuf, 0, new Uint8Array(e.memory.buffer, s.inst.p, ex.instCount * 80));
+      for (let ui = 0; ui < d.u3Count; ui++) {
+        u3Staging.set(new Uint8Array(e.memory.buffer, s.u3.p + ui * UNIFORMS_3D_BYTES, UNIFORMS_3D_BYTES), ui * M15_U3_STRIDE);
+      }
+      if (d.u3Count > 0) device.queue.writeBuffer(ub3, 0, u3Staging, 0, d.u3Count * M15_U3_STRIDE);
+      if (d.v2Count > 0) device.queue.writeBuffer(vb2, 0, new Uint8Array(e.memory.buffer, s.v2.p, d.v2Count * 20));
+      if (d.i2Count > 0) device.queue.writeBuffer(ib2, 0, new Uint8Array(e.memory.buffer, s.i2.p, d.i2Count * 4));
+      device.queue.writeBuffer(ub2, 0, vpStaging);
+      envStaging.set(new Uint8Array(e.memory.buffer, s.env.p, M15_ENV_BYTES), 0);
+      device.queue.writeBuffer(ubEnv, 0, envStaging);
+      device.queue.writeBuffer(ubSky, 0, new Uint8Array(e.memory.buffer, s.sky.p, M15_SKY_BYTES));
+
+      for (let pi = 0; pi < pfxs.length; pi++) {
+        const pf = pfxs[pi];
+        const x0 = pf.dstX, y0 = pf.dstY, x1 = pf.dstX + pf.dstW, y1 = pf.dstY + pf.dstH;
+        const vb = pi * 24;
+        pfxVStaging.set([x0, y0, 0, 0, x1, y0, 1, 0, x1, y1, 1, 1, x0, y0, 0, 0, x1, y1, 1, 1, x0, y1, 0, 1], vb);
+        const vpW = pf.targetRt === 0 ? width : (rtMap.get(pf.targetRt)?.desc.width || width);
+        const vpH = pf.targetRt === 0 ? height : (rtMap.get(pf.targetRt)?.desc.height || height);
+        const ub = (pi * M15_PFX_STRIDE) / 4;
+        pfxUStaging.set([vpW, vpH, pf.dstW, pf.dstH, pf.kind, pf.timeSec, 0, 0, pf.p0, pf.p1, pf.p2, pf.p3, pf.tintR, pf.tintG, pf.tintB, 1], ub);
+      }
+      if (pfxs.length > 0) {
+        device.queue.writeBuffer(vbPfx, 0, pfxVStaging, 0, pfxs.length * 24);
+        device.queue.writeBuffer(ubPfx, 0, pfxUStaging, 0, (pfxs.length * M15_PFX_STRIDE) / 4);
+      }
+
+      const activeShadow = ensureShadow(ex.hasShadow ? ex.shadowMapSize : 0);
+      const enc = device.createCommandEncoder();
+
+      // 1. Shadow depth pass.
+      if (ex.hasShadow && ex.shadowMapSize > 0 && sd3.length > 0) {
+        const sp = enc.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: { view: activeShadow.createView(), depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+        });
+        sp.setVertexBuffer(0, vb3);
+        sp.setIndexBuffer(ib3, "uint32");
+        sp.setBindGroup(0, shadowBg);
+        for (const item of sd3) {
+          if (item.instanceCount > 0) {
+            sp.setPipeline(shadowInstPipe);
+            sp.setVertexBuffer(1, instBuf);
+            sp.drawIndexed(item.indexCount, item.instanceCount, item.firstIndex, 0, item.firstInstance);
+          } else {
+            sp.setPipeline(shadowPipe);
+            sp.drawIndexed(item.indexCount, 1, item.firstIndex, 0, 0);
+          }
+        }
+        sp.end();
+      }
+
+      const emit2dList = (pass, pipes, rtSlot, vpW, vpH, overlayMode) => {
+        pass.setVertexBuffer(0, vb2);
+        pass.setIndexBuffer(ib2, "uint32");
+        const vpOff = rtSlot * M15_VP_STRIDE;
+        for (const item of d2x) {
+          if (((item.flags >>> 8) & 255) !== rtSlot) continue;
+          const isOverlay = (item.flags & 1) !== 0;
+          if (overlayMode !== null && isOverlay !== overlayMode) continue;
+          const blendIdx = (item.flags >>> 3) & 3;
+          if ((item.flags & 32) !== 0) {
+            const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
+            if (sc.w <= 0 || sc.h <= 0) continue;
+            pass.setScissorRect(sc.x, sc.y, sc.w, sc.h);
+          } else {
+            pass.setScissorRect(0, 0, vpW, vpH);
+          }
+          const ent = texMap.get(item.texSlot) || whiteEnt;
+          const lin = (item.flags & 2) !== 0;
+          const rep = (item.flags & 4) !== 0;
+          const bg = rep ? (lin ? ent.bg2LinRep : ent.bg2NearRep) : (lin ? ent.bg2Lin : ent.bg2Near);
+          pass.setPipeline(pipes.p2[blendIdx]);
+          pass.setBindGroup(0, bg, [vpOff]);
+          pass.drawIndexed(item.indexCount, 1, item.firstIndex, 0, 0);
+        }
+        pass.setScissorRect(0, 0, vpW, vpH);
+      };
+
+      const emit3dList = (pass, pipes, rtSlot, drawSky) => {
+        pass.setVertexBuffer(0, vb3);
+        pass.setIndexBuffer(ib3, "uint32");
+        for (const item of d3x) {
+          if (item.targetRt !== rtSlot) continue;
+          const ent = texMap.get(item.texSlot) || whiteEnt;
+          if (item.instanceCount > 0) {
+            pass.setPipeline(pipes.p3Inst);
+            pass.setVertexBuffer(1, instBuf);
+          } else {
+            pass.setPipeline(pipes.p3);
+          }
+          pass.setBindGroup(0, u3Bg, [item.uniformIdx * M15_U3_STRIDE]);
+          pass.setBindGroup(1, ent.bg3);
+          pass.setBindGroup(2, envBg);
+          if (item.instanceCount > 0) pass.drawIndexed(item.indexCount, item.instanceCount, item.firstIndex, 0, item.firstInstance);
+          else pass.drawIndexed(item.indexCount, 1, item.firstIndex, 0, 0);
+        }
+        if (drawSky) {
+          pass.setPipeline(pipes.pSky);
+          pass.setBindGroup(0, skyBg);
+          pass.draw(3, 1, 0, 0);
+        }
+      };
+
+      const emitPfxList = (pass, pipes, rtSlot) => {
+        pass.setVertexBuffer(0, vbPfx);
+        for (let pi = 0; pi < pfxs.length; pi++) {
+          const pf = pfxs[pi];
+          if (pf.targetRt !== rtSlot) continue;
+          const blendIdx = (pf.flags >>> 3) & 3;
+          const ent = texMap.get(pf.srcTexSlot) || whiteEnt;
+          pass.setPipeline(pipes.pPfx[blendIdx]);
+          pass.setBindGroup(0, pfxUBg, [pi * M15_PFX_STRIDE]);
+          pass.setBindGroup(1, ent.bgPfx);
+          pass.draw(6, 1, pi * 6, 0);
+        }
+      };
+
+      // 2. Offscreen GPU RenderTexture2D passes (separate color-only 2D/PostFX and depth-attached 3D).
+      const rtPipes = getPipesForFormat("rgba8unorm");
+      for (const rt of rtds) {
+        const entry = rtMap.get(rt.rtSlot);
+        const rp2 = enc.beginRenderPass({
+          colorAttachments: [{ view: entry.colorView, clearValue: unpackClear(rt.clearRgba), loadOp: "clear", storeOp: "store" }],
+        });
+        emit2dList(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, null);
+        rp2.end();
+        if (d3x.some((item) => item.targetRt === rt.rtSlot)) {
+          const rp3 = enc.beginRenderPass({
+            colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
+            depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+          });
+          emit3dList(rp3, rtPipes, rt.rtSlot, false);
+          rp3.end();
+        }
+        if (pfxs.some((pf) => pf.targetRt === rt.rtSlot)) {
+          const rpp = enc.beginRenderPass({
+            colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
+          });
+          emitPfxList(rpp, rtPipes, rt.rtSlot);
+          rpp.end();
+        }
+      }
+
+      // 3. Main canvas pass (clear + bg 2D -> depth-attached 3D + skybox -> PostFX + overlay 2D HUD).
+      const mainPipes = getPipesForFormat(format);
+      const targetView = ctx.getCurrentTexture().createView();
+      const passMainBg = enc.beginRenderPass({
+        colorAttachments: [{ view: targetView, clearValue: unpackClear(d.clearRgba), loadOp: "clear", storeOp: "store" }],
+      });
+      emit2dList(passMainBg, mainPipes, 0, width, height, false);
+      passMainBg.end();
+
+      const passMain3d = enc.beginRenderPass({
+        colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }],
+        depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+      });
+      emit3dList(passMain3d, mainPipes, 0, ex.hasSkybox === 1);
+      passMain3d.end();
+
+      const passMainHud = enc.beginRenderPass({
+        colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }],
+      });
+      emitPfxList(passMainHud, mainPipes, 0);
+      emit2dList(passMainHud, mainPipes, 0, width, height, true);
+      passMainHud.end();
+
+      device.queue.submit([enc.finish()]);
+      for (const t of frameTexs) t.destroy();
+      return { d, ex };
+    },
+    dispose() {
+      vb3.destroy(); ib3.destroy(); instBuf.destroy(); ub3.destroy();
+      vb2.destroy(); ib2.destroy(); ub2.destroy();
+      ubEnv.destroy(); ubSky.destroy(); vbPfx.destroy(); ubPfx.destroy();
+      depthTex.destroy(); dummyShadow.destroy(); if (shadowTex) shadowTex.destroy();
+      whiteTex.destroy();
+      device.destroy();
+    },
+  };
+}
+
+function createM15WebGl2Backend(canvas, width, height) {
+  const gl = canvas.getContext("webgl2", { antialias: false, depth: true });
+  if (!gl) return null;
+  const progSh = compileGlProgram(gl, GLSL_M15_VS_SHADOW, GLSL_M15_FS_SHADOW);
+  const progShInst = compileGlProgram(gl, GLSL_M15_VS_SHADOW_INST, GLSL_M15_FS_SHADOW);
+  const prog3 = compileGlProgram(gl, GLSL_M15_VS_3D, GLSL_M15_FS_3D);
+  const prog3Inst = compileGlProgram(gl, GLSL_M15_VS_3D_INST, GLSL_M15_FS_3D);
+  const progSky = compileGlProgram(gl, GLSL_M15_VS_SKY, GLSL_M15_FS_SKY);
+  const prog2 = compileGlProgram(gl, GLSL_M15_VS_2D, GLSL_FS);
+  const progPfx = compileGlProgram(gl, GLSL_M15_VS_POSTFX, GLSL_M15_FS_POSTFX);
+
+  const locs = {
+    shEnv: gl.getUniformLocation(progSh, "u_env"),
+    shIEnv: gl.getUniformLocation(progShInst, "u_env"),
+    p3Data: gl.getUniformLocation(prog3, "u_data"), p3Env: gl.getUniformLocation(prog3, "u_env"), p3Flip: gl.getUniformLocation(prog3, "u_flip_y"), p3Tex: gl.getUniformLocation(prog3, "u_tex"), p3Sh: gl.getUniformLocation(prog3, "u_shadow_tex"),
+    p3IData: gl.getUniformLocation(prog3Inst, "u_data"), p3IEnv: gl.getUniformLocation(prog3Inst, "u_env"), p3IFlip: gl.getUniformLocation(prog3Inst, "u_flip_y"), p3ITex: gl.getUniformLocation(prog3Inst, "u_tex"), p3ISh: gl.getUniformLocation(prog3Inst, "u_shadow_tex"),
+    skyData: gl.getUniformLocation(progSky, "u_sky"), skyEnv: gl.getUniformLocation(progSky, "u_env"), skyFlip: gl.getUniformLocation(progSky, "u_flip_y"),
+    p2Vp: gl.getUniformLocation(prog2, "u_viewport"), p2Flip: gl.getUniformLocation(prog2, "u_flip_y"), p2Tex: gl.getUniformLocation(prog2, "u_tex"),
+    pfxVp: gl.getUniformLocation(progPfx, "u_vp"), pfxFlip: gl.getUniformLocation(progPfx, "u_flip_y"), pfxMeta: gl.getUniformLocation(progPfx, "u_meta"), pfxP: gl.getUniformLocation(progPfx, "u_p"), pfxTint: gl.getUniformLocation(progPfx, "u_tint"), pfxSrc: gl.getUniformLocation(progPfx, "u_src"),
+  };
+
+  const vb3 = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb3);
+  gl.bufferData(gl.ARRAY_BUFFER, M15_MAX_V3 * 36, gl.DYNAMIC_DRAW);
+  const ib3 = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib3);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M15_MAX_I3 * 4, gl.DYNAMIC_DRAW);
+  const instBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, M15_MAX_INST * 80, gl.DYNAMIC_DRAW);
+
+  const vao3 = gl.createVertexArray();
+  gl.bindVertexArray(vao3);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb3);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib3);
+
+  const vao3Inst = gl.createVertexArray();
+  gl.bindVertexArray(vao3Inst);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb3);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  for (let i = 0; i < 5; i++) {
+    gl.enableVertexAttribArray(4 + i);
+    gl.vertexAttribDivisor(4 + i, 1);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib3);
+
+  const vaoSky = gl.createVertexArray();
+  const vao2 = gl.createVertexArray();
+  const vb2 = gl.createBuffer();
+  const ib2 = gl.createBuffer();
+  gl.bindVertexArray(vao2);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb2);
+  gl.bufferData(gl.ARRAY_BUFFER, M15_MAX_V2 * 20, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 20, 16);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib2);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, M15_MAX_I2 * 4, gl.DYNAMIC_DRAW);
+
+  const vaoPfx = gl.createVertexArray();
+  const vbPfx = gl.createBuffer();
+  gl.bindVertexArray(vaoPfx);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbPfx);
+  gl.bufferData(gl.ARRAY_BUFFER, M15_MAX_PFX * 6 * 16, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+  gl.bindVertexArray(null);
+
+  const bindInstBase = (firstInstance) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+    const base = firstInstance * 80;
+    for (let i = 0; i < 5; i++) {
+      gl.vertexAttribPointer(4 + i, 4, gl.FLOAT, false, 80, base + i * 16);
+    }
+  };
+  const setGlBlend = (idx) => {
+    if (idx === 1) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+    else if (idx === 2) gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    else if (idx === 3) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  };
+  const mkTex = (tw, th, bytes, lin) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    const f = lin ? gl.LINEAR : gl.NEAREST;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return t;
+  };
+  const whiteTex = mkTex(1, 1, new Uint8Array([255, 255, 255, 255]), false);
+  const pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
+
+  let shadowFbo = null;
+  let shadowTex = null;
+  let shadowSize = 0;
+  const ensureShadow = (sz) => {
+    if (shadowTex && shadowSize === sz) return;
+    if (shadowTex) gl.deleteTexture(shadowTex);
+    if (shadowFbo) gl.deleteFramebuffer(shadowFbo);
+    shadowTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, sz, sz, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
+    shadowFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    shadowSize = sz;
+  };
+  ensureShadow(1);
+
+  return {
+    name: "webgl2",
+    render(e, s, tick) {
+      if (!callM15Scene(e, s, width, height, tick)) return null;
+      const d = readSceneHdr(e.memory, s.hdr.p);
+      const ex = readM15ExtHdr(e.memory, s.ehdr.p);
+      const sd3 = readM15D3Ex(e.memory, s.sd3.p, ex.shadowD3Count);
+      const d3x = readM15D3Ex(e.memory, s.d3x.p, ex.d3ExCount);
+      const d2x = readM15D2Ex(e.memory, s.d2x.p, ex.d2ExCount);
+      const rtds = readM15RtDescs(e.memory, s.rtd.p, ex.rtCount);
+      const pfxs = readM15PostFx(e.memory, s.pfx.p, ex.postfxCount);
+      const envArr = new Float32Array(e.memory.buffer, s.env.p, 36);
+      const skyArr = new Float32Array(e.memory.buffer, s.sky.p, 20);
+
+      const frameTexs = [];
+      const frameFbos = [];
+      const frameRbs = [];
+      const texMap = new Map();
+      const td = new Uint32Array(e.memory.buffer, s.td.p, d.texCount * 4);
+      for (let i = 0; i < d.texCount; i++) {
+        const slot = td[i * 4], tw = td[i * 4 + 1], th = td[i * 4 + 2], off = td[i * 4 + 3];
+        if (!tw || !th) continue;
+        const t = mkTex(tw, th, new Uint8Array(e.memory.buffer, s.tp.p + off, tw * th * 4), false);
+        frameTexs.push(t);
+        texMap.set(slot, t);
+      }
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, vb3);
+      if (d.v3Count > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, s.v3.p, d.v3Count * 36));
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib3);
+      if (d.i3Count > 0) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, s.i3.p, d.i3Count * 4));
+      gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+      if (ex.instCount > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, s.inst.p, ex.instCount * 80));
+      gl.bindBuffer(gl.ARRAY_BUFFER, vb2);
+      if (d.v2Count > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, s.v2.p, d.v2Count * 20));
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib2);
+      if (d.i2Count > 0) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, new Uint8Array(e.memory.buffer, s.i2.p, d.i2Count * 4));
+      for (let pi = 0; pi < pfxs.length; pi++) {
+        const pf = pfxs[pi];
+        const x0 = pf.dstX, y0 = pf.dstY, x1 = pf.dstX + pf.dstW, y1 = pf.dstY + pf.dstH;
+        pfxVStaging.set([x0, y0, 0, 0, x1, y0, 1, 0, x1, y1, 1, 1, x0, y0, 0, 0, x1, y1, 1, 1, x0, y1, 0, 1], pi * 24);
+      }
+      if (pfxs.length > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbPfx);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, pfxVStaging.subarray(0, pfxs.length * 24));
+      }
+
+      // 1. Shadow depth FBO pass.
+      if (ex.hasShadow && ex.shadowMapSize > 0 && sd3.length > 0) {
+        ensureShadow(ex.shadowMapSize);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+        gl.viewport(0, 0, ex.shadowMapSize, ex.shadowMapSize);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        for (const item of sd3) {
+          if (item.instanceCount > 0) {
+            gl.useProgram(progShInst);
+            gl.uniform4fv(locs.shIEnv, envArr);
+            gl.bindVertexArray(vao3Inst);
+            bindInstBase(item.firstInstance);
+            gl.drawElementsInstanced(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4, item.instanceCount);
+          } else {
+            gl.useProgram(progSh);
+            gl.uniform4fv(locs.shEnv, envArr);
+            gl.bindVertexArray(vao3);
+            gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
+          }
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+
+      const emit2d = (rtSlot, vpW, vpH, flipY, overlayMode) => {
+        gl.disable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.useProgram(prog2);
+        gl.uniform2f(locs.p2Vp, vpW, vpH);
+        gl.uniform1f(locs.p2Flip, flipY);
+        gl.uniform1i(locs.p2Tex, 0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindVertexArray(vao2);
+        for (const item of d2x) {
+          if (((item.flags >>> 8) & 255) !== rtSlot) continue;
+          const isOverlay = (item.flags & 1) !== 0;
+          if (overlayMode !== null && isOverlay !== overlayMode) continue;
+          setGlBlend((item.flags >>> 3) & 3);
+          if ((item.flags & 32) !== 0) {
+            const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
+            if (sc.w <= 0 || sc.h <= 0) continue;
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(sc.x, flipY < 0 ? sc.y : (vpH - sc.y - sc.h), sc.w, sc.h);
+          } else {
+            gl.disable(gl.SCISSOR_TEST);
+          }
+          const t = texMap.get(item.texSlot) || whiteTex;
+          const f = (item.flags & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+          const wm = (item.flags & 4) !== 0 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wm);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wm);
+          gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
+        }
+        gl.disable(gl.SCISSOR_TEST);
+      };
+
+      const emit3d = (rtSlot, flipY, drawSky) => {
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+        gl.enable(gl.BLEND);
+        setGlBlend(0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+        gl.activeTexture(gl.TEXTURE0);
+        for (const item of d3x) {
+          if (item.targetRt !== rtSlot) continue;
+          const uArr = new Float32Array(e.memory.buffer, s.u3.p + item.uniformIdx * UNIFORMS_3D_BYTES, 100);
+          const t = texMap.get(item.texSlot) || whiteTex;
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          if (item.instanceCount > 0) {
+            gl.useProgram(prog3Inst);
+            gl.uniform4fv(locs.p3IData, uArr);
+            gl.uniform4fv(locs.p3IEnv, envArr);
+            gl.uniform1f(locs.p3IFlip, flipY);
+            gl.uniform1i(locs.p3ITex, 0);
+            gl.uniform1i(locs.p3ISh, 1);
+            gl.bindVertexArray(vao3Inst);
+            bindInstBase(item.firstInstance);
+            gl.drawElementsInstanced(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4, item.instanceCount);
+          } else {
+            gl.useProgram(prog3);
+            gl.uniform4fv(locs.p3Data, uArr);
+            gl.uniform4fv(locs.p3Env, envArr);
+            gl.uniform1f(locs.p3Flip, flipY);
+            gl.uniform1i(locs.p3Tex, 0);
+            gl.uniform1i(locs.p3Sh, 1);
+            gl.bindVertexArray(vao3);
+            gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
+          }
+        }
+        if (drawSky) {
+          gl.depthFunc(gl.LEQUAL);
+          gl.depthMask(false);
+          gl.disable(gl.BLEND);
+          gl.useProgram(progSky);
+          gl.uniform4fv(locs.skyData, skyArr);
+          gl.uniform4fv(locs.skyEnv, envArr);
+          gl.uniform1f(locs.skyFlip, flipY);
+          gl.bindVertexArray(vaoSky);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.depthMask(true);
+          gl.depthFunc(gl.LESS);
+        }
+      };
+
+      const emitPfx = (rtSlot, vpW, vpH, flipY) => {
+        gl.disable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.useProgram(progPfx);
+        gl.uniform1f(locs.pfxFlip, flipY);
+        gl.uniform1i(locs.pfxSrc, 0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindVertexArray(vaoPfx);
+        for (let pi = 0; pi < pfxs.length; pi++) {
+          const pf = pfxs[pi];
+          if (pf.targetRt !== rtSlot) continue;
+          setGlBlend((pf.flags >>> 3) & 3);
+          const t = texMap.get(pf.srcTexSlot) || whiteTex;
+          gl.bindTexture(gl.TEXTURE_2D, t);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.uniform4f(locs.pfxVp, vpW, vpH, pf.dstW, pf.dstH);
+          gl.uniform4f(locs.pfxMeta, pf.kind, pf.timeSec, 0, 0);
+          gl.uniform4f(locs.pfxP, pf.p0, pf.p1, pf.p2, pf.p3);
+          gl.uniform4f(locs.pfxTint, pf.tintR, pf.tintG, pf.tintB, 1);
+          gl.drawArrays(gl.TRIANGLES, pi * 6, 6);
+        }
+      };
+
+      // 2. Offscreen GPU RenderTexture2D FBO passes (flipped Y so row 0 = screen y=0).
+      for (const rt of rtds) {
+        const colorTex = mkTex(rt.width, rt.height, null, true);
+        const depthRb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, rt.width, rt.height);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+        frameTexs.push(colorTex); frameRbs.push(depthRb); frameFbos.push(fbo);
+        texMap.set(rt.texSlot, colorTex);
+
+        const rc = unpackClear(rt.clearRgba);
+        gl.viewport(0, 0, rt.width, rt.height);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(rc.r, rc.g, rc.b, rc.a);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, null);
+        emit3d(rt.rtSlot, -1.0, false);
+        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+
+      // 3. Main canvas pass.
+      const mc = unpackClear(d.clearRgba);
+      gl.viewport(0, 0, width, height);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(mc.r, mc.g, mc.b, mc.a);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      emit2d(0, width, height, 1.0, false);
+      emit3d(0, 1.0, ex.hasSkybox === 1);
+      emitPfx(0, width, height, 1.0);
+      emit2d(0, width, height, 1.0, true);
+      gl.bindVertexArray(null);
+
+      for (const f of frameFbos) gl.deleteFramebuffer(f);
+      for (const r of frameRbs) gl.deleteRenderbuffer(r);
+      for (const t of frameTexs) gl.deleteTexture(t);
+      return { d, ex };
+    },
+    dispose() {
+      gl.deleteProgram(progSh); gl.deleteProgram(progShInst); gl.deleteProgram(prog3); gl.deleteProgram(prog3Inst);
+      gl.deleteProgram(progSky); gl.deleteProgram(prog2); gl.deleteProgram(progPfx);
+      gl.deleteBuffer(vb3); gl.deleteBuffer(ib3); gl.deleteBuffer(instBuf);
+      gl.deleteBuffer(vb2); gl.deleteBuffer(ib2); gl.deleteBuffer(vbPfx);
+      gl.deleteVertexArray(vao3); gl.deleteVertexArray(vao3Inst); gl.deleteVertexArray(vaoSky);
+      gl.deleteVertexArray(vao2); gl.deleteVertexArray(vaoPfx);
+      if (shadowFbo) gl.deleteFramebuffer(shadowFbo);
+      if (shadowTex) gl.deleteTexture(shadowTex);
+      gl.deleteTexture(whiteTex);
+    },
+  };
+}
+
+export async function mountM15Web({
+  wasmUrl,
+  canvas,
+  width = 640,
+  height = 480,
+  preferredBackend = "auto",
+  onFrame = null,
+}) {
+  const res = await fetch(wasmUrl);
+  const bytes = await res.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const e = instance.exports;
+  if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+
+  canvas.width = width;
+  canvas.height = height;
+  const s = allocM15Scratch(e);
+
+  let backend = null;
+  if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+    backend = await createM15WebGpuBackend(canvas, width, height);
+  }
+  if (!backend) {
+    backend = createM15WebGl2Backend(canvas, width, height);
+  }
+  if (!backend) throw new Error("neither WebGPU nor WebGL2 available for M15");
+
+  let tick = 0;
+  let rafId = 0;
+  function stepFrame() {
+    const out = backend.render(e, s, tick >>> 0);
+    if (out && onFrame) onFrame(out);
+    tick = (tick + 1) >>> 0;
+    rafId = requestAnimationFrame(stepFrame);
+  }
+  stepFrame();
+
+  return {
+    backend: backend.name,
+    dispose() {
+      cancelAnimationFrame(rafId);
+      backend.dispose();
+      freeM15Scratch(e, s);
+    },
+  };
+}

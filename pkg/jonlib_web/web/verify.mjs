@@ -84,7 +84,35 @@ assert.equal(uf[55], 2.0); // l1 Point
 assert.equal(uf[71], 3.0); // l2 Spot
 for (const b of [v3, i3, c3, u3, v2, i2, c2, tex, desc]) e.blood_free(b.p, b.n);
 
-console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2)`);
+// 5. Verify M15 extended GPU scene export (shadows, skybox/IBL, instancing, GPU RT, PostFX Bloom).
+const mv3 = must(8192 * 36), mi3 = must(24576 * 4), md3 = must(64 * 16), mu3 = must(32 * 400);
+const mv2 = must(4096 * 20), mi2 = must(8192 * 4), md2 = must(64 * 16), mtd = must(16 * 16), mtp = must(65536), mhdr = must(64);
+const msd3 = must(32 * 32), md3x = must(32 * 32), minst = must(64 * 80), md2x = must(128 * 32);
+const mrtd = must(8 * 32), mpfx = must(16 * 64), menv = must(144), msky = must(80), mehdr = must(64);
+const okM15 = e.jonlib_web_build_m15_scene(
+  640, 480, 0,
+  mv3.p, 8192, mi3.p, 24576, md3.p, 64, mu3.p, 32,
+  mv2.p, 4096, mi2.p, 8192, md2.p, 64, mtd.p, 16, mtp.p, 65536, mhdr.p,
+  msd3.p, 32, md3x.p, 32, minst.p, 64, md2x.p, 128, mrtd.p, 8, mpfx.p, 16,
+  menv.p, msky.p, mehdr.p,
+) >>> 0;
+assert.equal(okM15, 1, "jonlib_web_build_m15_scene failed");
+const eh = new Uint32Array(e.memory.buffer, mehdr.p, 16);
+const [sd3C, d3xC, instC, d2xC, rtC, pfxC, hasSky, hasSh, shSize] = eh;
+assert.ok(sd3C >= 2, `expected shadow_d3 >= 2, got ${sd3C}`);
+assert.ok(d3xC >= 3, `expected d3_ex >= 3, got ${d3xC}`);
+assert.equal(instC, 8, `expected inst == 8, got ${instC}`);
+assert.equal(rtC, 1, `expected rt == 1, got ${rtC}`);
+assert.equal(pfxC, 1, `expected postfx == 1, got ${pfxC}`);
+assert.equal(hasSky, 1, `expected has_skybox == 1, got ${hasSky}`);
+assert.equal(hasSh, 1, `expected has_shadow == 1, got ${hasSh}`);
+assert.equal(shSize, 512, `expected shadow_map_size == 512, got ${shSize}`);
+const pfx0 = new Uint32Array(e.memory.buffer, mpfx.p, 4);
+assert.equal(pfx0[0], 1, `expected PostFxKind.Bloom (1), got ${pfx0[0]}`);
+assert.ok(pfx0[1] !== 0, "expected non-zero PostFX source RT texture slot");
+for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, minst, md2x, mrtd, mpfx, menv, msky, mehdr]) e.blood_free(b.p, b.n);
+
+console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx)`);
 
 if (nebulaPath) {
   const nb = fs.readFileSync(nebulaPath);

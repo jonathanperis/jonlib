@@ -202,6 +202,8 @@ try {
   await runCase("webgpu", "mode=demo&backend=webgpu", "jonlib-web-webgpu.png", false, 40);
   await runCase("webgl2", "mode=demo&backend=webgl2", "jonlib-web-webgl2.png", false, 40);
   await runCase("canvas2d", "mode=demo&backend=canvas2d", "jonlib-web-canvas2d.png", false, 4);
+  await runCase("m15-webgpu", "mode=m15&backend=webgpu", "m15-webgpu.png", false, 40);
+  await runCase("m15-webgl2", "mode=m15&backend=webgl2", "m15-webgl2.png", false, 40);
   if (nebulaPath) {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);

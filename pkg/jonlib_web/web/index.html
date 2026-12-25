@@ -20,7 +20,7 @@
     </div>
   </main>
   <script type="module">
-    import { mountJonlibWeb, mountNebulaWeb } from "./bridge.mjs";
+    import { mountJonlibWeb, mountNebulaWeb, mountM15Web } from "./bridge.mjs";
     const params = new URLSearchParams(location.search);
     const mode = params.get("mode") || "demo";
     const wasmUrl = params.get("wasm") || (mode === "nebula" ? "./nebula_drift_web.wasm" : "./jonlib_web.wasm");
@@ -43,6 +43,17 @@
               state.score = hdr.score;
             },
           })
+        : mode === "m15"
+          ? await mountM15Web({
+              wasmUrl,
+              canvas: document.getElementById("screen"),
+              width: 640,
+              height: 480,
+              preferredBackend,
+              onFrame() {
+                state.frames += 1;
+              },
+            })
         : await mountJonlibWeb({
             wasmUrl,
             canvas: document.getElementById("screen"),
@@ -53,16 +64,18 @@
       state.ready = true;
       state.backend = mount.backend;
       state.frames = Math.max(state.frames, 1);
-      if (mode !== "nebula") {
+      if (mode === "demo") {
         const countFrames = () => { state.frames += 1; if (state.frames < 120) requestAnimationFrame(countFrames); };
         requestAnimationFrame(countFrames);
       }
       status.textContent = mode === "nebula"
         ? `Nebula Drift (${mount.backend}) — WASD/Arrows steer, Space boost, C camera, F DSP`
-        : `Backend: ${mount.backend} (0-import Wasm32)`;
+        : mode === "m15"
+          ? `M15 Modern GPU (${mount.backend}) — PCF shadows, IBL, instancing, RT + Bloom, blend/scissor`
+          : `Backend: ${mount.backend} (0-import Wasm32)`;
       document.getElementById("audio").addEventListener("click", () => {
         if (mode === "nebula") mount.playMusicSlice();
-        else mount.playTestTone(440);
+        else if (mode === "demo") mount.playTestTone(440);
       });
     } catch (err) {
       state.error = String(err);

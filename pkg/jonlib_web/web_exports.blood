@@ -298,6 +298,155 @@ pub fn jonlib_web_build_gpu_scene(
     1u32
 }
 
+/// Builds a full M15 GPU scene with 3x3 PCF shadows, procedural skybox + IBL,
+/// 8 hardware-instanced orbiting pillars, offscreen GPU `RenderTexture2D`,
+/// GPU `PostFxPass.bloom`, blend modes, and scissor-clipped HUD overlays.
+@export("jonlib_web_build_m15_scene")
+pub fn jonlib_web_build_m15_scene(
+    w: u32,
+    h: u32,
+    tick: u32,
+    mut out_v3: [WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [WebDraw3DItem],
+    mut out_u3: [WebUniforms3D],
+    mut out_v2: [WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [WebDraw2DItem],
+    mut out_tex_desc: [WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: WebSceneHeader,
+    mut out_shadow_d3: [WebDraw3DExItem],
+    mut out_d3_ex: [WebDraw3DExItem],
+    mut out_inst: [WebInstance3D],
+    mut out_d2_ex: [WebDraw2DExItem],
+    mut out_rt_desc: [WebRtDesc],
+    mut out_postfx: [WebPostFxCmd],
+    mut out_env: WebEnvShadowUniforms,
+    mut out_sky: WebSkyboxUniforms,
+    mut out_ext_hdr: WebM15ExtHeader,
+) -> u32 {
+    if w == 0u32 || h == 0u32 { return 0u32 }
+    provide { jonlib_web.GpuCanvas(w, h) } {
+        jonlib_web.FrameControl.enable_gpu_passes()
+        let t = tick.to_f32() * 0.025f32
+        let sc_t = std.f32.sin_cos(t * 0.6f32)
+        let ld = math.Vec3.new(0.48f32, 0.78f32, 0.40f32).normalize_or_zero()
+        let sky = jonlib.Skybox3D {
+            zenith: jonlib.Rgba.rgb(20u8, 44u8, 128u8),
+            horizon: jonlib.Rgba.rgb(168u8, 198u8, 240u8),
+            ground: jonlib.Rgba.rgb(42u8, 40u8, 52u8),
+            sun_dir: ld,
+            ibl_strength: 0.35f32,
+            sun_glow: 0.75f32,
+        }
+        let cam = jonlib.Camera3D {
+            position: math.Vec3.new(sc_t.0 * 9.5f32, 4.8f32, sc_t.1 * 9.5f32),
+            target: math.Vec3.new(0.0f32, 0.9f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 46.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 90.0f32,
+        }
+        let shadow_cfg = jonlib.ShadowConfig.ortho_for_light(
+            ld, math.Vec3.ZERO, 8.5f32, 0.5f32, 26.0f32, 512u32, 0.008f32, 0.68f32,
+        )
+        let floor_m = jonlib.gen_mesh_plane(18.0f32, 18.0f32, jonlib.Rgba.rgb(198u8, 206u8, 224u8))
+        let hero_m = jonlib.gen_mesh_torus(1.05f32, 0.34f32, 20u32, 14u32, jonlib.GOLD)
+        let pillar_m = jonlib.gen_mesh_cube(0.55f32, 1.9f32, 0.55f32, jonlib.WHITE)
+        let hero_xf = math.Mat4.from_scale_rotation_translation(
+            math.Vec3.ONE,
+            math.Quat.from_euler(.Yxz, t * 0.7f32, 0.55f32 + t * 0.4f32, 0.0f32),
+            math.Vec3.new(0.0f32, 1.55f32, 0.0f32),
+        )
+        let insts: Vec<jonlib.Instance3D> = Vec.with_capacity(8u64)
+        for ii in 0..8u64 {
+            let ang = ii.to_f32() * 0.7853982f32 + t * 0.35f32
+            let sc_a = std.f32.sin_cos(ang)
+            let h_scale = 0.75f32 + 0.35f32 * std.f32.abs(std.f32.sin(ang * 2.0f32))
+            let xf = math.Mat4.from_scale_rotation_translation(
+                math.Vec3.new(1.0f32, h_scale, 1.0f32),
+                math.Quat.from_rotation_y(-ang),
+                math.Vec3.new(sc_a.0 * 4.4f32, 0.95f32 * h_scale, sc_a.1 * 4.4f32),
+            )
+            let tint = jonlib.color_from_hsv(ii.to_f32() * 45.0f32, 0.65f32, 0.95f32)
+            insts.push(jonlib.Instance3D.from_transform(xf, tint))
+        }
+        let chk_tex = jonlib.load_texture_from_image(
+            jonlib.gen_image_checked(16u32, 16u32, 4u32, 4u32, jonlib.RAYWHITE, jonlib.Rgba.rgb(120u8, 165u8, 225u8)),
+        )
+        let rig = jonlib.LightRig {
+            lights: [
+                jonlib.Light3D.directional(ld, jonlib.Rgba.rgb(255u8, 248u8, 232u8), 0.92f32),
+                jonlib.Light3D.point(math.Vec3.new(-3.2f32, 2.5f32, 2.6f32), jonlib.Rgba.rgb(255u8, 145u8, 80u8), 1.3f32, 14.0f32),
+                jonlib.Light3D.spot(math.Vec3.new(3.4f32, 4.2f32, 2.4f32), math.Vec3.new(-0.6f32, -0.75f32, -0.45f32), jonlib.SKYBLUE, 1.4f32, 16.0f32, 18.0f32, 40.0f32),
+                jonlib.Light3D.off(),
+            ],
+            ambient_color: jonlib.Rgba.rgb(130u8, 155u8, 210u8),
+            ambient_strength: 0.22f32,
+        }
+
+        // 1. Shadow depth pass (hero torus + 8 instanced pillars).
+        jonlib.begin_shadow_pass_3d(shadow_cfg)
+        jonlib.draw_mesh_3d(hero_m, hero_xf, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(pillar_m, insts, jonlib.TextureId.NONE)
+        jonlib.end_shadow_pass_3d()
+
+        // 2. Offscreen GPU RenderTexture2D mini-scene (bright emblem for GPU PostFX Bloom).
+        let rt = jonlib.load_render_texture(128u32, 96u32)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.Rgba.rgb(14u8, 20u8, 42u8))
+        jonlib.draw_rectangle_lines(2, 2, 124, 92, jonlib.SKYBLUE)
+        jonlib.draw_circle(64, 40, 20.0f32, jonlib.GOLD)
+        jonlib.draw_circle(64, 40, 10.0f32, jonlib.WHITE)
+        jonlib.draw_text("RT+FX", 44, 78, 8, jonlib.RAYWHITE)
+        jonlib.end_texture_mode()
+
+        // 3. Main 3D PBR + 3x3 PCF shadow + IBL + hardware instancing + GPU skybox.
+        jonlib.clear_background(jonlib.Rgba.rgb(14u8, 18u8, 34u8))
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_light_rig_3d(rig)
+        jonlib.set_ibl_3d(sky)
+        jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.05f32, roughness: 0.72f32, specular: 0.35f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, chk_tex, jonlib.WHITE)
+        jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.85f32, roughness: 0.24f32, specular: 0.9f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
+        jonlib.draw_mesh_3d(hero_m, hero_xf, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.25f32, roughness: 0.42f32, specular: 0.65f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
+        jonlib.draw_mesh_instanced_3d(pillar_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
+
+        // 4. GPU PostFX Bloom compositing offscreen RT, plus Additive/Multiply blend & Scissor HUD.
+        let fx_dst = jonlib.RectF.new(w.to_f32() - 140.0f32, 12.0f32, 128.0f32, 96.0f32)
+        jonlib.draw_postfx(jonlib.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32), jonlib.render_texture_color(rt), fx_dst, t)
+        jonlib.begin_blend_mode(.Additive)
+        jonlib.draw_rectangle(14, h.to_i32() - 40, 44, 24, jonlib.Rgba.new(90u8, 170u8, 255u8, 200u8))
+        jonlib.end_blend_mode()
+        jonlib.begin_blend_mode(.Multiply)
+        jonlib.draw_rectangle(64, h.to_i32() - 40, 44, 24, jonlib.Rgba.new(255u8, 190u8, 120u8, 255u8))
+        jonlib.end_blend_mode()
+        jonlib.begin_scissor_mode(114, h.to_i32() - 40, 26, 24)
+        jonlib.draw_rectangle(108, h.to_i32() - 46, 56, 36, jonlib.GOLD)
+        jonlib.end_scissor_mode()
+        jonlib.draw_rectangle(10, 8, 318, 28, jonlib.Rgba.new(12u8, 18u8, 36u8, 165u8))
+        jonlib.draw_text("JONLIB M15 WEBGPU/GL2", 14, 12, 8, jonlib.RAYWHITE)
+        jonlib.draw_text("PCF SHADOWS + IBL + INSTANCING + RT/FX", 14, 24, 8, jonlib.SKYBLUE)
+
+        let ok_base = jonlib_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = jonlib_web.FrameControl.export_m15_ext(
+            mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+            mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+        )
+        let _ = jonlib.unload_render_texture(rt)
+        let _ = jonlib.unload_texture(chk_tex)
+        if ok_base == 1u32 && ok_ext == 1u32 { 1u32 } else { 0u32 }
+    }
+}
+
 pub fn root() {}
 
 /// Renders a deterministic 3D + 2D + bitmap-text frame into caller-owned RGBA8 memory.

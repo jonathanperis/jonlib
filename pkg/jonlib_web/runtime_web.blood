@@ -66,6 +66,174 @@ pub struct WebSceneHeader {
     pub dsp_preset: u32
 }
 
+/// 144-byte shadow-map + skybox/IBL uniform block matching Metal/Vulkan/D3D11 `EnvShadowUniforms`.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct WebEnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+/// 80-byte skybox ray-reconstruction uniform block (`inv_vp` + `cam_pos`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct WebSkyboxUniforms {
+    pub inv_vp_x: [f32; 4]
+    pub inv_vp_y: [f32; 4]
+    pub inv_vp_z: [f32; 4]
+    pub inv_vp_w: [f32; 4]
+    pub cam_pos: [f32; 4]
+}
+
+/// 80-byte per-instance 3D model matrix + linear RGBA tint matching `jonlib.Instance3D`.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct WebInstance3D {
+    pub model_x: [f32; 4]
+    pub model_y: [f32; 4]
+    pub model_z: [f32; 4]
+    pub model_w: [f32; 4]
+    pub tint: [f32; 4]
+}
+
+/// 32-byte extended 3D draw item supporting hardware instancing and offscreen RT targets.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebDraw3DExItem {
+    pub first_index: u32
+    pub index_count: u32
+    pub uniform_idx: u32
+    pub tex_slot: u32
+    pub first_instance: u32
+    pub instance_count: u32
+    pub target_rt: u32
+    pub flags: u32
+}
+
+/// 32-byte extended 2D draw item (`flags`: bit 0 overlay, bit 1 bilinear, bit 2 repeat,
+/// bits 3..4 blend mode, bit 5 scissor enabled, bits 8..15 target RT slot).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebDraw2DExItem {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub flags: u32
+    pub sc_x: i32
+    pub sc_y: i32
+    pub sc_w: i32
+    pub sc_h: i32
+}
+
+/// 64-byte GPU post-FX pass command matching `jonlib.PostFxKind` (`0..6`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebPostFxCmd {
+    pub kind: u32
+    pub src_tex_slot: u32
+    pub target_rt: u32
+    pub flags: u32
+    pub dst_x: f32
+    pub dst_y: f32
+    pub dst_w: f32
+    pub dst_h: f32
+    pub p0: f32
+    pub p1: f32
+    pub p2: f32
+    pub p3: f32
+    pub tint_r: f32
+    pub tint_g: f32
+    pub tint_b: f32
+    pub time_sec: f32
+}
+
+/// 32-byte GPU offscreen `RenderTexture2D` descriptor.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebRtDesc {
+    pub rt_slot: u32
+    pub tex_slot: u32
+    pub width: u32
+    pub height: u32
+    pub clear_rgba: u32
+    pub samples: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// 64-byte extended header for M15 shadow/IBL/instancing/RT/PostFX WebGPU & WebGL2 streams.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebM15ExtHeader {
+    pub shadow_d3_count: u32
+    pub d3_ex_count: u32
+    pub inst_count: u32
+    pub d2_ex_count: u32
+    pub rt_count: u32
+    pub postfx_count: u32
+    pub has_skybox: u32
+    pub has_shadow: u32
+    pub shadow_map_size: u32
+    pub pad0: u32
+    pub pad1: u32
+    pub pad2: u32
+    pub pad3: u32
+    pub pad4: u32
+    pub pad5: u32
+    pub pad6: u32
+}
+
+priv fn pack_web_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> WebEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+    WebEnvShadowUniforms {
+        light_vp_x: e.light_vp_x,
+        light_vp_y: e.light_vp_y,
+        light_vp_z: e.light_vp_z,
+        light_vp_w: e.light_vp_w,
+        shadow_params: e.shadow_params,
+        sky_zenith: e.sky_zenith,
+        sky_horizon: e.sky_horizon,
+        sky_ground: e.sky_ground,
+        sun_dir_ibl: e.sun_dir_ibl,
+    }
+}
+
+priv fn web_blend_code(mode: jonlib.BlendMode) -> u32 {
+    match mode {
+        .Alpha => 0u32,
+        .Additive => 1u32,
+        .Multiply => 2u32,
+        .Premultiplied => 3u32,
+    }
+}
+
+priv fn web_postfx_code(kind: jonlib.PostFxKind) -> u32 {
+    match kind {
+        .Passthrough => 0u32,
+        .Bloom => 1u32,
+        .CrtScanline => 2u32,
+        .ChromaticAberration => 3u32,
+        .VignetteGrade => 4u32,
+        .WaterRipple => 5u32,
+        .EdgeDetect => 6u32,
+    }
+}
+
+priv fn web_inst_eq(a: WebInstance3D, b: WebInstance3D) -> bool {
+    a.model_x[0] == b.model_x[0] && a.model_x[1] == b.model_x[1] && a.model_x[2] == b.model_x[2] && a.model_x[3] == b.model_x[3]
+        && a.model_y[0] == b.model_y[0] && a.model_y[1] == b.model_y[1] && a.model_y[2] == b.model_y[2] && a.model_y[3] == b.model_y[3]
+        && a.model_z[0] == b.model_z[0] && a.model_z[1] == b.model_z[1] && a.model_z[2] == b.model_z[2] && a.model_z[3] == b.model_z[3]
+        && a.model_w[0] == b.model_w[0] && a.model_w[1] == b.model_w[1] && a.model_w[2] == b.model_w[2] && a.model_w[3] == b.model_w[3]
+        && a.tint[0] == b.tint[0] && a.tint[1] == b.tint[1] && a.tint[2] == b.tint[2] && a.tint[3] == b.tint[3]
+}
+
 /// Packed `WebUniforms3D` slot from the active camera, 4-light `LightRig`, and `Material3D`.
 pub fn pack_web_uniforms_3d(
     cam: jonlib.Camera3D,
@@ -151,6 +319,16 @@ pub struct WebGpuRecorder {
     pub tex_uploads: Vec<WebTexUpload>
     pub tex_pixels: Vec<u8>
     pub tex_id_to_slot: Vec<(u32, u32)>
+    pub gpu_rt_mode: bool
+    pub has_skybox: bool
+    pub sky_uniforms: WebSkyboxUniforms
+    pub shadow_d3: Vec<WebDraw3DExItem>
+    pub d3_ex: Vec<WebDraw3DExItem>
+    pub instances: Vec<WebInstance3D>
+    pub d2_ex: Vec<WebDraw2DExItem>
+    pub rt_descs: Vec<WebRtDesc>
+    pub postfx_cmds: Vec<WebPostFxCmd>
+    pub rt_id_to_slot: Vec<(u32, u32)>
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -182,7 +360,92 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         tex_uploads: Vec.with_capacity(8u64),
         tex_pixels: Vec.with_capacity_u8(65536u64),
         tex_id_to_slot: Vec.with_capacity(16u64),
+        gpu_rt_mode: false,
+        has_skybox: false,
+        sky_uniforms: WebSkyboxUniforms {
+            inv_vp_x: [1.0f32, 0.0f32, 0.0f32, 0.0f32],
+            inv_vp_y: [0.0f32, 1.0f32, 0.0f32, 0.0f32],
+            inv_vp_z: [0.0f32, 0.0f32, 1.0f32, 0.0f32],
+            inv_vp_w: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            cam_pos: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        },
+        shadow_d3: Vec.with_capacity(16u64),
+        d3_ex: Vec.with_capacity(32u64),
+        instances: Vec.with_capacity(16u64),
+        d2_ex: Vec.with_capacity(64u64),
+        rt_descs: Vec.with_capacity(4u64),
+        postfx_cmds: Vec.with_capacity(4u64),
+        rt_id_to_slot: Vec.with_capacity(8u64),
     }
+}
+
+priv fn WebGpuRecorder.record_rt_id(mut r: WebGpuRecorder, rt: jonlib.RenderTextureId, rt_slot: u32) {
+    let idx = rt.id.to_u64()
+    if r.rt_id_to_slot.len() <= idx {
+        let need = idx + 1u64 - r.rt_id_to_slot.len()
+        r.rt_id_to_slot.reserve(need)
+        for _i in 0..need {
+            r.rt_id_to_slot.push((0u32, 0u32))
+        }
+    }
+    r.rt_id_to_slot[idx] = (rt.gen, rt_slot)
+}
+
+priv fn WebGpuRecorder.map_rt_slot(r: WebGpuRecorder, rt: jonlib.RenderTextureId) -> u32 {
+    if !r.render_targets.is_valid(rt) { return 0u32 }
+    let idx = rt.id.to_u64()
+    if idx < r.rt_id_to_slot.len() {
+        let entry = r.rt_id_to_slot[idx]
+        if entry.0 == rt.gen { entry.1 } else { 0u32 }
+    } else {
+        0u32
+    }
+}
+
+pub fn WebGpuRecorder.active_rt_id(r: WebGpuRecorder) -> u32 {
+    if r.target_stack.len() == 0u64 { return 0u32 }
+    let rt = r.target_stack[r.target_stack.len() - 1u64]
+    r.map_rt_slot(rt)
+}
+
+priv fn WebGpuRecorder.stage_instances(mut r: WebGpuRecorder, instances: [jonlib.Instance3D]) -> u32 {
+    let n = instances.len()
+    if n == 0u64 { return r.instances.len().to_u32() }
+    let first_new = r.instances.len()
+    for i in 0..n {
+        let ins = instances[i]
+        r.instances.push(WebInstance3D {
+            model_x: ins.model_x,
+            model_y: ins.model_y,
+            model_z: ins.model_z,
+            model_w: ins.model_w,
+            tint: ins.tint,
+        })
+    }
+    // Reuse a matching staged block (e.g., shadow pass followed by main pass with identical instances).
+    if first_new >= n {
+        let start = 0u64
+        while start + n <= first_new {
+            let matched = for k in 0..n {
+                if !web_inst_eq(r.instances[start + k], r.instances[first_new + k]) {
+                    break false
+                }
+            } else { true }
+            if matched {
+                for _drop in 0..n { let _ = r.instances.try_pop() }
+                return start.to_u32()
+            }
+            start += 1u64
+        }
+    }
+    first_new.to_u32()
+}
+
+priv fn WebGpuRecorder.pack_d2_flags(r: WebGpuRecorder, overlay_bit: u32, sflags: u32, target_rt: u32) -> u32 {
+    let blend_bits = (web_blend_code(r.blend_mode) & 3u32) << 3u32
+    let scissor_bit: u32 = match r.scissor { .Some(_) => 32u32, .None => 0u32 }
+    let rt_bits = (target_rt & 255u32) << 8u32
+    overlay_bit | sflags | blend_bits | scissor_bit | rt_bits
 }
 
 priv fn WebGpuRecorder.map_tex_slot(mut r: WebGpuRecorder, id: jonlib.TextureId) -> u32 {
@@ -237,7 +500,7 @@ pub fn WebGpuRecorder.active_height(r: WebGpuRecorder) -> u32 {
 
 pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
     if r.batch.is_empty() { return }
-    if r.target_stack.len() > 0u64 {
+    if !r.gpu_rt_mode && r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
@@ -255,6 +518,7 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
             return
         }
     }
+    let target_rt = if r.gpu_rt_mode { r.active_rt_id() } else { 0u32 }
     let v_base = r.v2.len().to_u32()
     let i_base = r.i2.len().to_u32()
     for i in 0..r.batch.vertices.len() {
@@ -270,17 +534,35 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
     for i in 0..r.batch.indices.len() {
         r.i2.push(r.batch.indices[i] + v_base)
     }
-    let overlay_bit: u32 = if r.has_3d_drawn { 1u32 } else { 0u32 }
+    let overlay_bit: u32 = if target_rt == 0u32 && r.has_3d_drawn { 1u32 } else { 0u32 }
+    let (sc_x, sc_y, sc_w, sc_h) = match r.scissor {
+        .Some(sc) => (sc.x, sc.y, sc.w, sc.h),
+        .None => (0i32, 0i32, 0i32, 0i32),
+    }
     for ci in 0..r.batch.commands.len() {
         let cmd = r.batch.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
         let sflags = r.textures.get_sampler_flags(cmd.texture)
-        r.d2.push(WebDraw2DItem {
-            first_index: i_base + cmd.first_index,
-            index_count: cmd.index_count,
-            tex_slot: slot,
-            flags: overlay_bit | sflags,
-        })
+        if target_rt == 0u32 {
+            r.d2.push(WebDraw2DItem {
+                first_index: i_base + cmd.first_index,
+                index_count: cmd.index_count,
+                tex_slot: slot,
+                flags: overlay_bit | sflags,
+            })
+        }
+        if r.gpu_rt_mode {
+            r.d2_ex.push(WebDraw2DExItem {
+                first_index: i_base + cmd.first_index,
+                index_count: cmd.index_count,
+                tex_slot: slot,
+                flags: r.pack_d2_flags(overlay_bit, sflags, target_rt),
+                sc_x,
+                sc_y,
+                sc_w,
+                sc_h,
+            })
+        }
     }
     r.batch.clear_geometry()
 }
@@ -288,10 +570,39 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
 pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
     if r.batch3d.is_empty() { return }
     if r.shadow_active {
+        if r.gpu_rt_mode {
+            let v_base = r.v3.len().to_u32()
+            let i_base = r.i3.len().to_u32()
+            for i in 0..r.batch3d.vertices.len() {
+                let v = r.batch3d.vertices[i]
+                r.v3.push(WebVertex3D {
+                    px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                    nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                    u: v.uv.x, v: v.uv.y,
+                    rgba: pack_web_rgba(v.color),
+                })
+            }
+            for i in 0..r.batch3d.indices.len() {
+                r.i3.push(r.batch3d.indices[i] + v_base)
+            }
+            for ci in 0..r.batch3d.commands.len() {
+                let cmd = r.batch3d.commands[ci]
+                r.shadow_d3.push(WebDraw3DExItem {
+                    first_index: i_base + cmd.first_index,
+                    index_count: cmd.index_count,
+                    uniform_idx: 0u32,
+                    tex_slot: r.map_tex_slot(cmd.texture),
+                    first_instance: 0u32,
+                    instance_count: 0u32,
+                    target_rt: 0u32,
+                    flags: 0u32,
+                })
+            }
+        }
         r.batch3d.clear_geometry()
         return
     }
-    if r.target_stack.len() > 0u64 {
+    if !r.gpu_rt_mode && r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
@@ -309,7 +620,8 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
             return
         }
     }
-    r.has_3d_drawn = true
+    let target_rt = if r.gpu_rt_mode { r.active_rt_id() } else { 0u32 }
+    if target_rt == 0u32 { r.has_3d_drawn = true }
     let u_idx = r.u3.len().to_u32()
     let ah = r.active_height()
     let aw = r.active_width()
@@ -336,12 +648,26 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
     for ci in 0..r.batch3d.commands.len() {
         let cmd = r.batch3d.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
-        r.d3.push(WebDraw3DItem {
-            first_index: i_base + cmd.first_index,
-            index_count: cmd.index_count,
-            uniform_idx: u_idx,
-            tex_slot: slot,
-        })
+        if target_rt == 0u32 {
+            r.d3.push(WebDraw3DItem {
+                first_index: i_base + cmd.first_index,
+                index_count: cmd.index_count,
+                uniform_idx: u_idx,
+                tex_slot: slot,
+            })
+        }
+        if r.gpu_rt_mode {
+            r.d3_ex.push(WebDraw3DExItem {
+                first_index: i_base + cmd.first_index,
+                index_count: cmd.index_count,
+                uniform_idx: u_idx,
+                tex_slot: slot,
+                first_instance: 0u32,
+                instance_count: 0u32,
+                target_rt,
+                flags: 0u32,
+            })
+        }
     }
     r.batch3d.clear_geometry()
 }
@@ -441,6 +767,7 @@ pub fn WebGpuRecorder.export_to(
 }
 
 pub service jonlib_web.FrameControl {
+    fn enable_gpu_passes()
     fn export_frame(
         mut out_v3: [WebVertex3D],
         mut out_i3: [u32],
@@ -452,6 +779,17 @@ pub service jonlib_web.FrameControl {
         mut out_tex_desc: [WebTexUpload],
         mut out_tex_px: [u8],
         mut out_hdr: WebSceneHeader,
+    ) -> u32
+    fn export_m15_ext(
+        mut out_shadow_d3: [WebDraw3DExItem],
+        mut out_d3_ex: [WebDraw3DExItem],
+        mut out_inst: [WebInstance3D],
+        mut out_d2_ex: [WebDraw2DExItem],
+        mut out_rt_desc: [WebRtDesc],
+        mut out_postfx: [WebPostFxCmd],
+        mut out_env: WebEnvShadowUniforms,
+        mut out_sky: WebSkyboxUniforms,
+        mut out_ext_hdr: WebM15ExtHeader,
     ) -> u32
 }
 
@@ -473,6 +811,13 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn clear(c: jonlib.Rgba) {
         Shared.with_mutex(state) { mut r =>
             if r.target_stack.len() > 0u64 {
+                if r.gpu_rt_mode {
+                    let rt_slot = r.active_rt_id()
+                    if rt_slot > 0u32 && (rt_slot - 1u32).to_u64() < r.rt_descs.len() {
+                        r.rt_descs[(rt_slot - 1u32).to_u64()].clear_rgba = pack_web_rgba(c)
+                    }
+                    return
+                }
                 let rt = r.target_stack[r.target_stack.len() - 1u64]
                 if r.render_targets.is_valid(rt) {
                     let rt_i = rt.id.to_u64()
@@ -490,14 +835,36 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             r.clear_color = c
             r.batch.clear()
             r.batch3d.clear_geometry()
-            r.v2.clear()
-            r.i2.clear()
             r.d2.clear()
-            r.v3.clear()
-            r.i3.clear()
             r.d3.clear()
-            r.u3.clear()
+            r.has_skybox = false
             r.has_3d_drawn = false
+            if r.gpu_rt_mode {
+                let keep_d2: Vec<WebDraw2DExItem> = []
+                for i in 0..r.d2_ex.len() {
+                    if (r.d2_ex[i].flags >> 8u32) != 0u32 { keep_d2.push(r.d2_ex[i]) }
+                }
+                r.d2_ex = keep_d2
+                let keep_d3: Vec<WebDraw3DExItem> = []
+                for i in 0..r.d3_ex.len() {
+                    if r.d3_ex[i].target_rt != 0u32 { keep_d3.push(r.d3_ex[i]) }
+                }
+                r.d3_ex = keep_d3
+                let keep_pfx: Vec<WebPostFxCmd> = []
+                for i in 0..r.postfx_cmds.len() {
+                    if r.postfx_cmds[i].target_rt != 0u32 { keep_pfx.push(r.postfx_cmds[i]) }
+                }
+                r.postfx_cmds = keep_pfx
+            } else {
+                r.v2.clear()
+                r.i2.clear()
+                r.v3.clear()
+                r.i3.clear()
+                r.u3.clear()
+                r.d2_ex.clear()
+                r.d3_ex.clear()
+                r.postfx_cmds.clear()
+            }
         }
     }
     fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut r => r.batch.begin_camera(camera) } }
@@ -577,6 +944,24 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             let fw = r.active_width()
             let fh = r.active_height()
             if fw == 0u32 || fh == 0u32 { return }
+            if r.gpu_rt_mode {
+                r.skybox = sky
+                r.has_skybox = true
+                let aspect = fw.to_f32() / fh.to_f32()
+                let vp = cam.view_projection(aspect)
+                let inv = match vp.try_inverse() {
+                    .Some(m) => m,
+                    .None => math.Mat4.IDENTITY,
+                }
+                r.sky_uniforms = WebSkyboxUniforms {
+                    inv_vp_x: [inv.x_axis.x, inv.x_axis.y, inv.x_axis.z, inv.x_axis.w],
+                    inv_vp_y: [inv.y_axis.x, inv.y_axis.y, inv.y_axis.z, inv.y_axis.w],
+                    inv_vp_z: [inv.z_axis.x, inv.z_axis.y, inv.z_axis.z, inv.z_axis.w],
+                    inv_vp_w: [inv.w_axis.x, inv.w_axis.y, inv.w_axis.z, inv.w_axis.w],
+                    cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+                }
+                return
+            }
             let fb = jonlib.Framebuffer.new(64u32, 48u32)
             fb.draw_skybox(cam, sky)
             let slot = r.stage_texture(fb.to_image())
@@ -597,10 +982,63 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut r =>
-            if r.shadow_active { return }
-            for i in 0..instances.len() {
-                r.batch3d.push_mesh(mesh, instances[i].to_mat4(), texture, instances[i].to_tint())
+            if instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+            if !r.gpu_rt_mode {
+                if r.shadow_active { return }
+                for i in 0..instances.len() {
+                    r.batch3d.push_mesh(mesh, instances[i].to_mat4(), texture, instances[i].to_tint())
+                }
+                return
             }
+            r.flush_3d()
+            let v_base = r.v3.len().to_u32()
+            let i_base = r.i3.len().to_u32()
+            for i in 0..mesh.vertices.len() {
+                let v = mesh.vertices[i]
+                r.v3.push(WebVertex3D {
+                    px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                    nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                    u: v.uv.x, v: v.uv.y,
+                    rgba: pack_web_rgba(v.color),
+                })
+            }
+            for i in 0..mesh.indices.len() {
+                r.i3.push(mesh.indices[i] + v_base)
+            }
+            let first_inst = r.stage_instances(instances)
+            let inst_count = instances.len().to_u32()
+            let tex_slot = r.map_tex_slot(texture)
+            if r.shadow_active {
+                r.shadow_d3.push(WebDraw3DExItem {
+                    first_index: i_base,
+                    index_count: mesh.indices.len().to_u32(),
+                    uniform_idx: 0u32,
+                    tex_slot,
+                    first_instance: first_inst,
+                    instance_count: inst_count,
+                    target_rt: 0u32,
+                    flags: 0u32,
+                })
+                return
+            }
+            let .Some(cam) = r.batch3d.camera else { return }
+            let target_rt = r.active_rt_id()
+            if target_rt == 0u32 { r.has_3d_drawn = true }
+            let ah = r.active_height()
+            let aw = r.active_width()
+            let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
+            let u_idx = r.u3.len().to_u32()
+            r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, aspect))
+            r.d3_ex.push(WebDraw3DExItem {
+                first_index: i_base,
+                index_count: mesh.indices.len().to_u32(),
+                uniform_idx: u_idx,
+                tex_slot,
+                first_instance: first_inst,
+                instance_count: inst_count,
+                target_rt,
+                flags: 0u32,
+            })
         }
     }
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
@@ -669,25 +1107,66 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
         Shared.with_mutex(state) { mut r =>
             let tex = r.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            r.render_targets.insert(rt_w, rt_h, tex)
+            let rt = r.render_targets.insert(rt_w, rt_h, tex)
+            if r.gpu_rt_mode {
+                let tex_slot = r.next_tex_slot
+                r.next_tex_slot = r.next_tex_slot + 1u32
+                r.record_tex_id(tex, tex_slot)
+                let rt_slot = r.rt_descs.len().to_u32() + 1u32
+                r.record_rt_id(rt, rt_slot)
+                r.rt_descs.push(WebRtDesc {
+                    rt_slot,
+                    tex_slot,
+                    width: rt_w,
+                    height: rt_h,
+                    clear_rgba: pack_web_rgba(jonlib.BLANK),
+                    samples: 1u32,
+                    pad0: 0u32,
+                    pad1: 0u32,
+                })
+            }
+            rt
         }
     }
-    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, _samples: u32) -> jonlib.RenderTextureId {
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
         Shared.with_mutex(state) { mut r =>
             let tex = r.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            r.render_targets.insert(rt_w, rt_h, tex)
+            let rt = r.render_targets.insert(rt_w, rt_h, tex)
+            if r.gpu_rt_mode {
+                let tex_slot = r.next_tex_slot
+                r.next_tex_slot = r.next_tex_slot + 1u32
+                r.record_tex_id(tex, tex_slot)
+                let rt_slot = r.rt_descs.len().to_u32() + 1u32
+                r.record_rt_id(rt, rt_slot)
+                let sc: u32 = if samples >= 4u32 { 4u32 } else { 1u32 }
+                r.rt_descs.push(WebRtDesc {
+                    rt_slot,
+                    tex_slot,
+                    width: rt_w,
+                    height: rt_h,
+                    clear_rgba: pack_web_rgba(jonlib.BLANK),
+                    samples: sc,
+                    pad0: 0u32,
+                    pad1: 0u32,
+                })
+            }
+            rt
         }
     }
     fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
             r.flush_3d()
             r.flush_2d()
+            let rt_idx = rt.id.to_u64()
             match r.render_targets.remove(rt) {
                 .Some(tex) => {
                     let idx = tex.id.to_u64()
                     let _ = r.textures.remove(tex)
                     if idx < r.tex_id_to_slot.len() {
                         r.tex_id_to_slot[idx] = (0u32, 0u32)
+                    }
+                    if rt_idx < r.rt_id_to_slot.len() {
+                        r.rt_id_to_slot[rt_idx] = (0u32, 0u32)
                     }
                     true
                 }
@@ -700,6 +1179,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn begin_texture_mode(rt: jonlib.RenderTextureId) {
         Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
             r.flush_2d()
             if r.render_targets.is_valid(rt) { r.target_stack.push(rt) }
         }
@@ -707,8 +1187,10 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn end_texture_mode() {
         Shared.with_mutex(state) { mut r =>
             if r.target_stack.len() == 0u64 { return }
+            r.flush_3d()
             r.flush_2d()
             let .Some(rt) = r.target_stack.try_pop() else { return }
+            if r.gpu_rt_mode { return }
             if !r.render_targets.is_valid(rt) { return }
             let img_opt: Option<image.Image> = match r.render_targets.slots[rt.id.to_u64()].fb {
                 .Some(rfb) => .Some(rfb.to_image()),
@@ -748,6 +1230,32 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             let dw = if dst.w >= 1.0f32 { std.f32.round(dst.w).to_u32() } else { 0u32 }
             let dh = if dst.h >= 1.0f32 { std.f32.round(dst.h).to_u32() } else { 0u32 }
             if dw == 0u32 || dh == 0u32 { return }
+            if r.gpu_rt_mode {
+                r.flush_2d()
+                let src_tex_slot = r.map_tex_slot(tex)
+                let target_rt = r.active_rt_id()
+                let overlay_bit: u32 = if target_rt == 0u32 && r.has_3d_drawn { 1u32 } else { 0u32 }
+                let flags = r.pack_d2_flags(overlay_bit, 0u32, target_rt)
+                r.postfx_cmds.push(WebPostFxCmd {
+                    kind: web_postfx_code(pass.kind),
+                    src_tex_slot,
+                    target_rt,
+                    flags,
+                    dst_x: dst.x,
+                    dst_y: dst.y,
+                    dst_w: dst.w,
+                    dst_h: dst.h,
+                    p0: pass.p0,
+                    p1: pass.p1,
+                    p2: pass.p2,
+                    p3: pass.p3,
+                    tint_r: pass.tint.r.to_f32() / 255.0f32,
+                    tint_g: pass.tint.g.to_f32() / 255.0f32,
+                    tint_b: pass.tint.b.to_f32() / 255.0f32,
+                    time_sec: time,
+                })
+                return
+            }
             let fb = jonlib.Framebuffer.new(dw, dh)
             let local_dst = jonlib.RectF.new(0.0f32, 0.0f32, dw.to_f32(), dh.to_f32())
             jonlib.apply_postfx_cpu(mut fb, r.textures, tex, local_dst, pass, time)
@@ -764,6 +1272,9 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             let overlay_bit: u32 = if r.has_3d_drawn { 1u32 } else { 0u32 }
             r.d2.push(WebDraw2DItem { first_index: i_base, index_count: 6u32, tex_slot: slot, flags: overlay_bit })
         }
+    }
+    fn enable_gpu_passes() {
+        Shared.with_mutex(state) { mut r => r.gpu_rt_mode = true }
     }
     fn export_frame(
         mut out_v3: [WebVertex3D],
@@ -815,6 +1326,52 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 shield_pct: 100u32,
                 cam_mode: 0u32,
                 dsp_preset: 0u32,
+            }
+            1u32
+        }
+    }
+    fn export_m15_ext(
+        mut out_shadow_d3: [WebDraw3DExItem],
+        mut out_d3_ex: [WebDraw3DExItem],
+        mut out_inst: [WebInstance3D],
+        mut out_d2_ex: [WebDraw2DExItem],
+        mut out_rt_desc: [WebRtDesc],
+        mut out_postfx: [WebPostFxCmd],
+        mut out_env: WebEnvShadowUniforms,
+        mut out_sky: WebSkyboxUniforms,
+        mut out_ext_hdr: WebM15ExtHeader,
+    ) -> u32 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.flush_2d()
+            if r.shadow_d3.len() > out_shadow_d3.len() || r.d3_ex.len() > out_d3_ex.len() { return 0u32 }
+            if r.instances.len() > out_inst.len() || r.d2_ex.len() > out_d2_ex.len() { return 0u32 }
+            if r.rt_descs.len() > out_rt_desc.len() || r.postfx_cmds.len() > out_postfx.len() { return 0u32 }
+            for i in 0..r.shadow_d3.len() { out_shadow_d3[i] = r.shadow_d3[i] }
+            for i in 0..r.d3_ex.len() { out_d3_ex[i] = r.d3_ex[i] }
+            for i in 0..r.instances.len() { out_inst[i] = r.instances[i] }
+            for i in 0..r.d2_ex.len() { out_d2_ex[i] = r.d2_ex[i] }
+            for i in 0..r.rt_descs.len() { out_rt_desc[i] = r.rt_descs[i] }
+            for i in 0..r.postfx_cmds.len() { out_postfx[i] = r.postfx_cmds[i] }
+            out_env = pack_web_env(r.shadow_cfg, r.skybox, r.has_ibl)
+            out_sky = r.sky_uniforms
+            out_ext_hdr = WebM15ExtHeader {
+                shadow_d3_count: r.shadow_d3.len().to_u32(),
+                d3_ex_count: r.d3_ex.len().to_u32(),
+                inst_count: r.instances.len().to_u32(),
+                d2_ex_count: r.d2_ex.len().to_u32(),
+                rt_count: r.rt_descs.len().to_u32(),
+                postfx_count: r.postfx_cmds.len().to_u32(),
+                has_skybox: if r.has_skybox { 1u32 } else { 0u32 },
+                has_shadow: if r.shadow_cfg.enabled { 1u32 } else { 0u32 },
+                shadow_map_size: r.shadow_cfg.map_size,
+                pad0: 0u32,
+                pad1: 0u32,
+                pad2: 0u32,
+                pad3: 0u32,
+                pad4: 0u32,
+                pad5: 0u32,
+                pad6: 0u32,
             }
             1u32
         }
