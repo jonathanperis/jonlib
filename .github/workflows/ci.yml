@@ -48,7 +48,7 @@ jobs:
           blood lint pkg/ examples/
           blood test
           LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_linux/
-          xvfb-run -a blood test 'jonlib_linux.M9 Linux X11 Vulkan swapchain'
+          xvfb-run -a blood test pkg/jonlib_linux/ -k 'M9 Linux X11 Vulkan swapchain'
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
 
