@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` at milestone **M20B** (release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Sections 1–2 at **M20B**, Sections 3–4 updated at **M21**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -43,21 +43,24 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **199,073 B** *(down `-11,877 B` from M19 `210,950 B`)* | **0** | WebGPU `255`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **482,430 B** *(down `-235,814 B` / `-32.8%` from M18 `718,244 B`)* | **0** | WebGPU `389`, WebGL2 `403`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **184,253 B** *(down `-14,820 B` from M20B `199,073 B`; `-26,697 B` from M19)* | **0** | WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **173,996 B** *(down `-308,434 B` / `-63.9%` from M20B `482,430 B`; **`-75.8%`** from M18 `718,244 B`)* | **0** | WebGPU `548`, WebGL2 `540`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+
+- **M21 Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `320×240` w/ procedural `128×96` backdrop):** `115.14 ms` total (**`1.151 ms/frame`**; `2382v3/12222i3/4d3/4u3/752v2/1128i2/3d2/3tex`).
+- **`pkg/jonlib_web.GpuPassCanvas`:** Removes CPU `Framebuffer`, `rasterize_batch`, `rasterize_batch_3d`, `apply_postfx_cpu`, and eager `ShaderSlotMap` from `jonlib_web_build_m15_scene`; `nebula_drift_web` compiles its aurora/starfield backdrop in pure Blood (`create_procedural` / `render_nebula_frame_procedural`), dropping `pkg/shader` completely while reusing `tex_pixels` in place.
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M20A/M20B.
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M21.
 
 ### True Engine Kernels
 
 | Kernel Function | Result | Checks |
 |---|---|---:|
 | `jonlib.ParticleEmitter2D.update` | `100.0%` loop-proved | `9 proved, 0 checked` |
-| `jonlib.skin_mesh_into` | `87.0%` loop-proved | `20 proved, 3 checked` |
-| `jonlib.cull_boxes` | `80.0%` loop-proved | `4 proved, 1 checked` |
-| `jonlib.blend_morph_targets_into` | `76.9%` loop-proved | `10 proved, 3 checked` |
+| `jonlib.skin_mesh_into` | **`100.0%` loop-proved** *(up from M20A `87.0%`)* | `26 proved, 0 checked` |
+| `jonlib.cull_boxes` | **`100.0%` loop-proved** *(up from M20A `80.0%`)* | `5 proved, 0 checked` |
+| `jonlib.blend_morph_targets_into` | **`100.0%` loop-proved** *(up from M20A `76.9%`)* | `12 proved, 0 checked` |
 | `jonlib.Bvh3D.raycast` | `66.7%` loop-proved | `20 proved, 11 checked` |
 | `jonlib.GridAStar.find_path` | `25.8%` loop-proved | `9 proved, 26 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |

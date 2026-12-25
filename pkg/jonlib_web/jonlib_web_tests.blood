@@ -150,3 +150,21 @@ test "M15 extended GPU protocol ABI layouts and scene export" {
     }
     assert has_add && has_mul && has_sc
 }
+
+test "M21 GpuPassCanvas zero-CPU-RT alloc and in-place tex_pixels reuse" {
+    let rec = WebGpuRecorder.new_gpu_pass(64u32, 48u32)
+    let img_a = jonlib.gen_image_color(8u32, 8u32, jonlib.RED)
+    let img_b = jonlib.gen_image_color(8u32, 8u32, jonlib.SKYBLUE)
+    let s1 = rec.stage_texture_at(img_a, 0u32)
+    let bytes_after_first = rec.tex_pixels.len()
+    let s2 = rec.stage_texture_at(img_b, s1)
+    assert s1 == s2 && rec.tex_uploads.len() == 1u64
+    assert rec.tex_pixels.len() == bytes_after_first
+    assert rec.tex_pixels[0u64] == jonlib.SKYBLUE.r
+
+    let rt = rec.load_rt_gpu(32u32, 24u32, 1u32)
+    assert rec.render_targets.is_valid(rt)
+    assert rt.texture.width == 32u32 && rt.texture.height == 24u32
+    assert rec.render_targets.slots[rt.id.to_u64()].fb is .None
+    assert rec.textures.slots[rt.texture.id.to_u64()].img is .Some(stub) && stub.w == 1u32 && stub.h == 1u32
+}

@@ -57,6 +57,30 @@ pub fn TextureSlotMap.insert_clone(mut m: TextureSlotMap, img: image.Image) -> T
     m.insert(img.clone())
 }
 
+/// Inserts a 1x1 placeholder backing entry while preserving logical `(width, height)` on the handle.
+/// Used by GPU-only render-target recorders that never allocate CPU pixel storage.
+pub fn TextureSlotMap.insert_placeholder(mut m: TextureSlotMap, width: u32, height: u32) -> TextureId {
+    let stub = image.Image { w: 1u32, h: 1u32, pixels: [0u8, 0u8, 0u8, 0u8] }
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].filter = .Point
+        m.slots[slot_i].wrap = .Clamp
+        m.slots[slot_i].img = .Some(move stub)
+        m.slots[slot_i].mipmaps = []
+        m.live_count = m.live_count + 1u64
+        return TextureId { id: idx, gen, width, height }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    let mips: Vec<image.Image> = []
+    m.slots.push(TextureSlot { gen, alive: true, filter: .Point, wrap: .Clamp, img: .Some(move stub), mipmaps: move mips })
+    m.live_count = m.live_count + 1u64
+    TextureId { id: idx, gen, width, height }
+}
+
 pub fn TextureSlotMap.remove(mut m: TextureSlotMap, id: TextureId) -> bool {
     if id.gen == 0u32 { return false }
     let idx = id.id.to_u64()

@@ -128,3 +128,28 @@ test "M20A Nebula Drift game_over freezes motion and Cockpit renders cleanly" {
     }
     assert img.w == 64u32 && img.h == 48u32
 }
+
+test "M21 procedural nebula backdrop matches NEBULA_BG_WGSL and renders without pkg/shader" {
+    let wgsl_img = provide { jonlib.Headless.Software(128u32, 96u32) } {
+        let s = jonlib.load_shader_wgsl("neb_par", NEBULA_BG_WGSL)?
+        assert jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
+        assert jonlib.set_shader_f32(s, "warp", 0.9f32)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader(s, 1.25f32, 1.0f32)
+        let _ = jonlib.unload_shader(s)
+        jonlib.Headless.snapshot_image()
+    }
+    let proc_img = render_nebula_backdrop_image(128u32, 96u32, 1.25f32)
+    let rep = image.diff(wgsl_img, proc_img, image.DiffOptions.within(2u8))?
+    assert rep.mismatched <= 16u64
+
+    let g = NebulaState.new(42u64)
+    g.time = 1.25f32
+    let frame_img = provide { jonlib.Headless.Software(96u32, 72u32) } {
+        let assets = NebulaAssets.create_procedural()
+        render_nebula_frame_procedural(g, assets, 96u32, 72u32)
+        assets.destroy_procedural()
+        jonlib.Headless.snapshot_image()
+    }
+    assert frame_img.w == 96u32 && frame_img.h == 72u32
+}

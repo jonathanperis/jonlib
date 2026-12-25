@@ -157,13 +157,13 @@ pub fn nebula_web_frame(
     state = pack_state(g, state.audio_phase, state.lp_l, state.lp_r)
 
     let ok = provide { jonlib_web.GpuCanvas(w, h) } {
-        let assets = nebula_core.NebulaAssets.create()
-        nebula_core.render_nebula_frame(g, assets, w, h)
+        let assets = nebula_core.NebulaAssets.create_procedural()
+        nebula_core.render_nebula_frame_procedural(g, assets, w, h)
         let exported = jonlib_web.FrameControl.export_frame(
             mut out_v3, mut out_i3, mut out_d3, mut out_u3,
             mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
         )
-        assets.destroy()
+        assets.destroy_procedural()
         exported
     }
     if ok != 0u32 {

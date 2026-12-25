@@ -21,14 +21,14 @@ blood run hello_frame.main
 - [workspace.blood](workspace.blood) — workspace root pinning Blood `0.0.22`
 - [AGENTS.md](AGENTS.md) — rules, workflow, and Blood `0.0.22` idioms for contributors & agents
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — ground-up architecture specification
-- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M21
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — M20B Apple M1 `--release` benchmarks (BunnyMark, engine subsystems, Wasm32 `--opt z`, true kernel `--prove`)
+- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M22
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — M20B/M21 Apple M1 `--release` benchmarks (BunnyMark, engine subsystems, Wasm32 `--opt z`, true kernel `--prove`)
 - [docs/ADVERSARIAL-REVIEW-M19.md](docs/ADVERSARIAL-REVIEW-M19.md) — third adversarial review (M17B–M19) & M20A/M20B remediation log
 - [docs/RAYLIB-PARITY-SPIKE.md](docs/RAYLIB-PARITY-SPIKE.md) — baseline Raylib `v6.2` parity audit & positioning strategy
 - [docs/GAP-AUDIT-M9.md](docs/GAP-AUDIT-M9.md) / [docs/GAP-AUDIT-M12.md](docs/GAP-AUDIT-M12.md) — ecosystem gap audits
 - [pkg/jonlib/](pkg/jonlib/) — strictly pure-Blood (`caps: []`, zero FFI) 2D/3D core: batchers, render targets, lazy multi-backend WGSL shader bridge (`pkg/shader`) + CPU `sample_tex(uv)` + `PostFxPass` + GLSL 450/HLSL 5.0 transpiler, `rcamera`, multi-touch `GestureDetector`, shapes, textures (`pkg/noise`, mipmaps), strict UTF-8 + multi-page/SDF TrueType fonts + `FontStack` + OpenType `GSUB`/`GPOS`/bidi/wrapped layout, `.obj`/`.glb` 3D models + glTF 2.0 skeletal animation/morph targets/skinning, 4-light `LightRig` + `pkg/materials` PBR + `PbrMaterialMaps` + 3×3 PCF shadows + skybox/IBL + GPU instancing + `Frustum3D`, flat iterative `Bvh3D`, zero-alloc `ParticleEmitter2D`/`3D`, binary `InputReplay`/`Headless.Replay`, immediate-mode `ui.blood`, easing/implicit-Euler springs/splines (`tween.blood`), camera-culled `TileMap2D` + indexed zero-duplicate `GridAStar`, `QOA`/`FLAC`/`Ogg Vorbis I`/`MP3`/`WAV` streaming audio + 3D spatial audio + zero-alloc DSP, and depth-buffered/4× MSAA software framebuffer
 - [pkg/jonlib_mac/](pkg/jonlib_mac/) — macOS AppKit window, input, `GameController`, Metal 2D/3D renderer (400B PBR, dedicated per-map samplers, shadows, IBL, instancing, mipmaps + regen, 4× MSAA, post-FX, WGSL→MSL 3.x pipelines, 3-slot rings), and CoreAudio `AudioQueue` bridge
-- [pkg/jonlib_web/](pkg/jonlib_web/) — freestanding zero-import Wasm32 `cdylib` (`abi.Wgsl`) + reusable `GpuCanvas` (WebGPU/WebGL2/Canvas2D incl. M15 modern 3D + dedicated PBR samplers) + `AudioWorklet` streaming bridge (`verify_browser.mjs` Chrome 159 CDP verifier)
+- [pkg/jonlib_web/](pkg/jonlib_web/) — freestanding zero-import Wasm32 `cdylib` (`abi.Wgsl`) + `GpuCanvas`/`GpuPassCanvas` (lazy `ShaderSlotMap`, in-place texture reuse, WebGPU/WebGL2/Canvas2D incl. M15 modern 3D + dedicated PBR samplers) + `AudioWorklet` streaming bridge (`verify_browser.mjs` Chrome 159 CDP verifier)
 - [pkg/jonlib_linux/](pkg/jonlib_linux/) — Linux Wayland (`xdg-shell` + `xkbcommon` + `wl_touch`)/X11 + live Vulkan 1.0/`shaderc` 2D/3D (persistent dynamic/staging buffers, reusable `vk_once_cb` + `VkFence`, dedicated PBR samplers, mip regen, custom WGSL/post-FX, shadows/IBL/instancing/MSAA, `VkSwapchainKHR` blit) + Pulse/ALSA + `evdev` joystick backend
 - [pkg/jonlib_win/](pkg/jonlib_win/) — Windows Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D (dedicated PBR samplers `s2..s4`, mip regen, custom WGSL/post-FX via `D3DCompile`, shadows/IBL/instancing/MSAA) + WASAPI + XInput backend
 - [pkg/jonlib_ios/](pkg/jonlib_ios/) — iOS UIKit + `CAMetalLayer` + full Metal 2D/3D/4-light PBR/dedicated samplers/shadows/IBL/instancing/mip regen/MSAA/post-FX + ARC touch slots + `GCController` + `AudioQueue` (`ios-arm64` & `ios-sim-arm64` staticlibs verified)
@@ -41,12 +41,12 @@ blood run hello_frame.main
 - [examples/nebula_drift/](examples/nebula_drift/) — flagship native 3D game
 - [examples/nebula_drift_web/](examples/nebula_drift_web/) — playable zero-import Wasm32 web build of Nebula Drift
 
-## Verified Snapshot (M20B)
+## Verified Snapshot (M21)
 
-- **Tests & Sanitizer:** `117/117` workspace tests (`22` cross-OS skipped), `28/28` VM `std.Tape` properties at `--seeds 0:64`, `--asan` clean on `jonlib_mac` (`20/20`), `jonlib_ios` (`5/5`), `showcase` (`7/7`), and `nebula_drift` (`1/1`); `hello_frame` deterministic (`fnv1a=15634175750792909342`).
-- **Metal 2D Throughput (Apple M1 `--release`, 3-slot warmed):** `250,000` bunnies (`1,000,000` verts/frame) in **`9.933 ms` (`100 fps` bulk)** and **`10.702 ms` (`per_quad`)** — `1.70×` faster than official Raylib `v6.2` (`16.86 ms` / `59 fps`).
-- **Engine Subsystems (`--release`):** `Bvh3D.raycast` `25.43×` speedup vs. brute force (`2.187 ms` vs. `55.607 ms`, `2000/2000` hits), `Frustum3D.cull_boxes` `0.063 ms`/10k boxes, `Mixer` 8×3D+QOA `476.8×` realtime, `GridAStar` `0.157 ms`/64×64 diagonal search, `TileMap2D.move_and_slide` `17.0 ns`/step.
-- **Wasm32 `--release --opt z`:** `jonlib_web` **`199,073 B`** (`0` imports), playable `nebula_drift_web` **`482,430 B`** (`0` imports, down `-32.8%` from M18) — verified in Node `v26.13.1` and live Google Chrome 159 (WebGPU, WebGL2, Canvas2D, and `AudioWorklet`).
+- **Tests & Sanitizer:** `119/119` workspace tests (`22` cross-OS skipped), `28/28` VM `std.Tape` properties at `--seeds 0:64`, `--asan` clean on `jonlib_mac` (`20/20`), `jonlib_ios` (`5/5`), `showcase` (`7/7`), and `nebula_drift` (`1/1`); `hello_frame` deterministic (`fnv1a=15634175750792909342`).
+- **Metal 2D Throughput (Apple M1 `--release`, 3-slot warmed, M20B):** `250,000` bunnies (`1,000,000` verts/frame) in **`9.933 ms` (`100 fps` bulk)** and **`10.702 ms` (`per_quad`)** — `1.70×` faster than official Raylib `v6.2` (`16.86 ms` / `59 fps`).
+- **Engine Subsystems (`--release`, M20B) & Kernel Proofs (M21):** `Bvh3D.raycast` `25.43×` speedup vs. brute force (`2.187 ms` vs. `55.607 ms`, `2000/2000` hits), `Frustum3D.cull_boxes` `0.063 ms`/10k boxes, `Mixer` 8×3D+QOA `476.8×` realtime, `GridAStar` `0.157 ms`/64×64 diagonal search, `TileMap2D.move_and_slide` `17.0 ns`/step; **4/6** heavy kernels **`100.0%` loop-proved** (`ParticleEmitter2D.update`, `skin_mesh_into`, `cull_boxes`, `blend_morph_targets_into`).
+- **Wasm32 `--release --opt z`:** `jonlib_web` **`184,253 B`** (`0` imports), playable `nebula_drift_web` **`173,996 B`** (`0` imports, down **`-63.9%`** from M20B / **`-75.8%`** from M18, `1.151 ms/frame` at `320×240`) — verified in Node `v26.13.1` and live Google Chrome 159 (WebGPU, WebGL2, Canvas2D, and `AudioWorklet`).
 - **Cross-Platform CI:** GitHub Actions verifies `macos-15` (Metal, CoreAudio, iOS `iphoneos`/`iphonesimulator` clang `-Wall -Wextra -Werror` + staticlib link smoke, `--prove`), `ubuntu-24.04` (Lavapipe Vulkan ASan for Linux/Android/`nebula_drift`, X11/Weston Wayland swapchains, Android NDK C23 check, Wasm32 ThinLTO, `--prove`), and `windows-2022` (D3D11 WARP, WASAPI, XInput).
 
 ## License

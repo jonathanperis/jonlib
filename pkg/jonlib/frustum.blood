@@ -133,7 +133,9 @@ pub fn cull_boxes(f: view Frustum3D, boxes: [math.Aabb], mut out_visible: [u8]) 
     for i in 0..n {
         if f.intersects_box(boxes[i]) {
             out_visible[i] = 1u8
-            count = count + 1u32
+            if count < 0xFFFFFFFFu32 {
+                count = count + 1u32
+            }
         } else {
             out_visible[i] = 0u8
         }

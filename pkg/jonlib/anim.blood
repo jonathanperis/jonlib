@@ -235,17 +235,20 @@ pub fn skin_mesh_into(
     skin_mats: [math.Mat4],
     mut dst_verts: [Vertex3D],
 ) {
-    let vcount = std.num.min(base_mesh.vertices.len(), dst_verts.len())
-    let scount = std.num.min(skin.joints.len(), skin.weights.len())
+    let bverts: [Vertex3D] = base_mesh.vertices
+    let joints: [[u16; 4]] = skin.joints
+    let weights: [[f32; 4]] = skin.weights
+    let vcount = std.num.min(bverts.len(), dst_verts.len())
+    let scount = std.num.min(joints.len(), weights.len())
     let mcount = skin_mats.len()
     for i in 0..vcount {
-        let bv = base_mesh.vertices[i]
+        let bv = bverts[i]
         if i >= scount || mcount == 0u64 {
             dst_verts[i] = bv
             continue
         }
-        let j = skin.joints[i]
-        let w = skin.weights[i]
+        let j = joints[i]
+        let w = weights[i]
         let w0 = if std.f32.is_finite(w[0]) && w[0] > 0.0f32 { w[0] } else { 0.0f32 }
         let w1 = if std.f32.is_finite(w[1]) && w[1] > 0.0f32 { w[1] } else { 0.0f32 }
         let w2 = if std.f32.is_finite(w[2]) && w[2] > 0.0f32 { w[2] } else { 0.0f32 }
@@ -384,10 +387,11 @@ pub fn blend_morph_targets_into(
     weights: [f32],
     mut dst_verts: [Vertex3D],
 ) {
-    let vcount = std.num.min(base_mesh.vertices.len(), dst_verts.len())
+    let bverts: [Vertex3D] = base_mesh.vertices
+    let vcount = std.num.min(bverts.len(), dst_verts.len())
     let tcount = std.num.min(targets.len(), weights.len())
     for i in 0..vcount {
-        let bv = base_mesh.vertices[i]
+        let bv = bverts[i]
         let px = bv.pos.x
         let py = bv.pos.y
         let pz = bv.pos.z
@@ -397,16 +401,18 @@ pub fn blend_morph_targets_into(
         for ti in 0..tcount {
             let wt = weights[ti]
             if !std.f32.is_finite(wt) || std.f32.abs(wt) <= 1e-6f32 { continue }
-            if i < targets[ti].pos_deltas.len() {
-                let dp = targets[ti].pos_deltas[i]
+            let pd: [math.Vec3] = targets[ti].pos_deltas
+            if i < pd.len() {
+                let dp = pd[i]
                 if dp.is_finite() {
                     px = px + dp.x * wt
                     py = py + dp.y * wt
                     pz = pz + dp.z * wt
                 }
             }
-            if i < targets[ti].normal_deltas.len() {
-                let dn = targets[ti].normal_deltas[i]
+            let nd: [math.Vec3] = targets[ti].normal_deltas
+            if i < nd.len() {
+                let dn = nd[i]
                 if dn.is_finite() {
                     nx = nx + dn.x * wt
                     ny = ny + dn.y * wt

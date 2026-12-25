@@ -278,11 +278,68 @@ pub struct NebulaAssets {
     pub canyon_mat: jonlib.Material3D
     pub hazard_mat: jonlib.Material3D
     pub bg_shader: jonlib.ShaderId
+    pub bg_tex: jonlib.TextureId
     pub has_shader: bool
     pub pip_rt: jonlib.RenderTextureId
 }
 
-pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
+priv fn neb_fract(x: f32) -> f32 {
+    x - std.f32.floor(x)
+}
+
+/// Pure-Blood compiled equivalent of `NEBULA_BG_WGSL` (`tint = (0.45, 0.28, 0.88)`, `warp = 0.9`).
+/// Eliminates runtime WGSL parsing and `pkg/shader` interpreter overhead on freestanding Wasm32.
+pub fn render_nebula_backdrop_image(w: u32, h: u32, time: f32) -> image.Image {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 255u8)
+    if w == 0u32 || h == 0u32 {
+        return image.Image { w, h, pixels }
+    }
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    for py in 0..h {
+        let uvy = (py.to_f32() + 0.5f32) / hf
+        let horizon = std.f32.clamp(1.0f32 - uvy * 1.35f32, 0.0f32, 1.0f32)
+        let base_r = 0.03f32 + (0.10f32 - 0.03f32) * horizon
+        let base_g = 0.04f32 + (0.06f32 - 0.04f32) * horizon
+        let base_b = 0.11f32 + (0.24f32 - 0.11f32) * horizon
+        let sy = std.f32.floor(uvy * 24.0f32)
+        let gy = neb_fract(sy * 0.1030f32)
+        let ly = neb_fract(uvy * 24.0f32) - 0.5f32
+        let row_off = py.to_u64() * w.to_u64() * 4u64
+        for px in 0..w {
+            let uvx = (px.to_f32() + 0.5f32) / wf
+            let band = 0.5f32 + 0.5f32 * std.f32.sin(uvx * 5.2f32 + uvy * 3.1f32 + time * 0.9f32)
+            let g1 = std.f32.clamp(1.0f32 - std.f32.abs(uvy - 0.36f32 + 0.07f32 * std.f32.sin(uvx * 4.2f32 + time * 0.25f32)) * 3.2f32, 0.0f32, 1.0f32)
+            let glow = g1 * g1
+            let g2 = std.f32.clamp(1.0f32 - std.f32.abs(uvy - 0.24f32 - 0.06f32 * std.f32.sin(uvx * 6.5f32 - time * 0.18f32)) * 4.2f32, 0.0f32, 1.0f32)
+            let glow2 = std.f32.pow(g2, 2.2f32)
+            let k1 = 0.34f32 * glow + 0.14f32 * band * horizon
+            let k2 = 0.22f32 * glow2
+            let star: f32 = 0.0f32
+            if uvy < 0.72f32 {
+                let sx = std.f32.floor(uvx * 32.0f32)
+                let gx = neb_fract(sx * 0.1031f32)
+                let hval = neb_fract((gx * gy + 0.17f32) * (gx + gy + 1.31f32))
+                if hval > 0.91f32 {
+                    let lx = neb_fract(uvx * 32.0f32) - 0.5f32
+                    let d = std.f32.sqrt(lx * lx + ly * ly)
+                    star = std.f32.clamp(1.0f32 - d * 5.5f32, 0.0f32, 1.0f32) * 0.92f32
+                }
+            }
+            let r = std.f32.clamp(base_r + 0.45f32 * k1 + 0.12f32 * k2 + 0.88f32 * star, 0.0f32, 1.0f32)
+            let g = std.f32.clamp(base_g + 0.28f32 * k1 + 0.32f32 * k2 + 0.94f32 * star, 0.0f32, 1.0f32)
+            let b = std.f32.clamp(base_b + 0.88f32 * k1 + 0.48f32 * k2 + star, 0.0f32, 1.0f32)
+            let off = row_off + px.to_u64() * 4u64
+            pixels[off] = std.f32.round(r * 255.0f32).to_u8()
+            pixels[off + 1u64] = std.f32.round(g * 255.0f32).to_u8()
+            pixels[off + 2u64] = std.f32.round(b * 255.0f32).to_u8()
+            pixels[off + 3u64] = 255u8
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+priv fn build_nebula_assets_base(bg_shader: jonlib.ShaderId, bg_tex: jonlib.TextureId, has_shader: bool) -> NebulaAssets needs { jonlib.Draw } {
     let obj_bytes: Vec<u8> = Vec.with_capacity(STARFIGHTER_OBJ.len())
     for i in 0..STARFIGHTER_OBJ.len() { obj_bytes.push(STARFIGHTER_OBJ.byte(i)) }
     let ship_model = try {
@@ -346,18 +403,7 @@ pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
         emissive_strength: 0.72f32,
     }
 
-    let has_shader = false
-    let bg_shader = try {
-        let s = jonlib.load_shader_wgsl("nebula_bg", NEBULA_BG_WGSL)?
-        let _ = jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
-        let _ = jonlib.set_shader_f32(s, "warp", 0.9f32)
-        has_shader = true
-        s
-    } catch {
-        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
-    }
     let pip_rt = jonlib.load_render_texture(48u32, 36u32)
-
     NebulaAssets {
         ship_model,
         canyon_mesh,
@@ -369,14 +415,48 @@ pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
         canyon_mat,
         hazard_mat,
         bg_shader,
+        bg_tex,
         has_shader,
         pip_rt,
     }
 }
 
+pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
+    let has_shader = false
+    let bg_shader = try {
+        let s = jonlib.load_shader_wgsl("nebula_bg", NEBULA_BG_WGSL)?
+        let _ = jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
+        let _ = jonlib.set_shader_f32(s, "warp", 0.9f32)
+        has_shader = true
+        s
+    } catch {
+        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+    }
+    build_nebula_assets_base(bg_shader, jonlib.TextureId.NONE, has_shader)
+}
+
+/// Asset builder for targets like Wasm32 that use the compiled pure-Blood backdrop instead of `pkg/shader`.
+pub fn NebulaAssets.create_procedural() -> NebulaAssets needs { jonlib.Draw } {
+    let bg_tex = jonlib.load_texture_from_image(jonlib.gen_image_color(128u32, 96u32, jonlib.Rgba.rgb(10u8, 12u8, 28u8)))
+    jonlib.set_texture_filter(bg_tex, .Bilinear)
+    jonlib.set_texture_wrap(bg_tex, .Clamp)
+    build_nebula_assets_base(jonlib.ShaderId.NONE, bg_tex, false)
+}
+
 pub fn NebulaAssets.destroy(move a: NebulaAssets) needs { jonlib.Draw } {
     if a.has_shader {
         let _ = jonlib.unload_shader(a.bg_shader)
+    }
+    if !a.bg_tex.is_none() {
+        let _ = jonlib.unload_texture(a.bg_tex)
+    }
+    let _ = jonlib.unload_render_texture(a.pip_rt)
+    let _ = jonlib.unload_texture(a.canyon_tex)
+}
+
+pub fn NebulaAssets.destroy_procedural(move a: NebulaAssets) needs { jonlib.Draw } {
+    if !a.bg_tex.is_none() {
+        let _ = jonlib.unload_texture(a.bg_tex)
     }
     let _ = jonlib.unload_render_texture(a.pip_rt)
     let _ = jonlib.unload_texture(a.canyon_tex)
@@ -417,13 +497,7 @@ priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
     }
 }
 
-pub fn render_nebula_frame(
-    g: NebulaState,
-    a: NebulaAssets,
-    screen_w: u32,
-    screen_h: u32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
-    // 1. Tactical radar PIP rendered into offscreen RenderTexture2D before main pass.
+priv fn render_nebula_pip(g: NebulaState, a: NebulaAssets) needs { jonlib.Draw } {
     if !a.pip_rt.is_none() {
         jonlib.begin_texture_mode(a.pip_rt)
         jonlib.clear_background(jonlib.Rgba.new(10u8, 16u8, 30u8, 255u8))
@@ -449,13 +523,14 @@ pub fn render_nebula_frame(
         }
         jonlib.end_texture_mode()
     }
+}
 
-    // 2. Main viewport background via custom WGSL nebula shader.
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
-    if a.has_shader {
-        jonlib.draw_shader(a.bg_shader, g.time, 1.0f32)
-    }
-
+priv fn render_nebula_scene_and_hud(
+    g: NebulaState,
+    a: NebulaAssets,
+    screen_w: u32,
+    screen_h: u32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
     // 3. 3D scene with 4-light LightRig + OpenPBR materials.
     let cam = active_camera(g)
     let rig = jonlib.LightRig {
@@ -546,4 +621,37 @@ pub fn render_nebula_frame(
         let gw = if screen_w >= 400u32 { 220 } else { 88 }
         jonlib.draw_text("SHIELD LOST", (screen_w.to_i32() - gw) / 2, screen_h.to_i32() / 2 - scale, scale, jonlib.RED)
     }
+}
+
+pub fn render_nebula_frame(
+    g: NebulaState,
+    a: NebulaAssets,
+    screen_w: u32,
+    screen_h: u32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    render_nebula_pip(g, a)
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    if a.has_shader {
+        jonlib.draw_shader(a.bg_shader, g.time, 1.0f32)
+    }
+    render_nebula_scene_and_hud(g, a, screen_w, screen_h)
+}
+
+/// Renders one complete frame using the compiled pure-Blood nebula backdrop (zero `pkg/shader` dependency).
+pub fn render_nebula_frame_procedural(
+    g: NebulaState,
+    a: NebulaAssets,
+    screen_w: u32,
+    screen_h: u32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    render_nebula_pip(g, a)
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    if !a.bg_tex.is_none() {
+        let bg = render_nebula_backdrop_image(128u32, 96u32, g.time)
+        let _ = jonlib.update_texture(a.bg_tex, bg)
+        let src = jonlib.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
+        let dst = jonlib.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
+        jonlib.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+    }
+    render_nebula_scene_and_hud(g, a, screen_w, screen_h)
 }
