@@ -1,6 +1,6 @@
 # Fletch (Blood)
 
-Raylib-inspired immediate-mode game/graphics library **native to Blood `0.0.22`**. Previously written in Bend 2 (preserved at git tag `archive/bend2`).
+Native 2D/3D game and graphics engine written in **Blood `0.0.22`** *(originally inspired by raylib's immediate-mode ergonomics; prior Bend 2 archive preserved at git tag `archive/bend2`)*.
 
 ## Toolchain & References
 
@@ -21,7 +21,7 @@ Raylib-inspired immediate-mode game/graphics library **native to Blood `0.0.22`*
 ## Non-Negotiable Conventions
 
 1. **Compose on Blood first-party packages:** use `math`, `color`, `image`, `audio`, `gpu`, `objc`, and `abi` instead of reimplementing decoders, DSP, or vector math.
-2. **No ambient mutable globals:** expose Raylib ergonomics via `service` + `layer` + `provide`, with explicit lower-level structs underneath.
+2. **No ambient mutable globals:** expose immediate-mode ergonomics via `service` + `layer` + `provide`, with explicit lower-level structs underneath.
 3. **Handles:** use `@derive(Copy)` generational IDs backed by internal slotmaps (`TextureId`, etc.), never force game state into linear maps everywhere.
 4. **No stored capturing closures** (Ownership Rule 15 unbuilt) and **no `dyn` traits**: model callbacks as `service`s and dispatch statically or via tagged `enum`s.
 5. **Blood syntax reminders:** `pub`/`priv` explicit, no imports or `::`, no `let mut`, no `as`, no `usize`, `.Some(x)`/`.None`, `let v: view str = s` (no `.view_of()` on `str`), fallible tail calls still require `?`, wrap `provide` when layer init can fail, `@budget(max_heap_allocs: 0)` on hot-loop test wrappers, `priv fn` for test-only helpers.

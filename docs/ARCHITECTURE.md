@@ -1,10 +1,10 @@
-# Fletch Architecture (Blood Reboot)
+# Fletch Architecture
 
 Status: active — ground-up design for `fletch` on **Blood `0.0.22`**.
 
-## 1. Thesis: Raylib Ergonomics, Native to Blood
+## 1. Thesis: Pure-Blood Core, Seven Hardware Targets
 
-Raylib's magic is small, readable, immediate-mode ergonomics — **not** global mutable singletons, deprecated macOS OpenGL 3.3, or long-tail asset codecs (IQM, M3D, XM/MOD).
+`fletch` keeps its entire simulation, rendering, physics, animation, terrain, text, and streaming audio core strictly pure (`caps: []`, zero FFI), uses typed effects (`service`/`layer`/`provide`) instead of ambient global state, pairs deterministic software rasterization and replays with thin native/Wasm32 bridges, and proves hot loops free of bounds checks statically. Its immediate-mode draw API was originally inspired by raylib.
 
 Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`math`** (`caps: []`, zero-alloc `@repr(C)` `Vec2/3/4`, `Mat4`, `Quat`, `Aabb`, `Ray`, right-handed GL `[-1,1]` & Metal/Vulkan/WGSL `[0,1]` projections).
@@ -25,9 +25,9 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 
 ## 2. Blood Language Design Choices
 
-| Raylib C Concept | Fletch (Blood `0.0.22`) Pattern | Why |
+| Classic C Engine Pattern | Fletch (Blood `0.0.22`) Pattern | Why |
 |---|---|---|
-| Global `CORE`, `RLGL`, `AUDIO` singletons | `service` + `layer` + `provide` (plus explicit structs `Framebuffer`, `Batcher`, `Mixer` underneath) | Blood has no mutable globals; static `service` dispatch keeps Raylib call-style ergonomics, auto-tears down resources LIFO, and enables `Headless.Software` tests |
+| Global `CORE`, `RLGL`, `AUDIO` singletons | `service` + `layer` + `provide` (plus explicit structs `Framebuffer`, `Batcher`, `Mixer` underneath) | Blood has no mutable globals; static `service` dispatch keeps immediate-mode call ergonomics, auto-tears down resources LIFO, and enables `Headless.Software` tests |
 | `Texture2D`, `Shader`, `Font`, `Sound` structs | `@derive(Copy)` generational IDs (`id: u32, gen: u32, width: u32, height: u32, ...`) backed by internal slotmap | Putting handles inside ordinary `Vec`, `Map`, and game state stays ergonomic (no forced `Vec.new_linear` everywhere); generation checks catch dangling reuse |
 | `SetTraceLogCallback`, `AttachAudioStreamProcessor` | Blood `service` hooks (`TraceLog`, `AudioProcessor`) | Capturing closures are second-class in Blood `0.0.22` (Ownership Rule 15 unbuilt) |
 | Polymorphic backend pointers | Tagged `enum` or static `service`/`layer` dispatch | Blood has no `dyn` trait objects or associated types |
@@ -40,7 +40,7 @@ pkg/
   fletch/          # pure Blood, caps: [], zero FFI
     core.blood     # Rgba, Rect/RectF, Camera2D, TextureId/RenderTextureId/ShaderId, Blend/Filter/Wrap, Gamepad, Input/Time/Draw
     batch.blood    # zero-alloc @repr(C) 20-byte Vertex2D & index/DrawCmd batcher
-    shapes.blood   # Raylib-feel 2D primitives, gradients, ellipses & collision helpers
+    shapes.blood   # Immediate-mode 2D primitives, gradients, ellipses & collision helpers
     text.blood     # embedded 8x8 ASCII bitmap font
     textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
     shader_bridge.blood # pkg/shader WGSL -> CPU interpreter, MSL 3.x & GLSL 450/HLSL 5.0 uniform packing bridge
