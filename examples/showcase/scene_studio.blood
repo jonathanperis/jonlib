@@ -189,7 +189,7 @@ pub fn StudioState.new() -> StudioState needs { jonlib.Draw, jonlib.Audio } {
     let mid = try {
         jonlib.load_music_qoa(qoa)?
     } catch {
-        jonlib.AudioError.InvalidWav | jonlib.AudioError.InvalidQoa | jonlib.AudioError.InvalidFlac | jonlib.AudioError.InvalidMusic | jonlib.AudioError.UnsupportedFormat | jonlib.AudioError.InvalidSound => jonlib.MusicId.NONE,
+        jonlib.AudioError.InvalidWav | jonlib.AudioError.InvalidQoa | jonlib.AudioError.InvalidFlac | jonlib.AudioError.InvalidOgg | jonlib.AudioError.InvalidMusic | jonlib.AudioError.UnsupportedFormat | jonlib.AudioError.InvalidSound => jonlib.MusicId.NONE,
     }
     if !mid.is_none() {
         jonlib.set_music_looping(mid, true)

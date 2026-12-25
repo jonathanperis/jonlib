@@ -1458,7 +1458,7 @@ test "property: QOA decoder handles arbitrary bytes without trapping" (seed: u64
         let c = SoundClip.from_qoa_bytes(buf)?
         c.frames() > 0u64
     } catch {
-        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
     }
     assert ok
 }
@@ -1722,5 +1722,234 @@ test "M11.2 cubemap, mipmaps, shadow map PCF, skybox IBL, instancing, and MSAA r
         let mid_edge = jonlib.Headless.get_pixel(15u32, 15u32)
         assert mid_edge.r > 0u8 && mid_edge.r < 255u8
         assert unload_render_texture(rt)
+    }
+}
+
+
+priv fn hex_nibble(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { b - 48u8 }
+    else if b >= 97u8 && b <= 102u8 { b - 87u8 }
+    else if b >= 65u8 && b <= 70u8 { b - 55u8 }
+    else { 0u8 }
+}
+
+priv fn decode_hex_fixture(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len() / 2u64)
+    let i: u64 = 0u64
+    while i + 1u64 < s.len() {
+        let hi = hex_nibble(s.byte(i))
+        let lo = hex_nibble(s.byte(i + 1u64))
+        out.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    out
+}
+
+priv const M12_SINE440_OGG_HEX: str = "4f67675300020000000000000000594e11df0000000064c5e1fb011e01766f72626973000000000244ac0000000000000000000000000000bb014f67675300000000000000000000594e11df01000000f7ce5bd40e3dffffffffffffffffffffffffbb03766f726269730d0000004c61766636332e31362e313030010000001c000000656e636f6465723d4c61766336332e32342e31303020766f726269730105766f726269731c424356020010000084749a59aa0122cc408681d0909500000200006084220c312034642500001000002086928368426bce37e738689683a6526c4e0727526d9ee4a6626ece39e79c73b239678c73ce39a72867168366426bce39273168968266426bce39e7496c1eb4a64a6bce39679c733a18678471ce39a7496b1ea466636dce3967416b9aa3e6526cce3927526e9ed4e6526dce39e79c73ce39e79c73ce39a77a713a07e78473ce39276a6faee5267471ce39e79371ba37278473ce39e79c73ce39e79c73ce3927080d5909000001001084616318770a82f4391a88518498864c7ad03d3a4c82c620a7907a343a1a29a50e4249659c94d209424356020080000010424821851452482185145248218518628821869c72ca29a8a0924a2aaa28a3cc32cb2cb3cc32cb2cb30e3bebacc30e430c31c4d04a2bb1d4545b8d35d69a7bceb9e620ad95d65a6bad94524a29a59482d09095000008000081904106196414524821851862ca29a79c820a2a2034642500000600c02167a081061a68a081061a68a071c6198820820822a8a4924c3a0a29b5d86acc31d75e830e3af79e7befb9f81c84524a29a594524a29a594524a2925080d59090080000000082184105248218514528a31c61c730e3a09250442435602006000000c31c41864904148218518628a29c71c730c3a082194525268a1855c6a882596565a89a5a5986a8bb1d65873ed31d6de7befbdf7de7befbdf7de7bce81d090950040040000830c228820828c310621048486ac040040000010628831c6208410528821a79c824c32e9a4a39002a1212b01002700008411472471041267a081082aa920a3cc422cb1b5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6b2d101ab21200880000609041061944104104196480d090950000080000238c400419a514638e39e61874d041271d85165a2034642500e004004020a18832cc30041155545146155514524729a594524a29a594524a29a594524a29a594524a29a594524a29a5544a29a504424356020064000090a29452292d458222a518a4184b461573505a8aa8720c52cda952ce20e6249688318494935432e614420c42ea1c754c29062d951842c618a4d8724ba1730e080d592100846600381c07902c0b902c0b00000000000000244d0334cf032ccd030000000000000049d300cbd300cdf3000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000090340dd03c0fd03c0f0000000000000034cf033c4f043c510400000000000000cbf3004df4004f14010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000090340dd03c0fd03c0f000000000000002ccf033c5104344f0400000000000000cbf3004f14014ff40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400000a3800000a58088586ac0800e204001c920449822441f300926541d3a069304d806459d034681a4c130000000000000000000049d3a069d034882240d234681a340da20800000000000000000080a469d034681a441120691a340d9a065104000000000000000000c0334d88224411a609f04c13a2085184690200000000000000000000000000000000000000000000020000091c0000054c28038586ac0800e204001c8e62590000e0388e65010080e338960500009665892200005896268a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000091c0000054c28038586ac0400a200001c8a6259c0712c0b388e650149b22c806501340fa069005104000200000d1c0000056cd094581ca0d09095004014008041712c4bd3449124699ae6892249d234cf13459ae6799e679af03ccf334d88a2289a264451144d13a6699aaa0a4c53550500001a3800000ad8a029b13840a1212b018090000087a25896a6799ee789a269aa2649d234cf134551344dd3545592a4699e278aa2689aa6a9aa2c4bd33c4f1445d134555555a1699e278aa2689aaaaabaf03ccf134551344d55755d789ee789a2289aa6aaba2e4451144dd3345553555d1788a2699aa6aaaaaaeb02d11345d35455d7755de079a2689aaaeaaaae0b44d3345555555d579601a6699aaaeabab20c505555755dd7956580aaaaaaebbaae2c0354d5755d5796651980ebbaae2ccbb2000040040700400123e824a3ca226c34e1c2035068c88a00200a0000308629c594328c490829848631092185904949a9b4942a08a994544a052195924ac928a5945a4a1584544a2aa582904a49a51400008be000008b6021141ab21200c80300208c518a31c69c930829c59873ce49849462cc39e7a4528c39e79c73524ac61c73ce3929a573ce39e79c949239e79c734e4ae99c73ce3927a594d239e79c93524a09a173d04929a574ce39e70400801a3800000ad828b239c14850a1212b018054000083e35896a6799e289aa625499ae6799e278aa6a94992a6799ee789a26af23ccf134551344d55e5799e278aa2689aaaca7545d1344d535555972c8ba2699aa6aaba2e4cd33455d5755d17a6699aaaeabaae0bdb565555755d59866dabaaaabaae2c03d7755d59b66520cbae2bbbb62c00005ec10100d4c086d5114e8ac6020b0d59090064000010c620a4104248198490420821a51442020000091c0000054c28038586ac04005201000063acb5d65a6bad35d0596badb5d65a2b20b3d65a6badb5d65a6badb5d65a6badb5d45a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a6badb5d65a4b29a594524a29a594524a29a594524a29a594520140bf160e00ff1036ac8e705234165868c84a00201c0000304629c61c83504a2915428c39271d95d662ac1062cc390929b5165bf19c73104a48a5b5188be79c83504a4ab1d558540aa19494528b2dd6a252e8a8a494526b3516634c2aa9b5d662abb11863520a2db5d6628cc5085b536a2db6da6a2cc6d89a4a0b2dc6186331c217195b8ba9b65a8331c2c8164b4bb5d61a8c3146f7d662a9ade6628c0fbeb6144b8c351700e0eee00080a860e30c2b496785a3c18586ac0400420200088494628c31c69c73ce39a914638e39e79c8310422895628c31e79c8310420825638c39e71c84104208a1949231e71c8410420821a4943ae71c841042082184524ae79c831042082184504ae920841042082184124a292985104208218410422a29a5104208a194104a4825a51442082184504a0929a5944208a19410422821a594524a2184104229a5a494524aa984524209a184544a4a2985124208a59492524a2995524228a184524a4929a59452082184524a010080080e00800246d049469545d868c28507200000000400200891192251b0000c0e540042c214005058609003000d0e0f691717d065800bbab8eb4008410842108b032820010727dcf0c41b9e708313748a4a0d08000000000019007c0000240f4044443473101112131415161718191a1b1c000080000200001000000000000800000000104f67675300047422000000000000594e11df02000000c4ca12e30ab64c4f524d554a4e90c7beb7f281467415420b520817328e4308658484f6563ed088ae4268410ae142c67108a18c90d08fa22c8ba22c8ba22c8ba22c0b0080cd721501000000000000000000006bc45a63ac0a885a89cca8d48404e8757a4b8db985b9859985a9b9898931615c5c7c7c4c5c6c6c4c4c6c6c2426dab3d3a3dbed74badd4ea7ed369df6e5ab97af5ebe7af9eae5ab97aff4433ff4433ff4433f1e3f7efcf8f1e3c78f1f3f7efcf8f1e3c78f1f3f7e1c1f8d46a3d168341a8d46a39e13c29b060ad6ff0988ff1231f647ec7bd1083b65a29c10de3450b0fe4f40fc9788b13f62df8b46d82913c112020000000000000000000000000000000044d170190084c6d4c24c6a250000de03621f50b0fd9f0829ff4f428c0fe5291d8c902813f580d807146cff2742caff9310e343794a072324ca44b004000000410000000000000000000000008006ea7500a489a9566b692e010000c1009e03a21f40b0fd9f20a57f89e857c47efbd118055126ca01d10f20d8fe4f90d2bf44f42b62bffd688c822813c122480000802000000000000000000000000020b3880440341a55253a33732d201148001f039e03626f28d8fe7ba0fe4f62cc0ffc6137c28810e580d81b0ab6ff1ea8ff9318f3037fd88d302244b008090000200000000000000000000000000068281b00807ebf8fa5aa1885aa200090800dfe13129b060af6ff5302e15f20fb15b1df5e1c4228130ae29f90d83450b0ff9f1208ff02d9af88fdf6e21042995010c322080000802000000000000000000000000020ca7a0400722e28aad6c2a801008900101c007e13821f5030fefb02f95f21c6fe88bf3c0e23e4c44d087e40c1f8ef0be47f8518fb23fef2388c9013b0040000000000000000000000000000000040ad5af500200c667a13c552020000fe13129b060ab6ff1321c57f891c1ff877a23176ca443f21b169a060fb3f1152fc97c8f1817f271a63a74c044b4800000020000000000000000000000000202b0d551380d49829161606090080017e778a198d1f459a410aa187970f6584b83bc58cc68f22cd2085d0c3cb873242bce8d36a853e00c06655000000000000000000000080cde668159bdd54d3ee20569b6466d9600500133383b9a5b9a9a235353737d7ab22129720415c4c204763636363a396a6d3e9749aa8b6dbedb61b2f5e68fd7e7d3a5fbcc8deffe1f8fadf1fb7fe6a87e3df7f1b977f7fccfa6a1b3e877296847221a62085102b079c11129a43394b42b910539042889503ce0809fdc8a2ac542b65218b6a4d6d4d1500e04edbeb31836555010000000000000000008cb556d45a2b60c186c8a22c3290916171304d079b69581d6c6ada1c1d4d2d4db57aad34356a55130b5313f38471b1016124362e3e261a10467af6e8d9a38db6d3edd1b3d3266da7dbe936256da7dbe936152f5fbef4ffead5c4cb973affab57522f5f56ffaf0ea997bafbc55bac3c53f3e2fd525fb45fbc65e57e698bfa228bf633352fee17"
+
+priv fn goertzel_power(samples_interleaved: [f32], sample_rate: f32, target_hz: f32) -> f32 {
+    let n = samples_interleaved.len() / 2u64
+    if n == 0u64 { return 0.0f32 }
+    let w = std.f32.TAU * target_hz / sample_rate
+    let coeff = 2.0f32 * std.f32.cos(w)
+    let s1 = 0.0f32
+    let s2 = 0.0f32
+    for i in 0..n {
+        let x = samples_interleaved[i * 2u64]
+        let s0 = x + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    let p = s1 * s1 + s2 * s2 - coeff * s1 * s2
+    std.f32.max(p, 0.0f32)
+}
+
+test "M12.2 UTF-8 strict decoder, multi-page TTF atlas, SDF glyph shader, and FontStack fallback" {
+    // Valid ASCII, 2-byte (é U+00E9), 3-byte (€ U+20AC), 4-byte (😀 U+1F600)
+    let valid: [u8; 10] = [0x41u8, 0xC3u8, 0xA9u8, 0xE2u8, 0x82u8, 0xACu8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]
+    let d0 = decode_utf8_next(valid, 0u64); assert d0.0 == 0x41u32 && d0.1 == 1u64
+    let d1 = decode_utf8_next(valid, d0.1); assert d1.0 == 0x00E9u32 && d1.1 == 3u64
+    let d2 = decode_utf8_next(valid, d1.1); assert d2.0 == 0x20ACu32 && d2.1 == 6u64
+    let d3 = decode_utf8_next(valid, d2.1); assert d3.0 == 0x1F600u32 && d3.1 == 10u64
+    // Overlong 2-byte (0xC0 0xAF), surrogate (0xED 0xA0 0x80), out-of-range (0xF4 0x90 0x80 0x80)
+    let overlong: [u8; 2] = [0xC0u8, 0xAFu8]
+    assert decode_utf8_next(overlong, 0u64).0 == 0xFFFDu32
+    let surrog: [u8; 3] = [0xEDu8, 0xA0u8, 0x80u8]
+    assert decode_utf8_next(surrog, 0u64).0 == 0xFFFDu32
+    let oob: [u8; 4] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8]
+    assert decode_utf8_next(oob, 0u64).0 == 0xFFFDu32
+
+    let ttf = build_synthetic_ttf()
+    let cps: [u32; 2] = [65u32, 66u32]
+    // Force multi-page packing with tiny 24x24 pages.
+    let paged = build_font_atlas_paged(ttf, 16.0f32, cps, 24u32)?
+    assert paged.pages.len() >= 1u64
+    assert paged.has_glyph(65u32)
+
+    let sdf = build_font_atlas_sdf(ttf, 16.0f32, cps, 4.0f32)?
+    assert sdf.is_sdf && sdf.pages.len() >= 1u64
+    let sm_sdf = ShaderSlotMap.new()
+    let sdf_sh_id = sm_sdf.load_wgsl("sdf_check", SDF_GLYPH_WGSL)?
+    assert (sm_sdf.glsl450_source(sdf_sh_id) ?? "").contains("_src_tex")
+    assert (sm_sdf.hlsl50_source(sdf_sh_id) ?? "").contains("_src_tex")
+    assert sm_sdf.remove(sdf_sh_id)
+    provide { jonlib.Headless.Software(96u32, 64u32) } {
+        clear_background(BLACK)
+        draw_text_sdf(sdf, "A", math.Vec2.new(8.0f32, 8.0f32), 2.0f32, WHITE)
+        let lit_px = 0u32
+        for y in 0..64u32 {
+            for x in 0..96u32 {
+                if jonlib.Headless.get_pixel(x, y).r > 128u8 { lit_px += 1u32 }
+            }
+        }
+        assert lit_px > 120u32
+    }
+
+    // FontStack fallback: primary has only A, fallback has B.
+    let cp_a: [u32; 1] = [65u32]
+    let cp_b: [u32; 1] = [66u32]
+    let f_a = build_font_atlas(ttf, 16.0f32, cp_a)?
+    let f_b = build_font_atlas(ttf, 16.0f32, cp_b)?
+    let stack = FontStack.new()
+    stack.push(move f_a)
+    stack.push(move f_b)
+    let m = measure_text_stack(stack, "AB")
+    assert m.x > 0.0f32 && m.y > 0.0f32
+    provide { jonlib.Headless.Software(96u32, 48u32) } {
+        stack.upload_all()
+        clear_background(BLACK)
+        draw_text_stack(stack, "AB", math.Vec2.new(4.0f32, 4.0f32), WHITE)
+        stack.unload_all()
+    }
+}
+
+test "property: decode_utf8_next handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(64u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let pos: u64 = 0u64
+    while pos < buf.len() {
+        let dec = decode_utf8_next(buf, pos)
+        assert dec.1 > pos && dec.1 <= buf.len()
+        assert dec.0 <= 0x10FFFFu32
+        assert dec.0 < 0xD800u32 || dec.0 > 0xDFFFu32
+        pos = dec.1
+    }
+    assert pos == buf.len()
+}
+
+test "M12.3 pure-Blood Ogg Vorbis I decodes real ffmpeg 440Hz stereo fixture" {
+    let ogg = decode_hex_fixture(M12_SINE440_OGG_HEX)
+    assert ogg.len() == 4520u64
+    let clip = SoundClip.from_ogg_bytes(ogg)?
+    assert clip.sample_rate == 44100u32
+    assert clip.channels == 2u32
+    assert clip.frames() >= 8000u64
+    let sum_sq = 0.0f32
+    for i in 0..clip.frames() {
+        let s = clip.samples[i * 2u64]
+        sum_sq = sum_sq + s * s
+    }
+    let rms = std.f32.sqrt(sum_sq / clip.frames().to_f32())
+    assert rms > 0.05f32 && rms < 0.95f32
+    let p440 = goertzel_power(clip.samples, 44100.0f32, 440.0f32)
+    let p220 = goertzel_power(clip.samples, 44100.0f32, 220.0f32)
+    let p880 = goertzel_power(clip.samples, 44100.0f32, 880.0f32)
+    assert p440 > p220 * 10.0f32 && p440 > p880 * 10.0f32
+
+    provide { jonlib.Headless.Audio(44100u32) } {
+        let mid = load_music_ogg(ogg)?
+        assert is_music_valid(mid)
+        play_music(mid)
+        assert is_music_playing(mid)
+        let out: [f32; 512] = [0.0f32; 512]
+        assert jonlib.Headless.audio_render_frames(mut out) == 256u64
+        assert unload_music(mid)
+    }
+}
+
+test "property: Ogg Vorbis decoder handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let c = SoundClip.from_ogg_bytes(buf)?
+        c.frames() > 0u64
+    } catch {
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+    }
+    assert ok
+}
+
+test "M12.4 multi-touch InputState and GestureDetector classify tap, double-tap, hold, drag, swipe, pinch" {
+    provide { jonlib.Input.Test } {
+        assert get_touch_point_count() == 0u32
+        jonlib.Input.Test.set_touch_point(7, math.Vec2.new(10.0f32, 20.0f32))
+        jonlib.Input.Test.set_touch_point(9, math.Vec2.new(50.0f32, 60.0f32))
+        assert get_touch_point_count() == 2u32
+        assert get_touch_point_id(0u32) == 7
+        assert get_touch_position(1u32).x == 50.0f32
+        jonlib.Input.Test.clear_touch_point(7)
+        assert get_touch_point_count() == 1u32
+        jonlib.Input.Test.clear_all_touches()
+        assert get_touch_point_count() == 0u32
+    }
+
+    let gd = GestureDetector.new()
+    let empty: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    let one: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    one[0] = TouchPoint { id: 1, pos: math.Vec2.new(100.0f32, 100.0f32), active: true }
+    // Tap then DoubleTap
+    let _ = gd.update(one, 0.016f32)
+    let _ = gd.update(one, 0.08f32)
+    assert gd.update(empty, 0.016f32).current == .Tap
+    let _ = gd.update(empty, 0.1f32)
+    let _ = gd.update(one, 0.016f32)
+    let _ = gd.update(one, 0.08f32)
+    assert gd.update(empty, 0.016f32).current == .DoubleTap
+    // Hold
+    let _ = gd.update(one, 0.016f32)
+    assert gd.update(one, 0.6f32).current == .Hold
+    let _ = gd.update(empty, 0.016f32)
+    // Swipe right
+    let _ = gd.update(one, 0.016f32)
+    let far: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    far[0] = TouchPoint { id: 1, pos: math.Vec2.new(180.0f32, 102.0f32), active: true }
+    assert gd.update(far, 0.05f32).current == .Drag
+    assert gd.update(empty, 0.016f32).current == .SwipeRight
+    // Pinch out & in
+    let two_a: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    two_a[0] = TouchPoint { id: 1, pos: math.Vec2.new(0.0f32, 0.0f32), active: true }
+    two_a[1] = TouchPoint { id: 2, pos: math.Vec2.new(40.0f32, 0.0f32), active: true }
+    let _ = gd.update(two_a, 0.016f32)
+    let two_b: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    two_b[0] = TouchPoint { id: 1, pos: math.Vec2.new(0.0f32, 0.0f32), active: true }
+    two_b[1] = TouchPoint { id: 2, pos: math.Vec2.new(80.0f32, 0.0f32), active: true }
+    assert gd.update(two_b, 0.016f32).current == .PinchOut
+    assert gd.update(two_a, 0.016f32).current == .PinchIn
+}
+
+test "property: GestureDetector never produces NaN or traps" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let gd = GestureDetector.new()
+    let touches: [TouchPoint; 10] = [TouchPoint.NONE; 10]
+    for _step in 0..8 {
+        let n = random.pick(4u64)
+        for i in 0..10u64 {
+            if i < n {
+                touches[i] = TouchPoint {
+                    id: i.to_i32(),
+                    pos: math.Vec2.new(random.int_span(-200i64, 200i64).to_f32(), random.int_span(-200i64, 200i64).to_f32()),
+                    active: true,
+                }
+            } else {
+                touches[i] = TouchPoint.NONE
+            }
+        }
+        let st = gd.update(touches, random.pick(100u64).to_f32() * 0.01f32)
+        assert std.f32.is_finite(st.drag_delta.x) && std.f32.is_finite(st.drag_delta.y)
+        assert std.f32.is_finite(st.pinch_scale) && std.f32.is_finite(st.pinch_angle)
     }
 }

@@ -1,0 +1,13 @@
+namespace jonlib_ios
+
+pub fn root() {}
+
+@export("jonlib_ios_abi_version")
+pub fn jonlib_ios_abi_version() -> u32 {
+    12u32
+}
+
+@export("jonlib_ios_touch_slots")
+pub fn jonlib_ios_touch_slots() -> u32 {
+    jonlib.MAX_TOUCH_POINTS.to_u32()
+}

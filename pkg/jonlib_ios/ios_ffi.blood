@@ -1,0 +1,114 @@
+namespace jonlib_ios
+
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct IosVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct IosVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct IosDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Metal, Eq)
+pub struct IosUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct IosEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+@repr(C)
+@derive(abi.C, Eq)
+pub struct IosGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
+}
+
+pub const EV_RESIZE: u32 = 7u32
+pub const EV_CLOSE: u32 = 8u32
+pub const EV_TOUCH_DOWN: u32 = 10u32
+pub const EV_TOUCH_UP: u32 = 11u32
+pub const EV_TOUCH_MOVE: u32 = 12u32
+pub const EV_TOUCH_CANCEL: u32 = 13u32
+
+pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
+    c.r.to_u32() |
+        (c.g.to_u32() << 8u32) |
+        (c.b.to_u32() << 16u32) |
+        (c.a.to_u32() << 24u32)
+}
+
+extern service IosSys {
+    fn app_create(w: u32, h: u32) -> u64 = "jonlib_ios_app_create"
+    fn app_destroy(handle: u64) = "jonlib_ios_app_destroy"
+    fn width(handle: u64) -> u32 = "jonlib_ios_width"
+    fn height(handle: u64) -> u32 = "jonlib_ios_height"
+    fn scale(handle: u64) -> f32 = "jonlib_ios_scale"
+    fn now_ns() -> u64 = "jonlib_ios_now_ns"
+    fn poll_events(handle: u64, mut out_events: [IosEvent]) -> u32 = "jonlib_ios_poll_events"
+    fn poll_gamepads(mut out_pads: [IosGamepad]) -> u32 = "jonlib_ios_poll_gamepads"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_ios_begin_frame"
+    fn submit_batch(handle: u64, verts: [IosVertex2D], indices: [u32], cmds: [IosDrawCmd]) -> i32 = "jonlib_ios_submit_batch"
+    fn submit_batch_3d(handle: u64, verts: [IosVertex3D], indices: [u32], cmds: [IosDrawCmd], uniforms: IosUniforms3D) -> i32 = "jonlib_ios_submit_batch_3d"
+    fn end_frame(handle: u64) -> i32 = "jonlib_ios_end_frame"
+    fn audio_create(sample_rate: u32) -> u64 = "jonlib_ios_audio_create"
+    fn audio_destroy(handle: u64) = "jonlib_ios_audio_destroy"
+    fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_ios_audio_push"
+}

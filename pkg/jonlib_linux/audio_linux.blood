@@ -49,6 +49,10 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
         let clip = jonlib.SoundClip.from_flac_bytes(bytes)?
         Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
     }
+    fn load_sound_ogg(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_ogg_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
     fn load_sound_clip(clip: jonlib.SoundClip) -> jonlib.SoundId {
         Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
     }
@@ -79,6 +83,7 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
     fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pitch(voice_idx, pitch) } }
     fn load_music_qoa(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_qoa(bytes)? } }
     fn load_music_wav(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_wav(bytes)? } }
+    fn load_music_ogg(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_ogg(bytes)? } }
     fn unload_music(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
     fn is_music_valid(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
     fn play_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }

@@ -11,7 +11,7 @@ pub enum TtfError {
     AtlasFull
 }
 
-/// Packed glyph metrics inside a `FontAtlas`.
+/// Packed glyph metrics inside a `FontAtlas` (supports multi-page atlases via `page`).
 @derive(Copy, Eq)
 pub struct GlyphMetrics {
     pub codepoint: u32
@@ -22,6 +22,7 @@ pub struct GlyphMetrics {
     pub bearing_x: i32
     pub bearing_y: i32
     pub advance: f32
+    pub page: u32 = 0u32
 }
 
 /// Scaled horizontal kerning adjustment between two Unicode codepoints.
@@ -43,7 +44,7 @@ pub struct TtfInfo {
     pub loca_format: i16
 }
 
-/// Rasterized RGBA8 glyph atlas usable on both `Headless.Software` and Metal backends.
+/// Rasterized RGBA8 (or Euclidean SDF) multi-page glyph atlas usable on CPU and GPU backends.
 pub struct FontAtlas {
     pub size_px: f32
     pub ascent: f32
@@ -55,7 +56,40 @@ pub struct FontAtlas {
     pub kerning: Vec<KernPair>
     pub atlas_image: image.Image
     pub texture: TextureId
+    pub pages: Vec<image.Image>
+    pub page_textures: Vec<TextureId>
+    pub is_sdf: bool = false
+    pub sdf_spread: f32 = 0.0f32
 }
+
+/// Ordered fallback font chain querying primary then secondary `FontAtlas` entries per codepoint.
+pub struct FontStack {
+    pub fonts: Vec<FontAtlas>
+}
+
+pub fn FontStack.new() -> FontStack {
+    let fonts: Vec<FontAtlas> = []
+    FontStack { fonts }
+}
+
+pub fn FontStack.push(mut stack: FontStack, move font: FontAtlas) {
+    stack.fonts.push(move font)
+}
+
+pub fn FontStack.upload_all(mut stack: FontStack) needs { Draw } {
+    for f in mut stack.fonts {
+        let _ = f.upload()
+    }
+}
+
+pub fn FontStack.unload_all(mut stack: FontStack) needs { Draw } {
+    for f in mut stack.fonts {
+        let _ = f.unload()
+    }
+}
+
+/// WGSL fragment shader rendering crisp thresholded glyphs from an SDF atlas texture.
+pub const SDF_GLYPH_WGSL: str = "struct Params {\n  uv_rect: vec4f,\n  tint: vec4f,\n  edge: vec4f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let tuv = params.uv_rect.xy + uv * params.uv_rect.zw;\n  let d = sample_tex(tuv).a;\n  let lo = max(params.edge.x - params.edge.y, 0.0);\n  let hi = min(params.edge.x + params.edge.y, 1.0);\n  let cov = smoothstep(lo, max(hi, lo + 0.0001), d);\n  return vec4f(params.tint.rgb + vec3f(k), params.tint.a * cov);\n}\n"
 
 priv const TTF_NO_GLYPH: u32 = 0xFFFFFFFFu32
 priv const MAX_COMPOUND_DEPTH: u32 = 8u32
@@ -763,6 +797,147 @@ priv fn parse_kerning(
     out
 }
 
+priv fn point_to_segment_dist(px: f32, py: f32, e: Edge) -> f32 {
+    let abx = e.x1 - e.x0
+    let aby = e.y1 - e.y0
+    let denom = abx * abx + aby * aby
+    let t = if denom > 1e-8f32 {
+        std.f32.clamp(((px - e.x0) * abx + (py - e.y0) * aby) / denom, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let dx = px - (e.x0 + t * abx)
+    let dy = py - (e.y0 + t * aby)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+priv fn rasterize_edges_sdf(edges: [Edge], spread_px: f32) -> (u32, u32, i32, i32, Vec<u8>) {
+    if edges.len() == 0u64 {
+        let empty: Vec<u8> = []
+        return (0u32, 0u32, 0, 0, empty)
+    }
+    let spread = std.f32.clamp(spread_px, 1.0f32, 16.0f32)
+    let pad = std.f32.ceil(spread).to_i32()
+    let min_x = edges[0u64].x0
+    let max_x = edges[0u64].x0
+    let min_y = edges[0u64].y0
+    let max_y = edges[0u64].y0
+    for i in 0..edges.len() {
+        let e = edges[i]
+        min_x = std.f32.min(min_x, std.f32.min(e.x0, e.x1))
+        max_x = std.f32.max(max_x, std.f32.max(e.x0, e.x1))
+        min_y = std.f32.min(min_y, std.f32.min(e.y0, e.y1))
+        max_y = std.f32.max(max_y, std.f32.max(e.y0, e.y1))
+    }
+    let ix0 = std.f32.floor(min_x).to_i32() - pad
+    let iy0 = std.f32.floor(min_y).to_i32() - pad
+    let ix1 = std.f32.ceil(max_x).to_i32() + pad
+    let iy1 = std.f32.ceil(max_y).to_i32() + pad
+    let w = std.num.clamp(ix1 - ix0, 0, MAX_GLYPH_DIM)
+    let h = std.num.clamp(iy1 - iy0, 0, MAX_GLYPH_DIM)
+    if w <= 0 || h <= 0 {
+        let empty: Vec<u8> = []
+        return (0u32, 0u32, 0, 0, empty)
+    }
+    let alpha: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64())
+    for py in 0..h {
+        let sy = (iy0 + py).to_f32() + 0.5f32
+        for px in 0..w {
+            let sx = (ix0 + px).to_f32() + 0.5f32
+            let best_d = spread * 2.0f32
+            let winding: i32 = 0
+            for ei in 0..edges.len() {
+                let e = edges[ei]
+                let d = point_to_segment_dist(sx, sy, e)
+                if d < best_d { best_d = d }
+                let up = e.y0 <= sy && e.y1 > sy
+                let dn = e.y1 <= sy && e.y0 > sy
+                if up || dn {
+                    let t = (sy - e.y0) / (e.y1 - e.y0)
+                    let cross_x = e.x0 + t * (e.x1 - e.x0)
+                    if cross_x < sx {
+                        winding += if up { 1 } else { -1 }
+                    }
+                }
+            }
+            let signed_d = if winding != 0 { best_d } else { -best_d }
+            let encoded = std.f32.clamp(128.0f32 + (signed_d / spread) * 127.0f32 + 0.5f32, 0.0f32, 255.0f32)
+            alpha.push(encoded.to_u8())
+        }
+    }
+    (w.to_u32(), h.to_u32(), ix0, iy0, alpha)
+}
+
+priv fn pack_shelf_paged(
+    items: [RasterGlyph],
+    page_size: u32,
+) -> Option<(Vec<image.Image>, Vec<GlyphMetrics>, [u32; 128])> {
+    if page_size < 8u32 { return .None }
+    let pages: Vec<image.Image> = []
+    let glyphs: Vec<GlyphMetrics> = Vec.with_capacity(items.len())
+    let ascii_map: [u32; 128] = [TTF_NO_GLYPH; 128]
+    pages.push(gen_image_color(page_size, page_size, BLANK))
+    let cur_page: u32 = 0u32
+    let cur_x: u32 = 1u32
+    let cur_y: u32 = 1u32
+    let shelf_h: u32 = 0u32
+
+    for i in 0..items.len() {
+        let gw = items[i].w
+        let gh = items[i].h
+        let ax: u32 = 0u32
+        let ay: u32 = 0u32
+        let pg: u32 = 0u32
+        if gw > 0u32 && gh > 0u32 {
+            if gw + 2u32 > page_size || gh + 2u32 > page_size {
+                return .None
+            }
+            if cur_x + gw + 1u32 > page_size {
+                cur_x = 1u32
+                cur_y = cur_y + shelf_h + 1u32
+                shelf_h = 0u32
+            }
+            if cur_y + gh + 1u32 > page_size {
+                pages.push(gen_image_color(page_size, page_size, BLANK))
+                cur_page = cur_page + 1u32
+                cur_x = 1u32
+                cur_y = 1u32
+                shelf_h = 0u32
+            }
+            ax = cur_x
+            ay = cur_y
+            pg = cur_page
+            cur_x = cur_x + gw + 1u32
+            if gh > shelf_h { shelf_h = gh }
+            let p_idx = pg.to_u64()
+            for gy in 0..gh {
+                for gx in 0..gw {
+                    let a = items[i].alpha[gy.to_u64() * gw.to_u64() + gx.to_u64()]
+                    if a > 0u8 {
+                        image_set_pixel(mut pages[p_idx], ax + gx, ay + gy, Rgba.new(255u8, 255u8, 255u8, a))
+                    }
+                }
+            }
+        }
+        let cp = items[i].codepoint
+        if cp < 128u32 {
+            ascii_map[cp.to_u64()] = i.to_u32()
+        }
+        glyphs.push(GlyphMetrics {
+            codepoint: cp,
+            atlas_x: ax,
+            atlas_y: ay,
+            width: gw,
+            height: gh,
+            bearing_x: items[i].bearing_x,
+            bearing_y: items[i].bearing_y,
+            advance: items[i].advance,
+            page: pg,
+        })
+    }
+    .Some((pages, glyphs, ascii_map))
+}
+
 priv fn try_pack_shelf(
     items: [RasterGlyph],
     atlas_size: u32,
@@ -824,13 +999,19 @@ priv fn try_pack_shelf(
             bearing_x: items[i].bearing_x,
             bearing_y: items[i].bearing_y,
             advance: items[i].advance,
+            page: 0u32,
         })
     }
     .Some((img, glyphs, ascii_map))
 }
 
-/// Parses a TrueType font byte slice and packs the requested codepoints into an RGBA8 atlas.
-pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> FontAtlas fails { TtfError } {
+priv fn build_raster_items(
+    ttf_bytes: [u8],
+    size_px: f32,
+    codepoints: [u32],
+    use_sdf: bool,
+    spread_px: f32,
+) -> (TtfInfo, Vec<RasterGlyph>, Vec<KernPair>, f32) fails { TtfError } {
     if size_px <= 0.0f32 { fail TtfError.UnsupportedFormat }
     let parsed = read_ttf_info_inner(ttf_bytes)?
     let info = parsed.0
@@ -863,7 +1044,7 @@ pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> Fon
             0u32,
             mut edges,
         )?
-        let rast = rasterize_edges(edges)
+        let rast = if use_sdf { rasterize_edges_sdf(edges, spread_px) } else { rasterize_edges(edges) }
         items.push(RasterGlyph {
             codepoint: cp,
             w: rast.0,
@@ -877,6 +1058,16 @@ pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> Fon
 
     let kern_tbl = find_table(ttf_bytes, tag_u32('k', 'e', 'r', 'n'))?
     let kerning = parse_kerning(ttf_bytes, kern_tbl, codepoints, gids, scale)
+    (info, items, kerning, scale)
+}
+
+/// Parses a TrueType font byte slice and packs the requested codepoints into an RGBA8 atlas.
+pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> FontAtlas fails { TtfError } {
+    let built = build_raster_items(ttf_bytes, size_px, codepoints, false, 0.0f32)?
+    let info = built.0
+    let items = built.1
+    let kerning = built.2
+    let scale = built.3
 
     let sizes: [u32; 5] = [64u32, 128u32, 256u32, 512u32, 1024u32]
     for si in 0..5u64 {
@@ -884,6 +1075,8 @@ pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> Fon
             let asc = info.ascent.to_f32() * scale
             let desc = info.descent.to_f32() * scale
             let gap = info.line_gap.to_f32() * scale
+            let pages: Vec<image.Image> = [packed.0.clone()]
+            let page_textures: Vec<TextureId> = [TextureId.NONE]
             return FontAtlas {
                 size_px,
                 ascent: asc,
@@ -895,10 +1088,87 @@ pub fn build_font_atlas(ttf_bytes: [u8], size_px: f32, codepoints: [u32]) -> Fon
                 kerning,
                 atlas_image: packed.0,
                 texture: TextureId.NONE,
+                pages,
+                page_textures,
             }
         }
     }
     fail TtfError.AtlasFull
+}
+
+/// Parses a TrueType font into a multi-page RGBA8 atlas bounded by `page_size x page_size` pages.
+pub fn build_font_atlas_paged(
+    ttf_bytes: [u8],
+    size_px: f32,
+    codepoints: [u32],
+    page_size: u32,
+) -> FontAtlas fails { TtfError } {
+    let built = build_raster_items(ttf_bytes, size_px, codepoints, false, 0.0f32)?
+    let info = built.0
+    let items = built.1
+    let kerning = built.2
+    let scale = built.3
+    let .Some(packed) = pack_shelf_paged(items, page_size) else { fail TtfError.AtlasFull }
+    let pages = packed.0
+    let page_textures: Vec<TextureId> = Vec.with_capacity(pages.len())
+    for _i in 0..pages.len() { page_textures.push(TextureId.NONE) }
+    let asc = info.ascent.to_f32() * scale
+    let desc = info.descent.to_f32() * scale
+    let gap = info.line_gap.to_f32() * scale
+    let first_img = pages[0u64].clone()
+    FontAtlas {
+        size_px,
+        ascent: asc,
+        descent: desc,
+        line_gap: gap,
+        line_height: asc - desc + gap,
+        glyphs: packed.1,
+        ascii_map: packed.2,
+        kerning,
+        atlas_image: first_img,
+        texture: TextureId.NONE,
+        pages,
+        page_textures,
+    }
+}
+
+/// Parses a TrueType font into a Euclidean Signed Distance Field (SDF) atlas for crisp scaling.
+pub fn build_font_atlas_sdf(
+    ttf_bytes: [u8],
+    size_px: f32,
+    codepoints: [u32],
+    spread_px: f32,
+) -> FontAtlas fails { TtfError } {
+    let spread = std.f32.clamp(spread_px, 1.0f32, 16.0f32)
+    let built = build_raster_items(ttf_bytes, size_px, codepoints, true, spread)?
+    let info = built.0
+    let items = built.1
+    let kerning = built.2
+    let scale = built.3
+    let .Some(packed) = pack_shelf_paged(items, 256u32) else { fail TtfError.AtlasFull }
+    let pages = packed.0
+    let page_textures: Vec<TextureId> = Vec.with_capacity(pages.len())
+    for _i in 0..pages.len() { page_textures.push(TextureId.NONE) }
+    let asc = info.ascent.to_f32() * scale
+    let desc = info.descent.to_f32() * scale
+    let gap = info.line_gap.to_f32() * scale
+    let first_img = pages[0u64].clone()
+    FontAtlas {
+        size_px,
+        ascent: asc,
+        descent: desc,
+        line_gap: gap,
+        line_height: asc - desc + gap,
+        glyphs: packed.1,
+        ascii_map: packed.2,
+        kerning,
+        atlas_image: first_img,
+        texture: TextureId.NONE,
+        pages,
+        page_textures,
+        is_sdf: true,
+        sdf_spread: spread,
+    }
 }
 
 /// Builds a printable ASCII (32..=126) RGBA8 TrueType atlas.
@@ -911,22 +1181,60 @@ pub fn build_font_atlas_ascii(ttf_bytes: [u8], size_px: f32) -> FontAtlas fails 
 }
 
 pub fn FontAtlas.upload(mut atlas: FontAtlas) -> TextureId needs { Draw } {
-    let tex = load_texture_from_image(atlas.atlas_image)
-    atlas.texture = tex
-    tex
+    if atlas.pages.len() == 0u64 {
+        let tex = load_texture_from_image(atlas.atlas_image)
+        if atlas.is_sdf { set_texture_filter(tex, .Bilinear) }
+        atlas.texture = tex
+        atlas.page_textures = [tex]
+        return tex
+    }
+    let texs: Vec<TextureId> = Vec.with_capacity(atlas.pages.len())
+    for i in 0..atlas.pages.len() {
+        let t = load_texture_from_image(atlas.pages[i])
+        if atlas.is_sdf { set_texture_filter(t, .Bilinear) }
+        texs.push(t)
+    }
+    let first = texs[0u64]
+    atlas.page_textures = texs
+    atlas.texture = first
+    first
 }
 
 pub fn FontAtlas.unload(mut atlas: FontAtlas) -> bool needs { Draw } {
-    if atlas.texture.is_none() { return false }
-    let ok = unload_texture(atlas.texture)
-    atlas.texture = TextureId.NONE
-    ok
+    let any = false
+    for i in 0..atlas.page_textures.len() {
+        if !atlas.page_textures[i].is_none() {
+            if unload_texture(atlas.page_textures[i]) { any = true }
+            atlas.page_textures[i] = TextureId.NONE
+        }
+    }
+    if !atlas.texture.is_none() {
+        let _ = unload_texture(atlas.texture)
+        atlas.texture = TextureId.NONE
+    }
+    any
+}
+
+pub fn FontAtlas.has_glyph(atlas: FontAtlas, cp: u32) -> bool {
+    find_glyph_index(atlas, cp).is_some()
 }
 
 pub fn load_font_from_ttf(ttf_bytes: [u8], size_px: f32) -> FontAtlas needs { Draw } fails { TtfError } {
     let atlas = build_font_atlas_ascii(ttf_bytes, size_px)?
     let _ = atlas.upload()
     atlas
+}
+
+pub fn load_font_sdf(ttf_bytes: [u8], size_px: f32, spread_px: f32) -> FontAtlas needs { Draw } fails { TtfError } {
+    let cps: Vec<u32> = Vec.with_capacity(95u64)
+    for cp in 32u32..=126u32 { cps.push(cp) }
+    let atlas = build_font_atlas_sdf(ttf_bytes, size_px, cps, spread_px)?
+    let _ = atlas.upload()
+    atlas
+}
+
+pub fn load_sdf_shader() -> ShaderId needs { Draw } fails { ShaderError } {
+    load_shader_wgsl("jonlib_sdf_glyph", SDF_GLYPH_WGSL)?
 }
 
 priv fn find_glyph_index(atlas: FontAtlas, cp: u32) -> Option<u64> {
@@ -945,6 +1253,15 @@ priv fn find_glyph_index(atlas: FontAtlas, cp: u32) -> Option<u64> {
     .None
 }
 
+priv fn glyph_page_texture(atlas: FontAtlas, page: u32) -> TextureId {
+    let pi = page.to_u64()
+    if pi < atlas.page_textures.len() {
+        atlas.page_textures[pi]
+    } else {
+        atlas.texture
+    }
+}
+
 priv fn kern_amount(atlas: FontAtlas, left: u32, right: u32) -> f32 {
     for i in 0..atlas.kerning.len() {
         let k = atlas.kerning[i]
@@ -955,27 +1272,44 @@ priv fn kern_amount(atlas: FontAtlas, left: u32, right: u32) -> f32 {
     0.0f32
 }
 
-priv fn next_utf8_scalar(bytes: [u8], pos: u64) -> (u32, u64) {
+/// Strict UTF-8 scalar decoder rejecting overlongs, UTF-16 surrogates, and codepoints > U+10FFFF.
+/// Always returns `(codepoint, next_pos)` with `next_pos > pos` whenever `pos < bytes.len()`.
+pub fn decode_utf8_next(bytes: [u8], pos: u64) -> (u32, u64) {
+    if pos >= bytes.len() { return (0xFFFDu32, bytes.len()) }
     let b0 = bytes[pos]
     if b0 < 0x80u8 {
         return (b0.to_u32(), pos + 1u64)
     }
-    if (b0 & 0xE0u8) == 0xC0u8 && pos + 1u64 < bytes.len() {
-        let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (bytes[pos + 1u64] & 0x3Fu8).to_u32()
-        return (cp, pos + 2u64)
-    }
-    if (b0 & 0xF0u8) == 0xE0u8 && pos + 2u64 < bytes.len() {
-        let cp = ((b0 & 0x0Fu8).to_u32() << 12u32) |
-            ((bytes[pos + 1u64] & 0x3Fu8).to_u32() << 6u32) |
-            (bytes[pos + 2u64] & 0x3Fu8).to_u32()
-        return (cp, pos + 3u64)
-    }
-    if (b0 & 0xF8u8) == 0xF0u8 && pos + 3u64 < bytes.len() {
-        let cp = ((b0 & 0x07u8).to_u32() << 18u32) |
-            ((bytes[pos + 1u64] & 0x3Fu8).to_u32() << 12u32) |
-            ((bytes[pos + 2u64] & 0x3Fu8).to_u32() << 6u32) |
-            (bytes[pos + 3u64] & 0x3Fu8).to_u32()
-        return (cp, pos + 4u64)
+    if b0 >= 0xC2u8 && b0 <= 0xDFu8 && pos + 1u64 < bytes.len() {
+        let b1 = bytes[pos + 1u64]
+        if (b1 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (b1 & 0x3Fu8).to_u32()
+            if cp >= 0x80u32 { return (cp, pos + 2u64) }
+        }
+    } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 && pos + 2u64 < bytes.len() {
+        let b1 = bytes[pos + 1u64]
+        let b2 = bytes[pos + 2u64]
+        if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x0Fu8).to_u32() << 12u32) |
+                ((b1 & 0x3Fu8).to_u32() << 6u32) |
+                (b2 & 0x3Fu8).to_u32()
+            if cp >= 0x800u32 && (cp < 0xD800u32 || cp > 0xDFFFu32) {
+                return (cp, pos + 3u64)
+            }
+        }
+    } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 && pos + 3u64 < bytes.len() {
+        let b1 = bytes[pos + 1u64]
+        let b2 = bytes[pos + 2u64]
+        let b3 = bytes[pos + 3u64]
+        if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 && (b3 & 0xC0u8) == 0x80u8 {
+            let cp = ((b0 & 0x07u8).to_u32() << 18u32) |
+                ((b1 & 0x3Fu8).to_u32() << 12u32) |
+                ((b2 & 0x3Fu8).to_u32() << 6u32) |
+                (b3 & 0x3Fu8).to_u32()
+            if cp >= 0x10000u32 && cp <= 0x10FFFFu32 {
+                return (cp, pos + 4u64)
+            }
+        }
     }
     (0xFFFDu32, pos + 1u64)
 }
@@ -991,7 +1325,7 @@ pub fn measure_text_ttf(atlas: FontAtlas, text: str) -> math.Vec2 {
     let nl: u32 = '\n'
     let cr: u32 = '\r'
     while pos < bytes.len() {
-        let dec = next_utf8_scalar(bytes, pos)
+        let dec = decode_utf8_next(bytes, pos)
         let cp = dec.0
         pos = dec.1
         if cp == nl {
@@ -1014,7 +1348,7 @@ pub fn measure_text_ttf(atlas: FontAtlas, text: str) -> math.Vec2 {
 }
 
 pub fn draw_text_ttf(atlas: FontAtlas, text: str, pos: math.Vec2, tint: Rgba) needs { Draw } {
-    if atlas.texture.is_none() { return }
+    if atlas.texture.is_none() && atlas.page_textures.len() == 0u64 { return }
     let bytes: [u8] = text
     let pen_x = pos.x
     let baseline_y = pos.y + atlas.ascent
@@ -1023,7 +1357,7 @@ pub fn draw_text_ttf(atlas: FontAtlas, text: str, pos: math.Vec2, tint: Rgba) ne
     let nl: u32 = '\n'
     let cr: u32 = '\r'
     while cursor < bytes.len() {
-        let dec = next_utf8_scalar(bytes, cursor)
+        let dec = decode_utf8_next(bytes, cursor)
         let cp = dec.0
         cursor = dec.1
         if cp == nl {
@@ -1036,9 +1370,10 @@ pub fn draw_text_ttf(atlas: FontAtlas, text: str, pos: math.Vec2, tint: Rgba) ne
             }
             if find_glyph_index(atlas, cp) is .Some(gi) {
                 let g = atlas.glyphs[gi]
-                if g.width > 0u32 && g.height > 0u32 {
+                let ptex = glyph_page_texture(atlas, g.page)
+                if g.width > 0u32 && g.height > 0u32 && !ptex.is_none() {
                     draw_texture_rec(
-                        atlas.texture,
+                        ptex,
                         RectF {
                             x: g.atlas_x.to_f32(),
                             y: g.atlas_y.to_f32(),
@@ -1052,6 +1387,238 @@ pub fn draw_text_ttf(atlas: FontAtlas, text: str, pos: math.Vec2, tint: Rgba) ne
                 pen_x = pen_x + g.advance
             }
             prev_cp = cp
+        }
+    }
+}
+
+priv fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = std.f32.max(edge1 - edge0, 0.0001f32)
+    let t = std.f32.clamp((x - edge0) / span, 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+/// Evaluates one SDF glyph into a crisp RGBA8 image at arbitrary `scale` (pure-Blood reference path).
+pub fn render_sdf_glyph_image(atlas: FontAtlas, cp: u32, scale: f32, tint: Rgba) -> Option<image.Image> {
+    let .Some(gi) = find_glyph_index(atlas, cp) else { return .None }
+    let g = atlas.glyphs[gi]
+    if g.width == 0u32 || g.height == 0u32 { return .None }
+    let s = std.f32.max(scale, 0.05f32)
+    let dw = std.num.max((g.width.to_f32() * s + 0.5f32).to_u32(), 1u32)
+    let dh = std.num.max((g.height.to_f32() * s + 0.5f32).to_u32(), 1u32)
+    let pi = g.page.to_u64()
+    let src = if pi < atlas.pages.len() { atlas.pages[pi] } else { atlas.atlas_image }
+    if src.w == 0u32 || src.h == 0u32 { return .None }
+    let smoothing = std.f32.clamp(0.18f32 / std.f32.max(s * std.f32.max(atlas.sdf_spread, 1.0f32), 0.5f32), 0.01f32, 0.25f32)
+    let lo = std.f32.max(0.5f32 - smoothing, 0.0f32)
+    let hi = std.f32.min(0.5f32 + smoothing, 1.0f32)
+    let out = gen_image_color(dw, dh, BLANK)
+    for dy in 0..dh {
+        let v = (g.atlas_y.to_f32() + ((dy.to_f32() + 0.5f32) / dh.to_f32()) * g.height.to_f32()) / src.h.to_f32()
+        for dx in 0..dw {
+            let u = (g.atlas_x.to_f32() + ((dx.to_f32() + 0.5f32) / dw.to_f32()) * g.width.to_f32()) / src.w.to_f32()
+            let d = sample_image_bilinear(src, u, v, .Clamp).a.to_f32() / 255.0f32
+            let cov = smoothstep_f32(lo, hi, d)
+            let a = (tint.a.to_f32() * cov + 0.5f32).to_u8()
+            if a > 0u8 {
+                image_set_pixel(mut out, dx, dy, Rgba.new(tint.r, tint.g, tint.b, a))
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Renders scaled SDF text crisply on both `Headless.Software` and GPU backends via `render_sdf_glyph_image`.
+pub fn draw_text_sdf(
+    atlas: FontAtlas,
+    text: str,
+    pos: math.Vec2,
+    scale: f32,
+    tint: Rgba,
+) needs { Draw } {
+    let s = std.f32.max(scale, 0.05f32)
+    let bytes: [u8] = text
+    let pen_x = pos.x
+    let baseline_y = pos.y + atlas.ascent * s
+    let prev_cp: u32 = TTF_NO_GLYPH
+    let cursor: u64 = 0u64
+    let nl: u32 = '\n'
+    let cr: u32 = '\r'
+    while cursor < bytes.len() {
+        let dec = decode_utf8_next(bytes, cursor)
+        let cp = dec.0
+        cursor = dec.1
+        if cp == nl {
+            pen_x = pos.x
+            baseline_y = baseline_y + atlas.line_height * s
+            prev_cp = TTF_NO_GLYPH
+        } else if cp != cr {
+            if prev_cp != TTF_NO_GLYPH {
+                pen_x = pen_x + kern_amount(atlas, prev_cp, cp) * s
+            }
+            if find_glyph_index(atlas, cp) is .Some(gi) {
+                let g = atlas.glyphs[gi]
+                if render_sdf_glyph_image(atlas, cp, s, tint) is .Some(gimg) {
+                    let t = load_texture_from_image(gimg)
+                    draw_texture_v(t, math.Vec2.new(pen_x + g.bearing_x.to_f32() * s, baseline_y + g.bearing_y.to_f32() * s), WHITE)
+                    Draw.flush()
+                    let _ = unload_texture(t)
+                }
+                pen_x = pen_x + g.advance * s
+            }
+            prev_cp = cp
+        }
+    }
+}
+
+/// GPU shader path for SDF text rendering on Metal/Vulkan/D3D11 using `SDF_GLYPH_WGSL`.
+pub fn draw_text_sdf_gpu(
+    atlas: FontAtlas,
+    sdf_shader: ShaderId,
+    text: str,
+    pos: math.Vec2,
+    scale: f32,
+    tint: Rgba,
+) needs { Draw } {
+    if !is_shader_valid(sdf_shader) { return }
+    let s = std.f32.max(scale, 0.05f32)
+    let smoothing = std.f32.clamp(0.18f32 / std.f32.max(s * std.f32.max(atlas.sdf_spread, 1.0f32), 0.5f32), 0.01f32, 0.25f32)
+    let _ = set_shader_vec4(sdf_shader, "tint", math.Vec4.new(tint.r.to_f32() / 255.0f32, tint.g.to_f32() / 255.0f32, tint.b.to_f32() / 255.0f32, tint.a.to_f32() / 255.0f32))
+    let _ = set_shader_vec4(sdf_shader, "edge", math.Vec4.new(0.5f32, smoothing, 0.0f32, 0.0f32))
+    let bytes: [u8] = text
+    let pen_x = pos.x
+    let baseline_y = pos.y + atlas.ascent * s
+    let prev_cp: u32 = TTF_NO_GLYPH
+    let cursor: u64 = 0u64
+    let nl: u32 = '\n'
+    let cr: u32 = '\r'
+    while cursor < bytes.len() {
+        let dec = decode_utf8_next(bytes, cursor)
+        let cp = dec.0
+        cursor = dec.1
+        if cp == nl {
+            pen_x = pos.x
+            baseline_y = baseline_y + atlas.line_height * s
+            prev_cp = TTF_NO_GLYPH
+        } else if cp != cr {
+            if prev_cp != TTF_NO_GLYPH {
+                pen_x = pen_x + kern_amount(atlas, prev_cp, cp) * s
+            }
+            if find_glyph_index(atlas, cp) is .Some(gi) {
+                let g = atlas.glyphs[gi]
+                let ptex = glyph_page_texture(atlas, g.page)
+                if g.width > 0u32 && g.height > 0u32 && !ptex.is_none() && ptex.width > 0u32 && ptex.height > 0u32 {
+                    let iw = ptex.width.to_f32()
+                    let ih = ptex.height.to_f32()
+                    let _ = set_shader_vec4(
+                        sdf_shader,
+                        "uv_rect",
+                        math.Vec4.new(g.atlas_x.to_f32() / iw, g.atlas_y.to_f32() / ih, g.width.to_f32() / iw, g.height.to_f32() / ih),
+                    )
+                    let dst = RectF.new(
+                        pen_x + g.bearing_x.to_f32() * s,
+                        baseline_y + g.bearing_y.to_f32() * s,
+                        g.width.to_f32() * s,
+                        g.height.to_f32() * s,
+                    )
+                    draw_shader_texture(sdf_shader, ptex, dst, 0.0f32, 0.0f32)
+                }
+                pen_x = pen_x + g.advance * s
+            }
+            prev_cp = cp
+        }
+    }
+}
+
+priv fn stack_find_glyph(stack: FontStack, cp: u32) -> Option<(u64, u64)> {
+    for fi in 0..stack.fonts.len() {
+        if find_glyph_index(stack.fonts[fi], cp) is .Some(gi) {
+            return .Some((fi, gi))
+        }
+    }
+    .None
+}
+
+pub fn measure_text_stack(stack: FontStack, text: str) -> math.Vec2 {
+    if stack.fonts.len() == 0u64 { return math.Vec2.ZERO }
+    let bytes: [u8] = text
+    if bytes.len() == 0u64 { return math.Vec2.ZERO }
+    let line_h = stack.fonts[0u64].line_height
+    let cur_w: f32 = 0.0f32
+    let max_w: f32 = 0.0f32
+    let lines: i32 = 1
+    let prev_cp: u32 = TTF_NO_GLYPH
+    let prev_fi: u64 = 0u64
+    let cursor: u64 = 0u64
+    let nl: u32 = '\n'
+    let cr: u32 = '\r'
+    while cursor < bytes.len() {
+        let dec = decode_utf8_next(bytes, cursor)
+        let cp = dec.0
+        cursor = dec.1
+        if cp == nl {
+            if cur_w > max_w { max_w = cur_w }
+            cur_w = 0.0f32
+            lines += 1
+            prev_cp = TTF_NO_GLYPH
+        } else if cp != cr {
+            if stack_find_glyph(stack, cp) is .Some((fi, gi)) {
+                if prev_cp != TTF_NO_GLYPH && prev_fi == fi {
+                    cur_w = cur_w + kern_amount(stack.fonts[fi], prev_cp, cp)
+                }
+                cur_w = cur_w + stack.fonts[fi].glyphs[gi].advance
+                prev_cp = cp
+                prev_fi = fi
+            }
+        }
+    }
+    if cur_w > max_w { max_w = cur_w }
+    math.Vec2.new(max_w, line_h * lines.to_f32())
+}
+
+pub fn draw_text_stack(stack: FontStack, text: str, pos: math.Vec2, tint: Rgba) needs { Draw } {
+    if stack.fonts.len() == 0u64 { return }
+    let bytes: [u8] = text
+    let pen_x = pos.x
+    let base_asc = stack.fonts[0u64].ascent
+    let line_h = stack.fonts[0u64].line_height
+    let baseline_y = pos.y + base_asc
+    let prev_cp: u32 = TTF_NO_GLYPH
+    let prev_fi: u64 = 0u64
+    let cursor: u64 = 0u64
+    let nl: u32 = '\n'
+    let cr: u32 = '\r'
+    while cursor < bytes.len() {
+        let dec = decode_utf8_next(bytes, cursor)
+        let cp = dec.0
+        cursor = dec.1
+        if cp == nl {
+            pen_x = pos.x
+            baseline_y = baseline_y + line_h
+            prev_cp = TTF_NO_GLYPH
+        } else if cp != cr {
+            if stack_find_glyph(stack, cp) is .Some((fi, gi)) {
+                if prev_cp != TTF_NO_GLYPH && prev_fi == fi {
+                    pen_x = pen_x + kern_amount(stack.fonts[fi], prev_cp, cp)
+                }
+                let g = stack.fonts[fi].glyphs[gi]
+                let ptex = glyph_page_texture(stack.fonts[fi], g.page)
+                if g.width > 0u32 && g.height > 0u32 && !ptex.is_none() {
+                    draw_texture_rec(
+                        ptex,
+                        RectF {
+                            x: g.atlas_x.to_f32(),
+                            y: g.atlas_y.to_f32(),
+                            w: g.width.to_f32(),
+                            h: g.height.to_f32(),
+                        },
+                        math.Vec2.new(pen_x + g.bearing_x.to_f32(), baseline_y + g.bearing_y.to_f32()),
+                        tint,
+                    )
+                }
+                pen_x = pen_x + g.advance
+                prev_cp = cp
+                prev_fi = fi
+            }
         }
     }
 }

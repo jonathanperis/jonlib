@@ -1088,6 +1088,9 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn is_gamepad_button_up(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: jonlib.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
     fn frame_time() -> f32 { Shared.with_mutex(state) { ctx => ctx.clock.dt } }
     fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
     fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }

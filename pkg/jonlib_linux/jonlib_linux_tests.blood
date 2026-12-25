@@ -365,3 +365,21 @@ test "M11.2 Linux Vulkan parity for shadows, skybox IBL, instancing, mipmaps, an
     let rep = image.diff(sw, vk, image.DiffOptions.within(4u8))?
     assert rep.mismatched <= 350u64
 }
+
+@target(os: "linux")
+test "M12 Linux Wayland xdg-shell Vulkan swapchain smoke check" {
+    provide { LinuxSys, jonlib_linux.Window("Jonlib Wayland", 96u32, 64u32) } {
+        let backend = jonlib_linux.WindowControl.window_backend()
+        let sc = jonlib_linux.WindowControl.has_swapchain()
+        assert backend <= 2u32
+        if backend == 1u32 && jonlib_linux.WindowControl.vulkan_devices() > 0u32 {
+            assert sc
+        }
+        for _f in 0..2 {
+            jonlib_linux.WindowControl.begin_drawing()
+            jonlib.clear_background(jonlib.SLATE)
+            jonlib.draw_rectangle(8, 8, 32, 24, jonlib.SKYBLUE)
+            jonlib_linux.WindowControl.end_drawing()
+        }
+    }
+}

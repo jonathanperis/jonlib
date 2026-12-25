@@ -1,0 +1,31 @@
+namespace jonlib_android
+
+test "Android C and WGSL ABI layouts, keycodes, and export constants" {
+    let v2 = abi.Wgsl.wgsl_decl(Option<AndroidVertex2D>.None)
+    let v3 = abi.Wgsl.wgsl_decl(Option<AndroidVertex3D>.None)
+    let cmd = abi.C.c_decl(Option<AndroidDrawCmd>.None)
+    let uni = abi.C.c_decl(Option<AndroidUniforms3D>.None)
+    let gp = abi.C.c_decl(Option<AndroidGamepad>.None)
+    assert v2.contains("AndroidVertex2D") && v2.contains("20")
+    assert v3.contains("AndroidVertex3D") && v3.contains("36")
+    assert cmd.contains("AndroidDrawCmd") && cmd.contains("16")
+    assert uni.contains("AndroidUniforms3D") && uni.contains("400")
+    assert gp.contains("AndroidGamepad") && gp.contains("108")
+    assert pack_rgba_u32(jonlib.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
+    assert android_keycode_to_key(29u32) == .Some(.A)
+    assert android_keycode_to_key(54u32) == .Some(.Z)
+    assert android_keycode_to_key(62u32) == .Some(.Space)
+    assert android_keycode_to_key(111u32) == .Some(.Escape)
+    assert android_keycode_to_key(9999u32) == .None
+    assert jonlib_android_abi_version() == 12u32
+    assert jonlib_android_touch_slots() == 10u32
+}
+
+@target(os: "linux")
+test "Android non-NDK stub lifecycle cleans up cleanly" {
+    provide { AndroidSys } {
+        let h = AndroidSys.app_create(412u32, 915u32)
+        assert h == 0u64
+        AndroidSys.app_destroy(h)
+    }
+}

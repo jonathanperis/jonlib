@@ -1,0 +1,26 @@
+namespace jonlib_ios
+
+test "iOS C and Metal ABI layouts and export constants" {
+    let v2 = abi.Metal.metal_decl(Option<IosVertex2D>.None)
+    let v3 = abi.Metal.metal_decl(Option<IosVertex3D>.None)
+    let cmd = abi.C.c_decl(Option<IosDrawCmd>.None)
+    let uni = abi.C.c_decl(Option<IosUniforms3D>.None)
+    let gp = abi.C.c_decl(Option<IosGamepad>.None)
+    assert v2.contains("IosVertex2D") && v2.contains("20")
+    assert v3.contains("IosVertex3D") && v3.contains("36")
+    assert cmd.contains("IosDrawCmd") && cmd.contains("16")
+    assert uni.contains("IosUniforms3D") && uni.contains("400")
+    assert gp.contains("IosGamepad") && gp.contains("108")
+    assert pack_rgba_u32(jonlib.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
+    assert jonlib_ios_abi_version() == 12u32
+    assert jonlib_ios_touch_slots() == 10u32
+}
+
+@target(os: "macos")
+test "iOS non-UIKit stub lifecycle cleans up cleanly" {
+    provide { IosSys } {
+        let h = IosSys.app_create(390u32, 844u32)
+        assert h == 0u64
+        IosSys.app_destroy(h)
+    }
+}

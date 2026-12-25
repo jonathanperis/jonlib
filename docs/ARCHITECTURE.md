@@ -45,36 +45,53 @@ pkg/
     textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
     shader_bridge.blood # pkg/shader WGSL -> CPU interpreter, MSL 3.x & GLSL 450/HLSL 5.0 uniform packing bridge
     shader_transpile.blood # pure-Blood WGSL/MSL -> GLSL 450 & HLSL SM 5.0 transpiler (caps: [])
-    camera.blood   # rcamera-style CameraMode (Free/Orbital/FirstPerson/ThirdPerson) with gimbal clamp
-    ttf.blood      # pure-Blood TTF parser (head/maxp/hhea/hmtx/cmap 4+12/loca/glyf/kern) + shelf atlas
-    qoa.blood      # pure-Blood QOA encoder & zero-alloc streaming frame decoder
-    audio.blood    # SoundSlotMap, WAV/QOA/FLAC decode, MusicStream, live voice controls, zero-alloc master DSP
-    render3d.blood # Camera3D, 4-light LightRig, Material3D (pkg/materials), procedural meshes, ray collisions, Draw3D
-    model.blood    # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader
-    software.blood # pure-Blood RGBA8 Framebuffer + ZO depth buffer + RT stack + Headless.Software
+    postfx.blood     # 7 built-in PostFxKind WGSL presets + CPU evaluators
+    camera.blood     # rcamera-style CameraMode (Free/Orbital/FirstPerson/ThirdPerson) with gimbal clamp
+    gestures.blood   # pure-Blood multi-touch GestureDetector (Tap/DoubleTap/Hold/Drag/Swipe/Pinch)
+    ttf.blood        # pure-Blood TTF parser + strict UTF-8 + multi-page/SDF atlas + FontStack fallback
+    qoa.blood        # pure-Blood QOA encoder & zero-alloc streaming frame decoder
+    ogg_vorbis.blood # pure-Blood Ogg Vorbis I streaming decoder (Floor 1, Residue 0/1/2, FFT IMDCT)
+    audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg decode, MusicStream, live voice controls, zero-alloc master DSP
+    render3d.blood   # Camera3D, 4-light LightRig, Material3D (pkg/materials), shadows, IBL skybox, instancing, Draw3D
+    model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader
+    anim.blood       # glTF 2.0 skeletal animation, TRS sampling, zero-alloc linear-blend skinning
+    software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software
     jonlib_tests.blood
-  jonlib_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, RTs, WGSL->MSL, 3-slot rings) + CoreAudio + GameController
+  jonlib_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, shadows, IBL, instancing, MSAA, post-FX) + CoreAudio + GameController
     mac/jonlib_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
     renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
     audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
     jonlib_mac_tests.blood
-  jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebGPU/WebGL2/Canvas2D + WebAudio bridge (caps: [], abi.Wgsl)
+  jonlib_web/      # freestanding zero-import Wasm32 cdylib + reusable GpuCanvas + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
     web_exports.blood
+    runtime_web.blood
     web/{bridge.mjs,index.html,verify.mjs,verify_browser.mjs}
     jonlib_web_tests.blood
-  jonlib_linux/    # Wayland/X11 + live Vulkan 1.0/shaderc 2D/3D + custom WGSL + swapchain blit + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
-    linux/jonlib_linux.{h,c}
+  jonlib_linux/    # Wayland xdg-shell/X11 + live Vulkan 1.0/shaderc 2D/3D + custom WGSL + shadows/IBL/MSAA + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
+    linux/{jonlib_linux.h,jonlib_xdg_shell.h,jonlib_linux.c}
     linux_ffi.blood
     window_linux.blood
     audio_linux.blood
     jonlib_linux_tests.blood
-  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + custom WGSL + WASAPI + XInput (caps: [], abi.C/abi.Hlsl)
+  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + custom WGSL + shadows/IBL/MSAA + WASAPI + XInput (caps: [], abi.C/abi.Hlsl)
     win/jonlib_win.{h,c}
     win_ffi.blood
     window_win.blood
     audio_win.blood
     jonlib_win_tests.blood
+  jonlib_ios/      # Foundation: UIKit + CAMetalLayer + ARC touch slots + GCController + AudioQueue (ios-arm64 staticlib)
+    ios/jonlib_ios.{h,m}
+    ios_ffi.blood
+    root.blood
+    window_ios.blood
+    jonlib_ios_tests.blood
+  jonlib_android/  # Foundation: ANativeActivity + VK_KHR_android_surface + AAudio + AMotionEvent/AKeyEvent
+    android/jonlib_android.{h,c}
+    android_ffi.blood
+    root.blood
+    window_android.blood
+    jonlib_android_tests.blood
 ci/
   lsan_lavapipe.supp # targeted Mesa Lavapipe init leak suppression for Linux --asan CI
 examples/
@@ -82,7 +99,9 @@ examples/
   hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
   star_runner/     # M4 playable 3D+2D+audio mini-game proof
   showcase/        # 21-scene stress suite including studio_m7 (GLB/OBJ/OpenPBR/WGSL/QOA/DSP/Gamepad)
-  nebula_drift/    # M9 flagship 3D game (OBJ, heightmap canyon, 4-light PBR, WGSL nebula, PIP RT, QOA/DSP, gamepad)
+  nebula_core/     # shared pure-Blood Nebula Drift sim/renderer (caps: [], 100% --prove loop-proved)
+  nebula_drift/    # M9 flagship native 3D game
+  nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
@@ -95,5 +114,5 @@ examples/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `69,276` B raw at `--opt z` with zero imports including the WebGPU/WebGL2 3D PBR scene builder).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `69,663` B raw for `jonlib_web` and `705,518` B raw for playable `nebula_drift_web` at `--opt z` with zero imports).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).

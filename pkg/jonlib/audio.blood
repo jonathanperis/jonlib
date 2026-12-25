@@ -20,6 +20,7 @@ pub enum AudioError {
     InvalidWav
     InvalidQoa
     InvalidFlac
+    InvalidOgg
     InvalidMusic
     UnsupportedFormat
     InvalidSound
@@ -225,6 +226,11 @@ pub fn SoundClip.from_flac_bytes(bytes: [u8]) -> SoundClip fails { AudioError } 
         samples.push(r)
     }
     SoundClip { sample_rate: sr, channels: 2u32, samples }
+}
+
+/// Decodes a pure-Blood Ogg Vorbis I byte buffer into interleaved stereo `f32` PCM (`caps: []`).
+pub fn SoundClip.from_ogg_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
+    decode_ogg_vorbis(bytes)?
 }
 
 priv struct SoundSlot {
@@ -609,6 +615,21 @@ pub fn Mixer.load_music_qoa(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioE
 
 pub fn Mixer.load_music_wav(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
     let clip = SoundClip.from_wav_bytes(bytes)?
+    let sr = clip.sample_rate
+    let total = clip.samples.len() / 2u64
+    for i in 0..m.music.len() {
+        if !m.music[i].alive {
+            let gen = m.music[i].gen
+            reset_music_slot(mut m.music[i], .Wav, sr, total)
+            m.music[i].wav = .Some(move clip)
+            return MusicId { id: i.to_u32(), gen, sample_rate: sr, total_frames: total.to_u32() }
+        }
+    }
+    fail AudioError.InvalidMusic
+}
+
+pub fn Mixer.load_music_ogg(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
+    let clip = decode_ogg_vorbis(bytes)?
     let sr = clip.sample_rate
     let total = clip.samples.len() / 2u64
     for i in 0..m.music.len() {
@@ -1077,6 +1098,7 @@ pub service Audio {
     fn load_sound_wav(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_qoa(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_flac(bytes: [u8]) -> SoundId fails { AudioError }
+    fn load_sound_ogg(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_clip(clip: SoundClip) -> SoundId
     fn unload_sound(id: SoundId) -> bool
     fn is_sound_valid(id: SoundId) -> bool
@@ -1093,6 +1115,7 @@ pub service Audio {
     fn set_voice_pitch(voice_idx: i32, pitch: f32)
     fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError }
     fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError }
+    fn load_music_ogg(bytes: [u8]) -> MusicId fails { AudioError }
     fn unload_music(id: MusicId) -> bool
     fn is_music_valid(id: MusicId) -> bool
     fn play_music(id: MusicId)
@@ -1117,6 +1140,7 @@ pub service Audio {
 pub fn load_sound_wav(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_wav(bytes)? }
 pub fn load_sound_qoa(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_qoa(bytes)? }
 pub fn load_sound_flac(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_flac(bytes)? }
+pub fn load_sound_ogg(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_ogg(bytes)? }
 pub fn load_sound_clip(clip: SoundClip) -> SoundId needs { Audio } { Audio.load_sound_clip(clip) }
 pub fn unload_sound(id: SoundId) -> bool needs { Audio } { Audio.unload_sound(id) }
 pub fn is_sound_valid(id: SoundId) -> bool needs { Audio } { Audio.is_sound_valid(id) }
@@ -1133,6 +1157,7 @@ pub fn set_voice_pan(voice_idx: i32, pan: f32) needs { Audio } { Audio.set_voice
 pub fn set_voice_pitch(voice_idx: i32, pitch: f32) needs { Audio } { Audio.set_voice_pitch(voice_idx, pitch) }
 pub fn load_music_qoa(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_qoa(bytes)? }
 pub fn load_music_wav(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_wav(bytes)? }
+pub fn load_music_ogg(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_ogg(bytes)? }
 pub fn unload_music(id: MusicId) -> bool needs { Audio } { Audio.unload_music(id) }
 pub fn is_music_valid(id: MusicId) -> bool needs { Audio } { Audio.is_music_valid(id) }
 pub fn play_music(id: MusicId) needs { Audio } { Audio.play_music(id) }
@@ -1182,6 +1207,10 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
         let clip = SoundClip.from_flac_bytes(bytes)?
         Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
     }
+    fn load_sound_ogg(bytes: [u8]) -> SoundId fails { AudioError } {
+        let clip = SoundClip.from_ogg_bytes(bytes)?
+        Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
+    }
     fn load_sound_clip(clip: SoundClip) -> SoundId {
         Shared.with_mutex(state) { mut m => m.load_sound_clone(clip) }
     }
@@ -1212,6 +1241,7 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
     fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut m => m.set_voice_pitch(voice_idx, pitch) } }
     fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_qoa(bytes)? } }
     fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_wav(bytes)? } }
+    fn load_music_ogg(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_ogg(bytes)? } }
     fn unload_music(id: MusicId) -> bool { Shared.with_mutex(state) { mut m => m.unload_music(id) } }
     fn is_music_valid(id: MusicId) -> bool { Shared.with_mutex(state) { m => m.is_music_valid(id) } }
     fn play_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.play_music(id) } }

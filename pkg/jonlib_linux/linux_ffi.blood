@@ -115,6 +115,11 @@ pub const EV_MOUSE_MOVE: u32 = 5u32
 pub const EV_MOUSE_WHEEL: u32 = 6u32
 pub const EV_RESIZE: u32 = 7u32
 pub const EV_CLOSE: u32 = 8u32
+pub const EV_CHAR: u32 = 9u32
+pub const EV_TOUCH_DOWN: u32 = 10u32
+pub const EV_TOUCH_UP: u32 = 11u32
+pub const EV_TOUCH_MOVE: u32 = 12u32
+pub const EV_TOUCH_CANCEL: u32 = 13u32
 
 /// Reports compile-time Linux backend libraries discovered via `__has_include`.
 @derive(Copy, Eq, Show)

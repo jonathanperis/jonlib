@@ -371,6 +371,17 @@ pub const CHAR_QUEUE_CAP: u64 = 64u64
 pub const MAX_GAMEPADS: u64 = 4u64
 pub const GAMEPAD_BUTTON_COUNT: u64 = 16u64
 pub const GAMEPAD_AXIS_COUNT: u64 = 6u64
+pub const MAX_TOUCH_POINTS: u64 = 10u64
+
+/// Active multi-touch contact tracked by `InputState` (`Copy`, 16 bytes).
+@derive(Copy, Eq)
+pub struct TouchPoint {
+    pub id: i32 = -1
+    pub pos: math.Vec2 = math.Vec2.ZERO
+    pub active: bool = false
+}
+
+pub const TouchPoint.NONE: TouchPoint = TouchPoint { id: -1, pos: math.Vec2.ZERO, active: false }
 
 @derive(Copy, Eq, Show)
 pub enum GamepadButton {
@@ -439,6 +450,7 @@ pub struct InputState {
     pub mouse_pos: math.Vec2 = math.Vec2.ZERO
     pub mouse_prev: math.Vec2 = math.Vec2.ZERO
     pub mouse_wheel: math.Vec2 = math.Vec2.ZERO
+    pub touches: [TouchPoint; 10]
     pub close_requested: bool = false
 }
 
@@ -455,6 +467,7 @@ pub fn InputState.new() -> InputState {
         prev_mouse: [false; 5],
         gamepads,
         char_queue: [0u32; 64],
+        touches: [TouchPoint.NONE; 10],
     }
 }
 
@@ -677,6 +690,64 @@ pub fn InputState.get_gamepad_axis_movement(s: InputState, pad: u32, axis: Gamep
     if raw < 0.0f32 { -scaled } else { scaled }
 }
 
+pub fn InputState.set_touch_point(mut s: InputState, id: i32, pos: math.Vec2) {
+    let safe_pos = if std.f32.is_finite(pos.x) && std.f32.is_finite(pos.y) { pos } else { math.Vec2.ZERO }
+    let free_slot: Option<u64> = .None
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active && s.touches[i].id == id {
+            s.touches[i].pos = safe_pos
+            return
+        }
+        if !s.touches[i].active && free_slot.is_none() {
+            free_slot = .Some(i)
+        }
+    }
+    if free_slot is .Some(fi) {
+        s.touches[fi] = TouchPoint { id, pos: safe_pos, active: true }
+    }
+}
+
+pub fn InputState.clear_touch_point(mut s: InputState, id: i32) {
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active && s.touches[i].id == id {
+            s.touches[i] = TouchPoint.NONE
+        }
+    }
+}
+
+pub fn InputState.clear_all_touches(mut s: InputState) {
+    for i in 0..MAX_TOUCH_POINTS {
+        s.touches[i] = TouchPoint.NONE
+    }
+}
+
+pub fn InputState.touch_point_count(s: InputState) -> u32 {
+    let n: u32 = 0u32
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active { n += 1u32 }
+    }
+    n
+}
+
+pub fn InputState.touch_point(s: InputState, index: u32) -> TouchPoint {
+    let seen: u32 = 0u32
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active {
+            if seen == index { return s.touches[i] }
+            seen += 1u32
+        }
+    }
+    TouchPoint.NONE
+}
+
+pub fn InputState.touch_position(s: InputState, index: u32) -> math.Vec2 {
+    s.touch_point(index).pos
+}
+
+pub fn InputState.touch_point_id(s: InputState, index: u32) -> i32 {
+    s.touch_point(index).id
+}
+
 /// Immediate-mode input service implemented by headless tests and native window backends.
 pub service Input {
     fn is_key_down(k: Key) -> bool
@@ -702,6 +773,9 @@ pub service Input {
     fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool
     fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32
     fn set_gamepad_deadzone(deadzone: f32)
+    fn get_touch_point_count() -> u32
+    fn get_touch_position(index: u32) -> math.Vec2
+    fn get_touch_point_id(index: u32) -> i32
 }
 
 pub fn is_key_down(k: Key) -> bool needs { Input } { Input.is_key_down(k) }
@@ -727,6 +801,9 @@ pub fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool needs { 
 pub fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_up(pad, btn) }
 pub fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 needs { Input } { Input.get_gamepad_axis_movement(pad, axis) }
 pub fn set_gamepad_deadzone(deadzone: f32) needs { Input } { Input.set_gamepad_deadzone(deadzone) }
+pub fn get_touch_point_count() -> u32 needs { Input } { Input.get_touch_point_count() }
+pub fn get_touch_position(index: u32) -> math.Vec2 needs { Input } { Input.get_touch_position(index) }
+pub fn get_touch_point_id(index: u32) -> i32 needs { Input } { Input.get_touch_point_id(index) }
 
 /// Internal control service paired with `jonlib.Input.Test`.
 pub service jonlib.Input.TestControl {
@@ -742,6 +819,9 @@ pub service jonlib.Input.TestControl {
     fn set_gamepad_connected(pad: u32, connected: bool, name: str)
     fn set_gamepad_button(pad: u32, btn: GamepadButton, down: bool)
     fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32)
+    fn set_touch_point(id: i32, pos: math.Vec2)
+    fn clear_touch_point(id: i32)
+    fn clear_all_touches()
     fn request_close(should_close: bool)
 }
 
@@ -810,6 +890,9 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.touch_point_id(index) } }
     fn begin_frame() {
         Shared.with_mutex(state) { mut s => s.begin_frame() }
     }
@@ -845,6 +928,15 @@ pub layer jonlib.Input.Test: Input, jonlib.Input.TestControl {
     }
     fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) {
         Shared.with_mutex(state) { mut s => s.set_gamepad_axis(pad, axis, value) }
+    }
+    fn set_touch_point(id: i32, pos: math.Vec2) {
+        Shared.with_mutex(state) { mut s => s.set_touch_point(id, pos) }
+    }
+    fn clear_touch_point(id: i32) {
+        Shared.with_mutex(state) { mut s => s.clear_touch_point(id) }
+    }
+    fn clear_all_touches() {
+        Shared.with_mutex(state) { mut s => s.clear_all_touches() }
     }
     fn request_close(should_close: bool) {
         Shared.with_mutex(state) { mut s => s.request_close(should_close) }
@@ -894,6 +986,15 @@ pub fn jonlib.Input.Test.set_gamepad_button(pad: u32, btn: GamepadButton, down: 
 }
 pub fn jonlib.Input.Test.set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) needs { jonlib.Input.TestControl } {
     jonlib.Input.TestControl.set_gamepad_axis(pad, axis, value)
+}
+pub fn jonlib.Input.Test.set_touch_point(id: i32, pos: math.Vec2) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.set_touch_point(id, pos)
+}
+pub fn jonlib.Input.Test.clear_touch_point(id: i32) needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.clear_touch_point(id)
+}
+pub fn jonlib.Input.Test.clear_all_touches() needs { jonlib.Input.TestControl } {
+    jonlib.Input.TestControl.clear_all_touches()
 }
 
 pub fn jonlib.Input.Test.request_close(should_close: bool) needs { jonlib.Input.TestControl } {

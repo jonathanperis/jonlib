@@ -90,3 +90,13 @@
   - Hardware GPU instancing (`Instance3D` 80B, `draw_mesh_instanced_3d`) via Metal buffer, Vulkan SSBO, D3D11 `StructuredBuffer`, and WebGPU/WebGL2 expansion.
   - Trilinear mipmaps (`TextureFilter.Trilinear`, `gen_texture_mipmaps`) and `4×` MSAA offscreen render targets (`load_render_texture_msaa`, `2×2` supersampled resolve in `Headless.Software`).
   - Cross-backend `image.diff` parity tests and ASan verification (`pkg/jonlib_mac` `16/16`, visual PNG parity verified).
+
+## M12 — Desktop Polish, Typography/Audio Tail, Gestures & Mobile Foundations *(Done)*
+- **Wayland `xdg-shell` + `xkbcommon` + `wl_touch` (`pkg/jonlib_linux`):** Self-contained `jonlib_xdg_shell.h` client protocol (no `wayland-scanner`), `xdg_wm_base`/`xdg_surface`/`xdg_toplevel` lifecycle, `mmap` `xkbcommon` UTF-32 `EV_CHAR`, `wl_touch` multi-touch, and headless `weston` CI smoke test in `.github/workflows/ci.yml`.
+- **UTF-8, multi-page/SDF TrueType & `FontStack` (`pkg/jonlib/ttf.blood`, `caps: []`):** Strict `decode_utf8_next` (rejects overlongs, surrogates, `> U+10FFFF`), `build_font_atlas_paged`, Euclidean `build_font_atlas_sdf` + pure-Blood `render_sdf_glyph_image`/`draw_text_sdf` (flushed safely before temp texture unload) + GPU `SDF_GLYPH_WGSL` (GLSL/HLSL `_src_tex` verified), and `FontStack` fallback chain.
+- **Pure-Blood Ogg Vorbis I decoder (`pkg/jonlib/ogg_vorbis.blood`, `caps: []`):** Ogg framing, exact Vorbis I `avail[33]`/`has_avail[33]` Huffman trees, Floor 1, Residue 0/1/2, channel coupling, `2n`-point radix-2 FFT IMDCT, overlap-add, `SoundClip.from_ogg_bytes`, `load_sound_ogg`, `load_music_ogg`; decodes real `ffmpeg` 4,520B 44.1 kHz stereo 440 Hz fixture (Goertzel `p440 > 10×p220`, `> 10×p880`) + `std.Tape` fuzz test.
+- **Multi-touch & gestures (`pkg/jonlib/gestures.blood`, `core.blood`):** `MAX_TOUCH_POINTS` (10) across `InputState`/`service Input` and all 7 backends + pure-Blood `GestureDetector` (`Tap`, `DoubleTap`, `Hold`, `Drag`, `Swipe`, `Pinch`, `PinchZoom`) + `std.Tape` invariants.
+- **Mobile foundations (`pkg/jonlib_ios`, `pkg/jonlib_android`):**
+  - `pkg/jonlib_ios`: UIKit/`CAMetalLayer`/ARC-safe `touchSlots`/`GCController`/`AudioQueue` shim (`xcrun --sdk iphoneos clang -Wall -Wextra -Werror` clean, `ios-arm64` staticlib `439K` + `1.6K` header verified in CI, `--asan` `2/2`).
+  - `pkg/jonlib_android`: `ANativeActivity`/`VK_KHR_android_surface`/`AAudio`/`AMotionEvent`/`AKeyEvent` shim (C23 `-Wall -Wextra -Werror` clean, `abi.C`/`abi.Wgsl` layouts + `AKEYCODE_*` mapping + Linux stub CI test).
+- **Third Gap Audit:** Measured `44,651`-LOC / `89`-file / `96`-test workspace footprint, M9→M12 delta, 7-target capability matrix, and honest remaining boundaries in [GAP-AUDIT-M12.md](GAP-AUDIT-M12.md).

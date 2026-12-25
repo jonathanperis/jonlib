@@ -776,6 +776,14 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
             ctx.height = ev.b.to_u32_sat()
         } else if ev.kind == EV_CLOSE {
             ctx.input.request_close(true)
+        } else if ev.kind == EV_CHAR {
+            ctx.input.push_char(ev.code)
+        } else if ev.kind == EV_TOUCH_DOWN || ev.kind == EV_TOUCH_MOVE {
+            ctx.input.set_touch_point(ev.code.to_i32(), math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_TOUCH_UP {
+            ctx.input.clear_touch_point(ev.code.to_i32())
+        } else if ev.kind == EV_TOUCH_CANCEL {
+            ctx.input.clear_all_touches()
         }
     }
     let _ = LinuxSys.poll_gamepads(ctx.handle, mut ctx.gamepad_scratch)
@@ -1216,6 +1224,9 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn is_gamepad_button_up(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: jonlib.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
     fn frame_time() -> f32 { Shared.with_mutex(state) { ctx => ctx.clock.dt } }
     fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
     fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }

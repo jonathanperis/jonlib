@@ -23,6 +23,12 @@
 #include <wayland-client.h>
 JONLIB_LINUX_DEP_LIB("wayland-client");
 #endif
+#if __has_include(<xkbcommon/xkbcommon.h>) && __has_include(<sys/mman.h>)
+#define JONLIB_HAVE_XKB 1
+#include <sys/mman.h>
+#include <xkbcommon/xkbcommon.h>
+JONLIB_LINUX_DEP_LIB("xkbcommon");
+#endif
 #if __has_include(<X11/Xlib.h>) && __has_include(<X11/keysym.h>)
 #define JONLIB_HAVE_X11 1
 #include <X11/Xlib.h>
@@ -74,6 +80,9 @@ JONLIB_LINUX_DEP_LIB("asound");
 #ifndef JONLIB_HAVE_WAYLAND
 #define JONLIB_HAVE_WAYLAND 0
 #endif
+#ifndef JONLIB_HAVE_XKB
+#define JONLIB_HAVE_XKB 0
+#endif
 #ifndef JONLIB_HAVE_X11
 #define JONLIB_HAVE_X11 0
 #endif
@@ -92,6 +101,9 @@ JONLIB_LINUX_DEP_LIB("asound");
 #endif
 
 #include "jonlib_linux.h"
+#if JONLIB_HAVE_WAYLAND
+#include "jonlib_xdg_shell.h"
+#endif
 
 #define JONLIB_LINUX_EV_CAP 512u
 #define JONLIB_EV_KEY_DOWN 1u
@@ -102,6 +114,11 @@ JONLIB_LINUX_DEP_LIB("asound");
 #define JONLIB_EV_MOUSE_WHEEL 6u
 #define JONLIB_EV_RESIZE 7u
 #define JONLIB_EV_CLOSE 8u
+#define JONLIB_EV_CHAR 9u
+#define JONLIB_EV_TOUCH_DOWN 10u
+#define JONLIB_EV_TOUCH_UP 11u
+#define JONLIB_EV_TOUCH_MOVE 12u
+#define JONLIB_EV_TOUCH_CANCEL 13u
 
 #define JONLIB_BACKEND_HEADLESS 0u
 #define JONLIB_BACKEND_WAYLAND 1u
@@ -180,9 +197,19 @@ typedef struct JonlibLinuxWindow {
     struct wl_registry *wl_registry;
     struct wl_compositor *wl_compositor;
     struct wl_surface *wl_surface;
+    struct xdg_wm_base *xdg_wm_base;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *xdg_toplevel;
+    int32_t xdg_configured;
     struct wl_seat *wl_seat;
     struct wl_keyboard *wl_keyboard;
     struct wl_pointer *wl_pointer;
+    struct wl_touch *wl_touch;
+#if JONLIB_HAVE_XKB
+    struct xkb_context *xkb_ctx;
+    struct xkb_keymap *xkb_keymap;
+    struct xkb_state *xkb_state;
+#endif
 #endif
 
 #if JONLIB_HAVE_X11
@@ -355,7 +382,33 @@ static void wl_kb_keymap(
     int32_t fd,
     uint32_t size
 ) {
-    (void)data; (void)kb; (void)format; (void)size;
+    (void)kb;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+#if JONLIB_HAVE_XKB
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && fd >= 0 && size > 0u) {
+        if (win->xkb_ctx == NULL) {
+            win->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+        }
+        char *map = (char *)mmap(NULL, (size_t)size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED && win->xkb_ctx != NULL) {
+            struct xkb_keymap *km = xkb_keymap_new_from_string(
+                win->xkb_ctx,
+                map,
+                XKB_KEYMAP_FORMAT_TEXT_V1,
+                XKB_KEYMAP_COMPILE_NO_FLAGS
+            );
+            (void)munmap(map, (size_t)size);
+            if (km != NULL) {
+                if (win->xkb_state != NULL) xkb_state_unref(win->xkb_state);
+                if (win->xkb_keymap != NULL) xkb_keymap_unref(win->xkb_keymap);
+                win->xkb_keymap = km;
+                win->xkb_state = xkb_state_new(km);
+            }
+        }
+    }
+#else
+    (void)win; (void)format; (void)size;
+#endif
     if (fd >= 0) {
         (void)close(fd);
     }
@@ -391,6 +444,14 @@ static void wl_kb_key(
     (void)kb; (void)serial; (void)time_ms;
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
     linux_push_event(win, state != 0u ? JONLIB_EV_KEY_DOWN : JONLIB_EV_KEY_UP, key, 0.0f, 0.0f);
+#if JONLIB_HAVE_XKB
+    if (state != 0u && win->xkb_state != NULL) {
+        uint32_t cp = xkb_state_key_get_utf32(win->xkb_state, key + 8u);
+        if (cp >= 32u) {
+            linux_push_event(win, JONLIB_EV_CHAR, cp, 0.0f, 0.0f);
+        }
+    }
+#endif
 }
 
 static void wl_kb_modifiers(
@@ -402,8 +463,15 @@ static void wl_kb_modifiers(
     uint32_t locked,
     uint32_t group
 ) {
-    (void)data; (void)kb; (void)serial;
-    (void)depressed; (void)latched; (void)locked; (void)group;
+    (void)kb; (void)serial;
+#if JONLIB_HAVE_XKB
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    if (win->xkb_state != NULL) {
+        (void)xkb_state_update_mask(win->xkb_state, depressed, latched, locked, 0u, 0u, group);
+    }
+#else
+    (void)data; (void)depressed; (void)latched; (void)locked; (void)group;
+#endif
 }
 
 static const struct wl_keyboard_listener k_wl_kb_listener = {
@@ -508,6 +576,110 @@ static const struct wl_pointer_listener k_wl_ptr_listener = {
     .axis = wl_ptr_axis,
 };
 
+static void wl_touch_down(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t serial,
+    uint32_t time_ms,
+    struct wl_surface *surface,
+    int32_t id,
+    wl_fixed_t x,
+    wl_fixed_t y
+) {
+    (void)touch; (void)serial; (void)time_ms; (void)surface;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_DOWN, (uint32_t)id, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+}
+
+static void wl_touch_up(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t serial,
+    uint32_t time_ms,
+    int32_t id
+) {
+    (void)touch; (void)serial; (void)time_ms;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_UP, (uint32_t)id, 0.0f, 0.0f);
+}
+
+static void wl_touch_motion(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t time_ms,
+    int32_t id,
+    wl_fixed_t x,
+    wl_fixed_t y
+) {
+    (void)touch; (void)time_ms;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_MOVE, (uint32_t)id, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+}
+
+static void wl_touch_frame(void *data, struct wl_touch *touch) {
+    (void)data; (void)touch;
+}
+
+static void wl_touch_cancel(void *data, struct wl_touch *touch) {
+    (void)touch;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
+}
+
+static const struct wl_touch_listener k_wl_touch_listener = {
+    .down = wl_touch_down,
+    .up = wl_touch_up,
+    .motion = wl_touch_motion,
+    .frame = wl_touch_frame,
+    .cancel = wl_touch_cancel,
+};
+
+static void xdg_wm_base_ping_cb(void *data, struct xdg_wm_base *wm, uint32_t serial) {
+    (void)data;
+    jonlib_xdg_wm_base_pong(wm, serial);
+}
+
+static const struct xdg_wm_base_listener k_xdg_wm_base_listener = {
+    .ping = xdg_wm_base_ping_cb,
+};
+
+static void xdg_surface_configure_cb(void *data, struct xdg_surface *surf, uint32_t serial) {
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    jonlib_xdg_surface_ack_configure(surf, serial);
+    win->xdg_configured = 1;
+}
+
+static const struct xdg_surface_listener k_xdg_surface_listener = {
+    .configure = xdg_surface_configure_cb,
+};
+
+static void xdg_toplevel_configure_cb(
+    void *data,
+    struct xdg_toplevel *tl,
+    int32_t width,
+    int32_t height,
+    struct wl_array *states
+) {
+    (void)tl; (void)states;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    if (width > 0 && height > 0 && ((uint32_t)width != win->width || (uint32_t)height != win->height)) {
+        win->width = (uint32_t)width;
+        win->height = (uint32_t)height;
+        linux_push_event(win, JONLIB_EV_RESIZE, 0u, (float)width, (float)height);
+    }
+}
+
+static void xdg_toplevel_close_cb(void *data, struct xdg_toplevel *tl) {
+    (void)tl;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
+    linux_push_event(win, JONLIB_EV_CLOSE, 0u, 0.0f, 0.0f);
+}
+
+static const struct xdg_toplevel_listener k_xdg_toplevel_listener = {
+    .configure = xdg_toplevel_configure_cb,
+    .close = xdg_toplevel_close_cb,
+};
+
 static void wl_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0u && win->wl_keyboard == NULL) {
@@ -528,6 +700,15 @@ static void wl_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
         wl_pointer_destroy(win->wl_pointer);
         win->wl_pointer = NULL;
     }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) != 0u && win->wl_touch == NULL) {
+        win->wl_touch = wl_seat_get_touch(seat);
+        if (win->wl_touch != NULL) {
+            wl_touch_add_listener(win->wl_touch, &k_wl_touch_listener, win);
+        }
+    } else if ((caps & WL_SEAT_CAPABILITY_TOUCH) == 0u && win->wl_touch != NULL) {
+        wl_touch_destroy(win->wl_touch);
+        win->wl_touch = NULL;
+    }
 }
 
 static const struct wl_seat_listener k_wl_seat_listener = {
@@ -541,12 +722,17 @@ static void wl_reg_global(
     const char *interface,
     uint32_t version
 ) {
-    (void)version;
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)data;
     if (strcmp(interface, wl_compositor_interface.name) == 0 && win->wl_compositor == NULL) {
         win->wl_compositor = wl_registry_bind(reg, id, &wl_compositor_interface, 1u);
+    } else if (strcmp(interface, jonlib_xdg_wm_base_interface.name) == 0 && win->xdg_wm_base == NULL) {
+        win->xdg_wm_base = wl_registry_bind(reg, id, &jonlib_xdg_wm_base_interface, 1u);
+        if (win->xdg_wm_base != NULL) {
+            (void)jonlib_xdg_wm_base_add_listener(win->xdg_wm_base, &k_xdg_wm_base_listener, win);
+        }
     } else if (strcmp(interface, wl_seat_interface.name) == 0 && win->wl_seat == NULL) {
-        win->wl_seat = wl_registry_bind(reg, id, &wl_seat_interface, 1u);
+        uint32_t seat_ver = version < 5u ? version : 5u;
+        win->wl_seat = wl_registry_bind(reg, id, &wl_seat_interface, seat_ver);
         if (win->wl_seat != NULL) {
             wl_seat_add_listener(win->wl_seat, &k_wl_seat_listener, win);
         }
@@ -563,6 +749,15 @@ static const struct wl_registry_listener k_wl_reg_listener = {
 };
 
 static void wl_cleanup(JonlibLinuxWindow *win) {
+#if JONLIB_HAVE_XKB
+    if (win->xkb_state != NULL) { xkb_state_unref(win->xkb_state); win->xkb_state = NULL; }
+    if (win->xkb_keymap != NULL) { xkb_keymap_unref(win->xkb_keymap); win->xkb_keymap = NULL; }
+    if (win->xkb_ctx != NULL) { xkb_context_unref(win->xkb_ctx); win->xkb_ctx = NULL; }
+#endif
+    if (win->xdg_toplevel != NULL) { jonlib_xdg_toplevel_destroy(win->xdg_toplevel); win->xdg_toplevel = NULL; }
+    if (win->xdg_surface != NULL) { jonlib_xdg_surface_destroy(win->xdg_surface); win->xdg_surface = NULL; }
+    if (win->xdg_wm_base != NULL) { jonlib_xdg_wm_base_destroy(win->xdg_wm_base); win->xdg_wm_base = NULL; }
+    if (win->wl_touch != NULL) { wl_touch_destroy(win->wl_touch); win->wl_touch = NULL; }
     if (win->wl_keyboard != NULL) { wl_keyboard_destroy(win->wl_keyboard); win->wl_keyboard = NULL; }
     if (win->wl_pointer != NULL) { wl_pointer_destroy(win->wl_pointer); win->wl_pointer = NULL; }
     if (win->wl_seat != NULL) { wl_seat_destroy(win->wl_seat); win->wl_seat = NULL; }
@@ -572,10 +767,11 @@ static void wl_cleanup(JonlibLinuxWindow *win) {
     if (win->wl_display != NULL) { wl_display_disconnect(win->wl_display); win->wl_display = NULL; }
 }
 
-static int try_init_wayland(JonlibLinuxWindow *win) {
+static int try_init_wayland(JonlibLinuxWindow *win, const char *title) {
     if (!linux_non_empty_env("WAYLAND_DISPLAY")) {
         return 0;
     }
+    jonlib_xdg_init_types();
     win->wl_display = wl_display_connect(NULL);
     if (win->wl_display == NULL) {
         return 0;
@@ -594,6 +790,20 @@ static int try_init_wayland(JonlibLinuxWindow *win) {
     if (win->wl_surface == NULL) {
         wl_cleanup(win);
         return 0;
+    }
+    if (win->xdg_wm_base != NULL) {
+        win->xdg_surface = jonlib_xdg_wm_base_get_xdg_surface(win->xdg_wm_base, win->wl_surface);
+        if (win->xdg_surface != NULL) {
+            (void)jonlib_xdg_surface_add_listener(win->xdg_surface, &k_xdg_surface_listener, win);
+            win->xdg_toplevel = jonlib_xdg_surface_get_toplevel(win->xdg_surface);
+            if (win->xdg_toplevel != NULL) {
+                (void)jonlib_xdg_toplevel_add_listener(win->xdg_toplevel, &k_xdg_toplevel_listener, win);
+                jonlib_xdg_toplevel_set_title(win->xdg_toplevel, title != NULL ? title : "jonlib");
+                jonlib_xdg_toplevel_set_app_id(win->xdg_toplevel, "jonlib");
+            }
+            wl_surface_commit(win->wl_surface);
+            (void)wl_display_roundtrip(win->wl_display);
+        }
     }
     win->backend = JONLIB_BACKEND_WAYLAND;
     return 1;
@@ -2813,7 +3023,7 @@ uint64_t jonlib_linux_window_create(const char *title, uint32_t w, uint32_t h) {
 #endif
 
 #if JONLIB_HAVE_WAYLAND
-    (void)try_init_wayland(win);
+    (void)try_init_wayland(win, title);
 #endif
 #if JONLIB_HAVE_X11
     if (win->backend == JONLIB_BACKEND_HEADLESS) {

@@ -18,7 +18,7 @@ jobs:
             libwayland-dev libx11-dev libxkbcommon-dev \
             libvulkan-dev libshaderc-dev mesa-vulkan-drivers \
             libpulse-dev libasound2-dev \
-            xvfb \
+            xvfb weston \
             clang lld
 
       - name: Install Blood 0.0.22
@@ -49,6 +49,19 @@ jobs:
           blood test
           LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_linux/
           xvfb-run -a blood test pkg/jonlib_linux/ -k 'M9 Linux X11 Vulkan swapchain'
+          WL_RT=$(mktemp -d)
+          XDG_RUNTIME_DIR="$WL_RT" weston --backend=headless --socket=jonlib-wl --width=320 --height=240 >"$WL_RT/weston.log" 2>&1 &
+          WL_PID=$!
+          trap 'kill "$WL_PID" 2>/dev/null || true; rm -rf "$WL_RT"' EXIT
+          for _w in $(seq 1 50); do
+            [ -S "$WL_RT/jonlib-wl" ] && break
+            sleep 0.1
+          done
+          XDG_RUNTIME_DIR="$WL_RT" WAYLAND_DISPLAY=jonlib-wl blood test pkg/jonlib_linux/ -k 'M12 Linux Wayland xdg-shell'
+          kill "$WL_PID" 2>/dev/null || true
+          wait "$WL_PID" 2>/dev/null || true
+          rm -rf "$WL_RT"
+          trap - EXIT
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
 
@@ -105,6 +118,12 @@ jobs:
           blood build star_runner.main --dev
           blood build showcase.main --dev
           blood build nebula_drift.main --dev
+
+      - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib
+        run: |
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -std=c23 -fobjc-arc -Wall -Wextra -Werror -fsyntax-only -I pkg/jonlib_ios/ios pkg/jonlib_ios/ios/jonlib_ios.m
+          blood build jonlib_ios.root --target ios-arm64 --emit staticlib --emit-header /tmp/jonlib_ios.h -o /tmp/libjonlib_ios.a
+          rm -f /tmp/libjonlib_ios.a /tmp/jonlib_ios.h
 
   windows:
     runs-on: windows-2022
