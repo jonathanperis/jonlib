@@ -38,7 +38,7 @@ assert.notEqual(sum1, sumTick1, "Rotating 3D cube must change frame checksum");
 e.blood_free(pFb1, fbBytes);
 e.blood_free(pFb2, fbBytes);
 
-// 2. Mix stereo f32 sine wave.
+// 2. Mix stereo f32 sine wave (plus phase-continuous variant).
 const floats = 512;
 const pcmBytes = floats * 4;
 const pPcm = e.blood_alloc(pcmBytes, 16) >>> 0;
@@ -49,6 +49,14 @@ const pcm = new Float32Array(e.memory.buffer, pPcm, floats);
 let peak = 0;
 for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
 assert.ok(peak > 0.2, `Expected peak > 0.2, got ${peak}`);
+const ph1 = e.jonlib_web_mix_sine_stereo_phase(48000, 440.0, 0.0, pPcm, floats);
+const endSample = new Float32Array(e.memory.buffer, pPcm, floats)[floats - 2];
+const ph2 = e.jonlib_web_mix_sine_stereo_phase(48000, 440.0, ph1, pPcm, floats);
+const nextSample = new Float32Array(e.memory.buffer, pPcm, floats)[0];
+const expectedStep = Math.sin((256 * 2 * Math.PI * 440.0) / 48000.0) * 0.3535534;
+assert.ok(Math.abs(nextSample - expectedStep) < 1e-4, `phase discontinuity: got ${nextSample}, expected ${expectedStep}`);
+assert.ok(Math.abs(nextSample - endSample) < 0.03, `jump across chunk boundary: ${endSample} -> ${nextSample}`);
+assert.ok(Number.isFinite(ph2) && ph2 >= 0 && ph2 < 6.2831854);
 e.blood_free(pPcm, pcmBytes);
 
 // 3. Measure ASCII text.
@@ -204,6 +212,14 @@ if (nebulaPath) {
   let apeak = 0;
   for (let i = 0; i < af.length; i++) apeak = Math.max(apeak, Math.abs(af[i]));
   assert.ok(apeak > 0.01, `nebula audio peak too low: ${apeak}`);
+  // Edge case: tiny sample_rate (< 4) and max u32 audio_phase must never trap or emit NaN/Inf.
+  new Uint32Array(ne.memory.buffer, st.p, 16)[15] = 0xFFFFFFFF;
+  const edgeMixed = ne.nebula_web_mix_audio(st.p, 1, apcm.p, 256 * 2) >>> 0;
+  assert.equal(edgeMixed, 256, `expected 256 frames for edge nebula audio, got ${edgeMixed}`);
+  const afEdge = new Float32Array(ne.memory.buffer, apcm.p, 256 * 2);
+  for (let i = 0; i < afEdge.length; i++) assert.ok(Number.isFinite(afEdge[i]), `non-finite nebula audio at ${i}`);
+  const wrappedPhase = new Uint32Array(ne.memory.buffer, st.p, 16)[15];
+  assert.ok(wrappedPhase < 32000, `expected wrapped audio_phase < 32000, got ${wrappedPhase}`);
   for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, nsd3, nd3x, ninstb, nd2x, nrtd, npfx, nenv, nsky, nehdr, apcm]) ne.blood_free(b.p, b.n);
   console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)})`);
 }

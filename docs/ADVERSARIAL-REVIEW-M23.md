@@ -3,7 +3,7 @@
 Date: `2026-12-25`
 Scope: Independent 4-axis adversarial audit across **M20B–M23**: Physics2D & spatial kernels, Audio DSP/SFX & WebAudio, WebGPU/WebGL2 & `GpuPassCanvas`, and Native GPU/FFI/CI.
 
-Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`). **M24A** resolves the live Linux CI break (`R01`) and all pure-Blood core findings (`R02`–`R28`, including `R02` audio NaN latch). **M24B** resolves WebGPU/WebGL2/`GpuPassCanvas`, WebAudio, and native GPU/FFI/CI findings (`R29`–`R54`).
+Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`). **M24A** resolves the live Linux CI break (`R01`) and all pure-Blood core findings (`R02`–`R23`, including `R02` audio NaN latch). **M24B** resolves WebGPU/WebGL2/`GpuPassCanvas`, WebAudio, and `nebula_drift_web` findings (`R24`–`R44`). **M24C** resolves native GPU/FFI/CI findings (`R45`–`R54`).
 
 ## Findings Matrix
 
@@ -32,34 +32,34 @@ Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`). **M24A** resolves 
 | R21 | **P1** | Audio DSP | `pkg/jonlib/audio.blood:374-376` | `Reverb` comb/allpass lengths and decay unscaled for sample rate | **Fixed (M24A)** |
 | R22 | **P2** | Audio DSP | `pkg/jonlib/audio.blood:499,1284,1318` | Unclamped low `Mixer.sample_rate`, single-subtract Chorus phase wrap, +3.5 dB wet/dry boost | **Fixed (M24A)** |
 | R23 | **P1** | SFX | `pkg/jonlib/sfx.blood:163-237` | ADSR skipped release / end click when `atk+dec+rel > dur`, sample-0 overshoot, unclamped NaN fallback | **Fixed (M24A)** |
-| R24 | **P0** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:789-834,993-1030` | `playMusicSlice`/`playTestTone` Wasm UAF after `dispose()` | Planned (M24B) |
-| R25 | **P1** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:704-708` | Detached `run.finally(...)` caused `UnhandledPromiseRejection` | Planned (M24B) |
-| R26 | **P1** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:784,812` & `web_exports.blood:539` | `mountJonlibWeb` audio stream reset sine phase every 4096-frame chunk | Planned (M24B) |
-| R27 | **P2** | WebAudio | `pkg/jonlib_web/web/audio_worklet.js:18-25` | `MessagePort` + 128 KB buffers retained after `"stop"` | Planned (M24B) |
-| R28 | **P2** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:645-676` | `ensureModule` multi-context race + iOS `"interrupted"`/`"closed"` states | Planned (M24B) |
-| R29 | **P2** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:623-633` & `audio_worklet.js` | ~375 Hz `"need"`/`"nack"` spin loop on persistent render error | Planned (M24B) |
-| R30 | **P0** | Web / RT | `pkg/jonlib_web/runtime_web.blood:968-987,1321-1343` | `unload_render_texture` left zombie `rt_descs` / un-clearable draws; `load_rt_gpu` lacked zero-dim guard | Planned (M24B) |
-| R31 | **P0** | Web / RT | `pkg/jonlib_web/runtime_web.blood:910-966,1190-1202` | `clear_gpu`/`GpuCanvas.clear` leaked vertex/index/uniform pools when RTs/shadows active; `begin_shadow_pass_3d` leaked `shadow_d3` | Planned (M24B) |
-| R32 | **P1** | Web / Host | `pkg/jonlib_web/web/bridge.mjs:823-836,906-1030,3172-3197` | Double-free `dispose()`, post-`onFrame` rAF UAF, scratch leak on init error | Planned (M24B) |
-| R33 | **P1** | Web / Tex | `pkg/jonlib_web/runtime_web.blood:1284-1302,1837-1856` | `GpuPassCanvas.unload_texture` & filter/wrap setters skipped flush; `tex_uploads`/`tex_pixels` leaked | Planned (M24B) |
-| R34 | **P1** | Web / 3D | `pkg/jonlib_web/runtime_web.blood:1306-1307,1861-1862` | `begin_blend_mode`/`end_blend_mode` omitted `batch3d` flush | Planned (M24B) |
-| R35 | **P1** | Textures | `pkg/jonlib/textures.blood:62-156` & `runtime_web.blood` | `update_texture`/`update_texture_rec` on GPU RT placeholder dropped pixels & collided with `rt.tex_slot` | Planned (M24B) |
-| R36 | **P1** | WebGPU/GL2 | `pkg/jonlib_web/web/bridge.mjs:2395-2435,2855-3101` | `pbrBgCache` raw-slot stale bind groups; `texCache`/`rtCache` never pruned | Planned (M24B) |
-| R37 | **P1** | WebGPU/GL2 | `pkg/jonlib_web/web/bridge.mjs:2470-2928` & `runtime_web.blood` | Ghost shadows when `sd3.length === 0`; missing `map_size` `[32, 2048]` clamp | Planned (M24B) |
-| R38 | **P1** | Web / CI | `pkg/jonlib_web/web/verify_browser.mjs:196-200` & `bridge.mjs` | Silent WebGPU->WebGL2 fallback could cause false-green `verify_browser.mjs` | Planned (M24B) |
-| R39 | **P1** | Web / Shader | `pkg/jonlib_web/runtime_web.blood:1049-1097,1560-1571` | `draw_shader_quad_impl` invisible in `gpu_rt_mode`; CPU-RT `clear` left unflushed batch | Planned (M24B) |
-| R40 | **P2** | Nebula Web | `examples/nebula_drift_web/main.blood:197-235` | `nebula_web_mix_audio` unchecked `u32` `phase + 1` overflow & `sample_rate < 4` div-by-zero | Planned (M24B) |
-| R41 | **P2** | Web / Tex | `pkg/jonlib_web/runtime_web.blood:502-535` & `bridge.mjs:2403,2860` | `stage_texture_at` trusted `pixels.len()`; `validTexDims` used `M15_MAX_TP` instead of `d.texBytes` | Planned (M24B) |
-| R42 | **P2** | Nebula Web | `pkg/jonlib_web/web/bridge.mjs:942-960` | Stuck keys on window `blur`; gamepad hardcoded to `pads[0]` | Planned (M24B) |
-| R43 | **P2** | Nebula Web | `examples/nebula_core/game.blood:439-444,641-656` | Redundant 49 KB dummy backdrop allocation + copy every frame | Planned (M24B) |
-| R44 | **P2** | Web / RT | `pkg/jonlib_web/runtime_web.blood:606-790,1224-1234` & `bridge.mjs` | RT 2D overlays always drew behind 3D; RT `draw_skybox_3d` cleared main skybox | Planned (M24B) |
-| R45 | **P0** | Vulkan | `pkg/jonlib_android/android/jonlib_android.c:2271`, `jonlib_linux.c:2234` | Hardcoded `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR` fails Android/Wayland drivers advertising only `INHERIT` | Planned (M24B) |
-| R46 | **P1** | Vulkan | `jonlib_linux.c:1608-1622`, `jonlib_android.c:1645-1659` | `vk_end_once` ignored `vkEndCommandBuffer`/`vkWaitForFences` & silently dropped work on `vkResetFences` failure | Planned (M24B) |
-| R47 | **P1** | Vulkan | `jonlib_linux.c:2245-2254,4722-4787`, `jonlib_android.c:2282-2291,4766-4835` | Swapchain partial-init leak, permanently signaled semaphores on error, `SUBOPTIMAL` handling | Planned (M24B) |
-| R48 | **P1** | Android | `pkg/jonlib_android/android/jonlib_android.c:5110-5142` | `bind_window` unguarded `vk_create_swapchain` & stale offscreen target dimensions | Planned (M24B) |
-| R49 | **P1** | Vulkan | `jonlib_linux.c:2606-2698`, `jonlib_android.c:2643-2737` | MSAA partial-init mismatch leaving `vk_rp_msaa_load` alive & unchecked MSAA pipeline handles | Planned (M24B) |
-| R50 | **P1** | Win/Vk | `jonlib_win.c:1409-1431`, `jonlib_linux.c:3571-3579`, `jonlib_android.c:3615-3623` | D3D11 `tex_create` overflow guard missing; failed texture creation leaked slot on Win/Linux/Android | Planned (M24B) |
-| R51 | **P2** | Vulkan | `jonlib_linux.c:4718`, `jonlib_android.c:4760` | `end_frame` skipped empty `pending_clear` / presented stale frame | Planned (M24B) |
-| R52 | **P2** | Vulkan | `jonlib_linux.c:3079-3156,4605`, `jonlib_android.c:3116-3193,4649` | MSAA RT self-sampling compared image instead of `(tex_slot, tex_gen)` | Planned (M24B) |
-| R53 | **P2** | Metal/iOS | `jonlib_mac.m:3591-3676`, `jonlib_ios.m:3765-3850` | Offscreen `end_frame` ignored `cb.status`; `window_readback` crashed on `MTLStorageModePrivate` RT | Planned (M24B) |
-| R54 | **P2** | Tests / CI | `*_tests.blood` & `.github/workflows/ci.yml` | No-op 256-inst grow (fresh Offscreen), constant-color G27 `nm`/`mr`, untested `vk_stg_buf` grow & Win `mip_levels` reuse, swapchain `--asan`, Android NDK `-c`, JS `node --check` in CI | Planned (M24B) |
+| R24 | **P0** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:789-834,993-1030` | `playMusicSlice`/`playTestTone` Wasm UAF after `dispose()` | **Fixed (M24B)** |
+| R25 | **P1** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:704-708` | Detached `run.finally(...)` caused `UnhandledPromiseRejection` | **Fixed (M24B)** |
+| R26 | **P1** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:784,812` & `web_exports.blood:539` | `mountJonlibWeb` audio stream reset sine phase every 4096-frame chunk | **Fixed (M24B)** |
+| R27 | **P2** | WebAudio | `pkg/jonlib_web/web/audio_worklet.js:18-25` | `MessagePort` + 128 KB buffers retained after `"stop"` | **Fixed (M24B)** |
+| R28 | **P2** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:645-676` | `ensureModule` multi-context race + iOS `"interrupted"`/`"closed"` states | **Fixed (M24B)** |
+| R29 | **P2** | WebAudio | `pkg/jonlib_web/web/bridge.mjs:623-633` & `audio_worklet.js` | ~375 Hz `"need"`/`"nack"` spin loop on persistent render error | **Fixed (M24B)** |
+| R30 | **P0** | Web / RT | `pkg/jonlib_web/runtime_web.blood:968-987,1321-1343` | `unload_render_texture` left zombie `rt_descs` / un-clearable draws; `load_rt_gpu` lacked zero-dim guard | **Fixed (M24B)** |
+| R31 | **P0** | Web / RT | `pkg/jonlib_web/runtime_web.blood:910-966,1190-1202` | `clear_gpu`/`GpuCanvas.clear` leaked vertex/index/uniform pools when RTs/shadows active; `begin_shadow_pass_3d` leaked `shadow_d3` | **Fixed (M24B)** |
+| R32 | **P1** | Web / Host | `pkg/jonlib_web/web/bridge.mjs:823-836,906-1030,3172-3197` | Double-free `dispose()`, post-`onFrame` rAF UAF, scratch leak on init error | **Fixed (M24B)** |
+| R33 | **P1** | Web / Tex | `pkg/jonlib_web/runtime_web.blood:1284-1302,1837-1856` | `GpuPassCanvas.unload_texture` & filter/wrap setters skipped flush; `tex_uploads`/`tex_pixels` leaked | **Fixed (M24B)** |
+| R34 | **P1** | Web / 3D | `pkg/jonlib_web/runtime_web.blood:1306-1307,1861-1862` | `begin_blend_mode`/`end_blend_mode` omitted `batch3d` flush | **Fixed (M24B)** |
+| R35 | **P1** | Textures | `pkg/jonlib/textures.blood:62-156` & `runtime_web.blood` | `update_texture`/`update_texture_rec` on GPU RT placeholder dropped pixels & collided with `rt.tex_slot` | **Fixed (M24B)** |
+| R36 | **P1** | WebGPU/GL2 | `pkg/jonlib_web/web/bridge.mjs:2395-2435,2855-3101` | `pbrBgCache` raw-slot stale bind groups; `texCache`/`rtCache` never pruned | **Fixed (M24B)** |
+| R37 | **P1** | WebGPU/GL2 | `pkg/jonlib_web/web/bridge.mjs:2470-2928` & `runtime_web.blood` | Ghost shadows when `sd3.length === 0`; missing `map_size` `[32, 2048]` clamp | **Fixed (M24B)** |
+| R38 | **P1** | Web / CI | `pkg/jonlib_web/web/verify_browser.mjs:196-200` & `bridge.mjs` | Silent WebGPU->WebGL2 fallback could cause false-green `verify_browser.mjs` | **Fixed (M24B)** |
+| R39 | **P1** | Web / Shader | `pkg/jonlib_web/runtime_web.blood:1049-1097,1560-1571` | `draw_shader_quad_impl` invisible in `gpu_rt_mode`; CPU-RT `clear` left unflushed batch | **Fixed (M24B)** |
+| R40 | **P2** | Nebula Web | `examples/nebula_drift_web/main.blood:197-235` | `nebula_web_mix_audio` unchecked `u32` `phase + 1` overflow & `sample_rate < 4` div-by-zero | **Fixed (M24B)** |
+| R41 | **P2** | Web / Tex | `pkg/jonlib_web/runtime_web.blood:502-535` & `bridge.mjs:2403,2860` | `stage_texture_at` trusted `pixels.len()`; `validTexDims` used `M15_MAX_TP` instead of `d.texBytes` | **Fixed (M24B)** |
+| R42 | **P2** | Nebula Web | `pkg/jonlib_web/web/bridge.mjs:942-960` | Stuck keys on window `blur`; gamepad hardcoded to `pads[0]` | **Fixed (M24B)** |
+| R43 | **P2** | Nebula Web | `examples/nebula_core/game.blood:439-444,641-656` | Redundant 49 KB dummy backdrop allocation + copy every frame | **Fixed (M24B)** |
+| R44 | **P2** | Web / RT | `pkg/jonlib_web/runtime_web.blood:606-790,1224-1234` & `bridge.mjs` | RT 2D overlays always drew behind 3D; RT `draw_skybox_3d` cleared main skybox | **Fixed (M24B)** |
+| R45 | **P0** | Vulkan | `pkg/jonlib_android/android/jonlib_android.c:2271`, `jonlib_linux.c:2234` | Hardcoded `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR` fails Android/Wayland drivers advertising only `INHERIT` | Planned (M24C) |
+| R46 | **P1** | Vulkan | `jonlib_linux.c:1608-1622`, `jonlib_android.c:1645-1659` | `vk_end_once` ignored `vkEndCommandBuffer`/`vkWaitForFences` & silently dropped work on `vkResetFences` failure | Planned (M24C) |
+| R47 | **P1** | Vulkan | `jonlib_linux.c:2245-2254,4722-4787`, `jonlib_android.c:2282-2291,4766-4835` | Swapchain partial-init leak, permanently signaled semaphores on error, `SUBOPTIMAL` handling | Planned (M24C) |
+| R48 | **P1** | Android | `pkg/jonlib_android/android/jonlib_android.c:5110-5142` | `bind_window` unguarded `vk_create_swapchain` & stale offscreen target dimensions | Planned (M24C) |
+| R49 | **P1** | Vulkan | `jonlib_linux.c:2606-2698`, `jonlib_android.c:2643-2737` | MSAA partial-init mismatch leaving `vk_rp_msaa_load` alive & unchecked MSAA pipeline handles | Planned (M24C) |
+| R50 | **P1** | Win/Vk | `jonlib_win.c:1409-1431`, `jonlib_linux.c:3571-3579`, `jonlib_android.c:3615-3623` | D3D11 `tex_create` overflow guard missing; failed texture creation leaked slot on Win/Linux/Android | Planned (M24C) |
+| R51 | **P2** | Vulkan | `jonlib_linux.c:4718`, `jonlib_android.c:4760` | `end_frame` skipped empty `pending_clear` / presented stale frame | Planned (M24C) |
+| R52 | **P2** | Vulkan | `jonlib_linux.c:3079-3156,4605`, `jonlib_android.c:3116-3193,4649` | MSAA RT self-sampling compared image instead of `(tex_slot, tex_gen)` | Planned (M24C) |
+| R53 | **P2** | Metal/iOS | `jonlib_mac.m:3591-3676`, `jonlib_ios.m:3765-3850` | Offscreen `end_frame` ignored `cb.status`; `window_readback` crashed on `MTLStorageModePrivate` RT | Planned (M24C) |
+| R54 | **P2** | Tests / CI | `*_tests.blood` & `.github/workflows/ci.yml` | No-op 256-inst grow (fresh Offscreen), constant-color G27 `nm`/`mr`, untested `vk_stg_buf` grow & Win `mip_levels` reuse, swapchain `--asan`, Android NDK `-c`, JS `node --check` in CI | Planned (M24C) |

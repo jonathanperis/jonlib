@@ -22,6 +22,10 @@ class JonlibAudioProcessor extends AudioWorkletProcessor {
         this.queued = 0;
         this.needPending = false;
         this.stopped = true;
+        this.left = null;
+        this.right = null;
+        this.port.onmessage = null;
+        try { this.port.close(); } catch {}
         return;
       }
       if (msg.type === "clear") {
@@ -35,7 +39,7 @@ class JonlibAudioProcessor extends AudioWorkletProcessor {
         this.needPending = false;
         return;
       }
-      if (msg.type === "push" && msg.left && msg.right) {
+      if (msg.type === "push" && !this.stopped && this.left && this.right && msg.left && msg.right) {
         const l = msg.left;
         const r = msg.right;
         const count = Math.min(l.length, r.length, RING_FRAMES - this.queued);
@@ -53,7 +57,7 @@ class JonlibAudioProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs, outputs) {
-    if (this.stopped) return false;
+    if (this.stopped || !this.left || !this.right) return false;
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const outL = out[0];

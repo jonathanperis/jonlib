@@ -169,6 +169,10 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
     await new Promise((r) => setTimeout(r, 150));
   }
   if (!st || !st.ready) throw new Error(`${label}: timed out waiting for ready status`);
+  const expectedBackend = new URLSearchParams(query).get("backend");
+  if (expectedBackend && expectedBackend !== "auto" && st.backend !== expectedBackend) {
+    throw new Error(`${label}: expected backend=${expectedBackend}, got actual=${st.backend}`);
+  }
   if (sendKeys) {
     const beforeCam = st.camMode;
     const beforeDsp = st.dspPreset;

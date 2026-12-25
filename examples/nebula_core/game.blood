@@ -435,12 +435,17 @@ pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
     build_nebula_assets_base(bg_shader, jonlib.TextureId.NONE, has_shader)
 }
 
-/// Asset builder for targets like Wasm32 that use the compiled pure-Blood backdrop instead of `pkg/shader`.
-pub fn NebulaAssets.create_procedural() -> NebulaAssets needs { jonlib.Draw } {
-    let bg_tex = jonlib.load_texture_from_image(jonlib.gen_image_color(128u32, 96u32, jonlib.Rgba.rgb(10u8, 12u8, 28u8)))
+/// Asset builder seeding the procedural backdrop directly at `time` (zero redundant copy per frame).
+pub fn NebulaAssets.create_procedural_at(time: f32) -> NebulaAssets needs { jonlib.Draw } {
+    let bg_tex = jonlib.load_texture_from_image(render_nebula_backdrop_image(128u32, 96u32, time))
     jonlib.set_texture_filter(bg_tex, .Bilinear)
     jonlib.set_texture_wrap(bg_tex, .Clamp)
     build_nebula_assets_base(jonlib.ShaderId.NONE, bg_tex, false)
+}
+
+/// Asset builder for targets like Wasm32 that use the compiled pure-Blood backdrop instead of `pkg/shader`.
+pub fn NebulaAssets.create_procedural() -> NebulaAssets needs { jonlib.Draw } {
+    NebulaAssets.create_procedural_at(0.0f32)
 }
 
 pub fn NebulaAssets.destroy(move a: NebulaAssets) needs { jonlib.Draw } {
@@ -633,6 +638,23 @@ pub fn render_nebula_frame(
     jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
     if a.has_shader {
         jonlib.draw_shader(a.bg_shader, g.time, 1.0f32)
+    }
+    render_nebula_scene_and_hud(g, a, screen_w, screen_h)
+}
+
+/// Renders one complete frame using a pre-seeded `bg_tex` without re-rendering or copying it.
+pub fn render_nebula_frame_procedural_prebaked(
+    g: NebulaState,
+    a: NebulaAssets,
+    screen_w: u32,
+    screen_h: u32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    render_nebula_pip(g, a)
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    if !a.bg_tex.is_none() {
+        let src = jonlib.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
+        let dst = jonlib.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
+        jonlib.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
     }
     render_nebula_scene_and_hud(g, a, screen_w, screen_h)
 }

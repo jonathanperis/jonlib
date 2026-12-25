@@ -166,8 +166,8 @@ pub fn nebula_web_frame(
     state = pack_state(g, state.audio_phase, state.lp_l, state.lp_r)
 
     let ok = provide { jonlib_web.GpuPassCanvas(w, h) } {
-        let assets = nebula_core.NebulaAssets.create_procedural()
-        nebula_core.render_nebula_frame_procedural(g, assets, w, h)
+        let assets = nebula_core.NebulaAssets.create_procedural_at(g.time)
+        nebula_core.render_nebula_frame_procedural_prebaked(g, assets, w, h)
         let ok_base = jonlib_web.FrameControl.export_frame(
             mut out_v3, mut out_i3, mut out_d3, mut out_u3,
             mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
@@ -199,19 +199,22 @@ pub fn nebula_web_mix_audio(
     sample_rate: u32,
     mut out_pcm: [f32],
 ) -> u32 {
-    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let sr = if sample_rate == 0u32 { 48000u32 } else { std.num.clamp(sample_rate, 8000u32, 192000u32) }
     let frames = out_pcm.len() / 2u64
     if frames == 0u64 { return 0u32 }
-    let phase = state.audio_phase
-    let lp_l = state.lp_l
-    let lp_r = state.lp_r
+    let cycle = sr * 4u32
+    let phase = state.audio_phase % cycle
+    let lp_l = if std.f32.is_finite(state.lp_l) { state.lp_l } else { 0.0f32 }
+    let lp_r = if std.f32.is_finite(state.lp_r) { state.lp_r } else { 0.0f32 }
     let dsp = state.dsp_preset
     let alpha = std.f32.clamp(6.2831853f32 * 1100.0f32 / sr.to_f32(), 0.02f32, 0.95f32)
+    let bar_len = sr / 4u32
     for fi in 0..frames {
         let p = phase
         phase = phase + 1u32
+        if phase >= cycle { phase = 0u32 }
         let t = (p % sr).to_f32() / sr.to_f32()
-        let bar = (p / (sr / 4u32)) % 4u32
+        let bar = (p / bar_len) % 4u32
         let f_bass = match bar { 1u32 => 130.81f32, 2u32 => 146.83f32, 3u32 => 98.0f32, _ => 110.0f32 }
         let l0 = 0.14f32 * std.f32.sin(6.2831853f32 * f_bass * t) + 0.07f32 * std.f32.sin(6.2831853f32 * (f_bass * 3.0f32) * t)
         let r0 = 0.14f32 * std.f32.sin(6.2831853f32 * f_bass * t) + 0.07f32 * std.f32.sin(6.2831853f32 * (f_bass * 4.0f32) * t)

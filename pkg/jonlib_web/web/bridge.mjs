@@ -286,21 +286,27 @@ function validTexDims(tw, th, off, totalBytes) {
 }
 
 function allocScratch(e) {
-  const ptrs = {
-    v3: e.blood_alloc(MAX_V3 * 36, 16) >>> 0,
-    i3: e.blood_alloc(MAX_I3 * 4, 16) >>> 0,
-    c3: e.blood_alloc(MAX_C3 * 16, 16) >>> 0,
-    u3: e.blood_alloc(UNIFORMS_3D_BYTES, 16) >>> 0,
-    v2: e.blood_alloc(MAX_V2 * 20, 16) >>> 0,
-    i2: e.blood_alloc(MAX_I2 * 4, 16) >>> 0,
-    c2: e.blood_alloc(MAX_C2 * 16, 16) >>> 0,
-    tex: e.blood_alloc(TEX_BYTES, 16) >>> 0,
-    desc: e.blood_alloc(FRAME_DESC_BYTES, 16) >>> 0,
+  const allocated = [];
+  const must = (k, bytes) => {
+    const p = e.blood_alloc(bytes, 16) >>> 0;
+    if (!p) {
+      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+      throw new Error(`blood_alloc failed for ${k}`);
+    }
+    allocated.push({ p, bytes });
+    return p;
   };
-  for (const [k, p] of Object.entries(ptrs)) {
-    if (!p) throw new Error(`blood_alloc failed for ${k}`);
-  }
-  return ptrs;
+  return {
+    v3: must("v3", MAX_V3 * 36),
+    i3: must("i3", MAX_I3 * 4),
+    c3: must("c3", MAX_C3 * 16),
+    u3: must("u3", UNIFORMS_3D_BYTES),
+    v2: must("v2", MAX_V2 * 20),
+    i2: must("i2", MAX_I2 * 4),
+    c2: must("c2", MAX_C2 * 16),
+    tex: must("tex", TEX_BYTES),
+    desc: must("desc", FRAME_DESC_BYTES),
+  };
 }
 
 function freeScratch(e, p) {
@@ -612,49 +618,20 @@ function createCanvas2dBackend(canvas, width, height, e) {
 function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
   let node = null;
   let loadedCtx = null;
+  let loadingCtx = null;
   let loadPromise = null;
   let startPromise = null;
   let active = false;
   let disposed = false;
   let epoch = 0;
   let activeRate = 48000;
+  let consecutiveErrors = 0;
   const chunkFrames = 4096;
-
-  function pushChunk(sampleRate) {
-    if (!node || !active || disposed) return;
-    let interleaved = null;
-    try {
-      interleaved = renderInterleavedFn(chunkFrames, sampleRate);
-    } catch {
-      try { node.port.postMessage({ type: "nack" }); } catch {}
-      return;
-    }
-    if (!interleaved || interleaved.length < chunkFrames * 2) {
-      try { node.port.postMessage({ type: "nack" }); } catch {}
-      return;
-    }
-    const left = new Float32Array(chunkFrames);
-    const right = new Float32Array(chunkFrames);
-    for (let i = 0; i < chunkFrames; i++) {
-      left[i] = interleaved[i * 2];
-      right[i] = interleaved[i * 2 + 1];
-    }
-    node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
-  }
-
-  function ensureModule(ctx) {
-    if (loadedCtx === ctx) return Promise.resolve();
-    if (loadPromise && loadedCtx === null) return loadPromise;
-    loadPromise = ctx.audioWorklet
-      .addModule(new URL("./audio_worklet.js", import.meta.url).href)
-      .then(() => { loadedCtx = ctx; })
-      .finally(() => { loadPromise = null; });
-    return loadPromise;
-  }
 
   function stop(isDispose = false) {
     epoch += 1;
     active = false;
+    consecutiveErrors = 0;
     if (isDispose) disposed = true;
     startPromise = null;
     if (node) {
@@ -666,6 +643,50 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
     }
   }
 
+  function pushChunk(sampleRate) {
+    if (!node || !active || disposed) return;
+    let interleaved = null;
+    try {
+      interleaved = renderInterleavedFn(chunkFrames, sampleRate);
+    } catch {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 4) { stop(false); return; }
+      try { node.port.postMessage({ type: "nack" }); } catch {}
+      return;
+    }
+    if (!interleaved || interleaved.length < chunkFrames * 2) {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 4) { stop(false); return; }
+      try { node.port.postMessage({ type: "nack" }); } catch {}
+      return;
+    }
+    consecutiveErrors = 0;
+    const left = new Float32Array(chunkFrames);
+    const right = new Float32Array(chunkFrames);
+    for (let i = 0; i < chunkFrames; i++) {
+      left[i] = interleaved[i * 2];
+      right[i] = interleaved[i * 2 + 1];
+    }
+    node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
+  }
+
+  function ensureModule(ctx) {
+    if (loadedCtx === ctx) return Promise.resolve();
+    if (loadPromise && loadingCtx === ctx) return loadPromise;
+    loadingCtx = ctx;
+    const p = ctx.audioWorklet
+      .addModule(new URL("./audio_worklet.js", import.meta.url).href)
+      .then(() => { loadedCtx = ctx; })
+      .finally(() => {
+        if (loadPromise === p) {
+          loadPromise = null;
+          loadingCtx = null;
+        }
+      });
+    loadPromise = p;
+    return p;
+  }
+
   return {
     isStreaming: () => active,
     start(sampleRate = 48000) {
@@ -673,45 +694,49 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       if (active) return Promise.resolve(true);
       if (startPromise) return startPromise;
       const myEpoch = ++epoch;
-      const run = (async () => {
-        const ctx = getAudioCtx(sampleRate);
-        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-          await ctx.resume();
-        }
-        if (myEpoch !== epoch || disposed) return false;
-        if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") {
-          fallbackFn(Math.round(ctx.sampleRate || sampleRate));
-          return false;
-        }
-        await ensureModule(ctx);
-        if (myEpoch !== epoch || disposed) return false;
-        const created = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
-          numberOfInputs: 0,
-          numberOfOutputs: 1,
-          outputChannelCount: [2],
-        });
-        if (myEpoch !== epoch || disposed) {
-          try { created.port.postMessage({ type: "stop" }); } catch {}
-          try { created.disconnect(); } catch {}
-          return false;
-        }
-        node = created;
-        activeRate = Math.round(ctx.sampleRate || sampleRate);
-        active = true;
-        node.port.onmessage = (ev) => {
-          if (ev.data && ev.data.type === "need" && active && !disposed) {
-            pushChunk(activeRate);
+      consecutiveErrors = 0;
+      let run = null;
+      run = (async () => {
+        try {
+          const ctx = getAudioCtx(sampleRate);
+          if (!ctx || ctx.state === "closed") return false;
+          if ((ctx.state === "suspended" || ctx.state === "interrupted") && typeof ctx.resume === "function") {
+            await ctx.resume();
           }
-        };
-        node.connect(ctx.destination);
-        pushChunk(activeRate);
-        pushChunk(activeRate);
-        return true;
+          if (myEpoch !== epoch || disposed || ctx.state === "closed") return false;
+          if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") {
+            fallbackFn(Math.round(ctx.sampleRate || sampleRate));
+            return false;
+          }
+          await ensureModule(ctx);
+          if (myEpoch !== epoch || disposed || ctx.state === "closed") return false;
+          const created = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          if (myEpoch !== epoch || disposed || ctx.state === "closed") {
+            try { created.port.postMessage({ type: "stop" }); } catch {}
+            try { created.disconnect(); } catch {}
+            return false;
+          }
+          node = created;
+          activeRate = Math.round(ctx.sampleRate || sampleRate);
+          active = true;
+          node.port.onmessage = (ev) => {
+            if (ev.data && ev.data.type === "need" && active && !disposed) {
+              pushChunk(activeRate);
+            }
+          };
+          node.connect(ctx.destination);
+          pushChunk(activeRate);
+          pushChunk(activeRate);
+          return true;
+        } finally {
+          if (startPromise === run) startPromise = null;
+        }
       })();
       startPromise = run;
-      run.finally(() => {
-        if (startPromise === run) startPromise = null;
-      });
       return run;
     },
     stop,
@@ -736,19 +761,28 @@ export async function mountJonlibWeb({
   const scratch = allocScratch(e);
 
   let backend = null;
-  if (preferredBackend === "auto" || preferredBackend === "webgpu") {
-    backend = await createWebGpuBackend(canvas, width, height);
-  }
-  if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
-    backend = createWebGl2Backend(canvas, width, height);
-  }
-  if (!backend) {
-    backend = createCanvas2dBackend(canvas, width, height, e);
+  try {
+    if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+      backend = await createWebGpuBackend(canvas, width, height);
+      if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable");
+    }
+    if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
+      backend = createWebGl2Backend(canvas, width, height);
+      if (!backend && preferredBackend === "webgl2") throw new Error("WebGL2 requested but unavailable");
+    }
+    if (!backend && (preferredBackend === "auto" || preferredBackend === "canvas2d")) {
+      backend = createCanvas2dBackend(canvas, width, height, e);
+    }
+    if (!backend) throw new Error(`requested backend "${preferredBackend}" unavailable`);
+  } catch (err) {
+    freeScratch(e, scratch);
+    throw err;
   }
 
   const inputState = { keys: new Set(), mouseX: 0, mouseY: 0, mouseDown: false, gamepads: [] };
   const onKeyDown = (ev) => inputState.keys.add(ev.code);
   const onKeyUp = (ev) => inputState.keys.delete(ev.code);
+  const onBlur = () => { inputState.keys.clear(); inputState.mouseDown = false; };
   const onMouseMove = (ev) => {
     const r = canvas.getBoundingClientRect();
     inputState.mouseX = ev.clientX - r.left;
@@ -758,6 +792,7 @@ export async function mountJonlibWeb({
   const onMouseUp = () => { inputState.mouseDown = false; };
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
   canvas.addEventListener("mousemove", onMouseMove);
   canvas.addEventListener("mousedown", onMouseDown);
   window.addEventListener("mouseup", onMouseUp);
@@ -765,23 +800,32 @@ export async function mountJonlibWeb({
   let tick = 0;
   let rafId = 0;
   let audioCtx = null;
+  let disposed = false;
+  let tonePhase = 0;
 
   function renderFrame() {
+    if (disposed) return;
     if (typeof navigator.getGamepads === "function") {
       inputState.gamepads = Array.from(navigator.getGamepads()).filter(Boolean);
     }
     backend.render(e, scratch, tick >>> 0);
+    if (disposed) return;
     tick = (tick + 1) >>> 0;
     rafId = requestAnimationFrame(renderFrame);
   }
 
-  function mixTestToneInterleaved(frames = 4096, sampleRate = 48000, freqHz = 440) {
+  function mixTestToneInterleaved(frames = 4096, sampleRate = 48000, freqHz = 440, continuous = false) {
+    if (disposed) return null;
     const floats = frames * 2;
     const pcmBytes = floats * 4;
     const pcmPtr = e.blood_alloc(pcmBytes, 16) >>> 0;
     if (!pcmPtr) throw new Error("blood_alloc failed for PCM buffer");
     try {
-      e.jonlib_web_mix_sine_stereo(sampleRate, freqHz, pcmPtr, floats);
+      if (continuous && typeof e.jonlib_web_mix_sine_stereo_phase === "function") {
+        tonePhase = e.jonlib_web_mix_sine_stereo_phase(sampleRate, freqHz, tonePhase, pcmPtr, floats);
+      } else {
+        e.jonlib_web_mix_sine_stereo(sampleRate, freqHz, pcmPtr, floats);
+      }
       return new Float32Array(new Float32Array(e.memory.buffer, pcmPtr, floats));
     } finally {
       e.blood_free(pcmPtr, pcmBytes);
@@ -789,8 +833,10 @@ export async function mountJonlibWeb({
   }
 
   function playTestTone(freqHz = 440, sampleRate = 48000, frames = 4800) {
+    if (disposed) return;
     if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
-    const interleaved = mixTestToneInterleaved(frames, sampleRate, freqHz);
+    const interleaved = mixTestToneInterleaved(frames, sampleRate, freqHz, false);
+    if (!interleaved) return;
     const buf = audioCtx.createBuffer(2, frames, sampleRate);
     const left = buf.getChannelData(0);
     const right = buf.getChannelData(1);
@@ -809,7 +855,7 @@ export async function mountJonlibWeb({
       if (!audioCtx) audioCtx = new AudioContext({ sampleRate: sr });
       return audioCtx;
     },
-    (frames, sr) => mixTestToneInterleaved(frames, sr, 440),
+    (frames, sr) => mixTestToneInterleaved(frames, sr, 440, true),
     (sr) => playTestTone(440, sr, 4800),
   );
 
@@ -819,18 +865,21 @@ export async function mountJonlibWeb({
     input: inputState,
     playTestTone,
     startAudioStream: (sr = 48000) => audioStreamer.start(sr),
-    stopAudioStream: () => audioStreamer.stop(),
+    stopAudioStream: () => { tonePhase = 0; audioStreamer.stop(); },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       cancelAnimationFrame(rafId);
       audioStreamer.stop(true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       canvas.removeEventListener("mousemove", onMouseMove);
       canvas.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("mouseup", onMouseUp);
       backend.dispose();
       freeScratch(e, scratch);
-      if (audioCtx) audioCtx.close();
+      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
     },
   };
 }
@@ -842,17 +891,26 @@ export async function mountJonlibWeb({
 const NEB_INPUT_BYTES = 32;
 
 function allocNebulaScratch(e) {
+  const allocated = [];
   const must = (bytes) => {
     const p = e.blood_alloc(bytes, 16) >>> 0;
-    if (!p) throw new Error(`blood_alloc(${bytes}) failed`);
+    if (!p) {
+      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+      throw new Error(`blood_alloc(${bytes}) failed`);
+    }
+    allocated.push({ p, bytes });
     return { p, bytes };
   };
-  const stateBytes = e.nebula_web_state_bytes() >>> 0;
-  return {
-    state: must(stateBytes),
-    input: must(NEB_INPUT_BYTES),
-    ...allocM15Scratch(e),
-  };
+  try {
+    const stateBytes = e.nebula_web_state_bytes() >>> 0;
+    const state = must(stateBytes);
+    const input = must(NEB_INPUT_BYTES);
+    const m15 = allocM15Scratch(e);
+    return { state, input, ...m15 };
+  } catch (err) {
+    for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+    throw err;
+  }
 }
 
 function freeNebulaScratch(e, s) {
@@ -904,13 +962,20 @@ export async function mountNebulaWeb({
   e.nebula_web_init(42, s.state.p);
 
   let backend = null;
-  if (preferredBackend === "auto" || preferredBackend === "webgpu") {
-    backend = await createM15WebGpuBackend(canvas, width, height);
+  try {
+    if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+      backend = await createM15WebGpuBackend(canvas, width, height);
+      if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for nebula_drift_web");
+    }
+    if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
+      backend = createM15WebGl2Backend(canvas, width, height);
+      if (!backend && preferredBackend === "webgl2") throw new Error("WebGL2 requested but unavailable for nebula_drift_web");
+    }
+    if (!backend) throw new Error("neither WebGPU nor WebGL2 available for nebula_drift_web");
+  } catch (err) {
+    freeNebulaScratch(e, s);
+    throw err;
   }
-  if (!backend) {
-    backend = createM15WebGl2Backend(canvas, width, height);
-  }
-  if (!backend) throw new Error("neither WebGPU nor WebGL2 available for nebula_drift_web");
 
   let keyMask = 0;
   let pressedMask = 0;
@@ -939,24 +1004,32 @@ export async function mountNebulaWeb({
     const b = keyBit(ev.code);
     if (b) keyMask &= ~b;
   };
+  const onBlur = () => {
+    keyMask = 0;
+    pressedMask = 0;
+  };
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
 
   let lastTs = performance.now();
   let rafId = 0;
   let audioCtx = null;
   let getInputViews = null;
+  let disposed = false;
 
   function stepFrame(ts) {
+    if (disposed) return;
     const dt = Math.min(Math.max((ts - lastTs) / 1000, 0.004), 0.05);
     lastTs = ts;
     let gpX = 0, gpY = 0, gpBtns = 0;
     if (typeof navigator.getGamepads === "function") {
       const pads = navigator.getGamepads();
-      if (pads && pads[0]) {
-        gpX = Math.abs(pads[0].axes[0] || 0) > 0.15 ? pads[0].axes[0] : 0;
-        gpY = Math.abs(pads[0].axes[1] || 0) > 0.15 ? pads[0].axes[1] : 0;
-        if (pads[0].buttons[0] && pads[0].buttons[0].pressed) gpBtns |= 1;
+      const pad = pads ? Array.from(pads).find((p) => p && p.connected !== false) : null;
+      if (pad) {
+        gpX = Math.abs(pad.axes[0] || 0) > 0.15 ? pad.axes[0] : 0;
+        gpY = Math.abs(pad.axes[1] || 0) > 0.15 ? pad.axes[1] : 0;
+        if (pad.buttons[0] && pad.buttons[0].pressed) gpBtns |= 1;
       }
     }
     if (!getInputViews) getInputViews = makeMemViews(e.memory);
@@ -974,10 +1047,12 @@ export async function mountNebulaWeb({
       const out = backend.renderPrepared(e, s);
       if (out && onFrame) onFrame(out.d);
     }
+    if (disposed) return;
     rafId = requestAnimationFrame(stepFrame);
   }
 
   function mixMusicInterleaved(frames = 4096, sampleRate = 48000) {
+    if (disposed) return null;
     const floats = frames * 2;
     const pcmBytes = floats * 4;
     const ptr = e.blood_alloc(pcmBytes, 16) >>> 0;
@@ -991,6 +1066,7 @@ export async function mountNebulaWeb({
   }
 
   function playMusicSlice(frames = 24000, sampleRate = 48000) {
+    if (disposed) return;
     if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
     const pcm = mixMusicInterleaved(frames, sampleRate);
     if (!pcm) return;
@@ -1019,13 +1095,16 @@ export async function mountNebulaWeb({
     startAudioStream: (sr = 48000) => audioStreamer.start(sr),
     stopAudioStream: () => audioStreamer.stop(),
     dispose() {
+      if (disposed) return;
+      disposed = true;
       cancelAnimationFrame(rafId);
       audioStreamer.stop(true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       backend.dispose();
       freeNebulaScratch(e, s);
-      if (audioCtx) audioCtx.close();
+      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
     },
   };
 }
@@ -2021,9 +2100,14 @@ void main() {
 }`;
 
 function allocM15Scratch(e) {
+  const allocated = [];
   const must = (bytes) => {
     const p = e.blood_alloc(bytes, 16) >>> 0;
-    if (!p) throw new Error(`blood_alloc(${bytes}) failed`);
+    if (!p) {
+      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+      throw new Error(`blood_alloc(${bytes}) failed`);
+    }
+    allocated.push({ p, bytes });
     return { p, bytes };
   };
   return {
@@ -2327,7 +2411,9 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const whiteTex = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
   device.queue.writeTexture({ texture: whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
   const whiteView = whiteTex.createView();
-  const makeTexEntries = (view) => ({
+  let nextViewId = 1;
+  const makeTexEntries = (view, viewId = nextViewId++) => ({
+    viewId,
     view,
     bg3: device.createBindGroup({
       layout: bglTex3,
@@ -2348,7 +2434,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
     bg2NearRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNearRep }, { binding: 2, resource: view }] }),
     bg2LinRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLinRep }, { binding: 2, resource: view }] }),
   });
-  const whiteEnt = makeTexEntries(whiteView);
+  const whiteEnt = makeTexEntries(whiteView, 0);
   const u3Staging = new Uint8Array(M15_MAX_U3 * M15_U3_STRIDE);
   const vpStaging = new Float32Array(((1 + M15_MAX_RTD) * M15_VP_STRIDE) / 4);
   const pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
@@ -2360,7 +2446,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
   let getViews = null;
 
   const ensureShadow = (sz) => {
-    const clamped = sz > 2048 ? 2048 : sz;
+    const clamped = sz > 0 ? Math.max(32, Math.min(2048, sz)) : 0;
     if (clamped <= 0) {
       if (!envBg) {
         envBg = device.createBindGroup({ layout: bglEnv, entries: [{ binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }, { binding: 1, resource: dummyShadowView }] });
@@ -2393,6 +2479,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
       const pfxs = readM15PostFx(e.memory, s.pfx.p, ex.postfxCount);
 
       let invalidatePbr = false;
+      const seenTexSlots = new Set();
       const texMap = new Map();
       const tdBase = s.td.p >>> 2;
       for (let i = 0; i < d.texCount; i++) {
@@ -2400,7 +2487,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
-        if (!slot || !validTexDims(tw, th, off, M15_MAX_TP)) continue;
+        if (!slot || !validTexDims(tw, th, off, d.texBytes)) continue;
+        seenTexSlots.add(slot);
         let cached = texCache.get(slot);
         if (!cached || cached.w !== tw || cached.h !== th) {
           if (cached) cached.tex.destroy();
@@ -2412,11 +2500,20 @@ async function createM15WebGpuBackend(canvas, width, height) {
         device.queue.writeTexture({ texture: cached.tex }, mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4), { bytesPerRow: tw * 4 }, [tw, th]);
         texMap.set(slot, cached.ent);
       }
+      for (const [slot, cached] of texCache.entries()) {
+        if (!seenTexSlots.has(slot)) {
+          cached.tex.destroy();
+          texCache.delete(slot);
+          invalidatePbr = true;
+        }
+      }
 
+      const seenRtSlots = new Set();
       const rtMap = new Map();
       vpStaging[0] = width; vpStaging[1] = height;
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
+        seenRtSlots.add(rt.rtSlot);
         let cached = rtCache.get(rt.rtSlot);
         if (!cached || cached.w !== rt.width || cached.h !== rt.height || cached.texSlot !== rt.texSlot) {
           if (cached) { cached.colorTex.destroy(); cached.depthTex.destroy(); }
@@ -2431,6 +2528,14 @@ async function createM15WebGpuBackend(canvas, width, height) {
         if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.ent);
         const b = (rt.rtSlot * M15_VP_STRIDE) / 4;
         vpStaging[b] = rt.width; vpStaging[b + 1] = rt.height;
+      }
+      for (const [rtSlot, cached] of rtCache.entries()) {
+        if (!seenRtSlots.has(rtSlot)) {
+          cached.colorTex.destroy();
+          cached.depthTex.destroy();
+          rtCache.delete(rtSlot);
+          invalidatePbr = true;
+        }
       }
       if (invalidatePbr || pbrBgCache.size > 128) pbrBgCache.clear();
 
@@ -2466,8 +2571,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
       const activeShadowView = ensureShadow(ex.hasShadow ? ex.shadowMapSize : 0);
       const enc = device.createCommandEncoder();
 
-      // 1. Shadow depth pass (also clears fresh or empty shadow textures to avoid uninitialized reads).
-      if ((ex.hasShadow && ex.shadowMapSize > 0 && sd3.length > 0) || (shadowNeedsClear && activeShadowView === shadowView)) {
+      // 1. Shadow depth pass (also clears fresh or empty shadow textures to avoid stale/uninitialized reads).
+      if ((ex.hasShadow && ex.shadowMapSize > 0) || (shadowNeedsClear && activeShadowView === shadowView)) {
         const sp = enc.beginRenderPass({
           colorAttachments: [],
           depthStencilAttachment: { view: activeShadowView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
@@ -2548,20 +2653,20 @@ async function createM15WebGpuBackend(canvas, width, height) {
             const nSf = ns !== 0 ? ((item.texSlot >>> 18) & 3) : 0;
             const mSf = ms !== 0 ? ((item.texSlot >>> 20) & 3) : 0;
             const eSf = es !== 0 ? ((item.texSlot >>> 22) & 3) : 0;
-            const key = `${safeSlot}:${texSflags}:${ns}:${nSf}:${ms}:${mSf}:${es}:${eSf}`;
+            const nEnt = ns !== 0 ? (texMap.get(ns) || whiteEnt) : whiteEnt;
+            const mEnt = ms !== 0 ? (texMap.get(ms) || whiteEnt) : whiteEnt;
+            const eEnt = es !== 0 ? (texMap.get(es) || whiteEnt) : whiteEnt;
+            const key = `${ent.viewId}:${texSflags}:${nEnt.viewId}:${nSf}:${mEnt.viewId}:${mSf}:${eEnt.viewId}:${eSf}`;
             let cached = pbrBgCache.get(key);
             if (!cached) {
-              const nv = (ns !== 0 ? (texMap.get(ns) || whiteEnt) : whiteEnt).view;
-              const mv = (ms !== 0 ? (texMap.get(ms) || whiteEnt) : whiteEnt).view;
-              const ev = (es !== 0 ? (texMap.get(es) || whiteEnt) : whiteEnt).view;
               cached = device.createBindGroup({
                 layout: bglTex3,
                 entries: [
                   { binding: 0, resource: samplersByFlag[texSflags] },
                   { binding: 1, resource: ent.view },
-                  { binding: 2, resource: nv },
-                  { binding: 3, resource: mv },
-                  { binding: 4, resource: ev },
+                  { binding: 2, resource: nEnt.view },
+                  { binding: 3, resource: mEnt.view },
+                  { binding: 4, resource: eEnt.view },
                   { binding: 5, resource: samplersByFlag[nSf] },
                   { binding: 6, resource: samplersByFlag[mSf] },
                   { binding: 7, resource: samplersByFlag[eSf] },
@@ -2606,7 +2711,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes (separate color-only 2D/PostFX and depth-attached 3D).
+      // 2. Offscreen GPU RenderTexture2D passes (pre-3D 2D -> depth-attached 3D -> PostFX + overlay 2D).
       const rtPipes = getPipesForFormat("rgba8unorm");
       for (const rt of rtds) {
         const entry = rtMap.get(rt.rtSlot);
@@ -2614,7 +2719,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         const rp2 = enc.beginRenderPass({
           colorAttachments: [{ view: entry.colorView, clearValue: unpackClear(rt.clearRgba), loadOp: "clear", storeOp: "store" }],
         });
-        emit2dList(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, null);
+        emit2dList(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
         rp2.end();
         if (d3x.some((item) => item.targetRt === rt.rtSlot)) {
           const rp3 = enc.beginRenderPass({
@@ -2624,11 +2729,14 @@ async function createM15WebGpuBackend(canvas, width, height) {
           emit3dList(rp3, rtPipes, rt.rtSlot, false);
           rp3.end();
         }
-        if (pfxs.some((pf) => pf.targetRt === rt.rtSlot)) {
+        const hasRtPfx = pfxs.some((pf) => pf.targetRt === rt.rtSlot);
+        const hasRtOverlay2d = d2x.some((item) => ((item.flags >>> 8) & 255) === rt.rtSlot && (item.flags & 1) !== 0);
+        if (hasRtPfx || hasRtOverlay2d) {
           const rpp = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
           });
-          emitPfxList(rpp, rtPipes, rt.rtSlot);
+          if (hasRtPfx) emitPfxList(rpp, rtPipes, rt.rtSlot);
+          if (hasRtOverlay2d) emit2dList(rpp, rtPipes, rt.rtSlot, rt.width, rt.height, true);
           rpp.end();
         }
       }
@@ -2805,7 +2913,7 @@ function createM15WebGl2Backend(canvas, width, height) {
   let shadowTex = null;
   let shadowSize = 0;
   const ensureShadow = (sz) => {
-    const clamped = sz > 2048 ? 2048 : sz;
+    const clamped = sz > 1 ? Math.max(32, Math.min(2048, sz)) : 1;
     if (shadowTex && shadowSize === clamped) return;
     if (shadowTex) gl.deleteTexture(shadowTex);
     if (shadowFbo) gl.deleteFramebuffer(shadowFbo);
@@ -2850,6 +2958,7 @@ function createM15WebGl2Backend(canvas, width, height) {
       const envArr = mv.f32.subarray(s.env.p >>> 2, (s.env.p >>> 2) + 36);
       const skyArr = mv.f32.subarray(s.sky.p >>> 2, (s.sky.p >>> 2) + 20);
 
+      const seenTexSlots = new Set();
       const texMap = new Map();
       const tdBase = s.td.p >>> 2;
       for (let i = 0; i < d.texCount; i++) {
@@ -2857,7 +2966,8 @@ function createM15WebGl2Backend(canvas, width, height) {
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
-        if (!slot || !validTexDims(tw, th, off, M15_MAX_TP)) continue;
+        if (!slot || !validTexDims(tw, th, off, d.texBytes)) continue;
+        seenTexSlots.add(slot);
         const px = mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4);
         let cached = texCache.get(slot);
         if (!cached || cached.w !== tw || cached.h !== th) {
@@ -2869,6 +2979,12 @@ function createM15WebGl2Backend(canvas, width, height) {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, px);
         }
         texMap.set(slot, cached.tex);
+      }
+      for (const [slot, cached] of texCache.entries()) {
+        if (!seenTexSlots.has(slot)) {
+          gl.deleteTexture(cached.tex);
+          texCache.delete(slot);
+        }
       }
 
       const rtSelfTex = new Map();
@@ -2897,8 +3013,8 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, pfxVStaging.subarray(0, pfxs.length * 24));
       }
 
-      // 1. Shadow depth FBO pass.
-      if (ex.hasShadow && ex.shadowMapSize > 0 && sd3.length > 0) {
+      // 1. Shadow depth FBO pass (clears stale depth even when caster list is empty).
+      if (ex.hasShadow && ex.shadowMapSize > 0) {
         ensureShadow(ex.shadowMapSize);
         gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
         gl.viewport(0, 0, shadowSize, shadowSize);
@@ -3082,8 +3198,10 @@ function createM15WebGl2Backend(canvas, width, height) {
       };
 
       // 2. Offscreen GPU RenderTexture2D FBO passes (flipped Y so row 0 = screen y=0).
+      const seenRtSlots = new Set();
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
+        seenRtSlots.add(rt.rtSlot);
         let cached = rtCache.get(rt.rtSlot);
         if (!cached || cached.w !== rt.width || cached.h !== rt.height) {
           if (cached) { gl.deleteFramebuffer(cached.fbo); gl.deleteRenderbuffer(cached.depthRb); gl.deleteTexture(cached.colorTex); }
@@ -3105,10 +3223,19 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.disable(gl.SCISSOR_TEST);
         gl.clearColor(rc.r, rc.g, rc.b, rc.a);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, null);
+        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, false);
         emit3d(rt.rtSlot, -1.0, false);
         emitPfx(rt.rtSlot, rt.width, rt.height, -1.0);
+        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, true);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+      for (const [rtSlot, cached] of rtCache.entries()) {
+        if (!seenRtSlots.has(rtSlot)) {
+          gl.deleteFramebuffer(cached.fbo);
+          gl.deleteRenderbuffer(cached.depthRb);
+          gl.deleteTexture(cached.colorTex);
+          rtCache.delete(rtSlot);
+        }
       }
 
       // 3. Main canvas pass.
@@ -3169,19 +3296,29 @@ export async function mountM15Web({
   const s = allocM15Scratch(e);
 
   let backend = null;
-  if (preferredBackend === "auto" || preferredBackend === "webgpu") {
-    backend = await createM15WebGpuBackend(canvas, width, height);
+  try {
+    if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+      backend = await createM15WebGpuBackend(canvas, width, height);
+      if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for M15");
+    }
+    if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
+      backend = createM15WebGl2Backend(canvas, width, height);
+      if (!backend && preferredBackend === "webgl2") throw new Error("WebGL2 requested but unavailable for M15");
+    }
+    if (!backend) throw new Error("neither WebGPU nor WebGL2 available for M15");
+  } catch (err) {
+    freeM15Scratch(e, s);
+    throw err;
   }
-  if (!backend) {
-    backend = createM15WebGl2Backend(canvas, width, height);
-  }
-  if (!backend) throw new Error("neither WebGPU nor WebGL2 available for M15");
 
   let tick = 0;
   let rafId = 0;
+  let disposed = false;
   function stepFrame() {
+    if (disposed) return;
     const out = backend.render(e, s, tick >>> 0);
     if (out && onFrame) onFrame(out);
+    if (disposed) return;
     tick = (tick + 1) >>> 0;
     rafId = requestAnimationFrame(stepFrame);
   }
@@ -3190,6 +3327,8 @@ export async function mountM15Web({
   return {
     backend: backend.name,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       cancelAnimationFrame(rafId);
       backend.dispose();
       freeM15Scratch(e, s);

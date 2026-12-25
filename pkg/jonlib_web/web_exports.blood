@@ -553,6 +553,35 @@ pub fn jonlib_web_mix_sine_stereo(sample_rate: u32, freq_hz: f32, mut out_pcm: [
     frames
 }
 
+/// Phase-continuous variant of `jonlib_web_mix_sine_stereo` returning wrapped end phase in `[0, TAU)`.
+@export("jonlib_web_mix_sine_stereo_phase")
+pub fn jonlib_web_mix_sine_stereo_phase(sample_rate: u32, freq_hz: f32, start_phase: f32, mut out_pcm: [f32]) -> f32 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { std.num.clamp(sample_rate, 8000u32, 192000u32) }
+    let frames = out_pcm.len() / 2u64
+    let tau = 6.2831853f32
+    let phase: f32 = if std.f32.is_finite(start_phase) {
+        let wrapped = start_phase - std.f32.floor(start_phase / tau) * tau
+        if wrapped >= tau || wrapped < 0.0f32 { 0.0f32 } else { wrapped }
+    } else {
+        0.0f32
+    }
+    if frames == 0u64 { return phase }
+    let f = if std.f32.is_finite(freq_hz) && freq_hz > 0.0f32 { freq_hz } else { 440.0f32 }
+    let amp = 0.3535534f32
+    let step = tau * f / sr.to_f32()
+    for i in 0..frames {
+        let s = std.f32.sin(phase) * amp
+        let o = i * 2u64
+        out_pcm[o] = s
+        out_pcm[o + 1u64] = s
+        phase = phase + step
+        if phase >= tau {
+            phase = phase - std.f32.floor(phase / tau) * tau
+        }
+    }
+    if !std.f32.is_finite(phase) || phase >= tau || phase < 0.0f32 { 0.0f32 } else { phase }
+}
+
 /// Measures embedded 8x8 ASCII bitmap text width from raw UTF-8 bytes.
 @export("jonlib_web_measure_ascii")
 pub fn jonlib_web_measure_ascii(utf8: [u8], font_size: i32) -> i32 {

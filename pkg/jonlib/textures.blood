@@ -3,6 +3,7 @@ namespace jonlib
 priv struct TextureSlot {
     gen: u32
     alive: bool
+    placeholder: bool = false
     filter: TextureFilter = .Point
     wrap: TextureWrap = .Clamp
     img: Option<image.Image>
@@ -38,6 +39,7 @@ pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> Te
         let slot_i = idx.to_u64()
         let gen = m.slots[slot_i].gen
         m.slots[slot_i].alive = true
+        m.slots[slot_i].placeholder = false
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
         m.slots[slot_i].img = .Some(move img)
@@ -48,7 +50,7 @@ pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> Te
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     let mips: Vec<image.Image> = []
-    m.slots.push(TextureSlot { gen, alive: true, filter: .Point, wrap: .Clamp, img: .Some(move img), mipmaps: move mips })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Point, wrap: .Clamp, img: .Some(move img), mipmaps: move mips })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -66,6 +68,7 @@ pub fn TextureSlotMap.insert_placeholder(mut m: TextureSlotMap, width: u32, heig
         let slot_i = idx.to_u64()
         let gen = m.slots[slot_i].gen
         m.slots[slot_i].alive = true
+        m.slots[slot_i].placeholder = true
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
         m.slots[slot_i].img = .Some(move stub)
@@ -76,7 +79,7 @@ pub fn TextureSlotMap.insert_placeholder(mut m: TextureSlotMap, width: u32, heig
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     let mips: Vec<image.Image> = []
-    m.slots.push(TextureSlot { gen, alive: true, filter: .Point, wrap: .Clamp, img: .Some(move stub), mipmaps: move mips })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: true, filter: .Point, wrap: .Clamp, img: .Some(move stub), mipmaps: move mips })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -87,6 +90,7 @@ pub fn TextureSlotMap.remove(mut m: TextureSlotMap, id: TextureId) -> bool {
     if idx >= m.slots.len() { return false }
     if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return false }
     m.slots[idx].alive = false
+    m.slots[idx].placeholder = false
     m.slots[idx].img = .None
     m.slots[idx].mipmaps = []
     m.slots[idx].gen = next_texture_gen(m.slots[idx].gen)
@@ -102,6 +106,10 @@ pub fn TextureSlotMap.is_valid(m: TextureSlotMap, id: TextureId) -> bool {
     m.slots[idx].alive && m.slots[idx].gen == id.gen
 }
 
+pub fn TextureSlotMap.is_placeholder(m: TextureSlotMap, id: TextureId) -> bool {
+    m.is_valid(id) && m.slots[id.id.to_u64()].placeholder
+}
+
 pub fn TextureSlotMap.get_image(m: TextureSlotMap, id: TextureId) -> Option<image.Image> {
     if !m.is_valid(id) { return .None }
     m.slots[id.id.to_u64()].img.clone()
@@ -110,6 +118,7 @@ pub fn TextureSlotMap.get_image(m: TextureSlotMap, id: TextureId) -> Option<imag
 pub fn TextureSlotMap.update(mut m: TextureSlotMap, id: TextureId, img: image.Image) -> bool {
     if !m.is_valid(id) { return false }
     let idx = id.id.to_u64()
+    if m.slots[idx].placeholder { return false }
     if img.w != id.width || img.h != id.height { return false }
     if img.pixels.len() < img.w.to_u64() * img.h.to_u64() * 4u64 { return false }
     m.slots[idx].img = .Some(img.clone())
@@ -121,11 +130,12 @@ pub fn TextureSlotMap.update(mut m: TextureSlotMap, id: TextureId, img: image.Im
 
 pub fn TextureSlotMap.update_rec(mut m: TextureSlotMap, id: TextureId, rec: Rect, pixels: [u8]) -> bool {
     if !m.is_valid(id) || rec.w <= 0 || rec.h <= 0 || rec.x < 0 || rec.y < 0 { return false }
+    let idx = id.id.to_u64()
+    if m.slots[idx].placeholder { return false }
     if rec.x.to_u32() + rec.w.to_u32() > id.width || rec.y.to_u32() + rec.h.to_u32() > id.height { return false }
     let rw = rec.w.to_u64()
     let rh = rec.h.to_u64()
     if pixels.len() < rw * rh * 4u64 { return false }
-    let idx = id.id.to_u64()
     let prev_opt = std.mem.replace(mut m.slots[idx].img, .None)
     match prev_opt {
         .Some(img) => {
@@ -194,6 +204,7 @@ pub fn gen_image_mipmaps(img: view image.Image) -> Vec<image.Image> {
 pub fn TextureSlotMap.gen_mipmaps(mut m: TextureSlotMap, id: TextureId) -> bool {
     if !m.is_valid(id) { return false }
     let idx = id.id.to_u64()
+    if m.slots[idx].placeholder { return false }
     let mips_opt: Option<Vec<image.Image>> = match m.slots[idx].img {
         .Some(ref_img) => .Some(gen_image_mipmaps(ref_img)),
         .None => .None,
