@@ -139,8 +139,12 @@ priv fn filter_code(f: jonlib.TextureFilter) -> u32 {
     }
 }
 
-priv fn live_linux_pbr_maps(handle: u64, vk_active: bool, maps: jonlib.PbrMaterialMaps) -> jonlib.PbrMaterialMaps needs { LinuxSys } {
-    if !vk_active || !maps.has_any() {
+priv fn is_vk_live(ctx: LinuxContext) -> bool needs { LinuxSys } {
+    ctx.vk_active && ctx.handle != 0u64 && LinuxSys.vk_is_active(ctx.handle) != 0
+}
+
+priv fn live_linux_pbr_maps(handle: u64, vk_live: bool, maps: jonlib.PbrMaterialMaps) -> jonlib.PbrMaterialMaps needs { LinuxSys } {
+    if !vk_live || !maps.has_any() {
         return maps.mask_flags(0u32)
     }
     let mask: u32 =
@@ -173,6 +177,12 @@ pub fn LinuxContext.begin_shadow_pass_3d(mut ctx: LinuxContext, config: jonlib.S
         return
     }
     ctx.flush()
+    if ctx.frame_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        return
+    }
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
     ctx.shadow_cfg = jonlib.ShadowConfig {
         light_vp: config.light_vp,
@@ -184,6 +194,13 @@ pub fn LinuxContext.begin_shadow_pass_3d(mut ctx: LinuxContext, config: jonlib.S
     ctx.shadow_active = true
     ctx.shadow_failed = false
     if ctx.vk_active {
+        if !is_vk_live(ctx) {
+            ctx.shadow_active = false
+            ctx.shadow_failed = true
+            ctx.shadow_cfg.enabled = false
+            ctx.frame_failed = true
+            return
+        }
         let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
         if LinuxSys.shadow_begin(ctx.handle, sz, env) == 0 {
             ctx.shadow_active = false
@@ -204,7 +221,7 @@ pub fn LinuxContext.end_shadow_pass_3d(mut ctx: LinuxContext) needs { LinuxSys }
     ctx.flush_3d()
     ctx.shadow_active = false
     if ctx.vk_active {
-        if LinuxSys.shadow_end(ctx.handle) == 0 {
+        if !is_vk_live(ctx) || LinuxSys.shadow_end(ctx.handle) == 0 {
             ctx.shadow_cfg.enabled = false
             LinuxSys.shadow_clear(ctx.handle)
         }
@@ -225,7 +242,7 @@ pub fn LinuxContext.set_ibl_3d(mut ctx: LinuxContext, sky: jonlib.Skybox3D) need
     ctx.flush_3d()
     ctx.skybox = sky
     ctx.has_ibl = sky.ibl_strength > 0.0f32
-    if ctx.vk_active {
+    if is_vk_live(ctx) {
         let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
         LinuxSys.set_env_3d(ctx.handle, env)
     }
@@ -234,7 +251,7 @@ pub fn LinuxContext.set_ibl_3d(mut ctx: LinuxContext, sky: jonlib.Skybox3D) need
 pub fn LinuxContext.draw_skybox_3d(mut ctx: LinuxContext, sky: jonlib.Skybox3D) needs { LinuxSys } {
     if ctx.frame_failed || ctx.shadow_failed { return }
     ctx.flush_3d()
-    if !ctx.vk_active || ctx.handle == 0u64 { return }
+    if ctx.frame_failed || !is_vk_live(ctx) { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
     let sz = ctx.active_size()
     if sz.0 == 0u32 || sz.1 == 0u32 { return }
@@ -258,12 +275,13 @@ pub fn LinuxContext.draw_mesh_instanced_3d(
     instances: [jonlib.Instance3D],
     texture: jonlib.TextureId,
 ) needs { LinuxSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if !is_vk_live(ctx) || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
     ctx.flush_3d()
+    if ctx.frame_failed { return }
     ctx.v3_scratch.clear()
     for i in 0..mesh.vertices.len() {
         let v = mesh.vertices[i]
@@ -283,7 +301,7 @@ pub fn LinuxContext.draw_mesh_instanced_3d(
     let l1 = rig.lights[1u64]
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
-    let live_maps = live_linux_pbr_maps(ctx.handle, ctx.vk_active, ctx.batch3d.pbr_maps)
+    let live_maps = live_linux_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
     let u = LinuxUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
@@ -360,7 +378,11 @@ pub fn LinuxContext.clear(mut ctx: LinuxContext, c: jonlib.Rgba) needs { LinuxSy
     if ctx.handle == 0u64 { return }
     if ctx.frame_failed && (!ctx.offscreen || ctx.target_stack.len() > 0u64) { return }
     if ctx.vk_active {
-        ctx.frame_failed = LinuxSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
+        if !is_vk_live(ctx) {
+            ctx.frame_failed = true
+        } else {
+            ctx.frame_failed = LinuxSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
+        }
     } else {
         ctx.frame_failed = LinuxSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0
     }
@@ -401,7 +423,7 @@ pub fn LinuxContext.flush_3d(mut ctx: LinuxContext) needs { LinuxSys } {
     let l1 = rig.lights[1u64]
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
-    let live_maps = live_linux_pbr_maps(ctx.handle, ctx.vk_active, ctx.batch3d.pbr_maps)
+    let live_maps = live_linux_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
     let u = LinuxUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
@@ -659,13 +681,15 @@ pub fn LinuxContext.is_render_texture_valid(ctx: LinuxContext, rt: jonlib.Render
 pub fn LinuxContext.begin_texture_mode(mut ctx: LinuxContext, rt: jonlib.RenderTextureId) needs { LinuxSys } {
     if ctx.frame_failed { return }
     if ctx.vk_active {
-        if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
+        if !is_vk_live(ctx) || rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
         ctx.flush()
+        if ctx.frame_failed { return }
         if LinuxSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
             ctx.target_stack.push(rt)
         }
     } else if ctx.render_targets.is_valid(rt) && ctx.target_stack.len() < 4u64 {
         ctx.flush()
+        if ctx.frame_failed { return }
         ctx.target_stack.push(rt)
     }
 }
@@ -716,7 +740,7 @@ pub fn LinuxContext.active_size(ctx: LinuxContext) -> (u32, u32) {
 
 pub fn LinuxContext.load_shader_wgsl(mut ctx: LinuxContext, id: str, source: str) -> jonlib.ShaderId needs { LinuxSys } fails { jonlib.ShaderError } {
     let sid = ctx.shaders.load_wgsl(id, source)?
-    if ctx.vk_active {
+    if is_vk_live(ctx) {
         let glsl = try { ctx.shaders.emit_glsl450_source(sid)? } catch {
             err => {
                 let _ = ctx.shaders.remove(sid)
@@ -756,9 +780,10 @@ pub fn LinuxContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { LinuxSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_vk_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
+    if ctx.frame_failed { return }
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     match dst {
@@ -783,9 +808,10 @@ pub fn LinuxContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { LinuxSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_vk_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
+    if ctx.frame_failed { return }
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     if LinuxSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
@@ -800,7 +826,7 @@ pub fn LinuxContext.draw_postfx_impl(
     dst: jonlib.RectF,
     time: f32,
 ) needs { LinuxSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 { return }
+    if !is_vk_live(ctx) || ctx.frame_failed { return }
     let idx = pass.kind.code().to_u64()
     if idx >= jonlib.POSTFX_KIND_COUNT { return }
     let sid = ctx.postfx_cache[idx]
@@ -820,10 +846,22 @@ pub fn LinuxContext.draw_postfx_impl(
 
 pub fn LinuxContext.snapshot_image(mut ctx: LinuxContext) -> image.Image needs { LinuxSys } {
     if ctx.frame_failed {
+        ctx.batch.clear()
+        ctx.batch3d.clear()
+        while ctx.target_stack.len() > 0u64 {
+            if ctx.vk_active {
+                LinuxSys.rt_pop_discard(ctx.handle)
+            }
+            let _ = ctx.target_stack.try_pop()
+        }
         let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
         return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(n, 0u8) }
     }
     ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch.clear()
+        ctx.batch3d.clear()
+    }
     while ctx.target_stack.len() > 0u64 {
         if ctx.vk_active {
             if ctx.frame_failed {
@@ -836,7 +874,7 @@ pub fn LinuxContext.snapshot_image(mut ctx: LinuxContext) -> image.Image needs {
     }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
-    if ctx.handle != 0u64 && ctx.vk_active && !ctx.frame_failed {
+    if is_vk_live(ctx) && !ctx.frame_failed {
         if LinuxSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
             ctx.frame_failed = true
         }
@@ -904,6 +942,7 @@ pub service jonlib_linux.WindowControl {
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
     fn has_swapchain() -> bool
+    fn vulkan_is_active() -> bool
     fn last_frame_failed() -> bool
 }
 
@@ -995,7 +1034,7 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
             ctx.flush_3d()
             ctx.batch3d.set_material_maps(maps)
             if ctx.vk_active {
-                let live = live_linux_pbr_maps(ctx.handle, ctx.vk_active, maps)
+                let live = live_linux_pbr_maps(ctx.handle, is_vk_live(ctx), maps)
                 LinuxSys.set_material_maps(
                     ctx.handle,
                     live.normal_map.id, live.normal_map.gen,
@@ -1174,7 +1213,7 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
         }
     }
     fn vulkan_is_active() -> bool {
-        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && LinuxSys.vk_is_active(ctx.handle) != 0 }
+        Shared.with_mutex(state) { ctx => is_vk_live(ctx) }
     }
     fn last_frame_failed() -> bool {
         Shared.with_mutex(state) { ctx => ctx.frame_failed }
@@ -1249,7 +1288,7 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
             ctx.flush_3d()
             ctx.batch3d.set_material_maps(maps)
             if ctx.vk_active {
-                let live = live_linux_pbr_maps(ctx.handle, ctx.vk_active, maps)
+                let live = live_linux_pbr_maps(ctx.handle, is_vk_live(ctx), maps)
                 LinuxSys.set_material_maps(
                     ctx.handle,
                     live.normal_map.id, live.normal_map.gen,
@@ -1501,6 +1540,9 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
         Shared.with_mutex(state) { ctx =>
             ctx.handle != 0u64 && LinuxSys.has_swapchain(ctx.handle) != 0
         }
+    }
+    fn vulkan_is_active() -> bool {
+        Shared.with_mutex(state) { ctx => is_vk_live(ctx) }
     }
     fn last_frame_failed() -> bool {
         Shared.with_mutex(state) { ctx => ctx.frame_failed }

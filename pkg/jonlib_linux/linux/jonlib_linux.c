@@ -2281,7 +2281,11 @@ static int vk_flush_main_clear(JonlibLinuxWindow *win) {
 static int vk_resize_main_target(JonlibLinuxWindow *win, uint32_t w, uint32_t h) {
     if (!win->vk_ready || w == 0u || h == 0u) return 0;
     if (win->vk_color_w == w && win->vk_color_h == h && win->vk_fb != VK_NULL_HANDLE) return 1;
-    (void)vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     VkImage nc_img = VK_NULL_HANDLE, nd_img = VK_NULL_HANDLE;
     VkDeviceMemory nc_mem = VK_NULL_HANDLE, nd_mem = VK_NULL_HANDLE;
     VkImageView nc_view = VK_NULL_HANDLE, nd_view = VK_NULL_HANDLE;
@@ -2324,16 +2328,24 @@ static int vk_resize_main_target(JonlibLinuxWindow *win, uint32_t w, uint32_t h)
 }
 
 static int vk_recreate_sc_semaphores(JonlibLinuxWindow *win) {
-    if (win->vk_dev == VK_NULL_HANDLE) return 0;
-    (void)vkDeviceWaitIdle(win->vk_dev);
+    if (win->vk_dev == VK_NULL_HANDLE || win->vk_lost) return 0;
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     if (win->vk_sem_acq != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL); win->vk_sem_acq = VK_NULL_HANDLE; }
     if (win->vk_sem_done != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_done, NULL); win->vk_sem_done = VK_NULL_HANDLE; }
     VkSemaphoreCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq) != VK_SUCCESS) {
+    VkResult sr_acq = vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq);
+    if (sr_acq != VK_SUCCESS) {
+        if (sr_acq == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         win->vk_sem_acq = VK_NULL_HANDLE;
         return 0;
     }
-    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done) != VK_SUCCESS) {
+    VkResult sr_done = vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done);
+    if (sr_done != VK_SUCCESS) {
+        if (sr_done == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL);
         win->vk_sem_acq = VK_NULL_HANDLE;
         win->vk_sem_done = VK_NULL_HANDLE;
@@ -5220,6 +5232,7 @@ static void *linux_audio_worker(void *arg) {
 #if JONLIB_HAVE_PULSE
     int pa_has_written = 0;
     uint32_t idle_ticks = 0u;
+    uint32_t pa_nodata_streak = 0u;
     uint32_t last_lat_frames = 0u;
 #endif
     for (;;) {
@@ -5258,10 +5271,20 @@ static void *linux_audio_worker(void *arg) {
                     if (lat != (pa_usec_t)-1) {
                         uint64_t lf = ((uint64_t)lat * (uint64_t)ac->sample_rate) / 1000000ULL;
                         uint32_t lat_frames = (lf > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)lf;
+                        pa_nodata_streak = 0u;
                         last_lat_frames = lat_frames;
                         (void)pthread_mutex_lock(&ac->mu);
                         ac->pa_latency_frames = lat_frames;
                         (void)pthread_mutex_unlock(&ac->mu);
+                    } else {
+                        pa_nodata_streak += 1u;
+                        if (pa_nodata_streak >= 25u) {
+                            pa_nodata_streak = 0u;
+                            last_lat_frames = 0u;
+                            (void)pthread_mutex_lock(&ac->mu);
+                            ac->pa_latency_frames = 0u;
+                            (void)pthread_mutex_unlock(&ac->mu);
+                        }
                     }
                 }
             }
@@ -5284,6 +5307,7 @@ static void *linux_audio_worker(void *arg) {
             }
             pa_has_written = 1;
             idle_ticks = 0u;
+            pa_nodata_streak = 0u;
             int lat_err = 0;
             pa_usec_t lat = pa_simple_get_latency(ac->pa, &lat_err);
             if (lat == (pa_usec_t)-1 && lat_err != 0 && lat_err != PA_ERR_NODATA) {

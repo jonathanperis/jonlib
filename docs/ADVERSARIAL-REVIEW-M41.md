@@ -2,7 +2,7 @@
 
 Four-axis read-only audit covering `pkg/jonlib/lod.blood` (QEM mesh simplification & `LodGroup3D`), `pkg/jonlib/ragdoll.blood` + `PhysicsWorld3D.set_body_kind`, M41 tests/properties/benchmarks/CI/docs, and M40B native fixes (`4dfb86d`) across `pkg/jonlib_{mac,ios,linux,android,win}`.
 
-**Status:** `47/59` resolved in **M42A** (`L01`–`L15`, `G01`–`G14`, `T01`–`T18`); `12` native findings (`N01`–`N12`) queued for **M42B**.
+**Status:** `59/59` resolved across **M42A** (`L01`–`L15`, `G01`–`G14`, `T01`–`T18`, `47/59`) and **M42B** (`N01`–`N12`, `12/59`).
 
 ## Summary
 
@@ -125,7 +125,7 @@ Four-axis read-only audit covering `pkg/jonlib/lod.blood` (QEM mesh simplificati
 
 ---
 
-## 4. M40B Native & Audio Fixes (`N01`–`N12`)
+## 4. M40B Native & Audio Fixes (`N01`–`N12`) — *Resolved in M42B*
 
 - **`N01` [P1]** `pkg/jonlib_mac/renderer.blood:960-964`; `pkg/jonlib_ios/window_ios.blood:966-970`; `pkg/jonlib_linux/window_linux.blood:821-825`; `pkg/jonlib_android/window_android.blood:819-823`; `pkg/jonlib_win/window_win.blood:728-732` — `snapshot_image()` returns early on `ctx.frame_failed` without unwinding open RTs / `abort_frame` or clearing batches; Linux/Android/Win also skip clearing batches after `flush()` fails.
   - **Fix:** Clear batches and run `abort_frame`/RT-discard unwind on entry `if ctx.frame_failed`; clear batches on post-`flush()` failure on Linux/Android/Win.

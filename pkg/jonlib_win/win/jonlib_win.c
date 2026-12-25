@@ -777,6 +777,26 @@ static void win_push_event(JonlibWinCtx *c, uint32_t kind, uint32_t code, float 
     c->ev_count += 1u;
 }
 
+#ifndef DXGI_ERROR_DEVICE_REMOVED
+#define DXGI_ERROR_DEVICE_REMOVED ((HRESULT)0x887A0005L)
+#endif
+#ifndef DXGI_ERROR_DEVICE_HUNG
+#define DXGI_ERROR_DEVICE_HUNG ((HRESULT)0x887A0006L)
+#endif
+#ifndef DXGI_ERROR_DEVICE_RESET
+#define DXGI_ERROR_DEVICE_RESET ((HRESULT)0x887A0007L)
+#endif
+#ifndef DXGI_ERROR_DRIVER_INTERNAL_ERROR
+#define DXGI_ERROR_DRIVER_INTERNAL_ERROR ((HRESULT)0x887A0020L)
+#endif
+
+static int win_hr_device_lost(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED ||
+           hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG ||
+           hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
 static void win_release_targets(JonlibWinCtx *c) {
     if (c->dsv != NULL) { ID3D11DepthStencilView_Release(c->dsv); c->dsv = NULL; }
     if (c->depth_tex != NULL) { ID3D11Texture2D_Release(c->depth_tex); c->depth_tex = NULL; }
@@ -898,8 +918,11 @@ static LRESULT CALLBACK jonlib_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     if (c->swap != NULL && c->d3d_ready) {
                         ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
                         win_release_targets(c);
-                        if (SUCCEEDED(IDXGISwapChain_ResizeBuffers(c->swap, 0u, nw, nh, DXGI_FORMAT_UNKNOWN, 0u))) {
+                        HRESULT hr = IDXGISwapChain_ResizeBuffers(c->swap, 0u, nw, nh, DXGI_FORMAT_UNKNOWN, 0u);
+                        if (SUCCEEDED(hr)) {
                             (void)win_create_main_targets(c, nw, nh);
+                        } else if (win_hr_device_lost(hr)) {
+                            c->d3d_ready = 0;
                         }
                     }
                     win_push_event(c, JONLIB_WIN_EV_RESIZE, 0u, (float)nw, (float)nh);
@@ -1728,7 +1751,11 @@ int32_t jonlib_win_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) 
 int32_t jonlib_win_rt_end(uint64_t handle) {
     if (handle == 0u) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
-    if (!c->d3d_ready || c->rt_depth <= 0) return 0;
+    if (c->rt_depth <= 0) return 0;
+    if (!c->d3d_ready) {
+        c->rt_depth--;
+        return 0;
+    }
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
     int32_t rt_i = c->rt_stack[--c->rt_depth];
     JonlibWinRtSlot *rt = &c->rt[rt_i];
@@ -2118,8 +2145,14 @@ int32_t jonlib_win_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b,
     if (handle == 0u) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (c->d3d_ready && c->swap != NULL && c->rtv == NULL && c->width > 0u && c->height > 0u) {
-        if (FAILED(IDXGISwapChain_ResizeBuffers(c->swap, 0u, c->width, c->height, DXGI_FORMAT_UNKNOWN, 0u)) ||
-            !win_create_main_targets(c, c->width, c->height)) {
+        HRESULT hr = IDXGISwapChain_ResizeBuffers(c->swap, 0u, c->width, c->height, DXGI_FORMAT_UNKNOWN, 0u);
+        if (FAILED(hr)) {
+            if (win_hr_device_lost(hr)) {
+                c->d3d_ready = 0;
+            }
+            return 0;
+        }
+        if (!win_create_main_targets(c, c->width, c->height)) {
             return 0;
         }
     }
@@ -2339,20 +2372,13 @@ int32_t jonlib_win_submit_batch_3d_inst(
     return win_submit_common(c, 1, verts, vert_count * sizeof(JonlibWinVertex3D), (UINT)sizeof(JonlibWinVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
 }
 
-#ifndef DXGI_ERROR_DEVICE_REMOVED
-#define DXGI_ERROR_DEVICE_REMOVED ((HRESULT)0x887A0005L)
-#endif
-#ifndef DXGI_ERROR_DEVICE_RESET
-#define DXGI_ERROR_DEVICE_RESET ((HRESULT)0x887A0007L)
-#endif
-
 int32_t jonlib_win_end_frame(uint64_t handle) {
     if (handle == 0u) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
     if (c->swap != NULL) {
         HRESULT hr = IDXGISwapChain_Present(c->swap, 1u, 0u);
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        if (win_hr_device_lost(hr)) {
             c->d3d_ready = 0;
             return 0;
         }
@@ -2589,25 +2615,21 @@ int32_t jonlib_win_shader_draw(
     );
 }
 
-#ifndef AUDCLNT_E_DEVICE_INVALIDATED
-#define AUDCLNT_E_DEVICE_INVALIDATED ((HRESULT)0x88890004L)
-#endif
-#ifndef AUDCLNT_E_SERVICE_NOT_RUNNING
-#define AUDCLNT_E_SERVICE_NOT_RUNNING ((HRESULT)0x88890010L)
-#endif
-#ifndef AUDCLNT_E_RESOURCES_INVALIDATED
-#define AUDCLNT_E_RESOURCES_INVALIDATED ((HRESULT)0x88890026L)
-#endif
-
 #ifndef AUDCLNT_E_BUFFER_TOO_LARGE
 #define AUDCLNT_E_BUFFER_TOO_LARGE ((HRESULT)0x88890006L)
 #endif
 #ifndef AUDCLNT_E_BUFFER_OPERATION_PENDING
 #define AUDCLNT_E_BUFFER_OPERATION_PENDING ((HRESULT)0x8889000BL)
 #endif
+#ifndef AUDCLNT_E_BUFFER_ERROR
+#define AUDCLNT_E_BUFFER_ERROR ((HRESULT)0x88890018L)
+#endif
 
 static int win_wasapi_hr_fatal(HRESULT hr) {
-    return FAILED(hr) && hr != AUDCLNT_E_BUFFER_TOO_LARGE && hr != AUDCLNT_E_BUFFER_OPERATION_PENDING;
+    return FAILED(hr) &&
+           hr != AUDCLNT_E_BUFFER_TOO_LARGE &&
+           hr != AUDCLNT_E_BUFFER_OPERATION_PENDING &&
+           hr != AUDCLNT_E_BUFFER_ERROR;
 }
 
 uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {

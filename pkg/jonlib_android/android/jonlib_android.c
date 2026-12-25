@@ -2311,7 +2311,11 @@ static int vk_flush_main_clear(JonlibAndroidWindow *win) {
 static int vk_resize_main_target(JonlibAndroidWindow *win, uint32_t w, uint32_t h) {
     if (!win->vk_ready || w == 0u || h == 0u) return 0;
     if (win->vk_color_w == w && win->vk_color_h == h && win->vk_fb != VK_NULL_HANDLE) return 1;
-    (void)vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     VkImage nc_img = VK_NULL_HANDLE, nd_img = VK_NULL_HANDLE;
     VkDeviceMemory nc_mem = VK_NULL_HANDLE, nd_mem = VK_NULL_HANDLE;
     VkImageView nc_view = VK_NULL_HANDLE, nd_view = VK_NULL_HANDLE;
@@ -2354,16 +2358,24 @@ static int vk_resize_main_target(JonlibAndroidWindow *win, uint32_t w, uint32_t 
 }
 
 static int vk_recreate_sc_semaphores(JonlibAndroidWindow *win) {
-    if (win->vk_dev == VK_NULL_HANDLE) return 0;
-    (void)vkDeviceWaitIdle(win->vk_dev);
+    if (win->vk_dev == VK_NULL_HANDLE || win->vk_lost) return 0;
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     if (win->vk_sem_acq != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL); win->vk_sem_acq = VK_NULL_HANDLE; }
     if (win->vk_sem_done != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_done, NULL); win->vk_sem_done = VK_NULL_HANDLE; }
     VkSemaphoreCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq) != VK_SUCCESS) {
+    VkResult sr_acq = vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq);
+    if (sr_acq != VK_SUCCESS) {
+        if (sr_acq == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         win->vk_sem_acq = VK_NULL_HANDLE;
         return 0;
     }
-    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done) != VK_SUCCESS) {
+    VkResult sr_done = vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done);
+    if (sr_done != VK_SUCCESS) {
+        if (sr_done == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL);
         win->vk_sem_acq = VK_NULL_HANDLE;
         win->vk_sem_done = VK_NULL_HANDLE;
@@ -5549,13 +5561,17 @@ int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *nw) {
         }
         if (win->vk_ready && !win->vk_lost && win->vk_sc_enabled && win->vk_dev != VK_NULL_HANDLE && win->vk_phys != VK_NULL_HANDLE) {
             VkBool32 sup = VK_FALSE;
-            if (vkGetPhysicalDeviceSurfaceSupportKHR(win->vk_phys, win->vk_qfam, win->vk_surface, &sup) == VK_SUCCESS && sup == VK_TRUE) {
+            VkResult sup_r = vkGetPhysicalDeviceSurfaceSupportKHR(win->vk_phys, win->vk_qfam, win->vk_surface, &sup);
+            if (sup_r == VK_ERROR_DEVICE_LOST) {
+                win->vk_ready = 0;
+                win->vk_lost = 1;
+            } else if (sup_r == VK_SUCCESS && sup == VK_TRUE) {
                 (void)vk_create_swapchain(win);
             }
         }
 #endif
     }
-    return win->vk_surface != VK_NULL_HANDLE ? 1 : 0;
+    return (!win->vk_lost && win->vk_surface != VK_NULL_HANDLE) ? 1 : 0;
 #else
     return 0;
 #endif

@@ -173,6 +173,10 @@ pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
     ctx.clear_color = c
     if ctx.handle != 0u64 {
         if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
+        if ctx.frame_failed && ctx.offscreen && ctx.rt_depth == 0u32 {
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+        }
         MacSys.clear_2d(ctx.handle)
         let ok = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
         ctx.frame_failed = !ok
@@ -305,6 +309,7 @@ pub fn MacContext.is_render_texture_valid(ctx: MacContext, rt: jonlib.RenderText
 pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: jonlib.RenderTextureId) needs { MacSys } {
     if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
     ctx.flush()
+    if ctx.frame_failed { return }
     if MacSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
         ctx.rt_depth = ctx.rt_depth + 1u32
     }
@@ -384,6 +389,7 @@ pub fn MacContext.draw_shader_impl(
     if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
+    if ctx.frame_failed { return }
     let w = MacSys.width(ctx.handle)
     let h = MacSys.height(ctx.handle)
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
@@ -412,6 +418,7 @@ pub fn MacContext.draw_shader_texture_impl(
     if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
+    if ctx.frame_failed { return }
     let w = MacSys.width(ctx.handle)
     let h = MacSys.height(ctx.handle)
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
@@ -427,7 +434,7 @@ pub fn MacContext.draw_postfx_impl(
     dst: jonlib.RectF,
     time: f32,
 ) needs { MacSys } {
-    if ctx.handle == 0u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
     let idx = pass.kind.code().to_u64()
     if idx >= jonlib.POSTFX_KIND_COUNT { return }
     let sid = ctx.postfx_cache[idx]
@@ -629,6 +636,7 @@ pub fn MacContext.draw_mesh_instanced_3d(
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
     ctx.flush_3d()
+    if ctx.frame_failed { return }
     if !ctx.frame_open {
         let c = ctx.clear_color
         if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
@@ -959,12 +967,23 @@ pub fn MacContext.is_texture_valid(ctx: MacContext, id: jonlib.TextureId) -> boo
 
 pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { MacSys } {
     if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.clear_2d(ctx.handle)
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
         let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
         return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
     }
     ctx.flush()
     if ctx.frame_failed {
-        if ctx.handle != 0u64 { MacSys.abort_frame(ctx.handle) }
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.clear_2d(ctx.handle)
+            MacSys.abort_frame(ctx.handle)
+        }
         ctx.rt_depth = 0u32
         ctx.frame_open = false
         let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
@@ -993,6 +1012,9 @@ pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { Mac
         let pixels: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4u64, 0u8)
         if MacSys.window_readback(ctx.handle, mut pixels) == 0 {
             ctx.frame_failed = true
+            MacSys.abort_frame(ctx.handle)
+            ctx.rt_depth = 0u32
+            ctx.frame_open = false
         }
         return image.Image { w: pw, h: ph, pixels }
     }

@@ -2470,9 +2470,18 @@ int32_t jonlib_ios_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) 
 
 int32_t jonlib_ios_rt_end(uint64_t handle) {
     if (handle == 0u) return 0;
-    (void)jonlib_ios_flush_2d(handle);
+    int32_t flushOk = jonlib_ios_flush_2d(handle);
     JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
     if (ctx->rtDepth <= 0) return 0;
+    if (!flushOk) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen) {
+            ctx->rtSlots[rti].pendingClear = NO;
+            ctx->rtSlots[rti].pendingDepthClear = NO;
+        }
+        ctx->rtDepth -= 1;
+        return 0;
+    }
     // Flush an empty clear if the RT was opened and cleared without emitting geometry.
     if (active_pending_clear(ctx)) {
         BOOL okClear = NO;
@@ -2480,6 +2489,11 @@ int32_t jonlib_ios_rt_end(uint64_t handle) {
             okClear = encode_empty_clear(ctx);
         }
         if (!okClear) {
+            int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+            if (rti >= 0 && (size_t)rti < ctx->rtLen) {
+                ctx->rtSlots[rti].pendingClear = NO;
+                ctx->rtSlots[rti].pendingDepthClear = NO;
+            }
             ctx->rtDepth -= 1;
             return 0;
         }
@@ -3876,11 +3890,11 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
     if (handle == 0u) {
         return 0;
     }
-    (void)jonlib_ios_flush_2d(handle);
+    int32_t flushOk = jonlib_ios_flush_2d(handle);
     @autoreleasepool {
         JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
-        BOOL clearOk = YES;
-        if (ctx->pendingClear || !ctx->hasSubmitted) {
+        BOOL clearOk = (flushOk != 0);
+        if (clearOk && (ctx->pendingClear || !ctx->hasSubmitted)) {
             clearOk = encode_empty_clear(ctx);
         }
         if (clearOk && ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
