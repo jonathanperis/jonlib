@@ -1548,6 +1548,112 @@ pub fn Framebuffer.rasterize_batch_3d(mut fb: Framebuffer, batch: Batcher3D, tex
     }
 }
 
+/// Validates triangle index buffer bounds and alignment for retained GPU static mesh upload.
+pub fn validate_gpu_mesh_indices(indices: [u32], vert_count: u64) -> bool {
+    let n = indices.len()
+    if vert_count == 0u64 || vert_count > 0xFFFFFFFFu64 || n < 3u64 || n > 0xFFFFFFFFu64 || (n % 3u64) != 0u64 {
+        return false
+    }
+    for i in 0..n {
+        if indices[i].to_u64() >= vert_count {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Mesh3D.is_valid_gpu_mesh(mesh: view Mesh3D) -> bool {
+    validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len())
+}
+
+pub struct GpuMeshSlot {
+    pub gen: u32
+    pub alive: bool
+    pub mesh: Option<Mesh3D>
+}
+
+/// Generational slotmap retaining CPU-owned `Mesh3D` copies for `Headless.Software` and `fletch_web`.
+pub struct GpuMeshSlotMap {
+    pub slots: Vec<GpuMeshSlot>
+    pub free_list: Vec<u32>
+    pub live_count: u64
+}
+
+pub fn GpuMeshSlotMap.new() -> GpuMeshSlotMap {
+    let slots: Vec<GpuMeshSlot> = []
+    let free_list: Vec<u32> = []
+    GpuMeshSlotMap { slots, free_list, live_count: 0u64 }
+}
+
+pub fn GpuMeshSlotMap.insert(mut map: GpuMeshSlotMap, mesh: Mesh3D) -> GpuMeshId {
+    if !validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return GpuMeshId.NONE
+    }
+    let v_len = mesh.vertices.len()
+    let i_len = mesh.indices.len()
+    let verts: Vec<Vertex3D> = Vec.with_capacity(v_len)
+    for i in 0..v_len {
+        verts.push(mesh.vertices[i])
+    }
+    let idxs: Vec<u32> = Vec.with_capacity(i_len)
+    for k in 0..i_len {
+        idxs.push(mesh.indices[k])
+    }
+    let copy_mesh = Mesh3D { vertices: move verts, indices: move idxs }
+    let slot_idx: u32 = if map.free_list.len() > 0u64 {
+        try {
+            map.free_list.pop()?
+        } catch {
+            std.NotFound { .. } => return GpuMeshId.NONE,
+        }
+    } else {
+        if map.slots.len() >= 0xFFFFFFFFu64 {
+            return GpuMeshId.NONE
+        }
+        let s = map.slots.len().to_u32()
+        map.slots.push(GpuMeshSlot { gen: 1u32, alive: false, mesh: .None })
+        s
+    }
+    let idx = slot_idx.to_u64()
+    if idx >= map.slots.len() { return GpuMeshId.NONE }
+    let gen = if map.slots[idx].gen == 0u32 { 1u32 } else { map.slots[idx].gen }
+    map.slots[idx].gen = gen
+    map.slots[idx].alive = true
+    map.slots[idx].mesh = .Some(move copy_mesh)
+    map.live_count = map.live_count + 1u64
+    GpuMeshId {
+        id: slot_idx,
+        gen,
+        vertex_count: v_len.to_u32(),
+        index_count: i_len.to_u32(),
+    }
+}
+
+pub fn GpuMeshSlotMap.is_valid(map: view GpuMeshSlotMap, id: GpuMeshId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= map.slots.len() { return false }
+    map.slots[idx].alive && map.slots[idx].gen == id.gen
+}
+
+pub fn GpuMeshSlotMap.remove(mut map: GpuMeshSlotMap, id: GpuMeshId) -> bool {
+    if !map.is_valid(id) { return false }
+    let idx = id.id.to_u64()
+    map.slots[idx].alive = false
+    map.slots[idx].mesh = .None
+    let next_gen = if map.slots[idx].gen == 0xFFFFFFFFu32 { 1u32 } else { map.slots[idx].gen + 1u32 }
+    map.slots[idx].gen = next_gen
+    map.free_list.push(id.id)
+    if map.live_count > 0u64 {
+        map.live_count = map.live_count - 1u64
+    }
+    true
+}
+
+pub fn GpuMeshSlotMap.live_count(map: view GpuMeshSlotMap) -> u64 {
+    map.live_count
+}
+
 /// Immediate-mode 3D drawing contract implemented by `Headless.Software` and GPU backends.
 pub service Draw3D {
     fn begin_mode_3d(camera: Camera3D)
@@ -1562,6 +1668,11 @@ pub service Draw3D {
     fn set_ibl_3d(sky: Skybox3D)
     fn draw_skybox_3d(sky: Skybox3D)
     fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId)
+    fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId
+    fn unload_mesh_gpu(id: GpuMeshId) -> bool
+    fn is_mesh_gpu_valid(id: GpuMeshId) -> bool
+    fn draw_mesh_gpu(id: GpuMeshId, transform: math.Mat4, texture: TextureId, tint: Rgba)
+    fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId)
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId)
     fn push_quad_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, v3: Vertex3D, texture: TextureId)
     fn push_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba)
@@ -1581,6 +1692,21 @@ pub fn set_ibl_3d(sky: Skybox3D) needs { Draw3D } { Draw3D.set_ibl_3d(sky) }
 pub fn draw_skybox_3d(sky: Skybox3D) needs { Draw3D } { Draw3D.draw_skybox_3d(sky) }
 pub fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId) needs { Draw3D } {
     Draw3D.draw_mesh_instanced_3d(mesh, instances, texture)
+}
+pub fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId needs { Draw3D } {
+    Draw3D.load_mesh_gpu(mesh)
+}
+pub fn unload_mesh_gpu(id: GpuMeshId) -> bool needs { Draw3D } {
+    Draw3D.unload_mesh_gpu(id)
+}
+pub fn is_mesh_gpu_valid(id: GpuMeshId) -> bool needs { Draw3D } {
+    Draw3D.is_mesh_gpu_valid(id)
+}
+pub fn draw_mesh_gpu(id: GpuMeshId, transform: math.Mat4, texture: TextureId, tint: Rgba) needs { Draw3D } {
+    Draw3D.draw_mesh_gpu(id, transform, texture, tint)
+}
+pub fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId) needs { Draw3D } {
+    Draw3D.draw_mesh_gpu_instanced(id, instances, texture)
 }
 pub fn flush_draw_3d() needs { Draw3D } { Draw3D.flush_3d() }
 

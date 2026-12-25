@@ -637,6 +637,15 @@ typedef struct FletchWinShaderSlot {
     uint32_t alive;
 } FletchWinShaderSlot;
 
+typedef struct FletchWinMeshSlot {
+    ID3D11Buffer *vb;
+    ID3D11Buffer *ib;
+    uint32_t vert_count;
+    uint32_t index_count;
+    uint32_t gen;
+    uint32_t alive;
+} FletchWinMeshSlot;
+
 typedef struct FletchWinCtx {
     HWND hwnd;
     int32_t offscreen;
@@ -725,6 +734,12 @@ typedef struct FletchWinCtx {
     FletchWinTexSlot *tex;
     size_t tex_len;
     size_t tex_cap;
+    FletchWinMeshSlot *meshes;
+    size_t mesh_len;
+    size_t mesh_cap;
+    uint32_t *mesh_free;
+    size_t mesh_free_len;
+    size_t mesh_free_cap;
     FletchWinShaderSlot *shaders;
     size_t sh_len;
     size_t sh_cap;
@@ -1322,6 +1337,14 @@ void fletch_win_destroy(uint64_t handle) {
         free(c->tex);
     }
     free(c->tex_free);
+    if (c->meshes != NULL) {
+        for (size_t i = 0u; i < c->mesh_len; i++) {
+            if (c->meshes[i].ib != NULL) ID3D11Buffer_Release(c->meshes[i].ib);
+            if (c->meshes[i].vb != NULL) ID3D11Buffer_Release(c->meshes[i].vb);
+        }
+        free(c->meshes);
+    }
+    free(c->mesh_free);
     if (c->shadow_srv != NULL) ID3D11ShaderResourceView_Release(c->shadow_srv);
     if (c->shadow_dsv != NULL) ID3D11DepthStencilView_Release(c->shadow_dsv);
     if (c->shadow_tex != NULL) ID3D11Texture2D_Release(c->shadow_tex);
@@ -1928,7 +1951,9 @@ static int win_submit_common(
     size_t cmd_count,
     const FletchWinInstance3D *instances,
     size_t instance_count,
-    const FletchWinUniforms3D *uniforms
+    const FletchWinUniforms3D *uniforms,
+    ID3D11Buffer *static_vb,
+    ID3D11Buffer *static_ib
 ) {
     int depth_only = (is_3d && c->shadow_active && c->shadow_dsv != NULL && c->shadow_size > 0u) ? 1 : 0;
     ID3D11RenderTargetView *rtv = NULL;
@@ -1956,12 +1981,19 @@ static int win_submit_common(
         sc.left = (LONG)x0; sc.top = (LONG)y0; sc.right = (LONG)x1; sc.bottom = (LONG)y1;
     }
 
-    if (index_count > SIZE_MAX / sizeof(uint32_t) || vert_bytes > (size_t)UINT_MAX) return 0;
-    size_t idx_bytes = index_count * sizeof(uint32_t);
-    if (!win_ensure_dyn_buf(c, &c->dyn_vb, &c->dyn_vb_cap, vert_bytes, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, NULL)) return 0;
-    if (!win_upload_dyn_buf(c, c->dyn_vb, verts, vert_bytes)) return 0;
-    if (!win_ensure_dyn_buf(c, &c->dyn_ib, &c->dyn_ib_cap, idx_bytes, D3D11_BIND_INDEX_BUFFER, 0u, 0u, NULL)) return 0;
-    if (!win_upload_dyn_buf(c, c->dyn_ib, indices, idx_bytes)) return 0;
+    int use_static = (static_vb != NULL && static_ib != NULL);
+    ID3D11Buffer *vb = static_vb;
+    ID3D11Buffer *ib = static_ib;
+    if (!use_static) {
+        if (index_count > SIZE_MAX / sizeof(uint32_t) || vert_bytes > (size_t)UINT_MAX) return 0;
+        size_t idx_bytes = index_count * sizeof(uint32_t);
+        if (!win_ensure_dyn_buf(c, &c->dyn_vb, &c->dyn_vb_cap, vert_bytes, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, NULL)) return 0;
+        if (!win_upload_dyn_buf(c, c->dyn_vb, verts, vert_bytes)) return 0;
+        if (!win_ensure_dyn_buf(c, &c->dyn_ib, &c->dyn_ib_cap, idx_bytes, D3D11_BIND_INDEX_BUFFER, 0u, 0u, NULL)) return 0;
+        if (!win_upload_dyn_buf(c, c->dyn_ib, indices, idx_bytes)) return 0;
+        vb = c->dyn_vb;
+        ib = c->dyn_ib;
+    }
 
     int instanced = (is_3d && instances != NULL && instance_count > 0u) ? 1 : 0;
     if (instanced) {
@@ -1986,8 +2018,6 @@ static int win_submit_common(
         }
         if (!win_upload_dyn_buf(c, c->dyn_inst, instances, inst_bytes)) return 0;
     }
-    ID3D11Buffer *vb = c->dyn_vb;
-    ID3D11Buffer *ib = c->dyn_ib;
     ID3D11ShaderResourceView *inst_srv = instanced ? c->dyn_inst_srv : NULL;
 
     ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
@@ -2182,7 +2212,7 @@ int32_t fletch_win_submit_batch(
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
     if (vert_count > SIZE_MAX / sizeof(FletchWinVertex2D)) return 0;
-    return win_submit_common(c, 0, verts, vert_count * sizeof(FletchWinVertex2D), (UINT)sizeof(FletchWinVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
+    return win_submit_common(c, 0, verts, vert_count * sizeof(FletchWinVertex2D), (UINT)sizeof(FletchWinVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL, NULL, NULL);
 }
 
 int32_t fletch_win_submit_batch_3d(
@@ -2201,7 +2231,7 @@ int32_t fletch_win_submit_batch_3d(
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
     if (vert_count > SIZE_MAX / sizeof(FletchWinVertex3D)) return 0;
-    return win_submit_common(c, 1, verts, vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+    return win_submit_common(c, 1, verts, vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms, NULL, NULL);
 }
 
 int32_t fletch_win_shadow_begin(
@@ -2376,7 +2406,133 @@ int32_t fletch_win_submit_batch_3d_inst(
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
     if (vert_count > SIZE_MAX / sizeof(FletchWinVertex3D)) return 0;
-    return win_submit_common(c, 1, verts, vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
+    return win_submit_common(c, 1, verts, vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms, NULL, NULL);
+}
+
+uint64_t fletch_win_mesh_create(
+    uint64_t handle,
+    const FletchWinVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+) {
+    if (handle == 0u || verts == NULL || indices == NULL) return 0u;
+    if (vert_count == 0u || vert_count > UINT32_MAX || index_count < 3u || index_count > UINT32_MAX || (index_count % 3u) != 0u) return 0u;
+    if (vert_count > SIZE_MAX / sizeof(FletchWinVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t)) return 0u;
+    size_t vb_bytes = vert_count * sizeof(FletchWinVertex3D);
+    size_t ib_bytes = index_count * sizeof(uint32_t);
+    if (vb_bytes > (size_t)UINT_MAX || ib_bytes > (size_t)UINT_MAX) return 0u;
+    for (size_t i = 0u; i < index_count; i++) {
+        if ((size_t)indices[i] >= vert_count) return 0u;
+    }
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || c->dev == NULL) return 0u;
+    D3D11_BUFFER_DESC vbd;
+    memset(&vbd, 0, sizeof(vbd));
+    vbd.ByteWidth = (UINT)vb_bytes;
+    vbd.Usage = D3D11_USAGE_IMMUTABLE;
+    vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vsd;
+    memset(&vsd, 0, sizeof(vsd));
+    vsd.pSysMem = verts;
+    ID3D11Buffer *vb = NULL;
+    if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &vbd, &vsd, &vb)) || vb == NULL) return 0u;
+    D3D11_BUFFER_DESC ibd;
+    memset(&ibd, 0, sizeof(ibd));
+    ibd.ByteWidth = (UINT)ib_bytes;
+    ibd.Usage = D3D11_USAGE_IMMUTABLE;
+    ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA isd;
+    memset(&isd, 0, sizeof(isd));
+    isd.pSysMem = indices;
+    ID3D11Buffer *ib = NULL;
+    if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &ibd, &isd, &ib)) || ib == NULL) {
+        ID3D11Buffer_Release(vb);
+        return 0u;
+    }
+    uint32_t slot = 0u;
+    if (c->mesh_free_len > 0u) {
+        slot = c->mesh_free[--c->mesh_free_len];
+    } else {
+        if (c->mesh_len == c->mesh_cap) {
+            size_t nc = c->mesh_cap == 0u ? 16u : c->mesh_cap * 2u;
+            FletchWinMeshSlot *nm = (FletchWinMeshSlot *)realloc(c->meshes, nc * sizeof(FletchWinMeshSlot));
+            if (nm == NULL) {
+                ID3D11Buffer_Release(ib);
+                ID3D11Buffer_Release(vb);
+                return 0u;
+            }
+            memset(nm + c->mesh_cap, 0, (nc - c->mesh_cap) * sizeof(FletchWinMeshSlot));
+            c->meshes = nm;
+            c->mesh_cap = nc;
+        }
+        if (c->mesh_len >= UINT32_MAX) {
+            ID3D11Buffer_Release(ib);
+            ID3D11Buffer_Release(vb);
+            return 0u;
+        }
+        slot = (uint32_t)c->mesh_len++;
+        c->meshes[slot].gen = 1u;
+    }
+    FletchWinMeshSlot *ms = &c->meshes[slot];
+    if (ms->gen == 0u) ms->gen = 1u;
+    ms->vb = vb;
+    ms->ib = ib;
+    ms->vert_count = (uint32_t)vert_count;
+    ms->index_count = (uint32_t)index_count;
+    ms->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)ms->gen << 32u);
+}
+
+int32_t fletch_win_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || slot >= c->mesh_len) return 0;
+    FletchWinMeshSlot *ms = &c->meshes[slot];
+    if (!ms->alive || ms->gen != gen) return 0;
+    if (ms->ib != NULL) { ID3D11Buffer_Release(ms->ib); ms->ib = NULL; }
+    if (ms->vb != NULL) { ID3D11Buffer_Release(ms->vb); ms->vb = NULL; }
+    ms->vert_count = 0u;
+    ms->index_count = 0u;
+    ms->alive = 0u;
+    ms->gen = (ms->gen == 0xFFFFFFFFu) ? 1u : (ms->gen + 1u);
+    if (c->mesh_free_len == c->mesh_free_cap) {
+        size_t nc = c->mesh_free_cap == 0u ? 16u : c->mesh_free_cap * 2u;
+        uint32_t *nf = (uint32_t *)realloc(c->mesh_free, nc * sizeof(uint32_t));
+        if (nf == NULL) return 1;
+        c->mesh_free = nf;
+        c->mesh_free_cap = nc;
+    }
+    c->mesh_free[c->mesh_free_len++] = slot;
+    return 1;
+}
+
+int32_t fletch_win_mesh_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || slot >= c->mesh_len) return 0;
+    FletchWinMeshSlot *ms = &c->meshes[slot];
+    return (ms->alive && ms->gen == gen && ms->vb != NULL && ms->ib != NULL) ? 1 : 0;
+}
+
+int32_t fletch_win_submit_mesh_3d(
+    uint64_t handle,
+    uint32_t mesh_slot,
+    uint32_t mesh_gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const FletchWinInstance3D *instances,
+    size_t instance_count,
+    const FletchWinUniforms3D *uniforms
+) {
+    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
+    if (instance_count == 0u) return 1;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || mesh_slot >= c->mesh_len) return 0;
+    FletchWinMeshSlot *ms = &c->meshes[mesh_slot];
+    if (!ms->alive || ms->gen != mesh_gen || ms->vb == NULL || ms->ib == NULL) return 0;
+    FletchWinDrawCmd cmd = { 0u, ms->index_count, tex_slot, tex_gen };
+    return win_submit_common(c, 1, NULL, (size_t)ms->vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), NULL, ms->index_count, &cmd, 1u, instances, instance_count, uniforms, ms->vb, ms->ib);
 }
 
 int32_t fletch_win_end_frame(uint64_t handle) {
@@ -2874,6 +3030,10 @@ void fletch_win_set_env_3d(uint64_t h, const FletchWinEnvShadowUniforms *e) { (v
 void fletch_win_set_material_maps(uint64_t h, uint32_t ns, uint32_t ng, uint32_t ms, uint32_t mg, uint32_t es, uint32_t eg) { (void)h; (void)ns; (void)ng; (void)ms; (void)mg; (void)es; (void)eg; }
 int32_t fletch_win_draw_skybox_3d(uint64_t h, const FletchWinSkyboxUniforms *s, const FletchWinEnvShadowUniforms *e) { (void)h; (void)s; (void)e; return 0; }
 int32_t fletch_win_submit_batch_3d_inst(uint64_t h, const FletchWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const FletchWinDrawCmd *c, size_t cc, const FletchWinInstance3D *ins, size_t inc, const FletchWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)ins; (void)inc; (void)u; return 0; }
+uint64_t fletch_win_mesh_create(uint64_t h, const FletchWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic) { (void)h; (void)v; (void)vc; (void)i; (void)ic; return 0u; }
+int32_t fletch_win_mesh_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
+int32_t fletch_win_mesh_valid(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
+int32_t fletch_win_submit_mesh_3d(uint64_t h, uint32_t ms, uint32_t mg, uint32_t ts, uint32_t tg, const FletchWinInstance3D *ins, size_t inc, const FletchWinUniforms3D *u) { (void)h; (void)ms; (void)mg; (void)ts; (void)tg; (void)ins; (void)inc; (void)u; return 0; }
 int32_t fletch_win_end_frame(uint64_t h) { (void)h; return 0; }
 uint64_t fletch_win_audio_create(uint32_t sr, int32_t hl) { (void)sr; (void)hl; return 0u; }
 void fletch_win_audio_destroy(uint64_t h) { (void)h; }

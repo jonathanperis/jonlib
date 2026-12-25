@@ -227,6 +227,25 @@ int32_t fletch_linux_submit_batch_3d_inst(
     size_t instance_count,
     const FletchLinuxUniforms3D *uniforms
 );
+uint64_t fletch_linux_mesh_create(
+    uint64_t handle,
+    const FletchLinuxVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+);
+int32_t fletch_linux_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_linux_mesh_valid(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_linux_submit_mesh_3d(
+    uint64_t handle,
+    uint32_t mesh_slot,
+    uint32_t mesh_gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const FletchLinuxInstance3D *instances,
+    size_t instance_count,
+    const FletchLinuxUniforms3D *uniforms
+);
 int32_t fletch_linux_end_frame(uint64_t handle);
 
 uint64_t fletch_linux_audio_create(uint32_t sample_rate, int32_t headless_null);

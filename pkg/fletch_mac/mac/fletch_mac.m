@@ -637,6 +637,15 @@ typedef struct FletchTexSlot {
     uint8_t pad1;
 } FletchTexSlot;
 
+typedef struct FletchMeshSlot {
+    __strong id<MTLBuffer> vbuf;
+    __strong id<MTLBuffer> ibuf;
+    uint32_t vertCount;
+    uint32_t indexCount;
+    uint32_t gen;
+    uint32_t alive;
+} FletchMeshSlot;
+
 typedef struct FletchRtSlot {
     __strong id<MTLTexture> depthTex;
     __strong id<MTLTexture> msaaColorTex;
@@ -765,6 +774,13 @@ typedef struct FletchShaderSlot {
     size_t texFreeLen;
     size_t texFreeCap;
 
+    FletchMeshSlot *meshSlots;
+    size_t meshLen;
+    size_t meshCap;
+    uint32_t *meshFree;
+    size_t meshFreeLen;
+    size_t meshFreeCap;
+
     FletchRtSlot *rtSlots;
     size_t rtLen;
     size_t rtCap;
@@ -847,6 +863,16 @@ typedef struct FletchShaderSlot {
     }
     free(texFree);
     texFree = NULL;
+    if (meshSlots != NULL) {
+        for (size_t i = 0; i < meshLen; i++) {
+            meshSlots[i].vbuf = nil;
+            meshSlots[i].ibuf = nil;
+        }
+        free(meshSlots);
+        meshSlots = NULL;
+    }
+    free(meshFree);
+    meshFree = NULL;
     if (rtSlots != NULL) {
         for (size_t i = 0; i < rtLen; i++) {
             rtSlots[i].depthTex = nil;
@@ -3530,7 +3556,9 @@ static int32_t submit_batch_3d_impl(
     size_t cmd_count,
     const FletchInstance3D *instances,
     size_t instance_count,
-    const FletchUniforms3D *uniforms
+    const FletchUniforms3D *uniforms,
+    id<MTLBuffer> staticVbuf,
+    id<MTLBuffer> staticIbuf
 ) {
     if (handle == 0u) return 0;
     if (!fletch_mac_flush_2d(handle)) {
@@ -3539,22 +3567,29 @@ static int32_t submit_batch_3d_impl(
     }
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (instances != NULL && instance_count == 0u) return 1;
-    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
+    int useStatic = (staticVbuf != nil && staticIbuf != nil);
+    if ((!useStatic && (verts == NULL || indices == NULL)) || cmds == NULL || uniforms == NULL) return 0;
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         uint32_t slot = ctx->ringIndex;
-        if (vert_count > SIZE_MAX / sizeof(FletchVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t) ||
+        if ((!useStatic && (vert_count > SIZE_MAX / sizeof(FletchVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t))) ||
             (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchInstance3D))) {
             return 0;
         }
-        size_t vbytes = vert_count * sizeof(FletchVertex3D);
-        size_t ibytes = index_count * sizeof(uint32_t);
+        id<MTLBuffer> vbuf = staticVbuf;
+        id<MTLBuffer> ibuf = staticIbuf;
         size_t voff = 0u;
         size_t ioff = 0u;
-        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) return 0;
-        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) return 0;
-        memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
-        memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
+        if (!useStatic) {
+            size_t vbytes = vert_count * sizeof(FletchVertex3D);
+            size_t ibytes = index_count * sizeof(uint32_t);
+            if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) return 0;
+            if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) return 0;
+            memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
+            memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
+            vbuf = ctx->vbuf3d[slot];
+            ibuf = ctx->ibuf3d[slot];
+        }
 
         id<MTLBuffer> instBuf = nil;
         size_t instOff = 0u;
@@ -3585,7 +3620,7 @@ static int32_t submit_batch_3d_impl(
             [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
             [enc setDepthStencilState:ctx->depthState3d];
             [enc setCullMode:MTLCullModeNone];
-            [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+            [enc setVertexBuffer:vbuf offset:voff atIndex:0];
             [enc setVertexBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:1];
             if (instBuf != nil) {
                 [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
@@ -3597,7 +3632,7 @@ static int32_t submit_batch_3d_impl(
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                 indexCount:cmd.index_count
                                  indexType:MTLIndexTypeUInt32
-                               indexBuffer:ctx->ibuf3d[slot]
+                               indexBuffer:ibuf
                          indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
                              instanceCount:(instances != NULL ? instance_count : 1u)];
             }
@@ -3643,7 +3678,7 @@ static int32_t submit_batch_3d_impl(
         [enc setDepthStencilState:ctx->depthState3d];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
-            [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+            [enc setVertexBuffer:vbuf offset:voff atIndex:0];
             [enc setVertexBytes:uniforms length:sizeof(FletchUniforms3D) atIndex:1];
             if (instBuf != nil) {
                 [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
@@ -3692,7 +3727,7 @@ static int32_t submit_batch_3d_impl(
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                 indexCount:cmd.index_count
                                  indexType:MTLIndexTypeUInt32
-                               indexBuffer:ctx->ibuf3d[slot]
+                               indexBuffer:ibuf
                          indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
                              instanceCount:(instances != NULL ? instance_count : 1u)];
             }
@@ -3713,7 +3748,7 @@ int32_t fletch_mac_submit_batch_3d(
     size_t cmd_count,
     const FletchUniforms3D *uniforms
 ) {
-    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, NULL, 0u, uniforms, nil, nil);
 }
 
 int32_t fletch_mac_submit_batch_3d_inst(
@@ -3728,7 +3763,131 @@ int32_t fletch_mac_submit_batch_3d_inst(
     size_t instance_count,
     const FletchUniforms3D *uniforms
 ) {
-    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, instances, instance_count, uniforms, nil, nil);
+}
+
+uint64_t fletch_mac_mesh_create(
+    uint64_t handle,
+    const FletchVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+) {
+    if (handle == 0u || verts == NULL || indices == NULL) return 0u;
+    if (vert_count == 0u || vert_count > UINT32_MAX || index_count < 3u || index_count > UINT32_MAX || (index_count % 3u) != 0u) return 0u;
+    if (vert_count > SIZE_MAX / sizeof(FletchVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t)) return 0u;
+    for (size_t i = 0u; i < index_count; i++) {
+        if ((size_t)indices[i] >= vert_count) return 0u;
+    }
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->device == nil) return 0u;
+        id<MTLBuffer> vb = [ctx->device newBufferWithBytes:verts
+                                                    length:vert_count * sizeof(FletchVertex3D)
+                                                   options:MTLResourceStorageModeShared];
+        if (vb == nil) return 0u;
+        id<MTLBuffer> ib = [ctx->device newBufferWithBytes:indices
+                                                    length:index_count * sizeof(uint32_t)
+                                                   options:MTLResourceStorageModeShared];
+        if (ib == nil) return 0u;
+        uint32_t slot = 0u;
+        if (ctx->meshFreeLen > 0u) {
+            slot = ctx->meshFree[--ctx->meshFreeLen];
+        } else {
+            if (ctx->meshLen == ctx->meshCap) {
+                size_t nc = ctx->meshCap == 0u ? 16u : ctx->meshCap * 2u;
+                FletchMeshSlot *next = calloc(nc, sizeof(FletchMeshSlot));
+                if (next == NULL) return 0u;
+                for (size_t i = 0u; i < ctx->meshLen; i++) {
+                    next[i].vbuf = ctx->meshSlots[i].vbuf;
+                    next[i].ibuf = ctx->meshSlots[i].ibuf;
+                    next[i].vertCount = ctx->meshSlots[i].vertCount;
+                    next[i].indexCount = ctx->meshSlots[i].indexCount;
+                    next[i].gen = ctx->meshSlots[i].gen;
+                    next[i].alive = ctx->meshSlots[i].alive;
+                    ctx->meshSlots[i].vbuf = nil;
+                    ctx->meshSlots[i].ibuf = nil;
+                }
+                free(ctx->meshSlots);
+                ctx->meshSlots = next;
+                ctx->meshCap = nc;
+            }
+            if (ctx->meshLen >= UINT32_MAX) return 0u;
+            slot = (uint32_t)ctx->meshLen++;
+            ctx->meshSlots[slot].gen = 1u;
+        }
+        FletchMeshSlot *s = &ctx->meshSlots[slot];
+        if (s->gen == 0u) s->gen = 1u;
+        s->vbuf = vb;
+        s->ibuf = ib;
+        s->vertCount = (uint32_t)vert_count;
+        s->indexCount = (uint32_t)index_count;
+        s->alive = 1u;
+        return (uint64_t)slot | ((uint64_t)s->gen << 32u);
+    }
+}
+
+int32_t fletch_mac_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->meshLen) return 0;
+        FletchMeshSlot *s = &ctx->meshSlots[slot];
+        if (!s->alive || s->gen != gen) return 0;
+        s->vbuf = nil;
+        s->ibuf = nil;
+        s->vertCount = 0u;
+        s->indexCount = 0u;
+        s->alive = 0u;
+        s->gen = (s->gen == 0xFFFFFFFFu) ? 1u : (s->gen + 1u);
+        if (ctx->meshFreeLen == ctx->meshFreeCap) {
+            size_t nc = ctx->meshFreeCap == 0u ? 16u : ctx->meshFreeCap * 2u;
+            uint32_t *nf = realloc(ctx->meshFree, nc * sizeof(uint32_t));
+            if (nf == NULL) return 1;
+            ctx->meshFree = nf;
+            ctx->meshFreeCap = nc;
+        }
+        ctx->meshFree[ctx->meshFreeLen++] = slot;
+        return 1;
+    }
+}
+
+int32_t fletch_mac_mesh_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->meshLen) return 0;
+    FletchMeshSlot *s = &ctx->meshSlots[slot];
+    return (s->alive && s->gen == gen && s->vbuf != nil && s->ibuf != nil) ? 1 : 0;
+}
+
+int32_t fletch_mac_submit_mesh_3d(
+    uint64_t handle,
+    uint32_t mesh_slot,
+    uint32_t mesh_gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const FletchInstance3D *instances,
+    size_t instance_count,
+    const FletchUniforms3D *uniforms
+) {
+    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
+    if (instance_count == 0u) return 1;
+    id<MTLBuffer> vbuf = nil;
+    id<MTLBuffer> ibuf = nil;
+    uint32_t vcount = 0u;
+    uint32_t icount = 0u;
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)mesh_slot >= ctx->meshLen) return 0;
+        FletchMeshSlot *s = &ctx->meshSlots[mesh_slot];
+        if (!s->alive || s->gen != mesh_gen || s->vbuf == nil || s->ibuf == nil) return 0;
+        vbuf = s->vbuf;
+        ibuf = s->ibuf;
+        vcount = s->vertCount;
+        icount = s->indexCount;
+    }
+    FletchDrawCmd cmd = { 0u, icount, tex_slot, tex_gen };
+    return submit_batch_3d_impl(handle, NULL, vcount, NULL, icount, &cmd, 1u, instances, instance_count, uniforms, vbuf, ibuf);
 }
 
 int32_t fletch_mac_end_frame(uint64_t handle) {

@@ -2,6 +2,50 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.3] - 2026-12-25
+
+Adds **retained GPU static meshes (`GpuMeshId`)** across all 7 rendering backends plus **dynamic growable WebGPU/WebGL2 buffers, retained `meshCache`, and browser host helpers** in `pkg/fletch_web/web/bridge.mjs`.
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.3 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.3 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.3 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Pure-Blood `GpuMeshId` API (`pkg/fletch`, `caps: []`):**
+  - Added `@derive(Copy, Eq, Show) GpuMeshId` (`id`, `gen`, `vertex_count`, `index_count`), `GpuMeshSlotMap`, and proved kernel #53 `validate_gpu_mesh_indices` (`3 proved, 0 checked`).
+  - Extended `service Draw3D` and free functions with `load_mesh_gpu`, `unload_mesh_gpu`, `is_mesh_gpu_valid`, `draw_mesh_gpu`, and `draw_mesh_gpu_instanced`.
+  - Implemented zero-clone `Headless.Software` parity (`0`-pixel `image.diff` vs `draw_mesh_3d`/`draw_mesh_instanced_3d`).
+- **Retained static VBO+IBO across all 6 hardware backends:**
+  - `fletch_mac` & `fletch_ios`: Obj-C ARC `FletchMeshSlot` (`calloc` element-by-element grow + `-dealloc` cleanup), `mesh_{create,destroy,valid}`, `submit_mesh_3d`, static buffers bound in both shadow & color passes (zero-mutex 2D ring fast path preserved).
+  - `fletch_linux` & `fletch_android`: Vulkan static VBO/IBOs guarded under `#if FLETCH_HAVE_VK_RENDER` with clean `#else` stubs for Android NDK.
+  - `fletch_win`: Direct3D 11 `D3D11_USAGE_IMMUTABLE` VBO/IBOs with non-Windows `#else` stubs.
+  - `fletch_web` + `bridge.mjs`: `WebMeshDesc` (32B), `FrameControl.{enable_gpu_meshes, export_gpu_meshes}` (upload-once with `0`-byte subsequent frames & legacy fallback when disabled), retained `meshCache` + `syncMeshes`, dynamic growable GPU buffers with `opts.limits` overrides, and `createWebHostHelpers()` (`fetchBytes`, `storage*`, `urlParams`, `clipboard*`, `downloadBlob`).
+- **Tests, Benchmark & CI:**
+  - Added `GpuMeshId` parity/unit tests across `fletch`, `fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_win`, and `fletch_web` plus VM `std.Tape` Property #56 (`GpuMeshSlotMap`).
+  - Added `FLETCH_BENCH_GPUMESH=1` (`256,000` static + `51,200` shadow = `307,200` tris/frame on `800×600` Apple M1 Metal `--release`: `stream=1.406 ms` vs **`retained=1.182 ms` / `845 fps` / `1.19×` faster**).
+  - Added `fletch.validate_gpu_mesh_indices` to all 3 OS `--prove` lists in `.github/workflows/ci.yml` (`53/53` strict `0 checked`).
+  - Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-alpha.3`.
+
+### Verified Snapshot (`v0.1.0-alpha.3`)
+
+- `blood check`: `ok: check`; `blood lint pkg/ examples/`: `0` findings.
+- `blood test --skip-tag display`: `208/208` passed, `0` failed, `28` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `56/56` passed.
+- Standalone `--prove`: `53/53` heavy kernels at `0 checked`.
+- macOS `--asan`: `8/8` suites clean (`fletch_mac` `26/26`, `fletch_ios` `7/7`, `showcase` `7/7`, `nebula_drift` `1/1`, `nebula_core` `1/1`, `terra_bot` `1/1`, `terra_core` `4/4`, `terra_bot_web` `1/1`).
+- `hello_frame.main`: `fnv1a=14484642444526898942`.
+- Wasm32 `--release --opt z`: `fletch_web` `198,672 B` (`+82 B`), `nebula_drift_web` `177,578 B` (`+160 B`), `terra_bot_web` `398,320 B` (`+98 B`) — all `0` imports, `stable30=ok`, Chrome 159 CDP `10/10` green.
+
 ## [0.1.0-alpha.2] - 2026-12-25
 
 Splits demo exports out of `pkg/fletch_web` (`PKG-04`), making all 7 published `pkg/*` manifests zero-capability (`caps: []`, `test_caps: []`) with `pkg/fletch_web` requiring zero `--allow-ffi`.

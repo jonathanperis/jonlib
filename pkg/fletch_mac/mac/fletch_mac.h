@@ -343,6 +343,25 @@ int32_t fletch_mac_submit_batch_3d_inst(
     size_t instance_count,
     const FletchUniforms3D *uniforms
 );
+uint64_t fletch_mac_mesh_create(
+    uint64_t handle,
+    const FletchVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+);
+int32_t fletch_mac_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_mac_mesh_valid(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_mac_submit_mesh_3d(
+    uint64_t handle,
+    uint32_t mesh_slot,
+    uint32_t mesh_gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const FletchInstance3D *instances,
+    size_t instance_count,
+    const FletchUniforms3D *uniforms
+);
 int32_t fletch_mac_end_frame(uint64_t handle);
 int32_t fletch_mac_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
 int32_t fletch_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);

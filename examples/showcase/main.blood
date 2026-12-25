@@ -31,6 +31,82 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         return run_engine_benchmarks()
     }
 
+    // 0b. Retained GpuMeshId vs streaming 3D throughput benchmark (256k static tris + 51.2k shadow tris = 307.2k tris/frame).
+    if std.sys.Env.var_non_empty("FLETCH_BENCH_GPUMESH") is .Some(_) {
+        let res = provide { fletch_mac.MacSys, fletch_mac.Offscreen(800u32, 600u32) } {
+            let torus = fletch.gen_mesh_torus(1.2f32, 0.45f32, 40u32, 32u32, fletch.GOLD)
+            let tris_per = torus.indices.len() / 3u64
+            let g_torus = fletch.load_mesh_gpu(torus)
+            let color_insts: Vec<fletch.Instance3D> = []
+            for i in 0..100u64 {
+                let row = (i / 10u64).to_f32() - 4.5f32
+                let col = (i % 10u64).to_f32() - 4.5f32
+                let tf = math.Mat4.from_scale_rotation_translation(
+                    math.Vec3.splat(0.32f32),
+                    math.Quat.IDENTITY,
+                    math.Vec3.new(col * 1.4f32, 0.5f32, row * 1.4f32),
+                )
+                color_insts.push(fletch.Instance3D.from_transform(tf, fletch.GOLD))
+            }
+            let sh_insts: Vec<fletch.Instance3D> = []
+            for i in 0..20u64 {
+                sh_insts.push(color_insts[i].clone())
+            }
+            let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+            let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 9.0f32, 16.0f32), target: math.Vec3.ZERO, fovy: 45.0f32 }
+            let sc = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 12.0f32, 0.5f32, 40.0f32, 512u32, 0.006f32, 0.65f32)
+            for _w in 0..3u64 {
+                fletch.clear_background(fletch.SLATE)
+                fletch.begin_shadow_pass_3d(sc)
+                fletch.draw_mesh_gpu_instanced(g_torus, sh_insts, fletch.TextureId.NONE)
+                fletch.end_shadow_pass_3d()
+                fletch.begin_mode_3d(cam)
+                fletch.draw_mesh_gpu_instanced(g_torus, color_insts, fletch.TextureId.NONE)
+                fletch.end_mode_3d()
+                fletch_mac.Offscreen.present()
+            }
+            let s0 = std.perf.now_ns()
+            for _f in 0..30u64 {
+                fletch.clear_background(fletch.SLATE)
+                fletch.begin_shadow_pass_3d(sc)
+                fletch.draw_mesh_instanced_3d(torus, sh_insts, fletch.TextureId.NONE)
+                fletch.end_shadow_pass_3d()
+                fletch.begin_mode_3d(cam)
+                fletch.draw_mesh_instanced_3d(torus, color_insts, fletch.TextureId.NONE)
+                fletch.end_mode_3d()
+                fletch_mac.Offscreen.present()
+            }
+            let s1 = std.perf.now_ns()
+            let r0 = std.perf.now_ns()
+            for _f in 0..30u64 {
+                fletch.clear_background(fletch.SLATE)
+                fletch.begin_shadow_pass_3d(sc)
+                fletch.draw_mesh_gpu_instanced(g_torus, sh_insts, fletch.TextureId.NONE)
+                fletch.end_shadow_pass_3d()
+                fletch.begin_mode_3d(cam)
+                fletch.draw_mesh_gpu_instanced(g_torus, color_insts, fletch.TextureId.NONE)
+                fletch.end_mode_3d()
+                fletch_mac.Offscreen.present()
+            }
+            let r1 = std.perf.now_ns()
+            let ck = fletch_mac.Offscreen.checksum()
+            let _ = fletch.unload_mesh_gpu(g_torus)
+            (s1 - s0, r1 - r0, tris_per * 100u64, tris_per * 20u64, ck)
+        }
+        let stream_ms = res.0.to_f64() / 30000000.0
+        let ret_ms = res.1.to_f64() / 30000000.0
+        let ret_fps = if ret_ms > 0.0 { 1000.0 / ret_ms } else { 0.0 }
+        let sp = if ret_ms > 0.0 { stream_ms / ret_ms } else { 0.0 }
+        try {
+            std.sys.Stdio.write_out(
+                "gpumesh_307k (${res.2} static + ${res.3} shadow = ${res.2 + res.3} tris/frame, 800x600 Metal): stream=${stream_ms}ms retained=${ret_ms}ms (${ret_fps.to_i32()} fps, ${sp}x) ck=${res.4}\n",
+            )?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+        return 0u8
+    }
+
     // 1. Throughput benchmark mode (Metal Offscreen + std.perf.now_ns).
     if std.sys.Env.var_non_empty("FLETCH_BENCH_BUNNIES") is .Some(raw_n) {
         let count = std.num.max(parse_u64_ascii(raw_n), 100u64)

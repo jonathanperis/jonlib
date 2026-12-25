@@ -9627,3 +9627,95 @@ test "property: M50 unified 3D collision-physics, mover, particle, and cloth syn
     let .Some(cb) = cloth.aabb() else { assert false; return }
     assert cb.min.is_finite() && cb.max.is_finite() && cb.min.y > -0.2f32 && cb.max.y < 6.0f32
 }
+
+test "M54 retained GpuMeshId matches draw_mesh_3d and draw_mesh_instanced_3d exactly in Headless.Software" {
+    let cube_m = gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, Rgba.rgb(225u8, 120u8, 75u8))
+    let floor_m = gen_mesh_plane(16.0f32, 16.0f32, Rgba.rgb(210u8, 210u8, 210u8))
+    let bad_idxs: Vec<u32> = [0u32, 1u32, 99u32]
+    assert !validate_gpu_mesh_indices(bad_idxs, cube_m.vertices.len())
+    let bad_mesh = Mesh3D { vertices: cube_m.vertices.clone(), indices: bad_idxs }
+    let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+    let cam = Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+    let sc = ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+    let insts: Vec<Instance3D> = [
+        Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), SKYBLUE),
+        Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), GOLD),
+    ]
+    let ref_img = provide { Headless.Software(128u32, 96u32) } {
+        clear_background(BLACK)
+        set_light_3d(DirLight { dir: ld, color: WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        begin_shadow_pass_3d(sc)
+        draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), TextureId.NONE, WHITE)
+        end_shadow_pass_3d()
+        begin_mode_3d(cam)
+        draw_mesh_3d(floor_m, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), TextureId.NONE, WHITE)
+        draw_mesh_instanced_3d(cube_m, insts, TextureId.NONE)
+        end_mode_3d()
+        Headless.snapshot_image()
+    }
+    let gpu_img = provide { Headless.Software(128u32, 96u32) } {
+        assert load_mesh_gpu(bad_mesh).is_none()
+        let g_floor = load_mesh_gpu(floor_m)
+        let g_cube = load_mesh_gpu(cube_m)
+        assert !g_floor.is_none() && !g_cube.is_none()
+        assert is_mesh_gpu_valid(g_floor) && is_mesh_gpu_valid(g_cube)
+        assert g_cube.vertex_count == cube_m.vertices.len().to_u32()
+        assert g_cube.index_count == cube_m.indices.len().to_u32()
+        clear_background(BLACK)
+        set_light_3d(DirLight { dir: ld, color: WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        begin_shadow_pass_3d(sc)
+        draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), TextureId.NONE, WHITE)
+        end_shadow_pass_3d()
+        begin_mode_3d(cam)
+        draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), TextureId.NONE, WHITE)
+        draw_mesh_gpu_instanced(g_cube, insts, TextureId.NONE)
+        end_mode_3d()
+        assert unload_mesh_gpu(g_cube)
+        assert !unload_mesh_gpu(g_cube)
+        assert !is_mesh_gpu_valid(g_cube)
+        // Stale draw must be a safe no-op.
+        draw_mesh_gpu(g_cube, math.Mat4.IDENTITY, TextureId.NONE, RED)
+        assert unload_mesh_gpu(g_floor)
+        Headless.snapshot_image()
+    }
+    let rep = image.diff(ref_img, gpu_img, image.DiffOptions.exact())?
+    assert rep.mismatched == 0u64
+}
+
+test "property: GpuMeshSlotMap keeps live_count exact, validates indices, and retires stale handles" (seed: u64, mut random: std.Tape) {
+    let map = GpuMeshSlotMap.new()
+    let live: Vec<GpuMeshId> = []
+    let stale: Vec<GpuMeshId> = []
+    let base_mesh = gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, WHITE)
+    let ops = 1u64 + random.pick(24u64)
+    for _i in 0..ops {
+        let act = random.pick(4u64)
+        if act == 0u64 || act == 1u64 {
+            let id = map.insert(base_mesh)
+            assert !id.is_none()
+            assert map.is_valid(id)
+            live.push(id)
+        } else if act == 2u64 && live.len() > 0u64 {
+            let idx = random.pick(live.len())
+            let id = live.remove(idx)?
+            assert map.is_valid(id)
+            assert map.remove(id)
+            assert !map.is_valid(id)
+            assert !map.remove(id)
+            stale.push(id)
+        } else {
+            let bad_i: Vec<u32> = [0u32, 1u32, (base_mesh.vertices.len() + random.pick(8u64)).to_u32()]
+            assert !validate_gpu_mesh_indices(bad_i, base_mesh.vertices.len())
+        }
+        assert map.live_count() == live.len()
+        for k in 0..stale.len() {
+            assert !map.is_valid(stale[k])
+        }
+    }
+    for k in 0..live.len() {
+        assert map.remove(live[k])
+    }
+    assert map.live_count() == 0u64
+}

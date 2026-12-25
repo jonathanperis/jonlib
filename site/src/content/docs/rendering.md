@@ -20,6 +20,7 @@ All rendering primitives live in `pkg/fletch` and produce identical command stre
 - **Camera3D & `camera.blood`:** Right-handed ZO `[0,1]` projections, `Free`/`Orbital`/`FirstPerson`/`ThirdPerson` modes with gimbal clamp, and screen-to-world ray picking.
 - **4-light `LightRig` & OpenPBR:** `Directional`, `Point`, and `Spot` lights paired with `Material3D` (mapped from `pkg/materials.MatSpec`) and optional `PbrMaterialMaps` (`normal_map`, `metallic_roughness_map`, `emissive_map`) using cotangent TBN and dedicated per-map samplers on every hardware backend.
 - **Shadows, IBL & Instancing:** 3×3 PCF directional shadow maps (`begin_shadow_pass_3d`/`end_shadow_pass_3d`), trig-free procedural `Skybox3D` + hemisphere/reflection IBL, and 80B `Instance3D` hardware instancing (`draw_mesh_instanced_3d`).
+- **Retained static GPU meshes (`GpuMeshId`):** Upload geometry once via `load_mesh_gpu(mesh)` and draw single or instanced transforms via `draw_mesh_gpu` / `draw_mesh_gpu_instanced` with `is_mesh_gpu_valid` / `unload_mesh_gpu` across all 7 backends (bounds checked by proved kernel `validate_gpu_mesh_indices` `3/0`; `256,000` static + `51,200` shadow = **`307,200` tris/frame in `1.18 ms` / `845 fps`** on Apple M1 Metal `--release`).
 - **Frustum culling:** ZO `[0,1]` Gribb-Hartmann `Frustum3D` with `fletch.cull_boxes` (`5/0` proved, `0.070 ms` per 10,000 AABBs).
 
 ## WGSL Shaders & Post-FX (`shader_bridge.blood`, `shader_cpu.blood`, `shader_transpile.blood`, `postfx.blood`)

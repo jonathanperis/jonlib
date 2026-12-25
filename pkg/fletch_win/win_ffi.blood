@@ -298,6 +298,22 @@ extern service WinSys {
         instances: [fletch.Instance3D],
         uniforms: WinUniforms3D,
     ) -> i32 = "fletch_win_submit_batch_3d_inst"
+    fn mesh_create(
+        handle: u64,
+        verts: [WinVertex3D],
+        indices: [u32],
+    ) -> u64 = "fletch_win_mesh_create"
+    fn mesh_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_win_mesh_destroy"
+    fn mesh_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_win_mesh_valid"
+    fn submit_mesh_3d(
+        handle: u64,
+        mesh_slot: u32,
+        mesh_gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        instances: [fletch.Instance3D],
+        uniforms: WinUniforms3D,
+    ) -> i32 = "fletch_win_submit_mesh_3d"
     fn end_frame(handle: u64) -> i32 = "fletch_win_end_frame"
     fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "fletch_win_audio_create"
     fn audio_destroy(handle: u64) = "fletch_win_audio_destroy"

@@ -2408,7 +2408,20 @@ void main() {
   o_col = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
 }`;
 
-function allocM15Scratch(e) {
+const M15_DEFAULT_LIMITS = {
+  maxV3: M15_MAX_V3, maxI3: M15_MAX_I3, maxD3: M15_MAX_D3, maxU3: M15_MAX_U3,
+  maxV2: M15_MAX_V2, maxI2: M15_MAX_I2, maxD2: M15_MAX_D2,
+  maxTd: M15_MAX_TD, maxTp: M15_MAX_TP,
+  maxSd3: M15_MAX_SD3, maxD3x: M15_MAX_D3X, maxInst: M15_MAX_INST,
+  maxD2x: M15_MAX_D2X, maxRtd: M15_MAX_RTD, maxPfx: M15_MAX_PFX,
+};
+
+function resolveM15Limits(overrides = null) {
+  return overrides ? { ...M15_DEFAULT_LIMITS, ...overrides } : M15_DEFAULT_LIMITS;
+}
+
+function allocM15Scratch(e, limitsOverride = null) {
+  const lim = resolveM15Limits(limitsOverride);
   const allocated = [];
   const must = (bytes) => {
     const p = e.blood_alloc(bytes, 16) >>> 0;
@@ -2420,22 +2433,23 @@ function allocM15Scratch(e) {
     return { p, bytes };
   };
   return {
-    v3: must(M15_MAX_V3 * 36),
-    i3: must(M15_MAX_I3 * 4),
-    d3: must(M15_MAX_D3 * 16),
-    u3: must(M15_MAX_U3 * UNIFORMS_3D_BYTES),
-    v2: must(M15_MAX_V2 * 20),
-    i2: must(M15_MAX_I2 * 4),
-    d2: must(M15_MAX_D2 * 16),
-    td: must(M15_MAX_TD * 16),
-    tp: must(M15_MAX_TP),
+    lim,
+    v3: must(lim.maxV3 * 36),
+    i3: must(lim.maxI3 * 4),
+    d3: must(lim.maxD3 * 16),
+    u3: must(lim.maxU3 * UNIFORMS_3D_BYTES),
+    v2: must(lim.maxV2 * 20),
+    i2: must(lim.maxI2 * 4),
+    d2: must(lim.maxD2 * 16),
+    td: must(lim.maxTd * 16),
+    tp: must(lim.maxTp),
     hdr: must(64),
-    sd3: must(M15_MAX_SD3 * 32),
-    d3x: must(M15_MAX_D3X * 32),
-    inst: must(M15_MAX_INST * 80),
-    d2x: must(M15_MAX_D2X * 32),
-    rtd: must(M15_MAX_RTD * 32),
-    pfx: must(M15_MAX_PFX * 64),
+    sd3: must(lim.maxSd3 * 32),
+    d3x: must(lim.maxD3x * 32),
+    inst: must(lim.maxInst * 80),
+    d2x: must(lim.maxD2x * 32),
+    rtd: must(lim.maxRtd * 32),
+    pfx: must(lim.maxPfx * 64),
     env: must(M15_ENV_BYTES),
     sky: must(M15_SKY_BYTES),
     ehdr: must(64),
@@ -2444,18 +2458,20 @@ function allocM15Scratch(e) {
 
 function freeM15Scratch(e, s) {
   for (const k of Object.keys(s)) {
+    if (k === "lim") continue;
     if (s[k] && s[k].p) e.blood_free(s[k].p, s[k].bytes);
   }
 }
 
 function callM15Scene(e, s, width, height, tick) {
+  const lim = s.lim || M15_DEFAULT_LIMITS;
   return e.fletch_web_build_m15_scene(
     width >>> 0, height >>> 0, tick >>> 0,
-    s.v3.p, M15_MAX_V3, s.i3.p, M15_MAX_I3, s.d3.p, M15_MAX_D3, s.u3.p, M15_MAX_U3,
-    s.v2.p, M15_MAX_V2, s.i2.p, M15_MAX_I2, s.d2.p, M15_MAX_D2,
-    s.td.p, M15_MAX_TD, s.tp.p, M15_MAX_TP, s.hdr.p,
-    s.sd3.p, M15_MAX_SD3, s.d3x.p, M15_MAX_D3X, s.inst.p, M15_MAX_INST,
-    s.d2x.p, M15_MAX_D2X, s.rtd.p, M15_MAX_RTD, s.pfx.p, M15_MAX_PFX,
+    s.v3.p, lim.maxV3, s.i3.p, lim.maxI3, s.d3.p, lim.maxD3, s.u3.p, lim.maxU3,
+    s.v2.p, lim.maxV2, s.i2.p, lim.maxI2, s.d2.p, lim.maxD2,
+    s.td.p, lim.maxTd, s.tp.p, lim.maxTp, s.hdr.p,
+    s.sd3.p, lim.maxSd3, s.d3x.p, lim.maxD3x, s.inst.p, lim.maxInst,
+    s.d2x.p, lim.maxD2x, s.rtd.p, lim.maxRtd, s.pfx.p, lim.maxPfx,
     s.env.p, s.sky.p, s.ehdr.p,
   ) >>> 0;
 }
@@ -2685,17 +2701,25 @@ async function createM15WebGpuBackend(canvas, width, height) {
   getPipesForFormat(format);
   getPipesForFormat("rgba8unorm");
 
-  const vb3 = device.createBuffer({ size: M15_MAX_V3 * 36, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-  const ib3 = device.createBuffer({ size: M15_MAX_I3 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-  const instBuf = device.createBuffer({ size: M15_MAX_INST * 80, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-  const ub3 = device.createBuffer({ size: M15_MAX_U3 * M15_U3_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const vb2 = device.createBuffer({ size: M15_MAX_V2 * 20, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-  const ib2 = device.createBuffer({ size: M15_MAX_I2 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-  const ub2 = device.createBuffer({ size: (1 + M15_MAX_RTD) * M15_VP_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  let vb3 = device.createBuffer({ size: M15_MAX_V3 * 36, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  let ib3 = device.createBuffer({ size: M15_MAX_I3 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  let instBuf = device.createBuffer({ size: M15_MAX_INST * 80, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  let ub3 = device.createBuffer({ size: M15_MAX_U3 * M15_U3_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  let vb2 = device.createBuffer({ size: M15_MAX_V2 * 20, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  let ib2 = device.createBuffer({ size: M15_MAX_I2 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  let ub2 = device.createBuffer({ size: (1 + M15_MAX_RTD) * M15_VP_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const ubEnv = device.createBuffer({ size: M15_ENV_BUF_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const ubSky = device.createBuffer({ size: M15_SKY_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const vbPfx = device.createBuffer({ size: M15_MAX_PFX * 6 * 16, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-  const ubPfx = device.createBuffer({ size: M15_MAX_PFX * M15_PFX_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  let vbPfx = device.createBuffer({ size: M15_MAX_PFX * 6 * 16, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  let ubPfx = device.createBuffer({ size: M15_MAX_PFX * M15_PFX_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+  const ensureGpuBuf = (cur, needed, usage) => {
+    if (needed <= cur.size) return { buf: cur, grown: false };
+    let cap = cur.size;
+    while (cap < needed) cap *= 2;
+    cur.destroy();
+    return { buf: device.createBuffer({ size: cap, usage }), grown: true };
+  };
 
   const depthTex = device.createTexture({ size: [width, height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
   const depthView = depthTex.createView();
@@ -2708,8 +2732,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
   let envBg = null;
   const shadowBg = device.createBindGroup({ layout: bglShadow, entries: [{ binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }] });
   const skyBg = device.createBindGroup({ layout: bglSky, entries: [{ binding: 0, resource: { buffer: ubSky, size: M15_SKY_BYTES } }, { binding: 1, resource: { buffer: ubEnv, size: M15_ENV_BYTES } }] });
-  const u3Bg = device.createBindGroup({ layout: bglU3, entries: [{ binding: 0, resource: { buffer: ub3, offset: 0, size: UNIFORMS_3D_BYTES } }] });
-  const pfxUBg = device.createBindGroup({ layout: bglPfxU, entries: [{ binding: 0, resource: { buffer: ubPfx, offset: 0, size: 64 } }] });
+  let u3Bg = device.createBindGroup({ layout: bglU3, entries: [{ binding: 0, resource: { buffer: ub3, offset: 0, size: UNIFORMS_3D_BYTES } }] });
+  let pfxUBg = device.createBindGroup({ layout: bglPfxU, entries: [{ binding: 0, resource: { buffer: ubPfx, offset: 0, size: 64 } }] });
 
   const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
   const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
@@ -2744,15 +2768,50 @@ async function createM15WebGpuBackend(canvas, width, height) {
     bg2LinRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLinRep }, { binding: 2, resource: view }] }),
   });
   const whiteEnt = makeTexEntries(whiteView, 0);
-  const u3Staging = new Uint8Array(M15_MAX_U3 * M15_U3_STRIDE);
-  const vpStaging = new Float32Array(((1 + M15_MAX_RTD) * M15_VP_STRIDE) / 4);
-  const pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
-  const pfxUStaging = new Float32Array((M15_MAX_PFX * M15_PFX_STRIDE) / 4);
+  let u3Staging = new Uint8Array(M15_MAX_U3 * M15_U3_STRIDE);
+  let vpStaging = new Float32Array(((1 + M15_MAX_RTD) * M15_VP_STRIDE) / 4);
+  let pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
+  let pfxUStaging = new Float32Array((M15_MAX_PFX * M15_PFX_STRIDE) / 4);
   const envStaging = new Uint8Array(M15_ENV_BUF_BYTES);
   const texCache = new Map();
   const rtCache = new Map();
+  const meshCache = new Map();
   const pbrBgCache = new Map();
   let getViews = null;
+
+  // Upload or evict retained static GPU meshes exported by `FrameControl.export_gpu_meshes`.
+  const syncMeshes = (descs, vertsBytes, indicesBytes) => {
+    const alive = new Set();
+    for (const m of descs) {
+      if ((m.flags & 2) === 0 || !m.meshSlot) continue;
+      alive.add(m.meshSlot);
+      let entry = meshCache.get(m.meshSlot);
+      const dirty = (m.flags & 1) !== 0;
+      if (dirty || !entry || entry.gen !== m.gen) {
+        if (entry) { entry.vbuf.destroy(); entry.ibuf.destroy(); }
+        const vOff = m.vertOff * 36;
+        const vBytes = m.vertCount * 36;
+        const iOff = m.idxOff * 4;
+        const iBytes = m.idxCount * 4;
+        if (vBytes === 0 || iBytes === 0 || !vertsBytes || !indicesBytes) {
+          meshCache.delete(m.meshSlot);
+          continue;
+        }
+        const vbuf = device.createBuffer({ size: Math.max(4, vBytes), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+        const ibuf = device.createBuffer({ size: Math.max(4, iBytes), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(vbuf, 0, vertsBytes, vOff, vBytes);
+        device.queue.writeBuffer(ibuf, 0, indicesBytes, iOff, iBytes);
+        meshCache.set(m.meshSlot, { vbuf, ibuf, vertCount: m.vertCount, indexCount: m.idxCount, gen: m.gen });
+      }
+    }
+    for (const [slot, entry] of meshCache.entries()) {
+      if (!alive.has(slot)) {
+        entry.vbuf.destroy();
+        entry.ibuf.destroy();
+        meshCache.delete(slot);
+      }
+    }
+  };
 
   const ensureShadow = (sz) => {
     const clamped = sz > 0 ? Math.max(32, Math.min(2048, sz)) : 0;
@@ -2778,9 +2837,10 @@ async function createM15WebGpuBackend(canvas, width, height) {
       const mv = getViews();
       const d = readSceneHdr(e.memory, s.hdr.p);
       const ex = readM15ExtHdr(e.memory, s.ehdr.p);
-      if (d.v3Count > M15_MAX_V3 || d.i3Count > M15_MAX_I3 || d.d3Count > M15_MAX_D3 || d.u3Count > M15_MAX_U3) return null;
-      if (d.v2Count > M15_MAX_V2 || d.i2Count > M15_MAX_I2 || d.d2Count > M15_MAX_D2 || d.texCount > M15_MAX_TD || d.texBytes > M15_MAX_TP) return null;
-      if (ex.shadowD3Count > M15_MAX_SD3 || ex.d3ExCount > M15_MAX_D3X || ex.instCount > M15_MAX_INST || ex.d2ExCount > M15_MAX_D2X || ex.rtCount > M15_MAX_RTD || ex.postfxCount > M15_MAX_PFX) return null;
+      const lim = s.lim || M15_DEFAULT_LIMITS;
+      if (d.v3Count > lim.maxV3 || d.i3Count > lim.maxI3 || d.d3Count > lim.maxD3 || d.u3Count > lim.maxU3) return null;
+      if (d.v2Count > lim.maxV2 || d.i2Count > lim.maxI2 || d.d2Count > lim.maxD2 || d.texCount > lim.maxTd || d.texBytes > lim.maxTp) return null;
+      if (ex.shadowD3Count > lim.maxSd3 || ex.d3ExCount > lim.maxD3x || ex.instCount > lim.maxInst || ex.d2ExCount > lim.maxD2x || ex.rtCount > lim.maxRtd || ex.postfxCount > lim.maxPfx) return null;
       const sd3 = readM15D3Ex(e.memory, s.sd3.p, ex.shadowD3Count);
       const d3x = readM15D3Ex(e.memory, s.d3x.p, ex.d3ExCount);
       const d2x = readM15D2Ex(e.memory, s.d2x.p, ex.d2ExCount);
@@ -2847,20 +2907,44 @@ async function createM15WebGpuBackend(canvas, width, height) {
       }
       if (invalidatePbr || pbrBgCache.size > 128) pbrBgCache.clear();
 
-      if (d.v3Count > 0) device.queue.writeBuffer(vb3, 0, mv.u8.subarray(s.v3.p, s.v3.p + d.v3Count * 36));
-      if (d.i3Count > 0) device.queue.writeBuffer(ib3, 0, mv.u8.subarray(s.i3.p, s.i3.p + d.i3Count * 4));
-      if (ex.instCount > 0) device.queue.writeBuffer(instBuf, 0, mv.u8.subarray(s.inst.p, s.inst.p + ex.instCount * 80));
+      if (d.v3Count > 0) {
+        vb3 = ensureGpuBuf(vb3, d.v3Count * 36, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST).buf;
+        device.queue.writeBuffer(vb3, 0, mv.u8.subarray(s.v3.p, s.v3.p + d.v3Count * 36));
+      }
+      if (d.i3Count > 0) {
+        ib3 = ensureGpuBuf(ib3, d.i3Count * 4, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST).buf;
+        device.queue.writeBuffer(ib3, 0, mv.u8.subarray(s.i3.p, s.i3.p + d.i3Count * 4));
+      }
+      if (ex.instCount > 0) {
+        instBuf = ensureGpuBuf(instBuf, ex.instCount * 80, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST).buf;
+        device.queue.writeBuffer(instBuf, 0, mv.u8.subarray(s.inst.p, s.inst.p + ex.instCount * 80));
+      }
+      if (d.u3Count * M15_U3_STRIDE > u3Staging.length) u3Staging = new Uint8Array(d.u3Count * M15_U3_STRIDE);
       for (let ui = 0; ui < d.u3Count; ui++) {
         u3Staging.set(mv.u8.subarray(s.u3.p + ui * UNIFORMS_3D_BYTES, s.u3.p + (ui + 1) * UNIFORMS_3D_BYTES), ui * M15_U3_STRIDE);
       }
-      if (d.u3Count > 0) device.queue.writeBuffer(ub3, 0, u3Staging, 0, d.u3Count * M15_U3_STRIDE);
-      if (d.v2Count > 0) device.queue.writeBuffer(vb2, 0, mv.u8.subarray(s.v2.p, s.v2.p + d.v2Count * 20));
-      if (d.i2Count > 0) device.queue.writeBuffer(ib2, 0, mv.u8.subarray(s.i2.p, s.i2.p + d.i2Count * 4));
+      if (d.u3Count > 0) {
+        const g = ensureGpuBuf(ub3, d.u3Count * M15_U3_STRIDE, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+        ub3 = g.buf;
+        if (g.grown) u3Bg = device.createBindGroup({ layout: bglU3, entries: [{ binding: 0, resource: { buffer: ub3, offset: 0, size: UNIFORMS_3D_BYTES } }] });
+        device.queue.writeBuffer(ub3, 0, u3Staging, 0, d.u3Count * M15_U3_STRIDE);
+      }
+      if (d.v2Count > 0) {
+        vb2 = ensureGpuBuf(vb2, d.v2Count * 20, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST).buf;
+        device.queue.writeBuffer(vb2, 0, mv.u8.subarray(s.v2.p, s.v2.p + d.v2Count * 20));
+      }
+      if (d.i2Count > 0) {
+        ib2 = ensureGpuBuf(ib2, d.i2Count * 4, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST).buf;
+        device.queue.writeBuffer(ib2, 0, mv.u8.subarray(s.i2.p, s.i2.p + d.i2Count * 4));
+      }
+      ub2 = ensureGpuBuf(ub2, vpStaging.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST).buf;
       device.queue.writeBuffer(ub2, 0, vpStaging);
       envStaging.set(mv.u8.subarray(s.env.p, s.env.p + M15_ENV_BYTES), 0);
       device.queue.writeBuffer(ubEnv, 0, envStaging);
       device.queue.writeBuffer(ubSky, 0, mv.u8.subarray(s.sky.p, s.sky.p + M15_SKY_BYTES));
 
+      if (pfxs.length * 24 > pfxVStaging.length) pfxVStaging = new Float32Array(pfxs.length * 24);
+      if ((pfxs.length * M15_PFX_STRIDE) / 4 > pfxUStaging.length) pfxUStaging = new Float32Array((pfxs.length * M15_PFX_STRIDE) / 4);
       for (let pi = 0; pi < pfxs.length; pi++) {
         const pf = pfxs[pi];
         const x0 = pf.dstX, y0 = pf.dstY, x1 = pf.dstX + pf.dstW, y1 = pf.dstY + pf.dstH;
@@ -2872,6 +2956,10 @@ async function createM15WebGpuBackend(canvas, width, height) {
         pfxUStaging.set([vpW, vpH, pf.dstW, pf.dstH, pf.kind, pf.timeSec, 0, 0, pf.p0, pf.p1, pf.p2, pf.p3, pf.tintR, pf.tintG, pf.tintB, 1], ub);
       }
       if (pfxs.length > 0) {
+        vbPfx = ensureGpuBuf(vbPfx, pfxs.length * 24 * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST).buf;
+        const gp = ensureGpuBuf(ubPfx, pfxs.length * M15_PFX_STRIDE, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+        ubPfx = gp.buf;
+        if (gp.grown) pfxUBg = device.createBindGroup({ layout: bglPfxU, entries: [{ binding: 0, resource: { buffer: ubPfx, offset: 0, size: 64 } }] });
         device.queue.writeBuffer(vbPfx, 0, pfxVStaging, 0, pfxs.length * 24);
         device.queue.writeBuffer(ubPfx, 0, pfxUStaging, 0, (pfxs.length * M15_PFX_STRIDE) / 4);
       }
@@ -2891,7 +2979,12 @@ async function createM15WebGpuBackend(canvas, width, height) {
           sp.setIndexBuffer(ib3, "uint32");
           sp.setBindGroup(0, shadowBg);
           for (const item of sd3) {
-            if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i3Count)) continue;
+            const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
+            const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
+            if (meshSlot > 0 && !gm) continue;
+            if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count))) continue;
+            if (gm) { sp.setVertexBuffer(0, gm.vbuf); sp.setIndexBuffer(gm.ibuf, "uint32"); }
+            else { sp.setVertexBuffer(0, vb3); sp.setIndexBuffer(ib3, "uint32"); }
             if (item.instanceCount > 0) {
               if (!inRange(item.firstInstance, item.instanceCount, ex.instCount)) continue;
               sp.setPipeline(shadowInstPipe);
@@ -2908,12 +3001,15 @@ async function createM15WebGpuBackend(canvas, width, height) {
 
       const emit3dList = (pass, pipes, rtSlot, drawSky) => {
         const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
-        pass.setVertexBuffer(0, vb3);
-        pass.setIndexBuffer(ib3, "uint32");
         for (const item of d3x) {
-          if (item.targetRt !== rtSlot) continue;
-          if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i3Count) || item.uniformIdx >= d.u3Count) continue;
+          if ((item.targetRt & 0xFF) !== rtSlot) continue;
+          const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
+          const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
+          if (meshSlot > 0 && !gm) continue;
+          if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count)) || item.uniformIdx >= d.u3Count) continue;
           if (item.instanceCount > 0 && !inRange(item.firstInstance, item.instanceCount, ex.instCount)) continue;
+          if (gm) { pass.setVertexBuffer(0, gm.vbuf); pass.setIndexBuffer(gm.ibuf, "uint32"); }
+          else { pass.setVertexBuffer(0, vb3); pass.setIndexBuffer(ib3, "uint32"); }
           const rawSlot = item.texSlot & 65535;
           const texSflags = (item.texSlot >>> 16) & 3;
           const safeSlot = (selfTex !== 0 && rawSlot === selfTex) ? 0 : rawSlot;
@@ -3040,7 +3136,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         });
         emit2dAndPfx(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
         rp2.end();
-        if (d3x.some((item) => item.targetRt === rt.rtSlot)) {
+        if (d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot)) {
           const rp3 = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
             depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
@@ -3087,6 +3183,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
   };
   return {
     name: "webgpu",
+    syncMeshes,
     renderPrepared: renderPreparedGpu,
     render(e, s, tick) {
       if (!callM15Scene(e, s, width, height, tick)) return null;
@@ -3094,6 +3191,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
     },
     dispose() {
       pbrBgCache.clear();
+      for (const m of meshCache.values()) { m.vbuf.destroy(); m.ibuf.destroy(); }
+      meshCache.clear();
       for (const c of texCache.values()) c.tex.destroy();
       texCache.clear();
       for (const c of rtCache.values()) { c.colorTex.destroy(); c.depthTex.destroy(); }
@@ -3225,7 +3324,84 @@ function createM15WebGl2Backend(canvas, width, height) {
     mkGlSampler(false, true),
     mkGlSampler(true, true),
   ];
-  const pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
+  let vb3Cap = M15_MAX_V3 * 36;
+  let ib3Cap = M15_MAX_I3 * 4;
+  let instCap = M15_MAX_INST * 80;
+  let vb2Cap = M15_MAX_V2 * 20;
+  let ib2Cap = M15_MAX_I2 * 4;
+  let pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
+  const meshCache = new Map();
+  const ensureGlCap = (buf, target, cap, needed) => {
+    gl.bindBuffer(target, buf);
+    if (needed <= cap) return cap;
+    let nc = cap;
+    while (nc < needed) nc *= 2;
+    gl.bufferData(target, nc, gl.DYNAMIC_DRAW);
+    return nc;
+  };
+  const syncMeshes = (descs, vertsBytes, indicesBytes) => {
+    const alive = new Set();
+    for (const m of descs) {
+      if ((m.flags & 2) === 0 || !m.meshSlot) continue;
+      alive.add(m.meshSlot);
+      let entry = meshCache.get(m.meshSlot);
+      const dirty = (m.flags & 1) !== 0;
+      if (dirty || !entry || entry.gen !== m.gen) {
+        if (entry) {
+          gl.deleteVertexArray(entry.vao3);
+          gl.deleteVertexArray(entry.vao3Inst);
+          gl.deleteBuffer(entry.vbuf);
+          gl.deleteBuffer(entry.ibuf);
+        }
+        const vOff = m.vertOff * 36;
+        const vBytes = m.vertCount * 36;
+        const iOff = m.idxOff * 4;
+        const iBytes = m.idxCount * 4;
+        if (vBytes === 0 || iBytes === 0 || !vertsBytes || !indicesBytes) {
+          meshCache.delete(m.meshSlot);
+          continue;
+        }
+        const mvbuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+        gl.bufferData(gl.ARRAY_BUFFER, vertsBytes.subarray(vOff, vOff + vBytes), gl.STATIC_DRAW);
+        const mibuf = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indicesBytes.subarray(iOff, iOff + iBytes), gl.STATIC_DRAW);
+        const mvao3 = gl.createVertexArray();
+        gl.bindVertexArray(mvao3);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+        const mvao3Inst = gl.createVertexArray();
+        gl.bindVertexArray(mvao3Inst);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+        gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+        for (let i = 0; i < 5; i++) {
+          gl.enableVertexAttribArray(4 + i);
+          gl.vertexAttribDivisor(4 + i, 1);
+        }
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+        gl.bindVertexArray(null);
+        meshCache.set(m.meshSlot, { vbuf: mvbuf, ibuf: mibuf, vao3: mvao3, vao3Inst: mvao3Inst, vertCount: m.vertCount, indexCount: m.idxCount, gen: m.gen });
+      }
+    }
+    for (const [slot, entry] of meshCache.entries()) {
+      if (!alive.has(slot)) {
+        gl.deleteVertexArray(entry.vao3);
+        gl.deleteVertexArray(entry.vao3Inst);
+        gl.deleteBuffer(entry.vbuf);
+        gl.deleteBuffer(entry.ibuf);
+        meshCache.delete(slot);
+      }
+    }
+  };
 
   let shadowFbo = null;
   let shadowTex = null;
@@ -3265,9 +3441,10 @@ function createM15WebGl2Backend(canvas, width, height) {
       const mv = getViews();
       const d = readSceneHdr(e.memory, s.hdr.p);
       const ex = readM15ExtHdr(e.memory, s.ehdr.p);
-      if (d.v3Count > M15_MAX_V3 || d.i3Count > M15_MAX_I3 || d.d3Count > M15_MAX_D3 || d.u3Count > M15_MAX_U3) return null;
-      if (d.v2Count > M15_MAX_V2 || d.i2Count > M15_MAX_I2 || d.d2Count > M15_MAX_D2 || d.texCount > M15_MAX_TD || d.texBytes > M15_MAX_TP) return null;
-      if (ex.shadowD3Count > M15_MAX_SD3 || ex.d3ExCount > M15_MAX_D3X || ex.instCount > M15_MAX_INST || ex.d2ExCount > M15_MAX_D2X || ex.rtCount > M15_MAX_RTD || ex.postfxCount > M15_MAX_PFX) return null;
+      const lim = s.lim || M15_DEFAULT_LIMITS;
+      if (d.v3Count > lim.maxV3 || d.i3Count > lim.maxI3 || d.d3Count > lim.maxD3 || d.u3Count > lim.maxU3) return null;
+      if (d.v2Count > lim.maxV2 || d.i2Count > lim.maxI2 || d.d2Count > lim.maxD2 || d.texCount > lim.maxTd || d.texBytes > lim.maxTp) return null;
+      if (ex.shadowD3Count > lim.maxSd3 || ex.d3ExCount > lim.maxD3x || ex.instCount > lim.maxInst || ex.d2ExCount > lim.maxD2x || ex.rtCount > lim.maxRtd || ex.postfxCount > lim.maxPfx) return null;
       const sd3 = readM15D3Ex(e.memory, s.sd3.p, ex.shadowD3Count);
       const d3x = readM15D3Ex(e.memory, s.d3x.p, ex.d3ExCount);
       const d2x = readM15D2Ex(e.memory, s.d2x.p, ex.d2ExCount);
@@ -3312,15 +3489,27 @@ function createM15WebGl2Backend(canvas, width, height) {
       }
 
       gl.bindBuffer(gl.ARRAY_BUFFER, vb3);
-      if (d.v3Count > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.v3.p, s.v3.p + d.v3Count * 36));
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib3);
-      if (d.i3Count > 0) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, mv.u8.subarray(s.i3.p, s.i3.p + d.i3Count * 4));
-      gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-      if (ex.instCount > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.inst.p, s.inst.p + ex.instCount * 80));
-      gl.bindBuffer(gl.ARRAY_BUFFER, vb2);
-      if (d.v2Count > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.v2.p, s.v2.p + d.v2Count * 20));
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib2);
-      if (d.i2Count > 0) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, mv.u8.subarray(s.i2.p, s.i2.p + d.i2Count * 4));
+      if (d.v3Count > 0) {
+        vb3Cap = ensureGlCap(vb3, gl.ARRAY_BUFFER, vb3Cap, d.v3Count * 36);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.v3.p, s.v3.p + d.v3Count * 36));
+      }
+      if (d.i3Count > 0) {
+        ib3Cap = ensureGlCap(ib3, gl.ELEMENT_ARRAY_BUFFER, ib3Cap, d.i3Count * 4);
+        gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, mv.u8.subarray(s.i3.p, s.i3.p + d.i3Count * 4));
+      }
+      if (ex.instCount > 0) {
+        instCap = ensureGlCap(instBuf, gl.ARRAY_BUFFER, instCap, ex.instCount * 80);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.inst.p, s.inst.p + ex.instCount * 80));
+      }
+      if (d.v2Count > 0) {
+        vb2Cap = ensureGlCap(vb2, gl.ARRAY_BUFFER, vb2Cap, d.v2Count * 20);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, mv.u8.subarray(s.v2.p, s.v2.p + d.v2Count * 20));
+      }
+      if (d.i2Count > 0) {
+        ib2Cap = ensureGlCap(ib2, gl.ELEMENT_ARRAY_BUFFER, ib2Cap, d.i2Count * 4);
+        gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, mv.u8.subarray(s.i2.p, s.i2.p + d.i2Count * 4));
+      }
+      if (pfxs.length * 24 > pfxVStaging.length) pfxVStaging = new Float32Array(pfxs.length * 24);
       for (let pi = 0; pi < pfxs.length; pi++) {
         const pf = pfxs[pi];
         const x0 = pf.dstX, y0 = pf.dstY, x1 = pf.dstX + pf.dstW, y1 = pf.dstY + pf.dstH;
@@ -3328,7 +3517,7 @@ function createM15WebGl2Backend(canvas, width, height) {
       }
       if (pfxs.length > 0) {
         gl.bindBuffer(gl.ARRAY_BUFFER, vbPfx);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, pfxVStaging.subarray(0, pfxs.length * 24));
+        gl.bufferData(gl.ARRAY_BUFFER, pfxVStaging.subarray(0, pfxs.length * 24), gl.DYNAMIC_DRAW);
       }
 
       // 1. Shadow depth FBO pass (clears stale depth even when caster list is empty).
@@ -3343,18 +3532,21 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.depthFunc(gl.LESS);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         for (const item of sd3) {
-          if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i3Count)) continue;
+          const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
+          const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
+          if (meshSlot > 0 && !gm) continue;
+          if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count))) continue;
           if (item.instanceCount > 0) {
             if (!inRange(item.firstInstance, item.instanceCount, ex.instCount)) continue;
             gl.useProgram(progShInst);
             gl.uniform4fv(locs.shIEnv, envArr);
-            gl.bindVertexArray(vao3Inst);
+            gl.bindVertexArray(gm ? gm.vao3Inst : vao3Inst);
             bindInstBase(item.firstInstance);
             gl.drawElementsInstanced(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4, item.instanceCount);
           } else {
             gl.useProgram(progSh);
             gl.uniform4fv(locs.shEnv, envArr);
-            gl.bindVertexArray(vao3);
+            gl.bindVertexArray(gm ? gm.vao3 : vao3);
             gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
           }
         }
@@ -3371,8 +3563,11 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindTexture(gl.TEXTURE_2D, shadowTex);
         gl.activeTexture(gl.TEXTURE0);
         for (const item of d3x) {
-          if (item.targetRt !== rtSlot) continue;
-          if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i3Count) || item.uniformIdx >= d.u3Count) continue;
+          if ((item.targetRt & 0xFF) !== rtSlot) continue;
+          const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
+          const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
+          if (meshSlot > 0 && !gm) continue;
+          if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count)) || item.uniformIdx >= d.u3Count) continue;
           if (item.instanceCount > 0 && !inRange(item.firstInstance, item.instanceCount, ex.instCount)) continue;
           const uOff = (s.u3.p + item.uniformIdx * UNIFORMS_3D_BYTES) >>> 2;
           const uArr = mv.f32.subarray(uOff, uOff + 100);
@@ -3413,7 +3608,7 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.uniform1i(locs.p3INorm, 2);
             gl.uniform1i(locs.p3IMr, 3);
             gl.uniform1i(locs.p3IEm, 4);
-            gl.bindVertexArray(vao3Inst);
+            gl.bindVertexArray(gm ? gm.vao3Inst : vao3Inst);
             bindInstBase(item.firstInstance);
             gl.drawElementsInstanced(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4, item.instanceCount);
           } else {
@@ -3426,7 +3621,7 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.uniform1i(locs.p3Norm, 2);
             gl.uniform1i(locs.p3Mr, 3);
             gl.uniform1i(locs.p3Em, 4);
-            gl.bindVertexArray(vao3);
+            gl.bindVertexArray(gm ? gm.vao3 : vao3);
             gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
           }
         }
@@ -3586,12 +3781,20 @@ function createM15WebGl2Backend(canvas, width, height) {
   };
   return {
     name: "webgl2",
+    syncMeshes,
     renderPrepared: renderPreparedGl,
     render(e, s, tick) {
       if (!callM15Scene(e, s, width, height, tick)) return null;
       return renderPreparedGl(e, s);
     },
     dispose() {
+      for (const m of meshCache.values()) {
+        gl.deleteVertexArray(m.vao3);
+        gl.deleteVertexArray(m.vao3Inst);
+        gl.deleteBuffer(m.vbuf);
+        gl.deleteBuffer(m.ibuf);
+      }
+      meshCache.clear();
       for (const c of texCache.values()) gl.deleteTexture(c.tex);
       texCache.clear();
       for (const c of rtCache.values()) { gl.deleteFramebuffer(c.fbo); gl.deleteRenderbuffer(c.depthRb); gl.deleteTexture(c.colorTex); }
@@ -3610,12 +3813,57 @@ function createM15WebGl2Backend(canvas, width, height) {
   };
 }
 
+export function createWebHostHelpers() {
+  return {
+    async fetchBytes(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`fetch ${url} failed (${res.status})`);
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    storageGet(key) {
+      try { return globalThis.localStorage?.getItem(key) ?? null; } catch { return null; }
+    },
+    storageSet(key, value) {
+      try { globalThis.localStorage?.setItem(key, String(value)); return true; } catch { return false; }
+    },
+    storageRemove(key) {
+      try { globalThis.localStorage?.removeItem(key); return true; } catch { return false; }
+    },
+    urlParams() {
+      return new URLSearchParams(globalThis.location?.search || "");
+    },
+    async clipboardReadText() {
+      if (!globalThis.navigator?.clipboard?.readText) return null;
+      try { return await globalThis.navigator.clipboard.readText(); } catch { return null; }
+    },
+    async clipboardWriteText(text) {
+      if (!globalThis.navigator?.clipboard?.writeText) return false;
+      try { await globalThis.navigator.clipboard.writeText(String(text)); return true; } catch { return false; }
+    },
+    downloadBlob(filename, bytes, mime = "application/octet-stream") {
+      if (typeof document === "undefined" || typeof Blob === "undefined") return false;
+      const blob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    },
+  };
+}
+
 export async function mountM15Web({
   wasmUrl,
   canvas,
   width = 640,
   height = 480,
   preferredBackend = "auto",
+  limits = null,
   onFrame = null,
 }) {
   const res = await fetch(wasmUrl);
@@ -3627,7 +3875,7 @@ export async function mountM15Web({
 
   canvas.width = width;
   canvas.height = height;
-  const s = allocM15Scratch(e);
+  const s = allocM15Scratch(e, limits);
 
   let backend = null;
   try {

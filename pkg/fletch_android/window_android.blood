@@ -371,6 +371,128 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
     }
 }
 
+pub fn AndroidContext.load_mesh_gpu(mut ctx: AndroidContext, mesh: fletch.Mesh3D) -> fletch.GpuMeshId needs { AndroidSys } {
+    if !is_vk_live(ctx) || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return fletch.GpuMeshId.NONE
+    }
+    ctx.v3_scratch.clear()
+    for i in 0..mesh.vertices.len() {
+        let v = mesh.vertices[i]
+        ctx.v3_scratch.push(AndroidVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    let packed = AndroidSys.mesh_create(ctx.handle, ctx.v3_scratch, mesh.indices)
+    if packed == 0u64 { return fletch.GpuMeshId.NONE }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    if gen == 0u32 { return fletch.GpuMeshId.NONE }
+    fletch.GpuMeshId {
+        id: slot,
+        gen,
+        vertex_count: mesh.vertices.len().to_u32(),
+        index_count: mesh.indices.len().to_u32(),
+    }
+}
+
+pub fn AndroidContext.unload_mesh_gpu(mut ctx: AndroidContext, id: fletch.GpuMeshId) -> bool needs { AndroidSys } {
+    if !is_vk_live(ctx) || id.gen == 0u32 { return false }
+    AndroidSys.mesh_destroy(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn AndroidContext.is_mesh_gpu_valid(ctx: view AndroidContext, id: fletch.GpuMeshId) -> bool needs { AndroidSys } {
+    if !is_vk_live(ctx) || id.gen == 0u32 { return false }
+    AndroidSys.mesh_valid(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn AndroidContext.draw_mesh_gpu(
+    mut ctx: AndroidContext,
+    id: fletch.GpuMeshId,
+    transform: math.Mat4,
+    texture: fletch.TextureId,
+    tint: fletch.Rgba,
+) needs { AndroidSys } {
+    let insts: [fletch.Instance3D; 1] = [fletch.Instance3D.from_transform(transform, tint)]
+    ctx.draw_mesh_gpu_instanced(id, insts, texture)
+}
+
+pub fn AndroidContext.draw_mesh_gpu_instanced(
+    mut ctx: AndroidContext,
+    id: fletch.GpuMeshId,
+    instances: [fletch.Instance3D],
+    texture: fletch.TextureId,
+) needs { AndroidSys } {
+    if ctx.frame_failed || ctx.shadow_failed || id.gen == 0u32 || instances.len() == 0u64 { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush_3d()
+    if ctx.frame_failed { return }
+    let sz = ctx.active_size()
+    let aspect = if sz.1 > 0u32 { sz.0.to_f32() / sz.1.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let rig = ctx.batch3d.light_rig
+    let mat = ctx.batch3d.material
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    let live_maps = live_android_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
+    let u = AndroidUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, live_maps.flags_f32()],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            live_maps.sanitized_normal_scale(),
+        ],
+        l0_pos_kind: pack_linux_light_pos_kind(l0),
+        l0_dir_range: pack_linux_light_dir_range(l0),
+        l0_color_int: pack_linux_light_color_int(l0),
+        l0_cone: [l0.inner_cos, l0.outer_cos, 0.0f32, 0.0f32],
+        l1_pos_kind: pack_linux_light_pos_kind(l1),
+        l1_dir_range: pack_linux_light_dir_range(l1),
+        l1_color_int: pack_linux_light_color_int(l1),
+        l1_cone: [l1.inner_cos, l1.outer_cos, 0.0f32, 0.0f32],
+        l2_pos_kind: pack_linux_light_pos_kind(l2),
+        l2_dir_range: pack_linux_light_dir_range(l2),
+        l2_color_int: pack_linux_light_color_int(l2),
+        l2_cone: [l2.inner_cos, l2.outer_cos, 0.0f32, 0.0f32],
+        l3_pos_kind: pack_linux_light_pos_kind(l3),
+        l3_dir_range: pack_linux_light_dir_range(l3),
+        l3_color_int: pack_linux_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, live_maps.sanitized_occlusion(), 0.0f32],
+    }
+    if AndroidSys.submit_mesh_3d(ctx.handle, id.id, id.gen, texture.id, texture.gen, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
 priv fn wrap_code(w: fletch.TextureWrap) -> u32 {
     match w {
         .Clamp => 0u32,
@@ -1108,6 +1230,21 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
     }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu(id, transform, texture, tint) }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
     }
@@ -1361,6 +1498,21 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     }
     fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu(id, transform, texture, tint) }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }

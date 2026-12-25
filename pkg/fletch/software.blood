@@ -556,6 +556,7 @@ pub struct SoftwareRenderer {
     pub batch: Batcher
     pub batch3d: Batcher3D
     pub textures: TextureSlotMap
+    pub gpu_meshes: GpuMeshSlotMap
     pub render_targets: RenderTextureSlotMap
     pub target_stack: Vec<RenderTextureId>
     pub shaders: ShaderSlotMap
@@ -582,6 +583,7 @@ pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
         batch: Batcher.new(),
         batch3d: Batcher3D.new(),
         textures: TextureSlotMap.new(),
+        gpu_meshes: GpuMeshSlotMap.new(),
         render_targets: RenderTextureSlotMap.new(),
         target_stack,
         shaders: ShaderSlotMap.new(),
@@ -780,6 +782,55 @@ pub fn SoftwareRenderer.draw_mesh_instanced_3d(
     }
     r.batch3d.set_material(saved_mat)
     r.flush_3d()
+}
+
+pub fn SoftwareRenderer.load_mesh_gpu(mut r: SoftwareRenderer, mesh: Mesh3D) -> GpuMeshId {
+    r.gpu_meshes.insert(mesh)
+}
+
+pub fn SoftwareRenderer.unload_mesh_gpu(mut r: SoftwareRenderer, id: GpuMeshId) -> bool {
+    r.gpu_meshes.remove(id)
+}
+
+pub fn SoftwareRenderer.is_mesh_gpu_valid(r: view SoftwareRenderer, id: GpuMeshId) -> bool {
+    r.gpu_meshes.is_valid(id)
+}
+
+pub fn SoftwareRenderer.draw_mesh_gpu(
+    mut r: SoftwareRenderer,
+    id: GpuMeshId,
+    transform: math.Mat4,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    if !r.gpu_meshes.is_valid(id) { return }
+    let idx = id.id.to_u64()
+    let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+    match prev {
+        .Some(m) => {
+            r.batch3d.push_mesh(m, transform, texture, tint)
+            r.gpu_meshes.slots[idx].mesh = .Some(move m)
+        }
+        .None => {}
+    }
+}
+
+pub fn SoftwareRenderer.draw_mesh_gpu_instanced(
+    mut r: SoftwareRenderer,
+    id: GpuMeshId,
+    instances: [Instance3D],
+    texture: TextureId,
+) {
+    if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) { return }
+    let idx = id.id.to_u64()
+    let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+    match prev {
+        .Some(m) => {
+            r.draw_mesh_instanced_3d(m, instances, texture)
+            r.gpu_meshes.slots[idx].mesh = .Some(move m)
+        }
+        .None => {}
+    }
 }
 
 pub fn SoftwareRenderer.push_triangle_3d(
@@ -1432,6 +1483,21 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId {
+        Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: GpuMeshId) -> bool {
+        Shared.with_mutex(state) { r => r.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: GpuMeshId, transform: math.Mat4, texture: TextureId, tint: Rgba) {
+        Shared.with_mutex(state) { mut r => r.draw_mesh_gpu(id, transform, texture, tint) }
+    }
+    fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.draw_mesh_gpu_instanced(id, instances, texture) }
     }
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.push_triangle_3d(v0, v1, v2, texture) }

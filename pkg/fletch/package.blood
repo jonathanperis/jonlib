@@ -1,6 +1,6 @@
 Package {
     name: "fletch"
-    version: "0.1.0-alpha.2"
+    version: "0.1.0-alpha.3"
     caps: []
     deps: [
         Dep { name: "math", source: .Blood },

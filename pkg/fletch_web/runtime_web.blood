@@ -154,6 +154,21 @@ pub struct WebPostFxCmd {
     pub time_sec: f32
 }
 
+/// 32-byte GPU retained static mesh upload descriptor exported via `FrameControl.export_gpu_meshes`.
+/// `flags`: bit 0 = geometry uploaded in this export batch, bit 1 = mesh slot alive.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebMeshDesc {
+    pub mesh_slot: u32
+    pub gen: u32
+    pub vert_off: u32
+    pub vert_count: u32
+    pub idx_off: u32
+    pub idx_count: u32
+    pub flags: u32
+    pub pad0: u32
+}
+
 /// 32-byte GPU offscreen `RenderTexture2D` descriptor.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Copy, Eq)
@@ -361,6 +376,12 @@ pub struct WebGpuRecorder {
     pub rt_pass_seq: u32
     pub resumed_rt_dirty: bool
     pub pending_retire_rt_slots: Vec<u32>
+    pub gpu_meshes: fletch.GpuMeshSlotMap
+    pub mesh_gpu_slots: Vec<u32>
+    pub mesh_uploaded_gen: Vec<u32>
+    pub free_mesh_gpu_slots: Vec<u32>
+    pub next_mesh_gpu_slot: u32
+    pub gpu_mesh_export_enabled: bool
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -419,6 +440,12 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         rt_pass_seq: 0u32,
         resumed_rt_dirty: false,
         pending_retire_rt_slots: [],
+        gpu_meshes: fletch.GpuMeshSlotMap.new(),
+        mesh_gpu_slots: [],
+        mesh_uploaded_gen: [],
+        free_mesh_gpu_slots: [],
+        next_mesh_gpu_slot: 1u32,
+        gpu_mesh_export_enabled: false,
     }
 }
 
@@ -1788,9 +1815,206 @@ pub fn WebGpuRecorder.draw_shader_quad_impl(
     }
 }
 
+pub fn WebGpuRecorder.load_mesh_gpu(mut r: WebGpuRecorder, mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+    let id = r.gpu_meshes.insert(mesh)
+    if id.gen == 0u32 { return fletch.GpuMeshId.NONE }
+    let gpu_slot: u32 = if r.free_mesh_gpu_slots.len() > 0u64 {
+        try {
+            r.free_mesh_gpu_slots.pop()?
+        } catch {
+            std.NotFound { .. } => {
+                let _ = r.gpu_meshes.remove(id)
+                return fletch.GpuMeshId.NONE
+            }
+        }
+    } else {
+        if r.next_mesh_gpu_slot > 65535u32 {
+            let _ = r.gpu_meshes.remove(id)
+            return fletch.GpuMeshId.NONE
+        }
+        let s = r.next_mesh_gpu_slot
+        r.next_mesh_gpu_slot = r.next_mesh_gpu_slot + 1u32
+        s
+    }
+    let idx = id.id.to_u64()
+    while r.mesh_gpu_slots.len() <= idx {
+        r.mesh_gpu_slots.push(0u32)
+        r.mesh_uploaded_gen.push(0u32)
+    }
+    r.mesh_gpu_slots[idx] = gpu_slot
+    r.mesh_uploaded_gen[idx] = 0u32
+    id
+}
+
+pub fn WebGpuRecorder.unload_mesh_gpu(mut r: WebGpuRecorder, id: fletch.GpuMeshId) -> bool {
+    if !r.gpu_meshes.remove(id) { return false }
+    let idx = id.id.to_u64()
+    if idx < r.mesh_gpu_slots.len() {
+        let s = r.mesh_gpu_slots[idx]
+        if s > 0u32 {
+            r.free_mesh_gpu_slots.push(s)
+        }
+        r.mesh_gpu_slots[idx] = 0u32
+        r.mesh_uploaded_gen[idx] = 0u32
+    }
+    true
+}
+
+pub fn WebGpuRecorder.is_mesh_gpu_valid(r: view WebGpuRecorder, id: fletch.GpuMeshId) -> bool {
+    r.gpu_meshes.is_valid(id)
+}
+
+pub fn WebGpuRecorder.mesh_gpu_slot(r: view WebGpuRecorder, id: fletch.GpuMeshId) -> u32 {
+    if !r.gpu_meshes.is_valid(id) { return 0u32 }
+    let idx = id.id.to_u64()
+    if idx < r.mesh_gpu_slots.len() { r.mesh_gpu_slots[idx] } else { 0u32 }
+}
+
+pub fn WebGpuRecorder.emit_retained_mesh_draw(
+    mut r: WebGpuRecorder,
+    id: fletch.GpuMeshId,
+    instances: [fletch.Instance3D],
+    texture: fletch.TextureId,
+) {
+    let gpu_slot = r.mesh_gpu_slot(id)
+    if gpu_slot == 0u32 || gpu_slot > 65535u32 { return }
+    let first_inst = r.stage_instances(instances)
+    let inst_count = instances.len().to_u32()
+    let tex_slot = r.map_tex_slot(texture)
+    let packed_target = (r.active_rt_id() & 0xFFu32) | ((gpu_slot & 0xFFFFu32) << 16u32)
+    if r.shadow_active {
+        r.shadow_d3.push(WebDraw3DExItem {
+            first_index: 0u32,
+            index_count: id.index_count,
+            uniform_idx: 0u32,
+            tex_slot,
+            first_instance: first_inst,
+            instance_count: inst_count,
+            target_rt: packed_target,
+            flags: 0u32,
+        })
+        return
+    }
+    let .Some(cam) = r.batch3d.camera else { return }
+    let target_rt = r.active_rt_id()
+    r.mark_3d_drawn(target_rt)
+    let ah = r.active_height()
+    let aw = r.active_width()
+    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
+    let u_idx = r.u3.len().to_u32()
+    let live_maps = r.live_pbr_maps()
+    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, live_maps, aspect))
+    let pbr_flags = pack_web_pbr_slots(mut r, live_maps, r.blend_mode)
+    let packed_slot = r.pack_d3_tex_slot(tex_slot, texture, live_maps)
+    r.d3_ex.push(WebDraw3DExItem {
+        first_index: 0u32,
+        index_count: id.index_count,
+        uniform_idx: u_idx,
+        tex_slot: packed_slot,
+        first_instance: first_inst,
+        instance_count: inst_count,
+        target_rt: packed_target,
+        flags: pbr_flags,
+    })
+}
+
+pub fn WebGpuRecorder.export_gpu_meshes(
+    mut r: WebGpuRecorder,
+    mut out_desc: [WebMeshDesc],
+    mut out_verts: [WebVertex3D],
+    mut out_indices: [u32],
+    mut out_counts: [u32],
+) -> u32 {
+    let need_desc: u64 = 0u64
+    let need_verts: u64 = 0u64
+    let need_indices: u64 = 0u64
+    let n_slots = r.gpu_meshes.slots.len()
+    for i in 0..n_slots {
+        if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+            let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+            match prev {
+                .Some(m) => {
+                    need_desc = need_desc + 1u64
+                    if i >= r.mesh_uploaded_gen.len() || r.mesh_uploaded_gen[i] != r.gpu_meshes.slots[i].gen {
+                        need_verts = need_verts + m.vertices.len()
+                        need_indices = need_indices + m.indices.len()
+                    }
+                    r.gpu_meshes.slots[i].mesh = .Some(move m)
+                }
+                .None => {}
+            }
+        }
+    }
+    if out_counts.len() < 4u64 { return 0u32 }
+    out_counts[0u64] = need_desc.to_u32()
+    out_counts[1u64] = need_verts.to_u32()
+    out_counts[2u64] = need_indices.to_u32()
+    out_counts[3u64] = r.gpu_meshes.live_count.to_u32()
+    if need_desc > out_desc.len() || need_verts > out_verts.len() || need_indices > out_indices.len() {
+        return 0u32
+    }
+    let di: u64 = 0u64
+    let vo: u64 = 0u64
+    let io: u64 = 0u64
+    for i in 0..n_slots {
+        if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+            let gpu_slot = r.mesh_gpu_slots[i]
+            let sgen = r.gpu_meshes.slots[i].gen
+            let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+            match prev {
+                .Some(m) => {
+                    let dirty = (i >= r.mesh_uploaded_gen.len()) || (r.mesh_uploaded_gen[i] != sgen)
+                    let v_off = vo.to_u32()
+                    let i_off = io.to_u32()
+                    let vc = if dirty { m.vertices.len().to_u32() } else { 0u32 }
+                    let ic = if dirty { m.indices.len().to_u32() } else { 0u32 }
+                    if dirty {
+                        for k in 0..m.vertices.len() {
+                            let v = m.vertices[k]
+                            out_verts[vo + k] = WebVertex3D {
+                                px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                                nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                                u: v.uv.x, v: v.uv.y,
+                                rgba: pack_web_rgba(v.color),
+                            }
+                        }
+                        for k in 0..m.indices.len() {
+                            out_indices[io + k] = m.indices[k]
+                        }
+                        vo = vo + m.vertices.len()
+                        io = io + m.indices.len()
+                        r.mesh_uploaded_gen[i] = sgen
+                    }
+                    out_desc[di] = WebMeshDesc {
+                        mesh_slot: gpu_slot,
+                        gen: sgen,
+                        vert_off: v_off,
+                        vert_count: vc,
+                        idx_off: i_off,
+                        idx_count: ic,
+                        flags: if dirty { 3u32 } else { 2u32 },
+                        pad0: 0u32,
+                    }
+                    di = di + 1u64
+                    r.gpu_meshes.slots[i].mesh = .Some(move m)
+                }
+                .None => {}
+            }
+        }
+    }
+    1u32
+}
+
 pub service fletch_web.FrameControl {
     fn enable_gpu_passes()
+    fn enable_gpu_meshes()
     fn reset_frame()
+    fn export_gpu_meshes(
+        mut out_desc: [WebMeshDesc],
+        mut out_verts: [WebVertex3D],
+        mut out_indices: [u32],
+        mut out_counts: [u32],
+    ) -> u32
     fn export_frame(
         mut out_v3: [WebVertex3D],
         mut out_i3: [u32],
@@ -1946,6 +2170,60 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut r => r.draw_mesh_instanced_gpu(mesh, instances, texture) }
+    }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { r => r.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        let insts: [fletch.Instance3D; 1] = [fletch.Instance3D.from_transform(transform, tint)]
+        Shared.with_mutex(state) { mut r =>
+            if !r.gpu_meshes.is_valid(id) { return }
+            if r.gpu_rt_mode && r.gpu_mesh_export_enabled {
+                if !r.shadow_active {
+                    let .Some(_check_cam) = r.batch3d.camera else { return }
+                }
+                r.flush_3d_gpu()
+                r.emit_retained_mesh_draw(id, insts, texture)
+            } else {
+                let idx = id.id.to_u64()
+                let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+                match prev {
+                    .Some(m) => {
+                        r.draw_mesh_instanced_gpu(m, insts, texture)
+                        r.gpu_meshes.slots[idx].mesh = .Some(move m)
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut r =>
+            if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) { return }
+            if r.gpu_rt_mode && r.gpu_mesh_export_enabled {
+                if !r.shadow_active {
+                    let .Some(_check_cam) = r.batch3d.camera else { return }
+                }
+                r.flush_3d_gpu()
+                r.emit_retained_mesh_draw(id, instances, texture)
+            } else {
+                let idx = id.id.to_u64()
+                let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+                match prev {
+                    .Some(m) => {
+                        r.draw_mesh_instanced_gpu(m, instances, texture)
+                        r.gpu_meshes.slots[idx].mesh = .Some(move m)
+                    }
+                    .None => {}
+                }
+            }
+        }
     }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut r =>
@@ -2140,6 +2418,96 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
         }
     }
     fn enable_gpu_passes() {}
+    fn enable_gpu_meshes() {
+        Shared.with_mutex(state) { mut r => r.gpu_mesh_export_enabled = true }
+    }
+    fn export_gpu_meshes(
+        mut out_desc: [WebMeshDesc],
+        mut out_verts: [WebVertex3D],
+        mut out_indices: [u32],
+        mut out_counts: [u32],
+    ) -> u32 {
+        Shared.with_mutex(state) { mut r =>
+            let need_desc: u64 = 0u64
+            let need_verts: u64 = 0u64
+            let need_indices: u64 = 0u64
+            let n_slots = r.gpu_meshes.slots.len()
+            for i in 0..n_slots {
+                if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+                    let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+                    match prev {
+                        .Some(m) => {
+                            need_desc = need_desc + 1u64
+                            if i >= r.mesh_uploaded_gen.len() || r.mesh_uploaded_gen[i] != r.gpu_meshes.slots[i].gen {
+                                need_verts = need_verts + m.vertices.len()
+                                need_indices = need_indices + m.indices.len()
+                            }
+                            r.gpu_meshes.slots[i].mesh = .Some(move m)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            if out_counts.len() < 4u64 { return 0u32 }
+            out_counts[0u64] = need_desc.to_u32()
+            out_counts[1u64] = need_verts.to_u32()
+            out_counts[2u64] = need_indices.to_u32()
+            out_counts[3u64] = r.gpu_meshes.live_count.to_u32()
+            if need_desc > out_desc.len() || need_verts > out_verts.len() || need_indices > out_indices.len() {
+                return 0u32
+            }
+            let di: u64 = 0u64
+            let vo: u64 = 0u64
+            let io: u64 = 0u64
+            for i in 0..n_slots {
+                if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+                    let gpu_slot = r.mesh_gpu_slots[i]
+                    let sgen = r.gpu_meshes.slots[i].gen
+                    let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+                    match prev {
+                        .Some(m) => {
+                            let dirty = (i >= r.mesh_uploaded_gen.len()) || (r.mesh_uploaded_gen[i] != sgen)
+                            let v_off = vo.to_u32()
+                            let i_off = io.to_u32()
+                            let vc = if dirty { m.vertices.len().to_u32() } else { 0u32 }
+                            let ic = if dirty { m.indices.len().to_u32() } else { 0u32 }
+                            if dirty {
+                                for k in 0..m.vertices.len() {
+                                    let v = m.vertices[k]
+                                    out_verts[vo + k] = WebVertex3D {
+                                        px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                                        nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                                        u: v.uv.x, v: v.uv.y,
+                                        rgba: pack_web_rgba(v.color),
+                                    }
+                                }
+                                for k in 0..m.indices.len() {
+                                    out_indices[io + k] = m.indices[k]
+                                }
+                                vo = vo + m.vertices.len()
+                                io = io + m.indices.len()
+                                r.mesh_uploaded_gen[i] = sgen
+                            }
+                            out_desc[di] = WebMeshDesc {
+                                mesh_slot: gpu_slot,
+                                gen: sgen,
+                                vert_off: v_off,
+                                vert_count: vc,
+                                idx_off: i_off,
+                                idx_count: ic,
+                                flags: if dirty { 3u32 } else { 2u32 },
+                                pad0: 0u32,
+                            }
+                            di = di + 1u64
+                            r.gpu_meshes.slots[i].mesh = .Some(move m)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            1u32
+        }
+    }
     fn reset_frame() {
         Shared.with_mutex(state) { mut r => r.reset_frame() }
     }
@@ -2554,6 +2922,183 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             })
         }
     }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { r => r.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        let insts: [fletch.Instance3D; 1] = [fletch.Instance3D.from_transform(transform, tint)]
+        Shared.with_mutex(state) { mut r =>
+            if !r.gpu_meshes.is_valid(id) { return }
+            if r.gpu_rt_mode && r.gpu_mesh_export_enabled {
+                if !r.shadow_active {
+                    let .Some(_check_cam) = r.batch3d.camera else { return }
+                }
+                r.flush_3d()
+                r.emit_retained_mesh_draw(id, insts, texture)
+                return
+            }
+            let idx = id.id.to_u64()
+            let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+            match prev {
+                .Some(m) => {
+                    if !r.gpu_rt_mode {
+                        if !r.shadow_active {
+                            r.batch3d.push_mesh(m, transform, texture, tint)
+                        }
+                    } else {
+                        r.flush_3d()
+                        let v_base = r.v3.len().to_u32()
+                        let i_base = r.i3.len().to_u32()
+                        for i in 0..m.vertices.len() {
+                            let v = m.vertices[i]
+                            r.v3.push(WebVertex3D {
+                                px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                                nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                                u: v.uv.x, v: v.uv.y,
+                                rgba: pack_web_rgba(v.color),
+                            })
+                        }
+                        for i in 0..m.indices.len() {
+                            r.i3.push(m.indices[i] + v_base)
+                        }
+                        let first_inst = r.stage_instances(insts)
+                        let tex_slot = r.map_tex_slot(texture)
+                        if r.shadow_active {
+                            r.shadow_d3.push(WebDraw3DExItem {
+                                first_index: i_base,
+                                index_count: m.indices.len().to_u32(),
+                                uniform_idx: 0u32,
+                                tex_slot,
+                                first_instance: first_inst,
+                                instance_count: 1u32,
+                                target_rt: 0u32,
+                                flags: 0u32,
+                            })
+                        } else {
+                            match r.batch3d.camera {
+                                .Some(cam) => {
+                                    let target_rt = r.active_rt_id()
+                                    r.mark_3d_drawn(target_rt)
+                                    let ah = r.active_height()
+                                    let aw = r.active_width()
+                                    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
+                                    let u_idx = r.u3.len().to_u32()
+                                    let live_maps = r.live_pbr_maps()
+                                    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, live_maps, aspect))
+                                    let pbr_flags = pack_web_pbr_slots(mut r, live_maps, r.blend_mode)
+                                    let packed_slot = r.pack_d3_tex_slot(tex_slot, texture, live_maps)
+                                    r.d3_ex.push(WebDraw3DExItem {
+                                        first_index: i_base,
+                                        index_count: m.indices.len().to_u32(),
+                                        uniform_idx: u_idx,
+                                        tex_slot: packed_slot,
+                                        first_instance: first_inst,
+                                        instance_count: 1u32,
+                                        target_rt,
+                                        flags: pbr_flags,
+                                    })
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    r.gpu_meshes.slots[idx].mesh = .Some(move m)
+                }
+                .None => {}
+            }
+        }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut r =>
+            if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) { return }
+            if r.gpu_rt_mode && r.gpu_mesh_export_enabled {
+                if !r.shadow_active {
+                    let .Some(_check_cam) = r.batch3d.camera else { return }
+                }
+                r.flush_3d()
+                r.emit_retained_mesh_draw(id, instances, texture)
+                return
+            }
+            let idx = id.id.to_u64()
+            let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+            match prev {
+                .Some(m) => {
+                    if !r.gpu_rt_mode {
+                        if !r.shadow_active {
+                            for i in 0..instances.len() {
+                                r.batch3d.push_mesh(m, instances[i].to_mat4(), texture, instances[i].to_tint())
+                            }
+                        }
+                    } else {
+                        r.flush_3d()
+                        let v_base = r.v3.len().to_u32()
+                        let i_base = r.i3.len().to_u32()
+                        for i in 0..m.vertices.len() {
+                            let v = m.vertices[i]
+                            r.v3.push(WebVertex3D {
+                                px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                                nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                                u: v.uv.x, v: v.uv.y,
+                                rgba: pack_web_rgba(v.color),
+                            })
+                        }
+                        for i in 0..m.indices.len() {
+                            r.i3.push(m.indices[i] + v_base)
+                        }
+                        let first_inst = r.stage_instances(instances)
+                        let inst_count = instances.len().to_u32()
+                        let tex_slot = r.map_tex_slot(texture)
+                        if r.shadow_active {
+                            r.shadow_d3.push(WebDraw3DExItem {
+                                first_index: i_base,
+                                index_count: m.indices.len().to_u32(),
+                                uniform_idx: 0u32,
+                                tex_slot,
+                                first_instance: first_inst,
+                                instance_count: inst_count,
+                                target_rt: 0u32,
+                                flags: 0u32,
+                            })
+                        } else {
+                            match r.batch3d.camera {
+                                .Some(cam) => {
+                                    let target_rt = r.active_rt_id()
+                                    r.mark_3d_drawn(target_rt)
+                                    let ah = r.active_height()
+                                    let aw = r.active_width()
+                                    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
+                                    let u_idx = r.u3.len().to_u32()
+                                    let live_maps = r.live_pbr_maps()
+                                    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, live_maps, aspect))
+                                    let pbr_flags = pack_web_pbr_slots(mut r, live_maps, r.blend_mode)
+                                    let packed_slot = r.pack_d3_tex_slot(tex_slot, texture, live_maps)
+                                    r.d3_ex.push(WebDraw3DExItem {
+                                        first_index: i_base,
+                                        index_count: m.indices.len().to_u32(),
+                                        uniform_idx: u_idx,
+                                        tex_slot: packed_slot,
+                                        first_instance: first_inst,
+                                        instance_count: inst_count,
+                                        target_rt,
+                                        flags: pbr_flags,
+                                    })
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    r.gpu_meshes.slots[idx].mesh = .Some(move m)
+                }
+                .None => {}
+            }
+        }
+    }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut r =>
             let gpu_slot = r.stage_texture(img)
@@ -2882,6 +3427,96 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn enable_gpu_passes() {
         Shared.with_mutex(state) { mut r => r.gpu_rt_mode = true }
+    }
+    fn enable_gpu_meshes() {
+        Shared.with_mutex(state) { mut r => r.gpu_mesh_export_enabled = true }
+    }
+    fn export_gpu_meshes(
+        mut out_desc: [WebMeshDesc],
+        mut out_verts: [WebVertex3D],
+        mut out_indices: [u32],
+        mut out_counts: [u32],
+    ) -> u32 {
+        Shared.with_mutex(state) { mut r =>
+            let need_desc: u64 = 0u64
+            let need_verts: u64 = 0u64
+            let need_indices: u64 = 0u64
+            let n_slots = r.gpu_meshes.slots.len()
+            for i in 0..n_slots {
+                if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+                    let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+                    match prev {
+                        .Some(m) => {
+                            need_desc = need_desc + 1u64
+                            if i >= r.mesh_uploaded_gen.len() || r.mesh_uploaded_gen[i] != r.gpu_meshes.slots[i].gen {
+                                need_verts = need_verts + m.vertices.len()
+                                need_indices = need_indices + m.indices.len()
+                            }
+                            r.gpu_meshes.slots[i].mesh = .Some(move m)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            if out_counts.len() < 4u64 { return 0u32 }
+            out_counts[0u64] = need_desc.to_u32()
+            out_counts[1u64] = need_verts.to_u32()
+            out_counts[2u64] = need_indices.to_u32()
+            out_counts[3u64] = r.gpu_meshes.live_count.to_u32()
+            if need_desc > out_desc.len() || need_verts > out_verts.len() || need_indices > out_indices.len() {
+                return 0u32
+            }
+            let di: u64 = 0u64
+            let vo: u64 = 0u64
+            let io: u64 = 0u64
+            for i in 0..n_slots {
+                if r.gpu_meshes.slots[i].alive && i < r.mesh_gpu_slots.len() && r.mesh_gpu_slots[i] > 0u32 {
+                    let gpu_slot = r.mesh_gpu_slots[i]
+                    let sgen = r.gpu_meshes.slots[i].gen
+                    let prev = std.mem.replace(mut r.gpu_meshes.slots[i].mesh, .None)
+                    match prev {
+                        .Some(m) => {
+                            let dirty = (i >= r.mesh_uploaded_gen.len()) || (r.mesh_uploaded_gen[i] != sgen)
+                            let v_off = vo.to_u32()
+                            let i_off = io.to_u32()
+                            let vc = if dirty { m.vertices.len().to_u32() } else { 0u32 }
+                            let ic = if dirty { m.indices.len().to_u32() } else { 0u32 }
+                            if dirty {
+                                for k in 0..m.vertices.len() {
+                                    let v = m.vertices[k]
+                                    out_verts[vo + k] = WebVertex3D {
+                                        px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+                                        nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+                                        u: v.uv.x, v: v.uv.y,
+                                        rgba: pack_web_rgba(v.color),
+                                    }
+                                }
+                                for k in 0..m.indices.len() {
+                                    out_indices[io + k] = m.indices[k]
+                                }
+                                vo = vo + m.vertices.len()
+                                io = io + m.indices.len()
+                                r.mesh_uploaded_gen[i] = sgen
+                            }
+                            out_desc[di] = WebMeshDesc {
+                                mesh_slot: gpu_slot,
+                                gen: sgen,
+                                vert_off: v_off,
+                                vert_count: vc,
+                                idx_off: i_off,
+                                idx_count: ic,
+                                flags: if dirty { 3u32 } else { 2u32 },
+                                pad0: 0u32,
+                            }
+                            di = di + 1u64
+                            r.gpu_meshes.slots[i].mesh = .Some(move m)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            1u32
+        }
     }
     fn reset_frame() {
         Shared.with_mutex(state) { mut r => r.reset_frame() }

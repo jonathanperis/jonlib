@@ -65,20 +65,21 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `CollisionWorld3D` (`trace_ray`/`trace_hull`/mover) | 256 rotated static + 32 dynamic colliders (`2,000` distinct multi-angle rays BVH vs brute + `500` distinct capsule `trace_hull` + `200` `move_and_slide_capsule`, warmed, parity asserted) | **1.971 ms** | **11.10× speedup** vs. brute `21.879 ms` (`655/655` exact hit parity; `hull500=3.043 ms (372/500)` — **`58.08×` faster** than M47 `176.747 ms` via exact `f64` GJK-Raycast, `mover200=1.519 ms` = `7.60 µs`/step, `sink=4,013`; `collision3d_bvh_ray_candidates` `16/0`, `collision3d_bvh_aabb_candidates` `16/0`, `collision3d_sap_pair_candidates` `9/0` proved) |
 | `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` distinct multi-angle rays hitting `TileGrid2D` BVH vs brute + `500` distinct `trace_hull` + `500` `move_and_slide`, warmed, parity asserted) | **1.201 ms** | **28.02× speedup** vs. brute `33.653 ms` (`902/902` exact hit parity; `hull500=0.615 ms (482/500)`, `mover500=0.711 ms` = `1.42 µs`/step, `sink=6,377`; `collision2d_bvh_ray_candidates` `16/0`, `collision2d_bvh_aabb_candidates` `16/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
 | `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/close wood & ice pillars/ramp/adjacent ridged heightfield/live trigger crossings) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` + `Cloth3D.step_in_world` + `spawn_decal_from_trace3d` × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms` / frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`; `world3d_count_body_contacts` `15/0` proved) |
+| `gpumesh_307k` (M54 Apple M1 Metal `--release`) | `100×` `2,560`-tri torus static color + `20×` shadow pass (`256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600`, 3-slot warmed, 30 frames) | **1.182 ms** | **`845 fps`** (`1.19×` faster vs `1.406 ms` streaming `draw_mesh_instanced_3d`, `ck=15187576802535352865`; `validate_gpu_mesh_indices` `3/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **198,590 B** *(M53: `+812 B` vs M51 from `fletch_web_demo` split, `0` imports)* | **0** | Strict backend (M53): WebGPU `250`, WebGL2 `258`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M53: `+0 B` vs M51, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M53): WebGPU `510`, WebGL2 `509`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **398,222 B** *(M53: `+0 B` vs M51, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M53): WebGPU `621` (`toggleDiff=112130 reset=ok`), WebGL2 `596` (`toggleDiff=107825 reset=ok`) |
+| `fletch_web-optz.wasm` | **198,672 B** *(M54: `+82 B` vs M53 from `GpuMeshId`, `0` imports)* | **0** | Strict backend (M54): WebGPU `242`, WebGL2 `256`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `505` |
+| `nebula_drift_web-optz.wasm` | **177,578 B** *(M54: `+160 B` vs M53, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M54): WebGPU `511`, WebGL2 `495`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **398,320 B** *(M54: `+98 B` vs M53, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M54): WebGPU `618` (`toggleDiff=107804 reset=ok`), WebGL2 `598` (`toggleDiff=106101 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M51 (**`52/52` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M54 (**`53/53` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 

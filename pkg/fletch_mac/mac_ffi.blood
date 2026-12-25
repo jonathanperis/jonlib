@@ -309,6 +309,22 @@ extern service MacSys {
         instances: [fletch.Instance3D],
         uniforms: MetalUniforms3D,
     ) -> i32 = "fletch_mac_submit_batch_3d_inst"
+    fn mesh_create(
+        handle: u64,
+        verts: [fletch.Vertex3D],
+        indices: [u32],
+    ) -> u64 = "fletch_mac_mesh_create"
+    fn mesh_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_mesh_destroy"
+    fn mesh_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_mesh_valid"
+    fn submit_mesh_3d(
+        handle: u64,
+        mesh_slot: u32,
+        mesh_gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        instances: [fletch.Instance3D],
+        uniforms: MetalUniforms3D,
+    ) -> i32 = "fletch_mac_submit_mesh_3d"
     fn end_frame(handle: u64) -> i32 = "fletch_mac_end_frame"
     fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_mac_offscreen_readback"
     fn window_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_mac_window_readback"

@@ -716,6 +716,74 @@ pub fn MacContext.draw_mesh_instanced_3d(
     }
 }
 
+pub fn MacContext.load_mesh_gpu(mut ctx: MacContext, mesh: fletch.Mesh3D) -> fletch.GpuMeshId needs { MacSys } {
+    if ctx.handle == 0u64 || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return fletch.GpuMeshId.NONE
+    }
+    let packed = MacSys.mesh_create(ctx.handle, mesh.vertices, mesh.indices)
+    if packed == 0u64 { return fletch.GpuMeshId.NONE }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    if gen == 0u32 { return fletch.GpuMeshId.NONE }
+    fletch.GpuMeshId {
+        id: slot,
+        gen,
+        vertex_count: mesh.vertices.len().to_u32(),
+        index_count: mesh.indices.len().to_u32(),
+    }
+}
+
+pub fn MacContext.unload_mesh_gpu(mut ctx: MacContext, id: fletch.GpuMeshId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.gen == 0u32 { return false }
+    MacSys.mesh_destroy(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.is_mesh_gpu_valid(ctx: view MacContext, id: fletch.GpuMeshId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.gen == 0u32 { return false }
+    MacSys.mesh_valid(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.draw_mesh_gpu(
+    mut ctx: MacContext,
+    id: fletch.GpuMeshId,
+    transform: math.Mat4,
+    texture: fletch.TextureId,
+    tint: fletch.Rgba,
+) needs { MacSys } {
+    let insts: [fletch.Instance3D; 1] = [fletch.Instance3D.from_transform(transform, tint)]
+    ctx.draw_mesh_gpu_instanced(id, insts, texture)
+}
+
+pub fn MacContext.draw_mesh_gpu_instanced(
+    mut ctx: MacContext,
+    id: fletch.GpuMeshId,
+    instances: [fletch.Instance3D],
+    texture: fletch.TextureId,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || id.gen == 0u32 || instances.len() == 0u64 { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush()
+    if ctx.frame_failed { return }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
+        ctx.frame_open = true
+    }
+    let aw = MacSys.width(ctx.handle)
+    let ah = MacSys.height(ctx.handle)
+    let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
+    if MacSys.submit_mesh_3d(ctx.handle, id.id, id.gen, texture.id, texture.gen, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
 pub fn MacContext.push_triangle_3d(
     mut ctx: MacContext,
     v0: fletch.Vertex3D,
@@ -1215,6 +1283,21 @@ pub layer fletch_mac.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
     }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu(id, transform, texture, tint) }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
     }
@@ -1443,6 +1526,21 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
+    }
+    fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
+    }
+    fn is_mesh_gpu_valid(id: fletch.GpuMeshId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_mesh_gpu_valid(id) }
+    }
+    fn draw_mesh_gpu(id: fletch.GpuMeshId, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu(id, transform, texture, tint) }
+    }
+    fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }

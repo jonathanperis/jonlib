@@ -144,6 +144,17 @@ typedef struct FletchVkTexSlot {
     uint8_t pad1;
 } FletchVkTexSlot;
 
+typedef struct FletchVkMeshSlot {
+    VkBuffer vbuf;
+    VkDeviceMemory vmem;
+    VkBuffer ibuf;
+    VkDeviceMemory imem;
+    uint32_t vert_count;
+    uint32_t index_count;
+    uint32_t gen;
+    uint32_t alive;
+} FletchVkMeshSlot;
+
 typedef struct FletchVkRtSlot {
     VkImage depth_img;
     VkDeviceMemory depth_mem;
@@ -359,6 +370,12 @@ typedef struct FletchLinuxWindow {
     uint32_t *vk_tex_free;
     size_t vk_tex_free_len;
     size_t vk_tex_free_cap;
+    FletchVkMeshSlot *vk_meshes;
+    size_t vk_mesh_len;
+    size_t vk_mesh_cap;
+    uint32_t *vk_mesh_free;
+    size_t vk_mesh_free_len;
+    size_t vk_mesh_free_cap;
     FletchVkRtSlot *vk_rt;
     size_t vk_rt_len;
     size_t vk_rt_cap;
@@ -2609,6 +2626,18 @@ static void vk_destroy_renderer(FletchLinuxWindow *win) {
     }
     free(win->vk_tex_free);
     win->vk_tex_free = NULL;
+    if (win->vk_meshes != NULL) {
+        for (size_t i = 0u; i < win->vk_mesh_len; i++) {
+            if (win->vk_meshes[i].ibuf != VK_NULL_HANDLE) vkDestroyBuffer(win->vk_dev, win->vk_meshes[i].ibuf, NULL);
+            if (win->vk_meshes[i].imem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_meshes[i].imem, NULL);
+            if (win->vk_meshes[i].vbuf != VK_NULL_HANDLE) vkDestroyBuffer(win->vk_dev, win->vk_meshes[i].vbuf, NULL);
+            if (win->vk_meshes[i].vmem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_meshes[i].vmem, NULL);
+        }
+        free(win->vk_meshes);
+        win->vk_meshes = NULL;
+    }
+    free(win->vk_mesh_free);
+    win->vk_mesh_free = NULL;
     if (win->vk_white.view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_white.view, NULL);
     if (win->vk_white.image != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_white.image, NULL);
     if (win->vk_white.memory != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_white.memory, NULL);
@@ -3166,18 +3195,27 @@ static int vk_submit_common(
     size_t cmd_count,
     const FletchLinuxInstance3D *instances,
     size_t instance_count,
-    const FletchLinuxUniforms3D *uniforms
+    const FletchLinuxUniforms3D *uniforms,
+    VkBuffer static_vb,
+    VkBuffer static_ib
 ) {
+    int use_static = (static_vb != VK_NULL_HANDLE && static_ib != VK_NULL_HANDLE);
     if (is_3d && win->vk_shadow_active && win->vk_shadow_fb != VK_NULL_HANDLE) {
-        if (index_count > SIZE_MAX / sizeof(uint32_t) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchLinuxInstance3D))) return 0;
+        if ((!use_static && index_count > SIZE_MAX / sizeof(uint32_t)) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchLinuxInstance3D))) return 0;
         if (vert_bytes == 0u || index_count == 0u) return 1;
-        size_t idx_bytes = index_count * sizeof(uint32_t);
-        if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 65536u, (VkDeviceSize)vert_bytes,
-                &win->vk_dyn_vb, &win->vk_dyn_vb_mem, &win->vk_dyn_vb_ptr, &win->vk_dyn_vb_cap)) return 0;
-        if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 32768u, (VkDeviceSize)idx_bytes,
-                &win->vk_dyn_ib, &win->vk_dyn_ib_mem, &win->vk_dyn_ib_ptr, &win->vk_dyn_ib_cap)) return 0;
-        memcpy(win->vk_dyn_vb_ptr, verts, vert_bytes);
-        memcpy(win->vk_dyn_ib_ptr, indices, idx_bytes);
+        VkBuffer vb = static_vb;
+        VkBuffer ib = static_ib;
+        if (!use_static) {
+            size_t idx_bytes = index_count * sizeof(uint32_t);
+            if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 65536u, (VkDeviceSize)vert_bytes,
+                    &win->vk_dyn_vb, &win->vk_dyn_vb_mem, &win->vk_dyn_vb_ptr, &win->vk_dyn_vb_cap)) return 0;
+            if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 32768u, (VkDeviceSize)idx_bytes,
+                    &win->vk_dyn_ib, &win->vk_dyn_ib_mem, &win->vk_dyn_ib_ptr, &win->vk_dyn_ib_cap)) return 0;
+            memcpy(win->vk_dyn_vb_ptr, verts, vert_bytes);
+            memcpy(win->vk_dyn_ib_ptr, indices, idx_bytes);
+            vb = win->vk_dyn_vb;
+            ib = win->vk_dyn_ib;
+        }
         int has_inst = 0;
         if (instances != NULL && instance_count > 0u) {
             size_t ibytes = instance_count * sizeof(FletchLinuxInstance3D);
@@ -3222,8 +3260,8 @@ static int vk_submit_common(
             VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_pipe_layout_3d, 0u, 2u, sets, 0u, NULL);
             VkDeviceSize off = 0u;
-            vkCmdBindVertexBuffers(cb, 0u, 1u, &win->vk_dyn_vb, &off);
-            vkCmdBindIndexBuffer(cb, win->vk_dyn_ib, 0u, VK_INDEX_TYPE_UINT32);
+            vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
+            vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
             uint32_t ic = has_inst ? (uint32_t)instance_count : 1u;
             for (size_t i = 0u; i < cmd_count; i++) {
                 vkCmdDrawIndexed(cb, cmds[i].index_count, ic, cmds[i].first_index, 0, 0u);
@@ -3268,15 +3306,21 @@ static int vk_submit_common(
         memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
     }
 
-    if (index_count > SIZE_MAX / sizeof(uint32_t) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchLinuxInstance3D))) return 0;
+    if ((!use_static && index_count > SIZE_MAX / sizeof(uint32_t)) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchLinuxInstance3D))) return 0;
     if (vert_bytes == 0u || index_count == 0u) return 1;
-    size_t idx_bytes = index_count * sizeof(uint32_t);
-    if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 65536u, (VkDeviceSize)vert_bytes,
-            &win->vk_dyn_vb, &win->vk_dyn_vb_mem, &win->vk_dyn_vb_ptr, &win->vk_dyn_vb_cap)) return 0;
-    if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 32768u, (VkDeviceSize)idx_bytes,
-            &win->vk_dyn_ib, &win->vk_dyn_ib_mem, &win->vk_dyn_ib_ptr, &win->vk_dyn_ib_cap)) return 0;
-    memcpy(win->vk_dyn_vb_ptr, verts, vert_bytes);
-    memcpy(win->vk_dyn_ib_ptr, indices, idx_bytes);
+    VkBuffer vb = static_vb;
+    VkBuffer ib = static_ib;
+    if (!use_static) {
+        size_t idx_bytes = index_count * sizeof(uint32_t);
+        if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 65536u, (VkDeviceSize)vert_bytes,
+                &win->vk_dyn_vb, &win->vk_dyn_vb_mem, &win->vk_dyn_vb_ptr, &win->vk_dyn_vb_cap)) return 0;
+        if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 32768u, (VkDeviceSize)idx_bytes,
+                &win->vk_dyn_ib, &win->vk_dyn_ib_mem, &win->vk_dyn_ib_ptr, &win->vk_dyn_ib_cap)) return 0;
+        memcpy(win->vk_dyn_vb_ptr, verts, vert_bytes);
+        memcpy(win->vk_dyn_ib_ptr, indices, idx_bytes);
+        vb = win->vk_dyn_vb;
+        ib = win->vk_dyn_ib;
+    }
 
     int has_inst = 0;
     if (is_3d && instances != NULL && instance_count > 0u) {
@@ -3392,8 +3436,8 @@ static int vk_submit_common(
     float pc[2] = { (float)aw, (float)ah };
     vkCmdPushConstants(cb, play, VK_SHADER_STAGE_VERTEX_BIT, 0u, 8u, pc);
     VkDeviceSize off = 0u;
-    vkCmdBindVertexBuffers(cb, 0u, 1u, &win->vk_dyn_vb, &off);
-    vkCmdBindIndexBuffer(cb, win->vk_dyn_ib, 0u, VK_INDEX_TYPE_UINT32);
+    vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
+    vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
     if (is_3d) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 1u, 1u, &win->vk_env_desc, 0u, NULL);
     }
@@ -4514,7 +4558,7 @@ int32_t fletch_linux_submit_batch(
 #if FLETCH_HAVE_VK_RENDER
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(FletchLinuxVertex2D)) return 0;
-        return vk_submit_common(win, 0, verts, vert_count * sizeof(FletchLinuxVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
+        return vk_submit_common(win, 0, verts, vert_count * sizeof(FletchLinuxVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL, VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
 #endif
     return 1;
@@ -4541,7 +4585,7 @@ int32_t fletch_linux_submit_batch_3d(
 #if FLETCH_HAVE_VK_RENDER
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(FletchLinuxVertex3D)) return 0;
-        return vk_submit_common(win, 1, verts, vert_count * sizeof(FletchLinuxVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+        return vk_submit_common(win, 1, verts, vert_count * sizeof(FletchLinuxVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms, VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
 #endif
     return 1;
@@ -4812,10 +4856,171 @@ int32_t fletch_linux_submit_batch_3d_inst(
 #if FLETCH_HAVE_VK_RENDER
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(FletchLinuxVertex3D)) return 0;
-        return vk_submit_common(win, 1, verts, vert_count * sizeof(FletchLinuxVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
+        return vk_submit_common(win, 1, verts, vert_count * sizeof(FletchLinuxVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms, VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
 #endif
     return 1;
+}
+
+uint64_t fletch_linux_mesh_create(
+    uint64_t handle,
+    const FletchLinuxVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || verts == NULL || indices == NULL) return 0u;
+    if (vert_count == 0u || vert_count > UINT32_MAX || index_count < 3u || index_count > UINT32_MAX || (index_count % 3u) != 0u) return 0u;
+    if (vert_count > SIZE_MAX / sizeof(FletchLinuxVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t)) return 0u;
+    for (size_t i = 0u; i < index_count; i++) {
+        if ((size_t)indices[i] >= vert_count) return 0u;
+    }
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_lost) return 0u;
+    size_t vbytes = vert_count * sizeof(FletchLinuxVertex3D);
+    size_t ibytes = index_count * sizeof(uint32_t);
+    VkBuffer vbuf = VK_NULL_HANDLE, ibuf = VK_NULL_HANDLE;
+    VkDeviceMemory vmem = VK_NULL_HANDLE, imem = VK_NULL_HANDLE;
+    VkMemoryPropertyFlags mflags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (!vk_create_buffer(win, (VkDeviceSize)vbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, mflags, &vbuf, &vmem)) return 0u;
+    void *ptr = NULL;
+    if (vkMapMemory(win->vk_dev, vmem, 0u, (VkDeviceSize)vbytes, 0u, &ptr) != VK_SUCCESS || ptr == NULL) {
+        vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+        vkFreeMemory(win->vk_dev, vmem, NULL);
+        return 0u;
+    }
+    memcpy(ptr, verts, vbytes);
+    vkUnmapMemory(win->vk_dev, vmem);
+    if (!vk_create_buffer(win, (VkDeviceSize)ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, mflags, &ibuf, &imem)) {
+        vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+        vkFreeMemory(win->vk_dev, vmem, NULL);
+        return 0u;
+    }
+    ptr = NULL;
+    if (vkMapMemory(win->vk_dev, imem, 0u, (VkDeviceSize)ibytes, 0u, &ptr) != VK_SUCCESS || ptr == NULL) {
+        vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+        vkFreeMemory(win->vk_dev, imem, NULL);
+        vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+        vkFreeMemory(win->vk_dev, vmem, NULL);
+        return 0u;
+    }
+    memcpy(ptr, indices, ibytes);
+    vkUnmapMemory(win->vk_dev, imem);
+    uint32_t slot = 0u;
+    if (win->vk_mesh_free_len > 0u) {
+        slot = win->vk_mesh_free[--win->vk_mesh_free_len];
+    } else {
+        if (win->vk_mesh_len == win->vk_mesh_cap) {
+            size_t nc = win->vk_mesh_cap == 0u ? 16u : win->vk_mesh_cap * 2u;
+            FletchVkMeshSlot *nm = realloc(win->vk_meshes, nc * sizeof(FletchVkMeshSlot));
+            if (nm == NULL) {
+                vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+                vkFreeMemory(win->vk_dev, imem, NULL);
+                vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+                vkFreeMemory(win->vk_dev, vmem, NULL);
+                return 0u;
+            }
+            memset(nm + win->vk_mesh_cap, 0, (nc - win->vk_mesh_cap) * sizeof(FletchVkMeshSlot));
+            win->vk_meshes = nm;
+            win->vk_mesh_cap = nc;
+        }
+        if (win->vk_mesh_len >= UINT32_MAX) {
+            vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+            vkFreeMemory(win->vk_dev, imem, NULL);
+            vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+            vkFreeMemory(win->vk_dev, vmem, NULL);
+            return 0u;
+        }
+        slot = (uint32_t)win->vk_mesh_len++;
+        win->vk_meshes[slot].gen = 1u;
+    }
+    FletchVkMeshSlot *ms = &win->vk_meshes[slot];
+    if (ms->gen == 0u) ms->gen = 1u;
+    ms->vbuf = vbuf;
+    ms->vmem = vmem;
+    ms->ibuf = ibuf;
+    ms->imem = imem;
+    ms->vert_count = (uint32_t)vert_count;
+    ms->index_count = (uint32_t)index_count;
+    ms->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)ms->gen << 32u);
+#else
+    (void)handle; (void)verts; (void)vert_count; (void)indices; (void)index_count;
+    return 0u;
+#endif
+}
+
+int32_t fletch_linux_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_lost || slot >= win->vk_mesh_len) return 0;
+    FletchVkMeshSlot *ms = &win->vk_meshes[slot];
+    if (!ms->alive || ms->gen != gen) return 0;
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_lost = 1;
+        return 0;
+    }
+    if (ms->ibuf != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, ms->ibuf, NULL); ms->ibuf = VK_NULL_HANDLE; }
+    if (ms->imem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, ms->imem, NULL); ms->imem = VK_NULL_HANDLE; }
+    if (ms->vbuf != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, ms->vbuf, NULL); ms->vbuf = VK_NULL_HANDLE; }
+    if (ms->vmem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, ms->vmem, NULL); ms->vmem = VK_NULL_HANDLE; }
+    ms->vert_count = 0u;
+    ms->index_count = 0u;
+    ms->alive = 0u;
+    ms->gen = (ms->gen == 0xFFFFFFFFu) ? 1u : (ms->gen + 1u);
+    if (win->vk_mesh_free_len == win->vk_mesh_free_cap) {
+        size_t nc = win->vk_mesh_free_cap == 0u ? 16u : win->vk_mesh_free_cap * 2u;
+        uint32_t *nf = realloc(win->vk_mesh_free, nc * sizeof(uint32_t));
+        if (nf == NULL) return 1;
+        win->vk_mesh_free = nf;
+        win->vk_mesh_free_cap = nc;
+    }
+    win->vk_mesh_free[win->vk_mesh_free_len++] = slot;
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+int32_t fletch_linux_mesh_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_lost || slot >= win->vk_mesh_len) return 0;
+    FletchVkMeshSlot *ms = &win->vk_meshes[slot];
+    return (ms->alive && ms->gen == gen && ms->vbuf != VK_NULL_HANDLE && ms->ibuf != VK_NULL_HANDLE) ? 1 : 0;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+int32_t fletch_linux_submit_mesh_3d(
+    uint64_t handle,
+    uint32_t mesh_slot,
+    uint32_t mesh_gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const FletchLinuxInstance3D *instances,
+    size_t instance_count,
+    const FletchLinuxUniforms3D *uniforms
+) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
+    if (instance_count == 0u) return 1;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_lost || mesh_slot >= win->vk_mesh_len) return 0;
+    FletchVkMeshSlot *ms = &win->vk_meshes[mesh_slot];
+    if (!ms->alive || ms->gen != mesh_gen || ms->vbuf == VK_NULL_HANDLE || ms->ibuf == VK_NULL_HANDLE) return 0;
+    FletchLinuxDrawCmd cmd = { 0u, ms->index_count, tex_slot, tex_gen };
+    return vk_submit_common(win, 1, NULL, (size_t)ms->vert_count * sizeof(FletchLinuxVertex3D), NULL, ms->index_count, &cmd, 1u, instances, instance_count, uniforms, ms->vbuf, ms->ibuf);
+#else
+    (void)handle; (void)mesh_slot; (void)mesh_gen; (void)tex_slot; (void)tex_gen; (void)instances; (void)instance_count; (void)uniforms;
+    return 0;
+#endif
 }
 
 int32_t fletch_linux_has_swapchain(uint64_t handle) {

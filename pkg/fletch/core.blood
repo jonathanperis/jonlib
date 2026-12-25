@@ -234,6 +234,26 @@ pub fn ShaderId.is_none(s: ShaderId) -> bool {
     s.gen == 0u32
 }
 
+/// Generational handle referencing a retained static 3D mesh uploaded to a backend.
+@derive(Copy, Eq, Show)
+pub struct GpuMeshId {
+    pub id: u32
+    pub gen: u32
+    pub vertex_count: u32
+    pub index_count: u32
+}
+
+pub const GpuMeshId.NONE: GpuMeshId = GpuMeshId {
+    id: 0u32,
+    gen: 0u32,
+    vertex_count: 0u32,
+    index_count: 0u32,
+}
+
+pub fn GpuMeshId.is_none(m: GpuMeshId) -> bool {
+    m.gen == 0u32
+}
+
 /// Blending modes matched identically between `Headless.Software` and Metal pipelines.
 @derive(Copy, Eq, Show)
 pub enum BlendMode {
