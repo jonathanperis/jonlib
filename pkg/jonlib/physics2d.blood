@@ -1,0 +1,810 @@
+namespace jonlib
+
+/// Generational handle to a 2D rigid body stored inside `PhysicsWorld2D`.
+@derive(Copy, Eq, Show)
+pub struct Body2DId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const Body2DId.NONE: Body2DId = Body2DId { id: 0u32, gen: 0u32 }
+
+pub fn Body2DId.is_none(id: Body2DId) -> bool {
+    id.gen == 0u32
+}
+
+/// Supported 2D collision shapes centered at the body's position.
+@derive(Copy, Eq)
+pub enum Shape2D {
+    Circle { radius: f32 }
+    Box { half_w: f32, half_h: f32 }
+}
+
+/// Simulation integration class for a 2D rigid body.
+@derive(Copy, Eq)
+pub enum Body2DKind {
+    Dynamic
+    Static
+    Kinematic
+}
+
+/// Creation parameters for a 2D rigid body.
+@derive(Copy)
+pub struct Body2DDef {
+    pub kind: Body2DKind = .Dynamic
+    pub shape: Shape2D = .Circle { radius: 8.0f32 }
+    pub pos: math.Vec2 = math.Vec2.ZERO
+    pub vel: math.Vec2 = math.Vec2.ZERO
+    pub mass: f32 = 1.0f32
+    pub restitution: f32 = 0.25f32
+    pub friction: f32 = 0.4f32
+    pub linear_damping: f32 = 0.0f32
+    pub gravity_scale: f32 = 1.0f32
+    pub layer: u32 = 1u32
+    pub mask: u32 = 0xFFFFFFFFu32
+    pub is_sensor: bool = false
+}
+
+pub fn Body2DDef.circle(pos: math.Vec2, radius: f32, mass: f32) -> Body2DDef {
+    Body2DDef {
+        kind: .Dynamic,
+        shape: .Circle { radius },
+        pos,
+        mass,
+    }
+}
+
+pub fn Body2DDef.box_dyn(pos: math.Vec2, half_w: f32, half_h: f32, mass: f32) -> Body2DDef {
+    Body2DDef {
+        kind: .Dynamic,
+        shape: .Box { half_w, half_h },
+        pos,
+        mass,
+    }
+}
+
+pub fn Body2DDef.static_box(pos: math.Vec2, half_w: f32, half_h: f32) -> Body2DDef {
+    Body2DDef {
+        kind: .Static,
+        shape: .Box { half_w, half_h },
+        pos,
+        mass: 0.0f32,
+        restitution: 0.1f32,
+        friction: 0.6f32,
+        gravity_scale: 0.0f32,
+    }
+}
+
+pub fn Body2DDef.static_circle(pos: math.Vec2, radius: f32) -> Body2DDef {
+    Body2DDef {
+        kind: .Static,
+        shape: .Circle { radius },
+        pos,
+        mass: 0.0f32,
+        restitution: 0.1f32,
+        friction: 0.6f32,
+        gravity_scale: 0.0f32,
+    }
+}
+
+/// Internal generational slot representing one 2D rigid body (64 bytes, one cache line).
+@derive(Copy)
+pub struct Body2D {
+    pub gen: u32 = 1u32
+    pub alive: bool = false
+    pub kind: Body2DKind = .Static
+    pub shape: Shape2D = .Circle { radius: 1.0f32 }
+    pub pos: math.Vec2 = math.Vec2.ZERO
+    pub vel: math.Vec2 = math.Vec2.ZERO
+    pub inv_mass: f32 = 0.0f32
+    pub restitution: f32 = 0.0f32
+    pub friction: f32 = 0.5f32
+    pub linear_damping: f32 = 0.0f32
+    pub gravity_scale: f32 = 1.0f32
+    pub layer: u32 = 1u32
+    pub mask: u32 = 0xFFFFFFFFu32
+    pub is_sensor: bool = false
+}
+
+/// Contact manifold record generated during `PhysicsWorld2D.step`.
+@derive(Copy)
+pub struct Contact2D {
+    pub body_a: Body2DId
+    pub body_b: Body2DId
+    pub normal: math.Vec2 // points from A toward B
+    pub point: math.Vec2
+    pub penetration: f32
+    pub is_sensor: bool
+}
+
+/// Closest hit returned by `PhysicsWorld2D.raycast`.
+@derive(Copy)
+pub struct RayHit2D {
+    pub hit: bool
+    pub body: Body2DId
+    pub distance: f32
+    pub point: math.Vec2
+    pub normal: math.Vec2
+}
+
+pub const RayHit2D.MISS: RayHit2D = RayHit2D {
+    hit: false,
+    body: Body2DId.NONE,
+    distance: 0.0f32,
+    point: math.Vec2.ZERO,
+    normal: math.Vec2.ZERO,
+}
+
+/// Frame statistics returned by `PhysicsWorld2D.step`.
+@derive(Copy, Eq, Show)
+pub struct Physics2DStats {
+    pub body_count: u32
+    pub active_count: u32
+    pub contact_count: u32
+    pub sensor_count: u32
+}
+
+/// Zero-allocation fixed-capacity 2D rigid-body impulse physics world.
+pub struct PhysicsWorld2D {
+    pub gravity: math.Vec2
+    pub solver_iterations: u32
+    pub bodies: Vec<Body2D>
+    forces: Vec<math.Vec2>
+    free_list: Vec<u32>
+    pub contacts: Vec<Contact2D>
+    contact_cap: u64
+    live_count: u64
+}
+
+pub const MAX_PHYSICS2D_BODIES: u64 = 65536u64
+
+priv fn next_body_gen(gen: u32) -> u32 {
+    if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
+}
+
+priv fn shape_valid(s: Shape2D) -> bool {
+    match s {
+        .Circle { radius } => std.f32.is_finite(radius) && radius > 0.0f32,
+        .Box { half_w, half_h } => {
+            std.f32.is_finite(half_w) && std.f32.is_finite(half_h) && half_w > 0.0f32 && half_h > 0.0f32
+        }
+    }
+}
+
+priv fn shape_half_extents(s: Shape2D) -> (f32, f32) {
+    match s {
+        .Circle { radius } => (radius, radius),
+        .Box { half_w, half_h } => (half_w, half_h),
+    }
+}
+
+priv fn aabb_overlap_2d(pa: math.Vec2, sa: Shape2D, pb: math.Vec2, sb: Shape2D) -> bool {
+    let ea = shape_half_extents(sa)
+    let eb = shape_half_extents(sb)
+    if std.f32.abs(pb.x - pa.x) > ea.0 + eb.0 { return false }
+    if std.f32.abs(pb.y - pa.y) > ea.1 + eb.1 { return false }
+    true
+}
+
+priv fn collide_circle_circle(pa: math.Vec2, ra: f32, pb: math.Vec2, rb: f32) -> (bool, math.Vec2, math.Vec2, f32) {
+    let d = pb.sub(pa)
+    let dist_sq = d.x * d.x + d.y * d.y
+    let r_sum = ra + rb
+    if dist_sq >= r_sum * r_sum {
+        return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
+    }
+    if dist_sq <= 1e-12f32 {
+        let n = math.Vec2.new(1.0f32, 0.0f32)
+        return (true, n, pa.add(n.scale(ra)), r_sum)
+    }
+    let dist = std.f32.sqrt(dist_sq)
+    let n = math.Vec2.new(d.x / dist, d.y / dist)
+    let pen = r_sum - dist
+    let pt = pa.add(n.scale(ra - pen * 0.5f32))
+    (true, n, pt, pen)
+}
+
+priv fn collide_box_box(pa: math.Vec2, hwa: f32, hha: f32, pb: math.Vec2, hwb: f32, hhb: f32) -> (bool, math.Vec2, math.Vec2, f32) {
+    let dx = pb.x - pa.x
+    let dy = pb.y - pa.y
+    let ox = (hwa + hwb) - std.f32.abs(dx)
+    if ox <= 0.0f32 {
+        return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
+    }
+    let oy = (hha + hhb) - std.f32.abs(dy)
+    if oy <= 0.0f32 {
+        return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
+    }
+    if ox < oy {
+        let nx = if dx < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        let px = pa.x + nx * (hwa - ox * 0.5f32)
+        let py = (std.num.max(pa.y - hha, pb.y - hhb) + std.num.min(pa.y + hha, pb.y + hhb)) * 0.5f32
+        (true, math.Vec2.new(nx, 0.0f32), math.Vec2.new(px, py), ox)
+    } else {
+        let ny = if dy < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        let px = (std.num.max(pa.x - hwa, pb.x - hwb) + std.num.min(pa.x + hwa, pb.x + hwb)) * 0.5f32
+        let py = pa.y + ny * (hha - oy * 0.5f32)
+        (true, math.Vec2.new(0.0f32, ny), math.Vec2.new(px, py), oy)
+    }
+}
+
+priv fn collide_circle_box(pc: math.Vec2, r: f32, pb: math.Vec2, hw: f32, hh: f32) -> (bool, math.Vec2, math.Vec2, f32) {
+    let rel_x = pc.x - pb.x
+    let rel_y = pc.y - pb.y
+    let cx = std.f32.clamp(rel_x, -hw, hw)
+    let cy = std.f32.clamp(rel_y, -hh, hh)
+    let inside = (std.f32.abs(rel_x - cx) <= 1e-6f32) && (std.f32.abs(rel_y - cy) <= 1e-6f32)
+    if inside {
+        // Push circle center out toward nearest box edge; normal points circle -> box.
+        let dist_x = hw - std.f32.abs(rel_x)
+        let dist_y = hh - std.f32.abs(rel_y)
+        if dist_x < dist_y {
+            let nx = if rel_x >= 0.0f32 { -1.0f32 } else { 1.0f32 }
+            let pt = math.Vec2.new(pb.x - nx * hw, pc.y)
+            return (true, math.Vec2.new(nx, 0.0f32), pt, dist_x + r)
+        } else {
+            let ny = if rel_y >= 0.0f32 { -1.0f32 } else { 1.0f32 }
+            let pt = math.Vec2.new(pc.x, pb.y - ny * hh)
+            return (true, math.Vec2.new(0.0f32, ny), pt, dist_y + r)
+        }
+    }
+    let dx = cx - rel_x
+    let dy = cy - rel_y
+    let dist_sq = dx * dx + dy * dy
+    if dist_sq >= r * r {
+        return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
+    }
+    let dist = std.f32.sqrt(dist_sq)
+    let n = if dist > 1e-6f32 {
+        math.Vec2.new(dx / dist, dy / dist)
+    } else {
+        math.Vec2.new(0.0f32, 1.0f32)
+    }
+    let pt = math.Vec2.new(pb.x + cx, pb.y + cy)
+    (true, n, pt, r - dist)
+}
+
+priv fn collide_shapes(pa: math.Vec2, sa: Shape2D, pb: math.Vec2, sb: Shape2D) -> (bool, math.Vec2, math.Vec2, f32) {
+    match sa {
+        .Circle { radius: ra } => match sb {
+            .Circle { radius: rb } => collide_circle_circle(pa, ra, pb, rb),
+            .Box { half_w, half_h } => collide_circle_box(pa, ra, pb, half_w, half_h),
+        },
+        .Box { half_w: hwa, half_h: hha } => match sb {
+            .Circle { radius: rb } => {
+                let res = collide_circle_box(pb, rb, pa, hwa, hha)
+                (res.0, math.Vec2.new(-res.1.x, -res.1.y), res.2, res.3)
+            }
+            .Box { half_w: hwb, half_h: hhb } => collide_box_box(pa, hwa, hha, pb, hwb, hhb),
+        },
+    }
+}
+
+priv fn point_in_shape(p: math.Vec2, center: math.Vec2, shape: Shape2D) -> bool {
+    match shape {
+        .Circle { radius } => {
+            let d = p.sub(center)
+            d.x * d.x + d.y * d.y <= radius * radius
+        }
+        .Box { half_w, half_h } => {
+            std.f32.abs(p.x - center.x) <= half_w && std.f32.abs(p.y - center.y) <= half_h
+        }
+    }
+}
+
+priv fn ray_circle_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, r: f32, max_dist: f32) -> (bool, f32, math.Vec2) {
+    let oc = origin.sub(center)
+    let b = oc.x * dir.x + oc.y * dir.y
+    let c = oc.x * oc.x + oc.y * oc.y - r * r
+    let disc = b * b - c
+    if disc < 0.0f32 { return (false, 0.0f32, math.Vec2.ZERO) }
+    let s = std.f32.sqrt(disc)
+    let t = -b - s
+    if t < 0.0f32 {
+        if c <= 0.0f32 {
+            return (true, 0.0f32, math.Vec2.new(-dir.x, -dir.y))
+        }
+        t = -b + s
+    }
+    if !std.f32.is_finite(t) || t < 0.0f32 || t > max_dist {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    let hp = origin.add(dir.scale(t))
+    let n_raw = hp.sub(center)
+    let nl = std.f32.sqrt(n_raw.x * n_raw.x + n_raw.y * n_raw.y)
+    let n = if nl > 1e-6f32 { math.Vec2.new(n_raw.x / nl, n_raw.y / nl) } else { math.Vec2.new(-dir.x, -dir.y) }
+    (true, t, n)
+}
+
+priv fn ray_box_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, hw: f32, hh: f32, max_dist: f32) -> (bool, f32, math.Vec2) {
+    let min_x = center.x - hw
+    let max_x = center.x + hw
+    let min_y = center.y - hh
+    let max_y = center.y + hh
+    let tmin = 0.0f32
+    let tmax = max_dist
+    let n = math.Vec2.new(-dir.x, -dir.y)
+
+    if std.f32.abs(dir.x) <= 1e-8f32 {
+        if origin.x < min_x || origin.x > max_x { return (false, 0.0f32, math.Vec2.ZERO) }
+    } else {
+        let inv_x = 1.0f32 / dir.x
+        let t1 = (min_x - origin.x) * inv_x
+        let t2 = (max_x - origin.x) * inv_x
+        let nx = -1.0f32
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            nx = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            n = math.Vec2.new(nx, 0.0f32)
+        }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return (false, 0.0f32, math.Vec2.ZERO) }
+    }
+
+    if std.f32.abs(dir.y) <= 1e-8f32 {
+        if origin.y < min_y || origin.y > max_y { return (false, 0.0f32, math.Vec2.ZERO) }
+    } else {
+        let inv_y = 1.0f32 / dir.y
+        let t1 = (min_y - origin.y) * inv_y
+        let t2 = (max_y - origin.y) * inv_y
+        let ny = -1.0f32
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            ny = 1.0f32
+        }
+        if t1 > tmin {
+            tmin = t1
+            n = math.Vec2.new(0.0f32, ny)
+        }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return (false, 0.0f32, math.Vec2.ZERO) }
+    }
+
+    if !std.f32.is_finite(tmin) || tmin < 0.0f32 || tmin > max_dist {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    (true, tmin, n)
+}
+
+pub fn PhysicsWorld2D.new(gravity: math.Vec2) -> PhysicsWorld2D {
+    PhysicsWorld2D.with_capacity(gravity, 256u64, 1024u64)
+}
+
+pub fn PhysicsWorld2D.with_capacity(gravity: math.Vec2, max_bodies: u64, max_contacts: u64) -> PhysicsWorld2D {
+    let bcap = std.num.min(max_bodies, MAX_PHYSICS2D_BODIES)
+    let ccap = std.num.max(max_contacts, 1u64)
+    let g = if gravity.is_finite() { gravity } else { math.Vec2.ZERO }
+    let bodies: Vec<Body2D> = Vec.with_capacity(bcap)
+    let forces: Vec<math.Vec2> = Vec.with_capacity(bcap)
+    let free_list: Vec<u32> = Vec.with_capacity(bcap)
+    let contacts: Vec<Contact2D> = Vec.with_capacity(ccap)
+    PhysicsWorld2D {
+        gravity: g,
+        solver_iterations: 6u32,
+        bodies,
+        forces,
+        free_list,
+        contacts,
+        contact_cap: ccap,
+        live_count: 0u64,
+    }
+}
+
+pub fn PhysicsWorld2D.live_count(w: view PhysicsWorld2D) -> u64 {
+    w.live_count
+}
+
+pub fn PhysicsWorld2D.is_valid(w: view PhysicsWorld2D, id: Body2DId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() { return false }
+    w.bodies[idx].alive && w.bodies[idx].gen == id.gen
+}
+
+pub fn PhysicsWorld2D.get_body(w: view PhysicsWorld2D, id: Body2DId) -> Option<Body2D> {
+    if id.gen == 0u32 { return .None }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() { return .None }
+    let b = w.bodies[idx]
+    if b.alive && b.gen == id.gen { .Some(b) } else { .None }
+}
+
+pub fn PhysicsWorld2D.add_body(mut w: PhysicsWorld2D, def: Body2DDef) -> Body2DId {
+    if !def.pos.is_finite() || !def.vel.is_finite() || !shape_valid(def.shape) {
+        return Body2DId.NONE
+    }
+    let inv_mass = match def.kind {
+        .Dynamic => {
+            if std.f32.is_finite(def.mass) && def.mass > 0.0f32 {
+                1.0f32 / def.mass
+            } else {
+                0.0f32
+            }
+        }
+        .Static | .Kinematic => 0.0f32,
+    }
+    let rest = if std.f32.is_finite(def.restitution) { std.f32.clamp(def.restitution, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let fric = if std.f32.is_finite(def.friction) { std.f32.clamp(def.friction, 0.0f32, 2.0f32) } else { 0.4f32 }
+    let damp = if std.f32.is_finite(def.linear_damping) { std.f32.clamp(def.linear_damping, 0.0f32, 20.0f32) } else { 0.0f32 }
+    let gscale = if std.f32.is_finite(def.gravity_scale) { std.f32.clamp(def.gravity_scale, -10.0f32, 10.0f32) } else { 1.0f32 }
+
+    if w.free_list.len() > 0u64 {
+        let idx = w.free_list.try_pop() ?? 0u32
+        let slot = idx.to_u64()
+        if slot < w.bodies.len() {
+            let gen = w.bodies[slot].gen
+            w.bodies[slot] = Body2D {
+                gen,
+                alive: true,
+                kind: def.kind,
+                shape: def.shape,
+                pos: def.pos,
+                vel: def.vel,
+                inv_mass,
+                restitution: rest,
+                friction: fric,
+                linear_damping: damp,
+                gravity_scale: gscale,
+                layer: def.layer,
+                mask: def.mask,
+                is_sensor: def.is_sensor,
+            }
+            if slot < w.forces.len() { w.forces[slot] = math.Vec2.ZERO }
+            w.live_count = w.live_count + 1u64
+            return Body2DId { id: idx, gen }
+        }
+    }
+    if w.bodies.len() >= MAX_PHYSICS2D_BODIES { return Body2DId.NONE }
+    let idx = w.bodies.len().to_u32()
+    let gen = 1u32
+    w.bodies.push(Body2D {
+        gen,
+        alive: true,
+        kind: def.kind,
+        shape: def.shape,
+        pos: def.pos,
+        vel: def.vel,
+        inv_mass,
+        restitution: rest,
+        friction: fric,
+        linear_damping: damp,
+        gravity_scale: gscale,
+        layer: def.layer,
+        mask: def.mask,
+        is_sensor: def.is_sensor,
+    })
+    w.forces.push(math.Vec2.ZERO)
+    w.live_count = w.live_count + 1u64
+    Body2DId { id: idx, gen }
+}
+
+pub fn PhysicsWorld2D.remove_body(mut w: PhysicsWorld2D, id: Body2DId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() { return false }
+    if !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
+    w.bodies[idx].alive = false
+    if idx < w.forces.len() { w.forces[idx] = math.Vec2.ZERO }
+    w.bodies[idx].vel = math.Vec2.ZERO
+    w.bodies[idx].gen = next_body_gen(w.bodies[idx].gen)
+    w.free_list.push(id.id)
+    if w.live_count > 0u64 { w.live_count = w.live_count - 1u64 }
+    true
+}
+
+pub fn PhysicsWorld2D.set_position(mut w: PhysicsWorld2D, id: Body2DId, pos: math.Vec2) -> bool {
+    if !pos.is_finite() || id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
+    w.bodies[idx].pos = pos
+    true
+}
+
+pub fn PhysicsWorld2D.set_velocity(mut w: PhysicsWorld2D, id: Body2DId, vel: math.Vec2) -> bool {
+    if !vel.is_finite() || id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
+    w.bodies[idx].vel = vel
+    true
+}
+
+pub fn PhysicsWorld2D.apply_force(mut w: PhysicsWorld2D, id: Body2DId, force: math.Vec2) -> bool {
+    if !force.is_finite() || id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
+    if w.bodies[idx].kind == .Dynamic && w.bodies[idx].inv_mass > 0.0f32 && idx < w.forces.len() {
+        w.forces[idx] = w.forces[idx].add(force)
+    }
+    true
+}
+
+pub fn PhysicsWorld2D.apply_impulse(mut w: PhysicsWorld2D, id: Body2DId, impulse: math.Vec2) -> bool {
+    if !impulse.is_finite() || id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
+    if w.bodies[idx].kind == .Dynamic && w.bodies[idx].inv_mass > 0.0f32 {
+        w.bodies[idx].vel = w.bodies[idx].vel.add(impulse.scale(w.bodies[idx].inv_mass))
+    }
+    true
+}
+
+/// Steps the simulation forward by `dt` seconds with zero heap allocations.
+pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats {
+    w.contacts.clear()
+    let n_bodies = w.bodies.len()
+    if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
+        return Physics2DStats {
+            body_count: w.live_count.to_u32(),
+            active_count: 0u32,
+            contact_count: 0u32,
+            sensor_count: 0u32,
+        }
+    }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let grav = if w.gravity.is_finite() { w.gravity } else { math.Vec2.ZERO }
+    let active_count: u32 = 0u32
+
+    // 1. Symplectic Euler integration.
+    for i in 0..n_bodies {
+        if i >= w.bodies.len() { break }
+        let b = w.bodies[i]
+        if !b.alive { continue }
+        match b.kind {
+            .Dynamic => {
+                let bf = if i < w.forces.len() { w.forces[i] } else { math.Vec2.ZERO }
+                let acc = grav.scale(b.gravity_scale).add(bf.scale(b.inv_mass))
+                let v = b.vel.add(acc.scale(dt))
+                let damp = std.f32.clamp(1.0f32 - b.linear_damping * dt, 0.0f32, 1.0f32)
+                v = v.scale(damp)
+                if !v.is_finite() { v = math.Vec2.ZERO }
+                let p = b.pos.add(v.scale(dt))
+                if !p.is_finite() { p = b.pos; v = math.Vec2.ZERO }
+                if i < w.bodies.len() {
+                    w.bodies[i].vel = v
+                    w.bodies[i].pos = p
+                }
+                if i < w.forces.len() { w.forces[i] = math.Vec2.ZERO }
+                if active_count < 0xFFFFFFFFu32 { active_count += 1u32 }
+            }
+            .Kinematic => {
+                let p = b.pos.add(b.vel.scale(dt))
+                if p.is_finite() && i < w.bodies.len() { w.bodies[i].pos = p }
+                if i < w.forces.len() { w.forces[i] = math.Vec2.ZERO }
+                if active_count < 0xFFFFFFFFu32 { active_count += 1u32 }
+            }
+            .Static => {
+                if i < w.forces.len() { w.forces[i] = math.Vec2.ZERO }
+            }
+        }
+    }
+
+    // 2. Broadphase AABB reject + narrowphase manifold generation (bounded to contact_cap).
+    let sensor_count: u32 = 0u32
+    let ccap = w.contact_cap
+    for i in 0..n_bodies {
+        if i >= w.bodies.len() { break }
+        let ba = w.bodies[i]
+        if !ba.alive { continue }
+        let j_start = i + 1u64
+        for j in j_start..n_bodies {
+            if j >= w.bodies.len() || w.contacts.len() >= ccap { break }
+            let bb = w.bodies[j]
+            if !bb.alive { continue }
+            let is_sens = ba.is_sensor || bb.is_sensor
+            if !is_sens && ba.kind != .Dynamic && bb.kind != .Dynamic { continue }
+            if (ba.layer & bb.mask) == 0u32 || (bb.layer & ba.mask) == 0u32 { continue }
+            if !aabb_overlap_2d(ba.pos, ba.shape, bb.pos, bb.shape) { continue }
+            let hit = collide_shapes(ba.pos, ba.shape, bb.pos, bb.shape)
+            if hit.0 && std.f32.is_finite(hit.3) && hit.3 > 0.0f32 {
+                w.contacts.push(Contact2D {
+                    body_a: Body2DId { id: i.to_u32(), gen: ba.gen },
+                    body_b: Body2DId { id: j.to_u32(), gen: bb.gen },
+                    normal: hit.1,
+                    point: hit.2,
+                    penetration: hit.3,
+                    is_sensor: is_sens,
+                })
+                if is_sens && sensor_count < 0xFFFFFFFFu32 { sensor_count += 1u32 }
+            }
+        }
+    }
+
+    // 3. Sequential impulse velocity solver (normal restitution + Coulomb friction).
+    let n_contacts = w.contacts.len()
+    let iters = std.num.clamp(w.solver_iterations, 1u32, 32u32)
+    let rest_thresh = 35.0f32 * dt
+    for _it in 0..iters {
+        for ci in 0..n_contacts {
+            if ci >= w.contacts.len() { break }
+            let c = w.contacts[ci]
+            if c.is_sensor { continue }
+            let ia = c.body_a.id.to_u64()
+            let ib = c.body_b.id.to_u64()
+            if ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+            let ba = w.bodies[ia]
+            let bb = w.bodies[ib]
+            let inv_sum = ba.inv_mass + bb.inv_mass
+            if inv_sum <= 0.0f32 { continue }
+
+            let rv = bb.vel.sub(ba.vel)
+            let vel_n = rv.x * c.normal.x + rv.y * c.normal.y
+            if vel_n > 0.0f32 { continue }
+
+            let e = std.num.max(ba.restitution, bb.restitution)
+            if -vel_n < rest_thresh { e = 0.0f32 }
+            let j_imp = (-(1.0f32 + e) * vel_n) / inv_sum
+            if !std.f32.is_finite(j_imp) || j_imp < 0.0f32 { continue }
+            let imp = c.normal.scale(j_imp)
+            if ba.inv_mass > 0.0f32 { ba.vel = ba.vel.sub(imp.scale(ba.inv_mass)) }
+            if bb.inv_mass > 0.0f32 { bb.vel = bb.vel.add(imp.scale(bb.inv_mass)) }
+
+            // Tangent Coulomb friction.
+            let rv2 = bb.vel.sub(ba.vel)
+            let vn2 = rv2.x * c.normal.x + rv2.y * c.normal.y
+            let tx = rv2.x - c.normal.x * vn2
+            let ty = rv2.y - c.normal.y * vn2
+            let tlen_sq = tx * tx + ty * ty
+            if tlen_sq > 1e-12f32 {
+                let tlen = std.f32.sqrt(tlen_sq)
+                let tang = math.Vec2.new(tx / tlen, ty / tlen)
+                let jt = -(rv2.x * tang.x + rv2.y * tang.y) / inv_sum
+                let mu = std.f32.sqrt(ba.friction * bb.friction)
+                let max_jt = j_imp * mu
+                let jt_clamped = std.f32.clamp(jt, -max_jt, max_jt)
+                let f_imp = tang.scale(jt_clamped)
+                if ba.inv_mass > 0.0f32 { ba.vel = ba.vel.sub(f_imp.scale(ba.inv_mass)) }
+                if bb.inv_mass > 0.0f32 { bb.vel = bb.vel.add(f_imp.scale(bb.inv_mass)) }
+            }
+            if ba.vel.is_finite() && ia < w.bodies.len() { w.bodies[ia].vel = ba.vel }
+            if bb.vel.is_finite() && ib < w.bodies.len() { w.bodies[ib].vel = bb.vel }
+        }
+    }
+
+    // 4. Baumgarte positional correction to eliminate overlap drift.
+    let percent = 0.4f32
+    let slop = 0.01f32
+    for ci in 0..n_contacts {
+        if ci >= w.contacts.len() { break }
+        let c = w.contacts[ci]
+        if c.is_sensor { continue }
+        let ia = c.body_a.id.to_u64()
+        let ib = c.body_b.id.to_u64()
+        if ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+        let ba = w.bodies[ia]
+        let bb = w.bodies[ib]
+        let inv_sum = ba.inv_mass + bb.inv_mass
+        if inv_sum <= 0.0f32 { continue }
+        let pen = c.penetration - slop
+        if pen <= 0.0f32 { continue }
+        let corr_mag = (pen / inv_sum) * percent
+        let corr = c.normal.scale(corr_mag)
+        if ba.inv_mass > 0.0f32 {
+            let np = ba.pos.sub(corr.scale(ba.inv_mass))
+            if np.is_finite() && ia < w.bodies.len() { w.bodies[ia].pos = np }
+        }
+        if bb.inv_mass > 0.0f32 {
+            let np = bb.pos.add(corr.scale(bb.inv_mass))
+            if np.is_finite() && ib < w.bodies.len() { w.bodies[ib].pos = np }
+        }
+    }
+
+    Physics2DStats {
+        body_count: w.live_count.to_u32(),
+        active_count,
+        contact_count: n_contacts.to_u32(),
+        sensor_count,
+    }
+}
+
+pub fn PhysicsWorld2D.query_point(w: view PhysicsWorld2D, point: math.Vec2, mask: u32) -> Option<Body2DId> {
+    if !point.is_finite() { return .None }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.alive || (b.layer & mask) == 0u32 { continue }
+        if point_in_shape(point, b.pos, b.shape) {
+            return .Some(Body2DId { id: i.to_u32(), gen: b.gen })
+        }
+    }
+    .None
+}
+
+pub fn PhysicsWorld2D.raycast(
+    w: view PhysicsWorld2D,
+    origin: math.Vec2,
+    dir: math.Vec2,
+    max_dist: f32,
+    mask: u32,
+) -> RayHit2D {
+    if !origin.is_finite() || !dir.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
+        return RayHit2D.MISS
+    }
+    let dlen = std.f32.sqrt(dir.x * dir.x + dir.y * dir.y)
+    if dlen <= 1e-8f32 { return RayHit2D.MISS }
+    let ndir = math.Vec2.new(dir.x / dlen, dir.y / dlen)
+    let best = RayHit2D.MISS
+    let best_d = max_dist
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.alive || (b.layer & mask) == 0u32 { continue }
+        let res = match b.shape {
+            .Circle { radius } => ray_circle_2d(origin, ndir, b.pos, radius, best_d),
+            .Box { half_w, half_h } => ray_box_2d(origin, ndir, b.pos, half_w, half_h, best_d),
+        }
+        if res.0 && res.1 <= best_d {
+            best_d = res.1
+            best = RayHit2D {
+                hit: true,
+                body: Body2DId { id: i.to_u32(), gen: b.gen },
+                distance: res.1,
+                point: origin.add(ndir.scale(res.1)),
+                normal: res.2,
+            }
+        }
+    }
+    best
+}
+
+/// Immediate-mode debug visualizer for bodies and active contacts.
+pub fn PhysicsWorld2D.debug_draw(w: view PhysicsWorld2D) needs { Draw } {
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.alive { continue }
+        let fill = if b.is_sensor {
+            Rgba.new(40u8, 220u8, 120u8, 70u8)
+        } else {
+            match b.kind {
+                .Static => SLATE,
+                .Kinematic => PURPLE,
+                .Dynamic => match b.shape {
+                    .Circle { .. } => SKYBLUE,
+                    .Box { .. } => GOLD,
+                },
+            }
+        }
+        let outline = if b.is_sensor {
+            LIME
+        } else {
+            match b.kind {
+                .Static => RAYWHITE,
+                .Kinematic => MAGENTA,
+                .Dynamic => WHITE,
+            }
+        }
+        match b.shape {
+            .Circle { radius } => {
+                draw_circle(b.pos.x.to_i32(), b.pos.y.to_i32(), radius, fill)
+                draw_circle_lines(b.pos.x.to_i32(), b.pos.y.to_i32(), radius, outline)
+            }
+            .Box { half_w, half_h } => {
+                let x = (b.pos.x - half_w).to_i32()
+                let y = (b.pos.y - half_h).to_i32()
+                let bw = (half_w * 2.0f32).to_i32()
+                let bh = (half_h * 2.0f32).to_i32()
+                draw_rectangle(x, y, bw, bh, fill)
+                draw_rectangle_lines(x, y, bw, bh, outline)
+            }
+        }
+    }
+    for ci in 0..w.contacts.len() {
+        let c = w.contacts[ci]
+        let col = if c.is_sensor { LIME } else { YELLOW }
+        draw_circle(c.point.x.to_i32(), c.point.y.to_i32(), 2.0f32, col)
+    }
+}
+
+/// Standalone entry point proved via `blood profile jonlib.physics2d_step_hot_bench --prove`.
+priv fn physics2d_step_hot_bench() -> u32 {
+    let w = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 300.0f32), 16u64, 64u64)
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(100.0f32, 180.0f32), 100.0f32, 10.0f32))
+    let _ = w.add_body(Body2DDef.circle(math.Vec2.new(90.0f32, 80.0f32), 10.0f32, 1.0f32))
+    let _ = w.add_body(Body2DDef.box_dyn(math.Vec2.new(105.0f32, 60.0f32), 10.0f32, 10.0f32, 1.0f32))
+    let s = w.step(0.016f32)
+    s.contact_count
+}

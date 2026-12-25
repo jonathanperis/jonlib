@@ -263,6 +263,49 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_sl1 = std.perf.now_ns()
 
+    // 10. M23 PhysicsWorld2D (128 dynamic circles/boxes in walled arena x 200 steps).
+    let pw = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 320.0f32), 140u64, 1024u64)
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(320.0f32, 470.0f32), 320.0f32, 20.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(10.0f32, 240.0f32), 10.0f32, 240.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(630.0f32, 240.0f32), 10.0f32, 240.0f32))
+    for i in 0..128u64 {
+        let px = 48.0f32 + (i % 16u64).to_f32() * 34.0f32
+        let py = 36.0f32 + (i / 16u64).to_f32() * 32.0f32
+        let def = if (i % 2u64) == 0u64 {
+            jonlib.Body2DDef.circle(math.Vec2.new(px, py), 10.0f32, 1.0f32)
+        } else {
+            jonlib.Body2DDef.box_dyn(math.Vec2.new(px, py), 9.0f32, 9.0f32, 1.2f32)
+        }
+        def.vel = math.Vec2.new(((i % 7u64).to_f32() - 3.0f32) * 35.0f32, 0.0f32)
+        let _ = pw.add_body(def)
+    }
+    let _ = pw.step(0.016f32)
+    let pw_contacts: u64 = 0u64
+    let t_pw0 = std.perf.now_ns()
+    for _it in 0..200u64 {
+        let ps = pw.step(0.016f32)
+        pw_contacts = pw_contacts + ps.contact_count.to_u64()
+    }
+    let t_pw1 = std.perf.now_ns()
+
+    // 11. M23 Mixer with Reverb + Chorus + SoftClip armed (48,000 stereo frames).
+    let mix_fx = jonlib.Mixer.new(48000u32)
+    mix_fx.set_master_effect(0u32, jonlib.AudioEffect.Reverb { room_size: 0.75f32, damping: 0.45f32, mix: 0.35f32 })
+    mix_fx.set_master_effect(1u32, jonlib.AudioEffect.Chorus { rate_hz: 1.4f32, depth_ms: 5.0f32, mix: 0.30f32 })
+    mix_fx.set_master_effect(2u32, jonlib.AudioEffect.SoftClip { drive: 1.5f32 })
+    let fx_clip = jonlib.SoundClip.sfx(48000u32, .Powerup)
+    let fx_sid = mix_fx.load_sound(move fx_clip)
+    let _ = mix_fx.play(fx_sid, 0.7f32, 0.0f32, 1.0f32, true)
+    let fx_pcm: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let fx_frames: u64 = 0u64
+    let fx_sink = 0.0f32
+    let t_fx0 = std.perf.now_ns()
+    while fx_frames < 48000u64 {
+        fx_frames = fx_frames + mix_fx.render_interleaved(mut fx_pcm)
+        fx_sink = fx_sink + fx_pcm[0u64]
+    }
+    let t_fx1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -279,6 +322,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let as_ms = (t_as1 - t_as0).to_f64() / 1000000.0
     let sp_ms = (t_sp1 - t_sp0).to_f64() / 1000000.0
     let sl_ms = (t_sl1 - t_sl0).to_f64() / 1000000.0
+    let pw_ms = (t_pw1 - t_pw0).to_f64() / 1000000.0
+    let fx_ms = (t_fx1 - t_fx0).to_f64() / 1000000.0
+    let fx_xrt = if fx_ms > 0.0 { (fx_frames.to_f64() / 48.0) / fx_ms } else { 0.0 }
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -290,6 +336,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  replay_1000_enc=${re_enc_ms}ms dec=${re_dec_ms}ms bytes=${encoded_sample.len()} enc_sum=${enc_bytes_sum} dec_sum=${decoded_len}\n")?
         std.sys.Stdio.write_out("  astar_64x64_200=${as_ms}ms per_search_ms=${as_ms / 200.0} path_sum=${a_len_sum}\n")?
         std.sys.Stdio.write_out("  springs_4096x100=${sp_ms}ms acc=${sp_acc.to_i32()} slide_100k=${sl_ms}ms hits=${slide_hits} sink=${slide_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  physics2d_128x200=${pw_ms}ms per_step_ms=${pw_ms / 200.0} contacts_sum=${pw_contacts}\n")?
+        std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

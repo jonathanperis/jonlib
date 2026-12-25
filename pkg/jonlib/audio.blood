@@ -308,6 +308,12 @@ pub const MAX_VOICES: u64 = 32u64
 pub const MAX_MUSIC_STREAMS: u64 = 4u64
 pub const MAX_EFFECT_SLOTS: u64 = 4u64
 pub const DELAY_BUF_FLOATS: u64 = 96000u64 // 1.0s stereo at 48 kHz
+pub const CHORUS_BUF_FRAMES: u64 = 4096u64
+pub const CHORUS_BUF_FLOATS: u64 = 8192u64
+// Freeverb/Schroeder stereo comb (4x2) + allpass (2x2) delay lengths.
+const REVERB_LENS: [u64; 12] = [1116u64, 1188u64, 1277u64, 1356u64, 1139u64, 1211u64, 1300u64, 1379u64, 556u64, 441u64, 579u64, 464u64]
+const REVERB_OFFS: [u64; 12] = [0u64, 1116u64, 2304u64, 3581u64, 4937u64, 6076u64, 7287u64, 8587u64, 9966u64, 10522u64, 10963u64, 11542u64]
+const REVERB_BUF_FLOATS: u64 = 12006u64
 
 /// Generational music stream handle (`Copy`, backed by pre-allocated buffers in `Mixer`).
 @derive(Copy, Eq, Show)
@@ -332,6 +338,19 @@ pub enum AudioEffect {
     LowPass { cutoff_hz: f32 }
     HighPass { cutoff_hz: f32 }
     Delay { delay_ms: f32, feedback: f32, mix: f32 }
+    Reverb { room_size: f32, damping: f32, mix: f32 }
+    Chorus { rate_hz: f32, depth_ms: f32, mix: f32 }
+    SoftClip { drive: f32 }
+}
+
+priv fn dsp_flush(x: f32) -> f32 {
+    if !std.f32.is_finite(x) || std.f32.abs(x) < 1e-20f32 { 0.0f32 } else { x }
+}
+
+priv fn pade_tanh(x: f32) -> f32 {
+    let y = std.f32.clamp(x, -3.0f32, 3.0f32)
+    let y2 = y * y
+    y * (27.0f32 + y2) / (27.0f32 + 9.0f32 * y2)
 }
 
 @derive(Copy)
@@ -425,6 +444,12 @@ pub struct Mixer {
     effects: [EffectSlot; 4]
     delay_buf: Vec<f32>
     delay_write: u64
+    reverb_buf: Vec<f32>
+    reverb_pos: [u64; 12]
+    reverb_lp: [f32; 8]
+    chorus_buf: Vec<f32>
+    chorus_write: u64
+    chorus_phase: f32
 }
 
 pub fn Mixer.new(sample_rate: u32) -> Mixer {
@@ -433,6 +458,8 @@ pub fn Mixer.new(sample_rate: u32) -> Mixer {
         music.push(new_music_slot())
     }
     let delay_buf: Vec<f32> = Vec.filled(DELAY_BUF_FLOATS, 0.0f32)
+    let reverb_buf: Vec<f32> = []
+    let chorus_buf: Vec<f32> = []
     Mixer {
         sample_rate: if sample_rate == 0u32 { 48000u32 } else { sample_rate },
         master_volume: 1.0f32,
@@ -443,6 +470,12 @@ pub fn Mixer.new(sample_rate: u32) -> Mixer {
         effects: [EffectSlot {}; 4],
         delay_buf,
         delay_write: 0u64,
+        reverb_buf,
+        reverb_pos: [0u64; 12],
+        reverb_lp: [0.0f32; 8],
+        chorus_buf,
+        chorus_write: 0u64,
+        chorus_phase: 0.0f32,
     }
 }
 
@@ -605,6 +638,23 @@ pub fn Mixer.update_voice_3d(mut m: Mixer, voice_idx: i32, source: AudioSource3D
 pub fn Mixer.set_master_effect(mut m: Mixer, slot: u32, effect: AudioEffect) {
     let idx = slot.to_u64()
     if idx >= MAX_EFFECT_SLOTS { return }
+    match effect {
+        .Reverb { .. } => {
+            if m.reverb_buf.len() < REVERB_BUF_FLOATS {
+                m.reverb_buf = Vec.filled(REVERB_BUF_FLOATS, 0.0f32)
+                m.reverb_pos = [0u64; 12]
+                m.reverb_lp = [0.0f32; 8]
+            }
+        }
+        .Chorus { .. } => {
+            if m.chorus_buf.len() < CHORUS_BUF_FLOATS {
+                m.chorus_buf = Vec.filled(CHORUS_BUF_FLOATS, 0.0f32)
+                m.chorus_write = 0u64
+                m.chorus_phase = 0.0f32
+            }
+        }
+        .None | .Gain { .. } | .LowPass { .. } | .HighPass { .. } | .Delay { .. } | .SoftClip { .. } => {}
+    }
     m.effects[idx] = EffectSlot { effect }
 }
 
@@ -616,6 +666,16 @@ pub fn Mixer.clear_master_effects(mut m: Mixer) {
         elem = 0.0f32
     }
     m.delay_write = 0u64
+    for elem in mut m.reverb_buf {
+        elem = 0.0f32
+    }
+    m.reverb_pos = [0u64; 12]
+    m.reverb_lp = [0.0f32; 8]
+    for elem in mut m.chorus_buf {
+        elem = 0.0f32
+    }
+    m.chorus_write = 0u64
+    m.chorus_phase = 0.0f32
 }
 
 priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u64) {
@@ -1155,6 +1215,116 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                         if wp >= delay_cap_frames { wp = 0u64 }
                     }
                     m.delay_write = wp
+                }
+            }
+            .Reverb { room_size, damping, mix } => {
+                if m.reverb_buf.len() >= REVERB_BUF_FLOATS {
+                    let room = if std.f32.is_finite(room_size) { std.f32.clamp(room_size, 0.0f32, 1.0f32) } else { 0.5f32 }
+                    let damp = if std.f32.is_finite(damping) { std.f32.clamp(damping, 0.0f32, 0.95f32) } else { 0.5f32 }
+                    let damp2 = 1.0f32 - damp
+                    let fb = std.f32.clamp(0.70f32 + 0.28f32 * room, 0.70f32, 0.98f32)
+                    let mx = if std.f32.is_finite(mix) { std.f32.clamp(mix, 0.0f32, 1.0f32) } else { 0.3f32 }
+                    let dry = 1.0f32 - mx
+                    let wet_gain = 0.35f32 * mx
+                    for fi in 0..out_frames {
+                        let b = fi * 2u64
+                        let in_l = out[b]
+                        let in_r = out[b + 1u64]
+                        let mono_in = (in_l + in_r) * 0.5f32
+                        let acc_l = 0.0f32
+                        let acc_r = 0.0f32
+                        for ci in 0..4u64 {
+                            let pl = m.reverb_pos[ci]
+                            let il = REVERB_OFFS[ci] + pl
+                            let yl = m.reverb_buf[il]
+                            let lp_l = dsp_flush(yl * damp2 + m.reverb_lp[ci] * damp)
+                            m.reverb_lp[ci] = lp_l
+                            m.reverb_buf[il] = dsp_flush(std.f32.clamp(mono_in + lp_l * fb, -4.0f32, 4.0f32))
+                            m.reverb_pos[ci] = if pl + 1u64 >= REVERB_LENS[ci] { 0u64 } else { pl + 1u64 }
+                            acc_l = acc_l + yl
+
+                            let rci = ci + 4u64
+                            let pr = m.reverb_pos[rci]
+                            let ir = REVERB_OFFS[rci] + pr
+                            let yr = m.reverb_buf[ir]
+                            let lp_r = dsp_flush(yr * damp2 + m.reverb_lp[rci] * damp)
+                            m.reverb_lp[rci] = lp_r
+                            m.reverb_buf[ir] = dsp_flush(std.f32.clamp(mono_in + lp_r * fb, -4.0f32, 4.0f32))
+                            m.reverb_pos[rci] = if pr + 1u64 >= REVERB_LENS[rci] { 0u64 } else { pr + 1u64 }
+                            acc_r = acc_r + yr
+                        }
+                        for ai in 0..2u64 {
+                            let lci = 8u64 + ai
+                            let pl = m.reverb_pos[lci]
+                            let il = REVERB_OFFS[lci] + pl
+                            let bl = m.reverb_buf[il]
+                            m.reverb_buf[il] = dsp_flush(std.f32.clamp(acc_l + bl * 0.5f32, -4.0f32, 4.0f32))
+                            m.reverb_pos[lci] = if pl + 1u64 >= REVERB_LENS[lci] { 0u64 } else { pl + 1u64 }
+                            acc_l = bl - acc_l
+
+                            let rci = 10u64 + ai
+                            let pr = m.reverb_pos[rci]
+                            let ir = REVERB_OFFS[rci] + pr
+                            let br = m.reverb_buf[ir]
+                            m.reverb_buf[ir] = dsp_flush(std.f32.clamp(acc_r + br * 0.5f32, -4.0f32, 4.0f32))
+                            m.reverb_pos[rci] = if pr + 1u64 >= REVERB_LENS[rci] { 0u64 } else { pr + 1u64 }
+                            acc_r = br - acc_r
+                        }
+                        out[b] = in_l * dry + acc_l * wet_gain
+                        out[b + 1u64] = in_r * dry + acc_r * wet_gain
+                    }
+                }
+            }
+            .Chorus { rate_hz, depth_ms, mix } => {
+                let c_frames = m.chorus_buf.len() / 2u64
+                if c_frames > 4u64 {
+                    let rate = if std.f32.is_finite(rate_hz) { std.f32.clamp(rate_hz, 0.05f32, 10.0f32) } else { 1.2f32 }
+                    let depth = if std.f32.is_finite(depth_ms) { std.f32.clamp(depth_ms, 0.5f32, 25.0f32) } else { 6.0f32 }
+                    let mx = if std.f32.is_finite(mix) { std.f32.clamp(mix, 0.0f32, 1.0f32) } else { 0.4f32 }
+                    let dry = 1.0f32 - mx * 0.5f32
+                    let sr_f = m.sample_rate.to_f32()
+                    let base_d = std.f32.clamp(12.0f32 * 0.001f32 * sr_f, 2.0f32, (c_frames - 3u64).to_f32() * 0.5f32)
+                    let depth_f = std.f32.clamp(depth * 0.001f32 * sr_f, 1.0f32, (c_frames - 3u64).to_f32() * 0.45f32)
+                    let phase_step = std.f32.TAU * rate / sr_f
+                    let ph = m.chorus_phase
+                    let wp = m.chorus_write
+                    let c_f = c_frames.to_f32()
+                    for fi in 0..out_frames {
+                        let b = fi * 2u64
+                        let il = out[b]
+                        let ir = out[b + 1u64]
+                        let wb = wp * 2u64
+                        m.chorus_buf[wb] = il
+                        m.chorus_buf[wb + 1u64] = ir
+                        let sc = std.f32.sin_cos(ph)
+                        let dl_f = std.f32.clamp(base_d + sc.0 * depth_f, 1.0f32, c_f - 2.0f32)
+                        let dr_f = std.f32.clamp(base_d + sc.1 * depth_f, 1.0f32, c_f - 2.0f32)
+                        let rp_l = wp.to_f32() - dl_f
+                        if rp_l < 0.0f32 { rp_l = rp_l + c_f }
+                        let rp_r = wp.to_f32() - dr_f
+                        if rp_r < 0.0f32 { rp_r = rp_r + c_f }
+                        let i0_l = std.f32.floor(rp_l).to_u64() % c_frames
+                        let i1_l = if i0_l + 1u64 >= c_frames { 0u64 } else { i0_l + 1u64 }
+                        let fr_l = rp_l - std.f32.floor(rp_l)
+                        let wl = m.chorus_buf[i0_l * 2u64] + (m.chorus_buf[i1_l * 2u64] - m.chorus_buf[i0_l * 2u64]) * fr_l
+                        let i0_r = std.f32.floor(rp_r).to_u64() % c_frames
+                        let i1_r = if i0_r + 1u64 >= c_frames { 0u64 } else { i0_r + 1u64 }
+                        let fr_r = rp_r - std.f32.floor(rp_r)
+                        let wr = m.chorus_buf[i0_r * 2u64 + 1u64] + (m.chorus_buf[i1_r * 2u64 + 1u64] - m.chorus_buf[i0_r * 2u64 + 1u64]) * fr_r
+                        out[b] = il * dry + wl * mx
+                        out[b + 1u64] = ir * dry + wr * mx
+                        wp = if wp + 1u64 >= c_frames { 0u64 } else { wp + 1u64 }
+                        ph = ph + phase_step
+                        if ph >= std.f32.TAU { ph = ph - std.f32.TAU }
+                    }
+                    m.chorus_write = wp
+                    m.chorus_phase = ph
+                }
+            }
+            .SoftClip { drive } => {
+                let d = if std.f32.is_finite(drive) { std.f32.clamp(drive, 0.1f32, 10.0f32) } else { 1.0f32 }
+                for i in 0..sample_count {
+                    out[i] = pade_tanh(out[i] * d)
                 }
             }
         }

@@ -58,6 +58,7 @@ jobs:
           blood profile jonlib.blend_morph_targets_into --prove
           blood profile jonlib.cull_boxes --prove
           blood profile jonlib.GridAStar.find_path --prove
+          blood profile jonlib.PhysicsWorld2D.step --prove
           if [ -n "${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ]; then
             NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
             "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=aarch64-linux-android28 -std=c23 -Wall -Wextra -Werror -fsyntax-only -I pkg/jonlib_android/android pkg/jonlib_android/android/jonlib_android.c
@@ -137,6 +138,7 @@ jobs:
           blood profile jonlib.blend_morph_targets_into --prove
           blood profile jonlib.cull_boxes --prove
           blood profile jonlib.GridAStar.find_path --prove
+          blood profile jonlib.PhysicsWorld2D.step --prove
           blood run hello_frame.main
           blood build hello_mac.main --dev
           blood build star_runner.main --dev

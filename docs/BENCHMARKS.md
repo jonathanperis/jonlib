@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M22**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M23**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -38,6 +38,8 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 | `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **32.125 ms** | `0.161 ms` / search (`path_sum=15,800`, indexed binary heap; `35/0` proved) |
 | `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.666 ms** | `86.7 µs` / 4,096 springs (`acc=11,857,648`) |
 | `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.730 ms** | `17.3 ns` / move (`hits=2,082`, `sink=43,415,280`) |
+| `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps (M23) | **7.475 ms** | `37.4 µs` / step (`26,760` contacts, zero alloc; `30/0` proved) |
+| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames (M23) | **2.656 ms** | **377.5× realtime** (zero alloc once armed) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
@@ -51,7 +53,7 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M22 (**`6/6` heavy kernels at `100.0%` loop-proved with `0 checked`**).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M23 (**`7/7` heavy kernels at `100.0%` loop-proved with `0 checked`**).
 
 ### True Engine Kernels
 
@@ -61,8 +63,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.skin_mesh_into` | **`100.0%` loop-proved** | `26 proved, 0 checked` |
 | `jonlib.cull_boxes` | **`100.0%` loop-proved** | `5 proved, 0 checked` |
 | `jonlib.blend_morph_targets_into` | **`100.0%` loop-proved** | `12 proved, 0 checked` |
-| `jonlib.Bvh3D.raycast` | **`100.0%` loop-proved** *(up from M21 `66.7%`)* | `36 proved, 0 checked` |
-| `jonlib.GridAStar.find_path` | **`100.0%` loop-proved** *(up from M21 `25.8%`)* | `35 proved, 0 checked` |
+| `jonlib.Bvh3D.raycast` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
+| `jonlib.GridAStar.find_path` | **`100.0%` loop-proved** | `35 proved, 0 checked` |
+| `jonlib.PhysicsWorld2D.step` | **`100.0%` loop-proved** *(M23)* | `30 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 

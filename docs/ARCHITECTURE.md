@@ -56,7 +56,8 @@ pkg/
     mp3_tables.blood # ISO/IEC 11172-3 & 13818-3 numeric tables for pure-Blood MP3 decoding
     mp3.blood        # pure-Blood MPEG-1/2/2.5 Layer III decoder with bit reservoir & ID3 skipping
     spatial_audio.blood # pure-Blood 3D attenuation, equal-power pan, Doppler, and occlusion LPF math
-    audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg/MP3 decode, MusicStream, 3D spatial voices, zero-alloc master DSP
+    sfx.blood        # deterministic 8-preset arcade SFX synthesizer (ADSR, sweep, vibrato, noise)
+    audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg/MP3 decode, MusicStream, 3D spatial voices, zero-alloc master DSP (incl. Reverb/Chorus/SoftClip)
     render3d.blood   # Camera3D, 4-light LightRig, Material3D (pkg/materials), PbrMaterialMaps, shadows, IBL skybox, instancing, Draw3D
     frustum.blood    # ZO [0,1] Gribb-Hartmann Frustum3D, Plane3D, AABB/sphere culling, draw_model_culled helper
     bvh.blood        # flat iterative Bvh3D raycast acceleration, transformed raycasts, AABB queries (zero-alloc)
@@ -65,6 +66,7 @@ pkg/
     ui.blood         # zero-global immediate-mode UI (panel, button, checkbox, slider, stepper, textbox, scroll)
     tween.blood      # 27 easing curves, typed tweens, sub-stepped springs, Bezier & Catmull-Rom splines
     tilemap.blood    # camera-culled TileMap2D, swept move_and_slide, and zero-alloc generation-stamped GridAStar
+    physics2d.blood  # zero-alloc fixed-capacity 2D rigid-body impulse physics (Circle/Box, sensors, layers, raycast, debug_draw)
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader (PBR maps, morph targets, weights)
     anim.blood       # glTF 2.0 skeletal animation, TRS/weights sampling, zero-alloc skinning & morph blending
     software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software
@@ -117,7 +119,7 @@ examples/
   nebula_drift/    # M9 flagship native 3D game
   nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
 docs/
-  BENCHMARKS.md    # M20B/M22 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, 6/6 100% kernel --prove)
+  BENCHMARKS.md    # M20B/M23 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, 7/7 100% kernel --prove)
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
 ```
 

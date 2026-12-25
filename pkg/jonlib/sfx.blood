@@ -1,0 +1,249 @@
+namespace jonlib
+
+/// Basic oscillator waveforms for procedural arcade sound synthesis.
+@derive(Copy, Eq, Show)
+pub enum WaveKind {
+    Sine
+    Square
+    Triangle
+    Sawtooth
+    Noise
+}
+
+/// Built-in retro arcade sound effect presets.
+@derive(Copy, Eq, Show)
+pub enum SfxPreset {
+    Laser
+    Jump
+    Coin
+    Explosion
+    Powerup
+    Hit
+    Blip
+    Alarm
+}
+
+/// Pure-Blood procedural SFX synthesis parameters (zero external audio files).
+@derive(Copy)
+pub struct SfxParams {
+    pub wave: WaveKind = .Square
+    pub freq_start: f32 = 440.0f32
+    pub freq_end: f32 = 220.0f32
+    pub duration_sec: f32 = 0.25f32
+    pub attack_sec: f32 = 0.005f32
+    pub decay_sec: f32 = 0.08f32
+    pub sustain_level: f32 = 0.5f32
+    pub release_sec: f32 = 0.08f32
+    pub duty: f32 = 0.5f32
+    pub vibrato_hz: f32 = 0.0f32
+    pub vibrato_depth: f32 = 0.0f32
+    pub volume: f32 = 0.6f32
+    pub seed: u64 = 1u64
+}
+
+pub fn SfxParams.preset(kind: SfxPreset) -> SfxParams {
+    match kind {
+        .Laser => SfxParams {
+            wave: .Sawtooth,
+            freq_start: 1180.0f32,
+            freq_end: 140.0f32,
+            duration_sec: 0.22f32,
+            attack_sec: 0.002f32,
+            decay_sec: 0.06f32,
+            sustain_level: 0.45f32,
+            release_sec: 0.09f32,
+            volume: 0.55f32,
+            seed: 101u64,
+        },
+        .Jump => SfxParams {
+            wave: .Square,
+            freq_start: 190.0f32,
+            freq_end: 620.0f32,
+            duration_sec: 0.20f32,
+            attack_sec: 0.004f32,
+            decay_sec: 0.05f32,
+            sustain_level: 0.6f32,
+            release_sec: 0.08f32,
+            duty: 0.35f32,
+            volume: 0.5f32,
+            seed: 102u64,
+        },
+        .Coin => SfxParams {
+            wave: .Square,
+            freq_start: 988.0f32,
+            freq_end: 1319.0f32,
+            duration_sec: 0.24f32,
+            attack_sec: 0.003f32,
+            decay_sec: 0.05f32,
+            sustain_level: 0.7f32,
+            release_sec: 0.11f32,
+            duty: 0.5f32,
+            volume: 0.5f32,
+            seed: 103u64,
+        },
+        .Explosion => SfxParams {
+            wave: .Noise,
+            freq_start: 280.0f32,
+            freq_end: 45.0f32,
+            duration_sec: 0.55f32,
+            attack_sec: 0.004f32,
+            decay_sec: 0.18f32,
+            sustain_level: 0.35f32,
+            release_sec: 0.25f32,
+            volume: 0.75f32,
+            seed: 104u64,
+        },
+        .Powerup => SfxParams {
+            wave: .Triangle,
+            freq_start: 330.0f32,
+            freq_end: 1046.0f32,
+            duration_sec: 0.42f32,
+            attack_sec: 0.008f32,
+            decay_sec: 0.08f32,
+            sustain_level: 0.65f32,
+            release_sec: 0.14f32,
+            vibrato_hz: 14.0f32,
+            vibrato_depth: 0.06f32,
+            volume: 0.65f32,
+            seed: 105u64,
+        },
+        .Hit => SfxParams {
+            wave: .Noise,
+            freq_start: 520.0f32,
+            freq_end: 90.0f32,
+            duration_sec: 0.14f32,
+            attack_sec: 0.002f32,
+            decay_sec: 0.04f32,
+            sustain_level: 0.3f32,
+            release_sec: 0.06f32,
+            volume: 0.68f32,
+            seed: 106u64,
+        },
+        .Blip => SfxParams {
+            wave: .Sine,
+            freq_start: 660.0f32,
+            freq_end: 880.0f32,
+            duration_sec: 0.09f32,
+            attack_sec: 0.003f32,
+            decay_sec: 0.02f32,
+            sustain_level: 0.5f32,
+            release_sec: 0.04f32,
+            volume: 0.55f32,
+            seed: 107u64,
+        },
+        .Alarm => SfxParams {
+            wave: .Square,
+            freq_start: 620.0f32,
+            freq_end: 620.0f32,
+            duration_sec: 0.45f32,
+            attack_sec: 0.005f32,
+            decay_sec: 0.05f32,
+            sustain_level: 0.8f32,
+            release_sec: 0.06f32,
+            duty: 0.5f32,
+            vibrato_hz: 8.0f32,
+            vibrato_depth: 0.18f32,
+            volume: 0.45f32,
+            seed: 108u64,
+        },
+    }
+}
+
+@overflow(wrap)
+priv fn sfx_xorshift(mut state: u64) -> f32 {
+    let x = if state == 0u64 { 0x9E3779B97F4A7C15u64 } else { state }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    state = x
+    let v = (x * 2685821657736338717u64) >> 40u64
+    (v.to_f32() / 8388608.0f32) - 1.0f32
+}
+
+priv fn sfx_sanitize(x: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if std.f32.is_finite(x) { std.f32.clamp(x, lo, hi) } else { fallback }
+}
+
+/// Generates a deterministic stereo `SoundClip` normalized to `[-1.0, 1.0]`.
+pub fn gen_sfx_clip(raw_sr: u32, params: SfxParams) -> SoundClip {
+    let sr = if raw_sr == 0u32 { 44100u32 } else { std.num.clamp(raw_sr, 8000u32, 96000u32) }
+    let dur = sfx_sanitize(params.duration_sec, 0.005f32, 4.0f32, 0.25f32)
+    let f0 = sfx_sanitize(params.freq_start, 20.0f32, sr.to_f32() * 0.45f32, 440.0f32)
+    let f1 = sfx_sanitize(params.freq_end, 20.0f32, sr.to_f32() * 0.45f32, 220.0f32)
+    let atk = sfx_sanitize(params.attack_sec, 0.0f32, dur, 0.005f32)
+    let dec = sfx_sanitize(params.decay_sec, 0.0f32, dur, 0.05f32)
+    let sus = sfx_sanitize(params.sustain_level, 0.0f32, 1.0f32, 0.5f32)
+    let rel = sfx_sanitize(params.release_sec, 0.0f32, dur, 0.05f32)
+    let duty = sfx_sanitize(params.duty, 0.05f32, 0.95f32, 0.5f32)
+    let vib_hz = sfx_sanitize(params.vibrato_hz, 0.0f32, 60.0f32, 0.0f32)
+    let vib_d = sfx_sanitize(params.vibrato_depth, 0.0f32, 0.5f32, 0.0f32)
+    let vol = sfx_sanitize(params.volume, 0.0f32, 1.0f32, 0.5f32)
+
+    let total_frames = std.num.max((sr.to_f32() * dur).to_u64(), 1u64)
+    let samples: Vec<f32> = Vec.with_capacity(total_frames * 2u64)
+    let phase: f32 = 0.0f32
+    let rng: u64 = if params.seed == 0u64 { 0xCAFEBABE12345678u64 } else { params.seed }
+    let noise_hold: f32 = 0.0f32
+    let inv_sr = 1.0f32 / sr.to_f32()
+    let rel_start = std.num.max(dur - rel, atk + dec)
+    if rel_start > dur { rel_start = dur }
+
+    for i in 0..total_frames {
+        let t = i.to_f32() * inv_sr
+        let frac = t / dur
+        let base_freq = f0 + (f1 - f0) * frac
+        let vib = if vib_hz > 0.0f32 && vib_d > 0.0f32 {
+            1.0f32 + std.f32.sin(std.f32.TAU * vib_hz * t) * vib_d
+        } else {
+            1.0f32
+        }
+        let freq = std.f32.clamp(base_freq * vib, 20.0f32, sr.to_f32() * 0.45f32)
+        phase = phase + freq * inv_sr
+        if phase >= 1.0f32 {
+            phase = phase - std.f32.floor(phase)
+            if params.wave == .Noise {
+                noise_hold = sfx_xorshift(mut rng)
+            }
+        }
+        let raw_osc = match params.wave {
+            .Sine => std.f32.sin(std.f32.TAU * phase),
+            .Square => if phase < duty { 1.0f32 } else { -1.0f32 },
+            .Triangle => {
+                if phase < 0.25f32 {
+                    phase * 4.0f32
+                } else if phase < 0.75f32 {
+                    2.0f32 - phase * 4.0f32
+                } else {
+                    phase * 4.0f32 - 4.0f32
+                }
+            }
+            .Sawtooth => phase * 2.0f32 - 1.0f32,
+            .Noise => {
+                if i == 0u64 { noise_hold = sfx_xorshift(mut rng) }
+                noise_hold
+            }
+        }
+        let env: f32 = if t < atk && atk > 1e-6f32 {
+            t / atk
+        } else if t < atk + dec && dec > 1e-6f32 {
+            1.0f32 - (1.0f32 - sus) * ((t - atk) / dec)
+        } else if t < rel_start {
+            sus
+        } else if rel > 1e-6f32 {
+            let r_frac = std.f32.clamp((t - rel_start) / rel, 0.0f32, 1.0f32)
+            sus * (1.0f32 - r_frac)
+        } else {
+            0.0f32
+        }
+        let s = raw_osc * env * vol
+        let clamped = if std.f32.is_finite(s) { std.f32.clamp(s, -1.0f32, 1.0f32) } else { 0.0f32 }
+        samples.push(clamped)
+        samples.push(clamped)
+    }
+    SoundClip { sample_rate: sr, channels: 2u32, samples }
+}
+
+/// Convenience preset synthesizer returning a ready-to-load stereo `SoundClip`.
+pub fn SoundClip.sfx(sample_rate: u32, preset: SfxPreset) -> SoundClip {
+    gen_sfx_clip(sample_rate, SfxParams.preset(preset))
+}

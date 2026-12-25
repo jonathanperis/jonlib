@@ -3579,3 +3579,272 @@ test "M20A tween L-stable spring/PingPong, replay gamepad release/EOF/single-DZ,
     let int_id = sm.load_wgsl("int_param", int_wgsl)?
     assert !sm.set_f32(int_id, "count", 1.0f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn physics2d_step_zero_alloc(mut w: PhysicsWorld2D) -> u32 {
+    let total: u32 = 0u32
+    for _i in 0..30u64 {
+        let s = w.step(0.016f32)
+        total = total + s.contact_count
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mixer_dsp_zero_alloc(mut m: Mixer, mut pcm: [f32]) -> u64 {
+    m.render_interleaved(mut pcm)
+}
+
+test "M23 PhysicsWorld2D kinematics, elastic collision conservation, stacking, friction, sensors, layers, and queries" {
+    // 1. Free-fall analytic check (gravity = 100, dt = 0.01, 100 steps => v ~ 100, y ~ 50.5 with symplectic Euler).
+    let wf = PhysicsWorld2D.new(math.Vec2.new(0.0f32, 100.0f32))
+    let fb = wf.add_body(Body2DDef.circle(math.Vec2.ZERO, 5.0f32, 1.0f32))
+    for _i in 0..100u64 { let _ = wf.step(0.01f32) }
+    match wf.get_body(fb) {
+        .Some(b) => {
+            assert approx_eq(b.vel.y, 100.0f32, 0.5f32)
+            assert approx_eq(b.pos.y, 50.5f32, 1.0f32)
+        }
+        .None => assert false,
+    }
+
+    // 2. Elastic head-on collision conserves momentum and kinetic energy.
+    let we = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let da = Body2DDef.circle(math.Vec2.new(0.0f32, 0.0f32), 10.0f32, 2.0f32)
+    da.vel = math.Vec2.new(40.0f32, 0.0f32)
+    da.restitution = 1.0f32
+    da.friction = 0.0f32
+    let db = Body2DDef.circle(math.Vec2.new(19.0f32, 0.0f32), 10.0f32, 1.0f32)
+    db.vel = math.Vec2.new(-20.0f32, 0.0f32)
+    db.restitution = 1.0f32
+    db.friction = 0.0f32
+    let ba_id = we.add_body(da)
+    let bb_id = we.add_body(db)
+    let p_before = 2.0f32 * 40.0f32 + 1.0f32 * (-20.0f32)
+    let ke_before = 0.5f32 * 2.0f32 * 1600.0f32 + 0.5f32 * 1.0f32 * 400.0f32
+    let _ = we.step(0.01f32)
+    match (we.get_body(ba_id), we.get_body(bb_id)) {
+        (.Some(a), .Some(b)) => {
+            let p_after = 2.0f32 * a.vel.x + 1.0f32 * b.vel.x
+            let ke_after = 0.5f32 * 2.0f32 * a.vel.x * a.vel.x + 0.5f32 * 1.0f32 * b.vel.x * b.vel.x
+            assert approx_eq(p_after, p_before, 0.1f32)
+            assert approx_eq(ke_after, ke_before, 2.0f32)
+            assert b.vel.x > a.vel.x
+        }
+        _ => assert false,
+    }
+
+    // 3. Box stacking settles on static floor without tunneling, plus friction decelerates horizontal slide.
+    let ws = PhysicsWorld2D.new(math.Vec2.new(0.0f32, 300.0f32))
+    let _ = ws.add_body(Body2DDef.static_box(math.Vec2.new(100.0f32, 180.0f32), 120.0f32, 10.0f32))
+    let b1_def = Body2DDef.box_dyn(math.Vec2.new(100.0f32, 155.0f32), 10.0f32, 10.0f32, 1.0f32)
+    b1_def.restitution = 0.0f32
+    b1_def.friction = 0.8f32
+    b1_def.vel = math.Vec2.new(60.0f32, 0.0f32)
+    let b2_def = Body2DDef.box_dyn(math.Vec2.new(100.0f32, 130.0f32), 10.0f32, 10.0f32, 1.0f32)
+    b2_def.restitution = 0.0f32
+    b2_def.friction = 0.8f32
+    let b1 = ws.add_body(b1_def)
+    let b2 = ws.add_body(b2_def)
+    for _i in 0..120u64 { let _ = ws.step(0.016f32) }
+    match (ws.get_body(b1), ws.get_body(b2)) {
+        (.Some(low), .Some(high)) => {
+            assert low.pos.y > 155.0f32 && low.pos.y < 163.0f32
+            assert high.pos.y < low.pos.y - 16.0f32
+            assert std.f32.abs(low.vel.x) < 10.0f32
+        }
+        _ => assert false,
+    }
+
+    // 4. Sensors report contact without changing velocity; layer masks block collisions.
+    let wl = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let sens_def = Body2DDef.static_box(math.Vec2.new(10.0f32, 0.0f32), 10.0f32, 10.0f32)
+    sens_def.is_sensor = true
+    let _ = wl.add_body(sens_def)
+    let mover_def = Body2DDef.circle(math.Vec2.new(10.0f32, 0.0f32), 5.0f32, 1.0f32)
+    mover_def.vel = math.Vec2.new(25.0f32, 0.0f32)
+    let mv_id = wl.add_body(mover_def)
+    let st_s = wl.step(0.016f32)
+    assert st_s.sensor_count == 1u32
+    match wl.get_body(mv_id) {
+        .Some(b) => assert approx_eq(b.vel.x, 25.0f32, 0.001f32),
+        .None => assert false,
+    }
+
+    let filtered_def = Body2DDef.circle(math.Vec2.new(10.0f32, 0.0f32), 5.0f32, 1.0f32)
+    filtered_def.layer = 2u32
+    filtered_def.mask = 2u32
+    let f_id = wl.add_body(filtered_def)
+    let _ = wl.step(0.016f32)
+    assert wl.live_count() == 3u64
+    // Only mv_id overlaps sensor; f_id has disjoint mask.
+    assert wl.contacts.len() == 1u64
+
+    // 5. Stale handle rejection + query_point + raycast (circle and box).
+    assert wl.remove_body(f_id)
+    assert !wl.is_valid(f_id)
+    assert !wl.remove_body(f_id)
+    let qhit = wl.query_point(math.Vec2.new(10.0f32, 0.0f32), 1u32)
+    assert qhit is .Some(_)
+    let rhit = wl.raycast(math.Vec2.new(-20.0f32, 0.0f32), math.Vec2.new(1.0f32, 0.0f32), 50.0f32, 1u32)
+    assert rhit.hit && approx_eq(rhit.distance, 20.0f32, 0.5f32)
+    // Invalid NaN/non-positive body defs fail cleanly.
+    assert wl.add_body(Body2DDef.circle(math.Vec2.new(0.0f32 / 0.0f32, 0.0f32), 5.0f32, 1.0f32)).is_none()
+    assert wl.add_body(Body2DDef.circle(math.Vec2.ZERO, 0.0f32, 1.0f32)).is_none()
+}
+
+test "M23 PhysicsWorld2D zero-alloc step" {
+    let w = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 240.0f32), 80u64, 1024u64)
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(160.0f32, 220.0f32), 160.0f32, 12.0f32))
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(8.0f32, 120.0f32), 8.0f32, 120.0f32))
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(312.0f32, 120.0f32), 8.0f32, 120.0f32))
+    for i in 0..64u64 {
+        let px = 36.0f32 + (i % 8u64).to_f32() * 34.0f32
+        let py = 24.0f32 + (i / 8u64).to_f32() * 22.0f32
+        let def = if (i % 2u64) == 0u64 {
+            Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32)
+        } else {
+            Body2DDef.box_dyn(math.Vec2.new(px, py), 7.0f32, 7.0f32, 1.0f32)
+        }
+        let _ = w.add_body(def)
+    }
+    let _ = physics2d_step_zero_alloc(mut w)
+    for i in 0..w.bodies.len() {
+        assert w.bodies[i].pos.is_finite() && w.bodies[i].vel.is_finite()
+    }
+}
+
+test "property: PhysicsWorld2D step and raycast stay finite and bounded" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let gx = random.pick(2001u64).to_f32() - 1000.0f32
+    let gy = random.pick(2001u64).to_f32() - 1000.0f32
+    let w = PhysicsWorld2D.with_capacity(math.Vec2.new(gx, gy), 32u64, 128u64)
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(0.0f32, 50.0f32), 100.0f32, 10.0f32))
+    let count = random.pick(8u64) + 1u64
+    for _i in 0..count {
+        let px = random.pick(160u64).to_f32() - 80.0f32
+        let py = random.pick(80u64).to_f32() - 40.0f32
+        let vx = random.pick(400u64).to_f32() - 200.0f32
+        let vy = random.pick(400u64).to_f32() - 200.0f32
+        let r = random.pick(12u64).to_f32() + 2.0f32
+        let def = if random.pick(2u64) == 0u64 {
+            Body2DDef.circle(math.Vec2.new(px, py), r, 1.0f32)
+        } else {
+            Body2DDef.box_dyn(math.Vec2.new(px, py), r, r * 0.8f32, 1.5f32)
+        }
+        def.vel = math.Vec2.new(vx, vy)
+        def.restitution = random.pick(256u64).to_f32() / 255.0f32
+        let _ = w.add_body(def)
+    }
+    let dt = random.pick(60u64).to_f32() * 0.001f32
+    let st = w.step(dt)
+    assert st.contact_count <= 128u32
+    for i in 0..w.bodies.len() {
+        assert w.bodies[i].pos.is_finite() && w.bodies[i].vel.is_finite()
+    }
+    let rh = w.raycast(math.Vec2.new(-120.0f32, 0.0f32), math.Vec2.new(1.0f32, 0.1f32), 240.0f32, 0xFFFFFFFFu32)
+    assert !rh.hit || (rh.point.is_finite() && rh.normal.is_finite() && rh.distance >= 0.0f32 && rh.distance <= 240.0f32)
+}
+
+test "M23 AudioEffect Reverb, Chorus, SoftClip zero-alloc render and SfxPreset synth" {
+    // 1. All 8 SfxPresets synthesize finite, non-silent, bounded stereo clips.
+    let presets: [SfxPreset; 8] = [.Laser, .Jump, .Coin, .Explosion, .Powerup, .Hit, .Blip, .Alarm]
+    for pi in 0..8u64 {
+        let clip = SoundClip.sfx(22050u32, presets[pi])
+        assert clip.frames() > 100u64
+        let peak = 0.0f32
+        for si in 0..clip.samples.len() {
+            let s = clip.samples[si]
+            assert std.f32.is_finite(s) && s >= -1.0f32 && s <= 1.0f32
+            let a = std.f32.abs(s)
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+    }
+
+    // 2. Reverb produces decaying stereo tail after dry impulse ends.
+    let m_rev = Mixer.new(48000u32)
+    m_rev.set_master_effect(0u32, AudioEffect.Reverb { room_size: 0.85f32, damping: 0.35f32, mix: 0.5f32 })
+    let imp_pcm: Vec<f32> = Vec.filled(64u64, 0.0f32)
+    imp_pcm[0u64] = 0.9f32
+    imp_pcm[1u64] = 0.9f32
+    let imp_id = m_rev.load_sound(SoundClip.from_stereo_f32(48000u32, imp_pcm))
+    let _ = m_rev.play(imp_id, 1.0f32, 0.0f32, 1.0f32, false)
+    let buf: Vec<f32> = Vec.filled(4096u64, 0.0f32)
+    let _ = m_rev.render_interleaved(mut buf)
+    let tail_energy = 0.0f32
+    for _block in 0..3u64 {
+        let _ = m_rev.render_interleaved(mut buf)
+        for k in 0..buf.len() { tail_energy = tail_energy + std.f32.abs(buf[k]) }
+    }
+    assert tail_energy > 0.5f32
+
+    // 3. Chorus creates stereo L/R decorrelation from a mono-centered sine wave.
+    let m_ch = Mixer.new(48000u32)
+    m_ch.set_master_effect(0u32, AudioEffect.Chorus { rate_hz: 2.0f32, depth_ms: 8.0f32, mix: 0.5f32 })
+    let sine_id = m_ch.load_sound(SoundClip.sine(48000u32, 440.0f32, 0.5f32, 0.5f32))
+    let _ = m_ch.play(sine_id, 1.0f32, 0.0f32, 1.0f32, true)
+    let lr_diff = 0.0f32
+    for _b in 0..2u64 {
+        let _ = m_ch.render_interleaved(mut buf)
+        for fi in 0..(buf.len() / 2u64) {
+            lr_diff = lr_diff + std.f32.abs(buf[fi * 2u64] - buf[fi * 2u64 + 1u64])
+        }
+    }
+    assert lr_diff > 1.0f32
+
+    // 4. SoftClip compresses high-drive signal smoothly below 1.0.
+    let m_sc = Mixer.new(48000u32)
+    m_sc.set_master_effect(0u32, AudioEffect.SoftClip { drive: 4.0f32 })
+    let hot_id = m_sc.load_sound(SoundClip.sine(48000u32, 440.0f32, 0.2f32, 0.9f32))
+    let _ = m_sc.play(hot_id, 1.0f32, 0.0f32, 1.0f32, true)
+    let _ = m_sc.render_interleaved(mut buf)
+    let sc_peak = 0.0f32
+    for k in 0..buf.len() {
+        let a = std.f32.abs(buf[k])
+        assert std.f32.is_finite(buf[k]) && a <= 1.0f32
+        if a > sc_peak { sc_peak = a }
+    }
+    assert sc_peak > 0.7f32 && sc_peak <= 1.0f32
+
+    // 5. Armed Reverb + Chorus + SoftClip mix loop executes with zero heap allocations.
+    let m_all = Mixer.new(48000u32)
+    m_all.set_master_effect(0u32, AudioEffect.Reverb { room_size: 0.75f32, damping: 0.4f32, mix: 0.35f32 })
+    m_all.set_master_effect(1u32, AudioEffect.Chorus { rate_hz: 1.5f32, depth_ms: 5.0f32, mix: 0.3f32 })
+    m_all.set_master_effect(2u32, AudioEffect.SoftClip { drive: 1.8f32 })
+    let sid = m_all.load_sound(SoundClip.sfx(48000u32, .Powerup))
+    let _ = m_all.play(sid, 0.6f32, 0.0f32, 1.0f32, true)
+    let out: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let got = mixer_dsp_zero_alloc(mut m_all, mut out)
+    assert got == 256u64
+}
+
+test "property: gen_sfx_clip stays finite and bounded for arbitrary parameters" (seed: u64, mut random: std.Tape) {
+    let wave: WaveKind = match random.pick(5u64) {
+        0u64 => .Sine,
+        1u64 => .Square,
+        2u64 => .Triangle,
+        3u64 => .Sawtooth,
+        _ => .Noise,
+    }
+    let p = SfxParams {
+        wave,
+        freq_start: random.pick(12000u64).to_f32(),
+        freq_end: random.pick(12000u64).to_f32(),
+        duration_sec: random.pick(200u64).to_f32() * 0.001f32,
+        attack_sec: random.pick(50u64).to_f32() * 0.001f32,
+        decay_sec: random.pick(50u64).to_f32() * 0.001f32,
+        sustain_level: random.pick(256u64).to_f32() / 255.0f32,
+        release_sec: random.pick(50u64).to_f32() * 0.001f32,
+        duty: random.pick(256u64).to_f32() / 255.0f32,
+        vibrato_hz: random.pick(80u64).to_f32(),
+        vibrato_depth: random.pick(256u64).to_f32() / 255.0f32,
+        volume: random.pick(256u64).to_f32() / 200.0f32,
+        seed,
+    }
+    let clip = gen_sfx_clip(random.pick(65536u64).to_u32(), p)
+    assert clip.samples.len() >= 2u64 && (clip.samples.len() % 2u64) == 0u64
+    for i in 0..clip.samples.len() {
+        assert std.f32.is_finite(clip.samples[i]) && clip.samples[i] >= -1.0f32 && clip.samples[i] <= 1.0f32
+    }
+}

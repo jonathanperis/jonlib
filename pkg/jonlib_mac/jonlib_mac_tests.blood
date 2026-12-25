@@ -1160,3 +1160,35 @@ test "M20B Metal dedicated PBR samplers, use_mr_ao=false, and stale PBR fallback
     let rep_s = image.diff(mtl_no_ao, mtl_stale, image.DiffOptions.within(4u8))?
     assert rep_s.mismatched <= 32u64
 }
+
+priv fn draw_physics2d_arena(w: view jonlib.PhysicsWorld2D) needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
+    w.debug_draw()
+}
+
+test "M23 PhysicsWorld2D debug_draw matches Headless.Software on Metal" {
+    let pw = jonlib.PhysicsWorld2D.new(math.Vec2.new(0.0f32, 240.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(80.0f32, 110.0f32), 70.0f32, 8.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(12.0f32, 64.0f32), 8.0f32, 54.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(148.0f32, 64.0f32), 8.0f32, 54.0f32))
+    let sens = jonlib.Body2DDef.static_box(math.Vec2.new(80.0f32, 88.0f32), 20.0f32, 10.0f32)
+    sens.is_sensor = true
+    let _ = pw.add_body(sens)
+    let _ = pw.add_body(jonlib.Body2DDef.box_dyn(math.Vec2.new(64.0f32, 42.0f32), 10.0f32, 10.0f32, 1.0f32))
+    let _ = pw.add_body(jonlib.Body2DDef.box_dyn(math.Vec2.new(66.0f32, 18.0f32), 9.0f32, 9.0f32, 1.0f32))
+    let c1 = jonlib.Body2DDef.circle(math.Vec2.new(96.0f32, 34.0f32), 10.0f32, 1.0f32)
+    c1.vel = math.Vec2.new(-28.0f32, 0.0f32)
+    let _ = pw.add_body(c1)
+    for _i in 0..45u64 { let _ = pw.step(0.016f32) }
+
+    let sw = provide { jonlib.Headless.Software(160u32, 128u32) } {
+        draw_physics2d_arena(pw)
+        jonlib.Headless.snapshot_image()
+    }
+    let gpu = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(160u32, 128u32) } {
+        draw_physics2d_arena(pw)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, gpu, image.DiffOptions.within(1u8))?
+    assert rep.passed()
+}
