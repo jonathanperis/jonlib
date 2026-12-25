@@ -86,6 +86,11 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
     assert std.f32.abs(wbp.x - w.walker_pos.x) < 1e-3f32
     assert std.f32.abs(wbp.y - w.body_y) < 1e-3f32
     assert std.f32.abs(wbp.z - w.walker_pos.y) < 1e-3f32
+    assert w.physics.joint_count() == 2u64
+    assert w.physics.is_joint_valid(w.tow_joint) && w.physics.is_joint_valid(w.link_joint)
+    let .Some((ta, tb)) = w.physics.joint_world_anchors(w.tow_joint) else { assert false; return }
+    let .Some((la, lb)) = w.physics.joint_world_anchors(w.link_joint) else { assert false; return }
+    assert ta.is_finite() && tb.is_finite() && la.is_finite() && lb.is_finite()
 
     // Drive 3D spatial audio playback directly from emitted footstep & beacon events.
     provide { jonlib.Headless.Audio(48000u32) } {

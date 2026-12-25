@@ -84,6 +84,8 @@ pub struct TerraWorld {
     pub walker_body: jonlib.Body3DId
     pub crate_ids: [jonlib.Body3DId; 6]
     pub crate_is_box: [bool; 6]
+    pub tow_joint: jonlib.Joint3DId
+    pub link_joint: jonlib.Joint3DId
     pub cam_mode: TerraCamMode
     pub shadows_enabled: bool
 }
@@ -368,14 +370,20 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         friction: 0.45f32,
         gravity_scale: 0.0f32,
     })
-    let crate_xs: [f32; 6] = [4.0f32, -4.4f32, 3.6f32, -4.6f32, 5.4f32, -5.6f32]
-    let crate_zs: [f32; 6] = [-3.2f32, -3.6f32, 4.2f32, 3.8f32, 0.8f32, -0.6f32]
+    let crate_xs: [f32; 6] = [w_pos.x, -3.6f32, 3.6f32, -2.3f32, 5.4f32, -5.6f32]
+    let crate_zs: [f32; 6] = [w_pos.y + 2.45f32, -3.2f32, 4.2f32, -3.2f32, 0.8f32, -0.6f32]
     let crate_is_box: [bool; 6] = [true, true, true, false, false, false]
     let crate_ids: [jonlib.Body3DId; 6] = [jonlib.Body3DId.NONE; 6]
     for ci in 0..6u64 {
         let cx = crate_xs[ci]
         let cz = crate_zs[ci]
-        let cy = terrain.sample_height_clamped(cx, cz) + 1.35f32 + (ci % 3u64).to_f32() * 0.25f32
+        let cy = if ci == 0u64 {
+            terrain.sample_height_clamped(cx, cz) + 0.95f32
+        } else if ci == 1u64 || ci == 3u64 {
+            terrain.sample_height_clamped(cx, cz) + 1.20f32
+        } else {
+            terrain.sample_height_clamped(cx, cz) + 1.35f32 + (ci % 3u64).to_f32() * 0.25f32
+        }
         if crate_is_box[ci] {
             let def = jonlib.Body3DDef {
                 kind: .Dynamic,
@@ -399,6 +407,22 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
             crate_ids[ci] = physics.spawn(def)
         }
     }
+    let tow_joint = physics.add_spring_joint(
+        walker_body,
+        crate_ids[0u64],
+        math.Vec3.new(0.0f32, -0.10f32, 0.78f32),
+        math.Vec3.new(0.0f32, 0.0f32, -0.36f32),
+        2.15f32,
+        36.0f32,
+        5.0f32,
+    )
+    let link_joint = physics.add_distance_joint(
+        crate_ids[1u64],
+        crate_ids[3u64],
+        math.Vec3.ZERO,
+        math.Vec3.ZERO,
+        1.35f32,
+    )
 
     let world = TerraWorld {
         terrain,
@@ -447,6 +471,8 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         walker_body,
         crate_ids,
         crate_is_box,
+        tow_joint,
+        link_joint,
         cam_mode: .Follow,
         shadows_enabled: true,
     }
@@ -977,6 +1003,15 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
         h = hash_vec3(h, wv)
     }
     h = hash_mix_u64(h, w.physics.contact_count())
+    h = hash_mix_u64(h, w.physics.joint_count())
+    if w.physics.joint_world_anchors(w.tow_joint) is .Some((pa, pb)) {
+        h = hash_vec3(h, pa)
+        h = hash_vec3(h, pb)
+    }
+    if w.physics.joint_world_anchors(w.link_joint) is .Some((pa, pb)) {
+        h = hash_vec3(h, pa)
+        h = hash_vec3(h, pb)
+    }
     h = hash_mix_u64(h, w.dust_emitter.active_count)
     h = hash_mix_u64(h, w.dust_emitter.rng_state)
     let cm = match w.cam_mode {

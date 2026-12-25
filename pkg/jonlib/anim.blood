@@ -481,3 +481,325 @@ pub fn unload_animated_model(model: view AnimatedModel3D) needs { Draw } {
         let _ = unload_texture(model.owned_textures[i])
     }
 }
+
+// ---------------------------------------------------------------------------
+// M39 — Skeletal Pose Blending & Crossfade State Machine (zero-alloc)
+// ---------------------------------------------------------------------------
+
+/// Reusable per-node local TRS pose buffer matching `skel.nodes.len()`.
+pub struct SkeletonPose {
+    pub translations: Vec<math.Vec3>
+    pub rotations: Vec<math.Quat>
+    pub scales: Vec<math.Vec3>
+}
+
+pub fn SkeletonPose.for_skeleton(skel: view Skeleton) -> SkeletonPose {
+    let n = skel.nodes.len()
+    let translations: Vec<math.Vec3> = Vec.with_capacity(n)
+    let rotations: Vec<math.Quat> = Vec.with_capacity(n)
+    let scales: Vec<math.Vec3> = Vec.with_capacity(n)
+    for i in 0..n {
+        let nd: view JointNode = skel.nodes[i]
+        translations.push(if nd.translation.is_finite() { nd.translation } else { math.Vec3.ZERO })
+        rotations.push(if nd.rotation.is_finite() { nd.rotation.normalize_or_identity() } else { math.Quat.IDENTITY })
+        scales.push(if nd.scale.is_finite() { nd.scale } else { math.Vec3.ONE })
+    }
+    SkeletonPose { translations, rotations, scales }
+}
+
+pub fn SkeletonPose.reset_to_bind(mut pose: SkeletonPose, skel: view Skeleton) {
+    let n = std.num.min(skel.nodes.len(), std.num.min(pose.translations.len(), std.num.min(pose.rotations.len(), pose.scales.len())))
+    for i in 0..n {
+        let nd: view JointNode = skel.nodes[i]
+        pose.translations[i] = if nd.translation.is_finite() { nd.translation } else { math.Vec3.ZERO }
+        pose.rotations[i] = if nd.rotation.is_finite() { nd.rotation.normalize_or_identity() } else { math.Quat.IDENTITY }
+        pose.scales[i] = if nd.scale.is_finite() { nd.scale } else { math.Vec3.ONE }
+    }
+}
+
+priv fn wrap_clip_time(c: view AnimationClip, time_sec: f32, looping: bool) -> f32 {
+    let t = if std.f32.is_finite(time_sec) { time_sec } else { 0.0f32 }
+    if c.duration > 1e-6f32 && std.f32.is_finite(c.duration) {
+        if looping {
+            let dur64 = c.duration.to_f64()
+            let t64 = t.to_f64()
+            let cycles = std.f64.floor(t64 / dur64)
+            let rem = t64 - cycles * dur64
+            if std.f64.is_finite(rem) { std.f32.clamp(rem.to_f32(), 0.0f32, c.duration) } else { 0.0f32 }
+        } else {
+            std.f32.clamp(t, 0.0f32, c.duration)
+        }
+    } else {
+        0.0f32
+    }
+}
+
+/// Samples an `AnimationClip` into a pre-allocated `SkeletonPose` with zero heap allocations.
+pub fn sample_skeleton_pose_into(
+    skel: view Skeleton,
+    clip: Option<view AnimationClip>,
+    time_sec: f32,
+    looping: bool,
+    mut out_pose: SkeletonPose,
+) {
+    let node_count = std.num.min(
+        skel.nodes.len(),
+        std.num.min(out_pose.translations.len(), std.num.min(out_pose.rotations.len(), out_pose.scales.len())),
+    )
+    if node_count == 0u64 { return }
+    for i in 0..node_count {
+        let nd: view JointNode = skel.nodes[i]
+        out_pose.translations[i] = if nd.translation.is_finite() { nd.translation } else { math.Vec3.ZERO }
+        out_pose.rotations[i] = if nd.rotation.is_finite() { nd.rotation.normalize_or_identity() } else { math.Quat.IDENTITY }
+        out_pose.scales[i] = if nd.scale.is_finite() { nd.scale } else { math.Vec3.ONE }
+    }
+    let .Some(c) = clip else { return }
+    let t = wrap_clip_time(c, time_sec, looping)
+    for ci in 0..c.channels.len() {
+        let ch = c.channels[ci]
+        let ni = ch.target_node.to_u64()
+        if ni >= node_count || ch.times.len() == 0u64 { continue }
+        let (i0, i1, alpha) = find_keyframe_span(ch.times, t)
+        let a = match ch.interp { .Step => 0.0f32, .Linear => alpha }
+        match ch.path {
+            .Translation => {
+                if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
+                    let v = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                    if v.is_finite() { out_pose.translations[ni] = v }
+                }
+            }
+            .Scale => {
+                if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
+                    let v = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                    if v.is_finite() { out_pose.scales[ni] = v }
+                }
+            }
+            .Rotation => {
+                if i0 < ch.quat_values.len() && i1 < ch.quat_values.len() {
+                    let q0 = ch.quat_values[i0].normalize_or_identity()
+                    let q1 = ch.quat_values[i1].normalize_or_identity()
+                    let qr = math.Quat.slerp(q0, q1, a).normalize_or_identity()
+                    if qr.is_finite() { out_pose.rotations[ni] = qr }
+                }
+            }
+            .Weights => {}
+        }
+    }
+}
+
+/// Zero-allocation masked skeletal pose blend kernel (`100.0%` loop-proved).
+/// When `bone_weights` is empty or shorter than the pose, remaining bones use weight `1.0` scaled by `global_weight`.
+pub fn blend_skeleton_poses_into(
+    a_t: [math.Vec3],
+    a_r: [math.Quat],
+    a_s: [math.Vec3],
+    b_t: [math.Vec3],
+    b_r: [math.Quat],
+    b_s: [math.Vec3],
+    bone_weights: [f32],
+    global_weight: f32,
+    mut out_t: [math.Vec3],
+    mut out_r: [math.Quat],
+    mut out_s: [math.Vec3],
+) -> u64 {
+    let na = std.num.min(a_t.len(), std.num.min(a_r.len(), a_s.len()))
+    let nb = std.num.min(b_t.len(), std.num.min(b_r.len(), b_s.len()))
+    let no = std.num.min(out_t.len(), std.num.min(out_r.len(), out_s.len()))
+    let n = std.num.min(na, std.num.min(nb, no))
+    let gw = if std.f32.is_finite(global_weight) { std.f32.clamp(global_weight, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let bw_len = bone_weights.len()
+    for i in 0..n {
+        let mask_w = if i < bw_len {
+            let mw = bone_weights[i]
+            if std.f32.is_finite(mw) { std.f32.clamp(mw, 0.0f32, 1.0f32) } else { 0.0f32 }
+        } else {
+            1.0f32
+        }
+        let w = gw * mask_w
+        let ta = if a_t[i].is_finite() { a_t[i] } else { math.Vec3.ZERO }
+        let tb = if b_t[i].is_finite() { b_t[i] } else { math.Vec3.ZERO }
+        let sa = if a_s[i].is_finite() { a_s[i] } else { math.Vec3.ONE }
+        let sb = if b_s[i].is_finite() { b_s[i] } else { math.Vec3.ONE }
+        let qa = if a_r[i].is_finite() { a_r[i].normalize_or_identity() } else { math.Quat.IDENTITY }
+        let qb = if b_r[i].is_finite() { b_r[i].normalize_or_identity() } else { math.Quat.IDENTITY }
+        let ot = math.Vec3.lerp(ta, tb, w)
+        let os = math.Vec3.lerp(sa, sb, w)
+        let dot_q = qa.x * qb.x + qa.y * qb.y + qa.z * qb.z + qa.w * qb.w
+        let qb_short = if dot_q < 0.0f32 {
+            math.Quat.from_xyzw(-qb.x, -qb.y, -qb.z, -qb.w)
+        } else {
+            qb
+        }
+        let oq = math.Quat.slerp(qa, qb_short, w).normalize_or_identity()
+        out_t[i] = if ot.is_finite() { ot } else { math.Vec3.ZERO }
+        out_s[i] = if os.is_finite() { os } else { math.Vec3.ONE }
+        out_r[i] = if oq.is_finite() { oq } else { math.Quat.IDENTITY }
+    }
+    n
+}
+
+/// Computes local, world, and skinning matrices from a pre-evaluated `SkeletonPose` (zero heap allocations).
+pub fn compute_skin_matrices_into(
+    skel: view Skeleton,
+    pose: view SkeletonPose,
+    mut local_mats: [math.Mat4],
+    mut world_mats: [math.Mat4],
+    mut skin_mats: [math.Mat4],
+) {
+    let node_count = skel.nodes.len()
+    if node_count == 0u64 || local_mats.len() < node_count || world_mats.len() < node_count { return }
+    let pose_n = std.num.min(pose.translations.len(), std.num.min(pose.rotations.len(), pose.scales.len()))
+    for i in 0..node_count {
+        let nd: view JointNode = skel.nodes[i]
+        local_mats[i] = if i < pose_n {
+            let t = if pose.translations[i].is_finite() { pose.translations[i] } else { math.Vec3.ZERO }
+            let r = if pose.rotations[i].is_finite() { pose.rotations[i].normalize_or_identity() } else { math.Quat.IDENTITY }
+            let s = if pose.scales[i].is_finite() { pose.scales[i] } else { math.Vec3.ONE }
+            math.Mat4.from_scale_rotation_translation(s, r, t)
+        } else if nd.has_matrix {
+            nd.local_matrix
+        } else {
+            math.Mat4.from_scale_rotation_translation(nd.scale, nd.rotation, nd.translation)
+        }
+    }
+    for i in 0..node_count {
+        let acc = local_mats[i]
+        let p = skel.nodes[i].parent
+        let depth: u32 = 0u32
+        while p >= 0 && p.to_u64() < node_count && depth < 32u32 {
+            acc = local_mats[p.to_u64()].mul(acc)
+            p = skel.nodes[p.to_u64()].parent
+            depth = depth + 1u32
+        }
+        world_mats[i] = acc
+    }
+    let jcount = std.num.min(skel.joint_nodes.len(), skin_mats.len())
+    for j in 0..jcount {
+        let ni = skel.joint_nodes[j].to_u64()
+        let wm = if ni < node_count { world_mats[ni] } else { math.Mat4.IDENTITY }
+        let ibm = if j < skel.inverse_bind_matrices.len() { skel.inverse_bind_matrices[j] } else { math.Mat4.IDENTITY }
+        skin_mats[j] = wm.mul(ibm)
+    }
+}
+
+/// Lightweight zero-allocation skeletal animation state machine with smooth crossfading.
+@derive(Copy)
+pub struct AnimBlender3D {
+    pub current_clip: u32
+    pub current_time: f32
+    pub current_loop: bool
+    pub next_clip: i32
+    pub next_time: f32
+    pub next_loop: bool
+    pub blend_elapsed: f32
+    pub blend_duration: f32
+    pub speed: f32
+}
+
+pub fn AnimBlender3D.new(initial_clip: u32, looping: bool) -> AnimBlender3D {
+    AnimBlender3D {
+        current_clip: initial_clip,
+        current_time: 0.0f32,
+        current_loop: looping,
+        next_clip: -1,
+        next_time: 0.0f32,
+        next_loop: looping,
+        blend_elapsed: 0.0f32,
+        blend_duration: 0.0f32,
+        speed: 1.0f32,
+    }
+}
+
+pub fn AnimBlender3D.set_speed(mut b: AnimBlender3D, speed: f32) {
+    b.speed = if std.f32.is_finite(speed) { std.f32.clamp(speed, 0.0f32, 16.0f32) } else { 1.0f32 }
+}
+
+pub fn AnimBlender3D.is_blending(b: AnimBlender3D) -> bool {
+    b.next_clip >= 0 && b.blend_duration > 1e-6f32
+}
+
+pub fn AnimBlender3D.blend_alpha(b: AnimBlender3D) -> f32 {
+    if !b.is_blending() { return 0.0f32 }
+    let a = b.blend_elapsed / b.blend_duration
+    if std.f32.is_finite(a) { std.f32.clamp(a, 0.0f32, 1.0f32) } else { 0.0f32 }
+}
+
+pub fn AnimBlender3D.crossfade_to(mut b: AnimBlender3D, clip_idx: u32, duration: f32, looping: bool) {
+    if !std.f32.is_finite(duration) || duration <= 1e-5f32 {
+        b.current_clip = clip_idx
+        b.current_time = 0.0f32
+        b.current_loop = looping
+        b.next_clip = -1
+        b.next_time = 0.0f32
+        b.blend_elapsed = 0.0f32
+        b.blend_duration = 0.0f32
+        return
+    }
+    if !b.is_blending() && b.current_clip == clip_idx {
+        b.current_loop = looping
+        return
+    }
+    b.next_clip = clip_idx.to_i32()
+    b.next_time = 0.0f32
+    b.next_loop = looping
+    b.blend_elapsed = 0.0f32
+    b.blend_duration = duration
+}
+
+pub fn AnimBlender3D.update(mut b: AnimBlender3D, raw_dt: f32, clips: [AnimationClip]) {
+    if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.25f32)
+    let scaled_dt = dt * (if std.f32.is_finite(b.speed) && b.speed >= 0.0f32 { b.speed } else { 1.0f32 })
+    let ci = b.current_clip.to_u64()
+    if ci < clips.len() {
+        b.current_time = wrap_clip_time(clips[ci], b.current_time + scaled_dt, b.current_loop)
+    }
+    if b.is_blending() {
+        let ni = b.next_clip.to_u64()
+        if ni < clips.len() {
+            b.next_time = wrap_clip_time(clips[ni], b.next_time + scaled_dt, b.next_loop)
+        }
+        b.blend_elapsed = b.blend_elapsed + dt
+        if b.blend_elapsed >= b.blend_duration {
+            b.current_clip = b.next_clip.to_u32()
+            b.current_time = b.next_time
+            b.current_loop = b.next_loop
+            b.next_clip = -1
+            b.next_time = 0.0f32
+            b.blend_elapsed = 0.0f32
+            b.blend_duration = 0.0f32
+        }
+    }
+}
+
+pub fn AnimBlender3D.evaluate_into(
+    b: AnimBlender3D,
+    skel: view Skeleton,
+    clips: [AnimationClip],
+    bone_weights: [f32],
+    mut pose_a: SkeletonPose,
+    mut pose_b: SkeletonPose,
+    mut out_pose: SkeletonPose,
+    mut local_mats: [math.Mat4],
+    mut world_mats: [math.Mat4],
+    mut skin_mats: [math.Mat4],
+) {
+    let ci = b.current_clip.to_u64()
+    let clip_a: Option<view AnimationClip> = if ci < clips.len() { .Some(clips[ci]) } else { .None }
+    if b.is_blending() {
+        let ni = b.next_clip.to_u64()
+        let clip_b: Option<view AnimationClip> = if ni < clips.len() { .Some(clips[ni]) } else { .None }
+        sample_skeleton_pose_into(skel, clip_a, b.current_time, b.current_loop, mut pose_a)
+        sample_skeleton_pose_into(skel, clip_b, b.next_time, b.next_loop, mut pose_b)
+        let _ = blend_skeleton_poses_into(
+            pose_a.translations, pose_a.rotations, pose_a.scales,
+            pose_b.translations, pose_b.rotations, pose_b.scales,
+            bone_weights, b.blend_alpha(),
+            mut out_pose.translations, mut out_pose.rotations, mut out_pose.scales,
+        )
+        compute_skin_matrices_into(skel, out_pose, mut local_mats, mut world_mats, mut skin_mats)
+    } else {
+        sample_skeleton_pose_into(skel, clip_a, b.current_time, b.current_loop, mut out_pose)
+        compute_skin_matrices_into(skel, out_pose, mut local_mats, mut world_mats, mut skin_mats)
+    }
+}

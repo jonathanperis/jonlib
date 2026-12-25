@@ -1292,6 +1292,496 @@ pub fn physics3d_solve_contacts(
     }
 }
 
+/// Generational handle to a 3D constraint/joint stored inside `PhysicsWorld3D`.
+@derive(Copy, Eq, Show)
+pub struct Joint3DId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const Joint3DId.NONE: Joint3DId = Joint3DId { id: 0u32, gen: 0u32 }
+
+pub fn Joint3DId.is_none(id: Joint3DId) -> bool {
+    id.gen == 0u32
+}
+
+/// Supported 3D constraint/joint types.
+@derive(Copy, Eq, Show)
+pub enum Joint3DKind {
+    Distance
+    Spring
+    BallSocket
+    Hinge
+}
+
+pub const MAX_PHYSICS3D_JOINTS: u64 = 1024u64
+
+/// Creation parameters for a 3D rigid-body joint.
+/// If `body_a` is `Body3DId.NONE`, `local_anchor_a` acts as a fixed world-space pin point.
+pub struct Joint3DDef {
+    pub kind: Joint3DKind = .Distance
+    pub body_a: Body3DId = Body3DId.NONE
+    pub body_b: Body3DId = Body3DId.NONE
+    pub local_anchor_a: math.Vec3 = math.Vec3.ZERO
+    pub local_anchor_b: math.Vec3 = math.Vec3.ZERO
+    pub local_axis_a: math.Vec3 = math.Vec3.Y
+    pub local_axis_b: math.Vec3 = math.Vec3.Y
+    pub rest_length: f32 = 1.0f32
+    pub min_length: f32 = -1.0f32
+    pub stiffness: f32 = 40.0f32
+    pub damping: f32 = 4.0f32
+    pub motor_speed: f32 = 0.0f32
+    pub max_motor_torque: f32 = 0.0f32
+    pub enable_limits: bool = false
+    pub lower_angle: f32 = -1.5707963f32
+    pub upper_angle: f32 = 1.5707963f32
+    pub collide_connected: bool = true
+}
+
+/// Internal generational slot storing one sanitized 3D joint constraint.
+pub struct Joint3D {
+    pub gen: u32
+    pub alive: bool
+    pub kind: Joint3DKind
+    pub body_a: Body3DId
+    pub body_b: Body3DId
+    pub local_anchor_a: math.Vec3
+    pub local_anchor_b: math.Vec3
+    pub local_axis_a: math.Vec3
+    pub local_axis_b: math.Vec3
+    pub ref_a: math.Vec3
+    pub ref_b: math.Vec3
+    pub rest_length: f32
+    pub min_length: f32
+    pub stiffness: f32
+    pub damping: f32
+    pub motor_speed: f32
+    pub max_motor_torque: f32
+    pub enable_limits: bool
+    pub lower_angle: f32
+    pub upper_angle: f32
+    pub collide_connected: bool
+}
+
+/// Per-joint accumulated impulse solver state (24 bytes, `Copy`).
+@derive(Copy)
+pub struct JointSolverState3D {
+    pub j_lin: f64
+    pub j_motor: f64
+    pub j_lim: f64
+}
+
+priv fn empty_joint_3d() -> Joint3D {
+    Joint3D {
+        gen: 1u32,
+        alive: false,
+        kind: .Distance,
+        body_a: Body3DId.NONE,
+        body_b: Body3DId.NONE,
+        local_anchor_a: math.Vec3.ZERO,
+        local_anchor_b: math.Vec3.ZERO,
+        local_axis_a: math.Vec3.Y,
+        local_axis_b: math.Vec3.Y,
+        ref_a: math.Vec3.X,
+        ref_b: math.Vec3.X,
+        rest_length: 1.0f32,
+        min_length: -1.0f32,
+        stiffness: 0.0f32,
+        damping: 0.0f32,
+        motor_speed: 0.0f32,
+        max_motor_torque: 0.0f32,
+        enable_limits: false,
+        lower_angle: -1.5707963f32,
+        upper_angle: 1.5707963f32,
+        collide_connected: true,
+    }
+}
+
+priv fn empty_joint_solver_state_3d() -> JointSolverState3D {
+    JointSolverState3D { j_lin: 0.0, j_motor: 0.0, j_lim: 0.0 }
+}
+
+priv fn dv_basis(n: P3DVec) -> (P3DVec, P3DVec) {
+    let ref_v = if std.f64.abs(n.y) < 0.9 { dv(0.0, 1.0, 0.0) } else { dv(1.0, 0.0, 0.0) }
+    let t1 = dv_norm_or(dv_cross(ref_v, n), dv(1.0, 0.0, 0.0))
+    let t2 = dv_cross(n, t1)
+    (t1, t2)
+}
+
+priv fn dv_inv_inertia_mul(q: math.Quat, inv_local: math.Vec3, v: P3DVec) -> P3DVec {
+    let ax = dquat_axes(q)
+    let lx = dv_dot(v, ax[0u64]) * inv_local.x.to_f64()
+    let ly = dv_dot(v, ax[1u64]) * inv_local.y.to_f64()
+    let lz = dv_dot(v, ax[2u64]) * inv_local.z.to_f64()
+    dv_add(dv_scale(ax[0u64], lx), dv_add(dv_scale(ax[1u64], ly), dv_scale(ax[2u64], lz)))
+}
+
+priv fn k_point_col(
+    inv_m: f64,
+    qa: math.Quat,
+    inv_ia: math.Vec3,
+    ra: P3DVec,
+    has_a: bool,
+    qb: math.Quat,
+    inv_ib: math.Vec3,
+    rb: P3DVec,
+    axis: P3DVec,
+) -> P3DVec {
+    let res = dv_scale(axis, inv_m)
+    if has_a {
+        let ta = dv_cross(dv_inv_inertia_mul(qa, inv_ia, dv_cross(ra, axis)), ra)
+        res = dv_add(res, ta)
+    }
+    let tb = dv_cross(dv_inv_inertia_mul(qb, inv_ib, dv_cross(rb, axis)), rb)
+    dv_add(res, tb)
+}
+
+priv fn solve_3x3_sym(c0: P3DVec, c1: P3DVec, c2: P3DVec, rhs: P3DVec) -> P3DVec {
+    let a00 = c0.x; let a01 = c1.x; let a02 = c2.x
+    let a10 = c0.y; let a11 = c1.y; let a12 = c2.y
+    let a20 = c0.z; let a21 = c1.z; let a22 = c2.z
+    let m00 = a11 * a22 - a12 * a21
+    let m01 = -(a10 * a22 - a12 * a20)
+    let m02 = a10 * a21 - a11 * a20
+    let det = a00 * m00 + a01 * m01 + a02 * m02
+    if !std.f64.is_finite(det) || std.f64.abs(det) <= 1e-12 {
+        // Diagonal damped fallback avoids NaN on near-singular zero-inertia configurations.
+        let jx = if std.f64.abs(a00) > 1e-9 { rhs.x / a00 } else { 0.0 }
+        let jy = if std.f64.abs(a11) > 1e-9 { rhs.y / a11 } else { 0.0 }
+        let jz = if std.f64.abs(a22) > 1e-9 { rhs.z / a22 } else { 0.0 }
+        return dv(jx, jy, jz)
+    }
+    let inv_d = 1.0 / det
+    let m10 = -(a01 * a22 - a02 * a21)
+    let m11 = a00 * a22 - a02 * a20
+    let m12 = -(a00 * a21 - a01 * a20)
+    let m20 = a01 * a12 - a02 * a11
+    let m21 = -(a00 * a12 - a02 * a10)
+    let m22 = a00 * a11 - a01 * a10
+    dv(
+        (m00 * rhs.x + m10 * rhs.y + m20 * rhs.z) * inv_d,
+        (m01 * rhs.x + m11 * rhs.y + m21 * rhs.z) * inv_d,
+        (m02 * rhs.x + m12 * rhs.y + m22 * rhs.z) * inv_d,
+    )
+}
+
+/// Zero-allocation Erin Catto sequential impulse solver for 3D `Distance`, `Spring`, `BallSocket`, and `Hinge` joints.
+pub fn physics3d_solve_joints(
+    mut bodies: [Body3D],
+    joints: [Joint3D],
+    mut states: [JointSolverState3D],
+    dt: f32,
+    iterations: u32,
+) -> u32 {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 { return 0u32 }
+    let dt64 = dt.to_f64()
+    let inv_dt = 1.0 / dt64
+    let iters = std.num.clamp(iterations, 1u32, 32u32)
+    let b_len = bodies.len()
+    let n_j = std.num.min(joints.len(), states.len())
+    for ji in 0..n_j {
+        states[ji] = empty_joint_solver_state_3d()
+    }
+
+    let active_j = 0u32
+    for iter in 0..iters {
+        let count_this = 0u32
+        for ji in 0..n_j {
+            let jnt: view Joint3D = joints[ji]
+            if !jnt.alive { continue }
+            let ib = jnt.body_b.id.to_u64()
+            if jnt.body_b.is_none() || ib >= b_len || !bodies[ib].alive || bodies[ib].gen != jnt.body_b.gen { continue }
+            let is_world = jnt.body_a.is_none()
+            let raw_ia = jnt.body_a.id.to_u64()
+            let ia = 0u64
+            if !is_world {
+                if raw_ia >= b_len || raw_ia == ib || !bodies[raw_ia].alive || bodies[raw_ia].gen != jnt.body_a.gen { continue }
+                ia = raw_ia
+            }
+            let inv_ma = if is_world || !body_is_dynamic(bodies[ia].kind) { 0.0 } else { bodies[ia].inv_mass.to_f64() }
+            let inv_mb = if !body_is_dynamic(bodies[ib].kind) { 0.0 } else { bodies[ib].inv_mass.to_f64() }
+            if !std.f64.is_finite(inv_ma) || !std.f64.is_finite(inv_mb) || inv_ma + inv_mb <= 1e-12 { continue }
+            if count_this < 0xFFFFFFFFu32 { count_this = count_this.wrapping_add(1u32) }
+
+            let qa = if is_world { math.Quat.IDENTITY } else { bodies[ia].rot }
+            let inv_ia = if is_world || !body_is_dynamic(bodies[ia].kind) { math.Vec3.ZERO } else { bodies[ia].inv_inertia_local }
+            let pa_c = if is_world { dv(0.0, 0.0, 0.0) } else { dv_from_v3(bodies[ia].pos) }
+            let va = if is_world { dv(0.0, 0.0, 0.0) } else { dv_from_v3(bodies[ia].vel) }
+            let wa = if is_world { dv(0.0, 0.0, 0.0) } else { dv_from_v3(bodies[ia].ang_vel) }
+            let ra = if is_world { dv(0.0, 0.0, 0.0) } else { dquat_rot_vec(qa, dv_from_v3(jnt.local_anchor_a)) }
+            let pa_w = if is_world { dv_from_v3(jnt.local_anchor_a) } else { dv_add(pa_c, ra) }
+
+            let qb = bodies[ib].rot
+            let inv_ib = if !body_is_dynamic(bodies[ib].kind) { math.Vec3.ZERO } else { bodies[ib].inv_inertia_local }
+            let pb_c = dv_from_v3(bodies[ib].pos)
+            let vb = dv_from_v3(bodies[ib].vel)
+            let wb = dv_from_v3(bodies[ib].ang_vel)
+            let rb = dquat_rot_vec(qb, dv_from_v3(jnt.local_anchor_b))
+            let pb_w = dv_add(pb_c, rb)
+
+            match jnt.kind {
+                .Spring => {
+                    if iter == 0u32 {
+                        let d = dv_sub(pb_w, pa_w)
+                        let dsq = dv_len_sq(d)
+                        if dsq > 1e-14 && std.f64.is_finite(dsq) {
+                            let dist = std.f64.sqrt(dsq)
+                            let u = dv_scale(d, 1.0 / dist)
+                            let rv = dv_sub(dv_add(vb, dv_cross(wb, rb)), dv_add(va, dv_cross(wa, ra)))
+                            let vn = dv_dot(rv, u)
+                            let err = dist - jnt.rest_length.to_f64()
+                            let force_mag = -(jnt.stiffness.to_f64() * err + jnt.damping.to_f64() * vn)
+                            let inv_sum = inv_ma + inv_mb
+                            let max_imp = (1.0 / inv_sum) * 25.0
+                            let j_mag = std.f64.clamp(force_mag * dt64, -max_imp, max_imp)
+                            if std.f64.is_finite(j_mag) {
+                                let imp = dv_scale(u, j_mag)
+                                if !is_world && inv_ma > 0.0 {
+                                    va = dv_sub(va, dv_scale(imp, inv_ma))
+                                    wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, dv_cross(ra, imp)))
+                                }
+                                if inv_mb > 0.0 {
+                                    vb = dv_add(vb, dv_scale(imp, inv_mb))
+                                    wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, dv_cross(rb, imp)))
+                                }
+                            }
+                        }
+                    }
+                }
+                .Distance => {
+                    let d = dv_sub(pb_w, pa_w)
+                    let dsq = dv_len_sq(d)
+                    if dsq > 1e-14 && std.f64.is_finite(dsq) {
+                        let dist = std.f64.sqrt(dsq)
+                        let u = dv_scale(d, 1.0 / dist)
+                        let rv = dv_sub(dv_add(vb, dv_cross(wb, rb)), dv_add(va, dv_cross(wa, ra)))
+                        let vn = dv_dot(rv, u)
+                        let r_a_u = dv_cross(ra, u)
+                        let r_b_u = dv_cross(rb, u)
+                        let k_lin = inv_ma + inv_mb
+                            + (if !is_world { dv_dot(r_a_u, dv_inv_inertia_mul(qa, inv_ia, r_a_u)) } else { 0.0 })
+                            + dv_dot(r_b_u, dv_inv_inertia_mul(qb, inv_ib, r_b_u))
+                        if k_lin > 1e-12 && std.f64.is_finite(k_lin) {
+                            let rest_l = jnt.rest_length.to_f64()
+                            let min_l = jnt.min_length.to_f64()
+                            let dj = 0.0
+                            let st = states[ji]
+                            if min_l < 0.0 {
+                                let c_err = dist - rest_l
+                                let raw_dj = -(vn + 0.2 * inv_dt * c_err) / k_lin
+                                let new_j = st.j_lin + raw_dj
+                                dj = new_j - st.j_lin
+                                st.j_lin = new_j
+                            } else if dist > rest_l {
+                                let c_err = dist - rest_l
+                                let raw_dj = -(vn + 0.2 * inv_dt * c_err) / k_lin
+                                let new_j = std.f64.min(0.0, st.j_lin + raw_dj)
+                                dj = new_j - st.j_lin
+                                st.j_lin = new_j
+                            } else if dist < min_l {
+                                let c_err = dist - min_l
+                                let raw_dj = -(vn + 0.2 * inv_dt * c_err) / k_lin
+                                let new_j = std.f64.max(0.0, st.j_lin + raw_dj)
+                                dj = new_j - st.j_lin
+                                st.j_lin = new_j
+                            } else {
+                                st.j_lin = 0.0
+                            }
+                            states[ji] = st
+                            if std.f64.is_finite(dj) && std.f64.abs(dj) > 0.0 {
+                                let imp = dv_scale(u, dj)
+                                if !is_world && inv_ma > 0.0 {
+                                    va = dv_sub(va, dv_scale(imp, inv_ma))
+                                    wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, dv_cross(ra, imp)))
+                                }
+                                if inv_mb > 0.0 {
+                                    vb = dv_add(vb, dv_scale(imp, inv_mb))
+                                    wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, dv_cross(rb, imp)))
+                                }
+                            }
+                        }
+                    }
+                }
+                .BallSocket | .Hinge => {
+                    // 1. 3-DOF point-to-point anchor constraint.
+                    let err = dv_sub(pb_w, pa_w)
+                    let rv = dv_sub(dv_add(vb, dv_cross(wb, rb)), dv_add(va, dv_cross(wa, ra)))
+                    let rhs = dv_scale(dv_add(rv, dv_scale(err, 0.2 * inv_dt)), -1.0)
+                    let inv_m = inv_ma + inv_mb
+                    let c0 = k_point_col(inv_m, qa, inv_ia, ra, !is_world, qb, inv_ib, rb, dv(1.0, 0.0, 0.0))
+                    let c1 = k_point_col(inv_m, qa, inv_ia, ra, !is_world, qb, inv_ib, rb, dv(0.0, 1.0, 0.0))
+                    let c2 = k_point_col(inv_m, qa, inv_ia, ra, !is_world, qb, inv_ib, rb, dv(0.0, 0.0, 1.0))
+                    let imp = solve_3x3_sym(c0, c1, c2, rhs)
+                    if dv_is_finite(imp) {
+                        if !is_world && inv_ma > 0.0 {
+                            va = dv_sub(va, dv_scale(imp, inv_ma))
+                            wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, dv_cross(ra, imp)))
+                        }
+                        if inv_mb > 0.0 {
+                            vb = dv_add(vb, dv_scale(imp, inv_mb))
+                            wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, dv_cross(rb, imp)))
+                        }
+                    }
+                    // 2. Additional hinge angular alignment (2-DOF), motor (1-DOF), and twist limits (1-DOF).
+                    if jnt.kind == .Hinge {
+                        let ax_a = dv_norm_or(dquat_rot_vec(qa, dv_from_v3(jnt.local_axis_a)), dv(0.0, 1.0, 0.0))
+                        let ax_b = dv_norm_or(dquat_rot_vec(qb, dv_from_v3(jnt.local_axis_b)), dv(0.0, 1.0, 0.0))
+                        let (b1, b2) = dv_basis(ax_a)
+                        let align_err = if dv_dot(ax_a, ax_b) < -0.99 {
+                            dv_scale(b1, 3.141592653589793)
+                        } else {
+                            dv_cross(ax_a, ax_b)
+                        }
+                        let rw = dv_sub(wb, wa)
+                        let rhs1 = -(dv_dot(rw, b1) + 0.2 * inv_dt * dv_dot(align_err, b1))
+                        let rhs2 = -(dv_dot(rw, b2) + 0.2 * inv_dt * dv_dot(align_err, b2))
+                        let ia_b1 = if is_world { dv(0.0, 0.0, 0.0) } else { dv_inv_inertia_mul(qa, inv_ia, b1) }
+                        let ib_b1 = dv_inv_inertia_mul(qb, inv_ib, b1)
+                        let ia_b2 = if is_world { dv(0.0, 0.0, 0.0) } else { dv_inv_inertia_mul(qa, inv_ia, b2) }
+                        let ib_b2 = dv_inv_inertia_mul(qb, inv_ib, b2)
+                        let s1 = dv_add(ia_b1, ib_b1)
+                        let s2 = dv_add(ia_b2, ib_b2)
+                        let k00 = dv_dot(b1, s1)
+                        let k01 = dv_dot(b1, s2)
+                        let k11 = dv_dot(b2, s2)
+                        let det2 = k00 * k11 - k01 * k01
+                        if std.f64.is_finite(det2) && std.f64.abs(det2) > 1e-12 {
+                            let inv_d2 = 1.0 / det2
+                            let j1 = (k11 * rhs1 - k01 * rhs2) * inv_d2
+                            let j2 = (-k01 * rhs1 + k00 * rhs2) * inv_d2
+                            let j_ang = dv_add(dv_scale(b1, j1), dv_scale(b2, j2))
+                            if dv_is_finite(j_ang) {
+                                if !is_world { wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, j_ang)) }
+                                wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, j_ang))
+                            }
+                        }
+                        let k_ax = dv_dot(ax_a, dv_add(
+                            if is_world { dv(0.0, 0.0, 0.0) } else { dv_inv_inertia_mul(qa, inv_ia, ax_a) },
+                            dv_inv_inertia_mul(qb, inv_ib, ax_a),
+                        ))
+                        if k_ax > 1e-12 && std.f64.is_finite(k_ax) {
+                            let st = states[ji]
+                            if jnt.max_motor_torque > 0.0f32 {
+                                let w_rel = dv_dot(dv_sub(wb, wa), ax_a)
+                                let dj_m = (jnt.motor_speed.to_f64() - w_rel) / k_ax
+                                let max_j = jnt.max_motor_torque.to_f64() * dt64
+                                let new_jm = std.f64.clamp(st.j_motor + dj_m, -max_j, max_j)
+                                let apply_jm = new_jm - st.j_motor
+                                st.j_motor = new_jm
+                                let jm_v = dv_scale(ax_a, apply_jm)
+                                if !is_world { wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, jm_v)) }
+                                wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, jm_v))
+                            }
+                            if jnt.enable_limits && jnt.lower_angle <= jnt.upper_angle {
+                                let ref_a_w = dv_norm_or(dquat_rot_vec(qa, dv_from_v3(jnt.ref_a)), b1)
+                                let ref_b_w = dquat_rot_vec(qb, dv_from_v3(jnt.ref_b))
+                                let perp_a = dv_cross(ax_a, ref_a_w)
+                                let ang = std.f64.atan2(dv_dot(ref_b_w, perp_a), dv_dot(ref_b_w, ref_a_w))
+                                let lo = jnt.lower_angle.to_f64()
+                                let hi = jnt.upper_angle.to_f64()
+                                let w_rel_l = dv_dot(dv_sub(wb, wa), ax_a)
+                                if ang < lo {
+                                    let err_l = lo - ang
+                                    let dj_l = (0.2 * inv_dt * err_l - w_rel_l) / k_ax
+                                    let new_jl = std.f64.max(0.0, st.j_lim + dj_l)
+                                    let apply_jl = new_jl - st.j_lim
+                                    st.j_lim = new_jl
+                                    let jl_v = dv_scale(ax_a, apply_jl)
+                                    if !is_world { wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, jl_v)) }
+                                    wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, jl_v))
+                                } else if ang > hi {
+                                    let err_h = hi - ang
+                                    let dj_l = (0.2 * inv_dt * err_h - w_rel_l) / k_ax
+                                    let new_jl = std.f64.min(0.0, st.j_lim + dj_l)
+                                    let apply_jl = new_jl - st.j_lim
+                                    st.j_lim = new_jl
+                                    let jl_v = dv_scale(ax_a, apply_jl)
+                                    if !is_world { wa = dv_sub(wa, dv_inv_inertia_mul(qa, inv_ia, jl_v)) }
+                                    wb = dv_add(wb, dv_inv_inertia_mul(qb, inv_ib, jl_v))
+                                } else {
+                                    st.j_lim = 0.0
+                                }
+                            }
+                            states[ji] = st
+                        }
+                    }
+                }
+            }
+
+            if !is_world && inv_ma > 0.0 && dv_is_finite(va) && dv_is_finite(wa) {
+                bodies[ia].vel = dv_to_v3(va)
+                bodies[ia].ang_vel = dv_to_v3(wa)
+            }
+            if inv_mb > 0.0 && dv_is_finite(vb) && dv_is_finite(wb) {
+                bodies[ib].vel = dv_to_v3(vb)
+                bodies[ib].ang_vel = dv_to_v3(wb)
+            }
+        }
+        active_j = count_this
+    }
+
+    // Gentle post-iteration linear anchor projection for rigid constraints (capped at 0.20 m/step).
+    for ji in 0..n_j {
+        let jnt: view Joint3D = joints[ji]
+        if !jnt.alive || jnt.kind == .Spring { continue }
+        let ib = jnt.body_b.id.to_u64()
+        if jnt.body_b.is_none() || ib >= b_len || !bodies[ib].alive || bodies[ib].gen != jnt.body_b.gen { continue }
+        let is_world = jnt.body_a.is_none()
+        let raw_ia = jnt.body_a.id.to_u64()
+        let ia = 0u64
+        if !is_world {
+            if raw_ia >= b_len || raw_ia == ib || !bodies[raw_ia].alive || bodies[raw_ia].gen != jnt.body_a.gen { continue }
+            ia = raw_ia
+        }
+        let inv_ma = if is_world || !body_is_dynamic(bodies[ia].kind) { 0.0 } else { bodies[ia].inv_mass.to_f64() }
+        let inv_mb = if !body_is_dynamic(bodies[ib].kind) { 0.0 } else { bodies[ib].inv_mass.to_f64() }
+        let inv_sum = inv_ma + inv_mb
+        if !std.f64.is_finite(inv_sum) || inv_sum <= 1e-12 { continue }
+        let qa = if is_world { math.Quat.IDENTITY } else { bodies[ia].rot }
+        let pa_w = if is_world {
+            dv_from_v3(jnt.local_anchor_a)
+        } else {
+            dv_add(dv_from_v3(bodies[ia].pos), dquat_rot_vec(qa, dv_from_v3(jnt.local_anchor_a)))
+        }
+        let pb_w = dv_add(dv_from_v3(bodies[ib].pos), dquat_rot_vec(bodies[ib].rot, dv_from_v3(jnt.local_anchor_b)))
+        let d = dv_sub(pb_w, pa_w)
+        let dsq = dv_len_sq(d)
+        if !std.f64.is_finite(dsq) || dsq <= 1e-14 { continue }
+        let dist = std.f64.sqrt(dsq)
+        let corr = match jnt.kind {
+            .Distance => {
+                let rest_l = jnt.rest_length.to_f64()
+                let min_l = jnt.min_length.to_f64()
+                let err = if min_l < 0.0 {
+                    dist - rest_l
+                } else if dist > rest_l {
+                    dist - rest_l
+                } else if dist < min_l {
+                    dist - min_l
+                } else {
+                    0.0
+                }
+                dv_scale(d, (std.f64.clamp(err * 0.25, -0.20, 0.20)) / dist)
+            }
+            _ => {
+                let scale = std.f64.min(dist * 0.25, 0.20) / dist
+                dv_scale(d, scale)
+            }
+        }
+        if dv_is_finite(corr) && dv_len_sq(corr) > 0.0 {
+            if !is_world && inv_ma > 0.0 {
+                let np = dv_add(dv_from_v3(bodies[ia].pos), dv_scale(corr, inv_ma / inv_sum))
+                if dv_is_finite(np) { bodies[ia].pos = dv_to_v3(np) }
+            }
+            if inv_mb > 0.0 {
+                let np = dv_sub(dv_from_v3(bodies[ib].pos), dv_scale(corr, inv_mb / inv_sum))
+                if dv_is_finite(np) { bodies[ib].pos = dv_to_v3(np) }
+            }
+        }
+    }
+    active_j
+}
+
 // ---------------------------------------------------------------------------
 // PhysicsWorld3D container & public API
 // ---------------------------------------------------------------------------
@@ -1301,6 +1791,9 @@ pub struct PhysicsWorld3D {
     gravity_v: math.Vec3
     bodies: Vec<Body3D>
     free_list: Vec<u32>
+    joints: Vec<Joint3D>
+    joint_free: Vec<u32>
+    joint_states: Vec<JointSolverState3D>
     contacts_buf: Vec<Contact3D>
     solver_states: Vec<ContactSolverState3D>
     body_counts: Vec<u32>
@@ -1308,14 +1801,21 @@ pub struct PhysicsWorld3D {
     sap_pairs: Vec<u64>
     active_contacts: u64
     live_count: u32
+    live_joints: u32
+    no_collide_joints: u32
 }
 
 pub fn PhysicsWorld3D.new(gravity: math.Vec3, max_bodies: u64, max_contacts: u64) -> PhysicsWorld3D {
     let mb = std.num.clamp(max_bodies, 1u64, 4096u64)
     let mc = std.num.clamp(max_contacts, 1u64, 32768u64)
+    let mj = std.num.clamp(mb * 2u64 + 64u64, 64u64, MAX_PHYSICS3D_JOINTS)
     let bodies: Vec<Body3D> = Vec.with_capacity(mb)
     for _i in 0..mb {
         bodies.push(Body3D.empty())
+    }
+    let joints: Vec<Joint3D> = Vec.with_capacity(mj)
+    for _i in 0..mj {
+        joints.push(empty_joint_3d())
     }
     let dummy_sap = SapEntry3D { min_x: 0.0f32, max_x: 0.0f32, min_y: 0.0f32, max_y: 0.0f32, min_z: 0.0f32, max_z: 0.0f32, slot: 0u32 }
     let all_pairs = if mb > 1u64 { (mb * (mb - 1u64)) / 2u64 } else { 1u64 }
@@ -1324,6 +1824,9 @@ pub fn PhysicsWorld3D.new(gravity: math.Vec3, max_bodies: u64, max_contacts: u64
         gravity_v: safe_v3(gravity, math.Vec3.new(0.0f32, -9.81f32, 0.0f32)),
         bodies,
         free_list: Vec.with_capacity(mb),
+        joints,
+        joint_free: Vec.with_capacity(mj),
+        joint_states: Vec.filled(mj, empty_joint_solver_state_3d()),
         contacts_buf: Vec.filled(mc, empty_contact_3d()),
         solver_states: Vec.filled(mc, empty_solver_state_3d()),
         body_counts: Vec.filled(mb, 0u32),
@@ -1331,6 +1834,8 @@ pub fn PhysicsWorld3D.new(gravity: math.Vec3, max_bodies: u64, max_contacts: u64
         sap_pairs: Vec.filled(max_pairs, 0u64),
         active_contacts: 0u64,
         live_count: 0u32,
+        live_joints: 0u32,
+        no_collide_joints: 0u32,
     }
 }
 
@@ -1365,8 +1870,230 @@ pub fn PhysicsWorld3D.clear(mut w: PhysicsWorld3D) {
         b.force = math.Vec3.ZERO
         b.torque = math.Vec3.ZERO
     }
+    w.joint_free.clear()
+    for j in mut w.joints {
+        if j.gen != 0u32 {
+            j.gen = j.gen.wrapping_add(1u32)
+        }
+        j.alive = false
+    }
     w.active_contacts = 0u64
     w.live_count = 0u32
+    w.live_joints = 0u32
+    w.no_collide_joints = 0u32
+}
+
+priv fn retire_joint_slot(mut w: PhysicsWorld3D, idx: u64) {
+    if idx >= w.joints.len() || !w.joints[idx].alive { return }
+    let was_no_col = !w.joints[idx].collide_connected
+    w.joints[idx].alive = false
+    let ng = w.joints[idx].gen.wrapping_add(1u32)
+    if ng == 0u32 {
+        w.joints[idx].gen = 0u32
+    } else {
+        w.joints[idx].gen = ng
+        w.joint_free.push(idx.to_u32())
+    }
+    if w.live_joints > 0u32 { w.live_joints = w.live_joints - 1u32 }
+    if was_no_col && w.no_collide_joints > 0u32 { w.no_collide_joints = w.no_collide_joints - 1u32 }
+}
+
+pub fn PhysicsWorld3D.joint_count(w: view PhysicsWorld3D) -> u64 {
+    w.live_joints.to_u64()
+}
+
+pub fn PhysicsWorld3D.is_joint_valid(w: view PhysicsWorld3D, id: Joint3DId) -> bool {
+    let idx = id.id.to_u64()
+    !id.is_none() && idx < w.joints.len() && w.joints[idx].alive && w.joints[idx].gen == id.gen
+}
+
+pub fn PhysicsWorld3D.add_joint(mut w: PhysicsWorld3D, def: Joint3DDef) -> Joint3DId {
+    if !w.is_alive(def.body_b) { return Joint3DId.NONE }
+    let is_world = def.body_a.is_none()
+    if !is_world && (!w.is_alive(def.body_a) || def.body_a == def.body_b) { return Joint3DId.NONE }
+    let ib = def.body_b.id.to_u64()
+    let dyn_b = body_is_dynamic(w.bodies[ib].kind)
+    let dyn_a = if is_world { false } else { body_is_dynamic(w.bodies[def.body_a.id.to_u64()].kind) }
+    if !dyn_a && !dyn_b { return Joint3DId.NONE }
+
+    let slot = if w.joint_free.len() > 0u64 {
+        try { w.joint_free.pop()?.to_u64() } catch { std.NotFound { .. } => return Joint3DId.NONE }
+    } else {
+        let found = w.joints.len()
+        for i in 0..w.joints.len() {
+            if !w.joints[i].alive && w.joints[i].gen != 0u32 {
+                found = i
+                break
+            }
+        }
+        found
+    }
+    if slot >= w.joints.len() { return Joint3DId.NONE }
+    let g = w.joints[slot].gen
+    if g == 0u32 { return Joint3DId.NONE }
+
+    let ax_a_raw = safe_v3(def.local_axis_a, math.Vec3.Y)
+    let ax_a = if ax_a_raw.length_sq() > 1e-8f32 { ax_a_raw.normalize_or_zero() } else { math.Vec3.Y }
+    let ax_b_raw = safe_v3(def.local_axis_b, math.Vec3.Y)
+    let ax_b = if ax_b_raw.length_sq() > 1e-8f32 { ax_b_raw.normalize_or_zero() } else { math.Vec3.Y }
+    let qa = if is_world { math.Quat.IDENTITY } else { w.bodies[def.body_a.id.to_u64()].rot }
+    let qb = w.bodies[ib].rot
+    let wa = dv_norm_or(dquat_rot_vec(qa, dv_from_v3(ax_a)), dv(0.0, 1.0, 0.0))
+    let (rb1, _rb2) = dv_basis(wa)
+    // Store local reference vectors aligned to the initial bind orientation so initial hinge twist angle is 0.
+    let ref_a = dv_to_v3(dv_norm_or(dquat_rot_vec(qa.conjugate(), rb1), dv(1.0, 0.0, 0.0)))
+    let ref_b = dv_to_v3(dv_norm_or(dquat_rot_vec(qb.conjugate(), rb1), dv(1.0, 0.0, 0.0)))
+    let rest_l = std.f32.clamp(safe_f32(def.rest_length, 1.0f32), 0.0f32, 10000.0f32)
+    let raw_min = safe_f32(def.min_length, -1.0f32)
+    let min_l = if raw_min < 0.0f32 { -1.0f32 } else { std.f32.clamp(raw_min, 0.0f32, rest_l) }
+    let lo_ang = std.f32.clamp(safe_f32(def.lower_angle, -1.5707963f32), -3.1415926f32, 3.1415926f32)
+    let hi_ang = std.f32.clamp(safe_f32(def.upper_angle, 1.5707963f32), lo_ang, 3.1415926f32)
+
+    w.joints[slot] = Joint3D {
+        gen: g,
+        alive: true,
+        kind: def.kind,
+        body_a: def.body_a,
+        body_b: def.body_b,
+        local_anchor_a: safe_v3(def.local_anchor_a, math.Vec3.ZERO),
+        local_anchor_b: safe_v3(def.local_anchor_b, math.Vec3.ZERO),
+        local_axis_a: ax_a,
+        local_axis_b: ax_b,
+        ref_a,
+        ref_b,
+        rest_length: rest_l,
+        min_length: min_l,
+        stiffness: std.f32.clamp(safe_f32(def.stiffness, 40.0f32), 0.0f32, 10000.0f32),
+        damping: std.f32.clamp(safe_f32(def.damping, 4.0f32), 0.0f32, 1000.0f32),
+        motor_speed: std.f32.clamp(safe_f32(def.motor_speed, 0.0f32), -60.0f32, 60.0f32),
+        max_motor_torque: std.f32.clamp(safe_f32(def.max_motor_torque, 0.0f32), 0.0f32, 100000.0f32),
+        enable_limits: def.enable_limits,
+        lower_angle: lo_ang,
+        upper_angle: hi_ang,
+        collide_connected: def.collide_connected,
+    }
+    w.live_joints = w.live_joints + 1u32
+    if !def.collide_connected {
+        w.no_collide_joints = w.no_collide_joints + 1u32
+    }
+    Joint3DId { id: slot.to_u32(), gen: g }
+}
+
+pub fn PhysicsWorld3D.add_distance_joint(
+    mut w: PhysicsWorld3D,
+    body_a: Body3DId,
+    body_b: Body3DId,
+    local_anchor_a: math.Vec3,
+    local_anchor_b: math.Vec3,
+    rest_length: f32,
+) -> Joint3DId {
+    w.add_joint(Joint3DDef {
+        kind: .Distance,
+        body_a,
+        body_b,
+        local_anchor_a,
+        local_anchor_b,
+        rest_length,
+        min_length: -1.0f32,
+        collide_connected: false,
+    })
+}
+
+pub fn PhysicsWorld3D.add_spring_joint(
+    mut w: PhysicsWorld3D,
+    body_a: Body3DId,
+    body_b: Body3DId,
+    local_anchor_a: math.Vec3,
+    local_anchor_b: math.Vec3,
+    rest_length: f32,
+    stiffness: f32,
+    damping: f32,
+) -> Joint3DId {
+    w.add_joint(Joint3DDef {
+        kind: .Spring,
+        body_a,
+        body_b,
+        local_anchor_a,
+        local_anchor_b,
+        rest_length,
+        stiffness,
+        damping,
+        collide_connected: false,
+    })
+}
+
+pub fn PhysicsWorld3D.add_ball_socket_joint(
+    mut w: PhysicsWorld3D,
+    body_a: Body3DId,
+    body_b: Body3DId,
+    local_anchor_a: math.Vec3,
+    local_anchor_b: math.Vec3,
+) -> Joint3DId {
+    w.add_joint(Joint3DDef {
+        kind: .BallSocket,
+        body_a,
+        body_b,
+        local_anchor_a,
+        local_anchor_b,
+        collide_connected: false,
+    })
+}
+
+pub fn PhysicsWorld3D.add_hinge_joint(
+    mut w: PhysicsWorld3D,
+    body_a: Body3DId,
+    body_b: Body3DId,
+    local_anchor_a: math.Vec3,
+    local_anchor_b: math.Vec3,
+    local_axis_a: math.Vec3,
+    local_axis_b: math.Vec3,
+) -> Joint3DId {
+    w.add_joint(Joint3DDef {
+        kind: .Hinge,
+        body_a,
+        body_b,
+        local_anchor_a,
+        local_anchor_b,
+        local_axis_a,
+        local_axis_b,
+        collide_connected: false,
+    })
+}
+
+pub fn PhysicsWorld3D.remove_joint(mut w: PhysicsWorld3D, id: Joint3DId) -> bool {
+    if !w.is_joint_valid(id) { return false }
+    retire_joint_slot(mut w, id.id.to_u64())
+    true
+}
+
+pub fn PhysicsWorld3D.joint_world_anchors(w: view PhysicsWorld3D, id: Joint3DId) -> Option<(math.Vec3, math.Vec3)> {
+    if !w.is_joint_valid(id) { return .None }
+    let jnt: view Joint3D = w.joints[id.id.to_u64()]
+    if !w.is_alive(jnt.body_b) { return .None }
+    let pa = if jnt.body_a.is_none() {
+        jnt.local_anchor_a
+    } else {
+        if !w.is_alive(jnt.body_a) { return .None }
+        let ia = jnt.body_a.id.to_u64()
+        dv_to_v3(dv_add(dv_from_v3(w.bodies[ia].pos), dquat_rot_vec(w.bodies[ia].rot, dv_from_v3(jnt.local_anchor_a))))
+    }
+    let ib = jnt.body_b.id.to_u64()
+    let pb = dv_to_v3(dv_add(dv_from_v3(w.bodies[ib].pos), dquat_rot_vec(w.bodies[ib].rot, dv_from_v3(jnt.local_anchor_b))))
+    .Some((pa, pb))
+}
+
+priv fn pair_blocked_by_joint(w: view PhysicsWorld3D, ia: u64, ib: u64) -> bool {
+    if w.no_collide_joints == 0u32 { return false }
+    for ji in 0..w.joints.len() {
+        let jnt: view Joint3D = w.joints[ji]
+        if !jnt.alive || jnt.collide_connected || jnt.body_a.is_none() { continue }
+        let ja = jnt.body_a.id.to_u64()
+        let jb = jnt.body_b.id.to_u64()
+        if (ja == ia && jb == ib) || (ja == ib && jb == ia) {
+            return true
+        }
+    }
+    false
 }
 
 pub fn PhysicsWorld3D.spawn(mut w: PhysicsWorld3D, def: Body3DDef) -> Body3DId {
@@ -1418,6 +2145,12 @@ pub fn PhysicsWorld3D.despawn(mut w: PhysicsWorld3D, id: Body3DId) -> bool {
     let idx = id.id.to_u64()
     if id.is_none() || idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen {
         return false
+    }
+    for ji in 0..w.joints.len() {
+        let jnt: view Joint3D = w.joints[ji]
+        if jnt.alive && (jnt.body_a == id || jnt.body_b == id) {
+            retire_joint_slot(mut w, ji)
+        }
     }
     w.bodies[idx].alive = false
     w.bodies[idx].force = math.Vec3.ZERO
@@ -1761,7 +2494,10 @@ priv fn step_impl(
             for pi in 0..pair_n {
                 if out_n >= w.contacts_buf.len() { break }
                 let key = w.sap_pairs[pi]
-                emit_pair_contacts(w.bodies, key >> 32u64, key & 0xFFFFFFFFu64, mut w.contacts_buf, mut out_n, mut sensor_n)
+                let ia = key >> 32u64
+                let ib = key & 0xFFFFFFFFu64
+                if pair_blocked_by_joint(w, ia, ib) { continue }
+                emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
     }
@@ -1775,12 +2511,15 @@ priv fn step_impl(
                 if !w.bodies[ib].alive { continue }
                 let dyn_ok = body_is_dynamic(w.bodies[ia].kind) || body_is_dynamic(w.bodies[ib].kind)
                 let filt_ok = (w.bodies[ia].layer & w.bodies[ib].mask) != 0u32 && (w.bodies[ib].layer & w.bodies[ia].mask) != 0u32
-                if !dyn_ok || !filt_ok { continue }
+                if !dyn_ok || !filt_ok || pair_blocked_by_joint(w, ia, ib) { continue }
                 emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
     }
     w.active_contacts = out_n
+    if w.live_joints > 0u32 {
+        let _ = physics3d_solve_joints(mut w.bodies, w.joints, mut w.joint_states, dt, iterations)
+    }
     physics3d_solve_contacts(mut w.bodies, w.contacts_buf, out_n, iterations, 0.15f32, 0.65f32, mut w.solver_states, mut w.body_counts)
     Physics3DStats {
         body_count: w.live_count,
@@ -1834,7 +2573,7 @@ pub fn PhysicsWorld3D.step_on_terrain(
                 if !w.bodies[ib].alive { continue }
                 let dyn_ok = body_is_dynamic(w.bodies[ia].kind) || body_is_dynamic(w.bodies[ib].kind)
                 let filt_ok = (w.bodies[ia].layer & w.bodies[ib].mask) != 0u32 && (w.bodies[ib].layer & w.bodies[ia].mask) != 0u32
-                if !dyn_ok || !filt_ok { continue }
+                if !dyn_ok || !filt_ok || pair_blocked_by_joint(w, ia, ib) { continue }
                 emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
@@ -1842,10 +2581,16 @@ pub fn PhysicsWorld3D.step_on_terrain(
         for pi in 0..pair_n {
             if out_n >= w.contacts_buf.len() { break }
             let key = w.sap_pairs[pi]
-            emit_pair_contacts(w.bodies, key >> 32u64, key & 0xFFFFFFFFu64, mut w.contacts_buf, mut out_n, mut sensor_n)
+            let ia = key >> 32u64
+            let ib = key & 0xFFFFFFFFu64
+            if pair_blocked_by_joint(w, ia, ib) { continue }
+            emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
         }
     }
     w.active_contacts = out_n
+    if w.live_joints > 0u32 {
+        let _ = physics3d_solve_joints(mut w.bodies, w.joints, mut w.joint_states, dt, iterations)
+    }
     physics3d_solve_contacts(mut w.bodies, w.contacts_buf, out_n, iterations, 0.18f32, 0.68f32, mut w.solver_states, mut w.body_counts)
     Physics3DStats {
         body_count: w.live_count,
@@ -2200,6 +2945,14 @@ pub fn PhysicsWorld3D.debug_draw(
                 draw_line_3d(c[0u64], c[4u64], col); draw_line_3d(c[1u64], c[5u64], col)
                 draw_line_3d(c[2u64], c[6u64], col); draw_line_3d(c[3u64], c[7u64], col)
             }
+        }
+    }
+    for ji in 0..w.joints.len() {
+        let jnt: view Joint3D = w.joints[ji]
+        if !jnt.alive { continue }
+        let jid = Joint3DId { id: ji.to_u32(), gen: jnt.gen }
+        if w.joint_world_anchors(jid) is .Some((pa, pb)) {
+            draw_line_3d(pa, pb, SKYBLUE)
         }
     }
 }
