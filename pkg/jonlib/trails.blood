@@ -1,0 +1,613 @@
+namespace jonlib
+
+pub const MAX_TRAIL_POINTS: u64 = 1024u64
+
+@derive(Copy)
+pub struct TrailSample2D {
+    pub pos: math.Vec2
+    pub age: f32
+    pub width: f32
+    pub color: Rgba
+}
+
+@derive(Copy)
+pub struct TrailSample3D {
+    pub pos: math.Vec3
+    pub age: f32
+    pub width: f32
+    pub color: Rgba
+}
+
+/// Fixed-capacity zero-allocation 2D ribbon trail ring buffer.
+pub struct Trail2D {
+    priv points: Vec<TrailSample2D>
+    priv head: u64
+    priv count: u64
+    priv capacity: u64
+    priv lifetime: f32
+    priv min_dist: f32
+    priv end_width_scale: f32
+    priv fade_alpha: bool
+}
+
+/// Fixed-capacity zero-allocation camera-facing 3D ribbon trail ring buffer.
+pub struct RibbonTrail3D {
+    priv points: Vec<TrailSample3D>
+    priv head: u64
+    priv count: u64
+    priv capacity: u64
+    priv lifetime: f32
+    priv min_dist: f32
+    priv end_width_scale: f32
+    priv fade_alpha: bool
+}
+
+priv fn scale_color_alpha(c: Rgba, alpha_scale: f32) -> Rgba {
+    let s = std.f32.clamp(alpha_scale, 0.0f32, 1.0f32)
+    let a = std.f32.clamp(c.a.to_f32() * s + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    Rgba.new(c.r, c.g, c.b, a)
+}
+
+pub fn Trail2D.new(capacity: u64, lifetime: f32, min_dist: f32) -> Trail2D {
+    let cap = std.num.clamp(capacity, 2u64, MAX_TRAIL_POINTS)
+    let life = if std.f32.is_finite(lifetime) && lifetime >= 1e-3f32 { lifetime } else { 1.0f32 }
+    let md = if std.f32.is_finite(min_dist) && min_dist >= 0.0f32 { min_dist } else { 0.0f32 }
+    let empty = TrailSample2D { pos: math.Vec2.ZERO, age: 0.0f32, width: 0.0f32, color: WHITE }
+    Trail2D {
+        points: Vec.filled(cap, empty),
+        head: 0u64,
+        count: 0u64,
+        capacity: cap,
+        lifetime: life,
+        min_dist: md,
+        end_width_scale: 0.0f32,
+        fade_alpha: true,
+    }
+}
+
+pub fn Trail2D.set_taper(mut t: Trail2D, end_width_scale: f32, fade_alpha: bool) {
+    t.end_width_scale = if std.f32.is_finite(end_width_scale) {
+        std.f32.clamp(end_width_scale, 0.0f32, 4.0f32)
+    } else {
+        0.0f32
+    }
+    t.fade_alpha = fade_alpha
+}
+
+pub fn Trail2D.count(t: view Trail2D) -> u64 { t.count }
+pub fn Trail2D.capacity(t: view Trail2D) -> u64 { t.capacity }
+pub fn Trail2D.lifetime(t: view Trail2D) -> f32 { t.lifetime }
+pub fn Trail2D.is_empty(t: view Trail2D) -> bool { t.count == 0u64 }
+
+pub fn Trail2D.clear(mut t: Trail2D) {
+    t.head = 0u64
+    t.count = 0u64
+}
+
+pub fn Trail2D.sample_at(t: view Trail2D, chronological_idx: u64) -> Option<TrailSample2D> {
+    if chronological_idx >= t.count || t.capacity == 0u64 { return .None }
+    let raw = t.head + chronological_idx
+    let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+    if slot < t.points.len() { .Some(t.points[slot]) } else { .None }
+}
+
+pub fn Trail2D.push(mut t: Trail2D, pos: math.Vec2, width: f32, color: Rgba) -> bool {
+    if !pos.is_finite() || !std.f32.is_finite(width) || width < 0.0f32 || t.capacity == 0u64 {
+        return false
+    }
+    if t.count > 0u64 {
+        let last_raw = t.head + t.count - 1u64
+        let last_slot = if last_raw >= t.capacity { last_raw - t.capacity } else { last_raw }
+        if last_slot < t.points.len() {
+            let d = pos.distance(t.points[last_slot].pos)
+            if !std.f32.is_finite(d) || d < t.min_dist {
+                return false
+            }
+        }
+    }
+    let sample = TrailSample2D { pos, age: 0.0f32, width, color }
+    if t.count < t.capacity {
+        let raw = t.head + t.count
+        let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+        if slot < t.points.len() {
+            t.points[slot] = sample
+            t.count = t.count + 1u64
+            return true
+        }
+        return false
+    }
+    let slot = t.head
+    if slot < t.points.len() {
+        t.points[slot] = sample
+        t.head = if t.head + 1u64 >= t.capacity { 0u64 } else { t.head + 1u64 }
+        return true
+    }
+    false
+}
+
+pub fn Trail2D.update(mut t: Trail2D, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 || t.count == 0u64 || t.capacity == 0u64 {
+        return
+    }
+    let cap = t.points.len()
+    if t.capacity < cap { cap = t.capacity }
+    for i in 0..t.count {
+        let raw = t.head + i
+        let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+        if slot < cap {
+            let na = t.points[slot].age + dt
+            t.points[slot].age = if std.f32.is_finite(na) { na } else { t.lifetime }
+        }
+    }
+    while t.count > 0u64 {
+        if t.head >= cap { break }
+        if t.points[t.head].age >= t.lifetime {
+            t.head = if t.head + 1u64 >= t.capacity { 0u64 } else { t.head + 1u64 }
+            t.count = t.count - 1u64
+        } else {
+            break
+        }
+    }
+}
+
+/// Zero-allocation 2D trail mesh builder (`100.0%` loop-proved kernel).
+/// Writes `count * 2` vertices and `(count - 1) * 6` indices ordered oldest -> newest.
+pub fn trail2d_build_mesh_into(
+    points: [TrailSample2D],
+    head: u64,
+    count: u64,
+    lifetime: f32,
+    end_width_scale: f32,
+    fade_alpha: bool,
+    mut out_verts: [Vertex2D],
+    mut out_indices: [u32],
+) -> (u32, u32) {
+    let cap = points.len()
+    if cap < 2u64 || count < 2u64 || count > cap || head >= cap || count > MAX_TRAIL_POINTS {
+        return (0u32, 0u32)
+    }
+    if !std.f32.is_finite(lifetime) || lifetime <= 1e-4f32 {
+        return (0u32, 0u32)
+    }
+    let v_need = count * 2u64
+    let seg_count = count - 1u64
+    let i_need = seg_count * 6u64
+    let v_len = out_verts.len()
+    let i_len = out_indices.len()
+    if v_len < v_need || i_len < i_need {
+        return (0u32, 0u32)
+    }
+    let ews = if std.f32.is_finite(end_width_scale) { std.f32.clamp(end_width_scale, 0.0f32, 4.0f32) } else { 0.0f32 }
+    let inv_seg = 1.0f32 / seg_count.to_f32()
+    let inv_life = 1.0f32 / lifetime
+    let last_px = 0.0f32
+    let last_py = 1.0f32
+
+    for i in 0..count {
+        let raw = head + i
+        let slot = if raw >= cap { raw - cap } else { raw }
+        if slot >= cap { break }
+        let cur = points[slot]
+
+        let tx = 0.0f32
+        let ty = 0.0f32
+        if i == 0u64 {
+            let r1 = head + 1u64
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            if s1 < cap {
+                tx = points[s1].pos.x - cur.pos.x
+                ty = points[s1].pos.y - cur.pos.y
+            }
+        } else if i == seg_count {
+            let r0 = head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            if s0 < cap {
+                tx = cur.pos.x - points[s0].pos.x
+                ty = cur.pos.y - points[s0].pos.y
+            }
+        } else {
+            let r0 = head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            let r1 = head + (i + 1u64)
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            if s0 < cap && s1 < cap {
+                tx = points[s1].pos.x - points[s0].pos.x
+                ty = points[s1].pos.y - points[s0].pos.y
+            }
+        }
+        let tlen = std.f32.sqrt(tx * tx + ty * ty)
+        let px = last_px
+        let py = last_py
+        if std.f32.is_finite(tlen) && tlen > 1e-5f32 {
+            let inv = 1.0f32 / tlen
+            px = -ty * inv
+            py = tx * inv
+            last_px = px
+            last_py = py
+        }
+
+        let age_frac = std.f32.clamp(cur.age * inv_life, 0.0f32, 1.0f32)
+        let w_scale = 1.0f32 + (ews - 1.0f32) * age_frac
+        let half_w = std.f32.max(0.0f32, cur.width * w_scale * 0.5f32)
+        let col = if fade_alpha { scale_color_alpha(cur.color, 1.0f32 - age_frac) } else { cur.color }
+        let u = i.to_f32() * inv_seg
+        let vi = i * 2u64
+        if vi + 1u64 < v_len {
+            out_verts[vi] = Vertex2D.textured(
+                math.Vec2.new(cur.pos.x + px * half_w, cur.pos.y + py * half_w),
+                math.Vec2.new(u, 0.0f32),
+                col,
+            )
+            out_verts[vi + 1u64] = Vertex2D.textured(
+                math.Vec2.new(cur.pos.x - px * half_w, cur.pos.y - py * half_w),
+                math.Vec2.new(u, 1.0f32),
+                col,
+            )
+        }
+    }
+
+    for i in 0..seg_count {
+        let b = (i * 2u64).to_u32()
+        let ii = i * 6u64
+        if ii + 5u64 < i_len {
+            out_indices[ii] = b
+            out_indices[ii + 1u64] = b + 2u32
+            out_indices[ii + 2u64] = b + 3u32
+            out_indices[ii + 3u64] = b
+            out_indices[ii + 4u64] = b + 3u32
+            out_indices[ii + 5u64] = b + 1u32
+        }
+    }
+    (v_need.to_u32(), i_need.to_u32())
+}
+
+pub fn Trail2D.build_mesh_into(
+    t: view Trail2D,
+    mut out_verts: [Vertex2D],
+    mut out_indices: [u32],
+) -> (u32, u32) {
+    trail2d_build_mesh_into(
+        t.points, t.head, t.count, t.lifetime,
+        t.end_width_scale, t.fade_alpha,
+        mut out_verts, mut out_indices,
+    )
+}
+
+pub fn Trail2D.draw(t: view Trail2D, texture: TextureId) needs { Draw } {
+    if t.count < 2u64 || t.capacity < 2u64 || t.points.len() < t.capacity { return }
+    let cap = t.capacity
+    let seg_count = t.count - 1u64
+    let inv_seg = 1.0f32 / seg_count.to_f32()
+    let inv_life = 1.0f32 / t.lifetime
+    let prev_v0 = Vertex2D.solid(math.Vec2.ZERO, WHITE)
+    let prev_v1 = Vertex2D.solid(math.Vec2.ZERO, WHITE)
+    let last_px = 0.0f32
+    let last_py = 1.0f32
+    for i in 0..t.count {
+        let raw = t.head + i
+        let slot = if raw >= cap { raw - cap } else { raw }
+        let cur = t.points[slot]
+        let tx = 0.0f32
+        let ty = 0.0f32
+        if i == 0u64 {
+            let r1 = t.head + 1u64
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            tx = t.points[s1].pos.x - cur.pos.x
+            ty = t.points[s1].pos.y - cur.pos.y
+        } else if i == seg_count {
+            let r0 = t.head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            tx = cur.pos.x - t.points[s0].pos.x
+            ty = cur.pos.y - t.points[s0].pos.y
+        } else {
+            let r0 = t.head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            let r1 = t.head + (i + 1u64)
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            tx = t.points[s1].pos.x - t.points[s0].pos.x
+            ty = t.points[s1].pos.y - t.points[s0].pos.y
+        }
+        let tlen = std.f32.sqrt(tx * tx + ty * ty)
+        let px = last_px
+        let py = last_py
+        if std.f32.is_finite(tlen) && tlen > 1e-5f32 {
+            let inv = 1.0f32 / tlen
+            px = -ty * inv
+            py = tx * inv
+            last_px = px
+            last_py = py
+        }
+        let age_frac = std.f32.clamp(cur.age * inv_life, 0.0f32, 1.0f32)
+        let half_w = std.f32.max(0.0f32, cur.width * (1.0f32 + (t.end_width_scale - 1.0f32) * age_frac) * 0.5f32)
+        let col = if t.fade_alpha { scale_color_alpha(cur.color, 1.0f32 - age_frac) } else { cur.color }
+        let u = i.to_f32() * inv_seg
+        let v0 = Vertex2D.textured(math.Vec2.new(cur.pos.x + px * half_w, cur.pos.y + py * half_w), math.Vec2.new(u, 0.0f32), col)
+        let v1 = Vertex2D.textured(math.Vec2.new(cur.pos.x - px * half_w, cur.pos.y - py * half_w), math.Vec2.new(u, 1.0f32), col)
+        if i > 0u64 {
+            Draw.push_quad(prev_v0, v0, v1, prev_v1, texture)
+        }
+        prev_v0 = v0
+        prev_v1 = v1
+    }
+}
+
+pub fn RibbonTrail3D.new(capacity: u64, lifetime: f32, min_dist: f32) -> RibbonTrail3D {
+    let cap = std.num.clamp(capacity, 2u64, MAX_TRAIL_POINTS)
+    let life = if std.f32.is_finite(lifetime) && lifetime >= 1e-3f32 { lifetime } else { 1.0f32 }
+    let md = if std.f32.is_finite(min_dist) && min_dist >= 0.0f32 { min_dist } else { 0.0f32 }
+    let empty = TrailSample3D { pos: math.Vec3.ZERO, age: 0.0f32, width: 0.0f32, color: WHITE }
+    RibbonTrail3D {
+        points: Vec.filled(cap, empty),
+        head: 0u64,
+        count: 0u64,
+        capacity: cap,
+        lifetime: life,
+        min_dist: md,
+        end_width_scale: 0.0f32,
+        fade_alpha: true,
+    }
+}
+
+pub fn RibbonTrail3D.set_taper(mut t: RibbonTrail3D, end_width_scale: f32, fade_alpha: bool) {
+    t.end_width_scale = if std.f32.is_finite(end_width_scale) {
+        std.f32.clamp(end_width_scale, 0.0f32, 4.0f32)
+    } else {
+        0.0f32
+    }
+    t.fade_alpha = fade_alpha
+}
+
+pub fn RibbonTrail3D.count(t: view RibbonTrail3D) -> u64 { t.count }
+pub fn RibbonTrail3D.capacity(t: view RibbonTrail3D) -> u64 { t.capacity }
+pub fn RibbonTrail3D.lifetime(t: view RibbonTrail3D) -> f32 { t.lifetime }
+pub fn RibbonTrail3D.is_empty(t: view RibbonTrail3D) -> bool { t.count == 0u64 }
+
+pub fn RibbonTrail3D.clear(mut t: RibbonTrail3D) {
+    t.head = 0u64
+    t.count = 0u64
+}
+
+pub fn RibbonTrail3D.sample_at(t: view RibbonTrail3D, chronological_idx: u64) -> Option<TrailSample3D> {
+    if chronological_idx >= t.count || t.capacity == 0u64 { return .None }
+    let raw = t.head + chronological_idx
+    let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+    if slot < t.points.len() { .Some(t.points[slot]) } else { .None }
+}
+
+pub fn RibbonTrail3D.push(mut t: RibbonTrail3D, pos: math.Vec3, width: f32, color: Rgba) -> bool {
+    if !pos.is_finite() || !std.f32.is_finite(width) || width < 0.0f32 || t.capacity == 0u64 {
+        return false
+    }
+    if t.count > 0u64 {
+        let last_raw = t.head + t.count - 1u64
+        let last_slot = if last_raw >= t.capacity { last_raw - t.capacity } else { last_raw }
+        if last_slot < t.points.len() {
+            let d = pos.distance(t.points[last_slot].pos)
+            if !std.f32.is_finite(d) || d < t.min_dist {
+                return false
+            }
+        }
+    }
+    let sample = TrailSample3D { pos, age: 0.0f32, width, color }
+    if t.count < t.capacity {
+        let raw = t.head + t.count
+        let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+        if slot < t.points.len() {
+            t.points[slot] = sample
+            t.count = t.count + 1u64
+            return true
+        }
+        return false
+    }
+    let slot = t.head
+    if slot < t.points.len() {
+        t.points[slot] = sample
+        t.head = if t.head + 1u64 >= t.capacity { 0u64 } else { t.head + 1u64 }
+        return true
+    }
+    false
+}
+
+pub fn RibbonTrail3D.update(mut t: RibbonTrail3D, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 || t.count == 0u64 || t.capacity == 0u64 {
+        return
+    }
+    let cap = t.points.len()
+    if t.capacity < cap { cap = t.capacity }
+    for i in 0..t.count {
+        let raw = t.head + i
+        let slot = if raw >= t.capacity { raw - t.capacity } else { raw }
+        if slot < cap {
+            let na = t.points[slot].age + dt
+            t.points[slot].age = if std.f32.is_finite(na) { na } else { t.lifetime }
+        }
+    }
+    while t.count > 0u64 {
+        if t.head >= cap { break }
+        if t.points[t.head].age >= t.lifetime {
+            t.head = if t.head + 1u64 >= t.capacity { 0u64 } else { t.head + 1u64 }
+            t.count = t.count - 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn ribbon_side_and_normal(tangent: math.Vec3, to_cam: math.Vec3, last_side: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let tn = tangent.normalize_or_zero()
+    if !tn.is_finite() || tn.length_sq() < 1e-6f32 {
+        let fn_ = last_side.cross(math.Vec3.Z).normalize_or_zero()
+        return (last_side, if fn_.length_sq() > 1e-6f32 { fn_ } else { math.Vec3.Y })
+    }
+    let vn = to_cam.normalize_or_zero()
+    let side = if vn.length_sq() > 1e-6f32 { tn.cross(vn).normalize_or_zero() } else { math.Vec3.ZERO }
+    if side.length_sq() < 1e-6f32 {
+        side = tn.cross(math.Vec3.Y).normalize_or_zero()
+    }
+    if side.length_sq() < 1e-6f32 {
+        side = tn.cross(math.Vec3.X).normalize_or_zero()
+    }
+    if side.length_sq() < 1e-6f32 {
+        side = last_side
+    }
+    let n = side.cross(tn).normalize_or_zero()
+    let safe_n = if n.is_finite() && n.length_sq() > 1e-6f32 {
+        if vn.length_sq() > 1e-6f32 && n.dot(vn) < 0.0f32 { n.neg() } else { n }
+    } else {
+        math.Vec3.Y
+    }
+    (side, safe_n)
+}
+
+/// Zero-allocation camera-facing 3D ribbon mesh builder (`100.0%` loop-proved kernel).
+/// Writes `count * 2` vertices and `(count - 1) * 6` indices ordered oldest -> newest.
+pub fn ribbon3d_build_mesh_into(
+    points: [TrailSample3D],
+    head: u64,
+    count: u64,
+    lifetime: f32,
+    end_width_scale: f32,
+    fade_alpha: bool,
+    camera_pos: math.Vec3,
+    mut out_verts: [Vertex3D],
+    mut out_indices: [u32],
+) -> (u32, u32) {
+    let cap = points.len()
+    if cap < 2u64 || count < 2u64 || count > cap || head >= cap || count > MAX_TRAIL_POINTS {
+        return (0u32, 0u32)
+    }
+    if !std.f32.is_finite(lifetime) || lifetime <= 1e-4f32 || !camera_pos.is_finite() {
+        return (0u32, 0u32)
+    }
+    let v_need = count * 2u64
+    let seg_count = count - 1u64
+    let i_need = seg_count * 6u64
+    let v_len = out_verts.len()
+    let i_len = out_indices.len()
+    if v_len < v_need || i_len < i_need {
+        return (0u32, 0u32)
+    }
+    let ews = if std.f32.is_finite(end_width_scale) { std.f32.clamp(end_width_scale, 0.0f32, 4.0f32) } else { 0.0f32 }
+    let inv_seg = 1.0f32 / seg_count.to_f32()
+    let inv_life = 1.0f32 / lifetime
+    let last_side = math.Vec3.X
+
+    for i in 0..count {
+        let raw = head + i
+        let slot = if raw >= cap { raw - cap } else { raw }
+        if slot >= cap { break }
+        let cur = points[slot]
+
+        let tangent = math.Vec3.Z
+        if i == 0u64 {
+            let r1 = head + 1u64
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            if s1 < cap {
+                tangent = points[s1].pos.sub(cur.pos)
+            }
+        } else if i == seg_count {
+            let r0 = head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            if s0 < cap {
+                tangent = cur.pos.sub(points[s0].pos)
+            }
+        } else {
+            let r0 = head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            let r1 = head + (i + 1u64)
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            if s0 < cap && s1 < cap {
+                tangent = points[s1].pos.sub(points[s0].pos)
+            }
+        }
+        let (side, nrm) = ribbon_side_and_normal(tangent, camera_pos.sub(cur.pos), last_side)
+        last_side = side
+
+        let age_frac = std.f32.clamp(cur.age * inv_life, 0.0f32, 1.0f32)
+        let w_scale = 1.0f32 + (ews - 1.0f32) * age_frac
+        let half_w = std.f32.max(0.0f32, cur.width * w_scale * 0.5f32)
+        let off = side.scale(half_w)
+        let col = if fade_alpha { scale_color_alpha(cur.color, 1.0f32 - age_frac) } else { cur.color }
+        let u = i.to_f32() * inv_seg
+        let vi = i * 2u64
+        if vi + 1u64 < v_len {
+            out_verts[vi] = Vertex3D.new(cur.pos.add(off), nrm, math.Vec2.new(u, 0.0f32), col)
+            out_verts[vi + 1u64] = Vertex3D.new(cur.pos.sub(off), nrm, math.Vec2.new(u, 1.0f32), col)
+        }
+    }
+
+    for i in 0..seg_count {
+        let b = (i * 2u64).to_u32()
+        let ii = i * 6u64
+        if ii + 5u64 < i_len {
+            out_indices[ii] = b
+            out_indices[ii + 1u64] = b + 2u32
+            out_indices[ii + 2u64] = b + 3u32
+            out_indices[ii + 3u64] = b
+            out_indices[ii + 4u64] = b + 3u32
+            out_indices[ii + 5u64] = b + 1u32
+        }
+    }
+    (v_need.to_u32(), i_need.to_u32())
+}
+
+pub fn RibbonTrail3D.build_mesh_into(
+    t: view RibbonTrail3D,
+    camera_pos: math.Vec3,
+    mut out_verts: [Vertex3D],
+    mut out_indices: [u32],
+) -> (u32, u32) {
+    ribbon3d_build_mesh_into(
+        t.points, t.head, t.count, t.lifetime,
+        t.end_width_scale, t.fade_alpha, camera_pos,
+        mut out_verts, mut out_indices,
+    )
+}
+
+pub fn RibbonTrail3D.draw(t: view RibbonTrail3D, camera_pos: math.Vec3, texture: TextureId) needs { Draw3D } {
+    if t.count < 2u64 || t.capacity < 2u64 || t.points.len() < t.capacity || !camera_pos.is_finite() {
+        return
+    }
+    let cap = t.capacity
+    let seg_count = t.count - 1u64
+    let inv_seg = 1.0f32 / seg_count.to_f32()
+    let inv_life = 1.0f32 / t.lifetime
+    let prev_v0 = Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE)
+    let prev_v1 = Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE)
+    let last_side = math.Vec3.X
+    for i in 0..t.count {
+        let raw = t.head + i
+        let slot = if raw >= cap { raw - cap } else { raw }
+        let cur = t.points[slot]
+        let tangent = math.Vec3.Z
+        if i == 0u64 {
+            let r1 = t.head + 1u64
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            tangent = t.points[s1].pos.sub(cur.pos)
+        } else if i == seg_count {
+            let r0 = t.head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            tangent = cur.pos.sub(t.points[s0].pos)
+        } else {
+            let r0 = t.head + (i - 1u64)
+            let s0 = if r0 >= cap { r0 - cap } else { r0 }
+            let r1 = t.head + (i + 1u64)
+            let s1 = if r1 >= cap { r1 - cap } else { r1 }
+            tangent = t.points[s1].pos.sub(t.points[s0].pos)
+        }
+        let (side, nrm) = ribbon_side_and_normal(tangent, camera_pos.sub(cur.pos), last_side)
+        last_side = side
+        let age_frac = std.f32.clamp(cur.age * inv_life, 0.0f32, 1.0f32)
+        let half_w = std.f32.max(0.0f32, cur.width * (1.0f32 + (t.end_width_scale - 1.0f32) * age_frac) * 0.5f32)
+        let off = side.scale(half_w)
+        let col = if t.fade_alpha { scale_color_alpha(cur.color, 1.0f32 - age_frac) } else { cur.color }
+        let u = i.to_f32() * inv_seg
+        let v0 = Vertex3D.new(cur.pos.add(off), nrm, math.Vec2.new(u, 0.0f32), col)
+        let v1 = Vertex3D.new(cur.pos.sub(off), nrm, math.Vec2.new(u, 1.0f32), col)
+        if i > 0u64 {
+            Draw3D.push_quad_3d(prev_v0, v0, v1, prev_v1, texture)
+        }
+        prev_v0 = v0
+        prev_v1 = v1
+    }
+}

@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M28B**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M29**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -46,21 +46,24 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 | `TransformGraph3D.update_world_transforms` | 4,096-node 4-ary tree × 200 root-dirty passes (M27) | **28.738 ms** | **`35.1 ns` / node** (`819,200` world matrices; `25/0` proved) |
 | `FlowField2D.build_from_goals` | 64×64 double-wall maze × 200 rebuilds (M27) | **11.888 ms** | **`59.4 µs` / rebuild** (`797,600` reachable cells, `2.7×` faster than single A*; `117/0` proved) |
 | `step_flock_2d` | 512 boids × 100 steps (`SpatialGrid2D` + `FlowField2D`, M27) | **12.816 ms** | `128.2 µs` / tick (`467,370` interactions, zero alloc; `20/0` proved) |
-| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps (M27) | **7.920 ms** | `39.6 µs` / step (`25,600` active steps, `physics2d_solve_joints` `15/0` proved) |
+| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps (M27) | **7.920 ms** | `39.6 µs` / step (`25,600` active steps, `physics2d_solve_joints` `17/0` proved) |
+| `TerrainField.raycast` | 64×64 rolling heightfield (`8,192` tris) × 2,000 DDA rays (M29) | **0.319 ms** | **`159 ns` / ray** (`2000/2000` hits) |
+| `solve_fabrik_3d` | 4-bone 3D chain × 10,000 solves (M29) | **1.894 ms** | **`189 ns` / solve** (`10000/10000` reached; `44/0` proved) |
+| `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (M29) | **6.062 ms** | `6.06 µs` / rebuild (`256,000` verts; `46/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **195,537 B** *(M28B: `+470 B` vs. M27 for deferred RT slot recycling & `draw_seq` ordering)* | **0** | Strict backend: WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **173,639 B** *(M28B: `+528 B` vs. M27; `-75.8%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `521`, WebGL2 `440`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **195,537 B** *(M29: **0 bytes added** vs. M28B)* | **0** | Strict backend: WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **173,639 B** *(M29: **0 bytes added** vs. M28B; `-75.8%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `521`, WebGL2 `440`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
 - **M24B Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):** `1.142 ms/frame` (`2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 - **Unified M15 GPU-Pass Web Host (`pkg/jonlib_web/web/bridge.mjs`):** Dropped `-498` lines of duplicated `createNebulaWebGpuBackend` / `createNebulaWebGl2Backend` / `WGSL_NEB_3D` code; `nebula_drift_web` now runs on `GpuPassCanvas` + `export_m15_ext` with zero CPU `Framebuffer` radar PIP and working `Point`/`Repeat` Perlin canyon sampling on both WebGPU and WebGL2.
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M28B (**`21/21` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M29 (**`25/25` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -87,6 +90,10 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.FlowField2D.build_from_goals` | **`100.0%` loop-proved** *(M28A)* | `122 proved, 0 checked` |
 | `jonlib.step_flock_2d` | **`100.0%` loop-proved** *(M28A)* | `22 proved, 0 checked` |
 | `jonlib.physics2d_solve_joints` | **`100.0%` loop-proved** *(M28A)* | `17 proved, 0 checked` |
+| `jonlib.terrain_build_grid_into` | **`100.0%` loop-proved** *(M29)* | `68 proved, 0 checked` |
+| `jonlib.solve_fabrik_3d` | **`100.0%` loop-proved** *(M29)* | `44 proved, 0 checked` |
+| `jonlib.trail2d_build_mesh_into` | **`100.0%` loop-proved** *(M29)* | `50 proved, 0 checked` |
+| `jonlib.ribbon3d_build_mesh_into` | **`100.0%` loop-proved** *(M29)* | `46 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -141,4 +148,8 @@ blood profile jonlib.TransformGraph3D.update_world_transforms --prove
 blood profile jonlib.FlowField2D.build_from_goals --prove
 blood profile jonlib.step_flock_2d --prove
 blood profile jonlib.physics2d_solve_joints --prove
+blood profile jonlib.terrain_build_grid_into --prove
+blood profile jonlib.solve_fabrik_3d --prove
+blood profile jonlib.trail2d_build_mesh_into --prove
+blood profile jonlib.ribbon3d_build_mesh_into --prove
 ```

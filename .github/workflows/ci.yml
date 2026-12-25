@@ -74,7 +74,11 @@ jobs:
             jonlib.TransformGraph3D.update_world_transforms \
             jonlib.FlowField2D.build_from_goals \
             jonlib.step_flock_2d \
-            jonlib.physics2d_solve_joints; do
+            jonlib.physics2d_solve_joints \
+            jonlib.terrain_build_grid_into \
+            jonlib.solve_fabrik_3d \
+            jonlib.trail2d_build_mesh_into \
+            jonlib.ribbon3d_build_mesh_into; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -180,7 +184,11 @@ jobs:
             jonlib.TransformGraph3D.update_world_transforms \
             jonlib.FlowField2D.build_from_goals \
             jonlib.step_flock_2d \
-            jonlib.physics2d_solve_joints; do
+            jonlib.physics2d_solve_joints \
+            jonlib.terrain_build_grid_into \
+            jonlib.solve_fabrik_3d \
+            jonlib.trail2d_build_mesh_into \
+            jonlib.ribbon3d_build_mesh_into; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -266,7 +274,11 @@ jobs:
             'jonlib.TransformGraph3D.update_world_transforms',
             'jonlib.FlowField2D.build_from_goals',
             'jonlib.step_flock_2d',
-            'jonlib.physics2d_solve_joints'
+            'jonlib.physics2d_solve_joints',
+            'jonlib.terrain_build_grid_into',
+            'jonlib.solve_fabrik_3d',
+            'jonlib.trail2d_build_mesh_into',
+            'jonlib.ribbon3d_build_mesh_into'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)

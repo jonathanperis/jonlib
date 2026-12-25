@@ -1412,3 +1412,136 @@ test "M27 TransformGraph3D orrery + Physics2D joints + FlowField boids matches H
     let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
     assert rep.mismatched <= 64u64
 }
+
+priv fn draw_m29_scene(
+    terrain: view jonlib.TerrainField,
+    metas: [jonlib.TerrainChunkMeta],
+    t3: view jonlib.RibbonTrail3D,
+    t2: view jonlib.Trail2D,
+    beacon: math.Vec3,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 28u8, 46u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 4.4f32, 7.6f32),
+        target: math.Vec3.new(0.0f32, 0.9f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 46.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 60.0f32,
+    }
+    let fr = jonlib.Frustum3D.from_camera(cam, 256.0f32 / 192.0f32)
+    let vis = Vec.filled(metas.len(), 0u8)
+    let _ = jonlib.cull_terrain_chunks(metas, fr, mut vis)
+
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.45f32, 0.85f32, 0.45f32),
+        color: jonlib.WHITE,
+        ambient: 0.30f32,
+        intensity: 0.92f32,
+    })
+    for ci in 0..metas.len() {
+        if vis[ci] != 0u8 {
+            let chunk_mesh = terrain.build_chunk_mesh(metas[ci], jonlib.Rgba.rgb(66u8, 128u8, 86u8))
+            jonlib.draw_mesh_3d(chunk_mesh, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        }
+    }
+
+    // 4-legged walker with feet planted onto exact terrain height via 3D Two-Bone IK.
+    let body_x = -0.8f32
+    let body_z = 0.2f32
+    let ground_y = terrain.sample_height_clamped(body_x, body_z)
+    let body_pos = math.Vec3.new(body_x, ground_y + 1.15f32, body_z)
+    let cube1 = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
+    jonlib.draw_mesh_3d(
+        cube1,
+        math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.1f32, 0.4f32, 0.8f32), math.Quat.IDENTITY, body_pos),
+        jonlib.TextureId.NONE,
+        jonlib.SLATE,
+    )
+    let leg_ox: [f32; 4] = [-0.45f32, 0.45f32, -0.45f32, 0.45f32]
+    let leg_oz: [f32; 4] = [0.35f32, 0.35f32, -0.35f32, -0.35f32]
+    let foot_ox: [f32; 4] = [-1.1f32, 1.1f32, -1.0f32, 1.0f32]
+    let foot_oz: [f32; 4] = [0.85f32, 0.85f32, -0.85f32, -0.85f32]
+    for li in 0..4u64 {
+        let hip = body_pos.add(math.Vec3.new(leg_ox[li], -0.1f32, leg_oz[li]))
+        let fx = body_x + foot_ox[li]
+        let fz = body_z + foot_oz[li]
+        let foot = math.Vec3.new(fx, terrain.sample_height_clamped(fx, fz), fz)
+        let pole = hip.add(math.Vec3.new(foot_ox[li] * 0.6f32, 1.2f32, foot_oz[li] * 0.6f32))
+        let leg_ik = jonlib.solve_two_bone_ik_3d(hip, 0.95f32, 0.95f32, foot, pole)
+        jonlib.draw_mesh_3d(cube1, jonlib.ik_segment_transform(leg_ik.root, leg_ik.mid, math.Vec3.Y, 0.14f32), jonlib.TextureId.NONE, jonlib.SKYBLUE)
+        jonlib.draw_mesh_3d(cube1, jonlib.ik_segment_transform(leg_ik.mid, leg_ik.tip, math.Vec3.Y, 0.11f32), jonlib.TextureId.NONE, jonlib.RAYWHITE)
+    }
+
+    // 4-segment FABRIK arm reaching toward golden beacon.
+    let arm_base = math.Vec3.new(1.5f32, terrain.sample_height_clamped(1.5f32, -0.3f32), -0.3f32)
+    let arm_js: [math.Vec3; 5] = [
+        arm_base,
+        arm_base.add(math.Vec3.new(0.0f32, 0.7f32, 0.0f32)),
+        arm_base.add(math.Vec3.new(0.0f32, 1.4f32, 0.0f32)),
+        arm_base.add(math.Vec3.new(0.0f32, 2.1f32, 0.0f32)),
+        arm_base.add(math.Vec3.new(0.0f32, 2.8f32, 0.0f32)),
+    ]
+    let arm_lens: [f32; 4] = [0.75f32, 0.75f32, 0.65f32, 0.55f32]
+    let _ = jonlib.solve_fabrik_3d(mut arm_js, arm_lens, beacon, arm_base.add(math.Vec3.new(0.0f32, 2.0f32, -2.0f32)), 2e-3f32, 24u32)
+    for si in 0..4u64 {
+        let seg_col = if (si % 2u64) == 0u64 { jonlib.Rgba.rgb(255u8, 110u8, 80u8) } else { jonlib.GOLD }
+        jonlib.draw_mesh_3d(cube1, jonlib.ik_segment_transform(arm_js[si], arm_js[si + 1u64], math.Vec3.Y, 0.16f32), jonlib.TextureId.NONE, seg_col)
+    }
+    jonlib.draw_sphere(beacon, 0.28f32, 8u32, 10u32, jonlib.GOLD)
+    t3.draw(cam.position, jonlib.TextureId.NONE)
+    jonlib.end_mode_3d()
+
+    t2.draw(jonlib.TextureId.NONE)
+    jonlib.draw_text("M29 TERRAIN+IK+TRAIL", 12, 174, 8, jonlib.RAYWHITE)
+}
+
+@target(os: "macos")
+test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matches Headless.Software on Metal" {
+    let cols = 13u32
+    let rows = 13u32
+    let heights: Vec<f32> = Vec.with_capacity(169u64)
+    for z in 0..rows {
+        for x in 0..cols {
+            let fx = x.to_f32() * 0.55f32 - 3.3f32
+            let fz = z.to_f32() * 0.55f32 - 3.3f32
+            heights.push(std.f32.sin(fx * 0.8f32) * 0.45f32 + std.f32.cos(fz * 0.8f32) * 0.35f32)
+        }
+    }
+    let terrain = jonlib.TerrainField.new(cols, rows, 0.8f32, math.Vec3.new(-4.8f32, 0.0f32, -4.8f32), heights)
+    let metas = terrain.build_chunk_metas(6u32)
+
+    let t3 = jonlib.RibbonTrail3D.new(24u64, 2.0f32, 0.05f32)
+    t3.set_taper(0.15f32, false)
+    let beacon = math.Vec3.ZERO
+    for i in 0..20u64 {
+        let ang = i.to_f32() * 0.24f32
+        let bx = 1.6f32 + std.f32.cos(ang) * 1.4f32
+        let by = 1.65f32 + std.f32.sin(ang * 1.5f32) * 0.35f32
+        let bz = std.f32.sin(ang) * 1.2f32
+        beacon = math.Vec3.new(bx, by, bz)
+        let _ = t3.push(beacon, 0.22f32, jonlib.Rgba.rgb(255u8, 210u8, 90u8))
+        t3.update(0.05f32)
+    }
+
+    let t2 = jonlib.Trail2D.new(18u64, 2.0f32, 1.0f32)
+    t2.set_taper(0.2f32, false)
+    for i in 0..16u64 {
+        let fi = i.to_f32()
+        let _ = t2.push(math.Vec2.new(16.0f32 + fi * 13.0f32, 22.0f32 + std.f32.sin(fi * 0.45f32) * 10.0f32), 8.0f32, jonlib.SKYBLUE)
+        t2.update(0.05f32)
+    }
+
+    let sw = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        draw_m29_scene(terrain, metas, t3, t2, beacon)
+        jonlib.Headless.snapshot_image()
+    }
+    let gpu = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        draw_m29_scene(terrain, metas, t3, t2, beacon)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
+    assert rep.mismatched <= 64u64
+}
