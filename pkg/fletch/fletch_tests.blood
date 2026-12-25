@@ -9124,3 +9124,292 @@ test "M49 Review #16 2D regressions: non-Circle sweeps, tangent guard, Cross mul
     }
     assert ok2
 }
+
+// ---------------------------------------------------------------------------
+// M50: Full Source-Engine Framework Synergy Tests & Zero-Alloc Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn m50_step_with_collision_zero_alloc(
+    mut pw: PhysicsWorld3D,
+    mut cw: CollisionWorld3D,
+) -> (u32, u32, u32) {
+    let bc = 0u32
+    let wc = 0u32
+    let ev = 0u32
+    for _i in 0..40u64 {
+        let st = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32, 6u32)
+        bc = bc + st.body_contact_count
+        wc = wc + st.world_contact_count
+        ev = ev + st.sensor_event_count
+    }
+    (bc, wc, ev)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn m50_synergy_systems_zero_alloc(
+    mut ch: CharacterState3D,
+    cfg: CharacterConfig3D,
+    mut e3: ParticleEmitter3D,
+    mut e2: ParticleEmitter2D,
+    mut cloth: Cloth3D,
+    cloth_cfg: ClothConfig3D,
+    cw3: view CollisionWorld3D,
+    cw2: view CollisionWorld2D,
+) -> (u32, u32, u32) {
+    let hits = 0u32
+    let b3 = 0u32
+    let b2 = 0u32
+    let qf3 = QueryFilter3D.player_solid()
+    let qf2 = QueryFilter2D.default()
+    let inp = CharacterInput3D { wish_vel: math.Vec3.new(2.0f32, 0.0f32, 0.0f32), jump_pressed: false, jump_held: false }
+    for _i in 0..20u64 {
+        let cs = ch.step_in_world(cfg, inp, cw3, qf3, 1.0f32 / 60.0f32)
+        hits = hits + cs.hit_count
+        b3 = b3 + e3.update_in_world(1.0f32 / 60.0f32, cw3, QueryFilter3D.default(), 1.0f32)
+        b2 = b2 + e2.update_in_world(1.0f32 / 60.0f32, cw2, qf2, 1.0f32)
+        cloth.step_in_world(1.0f32 / 60.0f32, cloth_cfg, cw3, QueryFilter3D.default())
+    }
+    (hits, b3, b2)
+}
+
+test "M50 PhysicsWorld3D.step_with_collision stacking, surfaces, filters, sensors, reaping, and zero-alloc" {
+    let pw = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 32u64, 512u64)
+    let cw = CollisionWorld3D.new(64u64)
+
+    // Static world: concrete floor, ice ramp lane, rubber pad, compound pillar, trigger zone, heightfield ridge.
+    let _ = cw.spawn(Collider3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(12.0f32, 0.5f32, 12.0f32)).with_surface(SurfacePropId.CONCRETE))
+    let _ = cw.spawn(Collider3DDef.static_box(math.Vec3.new(20.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 4.0f32)).with_surface(SurfacePropId.ICE))
+    let _ = cw.spawn(Collider3DDef.static_box(math.Vec3.new(-20.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 4.0f32)).with_surface(SurfacePropId.RUBBER))
+    let trig = cw.spawn(Collider3DDef.trigger_box(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.new(2.0f32, 2.0f32, 2.0f32)))
+    let comp = CompoundShape3D.new()
+    assert comp.add_part(.Box { half_extents: math.Vec3.new(0.5f32, 0.5f32, 0.5f32) }, math.Vec3.new(0.0f32, 0.5f32, 0.0f32), math.Quat.IDENTITY, SurfacePropId.METAL)
+    let comp_id = cw.register_compound(move comp)
+    let _ = cw.spawn(Collider3DDef.static_compound(math.Vec3.new(5.0f32, 0.0f32, 0.0f32), comp_id).with_surface(SurfacePropId.CONCRETE))
+    let hf = TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, -0.25f32, 20.0f32), 0.0f32)
+    let hf_id = cw.register_heightfield(move hf)
+    let _ = cw.spawn(Collider3DDef.static_heightfield(math.Vec3.ZERO, hf_id).with_surface(SurfacePropId.DIRT))
+
+    // Stacked dynamic boxes on concrete floor + mirrored convex hull + capsule + sphere + ice vs rubber sliders.
+    let b_bot = pw.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 0.52f32, 0.0f32), math.Vec3.new(0.5f32, 0.5f32, 0.5f32), 2.0f32))
+    let b_top = pw.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 1.56f32, 0.0f32), math.Vec3.new(0.5f32, 0.5f32, 0.5f32), 1.5f32))
+    let b_cap = pw.spawn(Body3DDef.capsule(math.Vec3.new(-2.0f32, 1.2f32, 0.0f32), 0.35f32, 0.45f32, 1.5f32))
+    let .Some(oct) = ConvexHull3D.regular_octahedron(0.42f32) else { assert false; return }
+    let pw_hid = pw.register_convex_hull(move oct)
+    let b_hull = pw.spawn(Body3DDef.convex_hull(math.Vec3.new(2.0f32, 1.2f32, 0.0f32), pw_hid, 1.2f32))
+    let b_hf = pw.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 1.0f32, 24.0f32), math.Vec3.new(0.45f32, 0.45f32, 0.45f32), 1.0f32))
+
+    // Mirror bodies into cw (must never double-collide with themselves).
+    let c_bot = cw.spawn_from_body3d(pw, b_bot, CollisionFilter.prop(), SurfacePropId.WOOD)
+    let _ = cw.spawn_from_body3d(pw, b_top, CollisionFilter.prop(), SurfacePropId.WOOD)
+    let _ = cw.spawn_from_body3d(pw, b_cap, CollisionFilter.prop(), SurfacePropId.METAL)
+    let c_hull = cw.spawn_from_body3d(pw, b_hull, CollisionFilter.prop(), SurfacePropId.CONCRETE)
+    assert !c_bot.is_none() && !c_hull.is_none() && !trig.is_none()
+
+    // Negative sub_group suppresses body-body solving between two overlapping mirrored spheres.
+    let g1 = pw.spawn(Body3DDef.sphere(math.Vec3.new(-6.0f32, 1.0f32, -6.0f32), 0.6f32, 1.0f32))
+    let g2 = pw.spawn(Body3DDef.sphere(math.Vec3.new(-5.7f32, 1.0f32, -6.0f32), 0.6f32, 1.0f32))
+    let _ = cw.spawn_from_body3d(pw, g1, CollisionFilter.prop().with_sub_group(-7), SurfacePropId.DEFAULT)
+    let _ = cw.spawn_from_body3d(pw, g2, CollisionFilter.prop().with_sub_group(-7), SurfacePropId.DEFAULT)
+
+    // Ice vs rubber surface friction/restitution differentiation.
+    let b_ice = pw.spawn(Body3DDef.box_dyn(math.Vec3.new(16.0f32, 0.51f32, 0.0f32), math.Vec3.new(0.4f32, 0.4f32, 0.4f32), 1.0f32))
+    let b_rub = pw.spawn(Body3DDef.sphere(math.Vec3.new(-20.0f32, 3.0f32, 0.0f32), 0.4f32, 1.0f32))
+    pw.set_velocity(b_ice, math.Vec3.new(4.0f32, 0.0f32, 0.0f32))
+    let _ = cw.spawn_from_body3d(pw, b_ice, CollisionFilter.prop(), SurfacePropId.ICE)
+    let _ = cw.spawn_from_body3d(pw, b_rub, CollisionFilter.prop(), SurfacePropId.RUBBER)
+
+    // Joint + world contact coupling.
+    let b_j = pw.spawn(Body3DDef.sphere(math.Vec3.new(4.0f32, 2.0f32, 4.0f32), 0.35f32, 1.0f32))
+    let _ = pw.add_distance_joint(Body3DId.NONE, b_j, math.Vec3.new(4.0f32, 3.5f32, 4.0f32), math.Vec3.ZERO, 1.5f32)
+
+    // Warmup + zero-alloc burst.
+    let st0 = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32, 6u32)
+    assert st0.sensor_event_count >= 1u32
+    let (bc, wc, _ev) = m50_step_with_collision_zero_alloc(mut pw, mut cw)
+    assert bc > 0u32 && wc > 0u32 && cw.world_contact_count() > 0u64
+
+    let .Some(p_bot) = pw.position(b_bot) else { assert false; return }
+    let .Some(p_top) = pw.position(b_top) else { assert false; return }
+    let .Some(p_hf) = pw.position(b_hf) else { assert false; return }
+    let .Some(p_ice) = pw.position(b_ice) else { assert false; return }
+    let .Some(v_ice) = pw.velocity(b_ice) else { assert false; return }
+    let .Some(p_g1) = pw.position(g1) else { assert false; return }
+    let .Some(p_g2) = pw.position(g2) else { assert false; return }
+    assert p_bot.is_finite() && p_bot.y > 0.35f32 && p_bot.y < 0.65f32
+    assert p_top.is_finite() && p_top.y > 1.30f32 && p_top.y < 1.75f32
+    assert p_hf.is_finite() && p_hf.y > 0.05f32 && p_hf.y < 0.45f32
+    // Ice cube keeps sliding forward with very little friction loss.
+    assert p_ice.x > 18.0f32 && v_ice.x > 3.0f32
+    // Same negative sub_group pair stayed unseparated horizontally.
+    assert std.f32.abs(p_g2.x - p_g1.x - 0.3f32) < 0.05f32
+
+    // Trigger zombie collider reaping when owning PhysicsWorld3D body is despawned.
+    assert pw.despawn(b_hull)
+    assert cw.sync_from_physics3d(pw) >= 1u64
+    assert !cw.is_alive(c_hull)
+    let _ = pw.step_with_collision(mut cw, 0.0f32, 4u32)
+    assert cw.world_contact_count() == 0u64 && cw.sensor_event_count() == 0u64
+}
+
+test "M50 CharacterState3D, TransformGraph3D, decals, particles, and Cloth3D world synergy" {
+    let cw3 = CollisionWorld3D.new(64u64)
+    let cw2 = CollisionWorld2D.new(32u64)
+
+    // 3D world: concrete floor, water basin, ice strip, stair step, sphere + rotated box for cloth.
+    let _ = cw3.spawn(Collider3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(20.0f32, 0.5f32, 20.0f32)).with_surface(SurfacePropId.CONCRETE))
+    let water_c = cw3.spawn(Collider3DDef.water_box(math.Vec3.new(10.0f32, 1.0f32, 0.0f32), math.Vec3.new(3.0f32, 1.5f32, 3.0f32)))
+    let _ = cw3.spawn(Collider3DDef.static_box(math.Vec3.new(-10.0f32, -0.45f32, 0.0f32), math.Vec3.new(4.0f32, 0.5f32, 4.0f32)).with_surface(SurfacePropId.ICE))
+    let _ = cw3.spawn(Collider3DDef.static_box(math.Vec3.new(2.0f32, 0.12f32, 0.0f32), math.Vec3.new(0.6f32, 0.12f32, 2.0f32)).with_surface(SurfacePropId.CONCRETE))
+    let _ = cw3.spawn(Collider3DDef.static_sphere(math.Vec3.new(0.0f32, 1.0f32, 8.0f32), 0.7f32).with_surface(SurfacePropId.METAL))
+    let _ = cw3.spawn(Collider3DDef.static_box(math.Vec3.new(1.0f32, 0.9f32, 8.0f32), math.Vec3.new(0.4f32, 0.4f32, 0.4f32)).with_rotation(math.Quat.from_rotation_z(0.4f32)))
+    cw3.sync_broadphase()
+
+    // 2D floor for particle bounce.
+    let _ = cw2.spawn(Collider2DDef.static_box(math.Vec2.new(0.0f32, 10.0f32), 20.0f32, 1.0f32).with_surface(SurfacePropId.RUBBER))
+    cw2.sync_broadphase()
+
+    // CharacterState3D in water & on ice.
+    let cfg = CharacterConfig3D.default()
+    let ch_water = CharacterState3D.at(math.Vec3.new(10.0f32, 0.5f32, 0.0f32))
+    let wstep = ch_water.step_in_world(cfg, CharacterInput3D { wish_vel: math.Vec3.ZERO, jump_pressed: false, jump_held: true }, cw3, QueryFilter3D.player_solid(), 1.0f32 / 60.0f32)
+    assert wstep.in_water && ch_water.vel.y > 0.0f32
+
+    let ch_ice = CharacterState3D.at(math.Vec3.new(-10.0f32, 0.06f32, 0.0f32))
+    ch_ice.grounded = true
+    ch_ice.vel = math.Vec3.new(4.0f32, 0.0f32, 0.0f32)
+    let istep = ch_ice.step_in_world(cfg, CharacterInput3D.IDLE, cw3, QueryFilter3D.player_solid(), 1.0f32 / 60.0f32)
+    assert istep.on_slippery && ch_ice.vel.x > 3.5f32
+
+    // Surface-aware decals skip SURF_NO_DECALS (WATER) and spawn on CONCRETE.
+    let decals = DecalPool3D.without_scratch(8u64)
+    let tr_water = cw3.trace_ray(math.Vec3.new(10.0f32, 5.0f32, 0.0f32), math.Vec3.NEG_Y, 10.0f32, QueryFilter3D.water())
+    assert tr_water.hit && tr_water.collider == water_c
+    assert !spawn_decal_from_trace3d(mut decals, tr_water, cw3, 0.5f32, 0.0f32, 2.0f32, .None)
+    let tr_conc = cw3.trace_ray(math.Vec3.new(0.0f32, 5.0f32, 0.0f32), math.Vec3.NEG_Y, 10.0f32, QueryFilter3D.default())
+    assert tr_conc.hit
+    assert spawn_decal_from_trace3d(mut decals, tr_conc, cw3, 0.5f32, 0.0f32, 2.0f32, .None)
+    assert decals.count() == 1u64
+
+    // TransformGraph3D <-> CollisionWorld3D sync + zombie reaping.
+    let graph = TransformGraph3D.with_capacity(8u64)
+    let root = graph.spawn(Transform3D.from_trs(math.Vec3.new(0.0f32, 2.0f32, -8.0f32), math.Quat.from_rotation_y(0.5f32), math.Vec3.ONE))
+    let child = graph.spawn_child(root, Transform3D.from_pos(math.Vec3.new(2.0f32, 0.0f32, 0.0f32)))
+    let _ = graph.update_world_transforms()
+    let nc = cw3.spawn(Collider3DDef.static_sphere(math.Vec3.ZERO, 0.5f32).with_motion(.Kinematic).with_owner_node(child))
+    assert cw3.sync_from_graph3d(graph) == 1u64
+    let .Some(nc_pos) = cw3.position(nc) else { assert false; return }
+    assert nc_pos.x > 1.5f32 && std.f32.abs(nc_pos.y - 2.0f32) < 1e-3f32
+    assert graph.despawn(child)
+    assert cw3.sync_from_graph3d(graph) == 1u64 && !cw3.is_alive(nc)
+
+    // Particles + Cloth3D world synergy zero-alloc burst.
+    let ch_walk = CharacterState3D.at(math.Vec3.new(0.0f32, 0.02f32, 0.0f32))
+    let e3 = ParticleEmitter3D.with_capacity(16u64, 7u64, Emitter3DConfig {
+        origin: math.Vec3.new(0.0f32, 0.25f32, 0.0f32), gravity: math.Vec3.new(0.0f32, -18.0f32, 0.0f32),
+        direction: math.Vec3.NEG_Y, spread_rad: 0.1f32, speed_min: 3.0f32, speed_max: 4.0f32,
+        life_min: 1.0f32, life_max: 1.0f32, size_start: 0.1f32, size_end: 0.05f32,
+        color_start: WHITE, color_end: WHITE, drag: 0.0f32,
+    })
+    let e2 = ParticleEmitter2D.with_capacity(16u64, 9u64, Emitter2DConfig {
+        origin: math.Vec2.new(0.0f32, 8.6f32), gravity: math.Vec2.new(0.0f32, 40.0f32),
+        angle_min: 1.4f32, angle_max: 1.7f32, speed_min: 10.0f32, speed_max: 12.0f32,
+        life_min: 1.0f32, life_max: 1.0f32, size_start: 2.0f32, size_end: 1.0f32,
+        color_start: WHITE, color_end: WHITE, drag: 0.0f32,
+    })
+    let _ = e3.emit_burst(8u32)
+    let _ = e2.emit_burst(8u32)
+    let cloth = Cloth3D.grid(6u32, 6u32, 0.35f32, math.Vec3.new(-0.8f32, 2.2f32, 7.2f32), math.Vec3.X, math.Vec3.Z, 0.001f32, 0.002f32, 0.02f32)
+    let cloth_cfg = ClothConfig3D.default()
+    let (_hc, b3, b2) = m50_synergy_systems_zero_alloc(mut ch_walk, cfg, mut e3, mut e2, mut cloth, cloth_cfg, cw3, cw2)
+    assert b3 > 0u32 && b2 > 0u32
+    let .Some(cp0) = cloth.position(15u64) else { assert false; return }
+    assert cp0.is_finite() && cp0.y >= 0.0f32
+}
+
+test "M50 Ragdoll3D hitscan impulse, mesh collider, NavMesh3D from collision, and TileMap2D spawn" {
+    // 1. Ragdoll3D bind + hitscan trace wakes kinematic ragdoll & applies impulse.
+    let pw = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 32u64, 256u64)
+    let cw = CollisionWorld3D.new(64u64)
+    let rag = Ragdoll3D.spawn_humanoid_preset(mut pw, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0f32, false)
+    let limb_cols: [Collider3DId; 10] = [Collider3DId.NONE; 10]
+    let bound = rag.bind_to_collision_world(pw, mut cw, CollisionFilter.npc(), 0, SurfacePropId.FLESH, mut limb_cols)
+    assert bound == 10u64
+    cw.sync_broadphase()
+    let tr_head = cw.trace_ray(math.Vec3.new(0.0f32, 1.71f32, 3.0f32), math.Vec3.NEG_Z, 6.0f32, QueryFilter3D.shot())
+    assert tr_head.hit && !tr_head.body.is_none()
+    assert rag.apply_trace_impulse(mut pw, tr_head, math.Vec3.NEG_Z, 25.0f32, true)
+    assert rag.is_dynamic
+    let .Some(hv) = pw.velocity(tr_head.body) else { assert false; return }
+    assert hv.z < -1.0f32
+
+    // 2. Mesh3D direct static TriMesh collider import.
+    let cube = gen_mesh_cube(2.0f32, 2.0f32, 2.0f32, WHITE)
+    let (tid, cid) = cw.spawn_mesh_collider(cube, math.Vec3.new(12.0f32, 1.0f32, 0.0f32), math.Quat.IDENTITY, CollisionFilter.world_solid(), SurfacePropId.METAL)
+    assert !tid.is_none() && !cid.is_none()
+    cw.sync_broadphase()
+    let tr_m = cw.trace_ray(math.Vec3.new(12.0f32, 5.0f32, 0.0f32), math.Vec3.NEG_Y, 10.0f32, QueryFilter3D.default())
+    assert tr_m.hit && tr_m.collider == cid
+
+    // 3. NavMesh3D carved directly from CollisionWorld3D obstacles.
+    let nav_cw = CollisionWorld3D.new(32u64)
+    let hf = TerrainField.flat(13u32, 13u32, 1.0f32, math.Vec3.new(-6.0f32, 0.0f32, -6.0f32), 0.0f32)
+    let hfid = nav_cw.register_heightfield(move hf)
+    let hf_col = nav_cw.spawn(Collider3DDef.static_heightfield(math.Vec3.ZERO, hfid))
+    let _ = nav_cw.spawn(Collider3DDef.static_box(math.Vec3.new(0.0f32, 0.5f32, 0.0f32), math.Vec3.new(1.2f32, 1.5f32, 3.2f32)))
+    nav_cw.sync_broadphase()
+    let nav = NavMesh3D.from_collision_terrain(nav_cw, hf_col, 45.0f32, 1u32, QueryFilter3D.default(), 0.25f32)
+    assert nav.poly_count() > 20u64
+    let nf = NavFilter3D.default()
+    let q = NavQuery3D.new(nav.poly_count())
+    let wp: Vec<math.Vec3> = Vec.with_capacity(64u64)
+    let pr = q.find_path_into(nav, math.Vec3.new(-4.0f32, 0.0f32, 0.0f32), math.Vec3.new(4.0f32, 0.0f32, 0.0f32), math.Vec3.splat(2.0f32), nf, mut wp)
+    assert pr.reached && pr.waypoint_count >= 3u32
+
+    // 4. TileMap2D -> CollisionWorld2D direct spawn + ray + PhysicsWorld2D.step_with_collision.
+    let cw2 = CollisionWorld2D.new(16u64)
+    let tm = TileMap2D.new(6u32, 3u32, 2u32, 2u32)
+    for tx in 0..6 { tm.set_solid(tx.to_i32(), 2, true) }
+    let (gid, tcol) = cw2.spawn_tilemap(move tm, math.Vec2.new(-6.0f32, 0.0f32), CollisionFilter.world_solid(), SurfacePropId.CONCRETE)
+    assert !gid.is_none() && !tcol.is_none()
+    cw2.sync_broadphase()
+    let tr2 = cw2.trace_ray(math.Vec2.new(0.0f32, 0.0f32), math.Vec2.Y, 10.0f32, QueryFilter2D.default())
+    assert tr2.hit && tr2.collider == tcol && std.f32.abs(tr2.point.y - 4.0f32) < 0.05f32
+}
+
+test "property: M50 unified 3D collision-physics, mover, particle, and cloth synergy stay finite and bounded" (seed: u64, mut random: std.Tape) {
+    let pw = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 256u64)
+    let cw = CollisionWorld3D.new(32u64)
+    let _ = cw.spawn(Collider3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)).with_surface(SurfacePropId.CONCRETE))
+    let surf_choice = random.pick(3u64)
+    let surf = match surf_choice {
+        0u64 => SurfacePropId.ICE,
+        1u64 => SurfacePropId.RUBBER,
+        _ => SurfacePropId.WOOD,
+    }
+    let bodies: [Body3DId; 4] = [Body3DId.NONE; 4]
+    for i in 0..4u64 {
+        let px = (random.pick(7u64).to_f32() - 3.0f32) * 0.7f32
+        let pz = (random.pick(7u64).to_f32() - 3.0f32) * 0.7f32
+        let py = 0.8f32 + i.to_f32() * 0.9f32
+        let bid = if (i % 2u64) == 0u64 {
+            pw.spawn(Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.0f32))
+        } else {
+            pw.spawn(Body3DDef.sphere(math.Vec3.new(px, py, pz), 0.35f32, 1.0f32))
+        }
+        bodies[i] = bid
+        let _ = cw.spawn_from_body3d(pw, bid, CollisionFilter.prop(), surf)
+    }
+    for _step in 0..24u64 {
+        let _ = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32, 4u32)
+    }
+    for i in 0..4u64 {
+        let .Some(p) = pw.position(bodies[i]) else { assert false; return }
+        assert p.is_finite() && p.y > -0.5f32 && p.y < 12.0f32
+    }
+    let cfg = CharacterConfig3D.default()
+    let wx = random.pick(7u64).to_f32() - 3.0f32
+    let ch = CharacterState3D.at(math.Vec3.new(0.0f32, 0.1f32, 0.0f32))
+    let _ = ch.step_in_world(cfg, CharacterInput3D { wish_vel: math.Vec3.new(wx, 0.0f32, 0.0f32), jump_pressed: (seed & 1u64) != 0u64, jump_held: false }, cw, QueryFilter3D.player_solid(), 1.0f32 / 60.0f32)
+    assert ch.pos.is_finite() && ch.vel.is_finite()
+}

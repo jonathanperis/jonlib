@@ -680,6 +680,21 @@ pub struct SensorEvent3D {
     pub other: Collider3DId
 }
 
+/// Body-vs-world contact emitted by `PhysicsWorld3D.step_with_collision`.
+/// `normal` is a unit vector pointing from `collider` toward the dynamic body.
+@derive(Copy)
+pub struct WorldContact3D {
+    pub body_idx: u32
+    pub body_gen: u32
+    pub collider: Collider3DId
+    pub normal: math.Vec3
+    pub point: math.Vec3
+    pub penetration: f32
+    pub combined_friction: f32
+    pub combined_restitution: f32
+    pub surface: SurfacePropId
+}
+
 // ---------------------------------------------------------------------------
 // Internal Slot & Resource Pool Types
 // ---------------------------------------------------------------------------
@@ -772,11 +787,14 @@ pub struct CollisionWorld3D {
     cur_sensors: Vec<SensorPair3D>
     sensor_events: Vec<SensorEvent3D>
     sensor_truncated: bool
+    world_contacts_scratch: Vec<WorldContact3D>
+    world_solver_scratch: Vec<ContactSolverState3D>
     empty_verts: Vec<math.Vec3>
 }
 
 pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
     let cap = if max_colliders < 16u64 { 16u64 } else { max_colliders }
+    let wc_cap = std.num.min(cap * 4u64, 1024u64)
     let free_list: Vec<u32> = Vec.with_capacity(cap)
     let slots: Vec<ColSlot3D> = Vec.with_capacity(cap)
     let i = cap
@@ -810,6 +828,8 @@ pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
         cur_sensors: Vec.with_capacity(256u64),
         sensor_events: Vec.with_capacity(512u64),
         sensor_truncated: false,
+        world_contacts_scratch: Vec.with_capacity(wc_cap),
+        world_solver_scratch: Vec.filled(wc_cap, empty_solver_state_3d()),
         empty_verts: [],
     }
 }
@@ -835,6 +855,15 @@ pub fn CollisionWorld3D.clear(mut w: CollisionWorld3D) {
     w.cur_sensors.clear()
     w.sensor_events.clear()
     w.sensor_truncated = false
+    w.world_contacts_scratch.clear()
+}
+
+pub fn CollisionWorld3D.world_contact_count(w: view CollisionWorld3D) -> u64 {
+    w.world_contacts_scratch.len()
+}
+
+pub fn CollisionWorld3D.world_contact_at(w: view CollisionWorld3D, idx: u64) -> Option<WorldContact3D> {
+    if idx < w.world_contacts_scratch.len() { .Some(w.world_contacts_scratch[idx]) } else { .None }
 }
 
 // ---------------------------------------------------------------------------

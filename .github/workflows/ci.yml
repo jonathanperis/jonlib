@@ -108,7 +108,8 @@ jobs:
             fletch.collision3d_sap_pair_candidates \
             fletch.collision2d_bvh_ray_candidates \
             fletch.collision2d_bvh_aabb_candidates \
-            fletch.collision2d_sap_pair_candidates; do
+            fletch.collision2d_sap_pair_candidates \
+            fletch.world3d_count_body_contacts; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -256,7 +257,8 @@ jobs:
             fletch.collision3d_sap_pair_candidates \
             fletch.collision2d_bvh_ray_candidates \
             fletch.collision2d_bvh_aabb_candidates \
-            fletch.collision2d_sap_pair_candidates; do
+            fletch.collision2d_sap_pair_candidates \
+            fletch.world3d_count_body_contacts; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -392,7 +394,8 @@ jobs:
             'fletch.collision3d_sap_pair_candidates',
             'fletch.collision2d_bvh_ray_candidates',
             'fletch.collision2d_bvh_aabb_candidates',
-            'fletch.collision2d_sap_pair_candidates'
+            'fletch.collision2d_sap_pair_candidates',
+            'fletch.world3d_count_body_contacts'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)

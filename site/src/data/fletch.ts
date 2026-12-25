@@ -93,17 +93,17 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M48',
+  milestone: 'M50',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
   bmcUrl: 'https://buymeacoffee.com/jonathanperis',
   pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
-  testCount: 199,
-  propertyCount: 54,
-  proofCount: 51,
-  workloadCount: 39,
-  sectionCount: 35,
+  testCount: 203,
+  propertyCount: 55,
+  proofCount: 52,
+  workloadCount: 40,
+  sectionCount: 36,
 } as const;
 
 export const BENCH_TABS: BenchTab[] = [
@@ -198,6 +198,14 @@ export const BENCH_TABS: BenchTab[] = [
         baselineVal: '0.508 ms/step',
         gain: '63.5 µs/rag',
         barPct: 27.1,
+      },
+      {
+        label: 'Unified 3D World (64 × 100)',
+        sub: 'step_with_collision + mover + particles',
+        fletchVal: '28.82 ms',
+        baselineVal: '0.288 ms/frame',
+        gain: '10,057 wc',
+        barPct: 15.4,
       },
     ],
   },
@@ -438,6 +446,7 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.collision2d_bvh_ray_candidates', module: 'collision2d.blood', proved: 16, category: 'Cloth & Spatial', note: '2D static BVH ray candidate scan' },
   { fn: 'fletch.collision2d_bvh_aabb_candidates', module: 'collision2d.blood', proved: 16, category: 'Cloth & Spatial', note: '2D static BVH AABB candidate scan' },
   { fn: 'fletch.collision2d_sap_pair_candidates', module: 'collision2d.blood', proved: 9, category: 'Cloth & Spatial', note: '2D dynamic SAP overlap pair scan' },
+  { fn: 'fletch.world3d_count_body_contacts', module: 'world_synergy.blood', proved: 15, category: 'Physics', note: 'body-body + body-world contact count' },
 ];
 
 export const PROOF_SAMPLE = {
@@ -447,7 +456,7 @@ export const PROOF_SAMPLE = {
 43 proved, 0 checked (100.0% loop-proved)
 
 # CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
-grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 51 / 51 kernels pass`,
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 52 / 52 kernels pass`,
 } as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -556,5 +565,5 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '51/51 proved kernels, 54 std.Tape properties, 8/8 ASan suites, and full M48 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '52/52 proved kernels, 55 std.Tape properties, 8/8 ASan suites, and full M50 benchmarks.' },
 ];

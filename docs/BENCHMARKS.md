@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A/M45/M46/M47/M48** — #35 `collision2d_mixed_trace_2000`, `physics2d_512x100` & `physics3d_256x100` parity re-checks, Wasm32, and `51/51` proofs measured at **M48**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A–M50** — #36 `world_synergy_3d_64x100`, Wasm32 re-check, and **`52/52`** proofs measured at **M50**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -64,6 +64,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `Cloth3D` (XPBD step + double-sided mesh) | 16×16 cloth patch (`256` particles, `1,378` constraints, wind + sphere collider + friction snapshot) × 100 frames + `build_mesh_into` | **47.925 ms** | **`0.479 ms` / frame** (`512` double-sided verts, `900` tris, `sink=526`; `cloth_xpbd_predict` `10/0` + `cloth_xpbd_solve_constraints` `5/0` + `cloth_solve_one_constraint` `6/0` proved) |
 | `CollisionWorld3D` (`trace_ray`/`trace_hull`/mover) | 256 rotated static + 32 dynamic colliders (`2,000` distinct multi-angle rays BVH vs brute + `500` distinct capsule `trace_hull` + `200` `move_and_slide_capsule`, warmed, parity asserted) | **1.971 ms** | **11.10× speedup** vs. brute `21.879 ms` (`655/655` exact hit parity; `hull500=3.043 ms (372/500)` — **`58.08×` faster** than M47 `176.747 ms` via exact `f64` GJK-Raycast, `mover200=1.519 ms` = `7.60 µs`/step, `sink=4,013`; `collision3d_bvh_ray_candidates` `16/0`, `collision3d_bvh_aabb_candidates` `16/0`, `collision3d_sap_pair_candidates` `9/0` proved) |
 | `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` distinct multi-angle rays hitting `TileGrid2D` BVH vs brute + `500` distinct `trace_hull` + `500` `move_and_slide`, warmed, parity asserted) | **1.201 ms** | **28.02× speedup** vs. brute `33.653 ms` (`902/902` exact hit parity; `hull500=0.615 ms (482/500)`, `mover500=0.711 ms` = `1.42 µs`/step, `sink=6,377`; `collision2d_bvh_ray_candidates` `16/0`, `collision2d_bvh_aabb_candidates` `16/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
+| `world_synergy_3d_64x100` (M50 unified world) | 64 mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/pillars/ramp/heightfield/trigger) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` × 100 (20-step warmup) | **28.818 ms** | **`0.288 ms` / frame** (`body_c=40`, `world_c=10,057`, `sensor_ev=0`, `sink=1,008`; `world3d_count_body_contacts` `15/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
@@ -77,7 +78,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M48 (**`51/51` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M50 (**`52/52` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -134,6 +135,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.collision2d_bvh_ray_candidates` | **`100.0%` loop-proved** *(M49B)* | `16 proved, 0 checked` |
 | `fletch.collision2d_bvh_aabb_candidates` | **`100.0%` loop-proved** *(M49B)* | `16 proved, 0 checked` |
 | `fletch.collision2d_sap_pair_candidates` | **`100.0%` loop-proved** *(M49B)* | `9 proved, 0 checked` |
+| `fletch.world3d_count_body_contacts` | **`100.0%` loop-proved** *(M50)* | `15 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -220,4 +222,5 @@ blood profile fletch.collision3d_sap_pair_candidates --prove
 blood profile fletch.collision2d_bvh_ray_candidates --prove
 blood profile fletch.collision2d_bvh_aabb_candidates --prove
 blood profile fletch.collision2d_sap_pair_candidates --prove
+blood profile fletch.world3d_count_body_contacts --prove
 ```

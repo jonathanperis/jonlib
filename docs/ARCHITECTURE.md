@@ -67,8 +67,14 @@ pkg/
     tween.blood      # 27 easing curves, typed tweens, sub-stepped springs, Bezier & Catmull-Rom splines
     tilemap.blood    # camera-culled TileMap2D, swept move_and_slide, and zero-alloc generation-stamped GridAStar
     physics2d.blood  # zero-alloc fixed-capacity 2D rigid-body impulse physics (Circle/Box, sensors, layers, raycast, debug_draw)
+    physics3d.blood  # zero-alloc 3D rigid-body physics (Sphere/OBB/Capsule/ConvexHull, SAP, joints, heightfield tumbling)
+    gjk3d.blood      # ConvexHull3D Quickhull, exact f64 GJK+EPA, GJK-Raycast, and analytical capsule contacts
+    collision_common.blood # Source-inspired SurfacePropTable, SURF_*, CONTENTS_*/MASK_*, CGROUP_*, CollisionFilter
+    collision3d.blood # unified 7-shape 3D collision world (BVH+SAP, sensors, traces, mover, service Collision3D)
+    collision2d.blood # unified 6-shape 2D collision world (Chain2D, TileGrid2D, bump mover, service Collision2D, Physics2D)
+    world_synergy.blood # Physics3D.step_with_collision, Graph3D sync, Character3D, decals, particles, cloth, ragdoll, nav3d, tilemap
     nav3d.blood    # pure-Blood 3D convex NavMesh, area masks, zero-alloc A* + SSFA funnel, raycast, surface slide
-    cloth.blood    # pure-Blood XPBD 3D cloth & rope (stretch/shear/bend, aero wind, 4 colliders + terrain drape)
+    cloth.blood    # pure-Blood XPBD 3D cloth & rope (stretch/shear/bend, aero wind, 4 colliders + terrain drape + world step)
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader (PBR maps, morph targets, weights)
     anim.blood       # glTF 2.0 skeletal animation, TRS/weights sampling, zero-alloc skinning & morph blending
     software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software

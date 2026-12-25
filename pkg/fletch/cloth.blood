@@ -872,6 +872,79 @@ pub fn Cloth3D.step_with_terrain(
     cloth_step_inner(mut c, dt, config, colliders, .Some(terrain))
 }
 
+/// Returns the tight world-space bounding box of all finite cloth particles (`.None` if empty).
+pub fn Cloth3D.aabb(c: view Cloth3D) -> Option<math.Aabb> {
+    let pn = c.pos.len()
+    if pn == 0u64 { return .None }
+    let found = false
+    let mn = math.Vec3.ZERO
+    let mx = math.Vec3.ZERO
+    for i in 0..pn {
+        let p = c.pos[i]
+        if !p.is_finite() { continue }
+        if !found {
+            mn = p
+            mx = p
+            found = true
+        } else {
+            if p.x < mn.x { mn.x = p.x }
+            if p.y < mn.y { mn.y = p.y }
+            if p.z < mn.z { mn.z = p.z }
+            if p.x > mx.x { mx.x = p.x }
+            if p.y > mx.y { mx.y = p.y }
+            if p.z > mx.z { mx.z = p.z }
+        }
+    }
+    if found { .Some(math.Aabb.new(mn, mx)) } else { .None }
+}
+
+/// Projects unpinned cloth particles against complex/rotated colliders in `CollisionWorld3D`
+/// using `point_project` (zero heap allocations).
+pub fn Cloth3D.project_world_contacts(
+    mut c: Cloth3D,
+    cw: view CollisionWorld3D,
+    qf: QueryFilter3D,
+    particle_radius: f32,
+    friction: f32,
+) {
+    let pn = c.pos.len()
+    if pn == 0u64 { return }
+    let p_rad = if std.f32.is_finite(particle_radius) && particle_radius >= 0.0f32 {
+        std.f32.min(particle_radius, 10.0f32)
+    } else {
+        0.02f32
+    }
+    let fric = if std.f32.is_finite(friction) { std.f32.clamp(friction, 0.0f32, 1.0f32) } else { 0.35f32 }
+    let keep_t = 1.0f32 - fric
+    for i in 0..pn {
+        if c.inv_mass[i] <= 0.0f32 || !c.pos[i].is_finite() { continue }
+        let pr = cw.point_project(c.pos[i], qf)
+        if !pr.hit || !pr.point.is_finite() || !pr.normal.is_finite() { continue }
+        let nls = pr.normal.length_sq()
+        if !std.f32.is_finite(nls) || nls <= 1e-8f32 { continue }
+        let n = pr.normal.scale(1.0f32 / std.f32.sqrt(nls))
+        let need_push = if pr.inside {
+            true
+        } else {
+            let dvec = c.pos[i].sub(pr.point)
+            pr.distance < p_rad && dvec.dot(n) >= -1e-4f32
+        }
+        if !need_push { continue }
+        let target = pr.point.add(n.scale(p_rad))
+        if !target.is_finite() { continue }
+        c.pos[i] = target
+        let v = c.vel[i]
+        if v.is_finite() {
+            let vn = v.dot(n)
+            let v_out = if vn < 0.0f32 { v.sub(n.scale(vn)) } else { v }
+            let vt_n = v_out.dot(n)
+            let vt = v_out.sub(n.scale(vt_n))
+            let nv = n.scale(vt_n).add(vt.scale(keep_t))
+            if nv.is_finite() { c.vel[i] = nv }
+        }
+    }
+}
+
 /// Rebuilds an indexed `Mesh3D` from the current cloth state with smooth vertex normals.
 /// Strictly zero heap allocations when `out.vertices` and `out.indices` already hold capacity.
 pub fn Cloth3D.build_mesh_into(mut c: Cloth3D, color: Rgba, double_sided: bool, mut out: Mesh3D) {

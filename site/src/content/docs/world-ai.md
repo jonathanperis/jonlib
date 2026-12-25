@@ -32,7 +32,7 @@ Fletch provides complete spatial indexing, terrain authoring, and 2D/3D AI navig
 
 Zero-alloc convex polygon navigation mesh supporting up to 6-vertex polygons, 32 area cost tags, and smooth string-pulled paths:
 
-- **Builders:** `from_triangles`, `from_mesh`, `from_terrain`, and `from_terrain_with_obstacles` with slope filtering, 13-axis `f64` SAT obstacle tests, bbox-shifted 14-cell `O(N log N)` union-find vertex welding, duplicate-triangle deduplication, global max-dot manifold half-edge adjacency linking, and convex quad merging.
+- **Builders:** `from_triangles`, `from_mesh`, `from_terrain`, `from_terrain_with_obstacles`, and `from_collision_terrain` (M50 — builds directly from a `CollisionWorld3D` heightfield and carves around overlapping static obstacle colliders) with slope filtering, 13-axis `f64` SAT obstacle tests, bbox-shifted 14-cell `O(N log N)` union-find vertex welding, duplicate-triangle deduplication, global max-dot manifold half-edge adjacency linking, and convex quad merging.
 - **Bounds Kernel:** `nav3d_compute_poly_bounds` (`11/0` proved).
 - **Pathfinding:** `find_nearest_poly` (Ericson §5.1.5 closest-on-poly) + reusable `NavQuery3D.find_path_into` (indexed binary min-heap, portal-midpoint A* weights, generational stamps, triangle-fan-safe SSFA funnel string-pulling with 3D ridge points). Strictly zero heap allocations once sized.
 - **Queries & Debug:** `nav3d_raycast` (2.5D Cyrus-Beck min-`t` polygon walking with monotonicity/cycle guards), `nav3d_move_along_surface` (`f64` inward-biased boundary sliding), and `NavMesh3D.debug_draw`.
