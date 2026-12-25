@@ -94,7 +94,10 @@ jobs:
             fletch.solve_single_joint_vel \
             fletch.project_single_joint_pos \
             fletch.blend_skeleton_poses_into \
-            fletch.lod_accumulate_quadrics; do
+            fletch.lod_accumulate_quadrics \
+            fletch.nav3d_compute_poly_bounds \
+            fletch.cloth_xpbd_predict \
+            fletch.cloth_xpbd_solve_constraints; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -228,7 +231,10 @@ jobs:
             fletch.solve_single_joint_vel \
             fletch.project_single_joint_pos \
             fletch.blend_skeleton_poses_into \
-            fletch.lod_accumulate_quadrics; do
+            fletch.lod_accumulate_quadrics \
+            fletch.nav3d_compute_poly_bounds \
+            fletch.cloth_xpbd_predict \
+            fletch.cloth_xpbd_solve_constraints; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -350,7 +356,10 @@ jobs:
             'fletch.solve_single_joint_vel',
             'fletch.project_single_joint_pos',
             'fletch.blend_skeleton_poses_into',
-            'fletch.lod_accumulate_quadrics'
+            'fletch.lod_accumulate_quadrics',
+            'fletch.nav3d_compute_poly_bounds',
+            'fletch.cloth_xpbd_predict',
+            'fletch.cloth_xpbd_solve_constraints'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)

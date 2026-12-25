@@ -1,0 +1,1459 @@
+namespace fletch
+
+pub const NAV3D_NONE: u32 = 4294967295u32
+pub const NAV3D_MAX_POLY_VERTS: u64 = 6u64
+pub const NAV3D_MAX_AREAS: u32 = 32u32
+pub const NAV3D_MAX_POLYS: u64 = 65536u64
+
+/// Convex navigation polygon (up to 6 vertices, CCW from above with `+Y` normal).
+/// Stored without `@derive(Copy)` (>64 bytes); borrow via `view NavPoly3D`.
+pub struct NavPoly3D {
+    pub vert_count: u8
+    pub area: u8
+    pub verts: [u32; 6]
+    pub neighbors: [u32; 6]
+    pub center: math.Vec3
+    pub normal: math.Vec3
+    pub aabb_min: math.Vec3
+    pub aabb_max: math.Vec3
+}
+
+pub fn NavPoly3D.empty() -> NavPoly3D {
+    NavPoly3D {
+        vert_count: 0u8,
+        area: 0u8,
+        verts: [0u32; 6],
+        neighbors: [NAV3D_NONE; 6],
+        center: math.Vec3.ZERO,
+        normal: math.Vec3.Y,
+        aabb_min: math.Vec3.ZERO,
+        aabb_max: math.Vec3.ZERO,
+    }
+}
+
+/// Point anchored to a polygon index inside a `NavMesh3D`.
+@derive(Copy, Eq)
+pub struct NavPoint3D {
+    pub poly: u32
+    pub pos: math.Vec3
+}
+
+pub const NavPoint3D.NONE: NavPoint3D = NavPoint3D {
+    poly: NAV3D_NONE,
+    pos: math.Vec3.ZERO,
+}
+
+pub fn NavPoint3D.is_valid(p: NavPoint3D) -> bool {
+    p.poly != NAV3D_NONE && p.pos.is_finite()
+}
+
+/// Summary returned by `NavQuery3D.find_path_into`.
+@derive(Copy, Eq)
+pub struct NavPathResult {
+    pub reached: bool
+    pub partial: bool
+    pub waypoint_count: u32
+    pub poly_count: u32
+    pub total_cost: f32
+}
+
+pub const NavPathResult.EMPTY: NavPathResult = NavPathResult {
+    reached: false,
+    partial: false,
+    waypoint_count: 0u32,
+    poly_count: 0u32,
+    total_cost: 0.0f32,
+}
+
+/// Result of a 2.5D polygon-walking raycast across `NavMesh3D` boundaries.
+@derive(Copy, Eq)
+pub struct NavRaycastHit3D {
+    pub hit: bool
+    pub t: f32
+    pub pos: math.Vec3
+    pub normal: math.Vec3
+    pub end_poly: u32
+}
+
+pub const NavRaycastHit3D.MISS: NavRaycastHit3D = NavRaycastHit3D {
+    hit: false,
+    t: 1.0f32,
+    pos: math.Vec3.ZERO,
+    normal: math.Vec3.Y,
+    end_poly: NAV3D_NONE,
+}
+
+/// Area include mask and per-area traversal cost multipliers.
+/// Stored without `@derive(Copy)` (>64 bytes); borrow via `view NavFilter3D`.
+pub struct NavFilter3D {
+    pub include_mask: u32
+    pub area_costs: [f32; 32]
+}
+
+pub fn NavFilter3D.default() -> NavFilter3D {
+    NavFilter3D {
+        include_mask: 4294967295u32,
+        area_costs: [1.0f32; 32],
+    }
+}
+
+pub fn NavFilter3D.with_cost(mut f: NavFilter3D, area: u8, cost: f32) {
+    let a = area.to_u32()
+    if a >= NAV3D_MAX_AREAS { return }
+    let c = if std.f32.is_finite(cost) && cost >= 0.01f32 { cost } else { 0.01f32 }
+    f.area_costs[a.to_u64()] = c
+}
+
+pub fn NavFilter3D.allows(f: view NavFilter3D, area: u8) -> bool {
+    let a = area.to_u32()
+    if a >= NAV3D_MAX_AREAS { return false }
+    (f.include_mask & (1u32 << a)) != 0u32
+}
+
+pub fn NavFilter3D.cost(f: view NavFilter3D, area: u8) -> f32 {
+    let a = area.to_u32()
+    if a >= NAV3D_MAX_AREAS { return 1.0f32 }
+    let raw = f.area_costs[a.to_u64()]
+    if std.f32.is_finite(raw) && raw >= 0.01f32 { raw } else { 0.01f32 }
+}
+
+priv fn nav3d_min_allowed_cost(f: view NavFilter3D) -> f32 {
+    let best = 0.0f32
+    let found = false
+    for a in 0..NAV3D_MAX_AREAS {
+        if (f.include_mask & (1u32 << a)) != 0u32 {
+            let raw = f.area_costs[a.to_u64()]
+            let c = if std.f32.is_finite(raw) && raw >= 0.01f32 { raw } else { 0.01f32 }
+            if !found || c < best {
+                best = c
+                found = true
+            }
+        }
+    }
+    if found { best } else { 1.0f32 }
+}
+
+/// Pure-Blood 3D convex navigation mesh with area masks, zero-alloc A*, and funnel smoothing.
+pub struct NavMesh3D {
+    priv vertices: Vec<math.Vec3>
+    priv polys: Vec<NavPoly3D>
+    priv bounds_min: math.Vec3
+    priv bounds_max: math.Vec3
+}
+
+pub fn NavMesh3D.empty() -> NavMesh3D {
+    NavMesh3D {
+        vertices: [],
+        polys: [],
+        bounds_min: math.Vec3.ZERO,
+        bounds_max: math.Vec3.ZERO,
+    }
+}
+
+pub fn NavMesh3D.vertex_count(nav: view NavMesh3D) -> u64 { nav.vertices.len() }
+pub fn NavMesh3D.poly_count(nav: view NavMesh3D) -> u64 { nav.polys.len() }
+pub fn NavMesh3D.is_empty(nav: view NavMesh3D) -> bool { nav.polys.len() == 0u64 }
+
+pub fn NavMesh3D.bounds(nav: view NavMesh3D) -> math.Aabb {
+    if nav.polys.len() == 0u64 { return math.Aabb.EMPTY }
+    math.Aabb.new(nav.bounds_min, nav.bounds_max)
+}
+
+pub fn NavMesh3D.vertex(nav: view NavMesh3D, idx: u32) -> Option<math.Vec3> {
+    let iu = idx.to_u64()
+    if iu < nav.vertices.len() { .Some(nav.vertices[iu]) } else { .None }
+}
+
+pub fn NavMesh3D.poly(nav: view NavMesh3D, idx: u32) -> Option<view NavPoly3D> {
+    let iu = idx.to_u64()
+    if iu < nav.polys.len() { .Some(nav.polys[iu]) } else { .None }
+}
+
+pub fn NavMesh3D.set_poly_area(mut nav: NavMesh3D, poly_idx: u32, area: u8) -> bool {
+    let iu = poly_idx.to_u64()
+    if iu >= nav.polys.len() || area.to_u32() >= NAV3D_MAX_AREAS { return false }
+    nav.polys[iu].area = area
+    true
+}
+
+/// Computes polygon centers and tight AABBs in place (`100.0%` loop-proved kernel, `0 checked`).
+pub fn nav3d_compute_poly_bounds(vertices: [math.Vec3], mut polys: [NavPoly3D]) -> u64 {
+    let v_len = vertices.len()
+    let p_len = polys.len()
+    let processed = 0u64
+    for i in 0..p_len {
+        let vc_raw = polys[i].vert_count.to_u64()
+        let vc = if vc_raw < NAV3D_MAX_POLY_VERTS { vc_raw } else { NAV3D_MAX_POLY_VERTS }
+        let valid_n = 0u64
+        let sx = 0.0f32
+        let sy = 0.0f32
+        let sz = 0.0f32
+        let mn = math.Vec3.ZERO
+        let mx = math.Vec3.ZERO
+        for k in 0..vc {
+            let vi = polys[i].verts[k].to_u64()
+            if vi < v_len {
+                let p = vertices[vi]
+                if valid_n == 0u64 {
+                    mn = p
+                    mx = p
+                } else {
+                    if p.x < mn.x { mn.x = p.x }
+                    if p.y < mn.y { mn.y = p.y }
+                    if p.z < mn.z { mn.z = p.z }
+                    if p.x > mx.x { mx.x = p.x }
+                    if p.y > mx.y { mx.y = p.y }
+                    if p.z > mx.z { mx.z = p.z }
+                }
+                sx = sx + p.x
+                sy = sy + p.y
+                sz = sz + p.z
+                valid_n = valid_n + 1u64
+            }
+        }
+        if valid_n > 0u64 {
+            let inv = 1.0f32 / valid_n.to_f32()
+            polys[i].center = math.Vec3.new(sx * inv, sy * inv, sz * inv)
+            polys[i].aabb_min = mn
+            polys[i].aabb_max = mx
+            processed = processed + 1u64
+        }
+    }
+    processed
+}
+
+// ============================================================================
+// Internal geometry, welding, and half-edge adjacency (zero-alloc O(n log n))
+// ============================================================================
+
+@derive(Copy, Eq)
+priv struct NavWeldKey {
+    cx: i64
+    cy: i64
+    cz: i64
+    orig_idx: u32
+}
+
+priv fn nav_weld_less(a: NavWeldKey, b: NavWeldKey) -> bool {
+    if a.cx != b.cx { return a.cx < b.cx }
+    if a.cy != b.cy { return a.cy < b.cy }
+    if a.cz != b.cz { return a.cz < b.cz }
+    a.orig_idx < b.orig_idx
+}
+
+priv fn heapsort_nav_weld(mut arr: [NavWeldKey]) {
+    let n = arr.len()
+    if n < 2u64 { return }
+    let start = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        let root = start
+        while true {
+            let child = root * 2u64 + 1u64
+            if child >= n { break }
+            let swap_i = if child + 1u64 < n && nav_weld_less(arr[child], arr[child + 1u64]) { child + 1u64 } else { child }
+            if !nav_weld_less(arr[root], arr[swap_i]) { break }
+            let tmp = arr[root]; arr[root] = arr[swap_i]; arr[swap_i] = tmp
+            root = swap_i
+        }
+    }
+    let end = n - 1u64
+    while end > 0u64 {
+        let tmp = arr[0u64]; arr[0u64] = arr[end]; arr[end] = tmp
+        let root = 0u64
+        while true {
+            let child = root * 2u64 + 1u64
+            if child >= end { break }
+            let swap_i = if child + 1u64 < end && nav_weld_less(arr[child], arr[child + 1u64]) { child + 1u64 } else { child }
+            if !nav_weld_less(arr[root], arr[swap_i]) { break }
+            let t2 = arr[root]; arr[root] = arr[swap_i]; arr[swap_i] = t2
+            root = swap_i
+        }
+        end = end - 1u64
+    }
+}
+
+@derive(Copy, Eq)
+priv struct NavHalfEdge {
+    u0: u32
+    u1: u32
+    poly: u32
+    edge: u8
+    dir: u8
+}
+
+priv fn nav_he_less(a: NavHalfEdge, b: NavHalfEdge) -> bool {
+    if a.u0 != b.u0 { return a.u0 < b.u0 }
+    if a.u1 != b.u1 { return a.u1 < b.u1 }
+    if a.dir != b.dir { return a.dir < b.dir }
+    if a.poly != b.poly { return a.poly < b.poly }
+    a.edge < b.edge
+}
+
+priv fn heapsort_nav_he(mut arr: [NavHalfEdge]) {
+    let n = arr.len()
+    if n < 2u64 { return }
+    let start = n / 2u64
+    while start > 0u64 {
+        start = start - 1u64
+        let root = start
+        while true {
+            let child = root * 2u64 + 1u64
+            if child >= n { break }
+            let swap_i = if child + 1u64 < n && nav_he_less(arr[child], arr[child + 1u64]) { child + 1u64 } else { child }
+            if !nav_he_less(arr[root], arr[swap_i]) { break }
+            let tmp = arr[root]; arr[root] = arr[swap_i]; arr[swap_i] = tmp
+            root = swap_i
+        }
+    }
+    let end = n - 1u64
+    while end > 0u64 {
+        let tmp = arr[0u64]; arr[0u64] = arr[end]; arr[end] = tmp
+        let root = 0u64
+        while true {
+            let child = root * 2u64 + 1u64
+            if child >= end { break }
+            let swap_i = if child + 1u64 < end && nav_he_less(arr[child], arr[child + 1u64]) { child + 1u64 } else { child }
+            if !nav_he_less(arr[root], arr[swap_i]) { break }
+            let t2 = arr[root]; arr[root] = arr[swap_i]; arr[swap_i] = t2
+            root = swap_i
+        }
+        end = end - 1u64
+    }
+}
+
+priv fn nav3d_tri_normal_f64(p0: math.Vec3, p1: math.Vec3, p2: math.Vec3) -> Option<math.Vec3> {
+    if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() { return .None }
+    let e1x = p1.x.to_f64() - p0.x.to_f64()
+    let e1y = p1.y.to_f64() - p0.y.to_f64()
+    let e1z = p1.z.to_f64() - p0.z.to_f64()
+    let e2x = p2.x.to_f64() - p0.x.to_f64()
+    let e2y = p2.y.to_f64() - p0.y.to_f64()
+    let e2z = p2.z.to_f64() - p0.z.to_f64()
+    let e1_sq = e1x * e1x + e1y * e1y + e1z * e1z
+    let e2_sq = e2x * e2x + e2y * e2y + e2z * e2z
+    if !std.f64.is_finite(e1_sq) || !std.f64.is_finite(e2_sq) || e1_sq <= 0.0 || e2_sq <= 0.0 {
+        return .None
+    }
+    let nx = e1y * e2z - e1z * e2y
+    let ny = e1z * e2x - e1x * e2z
+    let nz = e1x * e2y - e1y * e2x
+    let n_sq = nx * nx + ny * ny + nz * nz
+    if !std.f64.is_finite(n_sq) || n_sq <= (e1_sq * e2_sq) * 1e-12 {
+        return .None
+    }
+    let inv = 1.0 / std.f64.sqrt(n_sq)
+    let n = math.Vec3.new((nx * inv).to_f32(), (ny * inv).to_f32(), (nz * inv).to_f32())
+    if n.is_finite() { .Some(n) } else { .None }
+}
+
+priv fn nav3d_quantize(v: f64, origin: f64, inv_eps: f64) -> i64 {
+    let q = std.f64.floor((v - origin) * inv_eps)
+    if !std.f64.is_finite(q) { return 0i64 }
+    let clamped = std.f64.clamp(q, -1000000000.0, 1000000000.0)
+    clamped.to_i64()
+}
+
+priv fn nav3d_weld_vertices(vertices: [math.Vec3], referenced: [bool], eps: f32) -> (Vec<math.Vec3>, Vec<u32>) {
+    let vn = vertices.len()
+    let remap: Vec<u32> = Vec.filled(vn, NAV3D_NONE)
+    let min_x = 0.0; let min_y = 0.0; let min_z = 0.0
+    let have_min = false
+    for i in 0..vn {
+        if i < referenced.len() && referenced[i] && vertices[i].is_finite() {
+            let p = vertices[i]
+            if !have_min {
+                min_x = p.x.to_f64(); min_y = p.y.to_f64(); min_z = p.z.to_f64()
+                have_min = true
+            } else {
+                if p.x.to_f64() < min_x { min_x = p.x.to_f64() }
+                if p.y.to_f64() < min_y { min_y = p.y.to_f64() }
+                if p.z.to_f64() < min_z { min_z = p.z.to_f64() }
+            }
+        }
+    }
+    if !have_min { return ([], remap) }
+    let safe_eps = if std.f32.is_finite(eps) && eps > 1e-6f32 { eps.to_f64() } else { 1e-4 }
+    let inv_eps = 1.0 / safe_eps
+    let eps_sq = safe_eps * safe_eps
+    let keys: Vec<NavWeldKey> = Vec.with_capacity(vn)
+    for i in 0..vn {
+        if i < referenced.len() && referenced[i] && vertices[i].is_finite() {
+            let p = vertices[i]
+            keys.push(NavWeldKey {
+                cx: nav3d_quantize(p.x.to_f64(), min_x, inv_eps),
+                cy: nav3d_quantize(p.y.to_f64(), min_y, inv_eps),
+                cz: nav3d_quantize(p.z.to_f64(), min_z, inv_eps),
+                orig_idx: i.to_u32(),
+            })
+        }
+    }
+    heapsort_nav_weld(mut keys)
+    let out_verts: Vec<math.Vec3> = Vec.with_capacity(keys.len())
+    let kn = keys.len()
+    // Union-find parent over sorted key indices so 13-neighbor boundary checks merge cleanly.
+    let parent: Vec<u32> = Vec.with_capacity(kn)
+    for i in 0..kn { parent.push(i.to_u32()) }
+    for i in 0..kn {
+        let ki = keys[i]
+        let pi = vertices[ki.orig_idx.to_u64()]
+        let j = i + 1u64
+        while j < kn {
+            let kj = keys[j]
+            if kj.cx > ki.cx + 1i64 { break }
+            let dcx = kj.cx - ki.cx
+            let dcy = kj.cy - ki.cy
+            let dcz = kj.cz - ki.cz
+            if (dcx == 0i64 || dcx == 1i64) && dcy >= -1i64 && dcy <= 1i64 && dcz >= -1i64 && dcz <= 1i64 {
+                let pj = vertices[kj.orig_idx.to_u64()]
+                let dx = pj.x.to_f64() - pi.x.to_f64()
+                let dy = pj.y.to_f64() - pi.y.to_f64()
+                let dz = pj.z.to_f64() - pi.z.to_f64()
+                if dx * dx + dy * dy + dz * dz <= eps_sq {
+                    let ra = i.to_u32()
+                    while parent[ra.to_u64()] != ra {
+                        let pr = parent[ra.to_u64()]
+                        parent[ra.to_u64()] = parent[pr.to_u64()]
+                        ra = pr
+                    }
+                    let rb = j.to_u32()
+                    while parent[rb.to_u64()] != rb {
+                        let pr = parent[rb.to_u64()]
+                        parent[rb.to_u64()] = parent[pr.to_u64()]
+                        rb = pr
+                    }
+                    if ra != rb {
+                        if ra < rb { parent[rb.to_u64()] = ra } else { parent[ra.to_u64()] = rb }
+                    }
+                }
+            }
+            j = j + 1u64
+        }
+    }
+    let root_to_out: Vec<u32> = Vec.filled(kn, NAV3D_NONE)
+    for i in 0..kn {
+        let r = i.to_u32()
+        while parent[r.to_u64()] != r { r = parent[r.to_u64()] }
+        parent[i] = r
+        let oid = root_to_out[r.to_u64()]
+        if oid == NAV3D_NONE {
+            oid = out_verts.len().to_u32()
+            out_verts.push(vertices[keys[i].orig_idx.to_u64()])
+            root_to_out[r.to_u64()] = oid
+        }
+        remap[keys[i].orig_idx.to_u64()] = oid
+    }
+    (out_verts, remap)
+}
+
+priv fn nav3d_link_adjacency(mut polys: Vec<NavPoly3D>) {
+    let pn = polys.len()
+    let he_cap = pn * 6u64
+    let hes: Vec<NavHalfEdge> = Vec.with_capacity(he_cap)
+    for pi in 0..pn {
+        let vc = std.num.min(polys[pi].vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+        if vc < 3u64 { continue }
+        for ei in 0..vc {
+            let v0 = polys[pi].verts[ei]
+            let v1 = polys[pi].verts[(ei + 1u64) % vc]
+            if v0 == v1 { continue }
+            if v0 < v1 {
+                hes.push(NavHalfEdge { u0: v0, u1: v1, poly: pi.to_u32(), edge: ei.to_u8(), dir: 0u8 })
+            } else {
+                hes.push(NavHalfEdge { u0: v1, u1: v0, poly: pi.to_u32(), edge: ei.to_u8(), dir: 1u8 })
+            }
+        }
+    }
+    heapsort_nav_he(mut hes)
+    let hn = hes.len()
+    let i = 0u64
+    while i < hn {
+        let u0 = hes[i].u0
+        let u1 = hes[i].u1
+        let j = i + 1u64
+        while j < hn && hes[j].u0 == u0 && hes[j].u1 == u1 {
+            j = j + 1u64
+        }
+        // Match opposite directed half-edges (dir 0 <-> dir 1), picking best-aligned normal.
+        for a in i..j {
+            let ha = hes[a]
+            if polys[ha.poly.to_u64()].neighbors[ha.edge.to_u64()] != NAV3D_NONE { continue }
+            let best_b = j
+            let best_dot = -2.0f32
+            let na = polys[ha.poly.to_u64()].normal
+            for b in i..j {
+                let hb = hes[b]
+                if hb.poly == ha.poly || hb.dir == ha.dir { continue }
+                if polys[hb.poly.to_u64()].neighbors[hb.edge.to_u64()] != NAV3D_NONE { continue }
+                let d = na.dot(polys[hb.poly.to_u64()].normal)
+                if d > best_dot {
+                    best_dot = d
+                    best_b = b
+                }
+            }
+            if best_b < j {
+                let hb = hes[best_b]
+                polys[ha.poly.to_u64()].neighbors[ha.edge.to_u64()] = hb.poly
+                polys[hb.poly.to_u64()].neighbors[hb.edge.to_u64()] = ha.poly
+            }
+        }
+        i = j
+    }
+}
+
+priv fn nav3d_finalize(move vertices: Vec<math.Vec3>, move polys: Vec<NavPoly3D>) -> NavMesh3D {
+    let _ = nav3d_compute_poly_bounds(vertices, mut polys)
+    let bmin = math.Vec3.ZERO
+    let bmax = math.Vec3.ZERO
+    if polys.len() > 0u64 {
+        bmin = polys[0u64].aabb_min
+        bmax = polys[0u64].aabb_max
+        for i in 1..polys.len() {
+            let mn = polys[i].aabb_min
+            let mx = polys[i].aabb_max
+            if mn.x < bmin.x { bmin.x = mn.x }
+            if mn.y < bmin.y { bmin.y = mn.y }
+            if mn.z < bmin.z { bmin.z = mn.z }
+            if mx.x > bmax.x { bmax.x = mx.x }
+            if mx.y > bmax.y { bmax.y = mx.y }
+            if mx.z > bmax.z { bmax.z = mx.z }
+        }
+    }
+    NavMesh3D {
+        vertices,
+        polys,
+        bounds_min: bmin,
+        bounds_max: bmax,
+    }
+}
+
+/// Builds a walkable `NavMesh3D` from arbitrary indexed triangles with slope filtering,
+/// bbox-shifted vertex welding, and manifold half-edge adjacency linking.
+pub fn NavMesh3D.from_triangles(
+    vertices: [math.Vec3],
+    indices: [u32],
+    max_slope_deg: f32,
+    weld_eps: f32,
+) -> NavMesh3D {
+    let vn = vertices.len()
+    let tri_n = indices.len() / 3u64
+    if vn == 0u64 || tri_n == 0u64 { return NavMesh3D.empty() }
+    let slope = if std.f32.is_finite(max_slope_deg) { std.f32.clamp(max_slope_deg, 1.0f32, 89.0f32) } else { 45.0f32 }
+    let min_ny = std.f32.cos(slope * DEG_TO_RAD)
+
+    let kept_tris: Vec<u32> = Vec.with_capacity(std.num.min(tri_n, NAV3D_MAX_POLYS) * 3u64)
+    let kept_norms: Vec<math.Vec3> = Vec.with_capacity(std.num.min(tri_n, NAV3D_MAX_POLYS))
+    let referenced: Vec<bool> = Vec.filled(vn, false)
+    for t in 0..tri_n {
+        if kept_norms.len() >= NAV3D_MAX_POLYS { break }
+        let base = t * 3u64
+        let i0 = indices[base].to_u64()
+        let i1 = indices[base + 1u64].to_u64()
+        let i2 = indices[base + 2u64].to_u64()
+        if i0 >= vn || i1 >= vn || i2 >= vn || i0 == i1 || i1 == i2 || i0 == i2 { continue }
+        let .Some(n) = nav3d_tri_normal_f64(vertices[i0], vertices[i1], vertices[i2]) else { continue }
+        if n.y < min_ny { continue }
+        referenced[i0] = true
+        referenced[i1] = true
+        referenced[i2] = true
+        kept_tris.push(i0.to_u32())
+        kept_tris.push(i1.to_u32())
+        kept_tris.push(i2.to_u32())
+        kept_norms.push(n)
+    }
+    if kept_norms.len() == 0u64 { return NavMesh3D.empty() }
+
+    let (welded, remap) = nav3d_weld_vertices(vertices, referenced, weld_eps)
+    let polys: Vec<NavPoly3D> = Vec.with_capacity(kept_norms.len())
+    for t in 0..kept_norms.len() {
+        let base = t * 3u64
+        let w0 = remap[kept_tris[base].to_u64()]
+        let w1 = remap[kept_tris[base + 1u64].to_u64()]
+        let w2 = remap[kept_tris[base + 2u64].to_u64()]
+        if w0 == NAV3D_NONE || w1 == NAV3D_NONE || w2 == NAV3D_NONE { continue }
+        if w0 == w1 || w1 == w2 || w0 == w2 { continue }
+        let .Some(n) = nav3d_tri_normal_f64(welded[w0.to_u64()], welded[w1.to_u64()], welded[w2.to_u64()]) else { continue }
+        if n.y < min_ny { continue }
+        let p = NavPoly3D.empty()
+        p.vert_count = 3u8
+        p.verts[0u64] = w0
+        p.verts[1u64] = w1
+        p.verts[2u64] = w2
+        p.normal = n
+        polys.push(p)
+    }
+    if polys.len() == 0u64 { return NavMesh3D.empty() }
+    nav3d_link_adjacency(mut polys)
+    nav3d_finalize(move welded, move polys)
+}
+
+/// Builds a walkable `NavMesh3D` directly from a `Mesh3D`.
+pub fn NavMesh3D.from_mesh(mesh: view Mesh3D, max_slope_deg: f32, weld_eps: f32) -> NavMesh3D {
+    let verts: Vec<math.Vec3> = Vec.with_capacity(mesh.vertices.len())
+    for i in 0..mesh.vertices.len() {
+        verts.push(mesh.vertices[i].pos)
+    }
+    NavMesh3D.from_triangles(verts, mesh.indices, max_slope_deg, weld_eps)
+}
+
+priv fn nav3d_tri_hits_any_box(p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, boxes: [math.Aabb]) -> bool {
+    if boxes.len() == 0u64 { return false }
+    let tmin = math.Vec3.new(
+        std.f32.min(p0.x, std.f32.min(p1.x, p2.x)),
+        std.f32.min(p0.y, std.f32.min(p1.y, p2.y)),
+        std.f32.min(p0.z, std.f32.min(p1.z, p2.z)),
+    )
+    let tmax = math.Vec3.new(
+        std.f32.max(p0.x, std.f32.max(p1.x, p2.x)),
+        std.f32.max(p0.y, std.f32.max(p1.y, p2.y)),
+        std.f32.max(p0.z, std.f32.max(p1.z, p2.z)),
+    )
+    let tb = math.Aabb.new(tmin, tmax)
+    for i in 0..boxes.len() {
+        if boxes[i].is_finite() && !boxes[i].is_empty() && tb.intersects(boxes[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn nav3d_quad_convex_xz(a: math.Vec3, d: math.Vec3, e: math.Vec3, b: math.Vec3) -> bool {
+    let ps: [math.Vec3; 4] = [a, d, e, b]
+    for i in 0..4u64 {
+        let p0 = ps[i]
+        let p1 = ps[(i + 1u64) % 4u64]
+        let p2 = ps[(i + 2u64) % 4u64]
+        let e0x = p1.x.to_f64() - p0.x.to_f64()
+        let e0z = p1.z.to_f64() - p0.z.to_f64()
+        let e1x = p2.x.to_f64() - p1.x.to_f64()
+        let e1z = p2.z.to_f64() - p1.z.to_f64()
+        if e0z * e1x - e0x * e1z <= 1e-6 { return false }
+    }
+    true
+}
+
+/// Builds a walkable `NavMesh3D` from a `TerrainField`, matching its `(a, d, b)` / `(b, d, e)`
+/// triangle winding and merging coplanar unblocked cell pairs into convex quads.
+pub fn NavMesh3D.from_terrain_with_obstacles(
+    field: view TerrainField,
+    max_slope_deg: f32,
+    step_cells: u32,
+    blocked_boxes: [math.Aabb],
+) -> NavMesh3D {
+    if !field.is_valid() { return NavMesh3D.empty() }
+    let cols = field.cols()
+    let rows = field.rows()
+    let step = std.num.clamp(step_cells, 1u32, 64u32)
+    let nx_cells = (cols - 1u32 + step - 1u32) / step
+    let nz_cells = (rows - 1u32 + step - 1u32) / step
+    if nx_cells == 0u32 || nz_cells == 0u32 { return NavMesh3D.empty() }
+    let g_cols = nx_cells + 1u32
+    let g_rows = nz_cells + 1u32
+    let slope = if std.f32.is_finite(max_slope_deg) { std.f32.clamp(max_slope_deg, 1.0f32, 89.0f32) } else { 45.0f32 }
+    let min_ny = std.f32.cos(slope * DEG_TO_RAD)
+
+    let origin = field.origin()
+    let cs = field.cell_size()
+    let verts: Vec<math.Vec3> = Vec.with_capacity(g_cols.to_u64() * g_rows.to_u64())
+    for gz in 0..g_rows {
+        let vz = std.num.min(gz * step, rows - 1u32)
+        let wz = origin.z + vz.to_f32() * cs
+        for gx in 0..g_cols {
+            let vx = std.num.min(gx * step, cols - 1u32)
+            let wx = origin.x + vx.to_f32() * cs
+            let wy = origin.y + field.height_at_vertex(vx, vz)
+            verts.push(math.Vec3.new(wx, wy, wz))
+        }
+    }
+
+    let polys: Vec<NavPoly3D> = Vec.with_capacity(std.num.min(nx_cells.to_u64() * nz_cells.to_u64(), NAV3D_MAX_POLYS))
+    let gcu = g_cols.to_u64()
+    for gz in 0..nz_cells {
+        let gzu = gz.to_u64()
+        for gx in 0..nx_cells {
+            if polys.len() >= NAV3D_MAX_POLYS { break }
+            let gxu = gx.to_u64()
+            let ia = gzu * gcu + gxu
+            let ib = ia + 1u64
+            let id = (gzu + 1u64) * gcu + gxu
+            let ie = id + 1u64
+            let pa = verts[ia]; let pb = verts[ib]; let pd = verts[id]; let pe = verts[ie]
+            let n0_opt = nav3d_tri_normal_f64(pa, pd, pb)
+            let n1_opt = nav3d_tri_normal_f64(pb, pd, pe)
+            let ok0 = match n0_opt {
+                .Some(n0) => n0.y >= min_ny && !nav3d_tri_hits_any_box(pa, pd, pb, blocked_boxes),
+                .None => false,
+            }
+            let ok1 = match n1_opt {
+                .Some(n1) => n1.y >= min_ny && !nav3d_tri_hits_any_box(pb, pd, pe, blocked_boxes),
+                .None => false,
+            }
+            if ok0 && ok1 {
+                if n0_opt is .Some(n0) {
+                    if n1_opt is .Some(n1) {
+                        if n0.dot(n1) >= 0.995f32 && nav3d_quad_convex_xz(pa, pd, pe, pb) {
+                            let p = NavPoly3D.empty()
+                            p.vert_count = 4u8
+                            p.verts[0u64] = ia.to_u32()
+                            p.verts[1u64] = id.to_u32()
+                            p.verts[2u64] = ie.to_u32()
+                            p.verts[3u64] = ib.to_u32()
+                            p.normal = n0.add(n1).normalize_or_zero()
+                            polys.push(p)
+                            continue
+                        }
+                    }
+                }
+            }
+            if ok0 {
+                if n0_opt is .Some(n0) {
+                    let p0 = NavPoly3D.empty()
+                    p0.vert_count = 3u8
+                    p0.verts[0u64] = ia.to_u32()
+                    p0.verts[1u64] = id.to_u32()
+                    p0.verts[2u64] = ib.to_u32()
+                    p0.normal = n0
+                    polys.push(p0)
+                }
+            }
+            if ok1 && polys.len() < NAV3D_MAX_POLYS {
+                if n1_opt is .Some(n1) {
+                    let p1 = NavPoly3D.empty()
+                    p1.vert_count = 3u8
+                    p1.verts[0u64] = ib.to_u32()
+                    p1.verts[1u64] = id.to_u32()
+                    p1.verts[2u64] = ie.to_u32()
+                    p1.normal = n1
+                    polys.push(p1)
+                }
+            }
+        }
+    }
+    if polys.len() == 0u64 { return NavMesh3D.empty() }
+    nav3d_link_adjacency(mut polys)
+    nav3d_finalize(move verts, move polys)
+}
+
+pub fn NavMesh3D.from_terrain(field: view TerrainField, max_slope_deg: f32, step_cells: u32) -> NavMesh3D {
+    let empty_boxes: [math.Aabb] = []
+    NavMesh3D.from_terrain_with_obstacles(field, max_slope_deg, step_cells, empty_boxes)
+}
+
+// ============================================================================
+// Point-in-poly, height projection, closest point, and nearest poly query
+// ============================================================================
+
+/// Signed side test in XZ for CCW-from-above (`+Y` normal) directed edge `a -> b`.
+/// `>= 0` means `p` lies inside/left of the edge.
+priv fn nav3d_edge_inside_xz(a: math.Vec3, b: math.Vec3, p: math.Vec3) -> f64 {
+    let ex = b.x.to_f64() - a.x.to_f64()
+    let ez = b.z.to_f64() - a.z.to_f64()
+    let dx = p.x.to_f64() - a.x.to_f64()
+    let dz = p.z.to_f64() - a.z.to_f64()
+    ez * dx - ex * dz
+}
+
+/// Signed funnel test in XZ: `> 0` when `c` is to the right of directed ray `a -> b`.
+priv fn nav3d_funnel_side(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f64 {
+    let ax = b.x.to_f64() - a.x.to_f64()
+    let az = b.z.to_f64() - a.z.to_f64()
+    let bx = c.x.to_f64() - a.x.to_f64()
+    let bz = c.z.to_f64() - a.z.to_f64()
+    ax * bz - az * bx
+}
+
+priv fn nav3d_poly_contains_xz(nav: view NavMesh3D, poly: view NavPoly3D, p: math.Vec3, eps: f64) -> bool {
+    let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+    if vc < 3u64 { return false }
+    let vn = nav.vertices.len()
+    for i in 0..vc {
+        let i0 = poly.verts[i].to_u64()
+        let i1 = poly.verts[(i + 1u64) % vc].to_u64()
+        if i0 >= vn || i1 >= vn { return false }
+        if nav3d_edge_inside_xz(nav.vertices[i0], nav.vertices[i1], p) < -eps {
+            return false
+        }
+    }
+    true
+}
+
+priv fn nav3d_project_y_on_poly(nav: view NavMesh3D, poly: view NavPoly3D, p: math.Vec3) -> f32 {
+    let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+    let vn = nav.vertices.len()
+    if vc < 3u64 { return p.y }
+    let i0 = poly.verts[0u64].to_u64()
+    if i0 >= vn { return poly.center.y }
+    let v0 = nav.vertices[i0]
+    let px = p.x.to_f64()
+    let pz = p.z.to_f64()
+    // Exact fan-triangle barycentric Y interpolation in f64.
+    for k in 1..(vc - 1u64) {
+        let i1 = poly.verts[k].to_u64()
+        let i2 = poly.verts[k + 1u64].to_u64()
+        if i1 >= vn || i2 >= vn { continue }
+        let v1 = nav.vertices[i1]
+        let v2 = nav.vertices[i2]
+        let e1x = v1.x.to_f64() - v0.x.to_f64()
+        let e1z = v1.z.to_f64() - v0.z.to_f64()
+        let e2x = v2.x.to_f64() - v0.x.to_f64()
+        let e2z = v2.z.to_f64() - v0.z.to_f64()
+        let det = e1z * e2x - e1x * e2z
+        if std.f64.abs(det) <= 1e-12 { continue }
+        let dx = px - v0.x.to_f64()
+        let dz = pz - v0.z.to_f64()
+        let u = (dz * e2x - dx * e2z) / det
+        let v = (e1z * dx - e1x * dz) / det
+        if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 {
+            let w = 1.0 - u - v
+            let y = w * v0.y.to_f64() + u * v1.y.to_f64() + v * v2.y.to_f64()
+            if std.f64.is_finite(y) { return y.to_f32() }
+        }
+    }
+    // Plane fallback via polygon center and normal.
+    let ny = poly.normal.y.to_f64()
+    if std.f64.abs(ny) > 1e-4 {
+        let c = poly.center
+        let y = c.y.to_f64() - (poly.normal.x.to_f64() * (px - c.x.to_f64()) + poly.normal.z.to_f64() * (pz - c.z.to_f64())) / ny
+        if std.f64.is_finite(y) { return std.f32.clamp(y.to_f32(), poly.aabb_min.y, poly.aabb_max.y) }
+    }
+    poly.center.y
+}
+
+priv fn nav3d_closest_on_segment(a: math.Vec3, b: math.Vec3, p: math.Vec3) -> math.Vec3 {
+    let ab = b.sub(a)
+    let len_sq = ab.length_sq()
+    if !std.f32.is_finite(len_sq) || len_sq <= 1e-12f32 { return a }
+    let t = std.f32.clamp(p.sub(a).dot(ab) / len_sq, 0.0f32, 1.0f32)
+    a.add(ab.scale(t))
+}
+
+priv fn nav3d_closest_on_poly(nav: view NavMesh3D, poly: view NavPoly3D, p: math.Vec3) -> math.Vec3 {
+    if nav3d_poly_contains_xz(nav, poly, p, 1e-4) {
+        return math.Vec3.new(p.x, nav3d_project_y_on_poly(nav, poly, p), p.z)
+    }
+    let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+    let vn = nav.vertices.len()
+    let best = poly.center
+    let best_d2 = 1e38f32
+    for i in 0..vc {
+        let i0 = poly.verts[i].to_u64()
+        let i1 = poly.verts[(i + 1u64) % vc].to_u64()
+        if i0 >= vn || i1 >= vn { continue }
+        let cp = nav3d_closest_on_segment(nav.vertices[i0], nav.vertices[i1], p)
+        let d2 = cp.sub(p).length_sq()
+        if d2 < best_d2 {
+            best_d2 = d2
+            best = cp
+        }
+    }
+    best
+}
+
+/// Finds the nearest walkable polygon point within `extents` box around `pos`.
+pub fn NavMesh3D.find_nearest_poly(
+    nav: view NavMesh3D,
+    pos: math.Vec3,
+    extents: math.Vec3,
+    filter: view NavFilter3D,
+) -> Option<NavPoint3D> {
+    if nav.polys.len() == 0u64 || !pos.is_finite() || !extents.is_finite() { return .None }
+    let ex = std.f32.max(extents.x, 0.0f32)
+    let ey = std.f32.max(extents.y, 0.0f32)
+    let ez = std.f32.max(extents.z, 0.0f32)
+    let qmin = math.Vec3.new(pos.x - ex, pos.y - ey, pos.z - ez)
+    let qmax = math.Vec3.new(pos.x + ex, pos.y + ey, pos.z + ez)
+
+    let best_poly = NAV3D_NONE
+    let best_pos = math.Vec3.ZERO
+    let best_d2 = 1e38f32
+    for pi in 0..nav.polys.len() {
+        let poly = nav.polys[pi]
+        if !filter.allows(poly.area) { continue }
+        if poly.aabb_max.x < qmin.x || poly.aabb_min.x > qmax.x { continue }
+        if poly.aabb_max.y < qmin.y || poly.aabb_min.y > qmax.y { continue }
+        if poly.aabb_max.z < qmin.z || poly.aabb_min.z > qmax.z { continue }
+        let cp = nav3d_closest_on_poly(nav, poly, pos)
+        if std.f32.abs(cp.x - pos.x) > ex + 1e-4f32 || std.f32.abs(cp.y - pos.y) > ey + 1e-4f32 || std.f32.abs(cp.z - pos.z) > ez + 1e-4f32 {
+            continue
+        }
+        let d2 = cp.sub(pos).length_sq()
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_poly = pi.to_u32()
+            best_pos = cp
+        }
+    }
+    if best_poly != NAV3D_NONE {
+        .Some(NavPoint3D { poly: best_poly, pos: best_pos })
+    } else {
+        .None
+    }
+}
+
+priv fn nav3d_find_shared_edge(poly: view NavPoly3D, neighbor: u32) -> Option<u64> {
+    let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+    for ei in 0..vc {
+        if poly.neighbors[ei] == neighbor {
+            return .Some(ei)
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// Zero-alloc A* polygon search + SSFA funnel string-pulling (`NavQuery3D`)
+// ============================================================================
+
+/// Reusable workspace for zero-allocation 3D NavMesh A* + funnel pathfinding.
+pub struct NavQuery3D {
+    priv cap: u64
+    priv cur_stamp: u32
+    priv stamp: Vec<u32>
+    priv state: Vec<u8>
+    priv g_score: Vec<f32>
+    priv f_score: Vec<f32>
+    priv parent: Vec<u32>
+    priv heap_pos: Vec<u32>
+    priv heap: Vec<u32>
+    priv corridor: Vec<u32>
+    priv portal_left: Vec<math.Vec3>
+    priv portal_right: Vec<math.Vec3>
+}
+
+pub fn NavQuery3D.new(poly_cap: u64) -> NavQuery3D {
+    let cap = std.num.clamp(poly_cap, 16u64, NAV3D_MAX_POLYS)
+    NavQuery3D {
+        cap,
+        cur_stamp: 1u32,
+        stamp: Vec.filled(cap, 0u32),
+        state: Vec.filled(cap, 0u8),
+        g_score: Vec.filled(cap, 0.0f32),
+        f_score: Vec.filled(cap, 0.0f32),
+        parent: Vec.filled(cap, NAV3D_NONE),
+        heap_pos: Vec.filled(cap, NAV3D_NONE),
+        heap: Vec.with_capacity(cap),
+        corridor: Vec.with_capacity(cap),
+        portal_left: Vec.with_capacity(cap + 2u64),
+        portal_right: Vec.with_capacity(cap + 2u64),
+    }
+}
+
+pub fn NavQuery3D.capacity(q: view NavQuery3D) -> u64 { q.cap }
+
+priv fn navq_next_stamp(mut q: NavQuery3D) {
+    if q.cur_stamp >= 4294967294u32 {
+        for i in 0..q.cap {
+            q.stamp[i] = 0u32
+        }
+        q.cur_stamp = 1u32
+    } else {
+        q.cur_stamp = q.cur_stamp + 1u32
+    }
+}
+
+priv fn navq_ensure_node(mut q: NavQuery3D, idx: u64) {
+    if idx >= q.cap { return }
+    if q.stamp[idx] != q.cur_stamp {
+        q.stamp[idx] = q.cur_stamp
+        q.state[idx] = 0u8
+        q.g_score[idx] = 1e38f32
+        q.f_score[idx] = 1e38f32
+        q.parent[idx] = NAV3D_NONE
+        q.heap_pos[idx] = NAV3D_NONE
+    }
+}
+
+priv fn navq_swap(mut q: NavQuery3D, a: u64, b: u64) {
+    let pa = q.heap[a]
+    let pb = q.heap[b]
+    q.heap[a] = pb
+    q.heap[b] = pa
+    q.heap_pos[pb.to_u64()] = a.to_u32()
+    q.heap_pos[pa.to_u64()] = b.to_u32()
+}
+
+priv fn navq_sift_up(mut q: NavQuery3D, start_i: u64) {
+    let i = start_i
+    while i > 0u64 {
+        let p = (i - 1u64) / 2u64
+        let fn_i = q.f_score[q.heap[i].to_u64()]
+        let fn_p = q.f_score[q.heap[p].to_u64()]
+        if fn_i >= fn_p { break }
+        navq_swap(mut q, i, p)
+        i = p
+    }
+}
+
+priv fn navq_sift_down(mut q: NavQuery3D, start_i: u64) {
+    let n = q.heap.len()
+    let i = start_i
+    while true {
+        let l = i * 2u64 + 1u64
+        let r = l + 1u64
+        let best = i
+        if l < n && q.f_score[q.heap[l].to_u64()] < q.f_score[q.heap[best].to_u64()] {
+            best = l
+        }
+        if r < n && q.f_score[q.heap[r].to_u64()] < q.f_score[q.heap[best].to_u64()] {
+            best = r
+        }
+        if best == i { break }
+        navq_swap(mut q, i, best)
+        i = best
+    }
+}
+
+priv fn navq_push_or_decrease(mut q: NavQuery3D, poly: u32) {
+    let pu = poly.to_u64()
+    let hp = q.heap_pos[pu]
+    if hp == NAV3D_NONE {
+        let idx = q.heap.len()
+        q.heap_pos[pu] = idx.to_u32()
+        q.heap.push(poly)
+        navq_sift_up(mut q, idx)
+    } else {
+        navq_sift_up(mut q, hp.to_u64())
+    }
+}
+
+priv fn navq_pop(mut q: NavQuery3D) -> u32 {
+    let top = q.heap[0u64]
+    q.heap_pos[top.to_u64()] = NAV3D_NONE
+    let last_idx = q.heap.len() - 1u64
+    let last = q.heap[last_idx]
+    let _ = q.heap.try_pop()
+    if last_idx > 0u64 {
+        q.heap[0u64] = last
+        q.heap_pos[last.to_u64()] = 0u32
+        navq_sift_down(mut q, 0u64)
+    }
+    top
+}
+
+priv fn nav3d_same_xz(a: math.Vec3, b: math.Vec3) -> bool {
+    let dx = a.x - b.x
+    let dz = a.z - b.z
+    dx * dx + dz * dz <= 1e-8f32
+}
+
+priv fn nav3d_push_waypoint(mut out: Vec<math.Vec3>, p: math.Vec3) {
+    if out.len() > 0u64 {
+        let prev = out[out.len() - 1u64]
+        if prev.sub(p).length_sq() <= 1e-6f32 { return }
+    }
+    out.push(p)
+}
+
+priv fn nav3d_funnel_smooth(
+    nav: view NavMesh3D,
+    corridor: [u32],
+    start_pos: math.Vec3,
+    end_pos: math.Vec3,
+    mut pleft: Vec<math.Vec3>,
+    mut pright: Vec<math.Vec3>,
+    mut out: Vec<math.Vec3>,
+) {
+    out.clear()
+    let cn = corridor.len()
+    if cn == 0u64 { return }
+    if cn == 1u64 {
+        nav3d_push_waypoint(mut out, start_pos)
+        nav3d_push_waypoint(mut out, end_pos)
+        return
+    }
+    pleft.clear()
+    pright.clear()
+    pleft.push(start_pos)
+    pright.push(start_pos)
+    let vn = nav.vertices.len()
+    let pn = nav.polys.len()
+    for ci in 0..(cn - 1u64) {
+        let p_idx = corridor[ci].to_u64()
+        let q_idx = corridor[ci + 1u64]
+        if p_idx >= pn { break }
+        let poly = nav.polys[p_idx]
+        if nav3d_find_shared_edge(poly, q_idx) is .Some(ei) {
+            let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+            let ir = poly.verts[ei].to_u64()
+            let il = poly.verts[(ei + 1u64) % vc].to_u64()
+            if ir < vn && il < vn {
+                // Crossing directed edge v_i -> v_{i+1} of P into Q: v_{i+1} is LEFT, v_i is RIGHT.
+                pleft.push(nav.vertices[il])
+                pright.push(nav.vertices[ir])
+            }
+        }
+    }
+    pleft.push(end_pos)
+    pright.push(end_pos)
+
+    let n_portals = pleft.len()
+    let apex = pleft[0u64]
+    let left = pleft[0u64]
+    let right = pright[0u64]
+    let apex_i = 0u64
+    let left_i = 0u64
+    let right_i = 0u64
+    nav3d_push_waypoint(mut out, apex)
+
+    let max_steps = n_portals * 8u64 + 16u64
+    let steps = 0u64
+    let i = 1u64
+    while i < n_portals && steps < max_steps {
+        steps = steps + 1u64
+        let pr = pright[i]
+        let pl = pleft[i]
+
+        // Update right funnel leg (guard unset legs across triangle-fan corners).
+        if !nav3d_same_xz(apex, pr) {
+            let right_unset = nav3d_same_xz(apex, right)
+            if right_unset || nav3d_funnel_side(apex, right, pr) <= 0.0 {
+                let left_unset = nav3d_same_xz(apex, left)
+                if left_unset || nav3d_funnel_side(apex, left, pr) > 0.0 {
+                    right = pr
+                    right_i = i
+                } else {
+                    nav3d_push_waypoint(mut out, left)
+                    apex = left
+                    apex_i = left_i
+                    left = apex
+                    right = apex
+                    left_i = apex_i
+                    right_i = apex_i
+                    i = apex_i + 1u64
+                    continue
+                }
+            }
+        }
+
+        // Update left funnel leg (guard unset legs across triangle-fan corners).
+        if !nav3d_same_xz(apex, pl) {
+            let left_unset = nav3d_same_xz(apex, left)
+            if left_unset || nav3d_funnel_side(apex, left, pl) >= 0.0 {
+                let right_unset = nav3d_same_xz(apex, right)
+                if right_unset || nav3d_funnel_side(apex, right, pl) < 0.0 {
+                    left = pl
+                    left_i = i
+                } else {
+                    nav3d_push_waypoint(mut out, right)
+                    apex = right
+                    apex_i = right_i
+                    left = apex
+                    right = apex
+                    left_i = apex_i
+                    right_i = apex_i
+                    i = apex_i + 1u64
+                    continue
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    nav3d_push_waypoint(mut out, end_pos)
+}
+
+/// Finds a smoothed 3D path into `out_waypoints` using zero heap allocations when
+/// `nav.poly_count() <= q.capacity()` and `out_waypoints` has sufficient capacity.
+pub fn NavQuery3D.find_path_into(
+    mut q: NavQuery3D,
+    nav: view NavMesh3D,
+    start: math.Vec3,
+    goal: math.Vec3,
+    extents: math.Vec3,
+    filter: view NavFilter3D,
+    mut out_waypoints: Vec<math.Vec3>,
+) -> NavPathResult {
+    out_waypoints.clear()
+    let pn = nav.polys.len()
+    if pn == 0u64 || pn > q.cap { return NavPathResult.EMPTY }
+    let .Some(sp) = nav.find_nearest_poly(start, extents, filter) else { return NavPathResult.EMPTY }
+    let .Some(gp) = nav.find_nearest_poly(goal, extents, filter) else { return NavPathResult.EMPTY }
+
+    if sp.poly == gp.poly {
+        nav3d_push_waypoint(mut out_waypoints, sp.pos)
+        nav3d_push_waypoint(mut out_waypoints, gp.pos)
+        return NavPathResult {
+            reached: true,
+            partial: false,
+            waypoint_count: out_waypoints.len().to_u32(),
+            poly_count: 1u32,
+            total_cost: gp.pos.sub(sp.pos).length() * filter.cost(nav.polys[sp.poly.to_u64()].area),
+        }
+    }
+
+    navq_next_stamp(mut q)
+    q.heap.clear()
+    q.corridor.clear()
+    let min_cost = nav3d_min_allowed_cost(filter)
+    let start_i = sp.poly.to_u64()
+    navq_ensure_node(mut q, start_i)
+    q.state[start_i] = 1u8
+    q.g_score[start_i] = 0.0f32
+    q.f_score[start_i] = nav.polys[start_i].center.sub(gp.pos).length() * min_cost
+    navq_push_or_decrease(mut q, sp.poly)
+
+    let best_poly = sp.poly
+    let best_h = nav.polys[start_i].center.sub(gp.pos).length()
+    let reached = false
+    let max_iters = pn * 2u64 + 16u64
+    let iters = 0u64
+
+    while q.heap.len() > 0u64 && iters < max_iters {
+        iters = iters + 1u64
+        let cur = navq_pop(mut q)
+        let cur_u = cur.to_u64()
+        q.state[cur_u] = 2u8
+        if cur == gp.poly {
+            reached = true
+            best_poly = cur
+            break
+        }
+        let cur_poly = nav.polys[cur_u]
+        let cur_h = cur_poly.center.sub(gp.pos).length()
+        if cur_h < best_h {
+            best_h = cur_h
+            best_poly = cur
+        }
+        let vc = std.num.min(cur_poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+        let cur_g = q.g_score[cur_u]
+        for ei in 0..vc {
+            let nb = cur_poly.neighbors[ei]
+            if nb == NAV3D_NONE { continue }
+            let nbu = nb.to_u64()
+            if nbu >= pn { continue }
+            let nb_poly = nav.polys[nbu]
+            if !filter.allows(nb_poly.area) { continue }
+            navq_ensure_node(mut q, nbu)
+            if q.state[nbu] == 2u8 { continue }
+            let step_d = nb_poly.center.sub(cur_poly.center).length()
+            let edge_cost = 0.5f32 * (filter.cost(cur_poly.area) + filter.cost(nb_poly.area)) * step_d
+            let cand_g = cur_g + edge_cost
+            if cand_g < q.g_score[nbu] {
+                q.parent[nbu] = cur
+                q.g_score[nbu] = cand_g
+                q.f_score[nbu] = cand_g + nb_poly.center.sub(gp.pos).length() * min_cost
+                q.state[nbu] = 1u8
+                navq_push_or_decrease(mut q, nb)
+            }
+        }
+    }
+
+    // Reconstruct reversed corridor into q.corridor, then reverse in place.
+    let end_poly = if reached { gp.poly } else { best_poly }
+    let walk = end_poly
+    let guard = 0u64
+    while walk != NAV3D_NONE && guard < pn {
+        guard = guard + 1u64
+        q.corridor.push(walk)
+        if walk == sp.poly { break }
+        walk = q.parent[walk.to_u64()]
+    }
+    let cn = q.corridor.len()
+    for i in 0..(cn / 2u64) {
+        let j = cn - 1u64 - i
+        let tmp = q.corridor[i]
+        q.corridor[i] = q.corridor[j]
+        q.corridor[j] = tmp
+    }
+    let end_pos = if reached { gp.pos } else { nav.polys[end_poly.to_u64()].center }
+    nav3d_funnel_smooth(nav, q.corridor, sp.pos, end_pos, mut q.portal_left, mut q.portal_right, mut out_waypoints)
+    let total_cost = q.g_score[end_poly.to_u64()]
+    if !std.f32.is_finite(total_cost) { total_cost = 0.0f32 }
+    NavPathResult {
+        reached,
+        partial: !reached && cn > 0u64,
+        waypoint_count: out_waypoints.len().to_u32(),
+        poly_count: cn.to_u32(),
+        total_cost,
+    }
+}
+
+// ============================================================================
+// 2.5D polygon-walking raycast & surface sliding
+// ============================================================================
+
+priv fn nav3d_seg_intersect_xz(
+    p0: math.Vec3,
+    p1: math.Vec3,
+    a: math.Vec3,
+    b: math.Vec3,
+) -> Option<f64> {
+    let dx = p1.x.to_f64() - p0.x.to_f64()
+    let dz = p1.z.to_f64() - p0.z.to_f64()
+    let ex = b.x.to_f64() - a.x.to_f64()
+    let ez = b.z.to_f64() - a.z.to_f64()
+    let denom = dx * ez - dz * ex
+    if std.f64.abs(denom) <= 1e-12 { return .None }
+    let ox = a.x.to_f64() - p0.x.to_f64()
+    let oz = a.z.to_f64() - p0.z.to_f64()
+    let t = (ox * ez - oz * ex) / denom
+    let u = (ox * dz - oz * dx) / denom
+    if t >= -1e-6 && t <= 1.0 + 1e-6 && u >= -1e-5 && u <= 1.0 + 1e-5 {
+        .Some(std.f64.clamp(t, 0.0, 1.0))
+    } else {
+        .None
+    }
+}
+
+priv fn nav3d_edge_inward_normal_xz(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    let ex = b.x.to_f64() - a.x.to_f64()
+    let ez = b.z.to_f64() - a.z.to_f64()
+    // Inward normal for CCW-from-above edge a -> b is (ez, 0, -ex).
+    let nx = ez
+    let nz = -ex
+    let len = std.f64.sqrt(nx * nx + nz * nz)
+    if len <= 1e-12 { return math.Vec3.Z }
+    math.Vec3.new((nx / len).to_f32(), 0.0f32, (nz / len).to_f32())
+}
+
+/// Walks straight across `NavMesh3D` polygons in XZ from `start` toward `target`,
+/// stopping at boundary edges or disallowed areas.
+pub fn nav3d_raycast(
+    nav: view NavMesh3D,
+    start: NavPoint3D,
+    target: math.Vec3,
+    filter: view NavFilter3D,
+) -> NavRaycastHit3D {
+    let pn = nav.polys.len()
+    let vn = nav.vertices.len()
+    if pn == 0u64 || !start.is_valid() || !target.is_finite() { return NavRaycastHit3D.MISS }
+    let cur = start.poly
+    if cur.to_u64() >= pn { return NavRaycastHit3D.MISS }
+    if !filter.allows(nav.polys[cur.to_u64()].area) {
+        return NavRaycastHit3D { hit: true, t: 0.0f32, pos: start.pos, normal: math.Vec3.Y, end_poly: cur }
+    }
+    let dx = target.x - start.pos.x
+    let dz = target.z - start.pos.z
+    if dx * dx + dz * dz <= 1e-10f32 {
+        return NavRaycastHit3D { hit: false, t: 1.0f32, pos: start.pos, normal: math.Vec3.Y, end_poly: cur }
+    }
+
+    let prev = NAV3D_NONE
+    let max_steps = std.num.min(pn + 4u64, 512u64)
+    for _step in 0..max_steps {
+        let poly = nav.polys[cur.to_u64()]
+        if nav3d_poly_contains_xz(nav, poly, target, 1e-4) {
+            let ey = nav3d_project_y_on_poly(nav, poly, target)
+            return NavRaycastHit3D {
+                hit: false,
+                t: 1.0f32,
+                pos: math.Vec3.new(target.x, ey, target.z),
+                normal: poly.normal,
+                end_poly: cur,
+            }
+        }
+        let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+        let exit_t = -1.0
+        let exit_edge = vc
+        for ei in 0..vc {
+            let nb = poly.neighbors[ei]
+            if nb == prev && nb != NAV3D_NONE { continue }
+            let i0 = poly.verts[ei].to_u64()
+            let i1 = poly.verts[(ei + 1u64) % vc].to_u64()
+            if i0 >= vn || i1 >= vn { continue }
+            let a = nav.vertices[i0]
+            let b = nav.vertices[i1]
+            // Only consider edges where the ray exits (moving from inside to outside).
+            if nav3d_edge_inside_xz(a, b, target) >= 0.0 { continue }
+            if nav3d_seg_intersect_xz(start.pos, target, a, b) is .Some(t) {
+                if t > exit_t {
+                    exit_t = t
+                    exit_edge = ei
+                }
+            }
+        }
+        if exit_edge >= vc {
+            let cp = nav3d_closest_on_poly(nav, poly, target)
+            let rdx = target.x.to_f64() - start.pos.x.to_f64()
+            let rdz = target.z.to_f64() - start.pos.z.to_f64()
+            let rlen2 = rdx * rdx + rdz * rdz
+            let t_fb = if rlen2 > 1e-12 {
+                let cdx = cp.x.to_f64() - start.pos.x.to_f64()
+                let cdz = cp.z.to_f64() - start.pos.z.to_f64()
+                std.f64.clamp((cdx * rdx + cdz * rdz) / rlen2, 0.0, 1.0).to_f32()
+            } else {
+                0.0f32
+            }
+            return NavRaycastHit3D { hit: true, t: t_fb, pos: cp, normal: poly.normal, end_poly: cur }
+        }
+        let next_poly = poly.neighbors[exit_edge]
+        let i0 = poly.verts[exit_edge].to_u64()
+        let i1 = poly.verts[(exit_edge + 1u64) % vc].to_u64()
+        let hit_p = start.pos.lerp(target, exit_t.to_f32())
+        let hy = nav3d_project_y_on_poly(nav, poly, hit_p)
+        if next_poly == NAV3D_NONE || next_poly.to_u64() >= pn || !filter.allows(nav.polys[next_poly.to_u64()].area) {
+            let norm = if i0 < vn && i1 < vn { nav3d_edge_inward_normal_xz(nav.vertices[i0], nav.vertices[i1]) } else { math.Vec3.Z }
+            return NavRaycastHit3D {
+                hit: true,
+                t: exit_t.to_f32(),
+                pos: math.Vec3.new(hit_p.x, hy, hit_p.z),
+                normal: norm,
+                end_poly: cur,
+            }
+        }
+        prev = cur
+        cur = next_poly
+    }
+    let last_p = nav.polys[cur.to_u64()]
+    let cp = nav3d_closest_on_poly(nav, last_p, target)
+    let rdx = target.x.to_f64() - start.pos.x.to_f64()
+    let rdz = target.z.to_f64() - start.pos.z.to_f64()
+    let rlen2 = rdx * rdx + rdz * rdz
+    let t_fb = if rlen2 > 1e-12 {
+        let cdx = cp.x.to_f64() - start.pos.x.to_f64()
+        let cdz = cp.z.to_f64() - start.pos.z.to_f64()
+        std.f64.clamp((cdx * rdx + cdz * rdz) / rlen2, 0.0, 1.0).to_f32()
+    } else {
+        0.0f32
+    }
+    NavRaycastHit3D {
+        hit: true,
+        t: t_fb,
+        pos: cp,
+        normal: last_p.normal,
+        end_poly: cur,
+    }
+}
+
+/// Moves `start` along the `NavMesh3D` surface toward `target`, sliding along any boundary edge hit.
+pub fn nav3d_move_along_surface(
+    nav: view NavMesh3D,
+    start: NavPoint3D,
+    target: math.Vec3,
+    filter: view NavFilter3D,
+) -> NavPoint3D {
+    if !start.is_valid() || !target.is_finite() { return start }
+    let hit = nav3d_raycast(nav, start, target, filter)
+    if !hit.hit || hit.end_poly == NAV3D_NONE || hit.end_poly.to_u64() >= nav.polys.len() {
+        return NavPoint3D { poly: hit.end_poly, pos: hit.pos }
+    }
+    let rem = target.sub(hit.pos)
+    let rem_xz = math.Vec3.new(rem.x, 0.0f32, rem.z)
+    let n = math.Vec3.new(hit.normal.x, 0.0f32, hit.normal.z).normalize_or_zero()
+    let vn = rem_xz.dot(n)
+    let slide = if vn < 0.0f32 { rem_xz.sub(n.scale(vn)) } else { rem_xz }
+    if slide.length_sq() <= 1e-8f32 {
+        return NavPoint3D { poly: hit.end_poly, pos: hit.pos }
+    }
+    let slid_target = hit.pos.add(slide)
+    let hit2 = nav3d_raycast(nav, NavPoint3D { poly: hit.end_poly, pos: hit.pos }, slid_target, filter)
+    NavPoint3D { poly: hit2.end_poly, pos: hit2.pos }
+}
+
+/// Draws polygon edges in immediate mode (`edge_color` for shared portals, `boundary_color` for walls).
+pub fn NavMesh3D.debug_draw(nav: view NavMesh3D, edge_color: Rgba, boundary_color: Rgba) needs { Draw3D } {
+    let vn = nav.vertices.len()
+    for pi in 0..nav.polys.len() {
+        let poly = nav.polys[pi]
+        let vc = std.num.min(poly.vert_count.to_u64(), NAV3D_MAX_POLY_VERTS)
+        for ei in 0..vc {
+            let i0 = poly.verts[ei].to_u64()
+            let i1 = poly.verts[(ei + 1u64) % vc].to_u64()
+            if i0 >= vn || i1 >= vn { continue }
+            let nb = poly.neighbors[ei]
+            if nb != NAV3D_NONE && nb.to_u64() < pi { continue }
+            let col = if nb == NAV3D_NONE { boundary_color } else { edge_color }
+            let off = math.Vec3.new(0.0f32, 0.03f32, 0.0f32)
+            draw_line_3d(nav.vertices[i0].add(off), nav.vertices[i1].add(off), col)
+        }
+    }
+}

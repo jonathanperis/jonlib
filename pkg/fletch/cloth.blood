@@ -1,0 +1,717 @@
+namespace fletch
+
+pub const MAX_CLOTH_PARTICLES: u64 = 16384u64
+
+/// Single XPBD distance constraint between particles `a` and `b` with accumulated Lagrange multiplier.
+@derive(Copy, Eq)
+pub struct ClothConstraint3D {
+    pub a: u32
+    pub b: u32
+    pub rest_len: f32
+    pub compliance: f32
+}
+
+/// Primitive collider supported by `Cloth3D`.
+@derive(Copy)
+pub enum ClothCollider3D {
+    Sphere { center: math.Vec3, radius: f32 }
+    Capsule { capsule: Capsule3D }
+    Plane { point: math.Vec3, normal: math.Vec3 }
+    Aabb { bounds: math.Aabb }
+}
+
+/// Simulation parameters for `Cloth3D.step` / `step_with_terrain`.
+@derive(Copy)
+pub struct ClothConfig3D {
+    pub gravity: math.Vec3 = math.Vec3.new(0.0f32, -9.81f32, 0.0f32)
+    pub wind: math.Vec3 = math.Vec3.ZERO
+    pub wind_turbulence: f32 = 0.0f32
+    pub damping: f32 = 0.01f32
+    pub drag: f32 = 0.25f32
+    pub substeps: u32 = 4u32
+    pub iterations: u32 = 4u32
+    pub particle_radius: f32 = 0.02f32
+    pub friction: f32 = 0.35f32
+}
+
+pub fn ClothConfig3D.default() -> ClothConfig3D {
+    ClothConfig3D {
+        gravity: math.Vec3.new(0.0f32, -9.81f32, 0.0f32),
+        wind: math.Vec3.ZERO,
+        wind_turbulence: 0.0f32,
+        damping: 0.01f32,
+        drag: 0.25f32,
+        substeps: 4u32,
+        iterations: 4u32,
+        particle_radius: 0.02f32,
+        friction: 0.35f32,
+    }
+}
+
+/// Pure-Blood XPBD 3D cloth / rope soft-body simulation (strictly zero-alloc per step).
+pub struct Cloth3D {
+    priv pos: Vec<math.Vec3>
+    priv prev_pos: Vec<math.Vec3>
+    priv vel: Vec<math.Vec3>
+    priv inv_mass: Vec<f32>
+    priv uvs: Vec<math.Vec2>
+    priv constraints: Vec<ClothConstraint3D>
+    priv lambdas: Vec<f32>
+    priv tri_indices: Vec<u32>
+    priv normal_scratch: Vec<math.Vec3>
+    priv cols: u32
+    priv rows: u32
+    priv sim_time: f32
+}
+
+pub fn Cloth3D.empty() -> Cloth3D {
+    Cloth3D {
+        pos: [],
+        prev_pos: [],
+        vel: [],
+        inv_mass: [],
+        uvs: [],
+        constraints: [],
+        lambdas: [],
+        tri_indices: [],
+        normal_scratch: [],
+        cols: 0u32,
+        rows: 0u32,
+        sim_time: 0.0f32,
+    }
+}
+
+pub fn Cloth3D.particle_count(c: view Cloth3D) -> u64 { c.pos.len() }
+pub fn Cloth3D.constraint_count(c: view Cloth3D) -> u64 { c.constraints.len() }
+pub fn Cloth3D.triangle_count(c: view Cloth3D) -> u64 { c.tri_indices.len() / 3u64 }
+pub fn Cloth3D.cols(c: view Cloth3D) -> u32 { c.cols }
+pub fn Cloth3D.rows(c: view Cloth3D) -> u32 { c.rows }
+
+pub fn Cloth3D.position(c: view Cloth3D, idx: u64) -> Option<math.Vec3> {
+    if idx < c.pos.len() { .Some(c.pos[idx]) } else { .None }
+}
+
+pub fn Cloth3D.velocity(c: view Cloth3D, idx: u64) -> Option<math.Vec3> {
+    if idx < c.vel.len() { .Some(c.vel[idx]) } else { .None }
+}
+
+pub fn Cloth3D.is_pinned(c: view Cloth3D, idx: u64) -> bool {
+    idx < c.inv_mass.len() && c.inv_mass[idx] <= 0.0f32
+}
+
+// ============================================================================
+// Proved XPBD kernels (`100.0%` loop-proved, `0 checked` under `--prove`)
+// ============================================================================
+
+/// Semi-implicit Euler prediction for XPBD cloth (`0 checked` under `--prove`).
+pub fn cloth_xpbd_predict(
+    mut pos: [math.Vec3],
+    mut prev_pos: [math.Vec3],
+    mut vel: [math.Vec3],
+    inv_mass: [f32],
+    accel: math.Vec3,
+    damp_mul: f32,
+    sub_dt: f32,
+) -> u64 {
+    let n0 = std.num.min(pos.len(), prev_pos.len())
+    let n1 = std.num.min(vel.len(), inv_mass.len())
+    let n = std.num.min(n0, n1)
+    let moved = 0u64
+    for i in 0..n {
+        let p = pos[i]
+        prev_pos[i] = p
+        let w = inv_mass[i]
+        if w > 0.0f32 {
+            let v0 = vel[i]
+            let vx = (v0.x + accel.x * sub_dt) * damp_mul
+            let vy = (v0.y + accel.y * sub_dt) * damp_mul
+            let vz = (v0.z + accel.z * sub_dt) * damp_mul
+            vel[i] = math.Vec3.new(vx, vy, vz)
+            pos[i] = math.Vec3.new(p.x + vx * sub_dt, p.y + vy * sub_dt, p.z + vz * sub_dt)
+            moved = moved + 1u64
+        } else {
+            vel[i] = math.Vec3.ZERO
+        }
+    }
+    moved
+}
+
+/// True XPBD distance constraint Gauss-Seidel pass (`0 checked` under `--prove`).
+pub fn cloth_xpbd_solve_constraints(
+    mut pos: [math.Vec3],
+    inv_mass: [f32],
+    constraints: [ClothConstraint3D],
+    mut lambdas: [f32],
+    inv_dt2: f32,
+) -> u64 {
+    let pn = std.num.min(pos.len(), inv_mass.len())
+    let cn = std.num.min(constraints.len(), lambdas.len())
+    let solved = 0u64
+    for i in 0..cn {
+        let c = constraints[i]
+        let ai = c.a.to_u64()
+        let bi = c.b.to_u64()
+        if ai < pn && bi < pn && ai != bi {
+            let wa = inv_mass[ai]
+            let wb = inv_mass[bi]
+            let w_sum = wa + wb
+            if w_sum > 0.0f32 {
+                let pa = pos[ai]
+                let pb = pos[bi]
+                let dx = pb.x - pa.x
+                let dy = pb.y - pa.y
+                let dz = pb.z - pa.z
+                let d_sq = dx * dx + dy * dy + dz * dz
+                if d_sq > 1e-12f32 {
+                    let dist = std.f32.sqrt(d_sq)
+                    let c_val = dist - c.rest_len
+                    let comp = if c.compliance > 0.0f32 { c.compliance } else { 0.0f32 }
+                    let alpha_tilde = comp * inv_dt2
+                    let denom = w_sum + alpha_tilde
+                    if denom > 1e-12f32 {
+                        let dlambda = (-c_val - alpha_tilde * lambdas[i]) / denom
+                        lambdas[i] = lambdas[i] + dlambda
+                        let inv_d = dlambda / dist
+                        let cx = dx * inv_d
+                        let cy = dy * inv_d
+                        let cz = dz * inv_d
+                        if wa > 0.0f32 {
+                            pos[ai] = math.Vec3.new(pa.x - cx * wa, pa.y - cy * wa, pa.z - cz * wa)
+                        }
+                        if wb > 0.0f32 {
+                            pos[bi] = math.Vec3.new(pb.x + cx * wb, pb.y + cy * wb, pb.z + cz * wb)
+                        }
+                        solved = solved + 1u64
+                    }
+                }
+            }
+        }
+    }
+    solved
+}
+
+// ============================================================================
+// Constructors & pin controls
+// ============================================================================
+
+priv fn cloth_push_constraint(
+    mut constraints: Vec<ClothConstraint3D>,
+    mut lambdas: Vec<f32>,
+    pos: [math.Vec3],
+    a: u64,
+    b: u64,
+    compliance: f32,
+) {
+    if a >= pos.len() || b >= pos.len() || a == b { return }
+    let rl = pos[b].sub(pos[a]).length()
+    if !std.f32.is_finite(rl) || rl <= 1e-6f32 { return }
+    let comp = if std.f32.is_finite(compliance) && compliance > 0.0f32 { compliance } else { 0.0f32 }
+    constraints.push(ClothConstraint3D { a: a.to_u32(), b: b.to_u32(), rest_len: rl, compliance: comp })
+    lambdas.push(0.0f32)
+}
+
+/// Builds a `cols x rows` XPBD cloth patch with stretch, diagonal shear, and 2-hop bend constraints.
+pub fn Cloth3D.grid(
+    cols: u32,
+    rows: u32,
+    spacing: f32,
+    origin: math.Vec3,
+    right_dir: math.Vec3,
+    down_dir: math.Vec3,
+    stretch_compliance: f32,
+    shear_compliance: f32,
+    bend_compliance: f32,
+) -> Cloth3D {
+    if cols < 2u32 || rows < 2u32 || cols.to_u64() * rows.to_u64() > MAX_CLOTH_PARTICLES {
+        return Cloth3D.empty()
+    }
+    if !std.f32.is_finite(spacing) || spacing <= 1e-4f32 || !origin.is_finite() {
+        return Cloth3D.empty()
+    }
+    let rx = right_dir.normalize_or_zero()
+    let dy = down_dir.normalize_or_zero()
+    if rx.length_sq() < 0.5f32 || dy.length_sq() < 0.5f32 {
+        return Cloth3D.empty()
+    }
+    if rx.cross(dy).length_sq() < 1e-4f32 {
+        return Cloth3D.empty()
+    }
+
+    let n = cols.to_u64() * rows.to_u64()
+    let pos: Vec<math.Vec3> = Vec.with_capacity(n)
+    let prev_pos: Vec<math.Vec3> = Vec.with_capacity(n)
+    let vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let inv_mass: Vec<f32> = Vec.filled(n, 1.0f32)
+    let uvs: Vec<math.Vec2> = Vec.with_capacity(n)
+    let normal_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.Z)
+    let cu = cols.to_u64()
+    let inv_w = 1.0f32 / (cols - 1u32).to_f32()
+    let inv_h = 1.0f32 / (rows - 1u32).to_f32()
+    for r in 0..rows {
+        for c in 0..cols {
+            let p = origin.add(rx.scale(c.to_f32() * spacing)).add(dy.scale(r.to_f32() * spacing))
+            pos.push(p)
+            prev_pos.push(p)
+            uvs.push(math.Vec2.new(c.to_f32() * inv_w, r.to_f32() * inv_h))
+        }
+    }
+
+    let c_cap = n * 6u64
+    let constraints: Vec<ClothConstraint3D> = Vec.with_capacity(c_cap)
+    let lambdas: Vec<f32> = Vec.with_capacity(c_cap)
+    for r in 0..rows.to_u64() {
+        for c in 0..cols.to_u64() {
+            let idx = r * cu + c
+            if c + 1u64 < cu {
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx, idx + 1u64, stretch_compliance)
+            }
+            if r + 1u64 < rows.to_u64() {
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx, idx + cu, stretch_compliance)
+            }
+            if c + 1u64 < cu && r + 1u64 < rows.to_u64() {
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx, idx + cu + 1u64, shear_compliance)
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx + 1u64, idx + cu, shear_compliance)
+            }
+            if c + 2u64 < cu {
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx, idx + 2u64, bend_compliance)
+            }
+            if r + 2u64 < rows.to_u64() {
+                cloth_push_constraint(mut constraints, mut lambdas, pos, idx, idx + cu * 2u64, bend_compliance)
+            }
+        }
+    }
+
+    let tri_cap = (cols - 1u32).to_u64() * (rows - 1u32).to_u64() * 6u64
+    let tri_indices: Vec<u32> = Vec.with_capacity(tri_cap)
+    for r in 0..(rows - 1u32).to_u64() {
+        for c in 0..(cols - 1u32).to_u64() {
+            let i00 = (r * cu + c).to_u32()
+            let i10 = (r * cu + c + 1u64).to_u32()
+            let i01 = ((r + 1u64) * cu + c).to_u32()
+            let i11 = ((r + 1u64) * cu + c + 1u64).to_u32()
+            // CCW triangles facing right_dir x (-down_dir) = (+Z when right=+X, down=-Y).
+            tri_indices.push(i00); tri_indices.push(i01); tri_indices.push(i10)
+            tri_indices.push(i10); tri_indices.push(i01); tri_indices.push(i11)
+        }
+    }
+
+    Cloth3D {
+        pos,
+        prev_pos,
+        vel,
+        inv_mass,
+        uvs,
+        constraints,
+        lambdas,
+        tri_indices,
+        normal_scratch,
+        cols,
+        rows,
+        sim_time: 0.0f32,
+    }
+}
+
+/// Builds a 1D XPBD rope chain with stretch and 2-hop bend constraints.
+pub fn Cloth3D.rope(
+    segments: u32,
+    length: f32,
+    start: math.Vec3,
+    dir: math.Vec3,
+    stretch_compliance: f32,
+    bend_compliance: f32,
+) -> Cloth3D {
+    if segments == 0u32 || (segments + 1u32).to_u64() > MAX_CLOTH_PARTICLES {
+        return Cloth3D.empty()
+    }
+    if !std.f32.is_finite(length) || length <= 1e-4f32 || !start.is_finite() {
+        return Cloth3D.empty()
+    }
+    let d = dir.normalize_or_zero()
+    if d.length_sq() < 0.5f32 { return Cloth3D.empty() }
+    let n = (segments + 1u32).to_u64()
+    let step_l = length / segments.to_f32()
+    let pos: Vec<math.Vec3> = Vec.with_capacity(n)
+    let prev_pos: Vec<math.Vec3> = Vec.with_capacity(n)
+    let vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let inv_mass: Vec<f32> = Vec.filled(n, 1.0f32)
+    let uvs: Vec<math.Vec2> = Vec.with_capacity(n)
+    let normal_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.Y)
+    for i in 0..n {
+        let p = start.add(d.scale(i.to_f32() * step_l))
+        pos.push(p)
+        prev_pos.push(p)
+        uvs.push(math.Vec2.new(i.to_f32() / segments.to_f32(), 0.0f32))
+    }
+    let constraints: Vec<ClothConstraint3D> = Vec.with_capacity(n * 2u64)
+    let lambdas: Vec<f32> = Vec.with_capacity(n * 2u64)
+    for i in 0..(n - 1u64) {
+        cloth_push_constraint(mut constraints, mut lambdas, pos, i, i + 1u64, stretch_compliance)
+    }
+    for i in 0..(n - 2u64) {
+        cloth_push_constraint(mut constraints, mut lambdas, pos, i, i + 2u64, bend_compliance)
+    }
+    Cloth3D {
+        pos,
+        prev_pos,
+        vel,
+        inv_mass,
+        uvs,
+        constraints,
+        lambdas,
+        tri_indices: [],
+        normal_scratch,
+        cols: segments + 1u32,
+        rows: 1u32,
+        sim_time: 0.0f32,
+    }
+}
+
+pub fn Cloth3D.pin(mut c: Cloth3D, idx: u64) -> bool {
+    if idx >= c.inv_mass.len() { return false }
+    c.inv_mass[idx] = 0.0f32
+    c.vel[idx] = math.Vec3.ZERO
+    true
+}
+
+pub fn Cloth3D.unpin(mut c: Cloth3D, idx: u64, mass: f32) -> bool {
+    if idx >= c.inv_mass.len() || !std.f32.is_finite(mass) || mass <= 1e-6f32 { return false }
+    c.inv_mass[idx] = 1.0f32 / mass
+    true
+}
+
+pub fn Cloth3D.pin_top_row(mut c: Cloth3D) {
+    for x in 0..c.cols.to_u64() {
+        let _ = c.pin(x)
+    }
+}
+
+pub fn Cloth3D.pin_corners(mut c: Cloth3D) {
+    if c.cols == 0u32 { return }
+    let _ = c.pin(0u64)
+    let _ = c.pin((c.cols - 1u32).to_u64())
+}
+
+pub fn Cloth3D.pin_left_edge(mut c: Cloth3D) {
+    let cu = c.cols.to_u64()
+    for r in 0..c.rows.to_u64() {
+        let _ = c.pin(r * cu)
+    }
+}
+
+pub fn Cloth3D.set_pinned_pos(mut c: Cloth3D, idx: u64, p: math.Vec3) -> bool {
+    if idx >= c.pos.len() || !p.is_finite() { return false }
+    c.pos[idx] = p
+    c.prev_pos[idx] = p
+    c.vel[idx] = math.Vec3.ZERO
+    true
+}
+
+// ============================================================================
+// Collision projection & stepping (strictly zero heap allocations)
+// ============================================================================
+
+priv fn cloth_apply_friction(
+    mut pos: [math.Vec3],
+    prev_pos: [math.Vec3],
+    idx: u64,
+    normal: math.Vec3,
+    pen: f32,
+    friction: f32,
+) {
+    let p = pos[idx]
+    let pp = prev_pos[idx]
+    let disp = p.sub(pp)
+    let vn = disp.dot(normal)
+    let vt = disp.sub(normal.scale(vn))
+    let vt_len = vt.length()
+    if vt_len > 1e-7f32 && friction > 0.0f32 && pen > 0.0f32 {
+        let f_scale = std.f32.clamp(friction * pen / vt_len, 0.0f32, 1.0f32)
+        pos[idx] = p.sub(vt.scale(f_scale))
+    }
+}
+
+priv fn cloth_resolve_colliders(
+    mut c: Cloth3D,
+    colliders: [ClothCollider3D],
+    p_radius: f32,
+    friction: f32,
+) {
+    let n = c.pos.len()
+    for i in 0..n {
+        if c.inv_mass[i] <= 0.0f32 { continue }
+        for ci in 0..colliders.len() {
+            match colliders[ci] {
+                .Sphere { center, radius } => {
+                    if !center.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 { continue }
+                    let r = radius + p_radius
+                    let d = c.pos[i].sub(center)
+                    let d2 = d.length_sq()
+                    if d2 < r * r {
+                        let dist = std.f32.sqrt(d2)
+                        let norm = if dist > 1e-6f32 { d.scale(1.0f32 / dist) } else { math.Vec3.Y }
+                        let pen = r - dist
+                        c.pos[i] = center.add(norm.scale(r))
+                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
+                    }
+                }
+                .Capsule { capsule } => {
+                    if !capsule.base.is_finite() || !std.f32.is_finite(capsule.radius) || capsule.radius <= 0.0f32 { continue }
+                    let (a, b) = capsule.segment()
+                    let ab = b.sub(a)
+                    let ab2 = ab.length_sq()
+                    let t = if ab2 > 1e-12f32 { std.f32.clamp(c.pos[i].sub(a).dot(ab) / ab2, 0.0f32, 1.0f32) } else { 0.0f32 }
+                    let cp = a.add(ab.scale(t))
+                    let r = capsule.radius + p_radius
+                    let d = c.pos[i].sub(cp)
+                    let d2 = d.length_sq()
+                    if d2 < r * r {
+                        let dist = std.f32.sqrt(d2)
+                        let norm = if dist > 1e-6f32 { d.scale(1.0f32 / dist) } else { math.Vec3.Y }
+                        let pen = r - dist
+                        c.pos[i] = cp.add(norm.scale(r))
+                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
+                    }
+                }
+                .Plane { point, normal } => {
+                    if !point.is_finite() || !normal.is_finite() { continue }
+                    let norm = normal.normalize_or_zero()
+                    if norm.length_sq() < 0.5f32 { continue }
+                    let dist = c.pos[i].sub(point).dot(norm)
+                    if dist < p_radius {
+                        let pen = p_radius - dist
+                        c.pos[i] = c.pos[i].add(norm.scale(pen))
+                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
+                    }
+                }
+                .Aabb { bounds } => {
+                    if !bounds.is_finite() || bounds.is_empty() { continue }
+                    let bmin = math.Vec3.new(bounds.min.x - p_radius, bounds.min.y - p_radius, bounds.min.z - p_radius)
+                    let bmax = math.Vec3.new(bounds.max.x + p_radius, bounds.max.y + p_radius, bounds.max.z + p_radius)
+                    let p = c.pos[i]
+                    if p.x > bmin.x && p.x < bmax.x && p.y > bmin.y && p.y < bmax.y && p.z > bmin.z && p.z < bmax.z {
+                        let dx0 = p.x - bmin.x; let dx1 = bmax.x - p.x
+                        let dy0 = p.y - bmin.y; let dy1 = bmax.y - p.y
+                        let dz0 = p.z - bmin.z; let dz1 = bmax.z - p.z
+                        let pen = dx0; let axis = 0u32; let sign = -1.0f32
+                        if dx1 < pen { pen = dx1; axis = 0u32; sign = 1.0f32 }
+                        if dy0 < pen { pen = dy0; axis = 1u32; sign = -1.0f32 }
+                        if dy1 < pen { pen = dy1; axis = 1u32; sign = 1.0f32 }
+                        if dz0 < pen { pen = dz0; axis = 2u32; sign = -1.0f32 }
+                        if dz1 < pen { pen = dz1; axis = 2u32; sign = 1.0f32 }
+                        let norm = if axis == 0u32 {
+                            math.Vec3.new(sign, 0.0f32, 0.0f32)
+                        } else if axis == 1u32 {
+                            math.Vec3.new(0.0f32, sign, 0.0f32)
+                        } else {
+                            math.Vec3.new(0.0f32, 0.0f32, sign)
+                        }
+                        c.pos[i] = p.add(norm.scale(pen))
+                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn cloth_apply_aero_wind(mut c: Cloth3D, wind: math.Vec3, drag: f32, sub_dt: f32) {
+    if drag <= 0.0f32 || c.tri_indices.len() < 3u64 { return }
+    let pn = c.pos.len()
+    let tri_n = c.tri_indices.len() / 3u64
+    for t in 0..tri_n {
+        let base = t * 3u64
+        let i0 = c.tri_indices[base].to_u64()
+        let i1 = c.tri_indices[base + 1u64].to_u64()
+        let i2 = c.tri_indices[base + 2u64].to_u64()
+        if i0 >= pn || i1 >= pn || i2 >= pn { continue }
+        let p0 = c.pos[i0]; let p1 = c.pos[i1]; let p2 = c.pos[i2]
+        let e1 = p1.sub(p0)
+        let e2 = p2.sub(p0)
+        let area_n = e1.cross(e2)
+        let twice_area = area_n.length()
+        if twice_area <= 1e-6f32 { continue }
+        let n = area_n.scale(1.0f32 / twice_area)
+        let v_avg = c.vel[i0].add(c.vel[i1]).add(c.vel[i2]).scale(1.0f32 / 3.0f32)
+        let rel = wind.sub(v_avg)
+        let vn = rel.dot(n)
+        let f_mag = vn * twice_area * 0.5f32 * drag * (1.0f32 / 3.0f32)
+        let impulse = n.scale(f_mag * sub_dt)
+        if !impulse.is_finite() { continue }
+        if c.inv_mass[i0] > 0.0f32 { c.vel[i0] = c.vel[i0].add(impulse.scale(c.inv_mass[i0])) }
+        if c.inv_mass[i1] > 0.0f32 { c.vel[i1] = c.vel[i1].add(impulse.scale(c.inv_mass[i1])) }
+        if c.inv_mass[i2] > 0.0f32 { c.vel[i2] = c.vel[i2].add(impulse.scale(c.inv_mass[i2])) }
+    }
+}
+
+priv fn cloth_step_inner(
+    mut c: Cloth3D,
+    dt: f32,
+    cfg: ClothConfig3D,
+    colliders: [ClothCollider3D],
+    terrain_opt: Option<view TerrainField>,
+) {
+    let pn = c.pos.len()
+    if pn == 0u64 || !std.f32.is_finite(dt) || dt <= 0.0f32 { return }
+    let safe_dt = std.f32.min(dt, 0.05f32)
+    let substeps = std.num.clamp(cfg.substeps, 1u32, 16u32)
+    let iters = std.num.clamp(cfg.iterations, 1u32, 32u32)
+    let sub_dt = safe_dt / substeps.to_f32()
+    let inv_dt2 = 1.0f32 / (sub_dt * sub_dt)
+    let grav = if cfg.gravity.is_finite() { cfg.gravity } else { math.Vec3.new(0.0f32, -9.81f32, 0.0f32) }
+    let base_wind = if cfg.wind.is_finite() { cfg.wind } else { math.Vec3.ZERO }
+    let turb = if std.f32.is_finite(cfg.wind_turbulence) && cfg.wind_turbulence > 0.0f32 { cfg.wind_turbulence } else { 0.0f32 }
+    let drag = if std.f32.is_finite(cfg.drag) && cfg.drag > 0.0f32 { cfg.drag } else { 0.0f32 }
+    let damp = if std.f32.is_finite(cfg.damping) { std.f32.clamp(cfg.damping, 0.0f32, 20.0f32) } else { 0.01f32 }
+    let damp_mul = std.f32.exp(-damp * sub_dt)
+    let p_rad = if std.f32.is_finite(cfg.particle_radius) && cfg.particle_radius >= 0.0f32 { cfg.particle_radius } else { 0.02f32 }
+    let fric = if std.f32.is_finite(cfg.friction) { std.f32.clamp(cfg.friction, 0.0f32, 1.0f32) } else { 0.35f32 }
+    let max_speed = 60.0f32
+    let max_speed_sq = max_speed * max_speed
+
+    for _s in 0..substeps {
+        c.sim_time = c.sim_time + sub_dt
+        if c.sim_time > 6283.185f32 { c.sim_time = c.sim_time - 6283.185f32 }
+        let wind = if turb > 0.0f32 {
+            let gx = std.f32.sin(c.sim_time * 3.1f32) * turb
+            let gz = std.f32.cos(c.sim_time * 2.3f32) * turb * 0.6f32
+            math.Vec3.new(base_wind.x + gx, base_wind.y, base_wind.z + gz)
+        } else {
+            base_wind
+        }
+        cloth_apply_aero_wind(mut c, wind, drag, sub_dt)
+        let _ = cloth_xpbd_predict(mut c.pos, mut c.prev_pos, mut c.vel, c.inv_mass, grav, damp_mul, sub_dt)
+
+        for lam in mut c.lambdas { lam = 0.0f32 }
+        for _it in 0..iters {
+            let _ = cloth_xpbd_solve_constraints(mut c.pos, c.inv_mass, c.constraints, mut c.lambdas, inv_dt2)
+        }
+
+        if colliders.len() > 0u64 {
+            cloth_resolve_colliders(mut c, colliders, p_rad, fric)
+        }
+        if terrain_opt is .Some(terrain) {
+            if terrain.is_valid() {
+                for i in 0..pn {
+                    if c.inv_mass[i] <= 0.0f32 { continue }
+                    let tc = terrain.collide_sphere(c.pos[i], p_rad)
+                    if tc.hit && tc.penetration > 0.0f32 {
+                        c.pos[i] = c.pos[i].add(tc.normal.scale(tc.penetration))
+                        cloth_apply_friction(mut c.pos, c.prev_pos, i, tc.normal, tc.penetration, fric)
+                    }
+                }
+            }
+        }
+
+        let inv_dt = 1.0f32 / sub_dt
+        for i in 0..pn {
+            if c.inv_mass[i] <= 0.0f32 {
+                c.pos[i] = c.prev_pos[i]
+                c.vel[i] = math.Vec3.ZERO
+            } else {
+                if !c.pos[i].is_finite() {
+                    c.pos[i] = c.prev_pos[i]
+                    c.vel[i] = math.Vec3.ZERO
+                } else {
+                    let v = c.pos[i].sub(c.prev_pos[i]).scale(inv_dt)
+                    let v2 = v.length_sq()
+                    if !v.is_finite() {
+                        c.vel[i] = math.Vec3.ZERO
+                    } else if v2 > max_speed_sq {
+                        c.vel[i] = v.scale(max_speed / std.f32.sqrt(v2))
+                    } else {
+                        c.vel[i] = v
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Steps the XPBD cloth simulation with primitive colliders (zero heap allocations).
+pub fn Cloth3D.step(mut c: Cloth3D, dt: f32, config: ClothConfig3D, colliders: [ClothCollider3D]) {
+    cloth_step_inner(mut c, dt, config, colliders, .None)
+}
+
+/// Steps the XPBD cloth simulation with primitive colliders plus heightfield terrain drape.
+pub fn Cloth3D.step_with_terrain(
+    mut c: Cloth3D,
+    dt: f32,
+    config: ClothConfig3D,
+    colliders: [ClothCollider3D],
+    terrain: view TerrainField,
+) {
+    cloth_step_inner(mut c, dt, config, colliders, .Some(terrain))
+}
+
+/// Rebuilds an indexed `Mesh3D` from the current cloth state with smooth vertex normals.
+/// Strictly zero heap allocations when `out.vertices` and `out.indices` already hold capacity.
+pub fn Cloth3D.build_mesh_into(mut c: Cloth3D, color: Rgba, double_sided: bool, mut out: Mesh3D) {
+    out.vertices.clear()
+    out.indices.clear()
+    let pn = c.pos.len()
+    let tn = c.tri_indices.len() / 3u64
+    if pn == 0u64 || tn == 0u64 || c.normal_scratch.len() < pn || c.uvs.len() < pn { return }
+
+    for i in 0..pn {
+        c.normal_scratch[i] = math.Vec3.ZERO
+    }
+    for t in 0..tn {
+        let base = t * 3u64
+        let i0 = c.tri_indices[base].to_u64()
+        let i1 = c.tri_indices[base + 1u64].to_u64()
+        let i2 = c.tri_indices[base + 2u64].to_u64()
+        if i0 >= pn || i1 >= pn || i2 >= pn { continue }
+        let e1 = c.pos[i1].sub(c.pos[i0])
+        let e2 = c.pos[i2].sub(c.pos[i0])
+        let fn_raw = e1.cross(e2)
+        if fn_raw.is_finite() {
+            c.normal_scratch[i0] = c.normal_scratch[i0].add(fn_raw)
+            c.normal_scratch[i1] = c.normal_scratch[i1].add(fn_raw)
+            c.normal_scratch[i2] = c.normal_scratch[i2].add(fn_raw)
+        }
+    }
+    for i in 0..pn {
+        let n = c.normal_scratch[i]
+        let l2 = n.length_sq()
+        let un = if std.f32.is_finite(l2) && l2 > 1e-12f32 { n.scale(1.0f32 / std.f32.sqrt(l2)) } else { math.Vec3.Z }
+        c.normal_scratch[i] = un
+        out.vertices.push(Vertex3D.new(c.pos[i], un, c.uvs[i], color))
+    }
+    for i in 0..(tn * 3u64) {
+        out.indices.push(c.tri_indices[i])
+    }
+    if double_sided {
+        let base_v = pn.to_u32()
+        for i in 0..pn {
+            let un = c.normal_scratch[i].scale(-1.0f32)
+            out.vertices.push(Vertex3D.new(c.pos[i], un, c.uvs[i], color))
+        }
+        for t in 0..tn {
+            let base = t * 3u64
+            let i0 = c.tri_indices[base]
+            let i1 = c.tri_indices[base + 1u64]
+            let i2 = c.tri_indices[base + 2u64]
+            out.indices.push(base_v + i0)
+            out.indices.push(base_v + i2)
+            out.indices.push(base_v + i1)
+        }
+    }
+}
+
+/// Immediate-mode wireframe debug rendering for constraints and pinned particles.
+pub fn Cloth3D.debug_draw(c: view Cloth3D, edge_color: Rgba, pin_color: Rgba) needs { Draw3D } {
+    let pn = c.pos.len()
+    for i in 0..c.constraints.len() {
+        let cs = c.constraints[i]
+        let ai = cs.a.to_u64()
+        let bi = cs.b.to_u64()
+        if ai < pn && bi < pn {
+            draw_line_3d(c.pos[ai], c.pos[bi], edge_color)
+        }
+    }
+    for i in 0..pn {
+        if c.inv_mass[i] <= 0.0f32 {
+            draw_sphere(c.pos[i], 0.04f32, 4u32, 6u32, pin_color)
+        }
+    }
+}
