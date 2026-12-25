@@ -4012,3 +4012,301 @@ test "M24A adversarial remediation regression tests" {
     for k in 0..sc.samples.len() { assert std.f32.abs(sc.samples[k]) <= 0.91f32 }
     assert std.f32.abs(sc.samples[sc.samples.len() - 1u64]) < 0.05f32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn spatial_step_zero_alloc(mut w: PhysicsWorld2D, mut bp: BroadphaseScratch2D) -> Physics2DStats {
+    w.step_broadphase(0.016f32, mut bp)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sprite_anim_batch_zero_alloc(mut anims: [SpriteAnimator], clips: [SpriteClip]) -> u32 {
+    step_sprite_animators(mut anims, clips, 0.016f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn character3d_step_zero_alloc(
+    mut st: CharacterState3D,
+    config: CharacterConfig3D,
+    inp: CharacterInput3D,
+    bvh: view Bvh3D,
+    mut ws: CharacterWorkspace3D,
+) -> bool {
+    st.step(config, inp, bvh, mut ws, 0.016f32)
+    st.grounded
+}
+
+priv fn push_test_box_tris(mut pos: Vec<math.Vec3>, mut idx: Vec<u32>, min_p: math.Vec3, max_p: math.Vec3) {
+    let base = pos.len().to_u32()
+    pos.push(math.Vec3.new(min_p.x, min_p.y, min_p.z))
+    pos.push(math.Vec3.new(max_p.x, min_p.y, min_p.z))
+    pos.push(math.Vec3.new(max_p.x, max_p.y, min_p.z))
+    pos.push(math.Vec3.new(min_p.x, max_p.y, min_p.z))
+    pos.push(math.Vec3.new(min_p.x, min_p.y, max_p.z))
+    pos.push(math.Vec3.new(max_p.x, min_p.y, max_p.z))
+    pos.push(math.Vec3.new(max_p.x, max_p.y, max_p.z))
+    pos.push(math.Vec3.new(min_p.x, max_p.y, max_p.z))
+    // -Z, +Z, -Y, +Y, -X, +X faces (12 triangles).
+    let faces: [u32; 36] = [
+        0u32, 2u32, 1u32, 0u32, 3u32, 2u32,
+        4u32, 5u32, 6u32, 4u32, 6u32, 7u32,
+        0u32, 1u32, 5u32, 0u32, 5u32, 4u32,
+        3u32, 6u32, 2u32, 3u32, 7u32, 6u32,
+        0u32, 4u32, 7u32, 0u32, 7u32, 3u32,
+        1u32, 2u32, 6u32, 1u32, 6u32, 5u32,
+    ]
+    for k in 0..36u64 {
+        idx.push(base + faces[k])
+    }
+}
+
+test "M25 SpatialGrid2D queries, overflow, exact pair parity, and PhysicsWorld2D.step_broadphase parity" {
+    let grid = SpatialGrid2D.new(math.Vec2.new(0.0f32, 0.0f32), 16u32, 16u32, 16.0f32, 64u64)
+    let items: Vec<SpatialItem2D> = [
+        SpatialItem2D.new(10u32, 2.0f32, 2.0f32, 12.0f32, 12.0f32),
+        SpatialItem2D.new(20u32, 10.0f32, 10.0f32, 22.0f32, 22.0f32),
+        // Out-of-bounds item routed to overflow.
+        SpatialItem2D.new(30u32, -40.0f32, -40.0f32, -10.0f32, -10.0f32),
+        // Huge item spanning > MAX_ITEM_CELLS routed to overflow.
+        SpatialItem2D.new(40u32, 0.0f32, 0.0f32, 200.0f32, 200.0f32),
+        // Invalid inverted box skipped.
+        SpatialItem2D.new(50u32, 10.0f32, 10.0f32, 5.0f32, 5.0f32),
+    ]
+    let inserted = grid.rebuild(items)
+    assert inserted == 4u32
+    assert grid.overflow_count() == 2u64
+
+    let q_out: Vec<u32> = Vec.with_capacity(16u64)
+    let n_pt = grid.query_point(math.Vec2.new(4.0f32, 4.0f32), mut q_out, 16u64)
+    assert n_pt == 2u32
+    let n_ov = grid.query_point(math.Vec2.new(-20.0f32, -20.0f32), mut q_out, 16u64)
+    assert n_ov == 1u32
+
+    let n_rad = grid.query_radius(math.Vec2.new(24.0f32, 24.0f32), 4.0f32, mut q_out, 16u64)
+    assert n_rad == 2u32
+
+    let pa: Vec<u32> = Vec.with_capacity(64u64)
+    let pb: Vec<u32> = Vec.with_capacity(64u64)
+    let n_pairs = grid.query_pairs(mut pa, mut pb, 64u64)
+    // Pairs: (10,20), (10,40), (20,40) = 3.
+    assert n_pairs == 3u32
+
+    // Parity between O(N^2) PhysicsWorld2D.step and SpatialGrid2D step_broadphase on 96 bodies.
+    let w1 = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 240.0f32), 110u64, 1024u64)
+    let w2 = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 240.0f32), 110u64, 1024u64)
+    let bp = BroadphaseScratch2D.new(math.Vec2.new(0.0f32, 0.0f32), 32u32, 24u32, 24.0f32, 110u64, 4096u64)
+    let floor_d = Body2DDef.static_box(math.Vec2.new(320.0f32, 460.0f32), 320.0f32, 20.0f32)
+    let lw_d = Body2DDef.static_box(math.Vec2.new(10.0f32, 240.0f32), 10.0f32, 240.0f32)
+    let rw_d = Body2DDef.static_box(math.Vec2.new(630.0f32, 240.0f32), 10.0f32, 240.0f32)
+    let _ = w1.add_body(floor_d); let _ = w1.add_body(lw_d); let _ = w1.add_body(rw_d)
+    let _ = w2.add_body(floor_d); let _ = w2.add_body(lw_d); let _ = w2.add_body(rw_d)
+    for i in 0..96u64 {
+        let px = 48.0f32 + (i % 12u64).to_f32() * 42.0f32
+        let py = 36.0f32 + (i / 12u64).to_f32() * 34.0f32
+        let def = if (i % 2u64) == 0u64 {
+            Body2DDef.circle(math.Vec2.new(px, py), 10.0f32, 1.0f32)
+        } else {
+            Body2DDef.box_dyn(math.Vec2.new(px, py), 9.0f32, 9.0f32, 1.2f32)
+        }
+        def.vel = math.Vec2.new(((i % 5u64).to_f32() - 2.0f32) * 30.0f32, 0.0f32)
+        let _ = w1.add_body(def)
+        let _ = w2.add_body(def)
+    }
+    let s1 = Physics2DStats { body_count: 0u32, active_count: 0u32, contact_count: 0u32, sensor_count: 0u32 }
+    let s2 = Physics2DStats { body_count: 0u32, active_count: 0u32, contact_count: 0u32, sensor_count: 0u32 }
+    for _t in 0..20u64 {
+        s1 = w1.step(0.016f32)
+        s2 = spatial_step_zero_alloc(mut w2, mut bp)
+    }
+    assert s1.contact_count == s2.contact_count
+    assert s1.sensor_count == s2.sensor_count
+    for i in 0..w1.bodies.len() {
+        assert approx_eq(w1.bodies[i].pos.x, w2.bodies[i].pos.x, 0.05f32)
+        assert approx_eq(w1.bodies[i].pos.y, w2.bodies[i].pos.y, 0.05f32)
+    }
+}
+
+test "property: SpatialGrid2D query_pairs matches O(N^2) brute force across arbitrary boxes" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(24u64) + 2u64
+    let items: Vec<SpatialItem2D> = Vec.with_capacity(n)
+    for i in 0..n {
+        let cx = random.pick(400u64).to_f32() - 80.0f32
+        let cy = random.pick(400u64).to_f32() - 80.0f32
+        let hw = random.pick(80u64).to_f32() + 1.0f32
+        let hh = random.pick(80u64).to_f32() + 1.0f32
+        items.push(SpatialItem2D.from_center_extents(i.to_u32(), cx, cy, hw, hh))
+    }
+    let grid = SpatialGrid2D.new(math.Vec2.new(0.0f32, 0.0f32), 16u32, 16u32, 24.0f32, 64u64)
+    let _ = grid.rebuild(items)
+    let pa: Vec<u32> = Vec.with_capacity(1024u64)
+    let pb: Vec<u32> = Vec.with_capacity(1024u64)
+    let got = grid.query_pairs(mut pa, mut pb, 1024u64)
+
+    let brute: u32 = 0u32
+    for i in 0..n {
+        for j in (i + 1u64)..n {
+            let a = items[i]
+            let b = items[j]
+            if a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y {
+                brute += 1u32
+            }
+        }
+    }
+    assert got == brute
+    // Verify every emitted pair is strictly ordered and genuinely overlapping.
+    for k in 0..got.to_u64() {
+        let ia = pa[k]
+        let ib = pb[k]
+        assert ia < ib
+        let a = items[ia.to_u64()]
+        let b = items[ib.to_u64()]
+        assert a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y
+    }
+}
+
+test "M25 SpriteSheet, SpriteClip modes, SpriteAnimator events, SpriteStateMachine transitions, and zero-alloc batch step" {
+    let fake_tex = TextureId { id: 1u32, gen: 1u32, width: 128u32, height: 64u32 }
+    let sheet = SpriteSheet.from_grid(fake_tex, 4u32, 2u32, 0.0f32, 0.0f32, math.Vec2.new(0.5f32, 1.0f32))
+    assert sheet.frame_count() == 8u64
+    let .Some(f5) = sheet.get_frame(5u32) else { assert false; return }
+    assert approx_eq(f5.src.x, 32.0f32, 0.01f32)
+    assert approx_eq(f5.src.y, 32.0f32, 0.01f32)
+
+    // Loop mode + event tag + huge dt wraps cleanly in O(n_frames).
+    let loop_clip = SpriteClip.from_range(0u32, 4u32, 10.0f32, .Loop)
+    assert loop_clip.set_frame_event(2u64, 77u32)
+    let anim = SpriteAnimator.new(0u32)
+    let ev = anim.update(loop_clip, 0.25f32)
+    assert anim.step == 2u32 && ev == 77u32
+    let _ = anim.update(loop_clip, 100.0f32)
+    assert anim.step < 4u32 && std.f32.is_finite(anim.elapsed) && anim.loop_count >= 250u32
+
+    // PingPong sequence: 0 -> 1 -> 2 -> 1 -> 0 (8 fps = exact 0.125s binary step).
+    let pp_clip = SpriteClip.from_range(0u32, 3u32, 8.0f32, .PingPong)
+    let ppa = SpriteAnimator.new(0u32)
+    let _ = ppa.update(pp_clip, 0.125f32); assert ppa.step == 1u32
+    let _ = ppa.update(pp_clip, 0.125f32); assert ppa.step == 2u32
+    let _ = ppa.update(pp_clip, 0.125f32); assert ppa.step == 1u32 && ppa.direction == -1
+    let _ = ppa.update(pp_clip, 0.125f32); assert ppa.step == 0u32 && ppa.direction == 1 && ppa.loop_count == 1u32
+
+    // State machine trigger + auto-transition on Once finish.
+    let sm = SpriteStateMachine.new()
+    let s_idle = sm.add_state(SpriteClip.from_range(0u32, 2u32, 10.0f32, .Loop))
+    let s_atk = sm.add_state(SpriteClip.from_range(2u32, 2u32, 10.0f32, .Once))
+    sm.add_transition(s_idle, s_atk, 1u32)
+    sm.add_auto_transition(s_atk, s_idle)
+    assert sm.current_state() == s_idle
+    assert sm.trigger(1u32)
+    assert sm.current_state() == s_atk
+    let _ = sm.update(0.25f32)
+    assert sm.current_state() == s_idle
+
+    // Zero-alloc batch update.
+    let clips: Vec<SpriteClip> = [SpriteClip.from_range(0u32, 4u32, 12.0f32, .Loop)]
+    let anims: Vec<SpriteAnimator> = Vec.filled(64u64, SpriteAnimator.new(0u32))
+    let _ = sprite_anim_batch_zero_alloc(mut anims, clips)
+    assert anims.len() == 64u64
+}
+
+test "property: SpriteAnimator stays finite, in-bounds, and deterministic for arbitrary dt" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let count = (random.pick(8u64) + 1u64).to_u32()
+    let mode_i = random.pick(3u64)
+    let mode = if mode_i == 0u64 { SpriteAnimMode.Once } else if mode_i == 1u64 { SpriteAnimMode.Loop } else { SpriteAnimMode.PingPong }
+    let fps = random.pick(60u64).to_f32() + 1.0f32
+    let clip = SpriteClip.from_range(0u32, count, fps, mode)
+    let a1 = SpriteAnimator.new(0u32)
+    let a2 = SpriteAnimator.new(0u32)
+    let steps = random.pick(12u64) + 1u64
+    for _s in 0..steps {
+        let dt = random.pick(5000u64).to_f32() * 0.001f32
+        let e1 = a1.update(clip, dt)
+        let e2 = a2.update(clip, dt)
+        assert e1 == e2
+        assert a1.step == a2.step
+        assert a1.step < count
+        assert std.f32.is_finite(a1.elapsed) && a1.elapsed >= 0.0f32
+    }
+}
+
+priv fn build_test_stair_bvh() -> Bvh3D {
+    let pos: Vec<math.Vec3> = []
+    let idx: Vec<u32> = []
+    // Main floor at y = 0.
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-8.0f32, -0.5f32, -8.0f32), math.Vec3.new(8.0f32, 0.0f32, 8.0f32))
+    // Two climbable steps (0.25m each <= 0.35m step_height).
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), math.Vec3.new(2.0f32, 0.25f32, -1.0f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-2.0f32, 0.0f32, -3.5f32), math.Vec3.new(2.0f32, 0.50f32, -2.0f32))
+    // Blocking wall at z = -4.5.
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-4.0f32, 0.0f32, -5.0f32), math.Vec3.new(4.0f32, 3.0f32, -4.5f32))
+    Bvh3D.build_triangles(pos, idx)
+}
+
+test "M25 CharacterController3D capsule math, stair step-up, wall slide, coyote jump, and zero-alloc step" {
+    let bvh = build_test_stair_bvh()
+    let cfg = CharacterConfig3D.default()
+    let ws = CharacterWorkspace3D.with_capacity(256u64)
+
+    // Standalone capsule-triangle hit check.
+    let cap = Capsule3D.new(math.Vec3.new(0.0f32, -0.05f32, 0.0f32), 1.8f32, 0.35f32)
+    let th = capsule_triangle_hit(
+        cap,
+        math.Vec3.new(-4.0f32, 0.0f32, -4.0f32),
+        math.Vec3.new(-4.0f32, 0.0f32, 4.0f32),
+        math.Vec3.new(4.0f32, 0.0f32, 4.0f32),
+        0u32,
+    )
+    assert th.hit && th.normal.y > 0.9f32 && th.penetration > 0.04f32
+
+    // 1. Settle on floor and climb two stairs automatically.
+    let st = CharacterState3D.at(math.Vec3.new(0.0f32, 0.4f32, 0.5f32))
+    for _i in 0..30u64 { st.step(cfg, CharacterInput3D.IDLE, bvh, mut ws, 0.016f32) }
+    assert st.grounded && st.pos.y >= -0.02f32 && st.pos.y <= 0.05f32
+
+    // Zero-alloc steady-state step check.
+    let _ = character3d_step_zero_alloc(mut st, cfg, CharacterInput3D.IDLE, bvh, mut ws)
+
+    let walk = CharacterInput3D { wish_vel: math.Vec3.new(0.0f32, 0.0f32, -3.5f32), jump_pressed: false, jump_held: false }
+    for _i in 0..60u64 { st.step(cfg, walk, bvh, mut ws, 0.016f32) }
+    assert st.grounded && st.pos.y >= 0.45f32
+
+    // 2. Blocked cleanly by wall at z = -4.5 (cannot tunnel past -4.5 + radius).
+    for _i in 0..60u64 { st.step(cfg, walk, bvh, mut ws, 0.016f32) }
+    assert st.pos.z >= -4.5f32 + cfg.radius - 0.05f32
+
+    // 3. Jump lifts off floor cleanly.
+    let jump_in = CharacterInput3D { wish_vel: math.Vec3.ZERO, jump_pressed: true, jump_held: true }
+    let y_before = st.pos.y
+    st.step(cfg, jump_in, bvh, mut ws, 0.016f32)
+    for _i in 0..8u64 { st.step(cfg, CharacterInput3D.IDLE, bvh, mut ws, 0.016f32) }
+    assert st.pos.y > y_before + 0.5f32
+}
+
+test "property: CharacterController3D stays finite and never tunnels through sealed room" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let pos: Vec<math.Vec3> = []
+    let idx: Vec<u32> = []
+    // Sealed 6x4x6 room centered on origin.
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-3.5f32, -0.5f32, -3.5f32), math.Vec3.new(3.5f32, 0.0f32, 3.5f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-3.5f32, 4.0f32, -3.5f32), math.Vec3.new(3.5f32, 4.5f32, 3.5f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-3.5f32, 0.0f32, -3.5f32), math.Vec3.new(-3.0f32, 4.0f32, 3.5f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(3.0f32, 0.0f32, -3.5f32), math.Vec3.new(3.5f32, 4.0f32, 3.5f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-3.0f32, 0.0f32, -3.5f32), math.Vec3.new(3.0f32, 4.0f32, -3.0f32))
+    push_test_box_tris(mut pos, mut idx, math.Vec3.new(-3.0f32, 0.0f32, 3.0f32), math.Vec3.new(3.0f32, 4.0f32, 3.5f32))
+    let bvh = Bvh3D.build_triangles(pos, idx)
+    let cfg = CharacterConfig3D.default()
+    let ws = CharacterWorkspace3D.with_capacity(256u64)
+    let st = CharacterState3D.at(math.Vec3.new(0.0f32, 0.2f32, 0.0f32))
+    let steps = random.pick(20u64) + 5u64
+    for _k in 0..steps {
+        let vx = random.pick(17u64).to_f32() - 8.0f32
+        let vz = random.pick(17u64).to_f32() - 8.0f32
+        let jp = random.pick(8u64) == 0u64
+        let inp = CharacterInput3D { wish_vel: math.Vec3.new(vx, 0.0f32, vz), jump_pressed: jp, jump_held: jp }
+        st.step(cfg, inp, bvh, mut ws, 0.016f32)
+        assert st.pos.is_finite() && st.vel.is_finite()
+        assert st.pos.x >= -3.1f32 && st.pos.x <= 3.1f32
+        assert st.pos.z >= -3.1f32 && st.pos.z <= 3.1f32
+        assert st.pos.y >= -0.15f32 && st.pos.y <= 4.1f32
+    }
+}

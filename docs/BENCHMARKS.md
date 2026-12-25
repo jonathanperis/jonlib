@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M23**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M25**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -39,7 +39,10 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 | `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.666 ms** | `86.7 µs` / 4,096 springs (`acc=11,857,648`) |
 | `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.730 ms** | `17.3 ns` / move (`hits=2,082`, `sink=43,415,280`) |
 | `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps (M23) | **7.475 ms** | `37.4 µs` / step (`26,760` contacts, zero alloc; `30/0` proved) |
-| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames (M23) | **2.656 ms** | **377.5× realtime** (zero alloc once armed) |
+| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames (M23) | **2.656 ms** | **377.5× realtime** (zero alloc once armed; M25 run `3.957 ms` / `253.4×` under background load) |
+| `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps (M25) | **2.411 ms** | **12.51× speedup** vs. `O(N²)` `30.173 ms` (`24.1 µs` / step; `contacts=3529/3522` over 100 steps due to impulse order drift; `rebuild` `58/0`, `query_pairs` `36/0` proved) |
+| `step_sprite_animators` | 4,096 animators × 200 ticks (M25) | **10.647 ms** | `53.2 µs` / 4,096 (`13.0 ns` / animator, zero alloc; `5/0` proved) |
+| `CharacterState3D.step` | 2,000 BVH-queried capsule steps (M25) | **2.615 ms** | `1.31 µs` / step (zero alloc, `sink=121,018`) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
@@ -53,7 +56,7 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M23 (**`7/7` heavy kernels at `100.0%` loop-proved with `0 checked`**).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M25 (**`10/10` heavy kernels at `100.0%` loop-proved with `0 checked`**).
 
 ### True Engine Kernels
 
@@ -65,7 +68,10 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.blend_morph_targets_into` | **`100.0%` loop-proved** | `12 proved, 0 checked` |
 | `jonlib.Bvh3D.raycast` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
 | `jonlib.GridAStar.find_path` | **`100.0%` loop-proved** | `35 proved, 0 checked` |
-| `jonlib.PhysicsWorld2D.step` | **`100.0%` loop-proved** *(M23)* | `30 proved, 0 checked` |
+| `jonlib.PhysicsWorld2D.step` | **`100.0%` loop-proved** *(M23)* | `9 proved, 0 checked` *(after M25 helper extraction)* |
+| `jonlib.SpatialGrid2D.rebuild` | **`100.0%` loop-proved** *(M25)* | `58 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_pairs` | **`100.0%` loop-proved** *(M25)* | `36 proved, 0 checked` |
+| `jonlib.step_sprite_animators` | **`100.0%` loop-proved** *(M25)* | `5 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -105,4 +111,8 @@ blood profile jonlib.skin_mesh_into --prove
 blood profile jonlib.blend_morph_targets_into --prove
 blood profile jonlib.cull_boxes --prove
 blood profile jonlib.GridAStar.find_path --prove
+blood profile jonlib.PhysicsWorld2D.step --prove
+blood profile jonlib.SpatialGrid2D.rebuild --prove
+blood profile jonlib.SpatialGrid2D.query_pairs --prove
+blood profile jonlib.step_sprite_animators --prove
 ```

@@ -1,0 +1,681 @@
+namespace jonlib
+
+/// Upright 3D capsule defined by bottom-most ground point `base`, total `height`, and `radius`.
+@derive(Copy)
+pub struct Capsule3D {
+    pub base: math.Vec3
+    pub height: f32
+    pub radius: f32
+}
+
+pub fn Capsule3D.new(base: math.Vec3, height: f32, radius: f32) -> Capsule3D {
+    let r = if std.f32.is_finite(radius) && radius > 0.001f32 { radius } else { 0.35f32 }
+    let h = if std.f32.is_finite(height) && height >= r * 2.0f32 { height } else { r * 2.0f32 }
+    let b = if base.is_finite() { base } else { math.Vec3.ZERO }
+    Capsule3D { base: b, height: h, radius: r }
+}
+
+/// Inner medial segment `(bottom_sphere_center, top_sphere_center)`.
+pub fn Capsule3D.segment(c: Capsule3D) -> (math.Vec3, math.Vec3) {
+    let r = std.f32.max(c.radius, 0.001f32)
+    let h = std.f32.max(c.height, r * 2.0f32)
+    let a = math.Vec3.new(c.base.x, c.base.y + r, c.base.z)
+    let b = math.Vec3.new(c.base.x, c.base.y + h - r, c.base.z)
+    (a, b)
+}
+
+pub fn Capsule3D.center(c: Capsule3D) -> math.Vec3 {
+    math.Vec3.new(c.base.x, c.base.y + c.height * 0.5f32, c.base.z)
+}
+
+pub fn Capsule3D.aabb(c: Capsule3D) -> math.Aabb {
+    let r = std.f32.max(c.radius, 0.001f32)
+    let h = std.f32.max(c.height, r * 2.0f32)
+    math.Aabb.new(
+        math.Vec3.new(c.base.x - r, c.base.y, c.base.z - r),
+        math.Vec3.new(c.base.x + r, c.base.y + h, c.base.z + r),
+    )
+}
+
+/// Immediate-mode 3D capsule primitive (cylinder core + hemisphere spheres).
+pub fn draw_capsule_3d(cap: Capsule3D, slices: u32, c: Rgba) needs { Draw3D } {
+    if !cap.base.is_finite() || !std.f32.is_finite(cap.radius) || !std.f32.is_finite(cap.height) {
+        return
+    }
+    let seg = cap.segment()
+    let cyl_h = seg.1.y - seg.0.y
+    let sl = std.num.clamp(slices, 6u32, 32u32)
+    if cyl_h > 0.001f32 {
+        let mid = math.Vec3.new(cap.base.x, (seg.0.y + seg.1.y) * 0.5f32, cap.base.z)
+        draw_cylinder(mid, cap.radius, cyl_h, sl, c)
+    }
+    draw_sphere(seg.0, cap.radius, 6u32, sl, c)
+    draw_sphere(seg.1, cap.radius, 6u32, sl, c)
+}
+
+/// Result of a capsule-vs-triangle contact query.
+@derive(Copy)
+pub struct CapsuleHit3D {
+    pub hit: bool
+    pub normal: math.Vec3
+    pub point: math.Vec3
+    pub penetration: f32
+    pub tri_index: u32
+}
+
+pub const CapsuleHit3D.MISS: CapsuleHit3D = CapsuleHit3D {
+    hit: false,
+    normal: math.Vec3.ZERO,
+    point: math.Vec3.ZERO,
+    penetration: 0.0f32,
+    tri_index: 0u32,
+}
+
+@derive(Copy)
+priv struct DVec3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+priv fn dv3(v: math.Vec3) -> DVec3 {
+    DVec3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() }
+}
+
+priv fn dv3_sub(a: DVec3, b: DVec3) -> DVec3 {
+    DVec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+priv fn dv3_add(a: DVec3, b: DVec3) -> DVec3 {
+    DVec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+priv fn dv3_scale(a: DVec3, s: f64) -> DVec3 {
+    DVec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+priv fn dv3_dot(a: DVec3, b: DVec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+priv fn dv3_cross(a: DVec3, b: DVec3) -> DVec3 {
+    DVec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+priv fn dv3_norm_or(v: DVec3, fallback: DVec3) -> DVec3 {
+    let m = std.num.max(std.f64.abs(v.x), std.num.max(std.f64.abs(v.y), std.f64.abs(v.z)))
+    if !m.is_finite() || m <= 0.0 { return fallback }
+    let sx = v.x / m
+    let sy = v.y / m
+    let sz = v.z / m
+    let l = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    if !l.is_finite() || l <= 0.0 { return fallback }
+    DVec3 { x: sx / l, y: sy / l, z: sz / l }
+}
+
+priv fn dv3_to_v3(v: DVec3) -> math.Vec3 {
+    math.Vec3.new(v.x.to_f32(), v.y.to_f32(), v.z.to_f32())
+}
+
+// Ericson, Real-Time Collision Detection §5.1.5.
+priv fn closest_point_on_tri(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
+    let ab = dv3_sub(b, a)
+    let ac = dv3_sub(c, a)
+    let ap = dv3_sub(p, a)
+    let d1 = dv3_dot(ab, ap)
+    let d2 = dv3_dot(ac, ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+
+    let bp = dv3_sub(p, b)
+    let d3 = dv3_dot(ab, bp)
+    let d4 = dv3_dot(ac, bp)
+    if d3 >= 0.0 && d4 <= d3 { return b }
+
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let denom = d1 - d3
+        if denom != 0.0 { return dv3_add(a, dv3_scale(ab, d1 / denom)) }
+        return a
+    }
+
+    let cp = dv3_sub(p, c)
+    let d5 = dv3_dot(ab, cp)
+    let d6 = dv3_dot(ac, cp)
+    if d6 >= 0.0 && d5 <= d6 { return c }
+
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let denom = d2 - d6
+        if denom != 0.0 { return dv3_add(a, dv3_scale(ac, d2 / denom)) }
+        return a
+    }
+
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let denom = (d4 - d3) + (d5 - d6)
+        if denom != 0.0 { return dv3_add(b, dv3_scale(dv3_sub(c, b), (d4 - d3) / denom)) }
+        return b
+    }
+
+    let sum = va + vb + vc
+    if sum == 0.0 { return a }
+    let inv = 1.0 / sum
+    let v = vb * inv
+    let w = vc * inv
+    dv3_add(a, dv3_add(dv3_scale(ab, v), dv3_scale(ac, w)))
+}
+
+// Ericson §5.1.9: closest points between segments P1-Q1 and P2-Q2.
+priv fn closest_pts_segments(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3) -> (DVec3, DVec3) {
+    let d1 = dv3_sub(q1, p1)
+    let d2 = dv3_sub(q2, p2)
+    let r = dv3_sub(p1, p2)
+    let a = dv3_dot(d1, d1)
+    let e = dv3_dot(d2, d2)
+    let f = dv3_dot(d2, r)
+    let s = 0.0
+    let t = 0.0
+    if a <= 1e-18 && e <= 1e-18 {
+        return (p1, p2)
+    }
+    if a <= 1e-18 {
+        t = std.f64.clamp(f / e, 0.0, 1.0)
+    } else {
+        let c = dv3_dot(d1, r)
+        if e <= 1e-18 {
+            s = std.f64.clamp(-c / a, 0.0, 1.0)
+        } else {
+            let b = dv3_dot(d1, d2)
+            let denom = a * e - b * b
+            if denom != 0.0 {
+                s = std.f64.clamp((b * f - c * e) / denom, 0.0, 1.0)
+            }
+            t = (b * s + f) / e
+            if t < 0.0 {
+                t = 0.0
+                s = std.f64.clamp(-c / a, 0.0, 1.0)
+            } else if t > 1.0 {
+                t = 1.0
+                s = std.f64.clamp((b - c) / a, 0.0, 1.0)
+            }
+        }
+    }
+    (dv3_add(p1, dv3_scale(d1, s)), dv3_add(p2, dv3_scale(d2, t)))
+}
+
+priv fn seg_intersects_tri(a: DVec3, b: DVec3, p0: DVec3, p1: DVec3, p2: DVec3) -> (bool, DVec3) {
+    let dir = dv3_sub(b, a)
+    let e1 = dv3_sub(p1, p0)
+    let e2 = dv3_sub(p2, p0)
+    let h = dv3_cross(dir, e2)
+    let det = dv3_dot(e1, h)
+    if det == 0.0 || !det.is_finite() { return (false, p0) }
+    let inv = 1.0 / det
+    let s = dv3_sub(a, p0)
+    let u = inv * dv3_dot(s, h)
+    if !(u >= 0.0 && u <= 1.0) { return (false, p0) }
+    let q = dv3_cross(s, e1)
+    let v = inv * dv3_dot(dir, q)
+    if !(v >= 0.0 && u + v <= 1.0) { return (false, p0) }
+    let t = inv * dv3_dot(e2, q)
+    if !(t >= 0.0 && t <= 1.0) { return (false, p0) }
+    (true, dv3_add(a, dv3_scale(dir, t)))
+}
+
+priv fn capsule_tri_hit_oriented(
+    cap: Capsule3D,
+    ref_center: math.Vec3,
+    vp0: math.Vec3,
+    vp1: math.Vec3,
+    vp2: math.Vec3,
+    tri_index: u32,
+) -> CapsuleHit3D {
+    if !cap.base.is_finite() || !std.f32.is_finite(cap.radius) || cap.radius <= 0.0f32 {
+        return CapsuleHit3D.MISS
+    }
+    if !vp0.is_finite() || !vp1.is_finite() || !vp2.is_finite() {
+        return CapsuleHit3D.MISS
+    }
+    let seg = cap.segment()
+    let a = dv3(seg.0)
+    let b = dv3(seg.1)
+    let p0 = dv3(vp0)
+    let p1 = dv3(vp1)
+    let p2 = dv3(vp2)
+    let raw_n = dv3_cross(dv3_sub(p1, p0), dv3_sub(p2, p0))
+    let n_len_chk = std.num.max(std.f64.abs(raw_n.x), std.num.max(std.f64.abs(raw_n.y), std.f64.abs(raw_n.z)))
+    if !n_len_chk.is_finite() || n_len_chk <= 1e-12 {
+        return CapsuleHit3D.MISS
+    }
+    let tri_n = dv3_norm_or(raw_n, DVec3 { x: 0.0, y: 1.0, z: 0.0 })
+    let ref_c = dv3(ref_center)
+    let r64 = cap.radius.to_f64()
+
+    // Case 1: inner medial segment pierces triangle interior.
+    let hit_int = seg_intersects_tri(a, b, p0, p1, p2)
+    if hit_int.0 {
+        let side = dv3_dot(tri_n, dv3_sub(ref_c, p0))
+        let n = if side < 0.0 { dv3_scale(tri_n, -1.0) } else { tri_n }
+        let da = dv3_dot(n, dv3_sub(a, p0))
+        let db = dv3_dot(n, dv3_sub(b, p0))
+        let min_d = if da < db { da } else { db }
+        let pen = r64 - min_d
+        if pen > 0.0 && pen.is_finite() {
+            return CapsuleHit3D {
+                hit: true,
+                normal: dv3_to_v3(n),
+                point: dv3_to_v3(hit_int.1),
+                penetration: pen.to_f32(),
+                tri_index,
+            }
+        }
+    }
+
+    // Case 2: closest pair among endpoints-to-triangle and segment-to-edges.
+    let qa = closest_point_on_tri(a, p0, p1, p2)
+    let best_seg = a
+    let best_tri = qa
+    let diff = dv3_sub(a, qa)
+    let best_d2 = dv3_dot(diff, diff)
+
+    let qb = closest_point_on_tri(b, p0, p1, p2)
+    let d_b = dv3_sub(b, qb)
+    let d2_b = dv3_dot(d_b, d_b)
+    if d2_b < best_d2 { best_d2 = d2_b; best_seg = b; best_tri = qb }
+
+    let e01 = closest_pts_segments(a, b, p0, p1)
+    let d01 = dv3_sub(e01.0, e01.1)
+    let d2_01 = dv3_dot(d01, d01)
+    if d2_01 < best_d2 { best_d2 = d2_01; best_seg = e01.0; best_tri = e01.1 }
+
+    let e12 = closest_pts_segments(a, b, p1, p2)
+    let d12 = dv3_sub(e12.0, e12.1)
+    let d2_12 = dv3_dot(d12, d12)
+    if d2_12 < best_d2 { best_d2 = d2_12; best_seg = e12.0; best_tri = e12.1 }
+
+    let e20 = closest_pts_segments(a, b, p2, p0)
+    let d20 = dv3_sub(e20.0, e20.1)
+    let d2_20 = dv3_dot(d20, d20)
+    if d2_20 < best_d2 { best_d2 = d2_20; best_seg = e20.0; best_tri = e20.1 }
+
+    if !best_d2.is_finite() || best_d2 >= r64 * r64 {
+        return CapsuleHit3D.MISS
+    }
+    let dist = std.f64.sqrt(best_d2)
+    let side = dv3_dot(tri_n, dv3_sub(ref_c, p0))
+    let fallback_n = if side < 0.0 { dv3_scale(tri_n, -1.0) } else { tri_n }
+    let n = if dist > 1e-12 {
+        let raw_sep = dv3_sub(best_seg, best_tri)
+        let sep_n = dv3_norm_or(raw_sep, fallback_n)
+        // If capsule center is on the opposite side of the triangle, push back toward ref_center.
+        if dv3_dot(sep_n, fallback_n) < -0.5 { fallback_n } else { sep_n }
+    } else {
+        fallback_n
+    }
+    let pen = r64 - dist
+    if pen <= 0.0 || !pen.is_finite() { return CapsuleHit3D.MISS }
+    CapsuleHit3D {
+        hit: true,
+        normal: dv3_to_v3(n),
+        point: dv3_to_v3(best_tri),
+        penetration: pen.to_f32(),
+        tri_index,
+    }
+}
+
+/// Tests an upright `Capsule3D` against a single 3D triangle using exact `f64` math.
+pub fn capsule_triangle_hit(
+    cap: Capsule3D,
+    p0: math.Vec3,
+    p1: math.Vec3,
+    p2: math.Vec3,
+    tri_index: u32,
+) -> CapsuleHit3D {
+    capsule_tri_hit_oriented(cap, cap.center(), p0, p1, p2, tri_index)
+}
+
+/// Pre-allocated scratch buffer for zero-allocation `CharacterState3D.step` queries.
+pub struct CharacterWorkspace3D {
+    pub cand_tris: Vec<u32>
+    pub max_cands: u64
+}
+
+pub fn CharacterWorkspace3D.with_capacity(cap: u64) -> CharacterWorkspace3D {
+    let c = std.num.clamp(cap, 16u64, 4096u64)
+    CharacterWorkspace3D { cand_tris: Vec.with_capacity(c), max_cands: c }
+}
+
+/// Tuning parameters for the 3D kinematic capsule character controller.
+@derive(Copy)
+pub struct CharacterConfig3D {
+    pub radius: f32 = 0.35f32
+    pub height: f32 = 1.8f32
+    pub max_slope_deg: f32 = 46.0f32
+    pub step_height: f32 = 0.35f32
+    pub skin_width: f32 = 0.005f32
+    pub gravity: f32 = 24.0f32
+    pub max_fall_speed: f32 = 40.0f32
+    pub coyote_time: f32 = 0.12f32
+    pub jump_buffer_time: f32 = 0.12f32
+    pub jump_speed: f32 = 8.5f32
+}
+
+pub fn CharacterConfig3D.default() -> CharacterConfig3D {
+    CharacterConfig3D {}
+}
+
+/// Per-frame player intent passed to `CharacterState3D.step`.
+@derive(Copy)
+pub struct CharacterInput3D {
+    pub wish_vel: math.Vec3 = math.Vec3.ZERO
+    pub jump_pressed: bool = false
+    pub jump_held: bool = false
+}
+
+pub const CharacterInput3D.IDLE: CharacterInput3D = CharacterInput3D {}
+
+/// Kinematic state of a 3D capsule character controller (`Copy`).
+@derive(Copy)
+pub struct CharacterState3D {
+    pub pos: math.Vec3
+    pub vel: math.Vec3
+    pub ground_normal: math.Vec3
+    pub grounded: bool
+    pub on_wall: bool
+    pub on_ceiling: bool
+    pub coyote_timer: f32
+    pub jump_buffer: f32
+    pub stepped_up: bool
+    pub hit_count: u32
+}
+
+pub fn CharacterState3D.at(pos: math.Vec3) -> CharacterState3D {
+    let p = if pos.is_finite() { pos } else { math.Vec3.ZERO }
+    CharacterState3D {
+        pos: p,
+        vel: math.Vec3.ZERO,
+        ground_normal: math.Vec3.Y,
+        grounded: false,
+        on_wall: false,
+        on_ceiling: false,
+        coyote_timer: 0.0f32,
+        jump_buffer: 0.0f32,
+        stepped_up: false,
+        hit_count: 0u32,
+    }
+}
+
+pub fn CharacterState3D.capsule(st: CharacterState3D, config: CharacterConfig3D) -> Capsule3D {
+    Capsule3D.new(st.pos, config.height, config.radius)
+}
+
+priv fn find_deepest_bvh_hit(
+    cap: Capsule3D,
+    ref_center: math.Vec3,
+    bvh: view Bvh3D,
+    skin: f32,
+    mut ws: CharacterWorkspace3D,
+) -> CapsuleHit3D {
+    let qbox = cap.aabb()
+    let pad = std.f32.max(skin, 0.01f32)
+    let expanded = math.Aabb.new(
+        math.Vec3.new(qbox.min.x - pad, qbox.min.y - pad, qbox.min.z - pad),
+        math.Vec3.new(qbox.max.x + pad, qbox.max.y + pad, qbox.max.z + pad),
+    )
+    ws.cand_tris.clear()
+    let n_cand = bvh.query_aabb_capped(expanded, mut ws.cand_tris, ws.max_cands)
+    let best = CapsuleHit3D.MISS
+    let i_len = bvh.indices.len()
+    let p_len = bvh.positions.len()
+    for ci in 0..n_cand {
+        if ci >= ws.cand_tris.len() { break }
+        let ti = ws.cand_tris[ci].to_u64()
+        let base = ti * 3u64
+        if base + 2u64 >= i_len { continue }
+        let i0 = bvh.indices[base].to_u64()
+        let i1 = bvh.indices[base + 1u64].to_u64()
+        let i2 = bvh.indices[base + 2u64].to_u64()
+        if i0 >= p_len || i1 >= p_len || i2 >= p_len { continue }
+        let hit = capsule_tri_hit_oriented(cap, ref_center, bvh.positions[i0], bvh.positions[i1], bvh.positions[i2], ti.to_u32())
+        if hit.hit && hit.penetration > best.penetration {
+            best = hit
+        }
+    }
+    best
+}
+
+priv fn depenetrate_pos(
+    pos: math.Vec3,
+    ref_center: math.Vec3,
+    cfg: CharacterConfig3D,
+    min_ground_ny: f32,
+    bvh: view Bvh3D,
+    mut ws: CharacterWorkspace3D,
+) -> (math.Vec3, bool, bool, bool, math.Vec3, u32) {
+    let cur = pos
+    let grounded = false
+    let on_wall = false
+    let on_ceiling = false
+    let gnorm = math.Vec3.Y
+    let hits: u32 = 0u32
+    let skin = std.f32.clamp(cfg.skin_width, 0.0f32, 0.05f32)
+    for _iter in 0..4u32 {
+        let cap = Capsule3D.new(cur, cfg.height, cfg.radius)
+        let h = find_deepest_bvh_hit(cap, ref_center, bvh, skin, mut ws)
+        if !h.hit || h.penetration <= 1e-5f32 { break }
+        if hits < 0xFFFFFFFFu32 { hits += 1u32 }
+        let push = h.normal.scale(h.penetration + skin * 0.25f32)
+        let next_p = cur.add(push)
+        if !next_p.is_finite() { break }
+        cur = next_p
+        if h.normal.y >= min_ground_ny {
+            grounded = true
+            gnorm = h.normal
+        } else if h.normal.y <= -0.5f32 {
+            on_ceiling = true
+        } else {
+            on_wall = true
+        }
+    }
+    (cur, grounded, on_wall, on_ceiling, gnorm, hits)
+}
+
+priv fn project_out_of_normal(v: math.Vec3, n: math.Vec3) -> math.Vec3 {
+    let vn = v.dot(n)
+    if vn < 0.0f32 { v.sub(n.scale(vn)) } else { v }
+}
+
+/// Steps the capsule character controller against `bvh` with wall slide, slope limiting,
+/// automatic stair step-up, coyote time, jump buffering, and downhill ground snap.
+/// Zero heap allocations when `ws` is pre-sized.
+pub fn CharacterState3D.step(
+    mut st: CharacterState3D,
+    config: CharacterConfig3D,
+    inp: CharacterInput3D,
+    bvh: view Bvh3D,
+    mut ws: CharacterWorkspace3D,
+    raw_dt: f32,
+) {
+    if !st.pos.is_finite() { st.pos = math.Vec3.ZERO; st.vel = math.Vec3.ZERO }
+    if !st.vel.is_finite() { st.vel = math.Vec3.ZERO }
+    if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 { config.radius } else { 0.35f32 }
+    let h = if std.f32.is_finite(config.height) && config.height >= r * 2.0f32 { config.height } else { r * 2.0f32 }
+    let safe_cfg = CharacterConfig3D {
+        radius: r,
+        height: h,
+        max_slope_deg: std.f32.clamp(config.max_slope_deg, 5.0f32, 85.0f32),
+        step_height: if std.f32.is_finite(config.step_height) { std.f32.clamp(config.step_height, 0.0f32, h * 0.5f32) } else { 0.35f32 },
+        skin_width: if std.f32.is_finite(config.skin_width) { std.f32.clamp(config.skin_width, 0.0f32, 0.05f32) } else { 0.005f32 },
+        gravity: if std.f32.is_finite(config.gravity) { std.f32.clamp(config.gravity, 0.0f32, 200.0f32) } else { 24.0f32 },
+        max_fall_speed: if std.f32.is_finite(config.max_fall_speed) { std.f32.clamp(config.max_fall_speed, 1.0f32, 200.0f32) } else { 40.0f32 },
+        coyote_time: if std.f32.is_finite(config.coyote_time) { std.f32.clamp(config.coyote_time, 0.0f32, 1.0f32) } else { 0.12f32 },
+        jump_buffer_time: if std.f32.is_finite(config.jump_buffer_time) { std.f32.clamp(config.jump_buffer_time, 0.0f32, 1.0f32) } else { 0.12f32 },
+        jump_speed: if std.f32.is_finite(config.jump_speed) { std.f32.clamp(config.jump_speed, 0.0f32, 100.0f32) } else { 8.5f32 },
+    }
+    let min_ground_ny = std.f32.cos(safe_cfg.max_slope_deg * DEG_TO_RAD)
+
+    let was_grounded = st.grounded
+    st.coyote_timer = if was_grounded { safe_cfg.coyote_time } else { std.f32.max(0.0f32, st.coyote_timer - dt) }
+    st.jump_buffer = if inp.jump_pressed { safe_cfg.jump_buffer_time } else { std.f32.max(0.0f32, st.jump_buffer - dt) }
+
+    let wish_x = if std.f32.is_finite(inp.wish_vel.x) { inp.wish_vel.x } else { 0.0f32 }
+    let wish_z = if std.f32.is_finite(inp.wish_vel.z) { inp.wish_vel.z } else { 0.0f32 }
+    st.vel.x = wish_x
+    st.vel.z = wish_z
+
+    let jumped = false
+    if st.jump_buffer > 0.0f32 && st.coyote_timer > 0.0f32 {
+        st.vel.y = safe_cfg.jump_speed
+        st.grounded = false
+        st.coyote_timer = 0.0f32
+        st.jump_buffer = 0.0f32
+        jumped = true
+    } else if !st.grounded {
+        st.vel.y = std.f32.max(st.vel.y - safe_cfg.gravity * dt, -safe_cfg.max_fall_speed)
+    } else {
+        st.vel.y = std.f32.max(st.vel.y - safe_cfg.gravity * dt * 0.25f32, -2.0f32)
+    }
+
+    st.grounded = false
+    st.on_wall = false
+    st.on_ceiling = false
+    st.stepped_up = false
+    st.hit_count = 0u32
+
+    let disp_len = st.vel.scale(dt).length()
+    let max_step_dist = std.f32.max(r * 0.45f32, 0.05f32)
+    let raw_sub = if std.f32.is_finite(disp_len) && disp_len > max_step_dist {
+        std.f32.ceil(disp_len / max_step_dist).to_u32()
+    } else {
+        1u32
+    }
+    let substeps = std.num.clamp(raw_sub, 1u32, 8u32)
+    let sub_dt = dt / substeps.to_f32()
+
+    for _s in 0..substeps {
+        let prev_pos = st.pos
+        let ref_c = Capsule3D.new(prev_pos, h, r).center()
+
+        // 1. Horizontal move + wall slide + auto stair step-up.
+        let horiz = math.Vec3.new(st.vel.x * sub_dt, 0.0f32, st.vel.z * sub_dt)
+        let target_h = prev_pos.add(horiz)
+        let res_h = depenetrate_pos(target_h, ref_c, safe_cfg, min_ground_ny, bvh, mut ws)
+        let best_pos = res_h.0
+        let hit_wall_now = res_h.2
+        if res_h.1 { st.grounded = true; st.ground_normal = res_h.4 }
+        if res_h.2 { st.on_wall = true }
+        if res_h.3 { st.on_ceiling = true }
+        if st.hit_count <= 0xFFFFFFFFu32 - res_h.5 { st.hit_count += res_h.5 }
+
+        let wish_h2 = horiz.x * horiz.x + horiz.z * horiz.z
+        if hit_wall_now && safe_cfg.step_height > 0.0f32 && (was_grounded || st.grounded) && wish_h2 > 1e-8f32 {
+            let raised = math.Vec3.new(prev_pos.x, prev_pos.y + safe_cfg.step_height, prev_pos.z)
+            let raised_hit = find_deepest_bvh_hit(Capsule3D.new(raised, h, r), ref_c, bvh, safe_cfg.skin_width, mut ws)
+            if !raised_hit.hit {
+                let fwd = raised.add(horiz)
+                let fwd_res = depenetrate_pos(fwd, Capsule3D.new(raised, h, r).center(), safe_cfg, min_ground_ny, bvh, mut ws)
+                let dx_old = best_pos.x - prev_pos.x
+                let dz_old = best_pos.z - prev_pos.z
+                let dx_fwd = fwd_res.0.x - prev_pos.x
+                let dz_fwd = fwd_res.0.z - prev_pos.z
+                let prog_old = dx_old * dx_old + dz_old * dz_old
+                let prog_fwd = dx_fwd * dx_fwd + dz_fwd * dz_fwd
+                if !fwd_res.3 && prog_fwd > prog_old + 1e-6f32 {
+                    // Vertical bisection finds exact landing height without pushing backward off sharp stair edges.
+                    let hi_y = fwd_res.0.y
+                    let lo_y = std.num.max(prev_pos.y - 0.05f32, hi_y - safe_cfg.step_height - 0.05f32)
+                    let lo_hit = find_deepest_bvh_hit(
+                        Capsule3D.new(math.Vec3.new(fwd_res.0.x, lo_y, fwd_res.0.z), h, r),
+                        Capsule3D.new(fwd_res.0, h, r).center(),
+                        bvh,
+                        safe_cfg.skin_width,
+                        mut ws,
+                    )
+                    if lo_hit.hit {
+                        let a_y = lo_y
+                        let b_y = hi_y
+                        let land_n = lo_hit.normal
+                        for _bi in 0..8u32 {
+                            let mid_y = (a_y + b_y) * 0.5f32
+                            let mh = find_deepest_bvh_hit(
+                                Capsule3D.new(math.Vec3.new(fwd_res.0.x, mid_y, fwd_res.0.z), h, r),
+                                Capsule3D.new(fwd_res.0, h, r).center(),
+                                bvh,
+                                safe_cfg.skin_width,
+                                mut ws,
+                            )
+                            if mh.hit {
+                                a_y = mid_y
+                                land_n = mh.normal
+                            } else {
+                                b_y = mid_y
+                            }
+                        }
+                        if b_y > prev_pos.y - 0.02f32 && b_y <= prev_pos.y + safe_cfg.step_height + 0.05f32 {
+                            best_pos = math.Vec3.new(fwd_res.0.x, b_y, fwd_res.0.z)
+                            st.grounded = true
+                            st.ground_normal = if land_n.y >= min_ground_ny { land_n } else { math.Vec3.Y }
+                            st.stepped_up = true
+                            st.on_wall = fwd_res.2
+                            if st.vel.y < 0.0f32 { st.vel.y = 0.0f32 }
+                        }
+                    }
+                }
+            }
+        }
+
+        if st.on_wall && !st.stepped_up {
+            let wall_push = best_pos.sub(target_h)
+            let wp_h = math.Vec3.new(wall_push.x, 0.0f32, wall_push.z).normalize_or_zero()
+            if wp_h.length_sq() > 0.25f32 {
+                st.vel = project_out_of_normal(st.vel, wp_h)
+            }
+        }
+
+        // 2. Vertical move + floor/ceiling resolution.
+        if st.stepped_up && st.vel.y <= 0.0f32 {
+            st.pos = best_pos
+            st.grounded = true
+            st.vel.y = 0.0f32
+        } else {
+            let ref_c2 = Capsule3D.new(best_pos, h, r).center()
+            let target_v = math.Vec3.new(best_pos.x, best_pos.y + st.vel.y * sub_dt, best_pos.z)
+            let res_v = depenetrate_pos(target_v, ref_c2, safe_cfg, min_ground_ny, bvh, mut ws)
+            st.pos = res_v.0
+            if st.hit_count <= 0xFFFFFFFFu32 - res_v.5 { st.hit_count += res_v.5 }
+            if res_v.1 {
+                st.grounded = true
+                st.ground_normal = res_v.4
+                if st.vel.y < 0.0f32 { st.vel.y = 0.0f32 }
+            }
+            if res_v.3 {
+                st.on_ceiling = true
+                if st.vel.y > 0.0f32 { st.vel.y = 0.0f32 }
+            }
+            if res_v.2 {
+                st.on_wall = true
+            }
+        }
+    }
+
+    // 3. Downhill ground snap keeps controller glued when walking down ramps/stairs.
+    if was_grounded && !jumped && !st.grounded && st.vel.y <= 0.0f32 && safe_cfg.step_height > 0.0f32 {
+        let snap_ref = Capsule3D.new(st.pos, h, r).center()
+        let snap_target = math.Vec3.new(st.pos.x, st.pos.y - safe_cfg.step_height * 0.75f32, st.pos.z)
+        let snap_res = depenetrate_pos(snap_target, snap_ref, safe_cfg, min_ground_ny, bvh, mut ws)
+        if snap_res.1 && snap_res.0.y <= st.pos.y + 0.01f32 && snap_res.0.y >= snap_target.y {
+            st.pos = snap_res.0
+            st.grounded = true
+            st.ground_normal = snap_res.4
+            st.vel.y = 0.0f32
+        }
+    }
+    if !st.pos.is_finite() { st.pos = math.Vec3.ZERO }
+    if !st.vel.is_finite() { st.vel = math.Vec3.ZERO }
+}

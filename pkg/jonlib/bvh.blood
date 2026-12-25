@@ -537,13 +537,19 @@ pub fn Bvh3D.raycast_transformed(
 
 /// Appends candidate triangle indices whose leaf bounds overlap `query`.
 pub fn Bvh3D.query_aabb(bvh: view Bvh3D, query: math.Aabb, mut out_tris: Vec<u32>) -> u64 {
+    bvh.query_aabb_capped(query, mut out_tris, 0xFFFFFFFFFFFFFFFFu64)
+}
+
+/// Appends up to `max_out` candidate triangle indices whose leaf bounds overlap `query`.
+/// Zero heap allocations when `out_tris` is pre-reserved to `max_out`.
+pub fn Bvh3D.query_aabb_capped(bvh: view Bvh3D, query: math.Aabb, mut out_tris: Vec<u32>, max_out: u64) -> u64 {
     let n_len = bvh.nodes.len()
-    if n_len == 0u64 || query.is_empty() || !query.is_finite() { return 0u64 }
+    if n_len == 0u64 || max_out == 0u64 || query.is_empty() || !query.is_finite() { return 0u64 }
     let stack: [u32; 64] = [0u32; 64]
     let sp: u64 = 1u64
     let added: u64 = 0u64
     let t_len = bvh.tri_indices.len()
-    while sp > 0u64 {
+    while sp > 0u64 && sp <= BVH_STACK_CAP && out_tris.len() < max_out {
         sp -= 1u64
         let ni = stack[sp].to_u64()
         if ni >= n_len { continue }
@@ -553,6 +559,7 @@ pub fn Bvh3D.query_aabb(bvh: view Bvh3D, query: math.Aabb, mut out_tris: Vec<u32
             let start = node.first_or_right.to_u64()
             let count = node.tri_count.to_u64()
             for k in 0..count {
+                if out_tris.len() >= max_out { break }
                 let slot = start + k
                 if slot < t_len {
                     out_tris.push(bvh.tri_indices[slot])

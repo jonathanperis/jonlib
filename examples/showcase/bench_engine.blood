@@ -306,6 +306,71 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_fx1 = std.perf.now_ns()
 
+    // 12. M25 PhysicsWorld2D 512 bodies x 100 steps: O(N^2) vs SpatialGrid2D broadphase.
+    let pb_brute = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
+    let pb_grid = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
+    let bp_sc = jonlib.BroadphaseScratch2D.new(math.Vec2.new(0.0f32, 0.0f32), 48u32, 32u32, 24.0f32, 520u64, 8192u64)
+    let b_fl = jonlib.Body2DDef.static_box(math.Vec2.new(512.0f32, 700.0f32), 512.0f32, 20.0f32)
+    let b_lw = jonlib.Body2DDef.static_box(math.Vec2.new(10.0f32, 360.0f32), 10.0f32, 360.0f32)
+    let b_rw = jonlib.Body2DDef.static_box(math.Vec2.new(1014.0f32, 360.0f32), 10.0f32, 360.0f32)
+    let _ = pb_brute.add_body(b_fl); let _ = pb_brute.add_body(b_lw); let _ = pb_brute.add_body(b_rw)
+    let _ = pb_grid.add_body(b_fl); let _ = pb_grid.add_body(b_lw); let _ = pb_grid.add_body(b_rw)
+    for i in 0..512u64 {
+        let px = 36.0f32 + (i % 32u64).to_f32() * 30.0f32
+        let py = 36.0f32 + (i / 32u64).to_f32() * 32.0f32
+        let d = if (i % 2u64) == 0u64 {
+            jonlib.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32)
+        } else {
+            jonlib.Body2DDef.box_dyn(math.Vec2.new(px, py), 7.0f32, 7.0f32, 1.0f32)
+        }
+        d.vel = math.Vec2.new(((i % 7u64).to_f32() - 3.0f32) * 25.0f32, 0.0f32)
+        let _ = pb_brute.add_body(d)
+        let _ = pb_grid.add_body(d)
+    }
+    let _ = pb_brute.step(0.016f32)
+    let _ = pb_grid.step_broadphase(0.016f32, mut bp_sc)
+    let c512_brute: u64 = 0u64
+    let t_p5b0 = std.perf.now_ns()
+    for _it in 0..100u64 { c512_brute = c512_brute + pb_brute.step(0.016f32).contact_count.to_u64() }
+    let t_p5b1 = std.perf.now_ns()
+    let c512_grid: u64 = 0u64
+    let t_p5g0 = std.perf.now_ns()
+    for _it in 0..100u64 { c512_grid = c512_grid + pb_grid.step_broadphase(0.016f32, mut bp_sc).contact_count.to_u64() }
+    let t_p5g1 = std.perf.now_ns()
+
+    // 13. M25 SpriteAnimator batch (4,096 animators x 200 ticks).
+    let s_clips: Vec<jonlib.SpriteClip> = [
+        jonlib.SpriteClip.from_range(0u32, 8u32, 12.0f32, .Loop),
+        jonlib.SpriteClip.from_range(0u32, 6u32, 10.0f32, .PingPong),
+    ]
+    let s_anims: Vec<jonlib.SpriteAnimator> = Vec.with_capacity(4096u64)
+    for i in 0..4096u64 { s_anims.push(jonlib.SpriteAnimator.new((i % 2u64).to_u32())) }
+    let sa_events: u64 = 0u64
+    let t_sa0 = std.perf.now_ns()
+    for _it in 0..200u64 { sa_events = sa_events + jonlib.step_sprite_animators(mut s_anims, s_clips, 0.016f32).to_u64() }
+    let t_sa1 = std.perf.now_ns()
+
+    // 14. M25 CharacterController3D staircase BVH (2,000 steps).
+    let c_floor = jonlib.gen_mesh_cube(40.0f32, 0.4f32, 40.0f32, jonlib.WHITE)
+    let c_bvh = jonlib.Bvh3D.build_mesh(c_floor)
+    let c_cfg = jonlib.CharacterConfig3D.default()
+    let c_ws = jonlib.CharacterWorkspace3D.with_capacity(256u64)
+    let c_st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 0.3f32, 0.0f32))
+    let c_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
+    let c_sink = 0.0f32
+    let t_ch0 = std.perf.now_ns()
+    for it in 0..2000u64 {
+        let step_in = if (it % 120u64) == 0u64 {
+            jonlib.CharacterInput3D { wish_vel: c_inp.wish_vel, jump_pressed: true, jump_held: true }
+        } else {
+            c_inp
+        }
+        c_st.step(c_cfg, step_in, c_bvh, mut c_ws, 0.016f32)
+        if std.f32.abs(c_st.pos.x) > 12.0f32 { c_st.pos.x = 0.0f32; c_st.pos.z = 0.0f32 }
+        c_sink = c_sink + c_st.pos.y
+    }
+    let t_ch1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -325,6 +390,11 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let pw_ms = (t_pw1 - t_pw0).to_f64() / 1000000.0
     let fx_ms = (t_fx1 - t_fx0).to_f64() / 1000000.0
     let fx_xrt = if fx_ms > 0.0 { (fx_frames.to_f64() / 48.0) / fx_ms } else { 0.0 }
+    let p5b_ms = (t_p5b1 - t_p5b0).to_f64() / 1000000.0
+    let p5g_ms = (t_p5g1 - t_p5g0).to_f64() / 1000000.0
+    let p5_spd = if p5g_ms > 0.0 { p5b_ms / p5g_ms } else { 0.0 }
+    let sa_ms = (t_sa1 - t_sa0).to_f64() / 1000000.0
+    let ch_ms = (t_ch1 - t_ch0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -337,6 +407,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  astar_64x64_200=${as_ms}ms per_search_ms=${as_ms / 200.0} path_sum=${a_len_sum}\n")?
         std.sys.Stdio.write_out("  springs_4096x100=${sp_ms}ms acc=${sp_acc.to_i32()} slide_100k=${sl_ms}ms hits=${slide_hits} sink=${slide_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  physics2d_128x200=${pw_ms}ms per_step_ms=${pw_ms / 200.0} contacts_sum=${pw_contacts}\n")?
+        std.sys.Stdio.write_out("  physics2d_512x100_brute=${p5b_ms}ms grid=${p5g_ms}ms speedup=${p5_spd}x contacts=${c512_brute}/${c512_grid}\n")?
+        std.sys.Stdio.write_out("  sprite_anim_4096x200=${sa_ms}ms events=${sa_events} sink_step=${s_anims[0u64].step}\n")?
+        std.sys.Stdio.write_out("  character3d_2000=${ch_ms}ms per_step_us=${ch_ms * 0.5} sink=${(c_sink * 100.0f32).to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

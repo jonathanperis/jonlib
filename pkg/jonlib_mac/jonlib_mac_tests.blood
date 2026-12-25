@@ -1227,3 +1227,96 @@ test "M23 PhysicsWorld2D debug_draw matches Headless.Software on Metal" {
     let rep = image.diff(sw, gpu, image.DiffOptions.within(1u8))?
     assert rep.mismatched <= 16u64
 }
+
+priv fn push_mac_box_tris(mut pos: Vec<math.Vec3>, mut idx: Vec<u32>, min_p: math.Vec3, max_p: math.Vec3) {
+    let base = pos.len().to_u32()
+    pos.push(math.Vec3.new(min_p.x, min_p.y, min_p.z))
+    pos.push(math.Vec3.new(max_p.x, min_p.y, min_p.z))
+    pos.push(math.Vec3.new(max_p.x, max_p.y, min_p.z))
+    pos.push(math.Vec3.new(min_p.x, max_p.y, min_p.z))
+    pos.push(math.Vec3.new(min_p.x, min_p.y, max_p.z))
+    pos.push(math.Vec3.new(max_p.x, min_p.y, max_p.z))
+    pos.push(math.Vec3.new(max_p.x, max_p.y, max_p.z))
+    pos.push(math.Vec3.new(min_p.x, max_p.y, max_p.z))
+    let faces: [u32; 36] = [
+        0u32, 2u32, 1u32, 0u32, 3u32, 2u32,
+        4u32, 5u32, 6u32, 4u32, 6u32, 7u32,
+        0u32, 1u32, 5u32, 0u32, 5u32, 4u32,
+        3u32, 6u32, 2u32, 3u32, 7u32, 6u32,
+        0u32, 4u32, 7u32, 0u32, 7u32, 3u32,
+        1u32, 2u32, 6u32, 1u32, 6u32, 5u32,
+    ]
+    for k in 0..36u64 { idx.push(base + faces[k]) }
+}
+
+priv fn draw_m25_character_hud(cap: jonlib.Capsule3D) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(20u8, 28u8, 44u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(4.2f32, 3.0f32, 3.8f32),
+        target: math.Vec3.new(0.0f32, 0.9f32, -1.6f32),
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 60.0f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.4f32, 0.85f32, 0.5f32),
+        color: jonlib.WHITE,
+        ambient: 0.30f32,
+        intensity: 0.90f32,
+    })
+    let floor = jonlib.gen_mesh_cube(8.0f32, 0.4f32, 8.0f32, jonlib.Rgba.rgb(72u8, 86u8, 108u8))
+    let step1 = jonlib.gen_mesh_cube(3.2f32, 0.25f32, 1.0f32, jonlib.Rgba.rgb(120u8, 140u8, 168u8))
+    let step2 = jonlib.gen_mesh_cube(3.2f32, 0.50f32, 1.5f32, jonlib.Rgba.rgb(156u8, 178u8, 204u8))
+    let wall = jonlib.gen_mesh_cube(5.0f32, 2.6f32, 0.5f32, jonlib.Rgba.rgb(92u8, 104u8, 128u8))
+    jonlib.draw_mesh_3d(floor, math.Mat4.from_translation(math.Vec3.new(0.0f32, -0.2f32, -1.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+    jonlib.draw_mesh_3d(step1, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.125f32, -1.5f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+    jonlib.draw_mesh_3d(step2, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.25f32, -2.75f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+    jonlib.draw_mesh_3d(wall, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.3f32, -4.25f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+    jonlib.draw_capsule_3d(cap, 12u32, jonlib.GOLD)
+    jonlib.end_mode_3d()
+
+    // 2D SpriteStateMachine HUD badge drawn from procedural 4-frame sprite sheet.
+    let img = jonlib.gen_image_checked(64u32, 16u32, 8u32, 8u32, jonlib.SKYBLUE, jonlib.GOLD)
+    let tex = jonlib.load_texture_from_image(img)
+    let sheet = jonlib.SpriteSheet.from_grid(tex, 4u32, 1u32, 0.0f32, 0.0f32, math.Vec2.ZERO)
+    let sm = jonlib.SpriteStateMachine.new()
+    let s_run = sm.add_state(jonlib.SpriteClip.from_range(0u32, 4u32, 8.0f32, .Loop))
+    let _ = sm.set_state(s_run, true)
+    let _ = sm.update(0.25f32)
+    sm.draw(sheet, math.Vec2.new(12.0f32, 12.0f32), math.Vec2.new(2.0f32, 2.0f32), 0.0f32, jonlib.WHITE)
+    jonlib.draw_text("M25 CHAR+ANIM", 52, 22, 8, jonlib.RAYWHITE)
+    let _ = jonlib.unload_texture(tex)
+}
+
+@target(os: "macos")
+test "M25 CharacterController3D staircase + SpriteStateMachine HUD matches Headless.Software on Metal" {
+    let pos: Vec<math.Vec3> = []
+    let idx: Vec<u32> = []
+    push_mac_box_tris(mut pos, mut idx, math.Vec3.new(-4.0f32, -0.4f32, -5.0f32), math.Vec3.new(4.0f32, 0.0f32, 3.0f32))
+    push_mac_box_tris(mut pos, mut idx, math.Vec3.new(-1.6f32, 0.0f32, -2.0f32), math.Vec3.new(1.6f32, 0.25f32, -1.0f32))
+    push_mac_box_tris(mut pos, mut idx, math.Vec3.new(-1.6f32, 0.0f32, -3.5f32), math.Vec3.new(1.6f32, 0.50f32, -2.0f32))
+    push_mac_box_tris(mut pos, mut idx, math.Vec3.new(-2.5f32, 0.0f32, -4.5f32), math.Vec3.new(2.5f32, 2.6f32, -4.0f32))
+    let bvh = jonlib.Bvh3D.build_triangles(pos, idx)
+    let cfg = jonlib.CharacterConfig3D.default()
+    let ws = jonlib.CharacterWorkspace3D.with_capacity(256u64)
+    let st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 0.2f32, 0.2f32))
+    for _i in 0..20u64 { st.step(cfg, jonlib.CharacterInput3D.IDLE, bvh, mut ws, 0.016f32) }
+    let walk = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(0.0f32, 0.0f32, -3.5f32), jump_pressed: false, jump_held: false }
+    for _i in 0..55u64 { st.step(cfg, walk, bvh, mut ws, 0.016f32) }
+    assert st.grounded && st.pos.y >= 0.45f32
+    let cap = st.capsule(cfg)
+
+    let sw = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        draw_m25_character_hud(cap)
+        jonlib.Headless.snapshot_image()
+    }
+    let gpu = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        draw_m25_character_hud(cap)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
+    assert rep.mismatched <= 48u64
+}
