@@ -69,7 +69,11 @@ jobs:
             jonlib.SpatialGrid2D.query_active_pairs \
             jonlib.SpatialGrid2D.query_aabb \
             jonlib.SpatialGrid2D.query_radius \
-            jonlib.step_sprite_animators; do
+            jonlib.step_sprite_animators \
+            jonlib.TransformGraph3D.update_world_transforms \
+            jonlib.FlowField2D.build_from_goals \
+            jonlib.step_flock_2d \
+            jonlib.physics2d_solve_joints; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -171,7 +175,11 @@ jobs:
             jonlib.SpatialGrid2D.query_active_pairs \
             jonlib.SpatialGrid2D.query_aabb \
             jonlib.SpatialGrid2D.query_radius \
-            jonlib.step_sprite_animators; do
+            jonlib.step_sprite_animators \
+            jonlib.TransformGraph3D.update_world_transforms \
+            jonlib.FlowField2D.build_from_goals \
+            jonlib.step_flock_2d \
+            jonlib.physics2d_solve_joints; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"

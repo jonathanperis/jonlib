@@ -1320,3 +1320,95 @@ test "M25 CharacterController3D staircase + SpriteStateMachine HUD matches Headl
     let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
     assert rep.mismatched <= 48u64
 }
+
+priv fn draw_m27_scene(
+    g: view jonlib.TransformGraph3D,
+    root: jonlib.NodeId,
+    arm1: jonlib.NodeId,
+    arm2: jonlib.NodeId,
+    pw: view jonlib.PhysicsWorld2D,
+    boids: [jonlib.Boid2D],
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 36u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 3.2f32, 6.2f32),
+        target: math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 46.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 60.0f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_3d(jonlib.DirLight {
+        dir: math.Vec3.new(0.45f32, 0.85f32, 0.5f32),
+        color: jonlib.WHITE,
+        ambient: 0.30f32,
+        intensity: 0.90f32,
+    })
+    let floor = jonlib.gen_mesh_cube(8.0f32, 0.25f32, 8.0f32, jonlib.Rgba.rgb(58u8, 72u8, 96u8))
+    jonlib.draw_mesh_3d(floor, math.Mat4.from_translation(math.Vec3.new(0.0f32, -0.125f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+    let base_m = jonlib.gen_mesh_cube(1.1f32, 0.6f32, 1.1f32, jonlib.SLATE)
+    let bar1_m = jonlib.gen_mesh_cube(2.0f32, 0.28f32, 0.28f32, jonlib.SKYBLUE)
+    let bar2_m = jonlib.gen_mesh_cube(1.3f32, 0.24f32, 0.24f32, jonlib.GOLD)
+    if g.world_matrix(root) is .Some(mr) { jonlib.draw_mesh_3d(base_m, mr, jonlib.TextureId.NONE, jonlib.WHITE) }
+    if g.world_matrix(arm1) is .Some(m1) { jonlib.draw_mesh_3d(bar1_m, m1, jonlib.TextureId.NONE, jonlib.WHITE) }
+    if g.world_matrix(arm2) is .Some(m2) { jonlib.draw_mesh_3d(bar2_m, m2, jonlib.TextureId.NONE, jonlib.WHITE) }
+    jonlib.end_mode_3d()
+
+    // 2D Physics2D joint pendulum overlay & FlowField boids markers.
+    jonlib.draw_rectangle(8, 8, 120, 96, jonlib.Rgba.new(10u8, 14u8, 24u8, 210u8))
+    jonlib.draw_rectangle_lines(8, 8, 120, 96, jonlib.SKYBLUE)
+    pw.debug_draw()
+    for i in 0..boids.len() {
+        jonlib.draw_circle_v(boids[i].pos, 3.0f32, jonlib.LIME)
+    }
+    jonlib.draw_text("M27 SCENE+JOINTS", 14, 174, 8, jonlib.RAYWHITE)
+}
+
+@target(os: "macos")
+test "M27 TransformGraph3D orrery + Physics2D joints + FlowField boids matches Headless.Software on Metal" {
+    let g = jonlib.TransformGraph3D.with_capacity(8u64)
+    let root = g.spawn(jonlib.Transform3D.from_pos(math.Vec3.new(0.0f32, 0.3f32, 0.0f32)))
+    let arm1 = g.spawn_child(root, jonlib.Transform3D.from_trs(
+        math.Vec3.new(0.0f32, 0.8f32, 0.0f32),
+        math.Quat.from_rotation_z(0.45f32),
+        math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+    ))
+    let arm2 = g.spawn_child(arm1, jonlib.Transform3D.from_trs(
+        math.Vec3.new(1.0f32, 0.25f32, 0.0f32),
+        math.Quat.from_rotation_y(0.65f32),
+        math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+    ))
+    let _ = g.update_world_transforms()
+
+    let pw = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 8u64, 16u64)
+    let anc = pw.add_body(jonlib.Body2DDef.static_circle(math.Vec2.new(52.0f32, 22.0f32), 4.0f32))
+    let b1 = pw.add_body(jonlib.Body2DDef.circle(math.Vec2.new(86.0f32, 32.0f32), 6.0f32, 1.0f32))
+    let b2 = pw.add_body(jonlib.Body2DDef.circle(math.Vec2.new(108.0f32, 62.0f32), 6.0f32, 1.0f32))
+    let _ = pw.add_distance_joint(anc, b1, 34.0f32)
+    let _ = pw.add_spring_joint(b1, b2, 28.0f32, 60.0f32, 4.0f32)
+    for _i in 0..24u64 { let _ = pw.step(0.016f32) }
+
+    let map = jonlib.TileMap2D.new(16u32, 12u32, 16u32, 16u32)
+    let ff = jonlib.FlowField2D.new(16u32, 12u32)
+    let _ = ff.build(map, jonlib.GridCell.new(14, 9))
+    let boids: Vec<jonlib.Boid2D> = [
+        jonlib.Boid2D { pos: math.Vec2.new(170.0f32, 36.0f32), vel: math.Vec2.new(20.0f32, 5.0f32) },
+        jonlib.Boid2D { pos: math.Vec2.new(190.0f32, 44.0f32), vel: math.Vec2.new(15.0f32, 8.0f32) },
+        jonlib.Boid2D { pos: math.Vec2.new(212.0f32, 60.0f32), vel: math.Vec2.new(12.0f32, 10.0f32) },
+    ]
+    let fws = jonlib.FlockWorkspace2D.new(math.Vec2.ZERO, 16u32, 12u32, 16.0f32, 8u64, 8u64)
+    let _ = jonlib.step_flock_2d(mut boids, jonlib.FlockConfig2D.default(), 0.016f32, ff, 16.0f32, 16.0f32, mut fws)
+
+    let sw = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        draw_m27_scene(g, root, arm1, arm2, pw, boids)
+        jonlib.Headless.snapshot_image()
+    }
+    let gpu = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        draw_m27_scene(g, root, arm1, arm2, pw, boids)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
+    assert rep.mismatched <= 64u64
+}

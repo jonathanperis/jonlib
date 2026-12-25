@@ -144,6 +144,49 @@ pub struct Physics2DStats {
     pub sensor_count: u32
 }
 
+/// Generational handle to a 2D constraint/spring joint inside `PhysicsWorld2D`.
+@derive(Copy, Eq, Show)
+pub struct Joint2DId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const Joint2DId.NONE: Joint2DId = Joint2DId { id: 0u32, gen: 0u32 }
+
+pub fn Joint2DId.is_none(id: Joint2DId) -> bool {
+    id.gen == 0u32
+}
+
+/// Supported 2D joint constraint models.
+@derive(Copy, Eq, Show)
+pub enum Joint2DKind {
+    Distance
+    Spring
+}
+
+/// Creation parameters for a 2D joint linking two bodies at their centers.
+@derive(Copy)
+pub struct Joint2DDef {
+    pub kind: Joint2DKind = .Distance
+    pub body_a: Body2DId = Body2DId.NONE
+    pub body_b: Body2DId = Body2DId.NONE
+    pub rest_length: f32 = 0.0f32
+    pub stiffness: f32 = 40.0f32
+    pub damping: f32 = 4.0f32
+}
+
+@derive(Copy)
+priv struct Joint2D {
+    gen: u32 = 1u32
+    alive: bool = false
+    kind: Joint2DKind = .Distance
+    body_a: Body2DId = Body2DId.NONE
+    body_b: Body2DId = Body2DId.NONE
+    rest_length: f32 = 0.0f32
+    stiffness: f32 = 0.0f32
+    damping: f32 = 0.0f32
+}
+
 /// Zero-allocation fixed-capacity 2D rigid-body impulse physics world.
 pub struct PhysicsWorld2D {
     pub gravity: math.Vec2
@@ -154,9 +197,13 @@ pub struct PhysicsWorld2D {
     pub contacts: Vec<Contact2D>
     contact_cap: u64
     live_count: u64
+    joints: Vec<Joint2D>
+    joint_free: Vec<u32>
+    joint_live_count: u64
 }
 
 pub const MAX_PHYSICS2D_BODIES: u64 = 65536u64
+pub const MAX_PHYSICS2D_JOINTS: u64 = 65536u64
 
 priv fn next_body_gen(gen: u32) -> u32 {
     if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
@@ -418,6 +465,9 @@ pub fn PhysicsWorld2D.with_capacity(gravity: math.Vec2, max_bodies: u64, max_con
     let forces: Vec<math.Vec2> = Vec.with_capacity(bcap)
     let free_list: Vec<u32> = Vec.with_capacity(bcap)
     let contacts: Vec<Contact2D> = Vec.with_capacity(ccap)
+    let jcap = std.num.clamp(bcap, 1u64, MAX_PHYSICS2D_JOINTS)
+    let joints: Vec<Joint2D> = Vec.with_capacity(jcap)
+    let joint_free: Vec<u32> = Vec.with_capacity(jcap)
     PhysicsWorld2D {
         gravity: g,
         solver_iterations: 6u32,
@@ -427,6 +477,9 @@ pub fn PhysicsWorld2D.with_capacity(gravity: math.Vec2, max_bodies: u64, max_con
         contacts,
         contact_cap: ccap,
         live_count: 0u64,
+        joints,
+        joint_free,
+        joint_live_count: 0u64,
     }
 }
 
@@ -882,6 +935,7 @@ pub fn PhysicsWorld2D.step_broadphase(
     }
 
     let n_contacts = physics2d_solve_and_correct(mut w, grav, dt)
+    if w.joint_live_count > 0u64 { physics2d_solve_joints(mut w, dt) }
     Physics2DStats {
         body_count: w.live_count.to_u32(),
         active_count,
@@ -910,6 +964,7 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
     let active_count = physics2d_integrate(mut w, n_bodies, grav, dt)
     let sensor_count = physics2d_narrowphase_brute(mut w, n_bodies)
     let n_contacts = physics2d_solve_and_correct(mut w, grav, dt)
+    if w.joint_live_count > 0u64 { physics2d_solve_joints(mut w, dt) }
     Physics2DStats {
         body_count: w.live_count.to_u32(),
         active_count,
@@ -928,6 +983,159 @@ pub fn PhysicsWorld2D.query_point(w: view PhysicsWorld2D, point: math.Vec2, mask
         }
     }
     .None
+}
+
+priv fn ray_rounded_box_2d(
+    origin: math.Vec2,
+    dir: math.Vec2,
+    center: math.Vec2,
+    hw: f32,
+    hh: f32,
+    r: f32,
+    max_dist: f32,
+) -> (bool, f32, math.Vec2) {
+    if !center.is_finite() || !std.f32.is_finite(hw) || !std.f32.is_finite(hh) || hw <= 0.0f32 || hh <= 0.0f32 {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    let ox = origin.x.to_f64() - center.x.to_f64()
+    let oy = origin.y.to_f64() - center.y.to_f64()
+    let dx = dir.x.to_f64()
+    let dy = dir.y.to_f64()
+    let hw64 = hw.to_f64()
+    let hh64 = hh.to_f64()
+    let r64 = r.to_f64()
+    let max_d = max_dist.to_f64()
+    // Initial overlap test against Minkowski-expanded rounded box.
+    let cx = std.f64.clamp(ox, -hw64, hw64)
+    let cy = std.f64.clamp(oy, -hh64, hh64)
+    let ex = ox - cx
+    let ey = oy - cy
+    let ed_sq = ex * ex + ey * ey
+    if ed_sq <= r64 * r64 {
+        if ed_sq > 1e-18 {
+            let ed = std.f64.sqrt(ed_sq)
+            return (true, 0.0f32, math.Vec2.new((ex / ed).to_f32(), (ey / ed).to_f32()))
+        }
+        let dist_x = hw64 - std.f64.abs(ox)
+        let dist_y = hh64 - std.f64.abs(oy)
+        let n = if dist_x < dist_y {
+            math.Vec2.new(if ox >= 0.0 { 1.0f32 } else { -1.0f32 }, 0.0f32)
+        } else {
+            math.Vec2.new(0.0f32, if oy >= 0.0 { 1.0f32 } else { -1.0f32 })
+        }
+        return (true, 0.0f32, n)
+    }
+
+    let hit = false
+    let best_t = max_d
+    let best_n = math.Vec2.ZERO
+    // Slab X faces: [-(hw+r), +(hw+r)] x [-hh, +hh].
+    if dx != 0.0 {
+        let tx0 = (-(hw64 + r64) - ox) / dx
+        if tx0 >= 0.0 && tx0 <= best_t {
+            let hy = oy + dy * tx0
+            if hy >= -hh64 && hy <= hh64 {
+                hit = true; best_t = tx0; best_n = math.Vec2.new(-1.0f32, 0.0f32)
+            }
+        }
+        let tx1 = ((hw64 + r64) - ox) / dx
+        if tx1 >= 0.0 && tx1 <= best_t {
+            let hy = oy + dy * tx1
+            if hy >= -hh64 && hy <= hh64 {
+                hit = true; best_t = tx1; best_n = math.Vec2.new(1.0f32, 0.0f32)
+            }
+        }
+    }
+    // Slab Y faces: [-hw, +hw] x [-(hh+r), +(hh+r)].
+    if dy != 0.0 {
+        let ty0 = (-(hh64 + r64) - oy) / dy
+        if ty0 >= 0.0 && ty0 <= best_t {
+            let hx = ox + dx * ty0
+            if hx >= -hw64 && hx <= hw64 {
+                hit = true; best_t = ty0; best_n = math.Vec2.new(0.0f32, -1.0f32)
+            }
+        }
+        let ty1 = ((hh64 + r64) - oy) / dy
+        if ty1 >= 0.0 && ty1 <= best_t {
+            let hx = ox + dx * ty1
+            if hx >= -hw64 && hx <= hw64 {
+                hit = true; best_t = ty1; best_n = math.Vec2.new(0.0f32, 1.0f32)
+            }
+        }
+    }
+    // 4 rounded corners of radius `r`.
+    let corners: [(f32, f32); 4] = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)]
+    for ci in 0..4u64 {
+        let cp = math.Vec2.new(center.x + corners[ci].0, center.y + corners[ci].1)
+        let cr = ray_circle_2d(origin, dir, cp, r, best_t.to_f32())
+        if cr.0 && cr.1.to_f64() <= best_t {
+            hit = true
+            best_t = cr.1.to_f64()
+            best_n = cr.2
+        }
+    }
+    if hit && std.f64.is_finite(best_t) {
+        (true, best_t.to_f32(), best_n)
+    } else {
+        (false, 0.0f32, math.Vec2.ZERO)
+    }
+}
+
+/// Sweeps a circle of `radius` along `dir` up to `max_dist`, returning the first obstacle hit and surface contact point.
+pub fn PhysicsWorld2D.circle_cast(
+    w: view PhysicsWorld2D,
+    origin: math.Vec2,
+    dir: math.Vec2,
+    radius: f32,
+    max_dist: f32,
+    mask: u32,
+) -> RayHit2D {
+    if !origin.is_finite() || !dir.is_finite() || !std.f32.is_finite(radius) || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
+        return RayHit2D.MISS
+    }
+    if radius <= 0.0f32 {
+        return w.raycast(origin, dir, max_dist, mask)
+    }
+    let .Some(ndir) = dir.try_normalize() else { return RayHit2D.MISS }
+    let best = RayHit2D.MISS
+    let best_d = max_dist
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !b.alive || (b.layer & mask) == 0u32 { continue }
+        let res = match b.shape {
+            .Circle { radius: br } => {
+                let ocx = origin.x.to_f64() - b.pos.x.to_f64()
+                let ocy = origin.y.to_f64() - b.pos.y.to_f64()
+                let rs = br.to_f64() + radius.to_f64()
+                let dsq = ocx * ocx + ocy * ocy
+                if dsq.is_finite() && dsq <= rs * rs {
+                    let nl = std.f64.sqrt(dsq)
+                    let on = if nl > 1e-9 {
+                        math.Vec2.new((ocx / nl).to_f32(), (ocy / nl).to_f32())
+                    } else {
+                        math.Vec2.new(-ndir.x, -ndir.y)
+                    }
+                    (true, 0.0f32, on)
+                } else {
+                    ray_circle_2d(origin, ndir, b.pos, br + radius, best_d)
+                }
+            }
+            .Box { half_w, half_h } => ray_rounded_box_2d(origin, ndir, b.pos, half_w, half_h, radius, best_d),
+        }
+        if res.0 && res.1 <= best_d {
+            best_d = res.1
+            let hit_center = origin.add(ndir.scale(res.1))
+            let surf_pt = hit_center.sub(res.2.scale(radius))
+            best = RayHit2D {
+                hit: true,
+                body: Body2DId { id: i.to_u32(), gen: b.gen },
+                distance: res.1,
+                point: surf_pt,
+                normal: res.2,
+            }
+        }
+    }
+    best
 }
 
 pub fn PhysicsWorld2D.raycast(
@@ -962,6 +1170,194 @@ pub fn PhysicsWorld2D.raycast(
         }
     }
     best
+}
+
+pub fn PhysicsWorld2D.joint_count(w: view PhysicsWorld2D) -> u64 {
+    w.joint_live_count
+}
+
+pub fn PhysicsWorld2D.is_joint_valid(w: view PhysicsWorld2D, id: Joint2DId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.joints.len() { return false }
+    w.joints[idx].alive && w.joints[idx].gen == id.gen
+}
+
+pub fn PhysicsWorld2D.add_joint(mut w: PhysicsWorld2D, def: Joint2DDef) -> Joint2DId {
+    if def.body_a == def.body_b || !w.is_valid(def.body_a) || !w.is_valid(def.body_b) {
+        return Joint2DId.NONE
+    }
+    let pa = w.bodies[def.body_a.id.to_u64()].pos
+    let pb = w.bodies[def.body_b.id.to_u64()].pos
+    let rest = if std.f32.is_finite(def.rest_length) && def.rest_length >= 0.0f32 {
+        def.rest_length
+    } else {
+        let dx = pb.x.to_f64() - pa.x.to_f64()
+        let dy = pb.y.to_f64() - pa.y.to_f64()
+        std.f64.sqrt(dx * dx + dy * dy).to_f32()
+    }
+    let stiff = if std.f32.is_finite(def.stiffness) { std.f32.clamp(def.stiffness, 0.0f32, 10000.0f32) } else { 40.0f32 }
+    let damp = if std.f32.is_finite(def.damping) { std.f32.clamp(def.damping, 0.0f32, 1000.0f32) } else { 4.0f32 }
+    if w.joint_free.len() > 0u64 {
+        let idx = w.joint_free.try_pop() ?? 0u32
+        let slot = idx.to_u64()
+        if slot < w.joints.len() {
+            let gen = w.joints[slot].gen
+            w.joints[slot] = Joint2D {
+                gen,
+                alive: true,
+                kind: def.kind,
+                body_a: def.body_a,
+                body_b: def.body_b,
+                rest_length: rest,
+                stiffness: stiff,
+                damping: damp,
+            }
+            w.joint_live_count = w.joint_live_count + 1u64
+            return Joint2DId { id: idx, gen }
+        }
+    }
+    if w.joints.len() >= MAX_PHYSICS2D_JOINTS { return Joint2DId.NONE }
+    let idx = w.joints.len().to_u32()
+    let gen = 1u32
+    w.joints.push(Joint2D {
+        gen,
+        alive: true,
+        kind: def.kind,
+        body_a: def.body_a,
+        body_b: def.body_b,
+        rest_length: rest,
+        stiffness: stiff,
+        damping: damp,
+    })
+    w.joint_live_count = w.joint_live_count + 1u64
+    Joint2DId { id: idx, gen }
+}
+
+pub fn PhysicsWorld2D.add_distance_joint(mut w: PhysicsWorld2D, body_a: Body2DId, body_b: Body2DId, rest_length: f32) -> Joint2DId {
+    w.add_joint(Joint2DDef { kind: .Distance, body_a, body_b, rest_length, stiffness: 0.0f32, damping: 0.0f32 })
+}
+
+pub fn PhysicsWorld2D.add_spring_joint(
+    mut w: PhysicsWorld2D,
+    body_a: Body2DId,
+    body_b: Body2DId,
+    rest_length: f32,
+    stiffness: f32,
+    damping: f32,
+) -> Joint2DId {
+    w.add_joint(Joint2DDef { kind: .Spring, body_a, body_b, rest_length, stiffness, damping })
+}
+
+pub fn PhysicsWorld2D.remove_joint(mut w: PhysicsWorld2D, id: Joint2DId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= w.joints.len() { return false }
+    if !w.joints[idx].alive || w.joints[idx].gen != id.gen { return false }
+    w.joints[idx].alive = false
+    w.joints[idx].body_a = Body2DId.NONE
+    w.joints[idx].body_b = Body2DId.NONE
+    w.joints[idx].gen = next_body_gen(w.joints[idx].gen)
+    w.joint_free.push(id.id)
+    if w.joint_live_count > 0u64 { w.joint_live_count = w.joint_live_count - 1u64 }
+    true
+}
+
+priv fn physics2d_solve_joints(mut w: PhysicsWorld2D, dt: f32) {
+    if w.joint_live_count == 0u64 || !std.f32.is_finite(dt) || dt <= 0.0f32 { return }
+    let nj = w.joints.len()
+    let iters = std.num.clamp(w.solver_iterations, 1u32, 32u32)
+
+    // Spring forces integrated once per step with damped Hooke law along the connecting axis.
+    for ji in 0..nj {
+        if ji >= w.joints.len() { break }
+        let jt = w.joints[ji]
+        if !jt.alive || jt.kind != .Spring { continue }
+        let ia = jt.body_a.id.to_u64()
+        let ib = jt.body_b.id.to_u64()
+        if ia == ib || ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+        let ba = w.bodies[ia]
+        let bb = w.bodies[ib]
+        if !ba.alive || ba.gen != jt.body_a.gen || !bb.alive || bb.gen != jt.body_b.gen { continue }
+        let inv_sum = ba.inv_mass + bb.inv_mass
+        if !std.f32.is_finite(inv_sum) || inv_sum <= 0.0f32 { continue }
+        let dx = bb.pos.x.to_f64() - ba.pos.x.to_f64()
+        let dy = bb.pos.y.to_f64() - ba.pos.y.to_f64()
+        let dist = std.f64.sqrt(dx * dx + dy * dy)
+        if !dist.is_finite() || dist <= 1e-8 { continue }
+        let nx = dx / dist
+        let ny = dy / dist
+        let ext = dist - jt.rest_length.to_f64()
+        let rvx = bb.vel.x.to_f64() - ba.vel.x.to_f64()
+        let rvy = bb.vel.y.to_f64() - ba.vel.y.to_f64()
+        let rel_n = rvx * nx + rvy * ny
+        let f_mag = ext * jt.stiffness.to_f64() + rel_n * jt.damping.to_f64()
+        let imp = (f_mag * dt.to_f64()).to_f32()
+        if !std.f32.is_finite(imp) { continue }
+        let nxf = nx.to_f32()
+        let nyf = ny.to_f32()
+        if ba.inv_mass > 0.0f32 && ia < w.bodies.len() {
+            let nv = math.Vec2.new(ba.vel.x + nxf * imp * ba.inv_mass, ba.vel.y + nyf * imp * ba.inv_mass)
+            if nv.is_finite() { w.bodies[ia].vel = nv }
+        }
+        if bb.inv_mass > 0.0f32 && ib < w.bodies.len() {
+            let nv = math.Vec2.new(bb.vel.x - nxf * imp * bb.inv_mass, bb.vel.y - nyf * imp * bb.inv_mass)
+            if nv.is_finite() { w.bodies[ib].vel = nv }
+        }
+    }
+
+    // Distance constraints enforced iteratively via radial velocity projection + positional correction.
+    for _it in 0..iters {
+        for ji in 0..nj {
+            if ji >= w.joints.len() { break }
+            let jt = w.joints[ji]
+            if !jt.alive || jt.kind != .Distance { continue }
+            let ia = jt.body_a.id.to_u64()
+            let ib = jt.body_b.id.to_u64()
+            if ia == ib || ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+            let ba = w.bodies[ia]
+            let bb = w.bodies[ib]
+            if !ba.alive || ba.gen != jt.body_a.gen || !bb.alive || bb.gen != jt.body_b.gen { continue }
+            let inv_sum = ba.inv_mass + bb.inv_mass
+            if !std.f32.is_finite(inv_sum) || inv_sum <= 0.0f32 { continue }
+            let dx = bb.pos.x.to_f64() - ba.pos.x.to_f64()
+            let dy = bb.pos.y.to_f64() - ba.pos.y.to_f64()
+            let dist = std.f64.sqrt(dx * dx + dy * dy)
+            if !dist.is_finite() || dist <= 1e-8 { continue }
+            let nx = dx / dist
+            let ny = dy / dist
+            let sa = ba.inv_mass / inv_sum
+            let sb = bb.inv_mass / inv_sum
+            let rvx = bb.vel.x.to_f64() - ba.vel.x.to_f64()
+            let rvy = bb.vel.y.to_f64() - ba.vel.y.to_f64()
+            let rel_n = (rvx * nx + rvy * ny).to_f32()
+            let nxf = nx.to_f32()
+            let nyf = ny.to_f32()
+            if std.f32.is_finite(rel_n) {
+                if sa > 0.0f32 && ia < w.bodies.len() {
+                    let nv = math.Vec2.new(ba.vel.x + nxf * rel_n * sa, ba.vel.y + nyf * rel_n * sa)
+                    if nv.is_finite() { w.bodies[ia].vel = nv }
+                }
+                if sb > 0.0f32 && ib < w.bodies.len() {
+                    let nv = math.Vec2.new(bb.vel.x - nxf * rel_n * sb, bb.vel.y - nyf * rel_n * sb)
+                    if nv.is_finite() { w.bodies[ib].vel = nv }
+                }
+            }
+            let err = (dist - jt.rest_length.to_f64()).to_f32()
+            if std.f32.is_finite(err) && std.f32.abs(err) > 1e-5f32 {
+                let corr_x = nxf * err * 0.5f32
+                let corr_y = nyf * err * 0.5f32
+                if sa > 0.0f32 && ia < w.bodies.len() {
+                    let np = math.Vec2.new(ba.pos.x + corr_x * sa, ba.pos.y + corr_y * sa)
+                    if np.is_finite() { w.bodies[ia].pos = np }
+                }
+                if sb > 0.0f32 && ib < w.bodies.len() {
+                    let np = math.Vec2.new(bb.pos.x - corr_x * sb, bb.pos.y - corr_y * sb)
+                    if np.is_finite() { w.bodies[ib].pos = np }
+                }
+            }
+        }
+    }
 }
 
 /// Immediate-mode debug visualizer for bodies and active contacts.
@@ -1011,6 +1407,19 @@ pub fn PhysicsWorld2D.debug_draw(w: view PhysicsWorld2D) needs { Draw } {
         if !c.point.is_finite() { continue }
         let col = if c.is_sensor { LIME } else { YELLOW }
         draw_circle_v(c.point, 2.0f32, col)
+    }
+    for ji in 0..w.joints.len() {
+        let jt = w.joints[ji]
+        if !jt.alive { continue }
+        let ia = jt.body_a.id.to_u64()
+        let ib = jt.body_b.id.to_u64()
+        if ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+        let ba = w.bodies[ia]
+        let bb = w.bodies[ib]
+        if !ba.alive || ba.gen != jt.body_a.gen || !bb.alive || bb.gen != jt.body_b.gen { continue }
+        if !ba.pos.is_finite() || !bb.pos.is_finite() { continue }
+        let jcol = match jt.kind { .Distance => RAYWHITE, .Spring => ORANGE }
+        draw_line_ex(ba.pos, bb.pos, 1.5f32, jcol)
     }
 }
 

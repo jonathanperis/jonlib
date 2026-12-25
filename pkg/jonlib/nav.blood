@@ -1,0 +1,517 @@
+namespace jonlib
+
+pub const MAX_FLOW_CELLS: u64 = 65536u64
+pub const FLOW_UNREACHABLE: u32 = 0xFFFFFFFFu32
+
+/// Zero-allocation BFS integration field and corner-safe 8-direction flow vectors over `TileMap2D`.
+pub struct FlowField2D {
+    cols: u32
+    rows: u32
+    cost: Vec<u32>
+    dir_x: Vec<f32>
+    dir_y: Vec<f32>
+    queue: Vec<u32>
+    blocked: Vec<u8>
+}
+
+pub fn FlowField2D.new(cols: u32, rows: u32) -> FlowField2D {
+    let total = cols.to_u64() * rows.to_u64()
+    if cols == 0u32 || rows == 0u32 || total > MAX_FLOW_CELLS {
+        return FlowField2D {
+            cols: 0u32,
+            rows: 0u32,
+            cost: [],
+            dir_x: [],
+            dir_y: [],
+            queue: [],
+            blocked: [],
+        }
+    }
+    FlowField2D {
+        cols,
+        rows,
+        cost: Vec.filled(total, FLOW_UNREACHABLE),
+        dir_x: Vec.filled(total, 0.0f32),
+        dir_y: Vec.filled(total, 0.0f32),
+        queue: Vec.filled(total, 0u32),
+        blocked: Vec.filled(total, 0u8),
+    }
+}
+
+pub fn FlowField2D.cols(ff: view FlowField2D) -> u32 { ff.cols }
+pub fn FlowField2D.rows(ff: view FlowField2D) -> u32 { ff.rows }
+
+/// Builds a multi-goal BFS flow field from `map` with zero heap allocations.
+/// Returns the number of reachable cells (including the goal cells at cost `0`).
+pub fn FlowField2D.build_from_goals(mut ff: FlowField2D, map: view TileMap2D, goals: [GridCell]) -> u32 {
+    let w = ff.cols
+    let h = ff.rows
+    if w == 0u32 || h == 0u32 || map.width != w || map.height != h { return 0u32 }
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let total = wu * hu
+    if total == 0u64 || total > MAX_FLOW_CELLS { return 0u32 }
+    if map.solid.len() < total || ff.cost.len() < total || ff.dir_x.len() < total ||
+       ff.dir_y.len() < total || ff.queue.len() < total || ff.blocked.len() < total {
+        return 0u32
+    }
+    let solid_v: [u8] = map.solid
+    for i in 0..total {
+        if i >= ff.cost.len() || i >= ff.dir_x.len() || i >= ff.dir_y.len() ||
+           i >= ff.blocked.len() || i >= solid_v.len() {
+            break
+        }
+        ff.cost[i] = FLOW_UNREACHABLE
+        ff.dir_x[i] = 0.0f32
+        ff.dir_y[i] = 0.0f32
+        ff.blocked[i] = if solid_v[i] != 0u8 { 1u8 } else { 0u8 }
+    }
+
+    let head: u64 = 0u64
+    let tail: u64 = 0u64
+    let ng = goals.len()
+    for gi in 0..ng {
+        if gi >= goals.len() { break }
+        let g = goals[gi]
+        if g.x < 0 || g.y < 0 { continue }
+        let gx = g.x.to_u32()
+        let gy = g.y.to_u32()
+        if gx >= w || gy >= h { continue }
+        let idx = gy.to_u64() * wu + gx.to_u64()
+        if idx >= ff.blocked.len() || idx >= ff.cost.len() { continue }
+        if ff.blocked[idx] != 0u8 || ff.cost[idx] == 0u32 { continue }
+        ff.cost[idx] = 0u32
+        if tail < ff.queue.len() {
+            ff.queue[tail] = idx.to_u32()
+            tail = tail + 1u64
+        }
+    }
+    if tail == 0u64 { return 0u32 }
+
+    // Exact 4-way BFS guaranteeing triangle inequality and unit step descent.
+    while head < tail && head < ff.queue.len() {
+        let cur = ff.queue[head].to_u64()
+        head = head + 1u64
+        if cur >= total || cur >= ff.cost.len() { continue }
+        let cx = cur % wu
+        let cy = cur / wu
+        let cur_c = ff.cost[cur]
+        if cur_c >= FLOW_UNREACHABLE - 1u32 { continue }
+        let next_cost = cur_c + 1u32
+        if cx > 0u64 {
+            let ni = cur - 1u64
+            if ni < ff.blocked.len() && ni < ff.cost.len() && ff.blocked[ni] == 0u8 && ff.cost[ni] == FLOW_UNREACHABLE && tail < ff.queue.len() {
+                ff.cost[ni] = next_cost
+                ff.queue[tail] = ni.to_u32()
+                tail = tail + 1u64
+            }
+        }
+        if cx + 1u64 < wu {
+            let ni = cur + 1u64
+            if ni < ff.blocked.len() && ni < ff.cost.len() && ff.blocked[ni] == 0u8 && ff.cost[ni] == FLOW_UNREACHABLE && tail < ff.queue.len() {
+                ff.cost[ni] = next_cost
+                ff.queue[tail] = ni.to_u32()
+                tail = tail + 1u64
+            }
+        }
+        if cy > 0u64 && cur >= wu {
+            let ni = cur - wu
+            if ni < ff.blocked.len() && ni < ff.cost.len() && ff.blocked[ni] == 0u8 && ff.cost[ni] == FLOW_UNREACHABLE && tail < ff.queue.len() {
+                ff.cost[ni] = next_cost
+                ff.queue[tail] = ni.to_u32()
+                tail = tail + 1u64
+            }
+        }
+        if cy + 1u64 < hu {
+            let ni = cur + wu
+            if ni < ff.blocked.len() && ni < ff.cost.len() && ff.blocked[ni] == 0u8 && ff.cost[ni] == FLOW_UNREACHABLE && tail < ff.queue.len() {
+                ff.cost[ni] = next_cost
+                ff.queue[tail] = ni.to_u32()
+                tail = tail + 1u64
+            }
+        }
+    }
+
+    // Derive corner-safe unit flow vectors pointing toward lowest-cost reachable neighbor.
+    let inv_sqrt2: f32 = 0.70710678f32
+    for cy in 0..hu {
+        let row_off = cy * wu
+        for cx in 0..wu {
+            let idx = row_off + cx
+            if idx >= ff.cost.len() || idx >= ff.dir_x.len() || idx >= ff.dir_y.len() { break }
+            let my_c = ff.cost[idx]
+            if my_c == FLOW_UNREACHABLE || my_c == 0u32 { continue }
+            let best_c = my_c
+            let bx = 0.0f32
+            let by = 0.0f32
+            let can_l = cx > 0u64 && (idx - 1u64) < ff.blocked.len() && ff.blocked[idx - 1u64] == 0u8
+            let can_r = cx + 1u64 < wu && (idx + 1u64) < ff.blocked.len() && ff.blocked[idx + 1u64] == 0u8
+            let can_u = cy > 0u64 && (idx - wu) < ff.blocked.len() && ff.blocked[idx - wu] == 0u8
+            let can_d = cy + 1u64 < hu && (idx + wu) < ff.blocked.len() && ff.blocked[idx + wu] == 0u8
+
+            if can_l && (idx - 1u64) < ff.cost.len() {
+                let nc = ff.cost[idx - 1u64]
+                if nc < best_c { best_c = nc; bx = -1.0f32; by = 0.0f32 }
+            }
+            if can_r && (idx + 1u64) < ff.cost.len() {
+                let nc = ff.cost[idx + 1u64]
+                if nc < best_c { best_c = nc; bx = 1.0f32; by = 0.0f32 }
+            }
+            if can_u && (idx - wu) < ff.cost.len() {
+                let nc = ff.cost[idx - wu]
+                if nc < best_c { best_c = nc; bx = 0.0f32; by = -1.0f32 }
+            }
+            if can_d && (idx + wu) < ff.cost.len() {
+                let nc = ff.cost[idx + wu]
+                if nc < best_c { best_c = nc; bx = 0.0f32; by = 1.0f32 }
+            }
+            // Diagonal transitions require both adjacent cardinals open so agents never snag on corners.
+            if can_l && can_u && idx > wu {
+                let up = idx - wu
+                if up >= 1u64 {
+                    let diag = up - 1u64
+                    if diag < ff.cost.len() && diag < ff.blocked.len() && ff.blocked[diag] == 0u8 {
+                        let nc = ff.cost[diag]
+                        if nc < best_c { best_c = nc; bx = -inv_sqrt2; by = -inv_sqrt2 }
+                    }
+                }
+            }
+            if can_r && can_u && (idx - wu + 1u64) < ff.cost.len() && (idx - wu + 1u64) < ff.blocked.len() && ff.blocked[idx - wu + 1u64] == 0u8 {
+                let nc = ff.cost[idx - wu + 1u64]
+                if nc < best_c { best_c = nc; bx = inv_sqrt2; by = -inv_sqrt2 }
+            }
+            if can_l && can_d && (idx + wu - 1u64) < ff.cost.len() && (idx + wu - 1u64) < ff.blocked.len() && ff.blocked[idx + wu - 1u64] == 0u8 {
+                let nc = ff.cost[idx + wu - 1u64]
+                if nc < best_c { best_c = nc; bx = -inv_sqrt2; by = inv_sqrt2 }
+            }
+            if can_r && can_d && (idx + wu + 1u64) < ff.cost.len() && (idx + wu + 1u64) < ff.blocked.len() && ff.blocked[idx + wu + 1u64] == 0u8 {
+                let nc = ff.cost[idx + wu + 1u64]
+                if nc < best_c { best_c = nc; bx = inv_sqrt2; by = inv_sqrt2 }
+            }
+            ff.dir_x[idx] = bx
+            ff.dir_y[idx] = by
+        }
+    }
+    if tail <= 0xFFFFFFFFu64 { tail.to_u32() } else { 0xFFFFFFFFu32 }
+}
+
+pub fn FlowField2D.build(mut ff: FlowField2D, map: view TileMap2D, goal: GridCell) -> u32 {
+    let goals: [GridCell; 1] = [goal]
+    ff.build_from_goals(map, goals)
+}
+
+pub fn FlowField2D.cost_at(ff: view FlowField2D, cx: i32, cy: i32) -> u32 {
+    if cx < 0 || cy < 0 { return FLOW_UNREACHABLE }
+    let x = cx.to_u32()
+    let y = cy.to_u32()
+    if x >= ff.cols || y >= ff.rows { return FLOW_UNREACHABLE }
+    let idx = y.to_u64() * ff.cols.to_u64() + x.to_u64()
+    if idx >= ff.cost.len() { return FLOW_UNREACHABLE }
+    ff.cost[idx]
+}
+
+pub fn FlowField2D.sample_cell(ff: view FlowField2D, cx: i32, cy: i32) -> math.Vec2 {
+    if cx < 0 || cy < 0 { return math.Vec2.ZERO }
+    let x = cx.to_u32()
+    let y = cy.to_u32()
+    if x >= ff.cols || y >= ff.rows { return math.Vec2.ZERO }
+    let idx = y.to_u64() * ff.cols.to_u64() + x.to_u64()
+    if idx >= ff.dir_x.len() || idx >= ff.dir_y.len() { return math.Vec2.ZERO }
+    math.Vec2.new(ff.dir_x[idx], ff.dir_y[idx])
+}
+
+pub fn FlowField2D.sample_world(ff: view FlowField2D, world_pos: math.Vec2, tile_w: f32, tile_h: f32) -> math.Vec2 {
+    if ff.cols == 0u32 || ff.rows == 0u32 || !world_pos.is_finite() { return math.Vec2.ZERO }
+    if !std.f32.is_finite(tile_w) || !std.f32.is_finite(tile_h) || tile_w <= 0.0f32 || tile_h <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let cx = std.f64.floor(world_pos.x.to_f64() / tile_w.to_f64())
+    let cy = std.f64.floor(world_pos.y.to_f64() / tile_h.to_f64())
+    if !cx.is_finite() || !cy.is_finite() || cx < 0.0 || cy < 0.0 { return math.Vec2.ZERO }
+    if cx >= ff.cols.to_f64() || cy >= ff.rows.to_f64() { return math.Vec2.ZERO }
+    ff.sample_cell(cx.to_i32(), cy.to_i32())
+}
+
+priv fn limit_vec2(v: math.Vec2, max_len: f32) -> math.Vec2 {
+    if !v.is_finite() || !std.f32.is_finite(max_len) || max_len <= 0.0f32 { return math.Vec2.ZERO }
+    let len_sq = v.x.to_f64() * v.x.to_f64() + v.y.to_f64() * v.y.to_f64()
+    let m = max_len.to_f64()
+    if !len_sq.is_finite() || len_sq <= m * m { return v }
+    let inv = m / std.f64.sqrt(len_sq)
+    let rx = (v.x.to_f64() * inv).to_f32()
+    let ry = (v.y.to_f64() * inv).to_f32()
+    if std.f32.is_finite(rx) && std.f32.is_finite(ry) { math.Vec2.new(rx, ry) } else { math.Vec2.ZERO }
+}
+
+/// Computes steering acceleration toward `target`.
+pub fn seek_2d(pos: math.Vec2, vel: math.Vec2, target: math.Vec2, max_speed: f32, max_force: f32) -> math.Vec2 {
+    if !pos.is_finite() || !vel.is_finite() || !target.is_finite() || !std.f32.is_finite(max_speed) || max_speed <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let to_x = target.x.to_f64() - pos.x.to_f64()
+    let to_y = target.y.to_f64() - pos.y.to_f64()
+    let dsq = to_x * to_x + to_y * to_y
+    if !dsq.is_finite() || dsq <= 1e-12 { return math.Vec2.ZERO }
+    let d = std.f64.sqrt(dsq)
+    let des_x = (to_x / d) * max_speed.to_f64()
+    let des_y = (to_y / d) * max_speed.to_f64()
+    limit_vec2(math.Vec2.new((des_x - vel.x.to_f64()).to_f32(), (des_y - vel.y.to_f64()).to_f32()), max_force)
+}
+
+/// Computes steering acceleration away from `threat`.
+pub fn flee_2d(pos: math.Vec2, vel: math.Vec2, threat: math.Vec2, max_speed: f32, max_force: f32) -> math.Vec2 {
+    if !pos.is_finite() || !vel.is_finite() || !threat.is_finite() || !std.f32.is_finite(max_speed) || max_speed <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let to_x = pos.x.to_f64() - threat.x.to_f64()
+    let to_y = pos.y.to_f64() - threat.y.to_f64()
+    let dsq = to_x * to_x + to_y * to_y
+    if !dsq.is_finite() || dsq <= 1e-12 { return math.Vec2.ZERO }
+    let d = std.f64.sqrt(dsq)
+    let des_x = (to_x / d) * max_speed.to_f64()
+    let des_y = (to_y / d) * max_speed.to_f64()
+    limit_vec2(math.Vec2.new((des_x - vel.x.to_f64()).to_f32(), (des_y - vel.y.to_f64()).to_f32()), max_force)
+}
+
+/// Computes steering acceleration toward `target` with smooth slowdown inside `slow_radius`.
+pub fn arrive_2d(pos: math.Vec2, vel: math.Vec2, target: math.Vec2, max_speed: f32, max_force: f32, slow_radius: f32) -> math.Vec2 {
+    if !pos.is_finite() || !vel.is_finite() || !target.is_finite() || !std.f32.is_finite(max_speed) || max_speed <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let to_x = target.x.to_f64() - pos.x.to_f64()
+    let to_y = target.y.to_f64() - pos.y.to_f64()
+    let dsq = to_x * to_x + to_y * to_y
+    if !dsq.is_finite() || dsq <= 1e-12 {
+        return limit_vec2(math.Vec2.new(-vel.x, -vel.y), max_force)
+    }
+    let d = std.f64.sqrt(dsq)
+    let sr = if std.f32.is_finite(slow_radius) && slow_radius > 0.0f32 { slow_radius.to_f64() } else { 0.0 }
+    let speed = if sr > 0.0 && d < sr { max_speed.to_f64() * (d / sr) } else { max_speed.to_f64() }
+    let des_x = (to_x / d) * speed
+    let des_y = (to_y / d) * speed
+    limit_vec2(math.Vec2.new((des_x - vel.x.to_f64()).to_f32(), (des_y - vel.y.to_f64()).to_f32()), max_force)
+}
+
+/// Leads a moving target based on relative distance and `max_speed`, bounded by `max_lookahead`.
+pub fn pursue_2d(pos: math.Vec2, vel: math.Vec2, target_pos: math.Vec2, target_vel: math.Vec2, max_speed: f32, max_force: f32, max_lookahead: f32) -> math.Vec2 {
+    if !pos.is_finite() || !vel.is_finite() || !target_pos.is_finite() || !target_vel.is_finite() ||
+       !std.f32.is_finite(max_speed) || max_speed <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let dx = target_pos.x.to_f64() - pos.x.to_f64()
+    let dy = target_pos.y.to_f64() - pos.y.to_f64()
+    let dist = std.f64.sqrt(dx * dx + dy * dy)
+    let cap_t = if std.f32.is_finite(max_lookahead) && max_lookahead > 0.0f32 { max_lookahead.to_f64() } else { 1.0 }
+    let t = if dist.is_finite() { std.f64.clamp(dist / max_speed.to_f64(), 0.0, cap_t) } else { 0.0 }
+    let pred = math.Vec2.new(
+        (target_pos.x.to_f64() + target_vel.x.to_f64() * t).to_f32(),
+        (target_pos.y.to_f64() + target_vel.y.to_f64() * t).to_f32(),
+    )
+    seek_2d(pos, vel, pred, max_speed, max_force)
+}
+
+/// Flees the predicted future position of a moving threat.
+pub fn evade_2d(pos: math.Vec2, vel: math.Vec2, threat_pos: math.Vec2, threat_vel: math.Vec2, max_speed: f32, max_force: f32, max_lookahead: f32) -> math.Vec2 {
+    if !pos.is_finite() || !vel.is_finite() || !threat_pos.is_finite() || !threat_vel.is_finite() ||
+       !std.f32.is_finite(max_speed) || max_speed <= 0.0f32 {
+        return math.Vec2.ZERO
+    }
+    let dx = threat_pos.x.to_f64() - pos.x.to_f64()
+    let dy = threat_pos.y.to_f64() - pos.y.to_f64()
+    let dist = std.f64.sqrt(dx * dx + dy * dy)
+    let cap_t = if std.f32.is_finite(max_lookahead) && max_lookahead > 0.0f32 { max_lookahead.to_f64() } else { 1.0 }
+    let t = if dist.is_finite() { std.f64.clamp(dist / max_speed.to_f64(), 0.0, cap_t) } else { 0.0 }
+    let pred = math.Vec2.new(
+        (threat_pos.x.to_f64() + threat_vel.x.to_f64() * t).to_f32(),
+        (threat_pos.y.to_f64() + threat_vel.y.to_f64() * t).to_f32(),
+    )
+    flee_2d(pos, vel, pred, max_speed, max_force)
+}
+
+/// Single 2D boid / steering agent state.
+@derive(Copy)
+pub struct Boid2D {
+    pub pos: math.Vec2
+    pub vel: math.Vec2
+    pub max_speed: f32 = 120.0f32
+    pub max_force: f32 = 240.0f32
+}
+
+/// Tuning parameters for `step_flock_2d`.
+@derive(Copy)
+pub struct FlockConfig2D {
+    pub sep_radius: f32 = 18.0f32
+    pub align_radius: f32 = 40.0f32
+    pub coh_radius: f32 = 48.0f32
+    pub sep_weight: f32 = 1.6f32
+    pub align_weight: f32 = 1.0f32
+    pub coh_weight: f32 = 0.8f32
+    pub flow_weight: f32 = 1.2f32
+    pub damping: f32 = 0.2f32
+    pub max_neighbors: u32 = 24u32
+}
+
+pub fn FlockConfig2D.default() -> FlockConfig2D {
+    FlockConfig2D {}
+}
+
+/// Pre-allocated scratch storage for zero-allocation `SpatialGrid2D`-accelerated flocking.
+pub struct FlockWorkspace2D {
+    pub grid: SpatialGrid2D
+    items: Vec<SpatialItem2D>
+    neigh: Vec<u32>
+    acc: Vec<math.Vec2>
+}
+
+pub fn FlockWorkspace2D.new(
+    origin: math.Vec2,
+    cols: u32,
+    rows: u32,
+    cell_size: f32,
+    max_boids: u64,
+    max_neighbors: u64,
+) -> FlockWorkspace2D {
+    let bcap = std.num.clamp(max_boids, 1u64, MAX_SPATIAL_ITEMS)
+    let ncap = std.num.clamp(max_neighbors, 1u64, 1024u64)
+    FlockWorkspace2D {
+        grid: SpatialGrid2D.new(origin, cols, rows, cell_size, bcap),
+        items: Vec.with_capacity(bcap),
+        neigh: Vec.with_capacity(ncap),
+        acc: Vec.filled(bcap, math.Vec2.ZERO),
+    }
+}
+
+/// Updates all boids using `SpatialGrid2D` radius queries and optional `FlowField2D` guidance with zero heap allocations.
+/// Returns the total number of neighbor interactions processed.
+pub fn step_flock_2d(
+    mut boids: [Boid2D],
+    config: FlockConfig2D,
+    raw_dt: f32,
+    ff: view FlowField2D,
+    tile_w: f32,
+    tile_h: f32,
+    mut ws: FlockWorkspace2D,
+) -> u32 {
+    if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return 0u32 }
+    let n = boids.len()
+    if n == 0u64 || n > ws.acc.len() || n > ws.grid.capacity() { return 0u32 }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let sep_r = if std.f32.is_finite(config.sep_radius) && config.sep_radius > 0.0f32 { config.sep_radius } else { 0.0f32 }
+    let ali_r = if std.f32.is_finite(config.align_radius) && config.align_radius > 0.0f32 { config.align_radius } else { 0.0f32 }
+    let coh_r = if std.f32.is_finite(config.coh_radius) && config.coh_radius > 0.0f32 { config.coh_radius } else { 0.0f32 }
+    let q_rad = std.num.max(sep_r, std.num.max(ali_r, coh_r))
+    let sep_rsq = sep_r * sep_r
+    let ali_rsq = ali_r * ali_r
+    let coh_rsq = coh_r * coh_r
+    let max_nb = std.num.clamp(config.max_neighbors.to_u64(), 1u64, 1024u64)
+    let sep_w = if std.f32.is_finite(config.sep_weight) { config.sep_weight } else { 0.0f32 }
+    let ali_w = if std.f32.is_finite(config.align_weight) { config.align_weight } else { 0.0f32 }
+    let coh_w = if std.f32.is_finite(config.coh_weight) { config.coh_weight } else { 0.0f32 }
+    let flw_w = if std.f32.is_finite(config.flow_weight) { config.flow_weight } else { 0.0f32 }
+    let damp_k = if std.f32.is_finite(config.damping) { std.f32.clamp(config.damping, 0.0f32, 20.0f32) } else { 0.0f32 }
+
+    ws.items.clear()
+    for i in 0..n {
+        if i >= boids.len() { break }
+        let b = boids[i]
+        if b.pos.is_finite() {
+            ws.items.push(SpatialItem2D.new(i.to_u32(), b.pos.x, b.pos.y, b.pos.x, b.pos.y))
+        }
+    }
+    let _ = ws.grid.rebuild(ws.items)
+
+    let interactions: u32 = 0u32
+    let use_flow = flw_w != 0.0f32 && ff.cols() > 0u32 && ff.rows() > 0u32
+    for i in 0..n {
+        if i >= boids.len() || i >= ws.acc.len() { break }
+        let bi = boids[i]
+        if !bi.pos.is_finite() || !bi.vel.is_finite() || !std.f32.is_finite(bi.max_speed) || bi.max_speed <= 0.0f32 {
+            if i < ws.acc.len() { ws.acc[i] = math.Vec2.ZERO }
+            continue
+        }
+        let sep_x = 0.0f32; let sep_y = 0.0f32; let sep_c: u32 = 0u32
+        let ali_x = 0.0f32; let ali_y = 0.0f32; let ali_c: u32 = 0u32
+        let coh_x = 0.0f32; let coh_y = 0.0f32; let coh_c: u32 = 0u32
+        if q_rad > 0.0f32 {
+            let found = ws.grid.query_radius(bi.pos, q_rad, mut ws.neigh, max_nb).to_u64()
+            for ki in 0..found {
+                if ki >= ws.neigh.len() { break }
+                let j = ws.neigh[ki].to_u64()
+                if j == i || j >= boids.len() { continue }
+                let bj = boids[j]
+                if !bj.pos.is_finite() || !bj.vel.is_finite() { continue }
+                let dx = bj.pos.x - bi.pos.x
+                let dy = bj.pos.y - bi.pos.y
+                let dsq = dx * dx + dy * dy
+                if !std.f32.is_finite(dsq) { continue }
+                if dsq > 1e-8f32 && dsq <= sep_rsq {
+                    let inv_d = 1.0f32 / dsq
+                    sep_x = sep_x - dx * inv_d
+                    sep_y = sep_y - dy * inv_d
+                    if sep_c < 0xFFFFFFFFu32 { sep_c = sep_c + 1u32 }
+                }
+                if dsq <= ali_rsq {
+                    ali_x = ali_x + bj.vel.x
+                    ali_y = ali_y + bj.vel.y
+                    if ali_c < 0xFFFFFFFFu32 { ali_c = ali_c + 1u32 }
+                }
+                if dsq <= coh_rsq {
+                    coh_x = coh_x + bj.pos.x
+                    coh_y = coh_y + bj.pos.y
+                    if coh_c < 0xFFFFFFFFu32 { coh_c = coh_c + 1u32 }
+                }
+                if interactions < 0xFFFFFFFFu32 { interactions = interactions + 1u32 }
+            }
+        }
+        let fx = 0.0f32
+        let fy = 0.0f32
+        if sep_c > 0u32 && sep_w != 0.0f32 {
+            let sv = limit_vec2(math.Vec2.new(sep_x, sep_y), 1.0f32)
+            fx = fx + sv.x * bi.max_force * sep_w
+            fy = fy + sv.y * bi.max_force * sep_w
+        }
+        if ali_c > 0u32 && ali_w != 0.0f32 {
+            let inv_c = 1.0f32 / ali_c.to_f32()
+            let avg_v = math.Vec2.new(ali_x * inv_c, ali_y * inv_c)
+            let sf = limit_vec2(math.Vec2.new(avg_v.x - bi.vel.x, avg_v.y - bi.vel.y), bi.max_force)
+            fx = fx + sf.x * ali_w
+            fy = fy + sf.y * ali_w
+        }
+        if coh_c > 0u32 && coh_w != 0.0f32 {
+            let inv_c = 1.0f32 / coh_c.to_f32()
+            let center = math.Vec2.new(coh_x * inv_c, coh_y * inv_c)
+            let sf = seek_2d(bi.pos, bi.vel, center, bi.max_speed, bi.max_force)
+            fx = fx + sf.x * coh_w
+            fy = fy + sf.y * coh_w
+        }
+        if use_flow {
+            let fd = ff.sample_world(bi.pos, tile_w, tile_h)
+            if fd.x != 0.0f32 || fd.y != 0.0f32 {
+                let des = math.Vec2.new(fd.x * bi.max_speed, fd.y * bi.max_speed)
+                let sf = limit_vec2(math.Vec2.new(des.x - bi.vel.x, des.y - bi.vel.y), bi.max_force)
+                fx = fx + sf.x * flw_w
+                fy = fy + sf.y * flw_w
+            }
+        }
+        let next_acc = limit_vec2(math.Vec2.new(fx, fy), bi.max_force)
+        if i < ws.acc.len() {
+            ws.acc[i] = next_acc
+        }
+    }
+
+    let damp = std.f32.clamp(1.0f32 - damp_k * dt, 0.0f32, 1.0f32)
+    let acc_slice: [math.Vec2] = ws.acc
+    for i in 0..n {
+        if i >= boids.len() || i >= acc_slice.len() { break }
+        let b = boids[i]
+        if !b.pos.is_finite() || !b.vel.is_finite() { continue }
+        let ai = acc_slice[i]
+        let nv = limit_vec2(math.Vec2.new((b.vel.x + ai.x * dt) * damp, (b.vel.y + ai.y * dt) * damp), b.max_speed)
+        let np = math.Vec2.new(b.pos.x + nv.x * dt, b.pos.y + nv.y * dt)
+        if np.is_finite() && nv.is_finite() {
+            boids[i].vel = nv
+            boids[i].pos = np
+        }
+    }
+    interactions
+}

@@ -371,6 +371,65 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_ch1 = std.perf.now_ns()
 
+    // 15. M27 TransformGraph3D (4,096 nodes x 200 updates).
+    let sg = jonlib.TransformGraph3D.with_capacity(4096u64)
+    let sg_nodes: Vec<jonlib.NodeId> = Vec.with_capacity(4096u64)
+    let sg_root = sg.spawn(jonlib.Transform3D.IDENTITY)
+    sg_nodes.push(sg_root)
+    for i in 1..4096u64 {
+        let parent = sg_nodes[(i - 1u64) / 4u64]
+        sg_nodes.push(sg.spawn_child(parent, jonlib.Transform3D.from_pos(math.Vec3.new(0.2f32, 0.1f32, 0.0f32))))
+    }
+    let sg_upd: u64 = 0u64
+    let t_sg0 = std.perf.now_ns()
+    for it in 0..200u64 {
+        let _ = sg.set_local_rot(sg_root, math.Quat.from_rotation_y(it.to_f32() * 0.03f32))
+        sg_upd = sg_upd + sg.update_world_transforms().to_u64()
+    }
+    let t_sg1 = std.perf.now_ns()
+
+    // 16. M27 FlowField2D 64x64 maze x 200 rebuilds.
+    let ff = jonlib.FlowField2D.new(64u32, 64u32)
+    let ff_goals: [jonlib.GridCell; 1] = [jonlib.GridCell.new(61, 32)]
+    let ff_reach: u64 = 0u64
+    let t_ff0 = std.perf.now_ns()
+    for _it in 0..200u64 { ff_reach = ff_reach + ff.build_from_goals(maze, ff_goals).to_u64() }
+    let t_ff1 = std.perf.now_ns()
+
+    // 17. M27 Flock 512 boids x 100 steps (SpatialGrid2D + FlowField2D).
+    let fl_boids: Vec<jonlib.Boid2D> = Vec.with_capacity(512u64)
+    for i in 0..512u64 {
+        fl_boids.push(jonlib.Boid2D {
+            pos: math.Vec2.new(64.0f32 + (i % 32u64).to_f32() * 24.0f32, 64.0f32 + (i / 32u64).to_f32() * 32.0f32),
+            vel: math.Vec2.new(((i % 5u64).to_f32() - 2.0f32) * 20.0f32, 10.0f32),
+        })
+    }
+    let fl_ws = jonlib.FlockWorkspace2D.new(math.Vec2.ZERO, 64u32, 64u32, 24.0f32, 512u64, 24u64)
+    let fl_cfg = jonlib.FlockConfig2D.default()
+    let fl_int: u64 = 0u64
+    let t_fl0 = std.perf.now_ns()
+    for _it in 0..100u64 { fl_int = fl_int + jonlib.step_flock_2d(mut fl_boids, fl_cfg, 0.016f32, ff, 16.0f32, 16.0f32, mut fl_ws).to_u64() }
+    let t_fl1 = std.perf.now_ns()
+
+    // 18. M27 PhysicsWorld2D joints (128 bodies + 64 distance/spring chains x 200 steps).
+    let pjw = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 220.0f32), 140u64, 512u64)
+    let prev_jb = pjw.add_body(jonlib.Body2DDef.static_circle(math.Vec2.new(320.0f32, 32.0f32), 6.0f32))
+    for i in 0..128u64 {
+        let px = 40.0f32 + (i % 16u64).to_f32() * 36.0f32
+        let py = 64.0f32 + (i / 16u64).to_f32() * 28.0f32
+        let b = pjw.add_body(jonlib.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32))
+        if (i % 2u64) == 0u64 {
+            let _ = pjw.add_distance_joint(prev_jb, b, 32.0f32)
+        } else {
+            let _ = pjw.add_spring_joint(prev_jb, b, 28.0f32, 65.0f32, 5.0f32)
+        }
+        prev_jb = b
+    }
+    let pj_sum: u64 = 0u64
+    let t_pj0 = std.perf.now_ns()
+    for _it in 0..200u64 { pj_sum = pj_sum + pjw.step(0.016f32).active_count.to_u64() }
+    let t_pj1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -395,6 +454,10 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let p5_spd = if p5g_ms > 0.0 { p5b_ms / p5g_ms } else { 0.0 }
     let sa_ms = (t_sa1 - t_sa0).to_f64() / 1000000.0
     let ch_ms = (t_ch1 - t_ch0).to_f64() / 1000000.0
+    let sg_ms = (t_sg1 - t_sg0).to_f64() / 1000000.0
+    let ff_ms = (t_ff1 - t_ff0).to_f64() / 1000000.0
+    let fl_ms = (t_fl1 - t_fl0).to_f64() / 1000000.0
+    let pj_ms = (t_pj1 - t_pj0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -410,6 +473,10 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  physics2d_512x100_brute=${p5b_ms}ms grid=${p5g_ms}ms speedup=${p5_spd}x contacts=${c512_brute}/${c512_grid}\n")?
         std.sys.Stdio.write_out("  sprite_anim_4096x200=${sa_ms}ms events=${sa_events} sink_step=${s_anims[0u64].step}\n")?
         std.sys.Stdio.write_out("  character3d_2000=${ch_ms}ms per_step_us=${ch_ms * 0.5} sink=${(c_sink * 100.0f32).to_i32()}\n")?
+        std.sys.Stdio.write_out("  scene_graph_4096x200=${sg_ms}ms updated=${sg_upd}\n")?
+        std.sys.Stdio.write_out("  flowfield_64x64x200=${ff_ms}ms reach_sum=${ff_reach}\n")?
+        std.sys.Stdio.write_out("  flock_512x100=${fl_ms}ms interactions=${fl_int}\n")?
+        std.sys.Stdio.write_out("  physics2d_joints_128x200=${pj_ms}ms active_sum=${pj_sum}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

@@ -4560,3 +4560,259 @@ test "property: SpatialGrid2D query_aabb and query_radius match O(N) brute force
     }
     assert got_r == brute_r
 }
+
+@budget(max_heap_allocs: 0)
+priv fn budget_scene_graph_update(mut g: TransformGraph3D) -> u32 {
+    g.update_world_transforms()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_flow_field_build(mut ff: FlowField2D, map: view TileMap2D, goals: [GridCell]) -> u32 {
+    ff.build_from_goals(map, goals)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_flock_step(
+    mut boids: [Boid2D],
+    config: FlockConfig2D,
+    ff: view FlowField2D,
+    mut ws: FlockWorkspace2D,
+) -> u32 {
+    step_flock_2d(mut boids, config, 0.016f32, ff, 16.0f32, 16.0f32, mut ws)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_physics_joints_step(mut w: PhysicsWorld2D) -> u32 {
+    w.step(0.016f32).body_count
+}
+
+test "M27 FixedStepLoop and TransformGraph3D hierarchy, cycles, despawn, and zero-alloc update" {
+    let fsl = FixedStepLoop.new(60.0f32)
+    assert fsl.advance(0.0f32 / 0.0f32) == 0u32
+    assert fsl.advance(-1.0f32) == 0u32
+    assert fsl.advance(1.0f32 / 60.0f32) == 1u32
+    assert fsl.advance(0.008f32) == 0u32
+    assert fsl.alpha() > 0.4f32 && fsl.alpha() < 0.6f32
+    // Spiral-of-death cap clamps backlog to 8 substeps and drops excess.
+    assert fsl.advance(10.0f32) == 8u32
+    assert fsl.alpha() == 0.0f32
+    fsl.reset()
+    assert fsl.total_steps == 0u64
+
+    let g = TransformGraph3D.with_capacity(16u64)
+    let root = g.spawn(Transform3D.from_pos(math.Vec3.new(10.0f32, 0.0f32, 0.0f32)))
+    let child = g.spawn_child(root, Transform3D.from_trs(
+        math.Vec3.new(0.0f32, 5.0f32, 0.0f32),
+        math.Quat.from_rotation_z(std.f32.PI * 0.5f32),
+        math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+    ))
+    let leaf = g.spawn_child(child, Transform3D.from_pos(math.Vec3.new(2.0f32, 0.0f32, 0.0f32)))
+    // Self-parenting and cycle creation must fail cleanly.
+    assert !g.set_parent(root, root)
+    assert !g.set_parent(root, leaf)
+    let upd = budget_scene_graph_update(mut g)
+    assert upd == 3u32
+    let .Some(lp) = g.world_position(leaf) else { assert false; return }
+    assert std.f32.abs(lp.x - 10.0f32) < 0.01f32 && std.f32.abs(lp.y - 7.0f32) < 0.01f32
+
+    // Dirty root cascades to child and leaf with zero heap allocations.
+    assert g.set_local_pos(root, math.Vec3.new(-4.0f32, 1.0f32, 3.0f32))
+    assert budget_scene_graph_update(mut g) == 3u32
+    let .Some(lp2) = g.world_position(leaf) else { assert false; return }
+    assert std.f32.abs(lp2.x - (-4.0f32)) < 0.01f32 && std.f32.abs(lp2.y - 8.0f32) < 0.01f32 && std.f32.abs(lp2.z - 3.0f32) < 0.01f32
+
+    // Reparent leaf to root via despawn(child); subtree removal clears descendants.
+    assert g.despawn(child)
+    assert !g.is_valid(child) && g.is_valid(leaf) && g.parent_of(leaf).is_none()
+    assert g.set_parent(leaf, root)
+    assert g.despawn_subtree(root) == 2u32
+    assert g.live_count() == 0u64
+}
+
+test "M27 FlowField2D steering, zero-alloc flocking, Physics2D joints, and circle_cast" {
+    let map = TileMap2D.new(12u32, 8u32, 16u32, 16u32)
+    for y in 0..6 { map.set_solid(5, y.to_i32(), true) }
+    let ff = FlowField2D.new(12u32, 8u32)
+    let goals: [GridCell; 1] = [GridCell.new(10, 2)]
+    let reach = budget_flow_field_build(mut ff, map, goals)
+    assert reach == 12u32 * 8u32 - 6u32
+    assert ff.cost_at(10, 2) == 0u32
+    assert ff.cost_at(5, 2) == FLOW_UNREACHABLE
+    let dir_left = ff.sample_world(math.Vec2.new(40.0f32, 24.0f32), 16.0f32, 16.0f32)
+    assert dir_left.length() > 0.9f32 && dir_left.y > 0.0f32
+
+    let s = seek_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(10.0f32, 0.0f32), 100.0f32, 50.0f32)
+    let fl = flee_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(10.0f32, 0.0f32), 100.0f32, 50.0f32)
+    let ar = arrive_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(5.0f32, 0.0f32), 100.0f32, 50.0f32, 20.0f32)
+    let pr = pursue_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(20.0f32, 0.0f32), math.Vec2.new(0.0f32, 10.0f32), 100.0f32, 50.0f32, 1.0f32)
+    let ev = evade_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(20.0f32, 0.0f32), math.Vec2.new(0.0f32, 10.0f32), 100.0f32, 50.0f32, 1.0f32)
+    assert s.x > 0.0f32 && fl.x < 0.0f32 && ar.x > 0.0f32 && pr.y > 0.0f32 && ev.x < 0.0f32
+
+    let boids: Vec<Boid2D> = [
+        Boid2D { pos: math.Vec2.new(24.0f32, 24.0f32), vel: math.Vec2.new(10.0f32, 0.0f32) },
+        Boid2D { pos: math.Vec2.new(30.0f32, 24.0f32), vel: math.Vec2.new(-5.0f32, 5.0f32) },
+        Boid2D { pos: math.Vec2.new(40.0f32, 32.0f32), vel: math.Vec2.new(0.0f32, 8.0f32) },
+    ]
+    let fws = FlockWorkspace2D.new(math.Vec2.ZERO, 12u32, 8u32, 16.0f32, 16u64, 16u64)
+    let inter = budget_flock_step(mut boids, FlockConfig2D.default(), ff, mut fws)
+    assert inter > 0u32 && boids[0u64].pos.is_finite() && boids[0u64].vel.is_finite()
+
+    // Physics2D Distance & Spring joints + stale body safety + circle_cast.
+    let pw = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 200.0f32), 16u64, 64u64)
+    let anchor = pw.add_body(Body2DDef.static_circle(math.Vec2.new(80.0f32, 20.0f32), 6.0f32))
+    let bob = pw.add_body(Body2DDef.circle(math.Vec2.new(120.0f32, 20.0f32), 8.0f32, 1.0f32))
+    let s_anchor = pw.add_body(Body2DDef.static_circle(math.Vec2.new(180.0f32, 20.0f32), 6.0f32))
+    let s_bob = pw.add_body(Body2DDef.circle(math.Vec2.new(180.0f32, 70.0f32), 8.0f32, 1.0f32))
+    let jd = pw.add_distance_joint(anchor, bob, 40.0f32)
+    let js = pw.add_spring_joint(s_anchor, s_bob, 30.0f32, 80.0f32, 6.0f32)
+    assert pw.is_joint_valid(jd) && pw.is_joint_valid(js) && pw.joint_count() == 2u64
+    for _i in 0..30u64 { let _ = budget_physics_joints_step(mut pw) }
+    let .Some(b1) = pw.get_body(bob) else { assert false; return }
+    let dist_ab = b1.pos.sub(math.Vec2.new(80.0f32, 20.0f32)).length()
+    assert std.f32.abs(dist_ab - 40.0f32) < 1.5f32
+    let .Some(sb1) = pw.get_body(s_bob) else { assert false; return }
+    assert sb1.pos.y < 70.0f32 && sb1.pos.is_finite()
+    // Removing an endpoint must not trap during subsequent steps.
+    assert pw.remove_body(s_bob)
+    let _ = budget_physics_joints_step(mut pw)
+    assert pw.remove_joint(js) && !pw.is_joint_valid(js)
+
+    // circle_cast against circle, box face, rounded box corner, and initial overlap.
+    let cw = PhysicsWorld2D.with_capacity(math.Vec2.ZERO, 8u64, 16u64)
+    let _ = cw.add_body(Body2DDef.static_box(math.Vec2.new(100.0f32, 50.0f32), 10.0f32, 10.0f32))
+    let _ = cw.add_body(Body2DDef.static_circle(math.Vec2.new(200.0f32, 50.0f32), 10.0f32))
+    let h_face = cw.circle_cast(math.Vec2.new(50.0f32, 50.0f32), math.Vec2.new(1.0f32, 0.0f32), 5.0f32, 100.0f32, 0xFFFFFFFFu32)
+    assert h_face.hit && std.f32.abs(h_face.distance - 35.0f32) < 0.01f32 && std.f32.abs(h_face.point.x - 90.0f32) < 0.01f32
+    // Corner cast diagonally toward (90, 40) from (70, 20): hit center arrives 5 units before corner.
+    let h_corner = cw.circle_cast(math.Vec2.new(70.0f32, 20.0f32), math.Vec2.new(1.0f32, 1.0f32), 5.0f32, 100.0f32, 0xFFFFFFFFu32)
+    assert h_corner.hit && std.f32.abs(h_corner.distance - (std.f32.sqrt(800.0f32) - 5.0f32)) < 0.05f32
+    assert std.f32.abs(h_corner.point.x - 90.0f32) < 0.05f32 && std.f32.abs(h_corner.point.y - 40.0f32) < 0.05f32
+    let h_ov = cw.circle_cast(math.Vec2.new(195.0f32, 50.0f32), math.Vec2.new(1.0f32, 0.0f32), 5.0f32, 100.0f32, 0xFFFFFFFFu32)
+    assert h_ov.hit && h_ov.distance == 0.0f32 && h_ov.normal.x < -0.99f32
+}
+
+test "property: TransformGraph3D world matrices equal recursive local products and reject cycles" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let g = TransformGraph3D.with_capacity(16u64)
+    let count = random.pick(8u64) + 2u64
+    let ids: Vec<NodeId> = Vec.with_capacity(count)
+    let parents: Vec<i32> = Vec.with_capacity(count)
+    let locals: Vec<Transform3D> = Vec.with_capacity(count)
+    for i in 0..count {
+        let p_idx: i32 = if i == 0u64 { -1 } else { random.pick(i).to_i32() }
+        let px = random.pick(20u64).to_f32() - 10.0f32
+        let py = random.pick(20u64).to_f32() - 10.0f32
+        let pz = random.pick(20u64).to_f32() - 10.0f32
+        let ang = (random.pick(628u64).to_f32() - 314.0f32) * 0.01f32
+        let sc = 0.5f32 + random.pick(15u64).to_f32() * 0.1f32
+        let tr = Transform3D.from_trs(math.Vec3.new(px, py, pz), math.Quat.from_rotation_y(ang), math.Vec3.new(sc, sc, sc))
+        let id = if p_idx < 0 { g.spawn(tr) } else { g.spawn_child(ids[p_idx.to_u64()], tr) }
+        ids.push(id)
+        parents.push(p_idx)
+        locals.push(tr)
+    }
+    let _ = g.update_world_transforms()
+    for i in 0..count {
+        let expected = locals[i].to_mat4()
+        let p = parents[i]
+        while p >= 0 {
+            expected = locals[p.to_u64()].to_mat4().mul(expected)
+            p = parents[p.to_u64()]
+        }
+        let .Some(got) = g.world_matrix(ids[i]) else { assert false; return }
+        assert std.f32.abs(got.w_axis.x - expected.w_axis.x) < 1e-3f32
+        assert std.f32.abs(got.w_axis.y - expected.w_axis.y) < 1e-3f32
+        assert std.f32.abs(got.w_axis.z - expected.w_axis.z) < 1e-3f32
+        // Ancestor reparented beneath descendant must always be rejected.
+        let anc = parents[i]
+        if anc >= 0 {
+            assert !g.set_parent(ids[anc.to_u64()], ids[i])
+        }
+    }
+}
+
+test "property: FlowField2D costs obey triangle inequality and flow descends toward goal" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let w: u32 = 8u32
+    let h: u32 = 8u32
+    let map = TileMap2D.new(w, h, 16u32, 16u32)
+    for y in 0..h {
+        for x in 0..w {
+            if random.pick(5u64) == 0u64 { map.set_solid(x.to_i32(), y.to_i32(), true) }
+        }
+    }
+    let gx = random.pick(w.to_u64()).to_i32()
+    let gy = random.pick(h.to_u64()).to_i32()
+    map.set_solid(gx, gy, false)
+    let ff = FlowField2D.new(w, h)
+    let _ = ff.build(map, GridCell.new(gx, gy))
+    assert ff.cost_at(gx, gy) == 0u32
+    for y in 0..h {
+        for x in 0..w {
+            let c = ff.cost_at(x.to_i32(), y.to_i32())
+            if c == FLOW_UNREACHABLE { continue }
+            if x + 1u32 < w && !map.is_solid(x.to_i32() + 1, y.to_i32()) {
+                let nc = ff.cost_at(x.to_i32() + 1, y.to_i32())
+                assert nc <= c + 1u32 && c <= nc + 1u32
+            }
+            if y + 1u32 < h && !map.is_solid(x.to_i32(), y.to_i32() + 1) {
+                let nc = ff.cost_at(x.to_i32(), y.to_i32() + 1)
+                assert nc <= c + 1u32 && c <= nc + 1u32
+            }
+            if c > 0u32 {
+                let d = ff.sample_cell(x.to_i32(), y.to_i32())
+                let sx: i32 = if d.x > 0.25f32 { 1 } else if d.x < -0.25f32 { -1 } else { 0 }
+                let sy: i32 = if d.y > 0.25f32 { 1 } else if d.y < -0.25f32 { -1 } else { 0 }
+                let nc = ff.cost_at(x.to_i32() + sx, y.to_i32() + sy)
+                assert nc < c
+            }
+        }
+    }
+}
+
+test "property: PhysicsWorld2D circle_cast matches discrete sampling and rounded box corners" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let w = PhysicsWorld2D.with_capacity(math.Vec2.ZERO, 8u64, 16u64)
+    let bx = 40.0f32 + random.pick(40u64).to_f32()
+    let by = 40.0f32 + random.pick(40u64).to_f32()
+    let hw = 6.0f32 + random.pick(12u64).to_f32()
+    let hh = 6.0f32 + random.pick(12u64).to_f32()
+    let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(bx, by), hw, hh))
+    let ox = random.pick(30u64).to_f32()
+    let oy = random.pick(120u64).to_f32()
+    let ang = (random.pick(200u64).to_f32() - 100.0f32) * 0.01f32
+    let dir = math.Vec2.new(std.f32.cos(ang), std.f32.sin(ang))
+    let rad = 2.0f32 + random.pick(8u64).to_f32()
+    let hit = w.circle_cast(math.Vec2.new(ox, oy), dir, rad, 150.0f32, 0xFFFFFFFFu32)
+    if hit.hit {
+        assert hit.distance >= 0.0f32 && hit.distance <= 150.0f32
+        assert hit.point.is_finite() && hit.normal.is_finite()
+        // At hit distance the swept circle center must touch or overlap the rounded box surface.
+        let hc = math.Vec2.new(ox + dir.x * hit.distance, oy + dir.y * hit.distance)
+        let qx = std.f32.clamp(hc.x, bx - hw, bx + hw)
+        let qy = std.f32.clamp(hc.y, by - hh, by + hh)
+        let dx = hc.x - qx
+        let dy = hc.y - qy
+        assert std.f32.sqrt(dx * dx + dy * dy) <= rad + 0.15f32
+        // Halfway before a non-zero hit must be clear of the box.
+        if hit.distance > 1.0f32 {
+            let mc = math.Vec2.new(ox + dir.x * (hit.distance * 0.5f32), oy + dir.y * (hit.distance * 0.5f32))
+            let mqx = std.f32.clamp(mc.x, bx - hw, bx + hw)
+            let mqy = std.f32.clamp(mc.y, by - hh, by + hh)
+            let mdx = mc.x - mqx
+            let mdy = mc.y - mqy
+            assert std.f32.sqrt(mdx * mdx + mdy * mdy) >= rad - 0.15f32
+        }
+    } else {
+        // When circle_cast reports a miss, discrete samples along the ray must not deeply penetrate the box.
+        for s in 0..31u64 {
+            let t = s.to_f32() * 5.0f32
+            let sc = math.Vec2.new(ox + dir.x * t, oy + dir.y * t)
+            let sqx = std.f32.clamp(sc.x, bx - hw, bx + hw)
+            let sqy = std.f32.clamp(sc.y, by - hh, by + hh)
+            let sdx = sc.x - sqx
+            let sdy = sc.y - sqy
+            assert std.f32.sqrt(sdx * sdx + sdy * sdy) >= rad - 0.05f32
+        }
+    }
+}
