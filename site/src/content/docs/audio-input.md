@@ -10,7 +10,7 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
 ## Audio Codecs & Procedural SFX (`audio.blood`, `qoa.blood`, `ogg_vorbis.blood`, `mp3.blood`, `sfx.blood`)
 
 - **5 pure-Blood codecs:**
-  - `WAV` via Blood's `pkg/audio`
+  - `WAV` pure-Blood PCM / IEEE-float decoder (`audio.blood`)
   - `FLAC` via Blood's RFC 9639 `pkg/flac`
   - `QOA` encoder & zero-alloc streaming frame decoder (`qoa.blood`)
   - `Ogg Vorbis I` streaming decoder with Floor 1, Residue 0/1/2, FFT IMDCT (`ogg_vorbis.blood`)

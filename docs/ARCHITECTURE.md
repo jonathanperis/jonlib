@@ -16,7 +16,7 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`flac`** (`caps: []`, RFC 9639 lossless FLAC encoder/decoder).
 - **`abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, backend-only layout verification).
 
-*(Note: `pkg/fletch` and all 6 platform packages keep `caps: []` and `test_caps: []` with zero `pkg/audio`, `pkg/gpu`, or `pkg/objc` dependencies as of `v0.1.0-alpha1` / M51.)*
+*(Note: `pkg/fletch` and all 6 platform packages keep `caps: []` and `test_caps: []` with zero `pkg/audio`, `pkg/gpu`, or `pkg/objc` dependencies as of `v0.1.0-alpha.1` / M51.)*
 
 `fletch` fills the actual missing layer in Blood's ecosystem:
 1. Immediate-mode 2D (+ focused 3D) drawing batcher & API.
@@ -143,7 +143,7 @@ examples/
   terra_bot_win/   # native Windows D3D11 Terra Bot
   terra_bot_web/   # playable zero-import Wasm32 web build of Terra Bot
 site/              # canonical Astro docs, benchmarks, and live Wasm32 demos (jonathanperis.dev/fletch/)
-CHANGELOG.md       # SemVer release notes starting at v0.1.0-alpha1 (M51)
+CHANGELOG.md       # SemVer release notes starting at v0.1.0-alpha.1 (M51)
 docs/
   BENCHMARKS.md    # M20B/M44A–M51 release benchmarks (Metal BunnyMark, 40 engine workloads, Wasm32 opt-z, 52/52 kernel --prove)
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log

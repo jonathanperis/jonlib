@@ -1,4 +1,5 @@
 import { defineConfig } from 'astro/config';
+import bloodLang from './src/lib/blood.tmLanguage.json' with { type: 'json' };
 
 export default defineConfig({
   site: 'https://jonathanperis.dev',
@@ -7,6 +8,7 @@ export default defineConfig({
   markdown: {
     shikiConfig: {
       theme: 'github-dark-default',
+      langs: [bloodLang],
     },
   },
 });

@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jonathanperis.dev/fletch/sitemap.xml
+# AI / LLM index: https://jonathanperis.dev/fletch/llms.txt
+# Full LLM docs: https://jonathanperis.dev/fletch/llms-full.txt

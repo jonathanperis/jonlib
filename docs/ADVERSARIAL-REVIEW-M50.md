@@ -1,4 +1,4 @@
-# Adversarial Review #17 — M50 Source-Engine Synergy & SemVer `v0.1.0-alpha1` Readiness
+# Adversarial Review #17 — M50 Source-Engine Synergy & SemVer `v0.1.0-alpha.1` Readiness
 
 **Reviewed commit:** `bc79a2b` (M50)
 **Date:** 2026-12-25
@@ -6,7 +6,7 @@
 1. **Axis 1 (`WS1-01`–`WS1-14`):** `PhysicsWorld3D` ↔ `CollisionWorld3D` unification (`world_synergy.blood`, `collision3d.blood`, `physics3d.blood`, `terrain.blood`)
 2. **Axis 2 (`WS2-01`–`WS2-16`):** Cross-subsystem bridges & `cloth.blood` (`scene`, `character3d`, `decal`, `particles`, `ragdoll`, `nav3d`, `collision2d`)
 3. **Axis 3 (`TQ17-01`–`TQ17-12`):** M50 tests, Property #55, Bench #36, CI `--prove` parity, docs & Astro site
-4. **Axis 4 (`PKG-01`–`PKG-13`):** SemVer `v0.1.0-alpha1` packaging, FFI manifests, `caps: []` hygiene & external consumer readiness
+4. **Axis 4 (`PKG-01`–`PKG-13`):** SemVer `v0.1.0-alpha.1` packaging, FFI manifests, `caps: []` hygiene & external consumer readiness
 
 **Summary:** 55 findings total (`4` P0, `32` P1, `19` P2). Cross-axis overlaps:
 - `WS1-01` ↔ `PKG-09` (`.ConvexHull` mirror `cw.hulls` leak / `shape()` getter)
@@ -88,24 +88,24 @@
 
 ---
 
-## Axis 4 — SemVer `v0.1.0-alpha1` & External Consumption (`PKG-01` – `PKG-13`)
+## Axis 4 — SemVer `v0.1.0-alpha.1` & External Consumption (`PKG-01` – `PKG-13`)
 
 | ID | Sev | Location | Finding | Resolution (M51) |
 |---|---|---|---|---|
 | `PKG-01` | P0 | `pkg/fletch/package.blood:4`; `textures.blood:635-639` | Uncalled `pub fn load_texture_from_file` calls `std.sys.Fs.read` inside `caps: []` package | Remove `load_texture_from_file` (`load_texture_bytes` is the pure API) |
-| `PKG-02` | P0 | All 6 backend `package.blood` manifests | Bare `Dep { name: "fletch" }` untested for third-party `.Git` sub-path installs | Live consumer smoke test in `/tmp/fletch_consumer_smoke` (`blood pkg add github:jonathanperis/fletch@<SHA> --path pkg/fletch` and `pkg/fletch_mac --allow-ffi`) BEFORE tagging `v0.1.0-alpha1` |
+| `PKG-02` | P0 | All 6 backend `package.blood` manifests | Bare `Dep { name: "fletch" }` untested for third-party `.Git` sub-path installs | Live consumer smoke test in `/tmp/fletch_consumer_smoke` (`blood pkg add github:jonathanperis/fletch@<SHA> --path pkg/fletch` and `pkg/fletch_mac --allow-ffi`) BEFORE tagging `v0.1.0-alpha.1` |
 | `PKG-03` | P1 | `pkg/fletch_mac/package.blood:4,11`; `audio_mac.blood:4-16` | `pkg/fletch_mac` pulls `caps: [.Fs]` and `pkg/audio` solely for 2 test-only WAV helpers | Completely removed `pkg/audio` from `fletch_mac` (self-contained PCM16 WAV test helper + `fletch.SoundClip.from_wav_bytes`), set `caps: []` / `test_caps: []`, dropped `caps: [.Fs]` from 5 example manifests, relocked (`8` verified deps) |
-| `PKG-04` | P1 | `pkg/fletch_web/package.blood:4,13`; `web_exports.blood` | `pkg/fletch_web` bundles 7 `@export("fletch_web_*")` demo exports & `ffi:` in the library package | **Deferred (documented post-`0.1.0-alpha1`):** kept as-is in `v0.1.0-alpha1` to avoid breaking demo/CI paths before first prerelease; noted in `backends.md` and `CHANGELOG.md` |
+| `PKG-04` | P1 | `pkg/fletch_web/package.blood:4,13`; `web_exports.blood` | `pkg/fletch_web` bundles 7 `@export("fletch_web_*")` demo exports & `ffi:` in the library package | **Deferred (documented post-`0.1.0-alpha.1`):** kept as-is in `v0.1.0-alpha.1` to avoid breaking demo/CI paths before first prerelease; noted in `backends.md` and `CHANGELOG.md` |
 | `PKG-05` | P1 | `pkg/fletch_{mac,ios,linux,android}/package.blood` | Published `c_flags` include `"-Werror"` (breaks downstream on newer SDKs/compilers) | Drop `"-Werror"` from all 4 published manifests (keep `-Werror` strictly in CI) |
 | `PKG-06` | P1 | `pkg/fletch_{ios,android}/package.blood`; `fletch_android.c:2-4` | Mobile manifests only define desktop CI `Link` blocks; stale `// Linux backend shim` header comment | Fix `fletch_android.c` comment; document Xcode/NDK host-side shim compile & link flags in `site/src/content/docs/backends.md` |
-| `PKG-07` | P1 | All 7 `pkg/*/package.blood` | Missing `batches` (`marks: [.Test, .Leaf]`) isolating `*_tests.blood` | **Deferred (documented post-`0.1.0-alpha1`):** keep manifest layout minimal until verified cleanly against Blood `0.0.22` external sub-path consumers |
+| `PKG-07` | P1 | All 7 `pkg/*/package.blood` | Missing `batches` (`marks: [.Test, .Leaf]`) isolating `*_tests.blood` | **Deferred (documented post-`0.1.0-alpha.1`):** keep manifest layout minimal until verified cleanly against Blood `0.0.22` external sub-path consumers |
 | `PKG-08` | P1 | `README.md`, `site/`, missing `CHANGELOG.md` | Zero external consumer install docs (`blood pkg add`) and no `CHANGELOG.md` | Add `CHANGELOG.md` + **"Add Fletch to Your Project"** install snippets across `README.md`, `getting-started.md`, `backends.md`, `index.astro`, `llms.txt` |
 | `PKG-09` | P1 | `world_synergy.blood:223-260`; `collision3d.blood:1297-1333` | Cloned `.ConvexHull` leak + no `shape()` getter *(overlaps `WS1-01`)* | Auto-reclaim via `owned_hull` + add `shape()` getter on both `CollisionWorld3D` and `CollisionWorld2D` |
 | `PKG-10` | P2 | `pkg/fletch_{mac,ios,linux,android,win}/package.blood` | Stale `test_caps: [.Stdio]` across all 5 native backend manifests | Set `test_caps: []` across all 5 native backend manifests (all 7 `pkg/*` packages are now `caps: []` and `test_caps: []`) |
 | `PKG-11` | P2 | `spatial_audio.blood:124` (+ internal broadphase/solver symbols) | Dead `pub fn spatial_mix_hot_bench` leaked into public API | Privatize `spatial_mix_hot_bench`; internal BVH/SAP/solver kernel visibility tracked for `0.2.0` API freeze |
-| `PKG-12` | P2 | `collision2d.blood`, `collision3d.blood`, `collision_common.blood` | Public mutable `CollisionWorld2D.surfaces`, missing `is_sensor_truncated()`, `WorldContact3D.body_id()`, `is_*_valid`, `sync_to_physics2d`, `SurfaceProp.default()` | Implement all listed encapsulation & symmetry helpers *(note: `WorldContact2D` struct refactor deferred to avoid breaking existing tuple callers in `0.1.0-alpha1`)* |
+| `PKG-12` | P2 | `collision2d.blood`, `collision3d.blood`, `collision_common.blood` | Public mutable `CollisionWorld2D.surfaces`, missing `is_sensor_truncated()`, `WorldContact3D.body_id()`, `is_*_valid`, `sync_to_physics2d`, `SurfaceProp.default()` | Implement all listed encapsulation & symmetry helpers *(note: `WorldContact2D` struct refactor deferred to avoid breaking existing tuple callers in `0.1.0-alpha.1`)* |
 | `PKG-13` | P2 | `examples/hello_frame/package.blood`; `site/src/content/docs/{architecture,getting-started}.md` | Missing `math`/`image` direct deps in `hello_frame`; `architecture.md` lists `audio`/`objc`/`abi` on `pkg/fletch`; `"FLETCH M48"` *(overlaps `TQ17-09`)* | Add `math`/`image` deps to `hello_frame`, fix `architecture.md` deps (remove `objc`), fix `"FLETCH M1"` |
 
 ---
 
-*Status: Resolved & Verified in M51 (`v0.1.0-alpha1`). `PKG-04` and `PKG-07` are documented and deferred post-`0.1.0-alpha1`; `PKG-02` is verified via the live external consumer smoke test before tagging `v0.1.0-alpha1`.*
+*Status: Resolved & Verified in M51 (`v0.1.0-alpha.1`). `PKG-04` and `PKG-07` are documented and deferred post-`0.1.0-alpha.1`; `PKG-02` is verified via the live external consumer smoke test before tagging `v0.1.0-alpha.1`.*

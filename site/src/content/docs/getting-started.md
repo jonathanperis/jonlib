@@ -12,7 +12,7 @@ Fletch is pinned to **Blood `0.0.22`** in `workspace.blood`. Its simulation and 
 - **Blood `0.0.22`** installed under `~/.blood/bin` (export `PATH="$HOME/.blood/bin:$PATH"`).
 - Native target SDKs only when building hardware backends (macOS Xcode/Metal, Linux Vulkan + `shaderc` + Wayland/X11, Windows MSVC/D3D11, or LLVM/LLD matching majors for Wasm32 release ThinLTO).
 
-## Add Fletch to Your Project (`v0.1.0-alpha1`)
+## Add Fletch to Your Project (`v0.1.0-alpha.1`)
 
 Pin both the pure core (`caps: []`) and your target backend to a SemVer tag on GitHub Releases:
 
@@ -21,17 +21,17 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood new my_game && cd my_game
 
 # Pure simulation + software rasterizer (caps: [], zero FFI)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch
 blood pkg add math
 blood pkg add image
 
 # Optional native backend (macOS Metal + CoreAudio example)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_mac --allow-ffi
 
 blood pkg lock && blood pkg fetch
 ```
 
-All 7 `pkg/*` manifests declare `version: "0.1.0-alpha1"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency. See [Backends & Wasm32](/fletch/docs/backends/) for Linux, Windows, iOS, Android, and Wasm32 host notes.
+All 7 `pkg/*` manifests declare `version: "0.1.0-alpha.1"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency. See [Backends & Wasm32](/fletch/docs/backends/) for Linux, Windows, iOS, Android, and Wasm32 host notes.
 
 ## Clone & Verify (Engine Repo)
 
@@ -74,7 +74,7 @@ site/                # Astro marketing & canonical framework documentation sourc
 
 This simplified excerpt mirrors `examples/hello_frame/main.blood`:
 
-```text
+```blood
 namespace hello_frame
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
@@ -96,7 +96,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 20.0f32,
                 fletch.RAYWHITE,
             )
-            fletch.draw_text("FLETCH M1", 8, 6, 8, fletch.RAYWHITE)
+            fletch.draw_text("FLETCH", 8, 6, 8, fletch.RAYWHITE)
 
             (fletch.Headless.snapshot_image(), fletch.Headless.checksum())
         }
@@ -114,7 +114,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 
 Swap the `provide` block from `Headless.Software` to `fletch_mac.Window` + `fletch_mac.CoreAudio` (or `fletch_linux` / `fletch_win`). The drawing and simulation code stays identical:
 
-```text
+```blood
 provide {
     fletch_mac.MacSys,
     fletch_mac.Window("Fletch App", 640u32, 480u32),

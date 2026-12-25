@@ -40,6 +40,14 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
       ))}
     </div>
     <div class="demo-meta-right">
+      <label class="demo-backend-wrap">
+        <span class="sr-only">Preferred graphics backend</span>
+        <select class="demo-backend-select" data-demo-backend>
+          <option value="auto">Auto</option>
+          <option value="webgpu">WebGPU</option>
+          <option value="webgl2">WebGL2</option>
+        </select>
+      </label>
       <button type="button" class="demo-ctrl-btn" data-demo-audio hidden>start audio</button>
       <button type="button" class="demo-ctrl-btn" data-demo-stop hidden>stop</button>
       <span data-demo-badge role="status" aria-live="polite">0 imports · idle</span>
@@ -79,7 +87,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
 
 <script>
   interface DemoSpec {
-    id: 'terra' | 'nebula' | 'm15';
+    id: 'terra' | 'nebula' | 'gpu';
     title: string;
     bytes: string;
     summary: string;
@@ -113,11 +121,13 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
     const controlsEl = root.querySelector<HTMLElement>('[data-demo-controls]')!;
     const audioBtn = root.querySelector<HTMLButtonElement>('[data-demo-audio]')!;
     const stopBtn = root.querySelector<HTMLButtonElement>('[data-demo-stop]')!;
+    const backendSel = root.querySelector<HTMLSelectElement>('[data-demo-backend]')!;
 
     let activeId: DemoSpec['id'] = demos[0]?.id || 'terra';
     let mounted: MountedDemo | null = null;
     let launchEpoch = 0;
     let audioBusy = false;
+    let frameCount = 0;
 
     const getDemo = (id: DemoSpec['id']) => demos.find((d) => d.id === id) || demos[0];
 
@@ -140,6 +150,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
     const stopCurrent = (restoreFocus = false) => {
       launchEpoch += 1;
       audioBusy = false;
+      frameCount = 0;
       audioBtn.disabled = false;
       if (mounted) {
         try {
@@ -183,7 +194,9 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
       const targetId = activeId;
       const myEpoch = ++launchEpoch;
       const d = getDemo(targetId);
+      const preferredBackend = backendSel.value || 'auto';
       launchBtn.disabled = true;
+      frameCount = 0;
       setStatus(`instantiating ${d.bytes} zero-import wasm32…`);
       badgeEl.textContent = '0 imports · loading';
 
@@ -200,8 +213,13 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
         mountEl.appendChild(canvas);
 
         const onAudioStop = () => {
-          if (myEpoch === launchEpoch && mounted) {
-            syncAudioUi();
+          if (myEpoch === launchEpoch && mounted) syncAudioUi();
+        };
+        const onFrame = () => {
+          if (myEpoch !== launchEpoch || !mounted) return;
+          frameCount += 1;
+          if (frameCount === 1 || frameCount % 30 === 0) {
+            badgeEl.textContent = `0 imports · ${mounted.backend} · f${frameCount}`;
           }
         };
 
@@ -212,8 +230,9 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
             canvas,
             width: 800,
             height: 600,
-            preferredBackend: 'auto',
+            preferredBackend,
             onAudioStop,
+            onFrame,
           });
         } else if (targetId === 'nebula') {
           handle = await mod.mountNebulaWeb({
@@ -221,8 +240,9 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
             canvas,
             width: 800,
             height: 600,
-            preferredBackend: 'auto',
+            preferredBackend,
             onAudioStop,
+            onFrame,
           });
         } else {
           handle = await mod.mountM15Web({
@@ -230,7 +250,8 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
             canvas,
             width: 800,
             height: 600,
-            preferredBackend: 'auto',
+            preferredBackend,
+            onFrame,
           });
         }
 
@@ -259,9 +280,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
         setStatus(`live backend unavailable: ${msg}`);
         badgeEl.textContent = '0 imports · fallback';
       } finally {
-        if (myEpoch === launchEpoch) {
-          launchBtn.disabled = false;
-        }
+        if (myEpoch === launchEpoch) launchBtn.disabled = false;
       }
     };
 
@@ -282,6 +301,13 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
           if (nextId) selectDemo(nextId, true);
         }
       });
+    });
+
+    backendSel.addEventListener('change', () => {
+      if (mounted) {
+        stopCurrent(false);
+        void launchDemo();
+      }
     });
 
     viewport.addEventListener('click', (e) => {

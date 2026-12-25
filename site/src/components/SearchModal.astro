@@ -1,0 +1,167 @@
+---
+import { DOCS_NAV, PROVED_KERNELS, WASM_DEMOS } from '../data/fletch';
+import { withBase } from '../lib/url';
+
+const items = [
+  ...DOCS_NAV.map((d) => ({
+    kind: 'doc' as const,
+    title: d.title,
+    sub: d.shortDesc,
+    href: withBase(d.slug ? `/docs/${d.slug}/` : '/docs/'),
+    tag: d.section,
+  })),
+  ...WASM_DEMOS.map((d) => ({
+    kind: 'demo' as const,
+    title: d.title,
+    sub: d.summary,
+    href: withBase('/demos/'),
+    tag: `Wasm32 · ${d.sizeLabel}`,
+  })),
+  ...PROVED_KERNELS.map((k) => ({
+    kind: 'kernel' as const,
+    title: k.fn,
+    sub: `${k.module} · ${k.note} · ${k.proved} proved, 0 checked`,
+    href: withBase('/docs/verification/'),
+    tag: 'Proved Kernel',
+  })),
+];
+---
+
+<dialog id="fletch-search-dialog" class="search-dialog" aria-label="Search documentation and kernels" data-search-items={JSON.stringify(items)}>
+  <div class="search-box">
+    <div class="search-input-row">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L14 14" stroke-linecap="round" />
+      </svg>
+      <input
+        id="fletch-search-input"
+        type="search"
+        placeholder="Search docs, CollisionWorld3D, Cloth3D, proved kernels..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button type="button" class="search-esc" data-close-search aria-label="Close search">ESC</button>
+    </div>
+    <ul id="fletch-search-results" class="search-results" role="listbox" aria-label="Search results"></ul>
+    <div class="search-hint">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+      <span><kbd>↵</kbd> open</span>
+      <span><kbd>esc</kbd> close</span>
+    </div>
+  </div>
+</dialog>
+
+<script>
+  interface SearchItem {
+    kind: 'doc' | 'demo' | 'kernel';
+    title: string;
+    sub: string;
+    href: string;
+    tag: string;
+  }
+
+  const dialog = document.getElementById('fletch-search-dialog') as HTMLDialogElement | null;
+  const input = document.getElementById('fletch-search-input') as HTMLInputElement | null;
+  const list = document.getElementById('fletch-search-results') as HTMLUListElement | null;
+  if (dialog && input && list) {
+    const items: SearchItem[] = JSON.parse(dialog.dataset.searchItems || '[]');
+    let matches: SearchItem[] = items.slice(0, 10);
+    let activeIdx = 0;
+
+    const render = () => {
+      list.innerHTML = '';
+      if (matches.length === 0) {
+        const li = document.createElement('li');
+        li.className = 'search-empty';
+        li.textContent = 'No matching docs, demos, or kernels.';
+        list.appendChild(li);
+        return;
+      }
+      matches.forEach((m, i) => {
+        const li = document.createElement('li');
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
+        const a = document.createElement('a');
+        a.href = m.href;
+        a.className = `search-row ${i === activeIdx ? 'active' : ''}`;
+        a.innerHTML = `<div class="search-row-top"><strong></strong><span></span></div><small></small>`;
+        a.querySelector('strong')!.textContent = m.title;
+        a.querySelector('span')!.textContent = m.tag;
+        a.querySelector('small')!.textContent = m.sub;
+        a.addEventListener('mouseenter', () => {
+          activeIdx = i;
+          Array.from(list.querySelectorAll('.search-row')).forEach((el, idx) => el.classList.toggle('active', idx === activeIdx));
+        });
+        li.appendChild(a);
+        list.appendChild(li);
+      });
+    };
+
+    const filter = (q: string) => {
+      const needle = q.trim().toLowerCase();
+      if (!needle) {
+        matches = items.slice(0, 10);
+      } else {
+        const tokens = needle.split(/\s+/);
+        matches = items
+          .map((item) => {
+            const hay = `${item.title} ${item.tag} ${item.sub}`.toLowerCase();
+            if (!tokens.every((t) => hay.includes(t))) return null;
+            const score = item.title.toLowerCase().includes(needle) ? 3 : item.kind === 'doc' ? 2 : 1;
+            return { item, score };
+          })
+          .filter((x): x is { item: SearchItem; score: number } => x !== null)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 14)
+          .map((x) => x.item);
+      }
+      activeIdx = 0;
+      render();
+    };
+
+    const openSearch = () => {
+      if (dialog.open) return;
+      input.value = '';
+      filter('');
+      dialog.showModal();
+      requestAnimationFrame(() => input.focus());
+    };
+
+    document.querySelectorAll<HTMLElement>('[data-open-search]').forEach((btn) => {
+      btn.addEventListener('click', openSearch);
+    });
+    dialog.querySelector('[data-close-search]')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) dialog.close();
+    });
+    input.addEventListener('input', () => filter(input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && matches.length > 0) {
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % matches.length;
+        render();
+        list.children[activeIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'ArrowUp' && matches.length > 0) {
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + matches.length) % matches.length;
+        render();
+        list.children[activeIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter' && matches[activeIdx]) {
+        e.preventDefault();
+        window.location.href = matches[activeIdx].href;
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement | null;
+      const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        dialog.open ? dialog.close() : openSearch();
+      } else if (e.key === '/' && !inField && !dialog.open) {
+        e.preventDefault();
+        openSearch();
+      }
+    });
+  }
+</script>

@@ -1,0 +1,74 @@
+{
+  "name": "blood",
+  "scopeName": "source.blood",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#annotations" },
+    { "include": "#keywords" },
+    { "include": "#variants" },
+    { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.blood", "match": "//.*$" },
+        { "name": "comment.block.blood", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.blood",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.blood", "match": "\\\\." },
+            { "name": "meta.interpolation.blood", "begin": "\\$\\{", "end": "\\}" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.blood",
+          "match": "'(\\\\.|[^'\\\\])'"
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        { "name": "entity.other.attribute-name.blood", "match": "@(derive|repr|budget|export|target|overflow)\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.blood",
+          "match": "\\b(pub|priv|fn|let|mut|move|view|needs|fails|provide|layer|service|struct|enum|match|if|else|for|while|in|break|continue|return|try|catch|is|namespace|test|assert|true|false)\\b"
+        }
+      ]
+    },
+    "variants": {
+      "patterns": [
+        { "name": "constant.language.variant.blood", "match": "(?<![A-Za-z0-9_])\\.[A-Z][A-Za-z0-9_]*" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.blood", "match": "\\b0x[0-9A-Fa-f_]+(u8|u16|u32|u64|i8|i16|i32|i64)?\\b" },
+        { "name": "constant.numeric.blood", "match": "\\b[0-9]+(\\.[0-9]+)?(f32|f64|u8|u16|u32|u64|i8|i16|i32|i64)?\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        { "name": "entity.name.type.primitive.blood", "match": "\\b(bool|str|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|Vec|Option|Result|Map)\\b" },
+        { "name": "entity.name.type.blood", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        { "name": "entity.name.function.blood", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+      ]
+    }
+  }
+}

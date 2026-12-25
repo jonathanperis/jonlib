@@ -15,33 +15,66 @@ import {
 import { withBase } from '../lib/url';
 
 const proofCategories = ['All', 'Physics', 'Rendering & Anim', 'World & Nav', 'Cloth & Spatial'] as const;
-const terminalCmd = 'blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch && blood pkg add math image';
-const agentPrompt = 'Add Fletch v0.1.0-alpha1 (github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch) to this Blood 0.0.22 project.';
+const installCmd = 'blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch';
+const cloneCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood test --skip-tag display';
+const agentPrompt = 'Add Fletch v0.1.0-alpha.1 (github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch) and math/image to this Blood 0.0.22 project.';
+
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: 'Fletch',
+    url: SITE_META.siteUrl,
+    description: `Pure-core 2D/3D game engine written in Blood ${SITE_META.bloodVersion} with embedded collision, ${SITE_META.proofCount} proved kernels, and zero-import Wasm32.`,
+    author: { '@type': 'Person', name: SITE_META.authorName, url: SITE_META.authorUrl },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareSourceCode',
+    name: 'Fletch',
+    version: SITE_META.version,
+    codeRepository: SITE_META.repoUrl,
+    programmingLanguage: 'Blood',
+    runtimePlatform: ['macOS Metal', 'iOS Metal', 'Linux Vulkan', 'Android Vulkan', 'Windows D3D11', 'WebGPU / WebGL2 (Wasm32)'],
+    author: { '@type': 'Person', name: SITE_META.authorName, url: SITE_META.authorUrl },
+    url: SITE_META.siteUrl,
+    downloadUrl: SITE_META.releasesUrl,
+  },
+];
 
 const effModes = [
   {
     id: 'headless',
     label: 'Headless test',
-    provideLine: 'fletch.Headless.Software(128u32, 96u32), fletch.Headless.Audio',
-    note: 'deterministic software frame + FNV-1a checksum. zero window, zero GPU.',
+    line1: 'fletch.Headless.Software(128u32, 96u32),',
+    line2: 'fletch.Collision3D.World(256u64),',
+    line3: 'fletch.Headless.Audio',
+    note: 'deterministic software frame, zero-dynamics traces, and PCM checksum. zero window, zero GPU.',
     devA: { name: 'software fb', sub: 'Headless.Software', kind: 'fb' },
-    devB: { name: 'pcm capture', sub: 'Headless.Audio', kind: 'audio' },
+    devB: { name: 'collision world', sub: 'BVH + SAP · 0 alloc', kind: 'bvh' },
+    devC: { name: 'pcm capture', sub: 'Headless.Audio', kind: 'audio' },
   },
   {
     id: 'metal',
     label: 'macOS Metal',
-    provideLine: 'fletch_mac.Window("Fletch", 1280u32, 720u32), fletch_mac.CoreAudio',
-    note: 'AppKit + zero-mutex Metal 2D/3D rings + CoreAudio AudioQueue pull loop.',
+    line1: 'fletch_mac.Window("Fletch", 1280u32, 720u32),',
+    line2: 'fletch.Collision3D.World(1024u64),',
+    line3: 'fletch_mac.CoreAudio(48000u32, false)',
+    note: 'AppKit + zero-mutex Metal 2D/3D rings, live Source-inspired traces, and CoreAudio pull loop.',
     devA: { name: 'metal gpu', sub: 'CAMetalLayer · 400B PBR', kind: 'gpu' },
-    devB: { name: 'coreaudio', sub: 'AudioQueue · 48 kHz', kind: 'audio' },
+    devB: { name: 'collision world', sub: '7 shapes · GJK-Cast', kind: 'bvh' },
+    devC: { name: 'coreaudio', sub: 'AudioQueue · 48 kHz', kind: 'audio' },
   },
   {
     id: 'wasm',
     label: 'Wasm32 WebGPU',
-    provideLine: '// linked via bridge.mjs (--target wasm32-unknown-unknown --opt z)',
-    note: 'freestanding cdylib with 0 JS imports. bridge.mjs mounts WebGPU/WebGL2 + AudioWorklet.',
-    devA: { name: 'webgpu / gl2', sub: 'GpuPassCanvas · 0 imports', kind: 'gpu' },
-    devB: { name: 'audioworklet', sub: '16k-frame stereo ring', kind: 'audio' },
+    line1: 'fletch_web.GpuPassCanvas(800u32, 600u32),',
+    line2: 'fletch.Collision3D.World(512u64),',
+    line3: '// AudioWorklet mounted by bridge.mjs',
+    note: 'freestanding cdylib with 0 JS host imports. bridge.mjs runs WebGPU/WebGL2 + AudioWorklet.',
+    devA: { name: 'webgpu / gl2', sub: 'GpuPassCanvas · 0 imp', kind: 'gpu' },
+    devB: { name: 'collision world', sub: 'pure Blood in Wasm32', kind: 'bvh' },
+    devC: { name: 'audioworklet', sub: '16k-frame stereo ring', kind: 'audio' },
   },
 ] as const;
 
@@ -54,9 +87,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
 
 <BaseLayout
   title="Fletch — pure-core 2D/3D game engine for Blood"
-  description={`A stupidly fast 2D/3D game and graphics engine written in Blood ${SITE_META.bloodVersion}. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, ${SITE_META.proofCount} statically proved kernels.`}
+  description={`Pure-core 2D/3D game engine written in Blood ${SITE_META.bloodVersion}. Embedded Source-inspired collision, zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, and ${SITE_META.proofCount} statically proved kernels.`}
   activeNav="home"
   hideNav={true}
+  jsonLd={jsonLd}
 >
   <div class="ink-field" aria-hidden="true">
     <canvas id="ink-field-canvas"></canvas>
@@ -66,6 +100,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
     <a href={withBase('/docs/')}>docs</a>
     <a href={withBase('/demos/')}>demos</a>
     <a href="#support">support</a>
+    <button type="button" class="corner-search-btn" data-open-search aria-label="Search docs and kernels">
+      <span>search</span>
+      <kbd>⌘K</kbd>
+    </button>
     <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github</a>
     <span class="bs-corner-rule" aria-hidden="true"></span>
     <button
@@ -85,94 +123,91 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
   </div>
 
   <main class="bs-wide-main">
-    <!-- Hero -->
+    <!-- Hero: 2-Column Editorial + Live Collision2D/BVH Instrument -->
     <header id="top" class="bs-hero">
-      <div class="bs-lockup">
-        <svg class="bs-lockup-mark" viewBox="0 0 64 64" aria-hidden="true">
-          <path d="M6 52L58 6L45 28L58 34L27 39L20 58Z" fill="currentColor" />
-        </svg>
-        <span class="bs-lockup-word">FLETCH</span>
-      </div>
+      <div class="hero-copy">
+        <a class="hero-release-pill" href={SITE_META.releasesUrl} target="_blank" rel="noopener noreferrer">
+          <span class="pill-ver">{SITE_META.version}</span>
+          <span class="pill-sep">·</span>
+          <span>blood {SITE_META.bloodVersion}</span>
+          <span class="pill-sep">·</span>
+          <span>caps: []</span>
+          <span class="pill-arrow">↗</span>
+        </a>
 
-      <h1 class="sr-only">Fletch: a stupidly fast 2D/3D game engine written in Blood</h1>
-
-      <div class="bs-hero-sub">
-        <p class="bs-hero-lead">
-          a <a class="bs-stamp" href="#bench">stupidly fast</a> 2D/3D game engine written in Blood.<br />
-          <a class="bs-stamp" href="#effects">pure core</a> with <a class="bs-stamp" href="#effects">typed effects</a> and <a class="bs-stamp" href="#proofs">{SITE_META.proofCount} proved kernels</a>.<br />
-          no ambient globals. <a class="bs-stamp" href="#targets">7 targets</a> and <a class="bs-stamp" href="#wasm">0-import wasm32</a>.
-        </p>
-
-        <p class="hero-note">
-          <strong>{SITE_META.version} ({SITE_META.milestone.toLowerCase()}) · blood {SITE_META.bloodVersion}.</strong>
-          {' '}pure simulation core (<code>caps: []</code>, {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties). originally inspired by raylib.
-        </p>
-
-        <div class="bs-install" data-install-root>
-          <div class="bs-tabs" role="tablist" aria-label="Start with an agent or a terminal">
-            <button
-              type="button"
-              role="tab"
-              id="inst-tab-agent"
-              aria-controls="inst-panel-agent"
-              tabindex="0"
-              class="bs-tab"
-              data-inst-tab="agent"
-              aria-selected="true"
-            >
-              agent
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="inst-tab-terminal"
-              aria-controls="inst-panel-terminal"
-              tabindex="-1"
-              class="bs-tab"
-              data-inst-tab="terminal"
-              aria-selected="false"
-            >
-              terminal
-            </button>
-          </div>
-
-          <div
-            class="bs-install-box"
-            id="inst-panel-agent"
-            role="tabpanel"
-            aria-labelledby="inst-tab-agent"
-            data-inst-panel="agent"
-          >
-            <code>Set up Fletch from <span class="hl">{SITE_META.repoUrl}</span> and read AGENTS.md.</code>
-            <button type="button" class="copy-inline" data-copy={agentPrompt}>copy</button>
-          </div>
-
-          <div
-            class="bs-install-box"
-            id="inst-panel-terminal"
-            role="tabpanel"
-            aria-labelledby="inst-tab-terminal"
-            data-inst-panel="terminal"
-            hidden
-          >
-            <code><span class="hl">$</span> {terminalCmd}</code>
-            <button type="button" class="copy-inline" data-copy={terminalCmd}>copy</button>
-          </div>
+        <div class="bs-lockup">
+          <svg class="bs-lockup-mark" viewBox="0 0 64 64" aria-hidden="true">
+            <path d="M6 52L58 6L45 28L58 34L27 39L20 58Z" fill="currentColor" />
+          </svg>
+          <span class="bs-lockup-word">FLETCH</span>
         </div>
 
-        <nav class="hero-links" aria-label="Primary links">
-          <a href={withBase('/docs/')}>Docs ↗</a>
-          <a href={withBase('/demos/')}>Demos ↗</a>
-          <a href={withBase('/docs/verification/')}>Benchmarks ↗</a>
-          <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-          <a href={withBase('/llms.txt')}>llms.txt ↗</a>
-        </nav>
+        <h1 class="sr-only">Fletch: pure-core 2D/3D game engine written in Blood</h1>
+
+        <div class="bs-hero-sub">
+          <p class="bs-hero-lead">
+            a <a class="bs-stamp" href="#bench">stupidly fast</a> 2D/3D game engine for Blood with <a class="bs-stamp" href="#effects">embedded collision</a>, {SITE_META.proofCount} proved kernels, and <a class="bs-stamp" href="#wasm">0-import wasm32</a>.
+          </p>
+
+          <p class="hero-note">
+            pure simulation core (<code>caps: []</code>, {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties). no ambient globals. originally inspired by raylib.
+          </p>
+
+          <div class="bs-install" data-install-root>
+            <div class="bs-tabs" role="tablist" aria-label="Install Fletch">
+              <button type="button" role="tab" id="inst-tab-install" aria-controls="inst-panel-install" tabindex="0" class="bs-tab" data-inst-tab="install" aria-selected="true">install</button>
+              <button type="button" role="tab" id="inst-tab-agent" aria-controls="inst-panel-agent" tabindex="-1" class="bs-tab" data-inst-tab="agent" aria-selected="false">agent</button>
+              <button type="button" role="tab" id="inst-tab-clone" aria-controls="inst-panel-clone" tabindex="-1" class="bs-tab" data-inst-tab="clone" aria-selected="false">clone</button>
+            </div>
+
+            <div class="bs-install-box" id="inst-panel-install" role="tabpanel" aria-labelledby="inst-tab-install" data-inst-panel="install">
+              <code><span class="hl">$</span> {installCmd}</code>
+              <button type="button" class="copy-inline" data-copy={installCmd}>copy</button>
+            </div>
+
+            <div class="bs-install-box" id="inst-panel-agent" role="tabpanel" aria-labelledby="inst-tab-agent" data-inst-panel="agent" hidden>
+              <code>{agentPrompt}</code>
+              <button type="button" class="copy-inline" data-copy={agentPrompt}>copy</button>
+            </div>
+
+            <div class="bs-install-box" id="inst-panel-clone" role="tabpanel" aria-labelledby="inst-tab-clone" data-inst-panel="clone" hidden>
+              <code><span class="hl">$</span> {cloneCmd}</code>
+              <button type="button" class="copy-inline" data-copy={cloneCmd}>copy</button>
+            </div>
+          </div>
+
+          <nav class="hero-links" aria-label="Primary links">
+            <a href={withBase('/docs/')}>Docs ↗</a>
+            <a href={withBase('/demos/')}>Demos ↗</a>
+            <a href={withBase('/docs/verification/')}>Benchmarks ↗</a>
+            <a href={SITE_META.releasesUrl} target="_blank" rel="noopener noreferrer">Releases ↗</a>
+            <a href={withBase('/llms.txt')}>llms.txt ↗</a>
+          </nav>
+        </div>
+      </div>
+
+      <!-- Interactive Collision2D & BVH Raycast Instrument -->
+      <div class="hero-instrument" aria-label="Interactive 2D BVH collision and raycast demo">
+        <div class="inst-bar">
+          <span class="inst-title">COLLISION2D · LIVE TRACE</span>
+          <button type="button" class="inst-mode-btn" id="hero-sim-mode" title="Click to switch trace mode">
+            ray + bounce ↻
+          </button>
+        </div>
+        <div class="inst-canvas-wrap">
+          <canvas id="hero-sim-canvas" width="460" height="350" tabindex="0" aria-label="Interactive BVH trace visualizer. Move cursor to aim or click to switch modes."></canvas>
+        </div>
+        <div class="inst-telemetry" id="hero-sim-telemetry">
+          <span>nodes: <strong id="sim-nodes">0</strong> · hit: <strong id="sim-surf">NONE</strong></span>
+          <span>t=<strong id="sim-t">—</strong> · <span class="ok">0 allocs</span></span>
+        </div>
       </div>
     </header>
 
-    <!-- Band 1: Really Fast -->
+    <!-- Band 01: Really Fast -->
     <section id="bench" class="bs-band bs-band-first" aria-label="Benchmarks">
       <div class="bs-rail">
+        <span class="band-idx">01 / BENCHMARKS</span>
         <h2>really fast</h2>
         <p class="rail-stat">
           <span class="bs-stamp" id="bench-rail-stamp">{BENCH_TABS[0].headlineStamp}</span>
@@ -238,12 +273,13 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 2: Effects, Not Globals (Live SVG Patch Wires) -->
+    <!-- Band 02: Effects, Not Globals (3-Service Live SVG Patch Wires) -->
     <section id="effects" class="bs-band" aria-label="Typed effects">
       <div class="bs-rail">
+        <span class="band-idx">02 / TYPED EFFECTS</span>
         <h2>effects</h2>
-        <p><code>needs</code> lists the engine services a frame uses.</p>
-        <p><code>provide</code> swaps software tests for Metal, Vulkan, D3D11, or Wasm32 — with zero ambient globals and LIFO teardown.</p>
+        <p><code>needs</code> declares rendering, collision, and audio services directly in the function signature.</p>
+        <p><code>provide</code> swaps software tests for Metal, Vulkan, D3D11, or Wasm32 — zero ambient globals, LIFO teardown.</p>
         <a class="bs-rail-link" href={withBase('/docs/architecture/')}>architecture guide ↗</a>
       </div>
 
@@ -277,86 +313,84 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             data-eff-panel={m.id}
             hidden={idx !== 0}
           >
-            <p class="bs-try">{m.note} <span class="act">switch backends to re-patch the wires.</span></p>
+            <p class="bs-try">{m.note} <span class="act">hover a schematic or switch backends.</span></p>
             <div class="eff-stage" data-eff-stage>
               <svg class="eff-wires" aria-hidden="true">
-                <g data-wire="0">
-                  <path class="wire-ghost" />
-                  <path class="wire-path" />
-                  <path class="wire-spark" pathLength="1" />
-                  <circle class="eff-dot" r="3" />
-                  <circle class="eff-socket" r="5" />
-                </g>
-                <g data-wire="1">
-                  <path class="wire-ghost" />
-                  <path class="wire-path" />
-                  <path class="wire-spark" pathLength="1" />
-                  <circle class="eff-dot" r="3" />
-                  <circle class="eff-socket" r="5" />
-                </g>
+                {[0, 1, 2].map((wi) => (
+                  <g data-wire={wi}>
+                    <path class="wire-ghost" />
+                    <path class="wire-path" />
+                    <path class="wire-spark" pathLength="1" />
+                    <circle class="eff-dot" r="3" />
+                    <circle class="eff-socket" r="5" />
+                  </g>
+                ))}
               </svg>
 
               <div class="eff-code-col">
                 <div class="home-source">
-                  <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">render_frame</span>(world: <span class="tk-k">view</span> <span class="tk-t">World</span>)</span></div>
-                  <div class="source-row"><span class="source-text">    <span class="tk-k">needs</span> {'{ fletch.Draw3D, fletch.Audio } {'}</span></div>
-                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">draw_mesh</span>(world.mesh, world.mat)<span class="eff-pin" data-pin="0"></span></span></div>
-                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">play_sound_3d</span>(world.hit_sfx, pos)<span class="eff-pin" data-pin="1"></span></span></div>
+                  <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">step_and_render</span>(world: <span class="tk-k">view</span> <span class="tk-t">World</span>)</span></div>
+                  <div class="source-row"><span class="source-text">    <span class="tk-k">needs</span> {'{ fletch.Draw3D, fletch.Collision3D, fletch.Audio } {'}</span></div>
+                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">draw_mesh_3d</span>(world.mesh, xf, tex, tint)<span class="eff-pin" data-pin="0"></span></span></div>
+                  <div class="source-row"><span class="source-text">    <span class="tk-k">let</span> hit = fletch.<span class="tk-f">trace_ray_3d</span>(origin, dir, <span class="tk-n">64.0f32</span>, mask)<span class="eff-pin" data-pin="1"></span></span></div>
+                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">play_sound_3d</span>(world.hit_sfx, hit.point)<span class="eff-pin" data-pin="2"></span></span></div>
                   <div class="source-row"><span class="source-text">{'}'}</span></div>
                 </div>
 
                 <div class="home-source">
                   <div class="source-row"><span class="source-text"><span class="tk-k">pub fn</span> <span class="tk-f">main</span>() -&gt; <span class="tk-t">u8</span> {'{'}</span></div>
                   <div class="source-row"><span class="source-text">    <mark>provide</mark> {'{'}</span></div>
-                  <div class="source-row"><span class="source-text">        <span class="tk-s">{m.provideLine}</span></span></div>
-                  <div class="source-row"><span class="source-text">    {'} {'} <span class="tk-f">render_frame</span>(world) {'}'}</span></div>
+                  <div class="source-row"><span class="source-text">        <span class="tk-s">{m.line1}</span></span></div>
+                  <div class="source-row"><span class="source-text">        <span class="tk-s">{m.line2}</span></span></div>
+                  <div class="source-row"><span class="source-text">        <span class="tk-s">{m.line3}</span></span></div>
+                  <div class="source-row"><span class="source-text">    {'} {'} <span class="tk-f">step_and_render</span>(world) {'}'}</span></div>
                   <div class="source-row"><span class="source-text">{'}'}</span></div>
                 </div>
               </div>
 
               <div class="eff-devices">
-                <div class="eff-device">
+                <div class="eff-device" data-dev="0">
                   <div class="eff-device-anchor">
                     <span class="eff-jack" data-jack="0"></span>
-                    {m.devA.kind === 'fb' ? (
-                      <svg viewBox="0 0 112 96" aria-hidden="true">
-                        <rect x="10" y="12" width="92" height="68" rx="4" fill="#181817" stroke="#d8d6d0" stroke-width="2" />
-                        <rect x="18" y="20" width="76" height="52" fill="#0d0d0c" stroke="#5a5a56" stroke-width="1" />
-                        <path d="M18 33h76M18 46h76M18 59h76M37 20v52M56 20v52M75 20v52" stroke="#353532" stroke-width="1" />
-                        <circle cx="46" cy="40" r="9" fill="#d8d6d0" />
-                        <rect x="64" y="42" width="16" height="16" fill="#dc1f3a" />
-                        <path d="M36 86h40" stroke="#8a8a86" stroke-width="2" />
-                      </svg>
-                    ) : (
-                      <svg viewBox="0 0 112 96" aria-hidden="true">
-                        <rect x="8" y="20" width="96" height="56" rx="4" fill="#1a1a18" stroke="#d8d6d0" stroke-width="2" />
-                        <rect x="18" y="30" width="38" height="36" fill="#0c0c0b" stroke="#8a8a86" stroke-width="1.3" />
-                        <path d="M24 38h26M24 46h26M24 54h26M31 32v32M43 32v32" stroke="#3e3e3a" stroke-width="1" />
-                        <circle cx="78" cy="48" r="16" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.6" />
-                        <circle cx="78" cy="48" r="6" fill="#dc1f3a" />
-                        <path d="M78 32v-4M78 68v-4M62 48h-4M98 48h-4" stroke="#8a8a86" stroke-width="1.5" />
-                        <path d="M24 76v6M34 76v6M44 76v6M54 76v6M64 76v6" stroke="#8a8a86" stroke-width="1.8" />
-                      </svg>
-                    )}
+                    <svg viewBox="0 0 112 72" aria-hidden="true">
+                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
+                      <rect x="18" y="20" width="38" height="32" fill="#0d0d0c" stroke="#74726c" stroke-width="1" />
+                      <path d="M24 28h26M24 36h26M24 44h26M31 22v28M43 22v28" stroke="#353532" stroke-width="1" />
+                      <circle cx="78" cy="36" r="14" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.4" />
+                      <circle cx="78" cy="36" r="5" fill="#dc1f3a" />
+                    </svg>
                   </div>
                   <strong>{m.devA.name}</strong>
                   <small>{m.devA.sub}</small>
                 </div>
 
-                <div class="eff-device">
+                <div class="eff-device" data-dev="1">
                   <div class="eff-device-anchor">
                     <span class="eff-jack" data-jack="1"></span>
-                    <svg viewBox="0 0 112 96" aria-hidden="true">
-                      <rect x="20" y="10" width="72" height="76" rx="5" fill="#181817" stroke="#d8d6d0" stroke-width="2" />
-                      <circle cx="56" cy="24" r="5" fill="#0d0d0c" stroke="#8a8a86" stroke-width="1.5" />
-                      <circle cx="56" cy="58" r="22" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.6" />
-                      <circle cx="56" cy="58" r="13" fill="none" stroke="#5a5a56" stroke-width="1" />
-                      <circle cx="56" cy="58" r="6" fill="#dc1f3a" />
-                      <path d="M28 18h4M80 18h4M28 78h4M80 78h4" stroke="#686864" stroke-width="1.5" />
+                    <svg viewBox="0 0 112 72" aria-hidden="true">
+                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
+                      <rect x="18" y="18" width="44" height="36" fill="none" stroke="#dc1f3a" stroke-width="1" stroke-dasharray="3 2" />
+                      <rect x="64" y="22" width="30" height="28" fill="none" stroke="#74726c" stroke-width="1" stroke-dasharray="3 2" />
+                      <polygon points="32,46 46,24 56,42" fill="#242422" stroke="#f4f3ef" stroke-width="1.2" />
+                      <line x1="12" y1="22" x2="96" y2="48" stroke="#f23652" stroke-width="1.5" />
+                      <circle cx="46" cy="33" r="3" fill="#7ee787" />
                     </svg>
                   </div>
                   <strong>{m.devB.name}</strong>
                   <small>{m.devB.sub}</small>
+                </div>
+
+                <div class="eff-device" data-dev="2">
+                  <div class="eff-device-anchor">
+                    <span class="eff-jack" data-jack="2"></span>
+                    <svg viewBox="0 0 112 72" aria-hidden="true">
+                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
+                      <path d="M18 36h10l6-16 8 32 8-24 6 14 6-10 6 8h24" fill="none" stroke="#f23652" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+                      <line x1="18" y1="36" x2="94" y2="36" stroke="#2c2c29" stroke-width="1" />
+                    </svg>
+                  </div>
+                  <strong>{m.devC.name}</strong>
+                  <small>{m.devC.sub}</small>
                 </div>
               </div>
             </div>
@@ -365,15 +399,16 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 3: WebAssembly -->
+    <!-- Band 03: WebAssembly -->
     <section id="wasm" class="bs-band" aria-label="WebAssembly demos">
       <div class="bs-rail">
+        <span class="band-idx">03 / WEBASSEMBLY</span>
         <h2>WebAssembly</h2>
         <p>
           Same pure-Blood simulation compiled with LLVM ThinLTO (<code>--release --opt z</code>) into freestanding modules with <code>0</code> JS host imports.
         </p>
         <p class="rail-stat">
-          <span class="bs-stamp">{WASM_METRICS.nebulaKb}</span> Nebula Drift (<code>−{WASM_METRICS.nebulaPctVsM18}</code>) and{' '}
+          <span class="bs-stamp">{WASM_METRICS.nebulaKb}</span> Nebula Drift (<code>−{WASM_METRICS.nebulaPctVsBaseline}</code>) and{' '}
           <span class="bs-stamp">{WASM_METRICS.terraKb}</span> full 3D Terra Bot with shadows, IK, and GJK+EPA.
         </p>
         <a class="bs-rail-link" href={withBase('/demos/')}>open full stage ↗</a>
@@ -387,9 +422,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 4: Zero Bounds Checks (Interactive Proof Window) -->
+    <!-- Band 04: Zero Bounds Checks (Interactive Proof Window + Live Line Sync) -->
     <section id="proofs" class="bs-band" aria-label="Static loop proofs">
       <div class="bs-rail">
+        <span class="band-idx">04 / STATIC PROOFS</span>
         <h2>zero bounds checks</h2>
         <p>
           Blood checks integer and slice bounds by default even in release mode. All <strong>{SITE_META.proofCount} engine kernels</strong> prove <code>0 checked</code> across Linux, macOS, and Windows CI.
@@ -404,9 +440,14 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         <div class="proof-tape-wrap">
           <div class="proof-tape-head">
             <p class="bs-try" style="margin: 0;">
-              step through <code>entries[i]</code> where <code>e_len = 16</code>. <span class="act">drag past slot 15 to trigger a guard.</span>
+              step through <code>entries[i]</code> where <code>e_len = 16</code>. <span class="act">drag past slot 15 to trigger the guard.</span>
             </p>
             <button type="button" class="bs-action-link" id="proof-replay">replay</button>
+          </div>
+
+          <div class="proof-legend" aria-hidden="true">
+            <span class="leg-ok">00–15 · proved in-bounds</span>
+            <span class="leg-oob">16–19 · exit guard</span>
           </div>
 
           <div
@@ -421,7 +462,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
           >
             <div class="proof-bracket" id="proof-bracket"></div>
             {sapCells.map((cell) => (
-              <div class={`proof-cell ${cell.oob ? 'oob' : ''}`} data-cell-idx={cell.idx}>
+              <div class={`proof-cell ${cell.oob ? 'oob' : ''} ${cell.idx === 15 ? 'wall-right' : ''}`} data-cell-idx={cell.idx}>
                 {cell.label}
               </div>
             ))}
@@ -444,8 +485,8 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             <div class="source-row"><span class="source-text"><span class="tk-k">pub fn</span> <span class="tk-f">physics3d_sap_pairs</span>(bodies: [<span class="tk-t">Body3D</span>], <span class="tk-k">mut</span> entries: [<span class="tk-t">SapEntry3D</span>], <span class="tk-k">mut</span> out_pairs: [<span class="tk-t">u64</span>]) -&gt; <span class="tk-t">u64</span> {'{'}</span></div>
             <div class="source-row"><span class="source-text">    <span class="tk-k">let</span> e_len = entries.<span class="tk-f">len</span>()</span></div>
             <div class="source-row"><span class="source-text">    <span class="tk-k">for</span> i <span class="tk-k">in</span> <span class="tk-n">0</span>..b_len {'{'}</span></div>
-            <div class="source-row"><span class="source-text">        <span class="tk-k">if</span> <mark>i &gt;= b_len || count &gt;= e_len</mark> {'{'} <span class="tk-k">break</span> {'}'}</span></div>
-            <div class="source-row"><span class="source-text">        entries[count] = <span class="tk-t">SapEntry3D</span> {'{'} min_x: mn.x, max_x: mx.x, ..., slot: i.<span class="tk-f">to_u32</span>() {'}'}</span></div>
+            <div class="source-row" data-proof-line="guard"><span class="source-text">        <span class="tk-k">if</span> <mark>i &gt;= b_len || count &gt;= e_len</mark> {'{'} <span class="tk-k">break</span> {'}'}</span></div>
+            <div class="source-row" data-proof-line="write"><span class="source-text">        entries[count] = <span class="tk-t">SapEntry3D</span> {'{'} min_x: mn.x, max_x: mx.x, ..., slot: i.<span class="tk-f">to_u32</span>() {'}'}</span></div>
             <div class="source-row"><span class="source-text">        count = count + <span class="tk-n">1u64</span></span></div>
             <div class="source-row"><span class="source-text">    {'}'}</span></div>
             <div class="source-row"><span class="source-text">{'}'}</span></div>
@@ -487,9 +528,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 5: Universal ABI + 7 Hardware Targets -->
+    <!-- Band 05: Universal ABI + 7 Hardware Targets -->
     <section id="targets" class="bs-band" aria-label="Hardware targets and ABI">
       <div class="bs-rail">
+        <span class="band-idx">05 / UNIVERSAL ABI</span>
         <h2>one abi, seven targets</h2>
         <p>
           Metal, Vulkan, D3D11, WebGPU, WebGL2, and CPU Software all read the exact same <code>@repr(C)</code> byte layouts.
@@ -526,6 +568,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             hidden={idx !== 0}
           >
             <p class="abi-bindings">{st.bindings}</p>
+            <div class="abi-ruler" aria-hidden="true">
+              {st.ruler.map((tick) => <span>{tick}</span>)}
+            </div>
             <div class="abi-bar" role="group" aria-label={`${st.label} byte layout`}>
               {st.fields.map((f, fi) => (
                 <button
@@ -541,7 +586,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                   aria-pressed={fi === 0 ? 'true' : 'false'}
                   title={`${f.offset} ${f.name} (${f.bytes} B)`}
                 >
-                  {f.bytes >= 48 ? f.name.split(' ')[0] : st.size <= 80 && f.bytes >= 8 ? f.name : ''}
+                  {f.bytes >= 48 ? f.name : st.size <= 80 && f.bytes >= 8 ? f.name : ''}
                 </button>
               ))}
             </div>
@@ -569,7 +614,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             <tbody>
               {BACKEND_TARGETS.map((t) => (
                 <tr>
-                  <td><code>{t.pkg}</code></td>
+                  <td><code class="target-chip">{t.pkg}</code></td>
                   <td>{t.platform}</td>
                   <td>{t.gpu}</td>
                   <td>{t.audio}</td>
@@ -582,9 +627,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 6: Lean Docs Index -->
+    <!-- Band 06: Lean Docs Index -->
     <section id="docs" class="bs-band" aria-label="Documentation">
       <div class="bs-rail">
+        <span class="band-idx">06 / DOCUMENTATION</span>
         <h2>lean docs</h2>
         <p>Eight tight, source-of-truth guides covering rendering, physics, cloth, NavMesh, shaders, audio, and Wasm32.</p>
         <a class="bs-rail-link" href={withBase('/docs/')}>start reading ↗</a>
@@ -603,9 +649,10 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 7: Support -->
+    <!-- Band 07: Support -->
     <section id="support" class="bs-band" aria-label="Support Fletch">
       <div class="bs-rail">
+        <span class="band-idx">07 / SUPPORT</span>
         <h2>support</h2>
         <p>Free, open-source, and zero-ad. Optional tips keep development, CI, and live Wasm demos moving.</p>
       </div>
@@ -675,36 +722,327 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     };
 
-    // Ambient fletching vector field canvas (respects prefers-reduced-motion)
+    // Hero Interactive Collision2D & BVH Raycast Instrument
+    (() => {
+      const canvas = document.getElementById('hero-sim-canvas') as HTMLCanvasElement | null;
+      const modeBtn = document.getElementById('hero-sim-mode') as HTMLButtonElement | null;
+      const elNodes = document.getElementById('sim-nodes');
+      const elSurf = document.getElementById('sim-surf');
+      const elT = document.getElementById('sim-t');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const W = 460;
+      const H = 350;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      type Shape =
+        | { kind: 'obb'; name: string; surf: string; cx: number; cy: number; hw: number; hh: number; ang: number }
+        | { kind: 'circle'; name: string; surf: string; cx: number; cy: number; r: number }
+        | { kind: 'cap'; name: string; surf: string; cx: number; cy: number; hl: number; r: number; ang: number };
+
+      const shapes: Shape[] = [
+        { kind: 'obb', name: 'OBB', surf: 'METAL', cx: 162, cy: 122, hw: 54, hh: 22, ang: -0.34 },
+        { kind: 'circle', name: 'CIRCLE', surf: 'ICE', cx: 332, cy: 196, r: 46 },
+        { kind: 'cap', name: 'CAPSULE', surf: 'RUBBER', cx: 150, cy: 256, hl: 42, r: 17, ang: 0.2 },
+        { kind: 'obb', name: 'OBB', surf: 'CONCRETE', cx: 344, cy: 74, hw: 44, hh: 18, ang: 0.42 },
+      ];
+
+      const shapeAabb = (s: Shape) => {
+        if (s.kind === 'circle') return { x0: s.cx - s.r, y0: s.cy - s.r, x1: s.cx + s.r, y1: s.cy + s.r };
+        if (s.kind === 'obb') {
+          const c = Math.abs(Math.cos(s.ang)), sn = Math.abs(Math.sin(s.ang));
+          const ex = c * s.hw + sn * s.hh, ey = sn * s.hw + c * s.hh;
+          return { x0: s.cx - ex, y0: s.cy - ey, x1: s.cx + ex, y1: s.cy + ey };
+        }
+        const dx = Math.abs(Math.cos(s.ang)) * s.hl, dy = Math.abs(Math.sin(s.ang)) * s.hl;
+        return { x0: s.cx - dx - s.r, y0: s.cy - dy - s.r, x1: s.cx + dx + s.r, y1: s.cy + dy + s.r };
+      };
+      const unionBox = (a: ReturnType<typeof shapeAabb>, b: ReturnType<typeof shapeAabb>) => ({
+        x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1),
+      });
+      const leafBoxes = shapes.map(shapeAabb);
+      const bvhL = unionBox(leafBoxes[0], leafBoxes[2]);
+      const bvhR = unionBox(leafBoxes[1], leafBoxes[3]);
+      const bvhRoot = unionBox(bvhL, bvhR);
+
+      const rayAabb = (ox: number, oy: number, dx: number, dy: number, b: ReturnType<typeof shapeAabb>, maxT: number) => {
+        const invX = Math.abs(dx) > 1e-8 ? 1 / dx : 1e8;
+        const invY = Math.abs(dy) > 1e-8 ? 1 / dy : 1e8;
+        let t1 = (b.x0 - ox) * invX, t2 = (b.x1 - ox) * invX;
+        let tmin = Math.min(t1, t2), tmax = Math.max(t1, t2);
+        let ty1 = (b.y0 - oy) * invY, ty2 = (b.y1 - oy) * invY;
+        tmin = Math.max(tmin, Math.min(ty1, ty2));
+        tmax = Math.min(tmax, Math.max(ty1, ty2));
+        return tmax >= Math.max(0, tmin) && tmin <= maxT;
+      };
+
+      interface Hit { t: number; x: number; y: number; nx: number; ny: number; surf: string; shapeIdx: number }
+
+      const hitCircle = (ox: number, oy: number, dx: number, dy: number, cx: number, cy: number, r: number, maxT: number) => {
+        const fx = ox - cx, fy = oy - cy;
+        const b = fx * dx + fy * dy;
+        const c = fx * fx + fy * fy - r * r;
+        const disc = b * b - c;
+        if (disc < 0) return null;
+        const t = -b - Math.sqrt(disc);
+        if (t < 0.001 || t > maxT) return null;
+        const hx = ox + dx * t, hy = oy + dy * t;
+        const inv = 1 / Math.max(1e-6, Math.hypot(hx - cx, hy - cy));
+        return { t, x: hx, y: hy, nx: (hx - cx) * inv, ny: (hy - cy) * inv };
+      };
+
+      const hitShape = (ox: number, oy: number, dx: number, dy: number, s: Shape, idx: number, maxT: number, pad = 0): Hit | null => {
+        if (s.kind === 'circle') {
+          const h = hitCircle(ox, oy, dx, dy, s.cx, s.cy, s.r + pad, maxT);
+          return h ? { ...h, surf: s.surf, shapeIdx: idx } : null;
+        }
+        if (s.kind === 'obb') {
+          const c = Math.cos(-s.ang), sn = Math.sin(-s.ang);
+          const lox = (ox - s.cx) * c - (oy - s.cy) * sn;
+          const loy = (ox - s.cx) * sn + (oy - s.cy) * c;
+          const ldx = dx * c - dy * sn;
+          const ldy = dx * sn + dy * c;
+          const hw = s.hw + pad, hh = s.hh + pad;
+          let tmin = -1e9, tmax = maxT, nx = 0, ny = 0;
+          if (Math.abs(ldx) < 1e-8) { if (lox < -hw || lox > hw) return null; }
+          else {
+            let t1 = (-hw - lox) / ldx, t2 = (hw - lox) / ldx, sgn = -1;
+            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; sgn = 1; }
+            if (t1 > tmin) { tmin = t1; nx = sgn; ny = 0; }
+            tmax = Math.min(tmax, t2);
+          }
+          if (Math.abs(ldy) < 1e-8) { if (loy < -hh || loy > hh) return null; }
+          else {
+            let t1 = (-hh - loy) / ldy, t2 = (hh - loy) / ldy, sgn = -1;
+            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; sgn = 1; }
+            if (t1 > tmin) { tmin = t1; nx = 0; ny = sgn; }
+            tmax = Math.min(tmax, t2);
+          }
+          if (tmax < tmin || tmin < 0.001 || tmin > maxT) return null;
+          const wc = Math.cos(s.ang), ws = Math.sin(s.ang);
+          return { t: tmin, x: ox + dx * tmin, y: oy + dy * tmin, nx: nx * wc - ny * ws, ny: nx * ws + ny * wc, surf: s.surf, shapeIdx: idx };
+        }
+        // Capsule: 2 end circles + oriented core box
+        const c = Math.cos(s.ang), sn = Math.sin(s.ang);
+        const ax = s.cx - c * s.hl, ay = s.cy - sn * s.hl;
+        const bx = s.cx + c * s.hl, by = s.cy + sn * s.hl;
+        let best: Hit | null = null;
+        for (const [ex, ey] of [[ax, ay], [bx, by]]) {
+          const h = hitCircle(ox, oy, dx, dy, ex, ey, s.r + pad, best ? best.t : maxT);
+          if (h) best = { ...h, surf: s.surf, shapeIdx: idx };
+        }
+        const core = hitShape(ox, oy, dx, dy, { kind: 'obb', name: '', surf: s.surf, cx: s.cx, cy: s.cy, hw: s.hl, hh: s.r, ang: s.ang }, idx, best ? best.t : maxT, pad);
+        if (core && (!best || core.t < best.t)) best = core;
+        return best;
+      };
+
+      const modes = ['ray + bounce', 'swept capsule', 'slide mover'] as const;
+      let modeIdx = 0;
+      const origin = { x: 46, y: 74 };
+      const aim = { x: 240, y: 158 };
+      let pointerActive = false;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      const drawBox = (b: ReturnType<typeof shapeAabb>, stroke: string, dash: number[], fill?: string) => {
+        ctx.save();
+        if (fill) { ctx.fillStyle = fill; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1;
+        ctx.setLineDash(dash);
+        ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+        ctx.restore();
+      };
+
+      const render = (time: number) => {
+        if (!pointerActive && !reduced) {
+          aim.x = 225 + Math.cos(time * 0.00075) * 115;
+          aim.y = 165 + Math.sin(time * 0.0011) * 95;
+        }
+        const pad = modeIdx === 0 ? 0 : 12;
+        ctx.clearRect(0, 0, W, H);
+
+        // Background grid
+        ctx.strokeStyle = 'rgba(255,255,255,0.032)';
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx <= W; gx += 32) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+        for (let gy = 0; gy <= H; gy += 32) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+
+        const dlen = Math.max(1e-5, Math.hypot(aim.x - origin.x, aim.y - origin.y));
+        const baseDx = (aim.x - origin.x) / dlen;
+        const baseDy = (aim.y - origin.y) / dlen;
+
+        // BVH node traversal count
+        let visited = 1;
+        const hitL = rayAabb(origin.x, origin.y, baseDx, baseDy, bvhL, 620);
+        const hitR = rayAabb(origin.x, origin.y, baseDx, baseDy, bvhR, 620);
+        if (hitL) visited += 1;
+        if (hitR) visited += 1;
+        drawBox(bvhRoot, '#2d2d2a', [4, 4]);
+        drawBox(bvhL, hitL ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitL ? 'rgba(220,31,58,0.045)' : undefined);
+        drawBox(bvhR, hitR ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitR ? 'rgba(220,31,58,0.045)' : undefined);
+
+        // Shapes
+        shapes.forEach((s, si) => {
+          const lb = leafBoxes[si];
+          const near = rayAabb(origin.x, origin.y, baseDx, baseDy, lb, 620);
+          if (near) visited += 1;
+          drawBox(lb, near ? 'rgba(242,54,82,0.3)' : '#22221f', [2, 3]);
+          ctx.save();
+          ctx.translate(s.cx, s.cy);
+          ctx.fillStyle = '#151513';
+          ctx.strokeStyle = near ? '#f4f3ef' : '#706e68';
+          ctx.lineWidth = near ? 1.6 : 1.2;
+          if (s.kind === 'circle') {
+            ctx.beginPath(); ctx.arc(0, 0, s.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else if (s.kind === 'obb') {
+            ctx.rotate(s.ang);
+            ctx.fillRect(-s.hw, -s.hh, s.hw * 2, s.hh * 2);
+            ctx.strokeRect(-s.hw, -s.hh, s.hw * 2, s.hh * 2);
+          } else {
+            ctx.rotate(s.ang);
+            ctx.beginPath();
+            ctx.roundRect(-s.hl - s.r, -s.r, (s.hl + s.r) * 2, s.r * 2, s.r);
+            ctx.fill(); ctx.stroke();
+          }
+          ctx.restore();
+          ctx.fillStyle = near ? '#d8d6d0' : '#6e6c66';
+          ctx.font = '500 9px "IBM Plex Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(s.surf, s.cx, s.cy + 3);
+        });
+
+        // Trace ray / swept hull / slide mover
+        const traceOnce = (ox: number, oy: number, dx: number, dy: number, maxT: number): Hit | null => {
+          let best: Hit | null = null;
+          shapes.forEach((s, idx) => {
+            const h = hitShape(ox, oy, dx, dy, s, idx, best ? best.t : maxT, pad);
+            if (h) best = h;
+          });
+          return best;
+        };
+
+        let rx = origin.x, ry = origin.y, dx = baseDx, dy = baseDy;
+        let firstHit: Hit | null = null;
+        const maxBounces = modeIdx === 0 ? 3 : 2;
+        for (let b = 0; b < maxBounces; b++) {
+          const h = traceOnce(rx, ry, dx, dy, 520);
+          if (b === 0) firstHit = h;
+          const ex = h ? h.x : rx + dx * 520;
+          const ey = h ? h.y : ry + dy * 520;
+          ctx.save();
+          ctx.strokeStyle = b === 0 ? '#f23652' : `rgba(242,54,82,${Math.max(0.35, 0.85 - b * 0.25)})`;
+          ctx.lineWidth = b === 0 ? 2.1 : 1.5;
+          if (b >= 2) ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(ex, ey); ctx.stroke();
+          ctx.restore();
+          if (!h) break;
+
+          // Contact ring & surface normal
+          ctx.save();
+          ctx.strokeStyle = '#7ee787';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(h.x, h.y); ctx.lineTo(h.x + h.nx * 24, h.y + h.ny * 24); ctx.stroke();
+          ctx.fillStyle = '#0a0a0a';
+          ctx.strokeStyle = '#f23652';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          if (pad > 0) {
+            ctx.strokeStyle = 'rgba(244,243,239,0.55)';
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.arc(h.x, h.y, pad, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.restore();
+
+          rx = h.x + h.nx * 1.2;
+          ry = h.y + h.ny * 1.2;
+          if (modeIdx === 2) {
+            // Slide along tangent
+            const dot = dx * h.nx + dy * h.ny;
+            dx -= dot * h.nx; dy -= dot * h.ny;
+            const l = Math.hypot(dx, dy);
+            if (l < 1e-4) break;
+            dx /= l; dy /= l;
+          } else {
+            // Reflect
+            const dot = dx * h.nx + dy * h.ny;
+            dx -= 2 * dot * h.nx; dy -= 2 * dot * h.ny;
+          }
+        }
+
+        // Origin marker
+        ctx.fillStyle = '#f4f3ef';
+        ctx.beginPath(); ctx.arc(origin.x, origin.y, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#9c9a94';
+        ctx.font = '500 9px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('origin', origin.x + 8, origin.y + 3);
+
+        if (elNodes) elNodes.textContent = String(visited);
+        if (elSurf) elSurf.textContent = firstHit ? firstHit.surf : 'NONE';
+        if (elT) elT.textContent = firstHit ? (firstHit.t / 520).toFixed(3) : '—';
+      };
+
+      const setAimFromPointer = (e: PointerEvent) => {
+        const r = canvas.getBoundingClientRect();
+        aim.x = ((e.clientX - r.left) / Math.max(1, r.width)) * W;
+        aim.y = ((e.clientY - r.top) / Math.max(1, r.height)) * H;
+        pointerActive = true;
+      };
+      canvas.addEventListener('pointermove', setAimFromPointer);
+      canvas.addEventListener('pointerleave', () => { pointerActive = false; });
+      const cycleMode = () => {
+        tick();
+        modeIdx = (modeIdx + 1) % modes.length;
+        if (modeBtn) modeBtn.textContent = `${modes[modeIdx]} ↻`;
+        render(performance.now());
+      };
+      canvas.addEventListener('click', cycleMode);
+      modeBtn?.addEventListener('click', cycleMode);
+
+      if (reduced) {
+        render(1200);
+      } else {
+        let raf = 0;
+        const loop = (t: number) => { render(t); raf = requestAnimationFrame(loop); };
+        raf = requestAnimationFrame(loop);
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
+          else if (!raf) raf = requestAnimationFrame(loop);
+        });
+      }
+    })();
+
+    // Ambient fletching vector field canvas
     const fieldCanvas = document.getElementById('ink-field-canvas') as HTMLCanvasElement | null;
     if (fieldCanvas && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const ctx = fieldCanvas.getContext('2d');
       if (ctx) {
-        let vw = 0;
-        let vh = 0;
-        let mx = -9999;
-        let my = -9999;
-        let raf = 0;
+        let vw = 0, vh = 0, mx = -9999, my = -9999, raf = 0;
         const streaks: { x: number; y: number; len: number; baseA: number; hot: boolean; speed: number }[] = [];
         const init = () => {
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          vw = window.innerWidth;
-          vh = window.innerHeight;
+          vw = window.innerWidth; vh = window.innerHeight;
           fieldCanvas.width = Math.floor(vw * dpr);
           fieldCanvas.height = Math.floor(vh * dpr);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           streaks.length = 0;
-          const cols = Math.max(8, Math.floor(vw / 110));
-          const rows = Math.max(6, Math.floor(vh / 100));
+          const cols = Math.max(8, Math.floor(vw / 120));
+          const rows = Math.max(6, Math.floor(vh / 110));
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
               const seed = (r * 73856093 ^ c * 19349663) >>> 0;
               streaks.push({
                 x: (c + 0.5) * (vw / cols) + ((seed % 37) - 18),
                 y: (r + 0.5) * (vh / rows) + (((seed >> 5) % 37) - 18),
-                len: 10 + (seed % 14),
+                len: 9 + (seed % 12),
                 baseA: -0.68 + ((seed % 9) - 4) * 0.04,
-                hot: (seed % 19) === 0,
+                hot: (seed % 21) === 0,
                 speed: 0.4 + (seed % 7) * 0.08,
               });
             }
@@ -714,15 +1052,13 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
           ctx.clearRect(0, 0, vw, vh);
           ctx.lineWidth = 1;
           for (const s of streaks) {
-            const dx = mx - s.x;
-            const dy = my - s.y;
-            const d2 = dx * dx + dy * dy;
-            const near = Math.max(0, 1 - d2 / (220 * 220));
+            const dx = mx - s.x, dy = my - s.y;
+            const near = Math.max(0, 1 - (dx * dx + dy * dy) / (210 * 210));
             const ang = s.baseA + Math.sin(t * 0.0005 * s.speed + s.x * 0.01) * 0.1 + (near > 0 ? (Math.atan2(dy, dx) - s.baseA) * near * 0.65 : 0);
-            const hl = s.len + near * 10;
+            const hl = s.len + near * 9;
             ctx.strokeStyle = s.hot || near > 0.35
-              ? `rgba(220, 31, 58, ${0.14 + near * 0.45})`
-              : `rgba(180, 178, 170, ${0.065 + near * 0.16})`;
+              ? `rgba(220, 31, 58, ${0.1 + near * 0.38})`
+              : `rgba(180, 178, 170, ${0.045 + near * 0.13})`;
             ctx.beginPath();
             ctx.moveTo(s.x - Math.cos(ang) * hl * 0.5, s.y - Math.sin(ang) * hl * 0.5);
             ctx.lineTo(s.x + Math.cos(ang) * hl * 0.5, s.y + Math.sin(ang) * hl * 0.5);
@@ -758,7 +1094,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     });
 
-    // Install tabs (AGENT | TERMINAL)
+    // Install tabs (INSTALL | AGENT | CLONE)
     document.querySelectorAll<HTMLElement>('[data-install-root]').forEach((root) => {
       const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-inst-tab]'));
       const panels = root.querySelectorAll<HTMLElement>('[data-inst-panel]');
@@ -794,7 +1130,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     });
 
-    // Effects live SVG Bezier patch wires
+    // Effects 3-wire SVG Bezier patch cables + hover highlight
     const drawEffWires = (stage: HTMLElement | null, pulse = false) => {
       if (!stage) return;
       const svg = stage.querySelector<SVGSVGElement>('.eff-wires');
@@ -802,7 +1138,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       const sRect = stage.getBoundingClientRect();
       if (sRect.width === 0 || sRect.height === 0) return;
       svg.setAttribute('viewBox', `0 0 ${sRect.width} ${sRect.height}`);
-      [0, 1].forEach((i) => {
+      [0, 1, 2].forEach((i) => {
         const pin = stage.querySelector<HTMLElement>(`[data-pin="${i}"]`);
         const jack = stage.querySelector<HTMLElement>(`[data-jack="${i}"]`);
         const grp = svg.querySelector<SVGGElement>(`[data-wire="${i}"]`);
@@ -813,7 +1149,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         const y1 = pR.top + pR.height / 2 - sRect.top;
         const x2 = jR.left - sRect.left;
         const y2 = jR.top + jR.height / 2 - sRect.top;
-        const dx = Math.max(46, (x2 - x1) * 0.52);
+        const dx = Math.max(42, (x2 - x1) * 0.52);
         const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
         grp.querySelector('.wire-ghost')?.setAttribute('d', d);
         grp.querySelector('.wire-path')?.setAttribute('d', d);
@@ -846,6 +1182,19 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         effPanels.forEach((p) => { p.hidden = p.dataset.effPanel !== id; });
         requestAnimationFrame(() => drawEffWires(getActiveStage(), true));
       });
+      effRoot.querySelectorAll<HTMLElement>('[data-dev]').forEach((dev) => {
+        const idx = dev.dataset.dev;
+        dev.addEventListener('mouseenter', () => {
+          const svg = dev.closest('[data-eff-stage]')?.querySelector('.eff-wires');
+          svg?.querySelectorAll('[data-wire]').forEach((g) => {
+            g.classList.toggle('dim', g.getAttribute('data-wire') !== idx);
+          });
+        });
+        dev.addEventListener('mouseleave', () => {
+          const svg = dev.closest('[data-eff-stage]')?.querySelector('.eff-wires');
+          svg?.querySelectorAll('[data-wire]').forEach((g) => g.classList.remove('dim'));
+        });
+      });
       document.getElementById('eff-replay')?.addEventListener('click', () => {
         tick();
         drawEffWires(getActiveStage(), true);
@@ -858,29 +1207,34 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       }
     }
 
-    // Proof bounds-window slider
+    // Proof bounds-window slider + live kernel line highlight
     const proofWin = document.getElementById('proof-window');
     const proofBracket = document.getElementById('proof-bracket');
     const proofReadout = document.getElementById('proof-readout');
     const proofCells = Array.from(document.querySelectorAll<HTMLElement>('[data-cell-idx]'));
+    const lineGuard = document.querySelector<HTMLElement>('[data-proof-line="guard"]');
+    const lineWrite = document.querySelector<HTMLElement>('[data-proof-line="write"]');
     let proofIdx = 4;
     const syncBracket = () => {
       if (!proofBracket || !proofCells[proofIdx]) return;
       const cell = proofCells[proofIdx];
-      proofBracket.style.transform = `translateX(${cell.offsetLeft - 6}px)`;
+      proofBracket.style.transform = `translate(${cell.offsetLeft - 2}px, ${cell.offsetTop - 2}px)`;
       proofBracket.style.width = `${cell.offsetWidth + 4}px`;
+      proofBracket.style.height = `${cell.offsetHeight + 4}px`;
       proofBracket.classList.toggle('oob', proofIdx >= 16);
     };
     const setProofIdx = (next: number) => {
       proofIdx = Math.max(0, Math.min(19, next));
+      const isOob = proofIdx >= 16;
       if (proofWin) proofWin.setAttribute('aria-valuenow', String(proofIdx));
       proofCells.forEach((c) => {
-        const ci = Number(c.dataset.cellIdx);
-        c.classList.toggle('active', ci === proofIdx);
+        c.classList.toggle('active', Number(c.dataset.cellIdx) === proofIdx);
       });
+      lineGuard?.classList.toggle('hl-oob', isOob);
+      lineWrite?.classList.toggle('hl-ok', !isOob);
       syncBracket();
       if (proofReadout) {
-        proofReadout.innerHTML = proofIdx < 16
+        proofReadout.innerHTML = !isOob
           ? `<code>i = ${proofIdx} &lt; e_len (16)</code> — <span class="ok">proved in-bounds · 0 runtime checks emitted</span>`
           : `<code>i = ${proofIdx} &gt;= e_len (16)</code> — <span class="trap">loop exits via guard · OOB access impossible</span>`;
       }
@@ -889,13 +1243,15 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
     window.addEventListener('resize', syncBracket, { passive: true });
     if (proofWin) {
       let dragging = false;
-      const pickAt = (clientX: number) => {
+      const pickAt = (clientX: number, clientY: number) => {
+        const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-cell-idx]');
+        if (el) { setProofIdx(Number(el.dataset.cellIdx)); return; }
         const r = proofWin.getBoundingClientRect();
         const frac = (clientX - r.left) / Math.max(1, r.width);
         setProofIdx(Math.floor(frac * 20));
       };
-      proofWin.addEventListener('pointerdown', (e) => { dragging = true; proofWin.setPointerCapture(e.pointerId); pickAt(e.clientX); tick(); });
-      proofWin.addEventListener('pointermove', (e) => { if (dragging) pickAt(e.clientX); });
+      proofWin.addEventListener('pointerdown', (e) => { dragging = true; proofWin.setPointerCapture(e.pointerId); pickAt(e.clientX, e.clientY); tick(); });
+      proofWin.addEventListener('pointermove', (e) => { if (dragging) pickAt(e.clientX, e.clientY); });
       proofWin.addEventListener('pointerup', () => { dragging = false; });
       proofWin.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowRight') { e.preventDefault(); setProofIdx(proofIdx + 1); tick(); }

@@ -1,17 +1,41 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import DemoStage from '../components/DemoStage.astro';
-import { WASM_DEMOS, WASM_METRICS } from '../data/fletch';
+import { SITE_META, WASM_DEMOS, WASM_METRICS } from '../data/fletch';
 import { withBase } from '../lib/url';
+
+const demosUrl = `${SITE_META.siteUrl}demos/`;
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: 'Fletch Live Wasm32 Demos',
+    url: demosUrl,
+    applicationCategory: 'GameApplication',
+    operatingSystem: 'Any (WebGPU / WebGL2 browser)',
+    browserRequirements: 'Requires WebAssembly and WebGPU or WebGL2.',
+    author: { '@type': 'Person', name: SITE_META.authorName, url: SITE_META.authorUrl },
+    softwareVersion: SITE_META.version,
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Fletch', item: SITE_META.siteUrl },
+      { '@type': 'ListItem', position: 2, name: 'Demos', item: demosUrl },
+    ],
+  },
+];
 ---
 
 <BaseLayout
   title="Live Wasm32 Demos — Fletch"
   description="Interactive zero-import WebGPU and WebGL2 demos compiled straight from pure Blood 0.0.22."
   activeNav="demos"
+  jsonLd={jsonLd}
 >
   <main class="bs-wide-main" style="padding-top: 40px;">
-    <p class="doc-kicker">webassembly · thinlto · 0 imports</p>
+    <p class="doc-kicker">webassembly · thinlto · 0 imports · {SITE_META.version}</p>
     <h1 style="font-family: var(--font-wordmark); font-size: clamp(38px, 6vw, 60px); font-weight: 400; margin: 0 0 12px; color: var(--ink-bright); line-height: 0.96; text-transform: uppercase;">
       Live Wasm32 Demos
     </h1>
@@ -25,6 +49,7 @@ import { withBase } from '../lib/url';
 
     <section class="bs-band" style="padding-top: 56px;">
       <div class="bs-rail">
+        <span class="band-idx">01 / ARTIFACTS</span>
         <h2>artifact breakdown</h2>
         <p>
           Built via <code>scripts/build-site-wasm.sh</code> with
@@ -40,8 +65,8 @@ import { withBase } from '../lib/url';
               <tr>
                 <th>demo</th>
                 <th>source</th>
-                <th>raw size</th>
-                <th>imports</th>
+                <th class="nowrap">raw size</th>
+                <th class="nowrap">imports</th>
                 <th>controls</th>
               </tr>
             </thead>
@@ -50,8 +75,8 @@ import { withBase } from '../lib/url';
                 <tr>
                   <td><strong>{d.title}</strong></td>
                   <td><code>{d.source}</code></td>
-                  <td>{d.bytes}</td>
-                  <td>0</td>
+                  <td class="nowrap">{d.bytes}</td>
+                  <td class="nowrap">0</td>
                   <td>{d.controls}</td>
                 </tr>
               ))}
@@ -63,6 +88,7 @@ import { withBase } from '../lib/url';
 
     <section class="bs-band">
       <div class="bs-rail">
+        <span class="band-idx">02 / REPRODUCE</span>
         <h2>reproduce locally</h2>
         <p>Exact same build and zero-import verification executed by GitHub Pages CI.</p>
       </div>

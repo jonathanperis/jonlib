@@ -8,12 +8,12 @@
 
 > The previous Bend 2 implementation is preserved intact at git tag **`archive/bend2`**.
 
-## Add Fletch to Your Project (`v0.1.0-alpha1`)
+## Add Fletch to Your Project (`v0.1.0-alpha.1`)
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_mac --allow-ffi
 blood pkg add math
 blood pkg add image
 blood pkg lock
@@ -37,9 +37,9 @@ blood run hello_frame.main
 
 - [workspace.blood](workspace.blood) — workspace root pinning Blood `0.0.22`
 - [AGENTS.md](AGENTS.md) — rules, workflow, and Blood `0.0.22` idioms for contributors & agents
-- [CHANGELOG.md](CHANGELOG.md) — SemVer release notes (`v0.1.0-alpha1`)
+- [CHANGELOG.md](CHANGELOG.md) — SemVer release notes (`v0.1.0-alpha.1`)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — ground-up architecture specification
-- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M51 (`v0.1.0-alpha1`, M52 next)
+- [docs/ROADMAP.md](docs/ROADMAP.md) — milestones M0 → M51 (`v0.1.0-alpha.1`, M52 next)
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — M20B/M44A–M51 Apple M1 `--release` benchmarks (BunnyMark, engine subsystems, Wasm32 `--opt z`, 52/52 strict kernel `--prove`)
 - [docs/ADVERSARIAL-REVIEW-M19.md](docs/ADVERSARIAL-REVIEW-M19.md) — third adversarial review (M17B–M19) & M20A/M20B remediation log
 - [docs/ADVERSARIAL-REVIEW-M23.md](docs/ADVERSARIAL-REVIEW-M23.md) — fourth adversarial review (M20B–M23, `54/54` resolved across M24A–M24C)
@@ -55,7 +55,7 @@ blood run hello_frame.main
 - [docs/ADVERSARIAL-REVIEW-M43.md](docs/ADVERSARIAL-REVIEW-M43.md) — fourteenth adversarial review (M42B, M43 & Astro site, `54/54` resolved across M44A–M44B)
 - [docs/ADVERSARIAL-REVIEW-M45.md](docs/ADVERSARIAL-REVIEW-M45.md) — fifteenth adversarial review (M45 `ConvexHull3D`/GJK+EPA/`PhysicsWorld3D`, `44/44` resolved in M46)
 - [docs/ADVERSARIAL-REVIEW-M48.md](docs/ADVERSARIAL-REVIEW-M48.md) — sixteenth adversarial review (M47–M48 3D/2D collision & Astro analytics, `59/59` resolved across M49A–M49B)
-- [docs/ADVERSARIAL-REVIEW-M50.md](docs/ADVERSARIAL-REVIEW-M50.md) — seventeenth adversarial review (M50 synergy & SemVer readiness, `55` findings resolved/documented in M51 / `v0.1.0-alpha1`)
+- [docs/ADVERSARIAL-REVIEW-M50.md](docs/ADVERSARIAL-REVIEW-M50.md) — seventeenth adversarial review (M50 synergy & SemVer readiness, `55` findings resolved/documented in M51 / `v0.1.0-alpha.1`)
 - [docs/RAYLIB-PARITY-SPIKE.md](docs/RAYLIB-PARITY-SPIKE.md) — historical early parity spike
 - [docs/GAP-AUDIT-M9.md](docs/GAP-AUDIT-M9.md) / [docs/GAP-AUDIT-M12.md](docs/GAP-AUDIT-M12.md) — ecosystem gap audits
 - [pkg/fletch/](pkg/fletch/) — strictly pure-Blood (`caps: []`, zero FFI) 2D/3D core: batchers, render targets, lazy multi-backend WGSL shader bridge (`pkg/shader`) + CPU `sample_tex(uv)` + `PostFxPass` + GLSL 450/HLSL 5.0 transpiler, `rcamera`, multi-touch `GestureDetector`, shapes, textures (`pkg/noise`, mipmaps), strict UTF-8 + multi-page/SDF TrueType fonts + `FontStack` + OpenType `GSUB`/`GPOS`/bidi/wrapped layout, `.obj`/`.glb` 3D models + glTF 2.0 skeletal animation/morph targets/skinning + `SkeletonPose`/`AnimBlender3D`/`apply_masked_layer_into` (`anim.blood`), 4-light `LightRig` + `pkg/materials` PBR + `PbrMaterialMaps` + 3×3 PCF shadows + skybox/IBL + GPU instancing + `Frustum3D`, flat iterative `Bvh3D`, zero-alloc `ParticleEmitter2D`/`3D`, binary `InputReplay`/`Headless.Replay`, immediate-mode `ui.blood`, easing/implicit-Euler springs/splines (`tween.blood`), camera-culled `TileMap2D` + indexed zero-duplicate `GridAStar`, `FlowField2D` + `SpatialGrid2D`-accelerated steering/flocking (`nav.blood`), pure-Blood 3D convex `NavMesh3D` + zero-alloc A* & SSFA funnel pathfinding (`nav3d.blood`), XPBD 3D cloth/rope with wind/colliders/terrain drape (`cloth.blood`), `FixedStepLoop` + generational `TransformGraph3D` (`scene.blood`), zero-alloc `PhysicsWorld2D` (`physics2d.blood`: Distance/Spring joints + Minkowski `circle_cast`) + CSR `SpatialGrid2D` broadphase (`spatial.blood`), zero-alloc 3D rigid-body `PhysicsWorld3D` (`physics3d.blood` + `gjk3d.blood`: Sphere/OBB/Capsule/ConvexHull, exact `f64` GJK+EPA & 15-axis SAT, analytical 2-contact Capsule–Capsule, SAP broadphase, heightfield tumbling, raycast/sphere_cast, coupled `Distance`/`Spring`/`BallSocket`/`Hinge` joints w/ motors & twist limits), Source-inspired embedded 3D/2D collision worlds & full synergy layer (`collision_common.blood`, `collision3d.blood`, `collision2d.blood`, `world_synergy.blood`: `SurfacePropTable`, `CONTENTS_*`/`MASK_*`/`CollisionFilter`, 3D 7 shapes incl. `TriMesh`/`Heightfield`/`Compound` + `service Collision3D`, 2D 6 shapes incl. rounded `ConvexPoly2D`/anti-ghost `Chain2D`/`TileGrid2D` + `bump` mover + `service Collision2D` + `PhysicsWorld2D.step_with_collision`, `PhysicsWorld3D.step_with_collision`, `TransformGraph3D` sync, `CharacterState3D.step_in_world`, surface-aware decals, world-colliding 2D/3D particles, `Cloth3D.step_in_world`, `Ragdoll3D` hitscan impulses, `NavMesh3D.from_collision_terrain`, `CollisionWorld2D.spawn_tilemap`, split static BVH + dynamic SAP, Begin/End sensors), Garland-Heckbert QEM mesh simplification & `LodGroup3D` hysteresis (`lod.blood`), articulated `Ragdoll3D` (`ragdoll.blood`), 2D `SpriteSheet`/`SpriteStateMachine` (`sprite_anim.blood`), 3D `Capsule3D`/`CharacterState3D` controller (`character3d.blood`: BVH + direct `step_on_terrain`), chunked DDA-raycast `TerrainField` + `collide_sphere`/`collide_capsule` + `gen_prop_scatter` (`terrain.blood`), chronological zero-alloc terrain-projected `Decal3D`/`DecalPool3D` (`decal.blood`), 3D/2D `TwoBone`/`FABRIK`/`Aim` IK (`ik.blood`), zero-alloc `Trail2D`/`RibbonTrail3D` (`trails.blood`), `QOA`/`FLAC`/`Ogg Vorbis I`/`MP3`/`WAV` streaming audio + 3D spatial audio + procedural `sfx.blood` + zero-alloc DSP (`Reverb`/`Chorus`/`SoftClip`), and depth-buffered/4× MSAA software framebuffer
@@ -79,7 +79,7 @@ blood run hello_frame.main
 - [examples/terra_bot_web/](examples/terra_bot_web/) — playable zero-import Wasm32 WebGPU/WebGL2 build of Terra Bot (`?mode=terra`)
 - [site/](site/) — Astro marketing & canonical framework documentation site deployed to GitHub Pages (`.github/workflows/pages.yml`, `scripts/build-site-wasm.sh`)
 
-## Verified Snapshot (M51 / `v0.1.0-alpha1`)
+## Verified Snapshot (M51 / `v0.1.0-alpha.1`)
 
 - **Tests & Sanitizer:** `203/203` workspace tests (`--skip-tag display`, `26` cross-OS skipped), `55/55` VM `std.Tape` properties at `--seeds 0:64`, `--asan` clean across `8/8` macOS suites (`fletch_mac` `25/25`, `fletch_ios` `6/6`, `showcase` `7/7`, `nebula_drift` `1/1`, `nebula_core` `-k 'deterministic'` `1/1`, `terra_bot` `1/1`, `terra_core` `-k 'M3'` `4/4`, `terra_bot_web` `1/1`); `54/54` Review #4, `50/50` Review #5, `48/48` Review #6, `36/36` Review #7, `46/46` Review #8, `46/46` Review #9, `37/37` Review #10, `36/36` Review #11, `39/39` Review #12, `59/59` Review #13 (`M42A`–`M42B`), `54/54` Review #14 (`M44A`–`M44B`), `44/44` Review #15 (`M46`), `59/59` Review #16 (`M49A`–`M49B`), and Review #17 (`M51`, `PKG-04`/`PKG-07` documented/deferred) resolved; `hello_frame` deterministic (`fnv1a=14484642444526898942`).
 - **Metal 2D Throughput (Apple M1 `--release`, 3-slot warmed, M20B):** `250,000` bunnies (`1,000,000` verts/frame) in **`9.933 ms` (`100 fps` bulk)** and **`10.702 ms` (`per_quad`)** — `1.70×` faster than official Raylib `v6.2` (`16.86 ms` / `59 fps`).

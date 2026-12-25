@@ -2,7 +2,7 @@
 
 All notable changes to **Fletch** are documented in this file.
 
-## [0.1.0-alpha1] - 2026-12-25
+## [0.1.0-alpha.1] - 2026-12-25
 
 First SemVer prerelease of **Fletch** on **Blood `0.0.22`** (milestones M0–M51).
 
@@ -10,8 +10,8 @@ First SemVer prerelease of **Fletch** on **Blood `0.0.22`** (milestones M0–M51
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_mac --allow-ffi
 blood pkg add math
 blood pkg add image
 blood pkg lock
@@ -39,7 +39,7 @@ blood pkg fetch
   - Resolved `WS1-01..14`, `WS2-01..16`, `TQ17-01..12`, and `PKG-01`/`PKG-03`/`PKG-05`/`PKG-06`/`PKG-08`/`PKG-09`/`PKG-10`/`PKG-11`/`PKG-12`/`PKG-13` (see [docs/ADVERSARIAL-REVIEW-M50.md](docs/ADVERSARIAL-REVIEW-M50.md)).
   - Removed uncalled `load_texture_from_file` from `pkg/fletch/textures.blood`, removed `pkg/audio` completely from `pkg/fletch_mac`, dropped `"-Werror"` from published `c_flags` (enforced strictly in CI), added `math`/`image` direct deps to `examples/hello_frame`, and upgraded M50 unit tests, Property #55, and Bench #36.
 
-### Verified Snapshot (`M51` / `v0.1.0-alpha1`)
+### Verified Snapshot (`M51` / `v0.1.0-alpha.1`)
 
 - `blood check`: `ok: check`; `blood lint pkg/ examples/`: `0` findings.
 - `blood test --skip-tag display`: `203/203` passed, `0` failed, `26` cross-OS skipped.
