@@ -1326,6 +1326,9 @@ pub struct Joint3DDef {
     pub local_anchor_b: math.Vec3 = math.Vec3.ZERO
     pub local_axis_a: math.Vec3 = math.Vec3.Y
     pub local_axis_b: math.Vec3 = math.Vec3.Y
+    pub use_explicit_refs: bool = false
+    pub ref_a: math.Vec3 = math.Vec3.X
+    pub ref_b: math.Vec3 = math.Vec3.X
     pub rest_length: f32 = 1.0f32
     pub min_length: f32 = -1.0f32
     pub stiffness: f32 = 40.0f32
@@ -2233,15 +2236,33 @@ pub fn PhysicsWorld3D.add_joint(mut w: PhysicsWorld3D, def: Joint3DDef) -> Joint
     let ax_a = if ax_a_raw.length_sq() > 1e-8f32 { ax_a_raw.normalize_or_zero() } else { math.Vec3.Y }
     let ax_b_raw = safe_v3(def.local_axis_b, math.Vec3.Y)
     let ax_b = if ax_b_raw.length_sq() > 1e-8f32 { ax_b_raw.normalize_or_zero() } else { math.Vec3.Y }
-    let qa = if is_world { math.Quat.IDENTITY } else { w.bodies[def.body_a.id.to_u64()].rot }
-    let qb = w.bodies[ib].rot
-    let wa = dv_norm_or(dquat_rot_vec(qa, dv_from_v3(ax_a)), dv(0.0, 1.0, 0.0))
-    let wb = dv_norm_or(dquat_rot_vec(qb, dv_from_v3(ax_b)), dv(0.0, 1.0, 0.0))
-    let (rb1, _rb2) = dv_basis(wa)
-    // Parallel-transport rb1 onto wb's orthogonal plane so bind twist angle is 0 even when axes differ or bodies start tilted (J01).
-    let rb1_b = parallel_transport_perp(rb1, wa, wb)
-    let ref_a = dv_to_v3(dv_norm_or(dquat_rot_vec(qa.conjugate(), rb1), dv(1.0, 0.0, 0.0)))
-    let ref_b = dv_to_v3(dv_norm_or(dquat_rot_vec(qb.conjugate(), rb1_b), dv(1.0, 0.0, 0.0)))
+    let ref_a = math.Vec3.X
+    let ref_b = math.Vec3.X
+    let used_exp = false
+    if def.use_explicit_refs {
+        let ax_ad = dv_from_v3(ax_a)
+        let ax_bd = dv_from_v3(ax_b)
+        let ra_raw = dv_from_v3(safe_v3(def.ref_a, math.Vec3.X))
+        let rb_raw = dv_from_v3(safe_v3(def.ref_b, math.Vec3.X))
+        let ra_perp = dv_sub(ra_raw, dv_scale(ax_ad, dv_dot(ra_raw, ax_ad)))
+        let rb_perp = dv_sub(rb_raw, dv_scale(ax_bd, dv_dot(rb_raw, ax_bd)))
+        if dv_len_sq(ra_perp) > 1e-12 && dv_len_sq(rb_perp) > 1e-12 {
+            ref_a = dv_to_v3(dv_norm_or(ra_perp, dv(1.0, 0.0, 0.0)))
+            ref_b = dv_to_v3(dv_norm_or(rb_perp, dv(1.0, 0.0, 0.0)))
+            used_exp = true
+        }
+    }
+    if !used_exp {
+        let qa = if is_world { math.Quat.IDENTITY } else { w.bodies[def.body_a.id.to_u64()].rot }
+        let qb = w.bodies[ib].rot
+        let wa = dv_norm_or(dquat_rot_vec(qa, dv_from_v3(ax_a)), dv(0.0, 1.0, 0.0))
+        let wb = dv_norm_or(dquat_rot_vec(qb, dv_from_v3(ax_b)), dv(0.0, 1.0, 0.0))
+        let (rb1, _rb2) = dv_basis(wa)
+        // Parallel-transport rb1 onto wb's orthogonal plane so bind twist angle is 0 even when axes differ or bodies start tilted (J01).
+        let rb1_b = parallel_transport_perp(rb1, wa, wb)
+        ref_a = dv_to_v3(dv_norm_or(dquat_rot_vec(qa.conjugate(), rb1), dv(1.0, 0.0, 0.0)))
+        ref_b = dv_to_v3(dv_norm_or(dquat_rot_vec(qb.conjugate(), rb1_b), dv(1.0, 0.0, 0.0)))
+    }
     let rest_l = std.f32.clamp(safe_f32(def.rest_length, 1.0f32), 0.0f32, 10000.0f32)
     let raw_min = safe_f32(def.min_length, -1.0f32)
     let min_l = if raw_min < 0.0f32 { -1.0f32 } else { std.f32.clamp(raw_min, 0.0f32, rest_l) }
@@ -2417,6 +2438,8 @@ pub fn PhysicsWorld3D.spawn(mut w: PhysicsWorld3D, def: Body3DDef) -> Body3DId {
     let shape = sanitize_shape(def.shape)
     let (inv_m, inv_i) = compute_mass_inertia(def.kind, shape, def.mass)
     let rot = if def.rot.is_finite() { def.rot.normalize_or_identity() } else { math.Quat.IDENTITY }
+    let init_vel = match def.kind { .Static => math.Vec3.ZERO, .Dynamic | .Kinematic => safe_v3(def.vel, math.Vec3.ZERO) }
+    let init_ang = match def.kind { .Static => math.Vec3.ZERO, .Dynamic | .Kinematic => safe_v3(def.ang_vel, math.Vec3.ZERO) }
     w.bodies[slot] = Body3D {
         gen: g,
         alive: true,
@@ -2424,8 +2447,8 @@ pub fn PhysicsWorld3D.spawn(mut w: PhysicsWorld3D, def: Body3DDef) -> Body3DId {
         shape,
         pos: safe_v3(def.pos, math.Vec3.ZERO),
         rot,
-        vel: safe_v3(def.vel, math.Vec3.ZERO),
-        ang_vel: safe_v3(def.ang_vel, math.Vec3.ZERO),
+        vel: init_vel,
+        ang_vel: init_ang,
         inv_mass: inv_m,
         inv_inertia_local: inv_i,
         restitution: std.f32.clamp(safe_f32(def.restitution, 0.25f32), 0.0f32, 1.0f32),
@@ -2519,10 +2542,16 @@ pub fn PhysicsWorld3D.set_angular_velocity(mut w: PhysicsWorld3D, id: Body3DId, 
 }
 
 /// Switches a live body between `Dynamic`, `Kinematic`, and `Static` without invalidating joints.
-/// Recomputes mass and inertia tensor for the body's shape; zeroes linear/angular velocity when switching to `Static`.
+/// Rejects invalid (`<= 0`, `NaN`, `Inf`) mass when switching to `Dynamic`. Zeroes linear/angular velocity
+/// when switching to `Static` or `Kinematic`, and restores `gravity_scale = 1.0` when promoting a `Static` body
+/// whose `gravity_scale` was `0.0` (e.g., from `static_box`/`static_sphere`).
 pub fn PhysicsWorld3D.set_body_kind(mut w: PhysicsWorld3D, id: Body3DId, kind: Body3DKind, mass: f32) -> bool {
     if !w.is_alive(id) { return false }
+    if body_is_dynamic(kind) && (!std.f32.is_finite(mass) || mass <= 0.0f32) {
+        return false
+    }
     let idx = id.id.to_u64()
+    let was_static = match w.bodies[idx].kind { .Static => true, .Dynamic | .Kinematic => false }
     let (inv_m, inv_i) = compute_mass_inertia(kind, w.bodies[idx].shape, mass)
     w.bodies[idx].kind = kind
     w.bodies[idx].inv_mass = inv_m
@@ -2530,13 +2559,43 @@ pub fn PhysicsWorld3D.set_body_kind(mut w: PhysicsWorld3D, id: Body3DId, kind: B
     w.bodies[idx].force = math.Vec3.ZERO
     w.bodies[idx].torque = math.Vec3.ZERO
     match kind {
-        .Static => {
+        .Static | .Kinematic => {
             w.bodies[idx].vel = math.Vec3.ZERO
             w.bodies[idx].ang_vel = math.Vec3.ZERO
         }
-        .Dynamic | .Kinematic => {}
+        .Dynamic => {
+            if was_static && w.bodies[idx].gravity_scale == 0.0f32 {
+                w.bodies[idx].gravity_scale = 1.0f32
+            }
+        }
     }
     true
+}
+
+/// Updates the per-body gravity multiplier on a live body when `scale` is finite.
+pub fn PhysicsWorld3D.set_gravity_scale(mut w: PhysicsWorld3D, id: Body3DId, scale: f32) {
+    if w.is_alive(id) && std.f32.is_finite(scale) {
+        w.bodies[id.id.to_u64()].gravity_scale = scale
+    }
+}
+
+priv fn has_active_dynamic_joint(w: view PhysicsWorld3D) -> bool {
+    let b_len = w.bodies.len()
+    for ji in 0..w.joints.len() {
+        let jnt: view Joint3D = w.joints[ji]
+        if !jnt.alive { continue }
+        let dyn_b = jnt.body_b.id.to_u64() < b_len && w.bodies[jnt.body_b.id.to_u64()].alive &&
+            w.bodies[jnt.body_b.id.to_u64()].gen == jnt.body_b.gen &&
+            body_is_dynamic(w.bodies[jnt.body_b.id.to_u64()].kind)
+        if dyn_b { return true }
+        if !jnt.body_a.is_none() {
+            let ja = jnt.body_a.id.to_u64()
+            if ja < b_len && w.bodies[ja].alive && w.bodies[ja].gen == jnt.body_a.gen && body_is_dynamic(w.bodies[ja].kind) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 pub fn PhysicsWorld3D.apply_force(mut w: PhysicsWorld3D, id: Body3DId, force: math.Vec3) {
@@ -2840,7 +2899,7 @@ priv fn step_impl(
         }
     }
     w.active_contacts = out_n
-    if w.live_joints > 0u32 {
+    if w.live_joints > 0u32 && has_active_dynamic_joint(w) {
         physics3d_solve_coupled(mut w.bodies, w.joints, mut w.joint_states, w.contacts_buf, out_n, dt, iterations, 0.15f32, 0.65f32, mut w.solver_states, mut w.body_counts)
     } else {
         physics3d_solve_contacts(mut w.bodies, w.contacts_buf, out_n, iterations, 0.15f32, 0.65f32, mut w.solver_states, mut w.body_counts)
@@ -2912,7 +2971,7 @@ pub fn PhysicsWorld3D.step_on_terrain(
         }
     }
     w.active_contacts = out_n
-    if w.live_joints > 0u32 {
+    if w.live_joints > 0u32 && has_active_dynamic_joint(w) {
         physics3d_solve_coupled(mut w.bodies, w.joints, mut w.joint_states, w.contacts_buf, out_n, dt, iterations, 0.18f32, 0.68f32, mut w.solver_states, mut w.body_counts)
     } else {
         physics3d_solve_contacts(mut w.bodies, w.contacts_buf, out_n, iterations, 0.18f32, 0.68f32, mut w.solver_states, mut w.body_counts)

@@ -794,20 +794,30 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_ab1 = std.perf.now_ns()
 
-    // 29. M41 QEM simplify_mesh_3d (2,304-tri torus -> 50% -> 25%).
-    let t_lod0 = std.perf.now_ns()
-    let lod50 = jonlib.simplify_mesh_3d(torus, 1152u32, -1.0f32)
-    let lod25 = jonlib.simplify_mesh_3d(lod50, 576u32, -1.0f32)
-    let t_lod1 = std.perf.now_ns()
-    let lod_tris50 = lod50.indices.len() / 3u64
-    let lod_tris25 = lod25.indices.len() / 3u64
+    // 29. M41/M42A QEM simplify_mesh_3d (2,304-tri torus -> 50%/25%, warmed N=20 avg, multi-field sink, T13).
+    let w_lod50 = jonlib.simplify_mesh_3d(torus, 1152u32, -1.0f32)
+    let w_lod25 = jonlib.simplify_mesh_3d(torus, 576u32, -1.0f32)
+    let lod_tris50 = w_lod50.indices.len() / 3u64
+    let lod_tris25 = w_lod25.indices.len() / 3u64
     let lod_sink: f64 = 0.0
-    if lod25.vertices.len() > 0u64 {
-        let lp = lod25.vertices[0u64].pos
-        lod_sink = (lp.x + lp.y + lp.z).to_f64()
+    let t_lod0 = std.perf.now_ns()
+    for _li in 0..20u64 {
+        let l50 = jonlib.simplify_mesh_3d(torus, 1152u32, -1.0f32)
+        let l25 = jonlib.simplify_mesh_3d(torus, 576u32, -1.0f32)
+        let v5_n = l50.vertices.len()
+        let v2_n = l25.vertices.len()
+        if v5_n > 0u64 && l50.indices.len() > 0u64 {
+            let s5 = l50.vertices[v5_n / 3u64]
+            lod_sink = lod_sink + (s5.pos.x + s5.normal.y + s5.uv.x).to_f64() + l50.indices[l50.indices.len() / 2u64].to_f64() * 0.001
+        }
+        if v2_n > 0u64 && l25.indices.len() > 0u64 {
+            let s2 = l25.vertices[v2_n / 2u64]
+            lod_sink = lod_sink + (s2.pos.z + s2.normal.x + s2.uv.y).to_f64() + l25.indices[l25.indices.len() - 1u64].to_f64() * 0.001
+        }
     }
+    let t_lod1 = std.perf.now_ns()
 
-    // 30. M41 Ragdoll3D (8 x 10-limb humanoids = 80 limbs, 72 joints x 100 steps).
+    // 30. M41/M42A Ragdoll3D (8 x 10-limb humanoids = 80 limbs, 72 joints, 40-step touchdown warmup, full 80-limb + contact sink, T14).
     let rag_w = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 96u64, 512u64)
     let _rag_fl = rag_w.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(30.0f32, 0.5f32, 30.0f32)))
     let rags: Vec<jonlib.Ragdoll3D> = Vec.with_capacity(8u64)
@@ -815,21 +825,28 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         let rx = (ri % 4u64).to_f32() * 2.5f32 - 3.75f32
         let rz = (ri / 4u64).to_f32() * 2.5f32 - 1.25f32
         let rag = jonlib.Ragdoll3D.spawn_humanoid_preset(mut rag_w, math.Vec3.new(rx, 1.5f32, rz), math.Quat.IDENTITY, 1.0f32, true)
-        if rag_w.position(rag.limbs[2u64]) is .Some(rp) {
+        if rag_w.position(rag.limb_id(2u64)) is .Some(rp) {
             rag.apply_limb_impulse(mut rag_w, 2u64, math.Vec3.new(1.5f32, 0.0f32, 0.6f32), rp)
         }
         rags.push(rag)
     }
-    let _ = rag_w.step(1.0f32 / 60.0f32, 6u32)
+    for _wu in 0..40u64 { let _ = rag_w.step(1.0f32 / 60.0f32, 6u32) }
+    let rag_contacts = 0u64
     let t_rag0 = std.perf.now_ns()
     for _it in 0..100u64 {
-        let _ = rag_w.step(1.0f32 / 60.0f32, 6u32)
+        rag_contacts = rag_contacts + rag_w.step(1.0f32 / 60.0f32, 6u32).contact_count.to_u64()
     }
     let t_rag1 = std.perf.now_ns()
     let rag_sink: f64 = 0.0
     for ri in 0..rags.len() {
-        if rag_w.position(rags[ri].limbs[0u64]) is .Some(rp) {
-            rag_sink = rag_sink + (rp.x + rp.y + rp.z).to_f64()
+        for li in 0..rags[ri].limb_count() {
+            let bid = rags[ri].limb_id(li)
+            if rag_w.position(bid) is .Some(rp) {
+                rag_sink = rag_sink + std.f64.abs(rp.x.to_f64()) + std.f64.abs(rp.y.to_f64()) + std.f64.abs(rp.z.to_f64())
+            }
+            if rag_w.rotation(bid) is .Some(rq) {
+                rag_sink = rag_sink + std.f64.abs(rq.x.to_f64()) + std.f64.abs(rq.w.to_f64())
+            }
         }
     }
 
@@ -873,7 +890,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let p3t_ms = (t_p3t1 - t_p3t0).to_f64() / 1000000.0
     let p3j_ms = (t_p3j1 - t_p3j0).to_f64() / 1000000.0
     let ab_ms = (t_ab1 - t_ab0).to_f64() / 1000000.0
-    let lod_ms = (t_lod1 - t_lod0).to_f64() / 1000000.0
+    let lod_ms = (t_lod1 - t_lod0).to_f64() / 20000000.0
     let rag_ms = (t_rag1 - t_rag0).to_f64() / 1000000.0
 
     try {
@@ -904,8 +921,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  physics3d_terrain_64x100=${p3t_ms}ms contacts=${p3t_contacts} sink=${p3t_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  physics3d_joints_64x100=${p3j_ms}ms joints=${pw3_j.joint_count()} sink=${p3j_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  anim_blend_64bones_10000=${ab_ms}ms sink=${ab_sink.to_i32()}\n")?
-        std.sys.Stdio.write_out("  qem_lod_2304_to_50_25=${lod_ms}ms tris=${lod_tris50}/${lod_tris25} sink=${lod_sink.to_i32()}\n")?
-        std.sys.Stdio.write_out("  ragdoll_8x10_100=${rag_ms}ms joints=${rag_w.joint_count()} sink=${rag_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  qem_lod_2304_to_50_25=${lod_ms}ms tris=${lod_tris50}/${lod_tris25} sink=${(lod_sink * 100.0).to_i32()}\n")?
+        std.sys.Stdio.write_out("  ragdoll_8x10_100=${rag_ms}ms joints=${rag_w.joint_count()} contacts=${rag_contacts} sink=${rag_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

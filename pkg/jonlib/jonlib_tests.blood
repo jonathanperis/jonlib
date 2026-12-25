@@ -6413,73 +6413,294 @@ priv fn ragdoll_sync_zero_alloc(
     r: view Ragdoll3D,
     w: view PhysicsWorld3D,
     skel: view Skeleton,
+    root_pos: math.Vec3,
+    root_rot: math.Quat,
     mut out_pose: SkeletonPose,
     mut scratch: [math.Mat4],
 ) -> u64 {
-    r.sync_to_pose_into(w, skel, mut out_pose, mut scratch)
+    r.sync_to_pose_into(w, skel, root_pos, root_rot, mut out_pose, mut scratch)
+}
+
+priv fn make_open_grid_mesh(cols: u32, rows: u32, size: f32) -> Mesh3D {
+    let w = cols + 1u32
+    let h = rows + 1u32
+    let verts: Vec<Vertex3D> = Vec.with_capacity(w.to_u64() * h.to_u64())
+    let idxs: Vec<u32> = Vec.with_capacity(cols.to_u64() * rows.to_u64() * 6u64)
+    let half = size * 0.5f32
+    for rz in 0..h {
+        let vz = rz.to_f32() / rows.to_f32()
+        for cx in 0..w {
+            let ux = cx.to_f32() / cols.to_f32()
+            let px = -half + ux * size
+            let pz = -half + vz * size
+            verts.push(Vertex3D.new(math.Vec3.new(px, 0.0f32, pz), math.Vec3.Y, math.Vec2.new(ux, vz), WHITE))
+        }
+    }
+    for rz in 0..rows {
+        for cx in 0..cols {
+            let a = rz * w + cx
+            let b = a + 1u32
+            let c = (rz + 1u32) * w + cx
+            let d = c + 1u32
+            idxs.push(a); idxs.push(c); idxs.push(b)
+            idxs.push(b); idxs.push(c); idxs.push(d)
+        }
+    }
+    Mesh3D { vertices: verts, indices: idxs }
+}
+
+priv fn check_welded_watertight(mesh: view Mesh3D) -> bool {
+    let v_len = mesh.vertices.len()
+    let tris = mesh.indices.len() / 3u64
+    if v_len == 0u64 || tris == 0u64 { return false }
+    let vert_pos: Vec<u32> = Vec.filled(v_len, 0u32)
+    let coords: Vec<math.Vec3> = Vec.with_capacity(v_len)
+    for i in 0..v_len {
+        let p = mesh.vertices[i].pos
+        let found = false
+        let fid = 0u32
+        for j in 0..coords.len() {
+            if p.sub(coords[j]).length_sq() < 1e-8f32 {
+                found = true
+                fid = j.to_u32()
+                break
+            }
+        }
+        if !found {
+            fid = coords.len().to_u32()
+            coords.push(p)
+        }
+        vert_pos[i] = fid
+    }
+    let edges: Vec<u64> = Vec.with_capacity(tris * 3u64)
+    for t in 0..tris {
+        let b = t * 3u64
+        let p0 = vert_pos[mesh.indices[b].to_u64()]
+        let p1 = vert_pos[mesh.indices[b + 1u64].to_u64()]
+        let p2 = vert_pos[mesh.indices[b + 2u64].to_u64()]
+        let pairs: [(u32, u32); 3] = [(p0, p1), (p1, p2), (p2, p0)]
+        for k in 0..3u64 {
+            let a = pairs[k].0
+            let b2 = pairs[k].1
+            let lo = if a < b2 { a.to_u64() } else { b2.to_u64() }
+            let hi = if a < b2 { b2.to_u64() } else { a.to_u64() }
+            edges.push((lo << 32u64) | hi)
+        }
+    }
+    // Insertion/selection sort is fine for tiny test meshes (<= 3072 edges).
+    let n = edges.len()
+    let gap = n / 2u64
+    while gap > 0u64 {
+        for i in gap..n {
+            let key = edges[i]
+            let j = i
+            while j >= gap && edges[j - gap] > key {
+                edges[j] = edges[j - gap]
+                j = j - gap
+            }
+            edges[j] = key
+        }
+        gap = gap / 2u64
+    }
+    let ei = 0u64
+    while ei < n {
+        let k = edges[ei]
+        let run = 1u64
+        while ei + run < n && edges[ei + run] == k { run = run + 1u64 }
+        if run != 2u64 { return false }
+        ei = ei + run
+    }
+    true
 }
 
 test "M41 QEM simplify_mesh_3d, LodGroup3D hysteresis, and degenerate inputs" {
-    // 1. Torus 32x16 (1024 tris) simplified to 50% and 25% stays finite, crack-free, bounded, and preserves normals/UVs.
+    // 1. Direct Quadric4 formula check (T18).
+    let pq = Quadric4.from_plane(0.0, 1.0, 0.0, -2.0)
+    assert pq.is_finite()
+    assert std.f64.abs(pq.eval(math.Vec3.new(5.0f32, 2.0f32, -3.0f32))) < 1e-10
+    assert std.f64.abs(pq.eval(math.Vec3.new(0.0f32, 5.0f32, 0.0f32)) - 9.0) < 1e-10
+    let (op, oe) = pq.optimal_pos(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Vec3.new(1.0f32, 4.0f32, 0.0f32))
+    assert op.is_finite() && oe < 1e-6
+
+    // 2. Torus 32x16 (1024 tris) simplified to 50% and 25%: watertight, bounded, UV [0,1], unit normals (T05).
     let torus = gen_mesh_torus(1.0f32, 0.35f32, 32u32, 16u32, WHITE)
-    let base_tris = torus.indices.len() / 3u64
-    assert base_tris == 1024u64
+    assert torus.indices.len() / 3u64 == 1024u64
     let lod50 = simplify_mesh_3d(torus, 512u32, -1.0f32)
     let tris50 = lod50.indices.len() / 3u64
-    assert tris50 > 0u64 && tris50 <= 512u64
+    assert tris50 >= 500u64 && tris50 <= 512u64
     assert lod50.vertices.len() > 0u64 && lod50.vertices.len() <= torus.vertices.len()
-    let lod25 = simplify_mesh_3d(lod50, 256u32, -1.0f32)
+    for vi in 0..lod50.vertices.len() {
+        let v = lod50.vertices[vi]
+        assert v.pos.is_finite() && v.normal.is_finite() && v.uv.is_finite()
+        assert std.f32.abs(v.normal.length() - 1.0f32) < 0.05f32
+        assert v.uv.x >= -0.01f32 && v.uv.x <= 1.01f32 && v.uv.y >= -0.01f32 && v.uv.y <= 1.01f32
+    }
+    for ii in 0..lod50.indices.len() { assert lod50.indices[ii].to_u64() < lod50.vertices.len() }
+    assert check_welded_watertight(lod50)
+    let lod25 = simplify_mesh_3d(torus, 256u32, -1.0f32)
     let tris25 = lod25.indices.len() / 3u64
-    assert tris25 > 0u64 && tris25 <= 256u64
+    assert tris25 >= 244u64 && tris25 <= 256u64
+    let max_x = -10.0f32; let min_x = 10.0f32
     for vi in 0..lod25.vertices.len() {
         let v = lod25.vertices[vi]
         assert v.pos.is_finite() && v.normal.is_finite() && v.uv.is_finite()
         assert std.f32.abs(v.normal.length() - 1.0f32) < 0.05f32
-        assert v.pos.length() <= 2.2f32
+        assert v.uv.x >= -0.01f32 && v.uv.x <= 1.01f32 && v.uv.y >= -0.01f32 && v.uv.y <= 1.01f32
+        if v.pos.x > max_x { max_x = v.pos.x }
+        if v.pos.x < min_x { min_x = v.pos.x }
+        assert v.pos.length() <= 1.6f32
     }
-    for ii in 0..lod25.indices.len() {
-        assert lod25.indices[ii].to_u64() < lod25.vertices.len()
-    }
-    // 2. Sphere & cube simplification work cleanly (welded UV seams & sharp edges).
+    assert max_x > 1.1f32 && min_x < -1.1f32
+    for ii in 0..lod25.indices.len() { assert lod25.indices[ii].to_u64() < lod25.vertices.len() }
+    assert check_welded_watertight(lod25)
+
+    // 3. Sphere & cube simplification (T03: real reduction, unit normals, cube bounds).
     let sph = gen_mesh_sphere(1.0f32, 12u32, 16u32, WHITE)
     let sph_s = simplify_mesh_3d(sph, (sph.indices.len() / 6u64).to_u32(), -1.0f32)
-    assert sph_s.indices.len() / 3u64 <= sph.indices.len() / 6u64 && sph_s.indices.len() > 0u64
+    assert sph_s.indices.len() / 3u64 <= sph.indices.len() / 6u64 && sph_s.indices.len() / 3u64 > 64u64
     let cube = gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, WHITE)
     let cube_s = simplify_mesh_3d(cube, 6u32, 10.0f32)
-    assert cube_s.indices.len() > 0u64 && cube_s.indices.len() <= cube.indices.len()
-    // 3. max_error == 0.0 preserves curved torus geometry (stops before collapsing curved edges).
-    let torus_exact = simplify_mesh_3d(torus, 64u32, 0.0f32)
-    assert torus_exact.indices.len() / 3u64 > 512u64
-    // 4. Empty / out-of-bounds / NaN / degenerate meshes return cleanly without trapping.
+    assert cube_s.indices.len() / 3u64 < 12u64 && cube_s.indices.len() / 3u64 >= 4u64
+    for vi in 0..cube_s.vertices.len() {
+        let v = cube_s.vertices[vi]
+        assert v.pos.is_finite() && std.f32.abs(v.normal.length() - 1.0f32) < 0.05f32
+        assert std.f32.abs(v.pos.x) <= 0.55f32 && std.f32.abs(v.pos.y) <= 0.55f32 && std.f32.abs(v.pos.z) <= 0.55f32
+    }
+    for ii in 0..cube_s.indices.len() { assert cube_s.indices[ii].to_u64() < cube_s.vertices.len() }
+
+    // 4. Open subdivided flat grid tests boundary preservation (T04) and coplanar max_error=1e-6 collapse (T06).
+    let grid = make_open_grid_mesh(8u32, 8u32, 4.0f32)
+    assert grid.indices.len() / 3u64 == 128u64
+    let grid_s = simplify_mesh_3d(grid, 32u32, 1e-6f32)
+    let g_tris = grid_s.indices.len() / 3u64
+    assert g_tris > 0u64 && g_tris <= 64u64 && g_tris < 128u64
+    let g_min_x = 10.0f32; let g_max_x = -10.0f32; let g_min_z = 10.0f32; let g_max_z = -10.0f32
+    for vi in 0..grid_s.vertices.len() {
+        let p = grid_s.vertices[vi].pos
+        assert p.is_finite() && std.f32.abs(p.y) < 1e-3f32
+        if p.x < g_min_x { g_min_x = p.x }; if p.x > g_max_x { g_max_x = p.x }
+        if p.z < g_min_z { g_min_z = p.z }; if p.z > g_max_z { g_max_z = p.z }
+    }
+    assert g_min_x <= -1.99f32 && g_max_x >= 1.99f32 && g_min_z <= -1.99f32 && g_max_z >= 1.99f32
+
+    // 5. Monotonic max_error enforcement on torus + NaN max_error returns sanitized unmodified copy (T06, L11).
+    let t0 = simplify_mesh_3d(torus, 64u32, 0.0f32).indices.len() / 3u64
+    let ts = simplify_mesh_3d(torus, 64u32, 1e-3f32).indices.len() / 3u64
+    let tu = simplify_mesh_3d(torus, 64u32, -1.0f32).indices.len() / 3u64
+    assert t0 >= ts && ts >= tu && t0 > 512u64
+    let nan = 0.0f32 / 0.0f32
+    let t_nan = simplify_mesh_3d(torus, 64u32, nan)
+    assert t_nan.indices.len() / 3u64 == 1024u64
+
+    // 6. Off-origin cube (1e6, 1e6, 1e6), NaN unreferenced vertex, and link-condition tetrahedron (L02, L03).
+    let far_cube = gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, WHITE)
+    for i in 0..far_cube.vertices.len() {
+        far_cube.vertices[i].pos = far_cube.vertices[i].pos.add(math.Vec3.splat(1000000.0f32))
+    }
+    let far_s = simplify_mesh_3d(far_cube, 12u32, -1.0f32)
+    assert far_s.indices.len() / 3u64 == 12u64
+    // Unreferenced NaN vertex must not hijack finite origin-adjacent vertex (L02).
+    let nan_vert_mesh = Mesh3D {
+        vertices: [
+            Vertex3D.solid(math.Vec3.new(nan, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.4f32, 0.4f32, 0.4f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(10.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.0f32, 10.0f32, 0.0f32), math.Vec3.Y, WHITE),
+        ],
+        indices: [1u32, 2u32, 3u32],
+    }
+    let nm_out = simplify_mesh_3d(nan_vert_mesh, 1u32, -1.0f32)
+    assert nm_out.indices.len() == 3u64
+    assert std.f32.abs(nm_out.vertices[0u64].pos.x - 0.4f32) < 1e-4f32
+    // Tetrahedron (4 tris): link condition prevents collapsing into duplicate opposite-winding faces (L03).
+    let tet = Mesh3D {
+        vertices: [
+            Vertex3D.solid(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.5f32, 0.0f32, 1.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.5f32, 1.0f32, 0.5f32), math.Vec3.Y, WHITE),
+        ],
+        indices: [0u32, 2u32, 1u32, 0u32, 1u32, 3u32, 1u32, 2u32, 3u32, 2u32, 0u32, 3u32],
+    }
+    let tet_s = simplify_mesh_3d(tet, 0u32, -1.0f32)
+    assert tet_s.indices.len() / 3u64 == 4u64
+
+    // 7. Empty / bad / sanitization early-return path (T18).
     let empty = Mesh3D { vertices: [], indices: [] }
     let e_out = simplify_mesh_3d(empty, 4u32, -1.0f32)
     assert e_out.vertices.len() == 0u64 && e_out.indices.len() == 0u64
-    let nan = 0.0f32 / 0.0f32
-    let bad = Mesh3D {
+    let unsan = Mesh3D {
         vertices: [
-            Vertex3D.solid(math.Vec3.new(nan, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
-            Vertex3D.solid(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
-            Vertex3D.solid(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.new(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.new(nan, 0.0f32, 0.0f32), math.Vec2.new(nan, 0.0f32), WHITE),
+            Vertex3D.solid(math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.Y, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.Y, WHITE),
         ],
-        indices: [0u32, 1u32, 2u32, 1u32, 1u32, 2u32, 99u32, 0u32, 1u32, 0u32],
+        indices: [0u32, 1u32, 2u32],
     }
-    let bad_out = simplify_mesh_3d(bad, 1u32, -1.0f32)
-    assert bad_out.indices.len() == 0u64
-    // 5. generate_lod_chain & LodGroup3D screen-space selection with hysteresis.
-    let ratios: [f32; 2] = [0.5f32, 0.25f32]
-    let group = generate_lod_chain(torus, ratios, -1.0f32)
+    let us_out = simplify_mesh_3d(unsan, 4u32, -1.0f32)
+    assert us_out.indices.len() == 3u64 && us_out.vertices[0u64].normal.is_finite() && us_out.vertices[0u64].uv.is_finite()
+
+    // 8. generate_lod_chain unsorted/dup/NaN ratios + empty mesh + hysteresis upgrade/downgrade (T07, T18, L07, L08).
+    let messy_ratios: [f32; 5] = [0.25f32, nan, 1.5f32, 0.5f32, 0.5f32]
+    let group = generate_lod_chain(torus, messy_ratios, -1.0f32)
     assert group.level_count() == 3u64
     assert group.levels[0u64].mesh.indices.len() == torus.indices.len()
-    assert group.levels[1u64].mesh.indices.len() <= group.levels[0u64].mesh.indices.len()
-    assert group.levels[2u64].mesh.indices.len() <= group.levels[1u64].mesh.indices.len()
-    let near_lod = group.select_lod(math.Vec3.new(0.0f32, 0.0f32, 3.0f32), math.Vec3.ZERO, 45.0f32, 0u64)
-    let far_lod = group.select_lod(math.Vec3.new(0.0f32, 0.0f32, 80.0f32), math.Vec3.ZERO, 45.0f32, 0u64)
-    assert near_lod == 0u64 && far_lod == 2u64
-    // Hysteresis prevents flickering right below threshold 0.30 (e.g., frac ~= 0.285 >= 0.30 * 0.92 = 0.276).
+    assert group.levels[1u64].mesh.indices.len() < group.levels[0u64].mesh.indices.len()
+    assert group.levels[2u64].mesh.indices.len() < group.levels[1u64].mesh.indices.len()
+    assert group.levels[2u64].min_screen_fraction == 0.0f32
     let half_tan = std.f32.tan(22.5f32 * DEG_TO_RAD)
-    let edge_dist = group.radius / (0.285f32 * half_tan)
-    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, edge_dist), math.Vec3.ZERO, 45.0f32, 0u64) == 0u64
-    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, edge_dist), math.Vec3.ZERO, 45.0f32, 1u64) == 1u64
+    // Downgrade hysteresis around 0.30 (stay >= 0.276).
+    let down_edge = group.radius / (0.285f32 * half_tan)
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, down_edge), math.Vec3.ZERO, 45.0f32, 0u64) == 0u64
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, down_edge), math.Vec3.ZERO, 45.0f32, 1u64) == 1u64
+    // Upgrade hysteresis around 0.30 (need >= 0.324 to enter LOD 0) + step-up from LOD 2 -> LOD 1 (L07).
+    let up_stay = group.radius / (0.31f32 * half_tan)
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, up_stay), math.Vec3.ZERO, 45.0f32, 1u64) == 1u64
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, up_stay), math.Vec3.ZERO, 45.0f32, 2u64) == 1u64
+    let up_go = group.radius / (0.33f32 * half_tan)
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, up_go), math.Vec3.ZERO, 45.0f32, 1u64) == 0u64
+    // OOB prev_lod returns raw candidate without hysteresis (L07).
+    assert group.select_lod(math.Vec3.new(0.0f32, 0.0f32, down_edge), math.Vec3.ZERO, 45.0f32, 99u64) == 1u64
+    // Empty/degenerate LodGroup3D (T07).
+    let empty_lg = LodGroup3D { levels: [], radius: nan, hysteresis: nan }
+    assert empty_lg.select_lod(math.Vec3.ZERO, math.Vec3.ZERO, nan, 5u64) == 0u64
+    assert lod_projected_fraction(math.Vec3.ZERO, math.Vec3.ZERO, 1.0f32, 45.0f32) == 100.0f32
+    let e_chain = generate_lod_chain(empty, messy_ratios, -1.0f32)
+    assert e_chain.level_count() == 3u64
+}
+
+test "M42 PhysicsWorld3D.set_body_kind transitions, gravity_scale recovery, mass guards, and joints" {
+    let w = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 64u64)
+    let b = w.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, 0.0f32), math.Vec3.splat(0.4f32)))
+    let anchor = w.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 6.0f32, 0.0f32), math.Vec3.splat(0.4f32), 2.0f32))
+    let jid = w.add_ball_socket_joint(b, anchor, math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.0f32, -1.0f32, 0.0f32))
+    assert !jid.is_none()
+    // Invalid dynamic masses rejected without mutating body.
+    let nan = 0.0f32 / 0.0f32
+    assert !w.set_body_kind(b, .Dynamic, 0.0f32)
+    assert !w.set_body_kind(b, .Dynamic, -2.0f32)
+    assert !w.set_body_kind(b, .Dynamic, nan)
+    assert !w.set_body_kind(Body3DId.NONE, .Dynamic, 1.0f32)
+    // Promoting Static (gravity_scale == 0) -> Dynamic restores gravity_scale = 1.0 and keeps joint alive.
+    assert w.set_body_kind(b, .Dynamic, 3.0f32)
+    let .Some(bd) = w.body(b) else { assert false; return }
+    assert bd.gravity_scale == 1.0f32 && std.f32.abs(bd.inv_mass - 1.0f32 / 3.0f32) < 1e-4f32
+    assert w.is_joint_valid(jid)
+    w.set_velocity(b, math.Vec3.new(2.0f32, 0.0f32, 0.0f32))
+    w.set_angular_velocity(b, math.Vec3.new(0.0f32, 3.0f32, 0.0f32))
+    // Dynamic -> Kinematic zeroes velocities (G08).
+    assert w.set_body_kind(b, .Kinematic, 0.0f32)
+    let .Some(kv) = w.velocity(b) else { assert false; return }
+    let .Some(kw) = w.angular_velocity(b) else { assert false; return }
+    assert kv.length_sq() == 0.0f32 && kw.length_sq() == 0.0f32
+    // Kinematic -> Static keeps joint valid without forcing coupled solver when anchor is also Static.
+    assert w.set_body_kind(b, .Static, 0.0f32)
+    assert w.set_body_kind(anchor, .Static, 0.0f32)
+    let _ = w.step(1.0f32 / 60.0f32, 4u32)
+    assert w.is_joint_valid(jid)
+    // Stale handle rejected after despawn.
+    assert w.despawn(b)
+    assert !w.set_body_kind(b, .Dynamic, 1.0f32)
 }
 
 test "M41 Ragdoll3D humanoid kinematic drive, dynamic release, zero-alloc sync, and despawn" {
@@ -6487,43 +6708,100 @@ test "M41 Ragdoll3D humanoid kinematic drive, dynamic release, zero-alloc sync, 
     let _floor = w.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(20.0f32, 0.5f32, 20.0f32)))
     let skel = Ragdoll3D.humanoid_skeleton(1.0f32)
     let pose = SkeletonPose.for_skeleton(skel)
-    let rag = Ragdoll3D.spawn_humanoid_preset(mut w, math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Quat.IDENTITY, 1.0f32, false)
-    assert rag.limb_count() == 10u64
-    assert rag.joint_count() == 0u64
-    assert rag.configured_joint_count() == 9u64
+    let r_pos = math.Vec3.new(1.5f32, 2.0f32, -0.5f32)
+    let r_rot = math.Quat.from_rotation_y(0.45f32)
+    let rag = Ragdoll3D.spawn_humanoid_preset(mut w, r_pos, r_rot, 1.0f32, false)
+    assert rag.limb_count() == 10u64 && rag.joint_count() == 0u64 && rag.configured_joint_count() == 9u64
     assert rag.is_alive(w)
-    // Kinematic drive sets velocity from root translation delta.
-    rag.set_kinematic_pose(mut w, skel, pose, math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Quat.IDENTITY, 1.0f32 / 60.0f32)
-    rag.set_kinematic_pose(mut w, skel, pose, math.Vec3.new(0.05f32, 2.0f32, 0.0f32), math.Quat.IDENTITY, 1.0f32 / 60.0f32)
-    let .Some(kv0) = w.velocity(rag.limbs[0u64]) else { assert false; return }
-    assert std.f32.abs(kv0.x - 3.0f32) < 0.2f32
-    // Activate dynamic inheriting velocity -> attaches all 9 joints cleanly.
+
+    // Interleaving w.step() between kinematic poses must NOT oscillate or double-integrate (G01).
+    let dt = 1.0f32 / 60.0f32
+    rag.set_kinematic_pose(mut w, skel, pose, r_pos, r_rot, dt)
+    let _ = w.step(dt, 4u32)
+    let r_pos2 = r_pos.add(math.Vec3.new(0.05f32, 0.0f32, 0.0f32))
+    rag.set_kinematic_pose(mut w, skel, pose, r_pos2, r_rot, dt)
+    let .Some(kv_zero) = w.velocity(rag.limb_id(0u64)) else { assert false; return }
+    assert kv_zero.length_sq() == 0.0f32
+    let _ = w.step(dt, 4u32)
+    let .Some(kp_after) = w.position(rag.limb_id(0u64)) else { assert false; return }
+    assert std.f32.abs(kp_after.x - r_pos2.x) < 1e-4f32
+    // Inheriting cached velocity transfers smooth momentum (+3.0 m/s in X) into dynamic mode.
     assert rag.activate_dynamic(mut w, true)
     assert rag.is_dynamic && rag.joint_count() == 9u64
-    let .Some(head_p0) = w.position(rag.limbs[3u64]) else { assert false; return }
-    rag.apply_limb_impulse(mut w, 2u64, math.Vec3.new(8.0f32, 0.0f32, 2.0f32), head_p0)
-    for _t in 0..90u64 {
-        let _ = w.step(1.0f32 / 60.0f32, 6u32)
-    }
-    let .Some(pelvis_p) = w.position(rag.limbs[0u64]) else { assert false; return }
-    let .Some(head_p1) = w.position(rag.limbs[3u64]) else { assert false; return }
-    assert pelvis_p.is_finite() && head_p1.is_finite()
-    // Ragdoll falls onto floor without exploding upward or sinking far through ground.
-    assert pelvis_p.y < head_p0.y && pelvis_p.y > -0.5f32
-    assert head_p1.sub(pelvis_p).length() < 1.6f32
-    // Zero-alloc sync back to SkeletonPose produces finite unit rotations.
-    let scratch: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
-    let synced = ragdoll_sync_zero_alloc(rag, w, skel, mut pose, mut scratch)
-    assert synced == 10u64
-    for bi in 0..10u64 {
-        assert pose.translations[bi].is_finite() && pose.rotations[bi].is_finite()
-        assert std.f32.abs(pose.rotations[bi].length() - 1.0f32) < 1e-3f32
-    }
-    // Switch back to kinematic removes joints cleanly; despawn leaves only the static floor.
+    let .Some(dv0) = w.velocity(rag.limb_id(0u64)) else { assert false; return }
+    assert std.f32.abs(dv0.x - 3.0f32) < 0.25f32
+
+    // Deactivate -> zero velocities -> re-activate with inherit_velocity=false zeroes momentum (T09, G03, G08).
     rag.deactivate_kinematic(mut w)
     assert !rag.is_dynamic && rag.joint_count() == 0u64 && w.joint_count() == 0u64
+    assert rag.activate_dynamic(mut w, false)
+    assert rag.joint_count() == 9u64 && w.joint_count() == 9u64
+    let .Some(dv_reset) = w.velocity(rag.limb_id(0u64)) else { assert false; return }
+    assert dv_reset.length_sq() == 0.0f32
+
+    let .Some(pelvis_p0) = w.position(rag.limb_id(0u64)) else { assert false; return }
+    let .Some(head_p0) = w.position(rag.limb_id(3u64)) else { assert false; return }
+    rag.apply_limb_impulse(mut w, 2u64, math.Vec3.new(6.0f32, 0.0f32, 2.0f32), head_p0)
+    rag.apply_limb_impulse(mut w, 99u64, math.Vec3.new(100.0f32, 0.0f32, 0.0f32), head_p0)
+    for _t in 0..90u64 {
+        let _ = w.step(dt, 6u32)
+    }
+    let .Some(pelvis_p) = w.position(rag.limb_id(0u64)) else { assert false; return }
+    let .Some(head_p1) = w.position(rag.limb_id(3u64)) else { assert false; return }
+    assert pelvis_p.y < pelvis_p0.y - 0.5f32 && pelvis_p.y >= -0.05f32
+    assert head_p1.sub(pelvis_p).length() < 1.6f32
+    // Verify all 9 joint anchors remain coupled within tolerance (T10).
+    for ji in 0..rag.joint_count() {
+        let .Some((ja, jb)) = w.joint_world_anchors(rag.joint_id(ji)) else { assert false; return }
+        assert ja.is_finite() && jb.is_finite() && jb.sub(ja).length() < 0.2f32
+    }
+
+    // Zero-alloc sync back to SkeletonPose + FK round-trip matches every physics body pos/rot (G02, T10).
+    let scratch: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
+    let synced = ragdoll_sync_zero_alloc(rag, w, skel, r_pos2, r_rot, mut pose, mut scratch)
+    assert synced == 10u64
+    let lm: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
+    let wm: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
+    let sm: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
+    compute_skin_matrices_into(skel, pose, mut lm, mut wm, mut sm)
+    let root_m = math.Mat4.from_rotation_translation(r_rot, r_pos2)
+    for bi in 0..10u64 {
+        assert pose.translations[bi].is_finite() && pose.rotations[bi].is_finite() && pose.trs_active[bi]
+        assert std.f32.abs(pose.rotations[bi].length() - 1.0f32) < 1e-3f32
+        let fk_p = root_m.mul(wm[bi]).w_axis.truncate()
+        let .Some(phys_p) = w.position(rag.limb_id(bi)) else { assert false; return }
+        assert fk_p.sub(phys_p).length() < 1e-2f32
+    }
+
+    // Double despawn & post-despawn safety (T09).
     let removed = rag.despawn(mut w)
-    assert removed == 10u32 && w.body_count() == 1u32
+    assert removed == 10u32 && w.body_count() == 1u32 && w.joint_count() == 0u64
+    assert !rag.is_alive(w) && rag.despawn(mut w) == 0u32 && !rag.activate_dynamic(mut w, false)
+
+    // Non-topological parent (node 0 parent = 1) + bone-local offset round-trip (G02, G06).
+    let nt_nodes: Vec<JointNode> = [
+        JointNode { parent: 1, translation: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: -1, translation: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+    ]
+    let nt_skel = Skeleton { nodes: nt_nodes, joint_nodes: [0u32, 1u32], inverse_bind_matrices: [math.Mat4.IDENTITY, math.Mat4.IDENTITY] }
+    let nt_pose = SkeletonPose.for_skeleton(nt_skel)
+    let nt_limbs: [RagdollLimbDef; 2] = [
+        RagdollLimbDef { bone_node: 0u32, shape: .Sphere { radius: 0.2f32 }, rest_pos: math.Vec3.new(0.0f32, 1.5f32, 0.0f32), local_offset: math.Vec3.new(0.0f32, 0.25f32, 0.0f32), mass: 1.0f32, restitution: 0.1f32, friction: 0.5f32 },
+        RagdollLimbDef { bone_node: 1u32, shape: .Sphere { radius: 0.2f32 }, rest_pos: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), local_offset: math.Vec3.ZERO, mass: 1.0f32, restitution: 0.1f32, friction: 0.5f32 },
+    ]
+    // Invalid self-joint filtered cleanly (G12).
+    let bad_j: [RagdollJointDef; 1] = [
+        RagdollJointDef { parent_limb: 0u32, child_limb: 0u32, kind: .BallSocket, local_anchor_parent: math.Vec3.ZERO, local_anchor_child: math.Vec3.ZERO, local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+    ]
+    let nt_rag = Ragdoll3D.spawn_from_defs(mut w, nt_limbs, bad_j, math.Vec3.new(2.0f32, 0.0f32, 0.0f32), math.Quat.IDENTITY, false)
+    assert nt_rag.configured_joint_count() == 0u64
+    nt_rag.set_kinematic_pose(mut w, nt_skel, nt_pose, math.Vec3.new(2.0f32, 0.0f32, 0.0f32), math.Quat.IDENTITY, dt)
+    let .Some(off_p) = w.position(nt_rag.limb_id(0u64)) else { assert false; return }
+    assert std.f32.abs(off_p.x - 2.0f32) < 1e-3f32 && std.f32.abs(off_p.y - 1.75f32) < 1e-3f32
+    let nt_scr: Vec<math.Mat4> = Vec.filled(2u64, math.Mat4.IDENTITY)
+    assert nt_rag.sync_to_pose_into(w, nt_skel, math.Vec3.new(2.0f32, 0.0f32, 0.0f32), math.Quat.IDENTITY, mut nt_pose, mut nt_scr) == 2u64
+    assert std.f32.abs(nt_pose.translations[0u64].y - 0.5f32) < 1e-3f32
+    let _ = nt_rag.despawn(mut w)
 }
 
 test "property: simplify_mesh_3d stays finite, bounded, and non-trapping on noisy meshes" (seed: u64, mut random: std.Tape) {
@@ -6532,28 +6810,38 @@ test "property: simplify_mesh_3d stays finite, bounded, and non-trapping on nois
     let ry = 0.2f32 + random.pick(6u64).to_f32() * 0.05f32
     let segs = 8u32 + random.pick(9u64).to_u32()
     let sides = 6u32 + random.pick(5u64).to_u32()
-    let base = gen_mesh_torus(rx, ry, segs, sides, WHITE)
-    // Perturb subset of vertices and inject one NaN vertex in rare seeds to verify resilience.
+    let is_open = random.pick(3u64) == 0u64
+    let base = if is_open {
+        make_open_grid_mesh(4u32 + random.pick(5u64).to_u32(), 4u32 + random.pick(5u64).to_u32(), rx * 2.0f32)
+    } else {
+        gen_mesh_torus(rx, ry, segs, sides, WHITE)
+    }
     for i in 0..base.vertices.len() {
         let jx = (random.pick(11u64).to_f32() - 5.0f32) * 0.008f32
         let jy = (random.pick(11u64).to_f32() - 5.0f32) * 0.008f32
         let jz = (random.pick(11u64).to_f32() - 5.0f32) * 0.008f32
         base.vertices[i].pos = base.vertices[i].pos.add(math.Vec3.new(jx, jy, jz))
     }
-    if random.pick(8u64) == 0u64 && base.vertices.len() > 0u64 {
+    let injected_nan = random.pick(8u64) == 0u64 && base.vertices.len() > 0u64
+    if injected_nan {
         base.vertices[0u64].pos = math.Vec3.new(0.0f32 / 0.0f32, 0.0f32, 0.0f32)
     }
     let ratio = 0.25f32 + random.pick(60u64).to_f32() * 0.01f32
     let orig_tris = base.indices.len() / 3u64
     let tgt = std.f32.max(orig_tris.to_f32() * ratio, 4.0f32).to_u32()
-    let max_err = match random.pick(3u64) { 0u64 => -1.0f32, 1u64 => 0.01f32, _ => 1.0f32 }
+    let max_err = match random.pick(4u64) { 0u64 => -1.0f32, 1u64 => 0.0f32, 2u64 => 0.01f32, _ => 1.0f32 }
     let out = simplify_mesh_3d(base, tgt, max_err)
     assert out.indices.len() % 3u64 == 0u64
     assert out.indices.len() / 3u64 <= orig_tris
+    if !injected_nan {
+        assert out.indices.len() > 0u64 && out.vertices.len() <= base.vertices.len()
+    }
+    let max_r = if is_open { rx * 1.6f32 + 0.5f32 } else { rx + ry + 0.5f32 }
     for i in 0..out.vertices.len() {
         let v = out.vertices[i]
         assert v.pos.is_finite() && v.normal.is_finite() && v.uv.is_finite()
-        assert v.pos.length() < (rx + ry + 4.0f32) * 2.0f32
+        assert std.f32.abs(v.normal.length() - 1.0f32) < 0.05f32
+        assert v.pos.length() <= max_r
     }
     for i in 0..out.indices.len() {
         assert out.indices[i].to_u64() < out.vertices.len()
@@ -6571,32 +6859,46 @@ test "property: Ragdoll3D and LodGroup3D stay finite with unit rotations and cle
     let ry = 1.5f32 + random.pick(15u64).to_f32() * 0.1f32
     let rz = (random.pick(21u64).to_f32() - 10.0f32) * 0.1f32
     let yaw = (random.pick(63u64).to_f32() - 31.0f32) * 0.1f32
-    let rag = Ragdoll3D.spawn_humanoid_preset(mut w, math.Vec3.new(rx, ry, rz), math.Quat.from_rotation_y(yaw), sc, true)
+    let pitch = (random.pick(21u64).to_f32() - 10.0f32) * 0.08f32
+    let r_pos = math.Vec3.new(rx, ry, rz)
+    let r_rot_u = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch))
+    let r_rot = math.Quat.from_xyzw(r_rot_u.x * 1.5f32, r_rot_u.y * 1.5f32, r_rot_u.z * 1.5f32, r_rot_u.w * 1.5f32)
+    let rag = Ragdoll3D.spawn_humanoid_preset(mut w, r_pos, r_rot, sc, true)
     assert rag.joint_count() == 9u64
-    let imp_x = (random.pick(21u64).to_f32() - 10.0f32) * 0.6f32
-    let imp_z = (random.pick(21u64).to_f32() - 10.0f32) * 0.6f32
-    if w.position(rag.limbs[2u64]) is .Some(cp) {
+    let imp_x = (random.pick(21u64).to_f32() - 10.0f32) * 0.5f32
+    let imp_z = (random.pick(21u64).to_f32() - 10.0f32) * 0.5f32
+    if w.position(rag.limb_id(2u64)) is .Some(cp) {
         rag.apply_limb_impulse(mut w, 2u64, math.Vec3.new(imp_x, 0.0f32, imp_z), cp)
     }
     let steps = 4u64 + random.pick(10u64)
     for _s in 0..steps {
         let _ = w.step(1.0f32 / 60.0f32, 5u32)
     }
+    for ji in 0..rag.joint_count() {
+        let .Some((ja, jb)) = w.joint_world_anchors(rag.joint_id(ji)) else { assert false; return }
+        assert ja.is_finite() && jb.is_finite() && jb.sub(ja).length() < 0.35f32 * sc + 0.1f32
+    }
     let scratch: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
-    let synced = rag.sync_to_pose_into(w, skel, mut pose, mut scratch)
+    let synced = rag.sync_to_pose_into(w, skel, r_pos, r_rot, mut pose, mut scratch)
     assert synced == 10u64
     for i in 0..10u64 {
         assert pose.translations[i].is_finite() && pose.rotations[i].is_finite()
+        assert pose.translations[i].length() < 50.0f32
         assert std.f32.abs(pose.rotations[i].length() - 1.0f32) < 1e-3f32
     }
     assert rag.despawn(mut w) == 10u32 && w.body_count() == 1u32 && w.joint_count() == 0u64
-    // LodGroup3D monotonic distance selection check.
+    // LodGroup3D monotonic distance selection + arbitrary hysteresis/prev_lod safety (T12).
     let cube = gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, WHITE)
     let ratios: [f32; 2] = [0.6f32, 0.3f32]
     let lg = generate_lod_chain(cube, ratios, -1.0f32)
+    lg.hysteresis = random.pick(51u64).to_f32() * 0.01f32
+    let prev = random.pick(5u64)
+    let d = 1.0f32 + random.pick(80u64).to_f32() * 0.5f32
+    let l_sel = lg.select_lod(math.Vec3.new(0.0f32, 0.0f32, d), math.Vec3.ZERO, 45.0f32, prev)
+    assert l_sel < lg.level_count()
     lg.hysteresis = 0.0f32
-    let d_near = 1.0f32 + random.pick(20u64).to_f32() * 0.2f32
-    let d_far = d_near + 5.0f32 + random.pick(60u64).to_f32()
+    let d_near = 1.0f32 + random.pick(40u64).to_f32() * 0.5f32
+    let d_far = d_near + 8.0f32 + random.pick(80u64).to_f32()
     let l_near = lg.select_lod(math.Vec3.new(0.0f32, 0.0f32, d_near), math.Vec3.ZERO, 45.0f32, 0u64)
     let l_far = lg.select_lod(math.Vec3.new(0.0f32, 0.0f32, d_far), math.Vec3.ZERO, 45.0f32, 0u64)
     assert l_near <= l_far && l_far < lg.level_count()
