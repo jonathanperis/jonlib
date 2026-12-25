@@ -486,6 +486,7 @@ pub fn TerraWorld.step_fixed(
     if !std.f64.is_finite(w.sim_time_f64) || w.sim_time_f64 < 0.0 {
         w.sim_time_f64 = 0.0
     }
+    let prev_root = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
     w.sim_time_f64 = w.sim_time_f64 + dt.to_f64()
     w.sim_time = w.sim_time_f64.to_f32()
     w.step_count = w.step_count + 1u64
@@ -708,9 +709,10 @@ pub fn TerraWorld.step_fixed(
         )
     }
 
-    // Sync kinematic walker collider, apply beacon pulse blast, and step 3D rigid-body physics on TerrainField.
-    w.physics.set_position(w.walker_body, root_world)
-    w.physics.set_velocity(w.walker_body, math.Vec3.new(w.walker_vel.x, 0.0f32, w.walker_vel.y))
+    // Sync kinematic walker collider (prev_root + vel * dt lands on root_world), apply beacon pulse blast, and step physics.
+    let walker_vel_3d = root_world.sub(prev_root).scale(1.0f32 / dt)
+    w.physics.set_position(w.walker_body, prev_root)
+    w.physics.set_velocity(w.walker_body, walker_vel_3d)
     if beacon_pulse {
         for ci in 0..6u64 {
             let cid = w.crate_ids[ci]
@@ -961,7 +963,20 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
         if w.physics.rotation(cid) is .Some(br) {
             h = hash_quat(h, br)
         }
+        if w.physics.velocity(cid) is .Some(bv) {
+            h = hash_vec3(h, bv)
+        }
+        if w.physics.angular_velocity(cid) is .Some(bw) {
+            h = hash_vec3(h, bw)
+        }
     }
+    if w.physics.position(w.walker_body) is .Some(wp) {
+        h = hash_vec3(h, wp)
+    }
+    if w.physics.velocity(w.walker_body) is .Some(wv) {
+        h = hash_vec3(h, wv)
+    }
+    h = hash_mix_u64(h, w.physics.contact_count())
     h = hash_mix_u64(h, w.dust_emitter.active_count)
     h = hash_mix_u64(h, w.dust_emitter.rng_state)
     let cm = match w.cam_mode {

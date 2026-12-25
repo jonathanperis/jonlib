@@ -329,12 +329,14 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
         let px = clamp_finite(s.phys_pos[p3], -11.5f32, 11.5f32, def_pos.x)
         let py = clamp_finite(s.phys_pos[p3 + 1u64], -6.0f32, 18.0f32, def_pos.y)
         let pz = clamp_finite(s.phys_pos[p3 + 2u64], -11.5f32, 11.5f32, def_pos.z)
-        let pq = math.Quat.from_xyzw(
+        let raw_pq = math.Quat.from_xyzw(
             clamp_finite(s.phys_rot[p4], -1.0f32, 1.0f32, 0.0f32),
             clamp_finite(s.phys_rot[p4 + 1u64], -1.0f32, 1.0f32, 0.0f32),
             clamp_finite(s.phys_rot[p4 + 2u64], -1.0f32, 1.0f32, 0.0f32),
             clamp_finite(s.phys_rot[p4 + 3u64], -1.0f32, 1.0f32, 1.0f32),
-        ).normalize_or_identity()
+        )
+        let pq_lsq = raw_pq.x * raw_pq.x + raw_pq.y * raw_pq.y + raw_pq.z * raw_pq.z + raw_pq.w * raw_pq.w
+        let pq = if std.f32.abs(pq_lsq - 1.0f32) > 1e-5f32 { raw_pq.normalize_or_identity() } else { raw_pq }
         let vx = clamp_finite(s.phys_vel[p3], -40.0f32, 40.0f32, 0.0f32)
         let vy = clamp_finite(s.phys_vel[p3 + 1u64], -40.0f32, 40.0f32, 0.0f32)
         let vz = clamp_finite(s.phys_vel[p3 + 2u64], -40.0f32, 40.0f32, 0.0f32)
@@ -346,6 +348,8 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
         w.physics.set_velocity(cid, math.Vec3.new(vx, vy, vz))
         w.physics.set_angular_velocity(cid, math.Vec3.new(ax, ay, az))
     }
+    w.physics.set_position(w.walker_body, math.Vec3.new(wx, w.body_y, wz))
+    w.physics.set_velocity(w.walker_body, math.Vec3.new(w.walker_vel.x, 0.0f32, w.walker_vel.y))
     rebuild_trails(mut w)
     w
 }

@@ -5811,6 +5811,98 @@ test "M37 PhysicsWorld3D sphere/OBB collisions, angular torque, SAP-vs-brute par
     assert !wt.is_alive(ball_id)
     assert !wt.despawn(ball_id)
     assert wt.body_count() == 1u32
+
+    // 4. M38A regressions: P01-P10, S01-S11 narrowphase, terrain, queries, and sanitization.
+    // P02/P03: small tilted box on huge static ground must not emit hovering zero-pen contacts, and overhanging beam clips cleanly.
+    let wp3 = PhysicsWorld3D.new(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), 8u64, 64u64)
+    let _ = wp3.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -50.0f32, 0.0f32), math.Vec3.new(50.0f32, 50.0f32, 50.0f32)))
+    let hover_def = Body3DDef.box_dyn(math.Vec3.new(0.0f32, 0.72f32, 0.0f32), math.Vec3.new(0.4f32, 0.4f32, 0.4f32), 1.0f32)
+    hover_def.rot = math.Quat.from_rotation_z(0.5f32)
+    let hover_id = wp3.spawn(hover_def)
+    let _ = wp3.step(1.0f32 / 60.0f32, 2u32)
+    assert wp3.contact_count() == 0u64
+    let _ = wp3.despawn(hover_id)
+    let beam_def = Body3DDef.box_dyn(math.Vec3.new(50.0f32, 0.1f32, 0.0f32), math.Vec3.new(4.0f32, 0.25f32, 0.5f32), 1.0f32)
+    let beam_id = wp3.spawn(beam_def)
+    let _ = wp3.step(1.0f32 / 60.0f32, 2u32)
+    assert wp3.contact_count() >= 1u64
+    let bcs = wp3.contacts()
+    assert bcs[0u64].point.x <= 50.01f32 && bcs[0u64].point.x >= 45.99f32
+    let _ = wp3.despawn(beam_id)
+
+    // P08: skewed OBB edge-edge collision produces finite contact & impulse response.
+    let wee = PhysicsWorld3D.new(math.Vec3.ZERO, 8u64, 32u64)
+    let ea_def = Body3DDef.box_dyn(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 0.25f32, 0.25f32), 1.0f32)
+    ea_def.rot = math.Quat.from_rotation_y(0.785398f32)
+    let eb_def = Body3DDef.box_dyn(math.Vec3.new(0.0f32, 0.42f32, 0.0f32), math.Vec3.new(1.0f32, 0.25f32, 0.25f32), 1.0f32)
+    eb_def.rot = math.Quat.from_rotation_y(-0.785398f32)
+    let ea = wee.spawn(ea_def)
+    let eb = wee.spawn(eb_def)
+    let _ = wee.step(1.0f32 / 60.0f32, 4u32)
+    assert wee.contact_count() >= 1u64
+    let .Some(pa_ee) = wee.position(ea) else { assert false; return }
+    let .Some(pb_ee) = wee.position(eb) else { assert false; return }
+    assert pa_ee.is_finite() && pb_ee.is_finite() && pb_ee.y > pa_ee.y
+
+    // P06 & P10: sphere center inside OBB + rounded-box sphere_cast corner miss/hit + inside raycast normal.
+    let wsi = PhysicsWorld3D.new(math.Vec3.ZERO, 8u64, 32u64)
+    let box_static = wsi.spawn(Body3DDef.static_box(math.Vec3.ZERO, math.Vec3.new(1.0f32, 1.0f32, 1.0f32)))
+    let inner_ball = wsi.spawn(Body3DDef.sphere(math.Vec3.new(0.1f32, 0.0f32, 0.0f32), 0.3f32, 1.0f32))
+    let _ = wsi.step(1.0f32 / 60.0f32, 4u32)
+    assert wsi.contact_count() >= 1u64
+    let .Some(ibp) = wsi.position(inner_ball) else { assert false; return }
+    assert ibp.is_finite()
+    // Corner miss for rounded box: corner is at (1,1,1), sphere radius 0.5 -> sharp box hits (1.45,1.45,1.45), rounded box misses!
+    let miss_sc = wsi.sphere_cast(math.Vec3.new(1.45f32, 5.0f32, 1.45f32), 0.5f32, math.Vec3.NEG_Y, 10.0f32, 0xFFFFFFFFu32)
+    assert !miss_sc.hit
+    let hit_sc = wsi.sphere_cast(math.Vec3.new(0.0f32, 5.0f32, 0.0f32), 0.5f32, math.Vec3.NEG_Y, 10.0f32, 0xFFFFFFFFu32)
+    assert hit_sc.hit && hit_sc.body == box_static && std.f32.abs(hit_sc.point.y - 1.0f32) < 1e-2f32
+    // Inside-shape raycasts use -dir for both sphere and OBB (P10).
+    let inside_box_ray = wsi.raycast(math.Vec3.ZERO, math.Vec3.X, 10.0f32, 0xFFFFFFFFu32)
+    assert inside_box_ray.hit && inside_box_ray.normal.x < -0.9f32
+    let _ = wsi.despawn(box_static)
+    let inside_sph_ray = wsi.raycast(math.Vec3.new(0.1f32, 0.0f32, 0.0f32), math.Vec3.X, 10.0f32, 0xFFFFFFFFu32)
+    assert inside_sph_ray.hit && inside_sph_ray.normal.x < -0.9f32
+
+    // P07: inverted query_aabb returns 0.
+    let q_inv: [Body3DId; 4] = [Body3DId.NONE; 4]
+    assert wsi.query_aabb(math.Vec3.new(2.0f32, 2.0f32, 2.0f32), math.Vec3.new(-2.0f32, -2.0f32, -2.0f32), 0xFFFFFFFFu32, mut q_inv) == 0u32
+
+    // P04/P05: sloped terrain tumbling gives non-identity rotation and finite position.
+    let slope_h: Vec<f32> = Vec.filled(81u64, 0.0f32)
+    for sz in 0..9u64 {
+        for sx in 0..9u64 {
+            slope_h[sz * 9u64 + sx] = sx.to_f32() * 0.45f32
+        }
+    }
+    let sloped = TerrainField.new(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), slope_h)
+    let wsl = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 8u64, 64u64)
+    let sbox = wsl.spawn(Body3DDef.box_dyn(math.Vec3.new(1.5f32, 3.2f32, 0.0f32), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32))
+    for _t in 0..45u64 {
+        let _ = wsl.step_on_terrain(sloped, 1.0f32 / 60.0f32, 6u32)
+    }
+    let .Some(sp_sl) = wsl.position(sbox) else { assert false; return }
+    let .Some(sr_sl) = wsl.rotation(sbox) else { assert false; return }
+    assert sp_sl.is_finite() && sp_sl.x < 1.45f32 && sr_sl.is_finite()
+    assert std.f32.abs(sr_sl.z) > 1e-2f32 || std.f32.abs(sr_sl.x) > 1e-2f32
+
+    // S04, P01 & S11: dt <= 0 no-op, NaN/Inf sanitization, and clear() preserves gen != 0 while rejecting old handle.
+    let before_zero_dt = sp_sl
+    let st_zero = wsl.step_on_terrain(sloped, 0.0f32, 6u32)
+    assert st_zero.contact_count == 0u32
+    let .Some(after_zero_dt) = wsl.position(sbox) else { assert false; return }
+    assert after_zero_dt.x == before_zero_dt.x && after_zero_dt.y == before_zero_dt.y && after_zero_dt.z == before_zero_dt.z
+    let nan32 = 0.0f32 / 0.0f32
+    wsl.set_velocity(sbox, math.Vec3.new(nan32, 0.0f32, 0.0f32))
+    wsl.apply_torque(sbox, math.Vec3.new(0.0f32, nan32, 1.0f32))
+    let _ = wsl.step(1.0f32 / 60.0f32, 4u32)
+    let .Some(san_p) = wsl.position(sbox) else { assert false; return }
+    let .Some(san_v) = wsl.velocity(sbox) else { assert false; return }
+    assert san_p.is_finite() && san_v.is_finite()
+    wsl.clear()
+    assert !wsl.is_alive(sbox) && wsl.body_count() == 0u32
+    let reborn = wsl.spawn(Body3DDef.sphere(math.Vec3.ZERO, 0.5f32, 1.0f32))
+    assert !reborn.is_none() && reborn.gen != sbox.gen && !wsl.is_alive(sbox)
 }
 
 test "property: PhysicsWorld3D step, SAP broadphase parity, and raycast stay finite and deterministic" (seed: u64, mut random: std.Tape) {
@@ -5849,10 +5941,25 @@ test "property: PhysicsWorld3D step, SAP broadphase parity, and raycast stay fin
     for i in 0..count {
         let .Some(pb) = wb.position(ib[i]) else { assert false; return }
         let .Some(ps) = ws.position(is_arr[i]) else { assert false; return }
-        assert pb.is_finite() && ps.is_finite()
+        let .Some(rb) = wb.rotation(ib[i]) else { assert false; return }
+        let .Some(rs) = ws.rotation(is_arr[i]) else { assert false; return }
+        let .Some(vb) = wb.velocity(ib[i]) else { assert false; return }
+        let .Some(vs) = ws.velocity(is_arr[i]) else { assert false; return }
+        let .Some(ab) = wb.angular_velocity(ib[i]) else { assert false; return }
+        let .Some(as_) = ws.angular_velocity(is_arr[i]) else { assert false; return }
+        assert pb.is_finite() && ps.is_finite() && rb.is_finite() && rs.is_finite()
+        assert vb.is_finite() && vs.is_finite() && ab.is_finite() && as_.is_finite()
         assert std.f32.abs(pb.x - ps.x) < 1e-4f32 && std.f32.abs(pb.y - ps.y) < 1e-4f32 && std.f32.abs(pb.z - ps.z) < 1e-4f32
+        assert std.f32.abs(rb.x - rs.x) < 1e-4f32 && std.f32.abs(rb.y - rs.y) < 1e-4f32 && std.f32.abs(rb.z - rs.z) < 1e-4f32 && std.f32.abs(rb.w - rs.w) < 1e-4f32
+        assert std.f32.abs(vb.x - vs.x) < 1e-4f32 && std.f32.abs(vb.y - vs.y) < 1e-4f32 && std.f32.abs(vb.z - vs.z) < 1e-4f32
+        assert std.f32.abs(ab.x - as_.x) < 1e-4f32 && std.f32.abs(ab.y - as_.y) < 1e-4f32 && std.f32.abs(ab.z - as_.z) < 1e-4f32
     }
     let _ = ws.step_on_terrain(flat, 1.0f32 / 60.0f32, 4u32)
+    for i in 0..count {
+        let .Some(pt) = ws.position(is_arr[i]) else { assert false; return }
+        let .Some(rt) = ws.rotation(is_arr[i]) else { assert false; return }
+        assert pt.is_finite() && rt.is_finite() && std.f32.abs(rt.length() - 1.0f32) < 1e-3f32
+    }
     let ro = math.Vec3.new((random.pick(21u64).to_f32() - 10.0f32) * 0.2f32, 5.0f32, (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32)
     let h = ws.raycast(ro, math.Vec3.NEG_Y, 20.0f32, 0xFFFFFFFFu32)
     if h.hit {

@@ -81,9 +81,13 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert sh_inst_hits >= 4u32 && mn_inst_hits >= 4u32
     assert hdr.v3_count > 1000u32 && hdr.i3_count > 3000u32
 
-    // dt == 0.0 pauses simulation cleanly with stable walker & camera state (W04/W03).
+    // dt == 0.0 pauses simulation cleanly with stable walker, camera & phys_* state (W04/W03/T04).
     let prev_wx = st.walker_x
     let prev_wz = st.walker_z
+    let prev_phys_pos = st.phys_pos
+    let prev_phys_rot = st.phys_rot
+    let prev_phys_vel = st.phys_vel
+    let prev_phys_ang = st.phys_ang
     let paused_inp = jonlib_web.WebInputPacket {
         key_mask: 4u32, key_pressed_mask: 0u32,
         mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
@@ -91,6 +95,26 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     }
     assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.step_count == 37u32 && st.walker_x == prev_wx && st.walker_z == prev_wz
+    for pi in 0..18u64 {
+        assert st.phys_pos[pi] == prev_phys_pos[pi]
+        assert st.phys_vel[pi] == prev_phys_vel[pi]
+        assert st.phys_ang[pi] == prev_phys_ang[pi]
+    }
+    for qi in 0..24u64 {
+        assert st.phys_rot[qi] == prev_phys_rot[qi]
+    }
+    for bi in 0..6u64 {
+        let p3 = bi * 3u64
+        let p4 = bi * 4u64
+        assert std.f32.abs(st.phys_pos[p3]) <= 10.25f32 && std.f32.abs(st.phys_pos[p3 + 2u64]) <= 10.25f32
+        let ql = std.f32.sqrt(
+            st.phys_rot[p4] * st.phys_rot[p4]
+                + st.phys_rot[p4 + 1u64] * st.phys_rot[p4 + 1u64]
+                + st.phys_rot[p4 + 2u64] * st.phys_rot[p4 + 2u64]
+                + st.phys_rot[p4 + 3u64] * st.phys_rot[p4 + 3u64],
+        )
+        assert std.f32.abs(ql - 1.0f32) < 1e-2f32
+    }
     let paused_v3 = hdr.v3_count
     assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert hdr.v3_count == paused_v3
@@ -100,7 +124,7 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert terra_web_frame(mut st, inp, 0.016f32, 320u32, 240u32, mut tiny_v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 0u32
     assert st.step_count == 37u32 && st.cam_mode == 1u32
 
-    // Simultaneous R+C+H resets first then toggles camera & shadows (W09).
+    // Simultaneous R+C+H resets first (including phys_*) then toggles camera & shadows (W09/T04).
     let rch_inp = jonlib_web.WebInputPacket {
         key_mask: 0u32, key_pressed_mask: 256u32 | 64u32 | 128u32,
         mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
@@ -108,8 +132,13 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     }
     assert terra_web_frame(mut st, rch_inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.step_count == 1u32 && st.cam_mode == 1u32 && st.shadows_enabled == 0u32
+    let reset_diff = 0.0f32
+    for pi in 0..18u64 {
+        reset_diff = reset_diff + std.f32.abs(st.phys_pos[pi] - prev_phys_pos[pi])
+    }
+    assert reset_diff > 1e-2f32
 
-    // NaN/Inf poisoned WebTerraState & WebInputPacket must sanitize cleanly (W02).
+    // NaN/Inf/zero-quat poisoned WebTerraState & WebInputPacket must sanitize cleanly (W02/T04).
     let nan = 0.0f32 / 0.0f32
     let inf = 1.0f32 / 0.0f32
     st.seed = 0u32
@@ -120,6 +149,14 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     st.foot_curr[0u64] = nan
     st.foot_swing_t[0u64] = nan
     st.foot_swinging[0u64] = 1u32
+    st.phys_pos[0u64] = nan
+    st.phys_pos[1u64] = inf
+    st.phys_rot[0u64] = 0.0f32
+    st.phys_rot[1u64] = 0.0f32
+    st.phys_rot[2u64] = 0.0f32
+    st.phys_rot[3u64] = 0.0f32
+    st.phys_vel[0u64] = nan
+    st.phys_ang[0u64] = inf
     let bad_inp = jonlib_web.WebInputPacket {
         key_mask: 4u32, key_pressed_mask: 0u32,
         mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
@@ -129,9 +166,14 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert terra_web_frame(mut st, bad_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.seed == 42u32 && std.f32.is_finite(st.walker_x) && std.f32.is_finite(st.walker_z)
     assert std.f32.is_finite(st.body_y) && st.foot_swinging[0u64] == 0u32 && std.f32.is_finite(st.foot_curr[0u64])
-    // Keyboard W must still drive forward (negative Z) despite poisoned gamepad axes.
+    assert std.f32.is_finite(st.phys_pos[0u64]) && std.f32.is_finite(st.phys_pos[1u64])
+    assert std.f32.abs(st.phys_rot[3u64] - 1.0f32) < 1e-3f32
+    assert st.phys_vel[0u64] == 0.0f32 && st.phys_ang[0u64] == 0.0f32
+    // Keyboard W must still drive forward (negative Z) despite poisoned gamepad axes, and physics must displace.
+    let pre_step_p1 = st.phys_pos[1u64]
     assert terra_web_frame(mut st, bad_inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.walker_z < 0.0f32 && std.f32.is_finite(st.body_y)
+    assert std.f32.is_finite(st.phys_pos[1u64]) && st.phys_pos[1u64] != pre_step_p1
 
     // Audio continuity across 1.0s boundary and mid-stream shadows_enabled toggle (W01).
     let ast = blank_state()

@@ -1,18 +1,20 @@
 namespace terra_core
 
 @budget(max_heap_allocs: 0)
-priv fn step_zero_alloc_burst_wrapper(mut w: TerraWorld) -> (bool, bool, bool) {
+priv fn step_zero_alloc_burst_wrapper(mut w: TerraWorld) -> (bool, bool, bool, bool) {
     let saw_step = false
     let saw_hit = false
+    let saw_pulse = false
     let goal0 = w.last_goal
     let moved_cell = false
-    for _i in 0..48u64 {
+    for _i in 0..96u64 {
         let ev = w.step_fixed(0.35f32, -0.92f32, 0.25f32, 1.0f32 / 60.0f32)
         if ev.footstep_planted { saw_step = true }
         if ev.ray_hit { saw_hit = true }
+        if ev.beacon_pulse { saw_pulse = true }
         if w.last_goal.x != goal0.x || w.last_goal.y != goal0.y { moved_cell = true }
     }
-    (saw_step, saw_hit, moved_cell)
+    (saw_step, saw_hit, moved_cell, saw_pulse)
 }
 
 priv fn step_terra_from_input(mut w: TerraWorld) needs { jonlib.Input, jonlib.Time } {
@@ -64,9 +66,26 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
     assert w.arm_trail.count() >= 2u64
     assert w.hud_trail.count() >= 2u64
 
-    // Confirm zero heap allocations across a nav-cell boundary crossing AND footstep dust burst.
-    let (za_step, za_hit, za_cell) = step_zero_alloc_burst_wrapper(mut w)
-    assert za_step && za_hit && za_cell
+    // Confirm zero heap allocations across nav-cell boundary crossing, footstep dust burst, and beacon pulse blast (>1.5s).
+    let crate0_before = w.physics.position(w.crate_ids[0u64]) ?? math.Vec3.ZERO
+    let (za_step, za_hit, za_cell, za_pulse) = step_zero_alloc_burst_wrapper(mut w)
+    assert za_step && za_hit && za_cell && za_pulse
+    let moved_any = false
+    for ci in 0..6u64 {
+        let .Some(cp) = w.physics.position(w.crate_ids[ci]) else { assert false; return }
+        assert cp.is_finite() && std.f32.abs(cp.x) <= 10.25f32 && std.f32.abs(cp.z) <= 10.25f32
+        if ci == 0u64 && cp.sub(crate0_before).length() > 1e-3f32 { moved_any = true }
+        if w.physics.rotation(w.crate_ids[ci]) is .Some(cr) {
+            assert cr.is_finite() && std.f32.abs(cr.length() - 1.0f32) < 1e-3f32
+        } else {
+            assert false
+        }
+    }
+    assert moved_any
+    let .Some(wbp) = w.physics.position(w.walker_body) else { assert false; return }
+    assert std.f32.abs(wbp.x - w.walker_pos.x) < 1e-3f32
+    assert std.f32.abs(wbp.y - w.body_y) < 1e-3f32
+    assert std.f32.abs(wbp.z - w.walker_pos.y) < 1e-3f32
 
     // Drive 3D spatial audio playback directly from emitted footstep & beacon events.
     provide { jonlib.Headless.Audio(48000u32) } {

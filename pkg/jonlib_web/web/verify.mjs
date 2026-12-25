@@ -276,6 +276,20 @@ if (terraPath) {
     tenv.p, tsky.p, tehdr.p,
   ) >>> 0;
   assert.equal(runTerra(), 1, "terra_web_frame failed");
+  const checkPhysFinite = (label) => {
+    const f = new Float32Array(te.memory.buffer, st.p, 200);
+    for (let i = 120; i < 198; i++) assert.ok(Number.isFinite(f[i]), `${label}: non-finite phys[${i}]=${f[i]}`);
+    for (let pi = 0; pi < 6; pi++) {
+      const px = f[120 + pi * 3], py = f[120 + pi * 3 + 1], pz = f[120 + pi * 3 + 2];
+      assert.ok(px >= -10.25 && px <= 10.25 && pz >= -10.25 && pz <= 10.25, `${label}: phys_pos[${pi}] XZ OOB (${px}, ${pz})`);
+      assert.ok(py >= -6.0 && py <= 18.0, `${label}: phys_pos[${pi}].y OOB (${py})`);
+      const qx = f[138 + pi * 4], qy = f[138 + pi * 4 + 1], qz = f[138 + pi * 4 + 2], qw = f[138 + pi * 4 + 3];
+      const qlen = Math.hypot(qx, qy, qz, qw);
+      assert.ok(Math.abs(qlen - 1.0) < 1e-2, `${label}: phys_rot[${pi}] norm=${qlen}`);
+    }
+    return Float32Array.from(f.subarray(120, 198));
+  };
+  const physAfter1 = checkPhysFinite("after1");
   const hu = new Uint32Array(te.memory.buffer, thdr.p, 16);
   const ehu = new Uint32Array(te.memory.buffer, tehdr.p, 16);
   const tv3C = hu[0], ti3C = hu[1], ttexC = hu[7];
@@ -299,8 +313,15 @@ if (terraPath) {
   assert.equal(ehu[6], 1, "expected has_skybox == 1");
   assert.equal(ehu[7], 1, "expected has_shadow == 1");
   assert.equal(ehu[8], 512, `expected shadow_map_size == 512, got ${ehu[8]}`);
-  // Test KeyC (0 -> 1 -> 2 Overview peak v3/i3), KeyH (has_shadow 1 -> 0 -> 1), and KeyR reset (B10/W03).
+  // Test KeyC (0 -> 1 -> 2 Overview peak v3/i3), KeyH (has_shadow 1 -> 0 -> 1), pause, KeyR reset, and phys_* integrity (B10/W03/T04).
   const writePressed = (mask) => { new Uint32Array(te.memory.buffer, inp.p, 8)[1] = mask; };
+  const runTerraDt = (dt) => te.terra_web_frame(
+    st.p, inp.p, dt, 640, 480,
+    tv3.p, 16384, ti3.p, 49152, td3.p, 64, tu3.p, 64,
+    tv2.p, 8192, ti2.p, 24576, td2.p, 128, ttd.p, 32, ttp.p, 262144, thdr.p,
+    tsd3.p, 32, td3x.p, 64, tinstb.p, 64, td2x.p, 128, trtd.p, 8, tpfx.p, 16,
+    tenv.p, tsky.p, tehdr.p,
+  ) >>> 0;
   writePressed(64);
   assert.equal(runTerra(), 1);
   assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 1, "expected cam_mode == 1 (Orbital)");
@@ -315,11 +336,41 @@ if (terraPath) {
   writePressed(128);
   assert.equal(runTerra(), 1);
   assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 1, "expected has_shadow == 1 after second KeyH");
+  writePressed(0);
+  const physAfterSteps = checkPhysFinite("afterSteps");
+  let physDisp = 0;
+  for (let i = 0; i < 18; i++) physDisp += Math.abs(physAfterSteps[i] - physAfter1[i]);
+  assert.ok(physDisp > 1e-3, `expected non-zero phys_pos displacement across steps, got ${physDisp}`);
+  // Pause (dt == 0.0) must leave phys_* unchanged.
+  assert.equal(runTerraDt(0.0), 1);
+  const physAfterPause = checkPhysFinite("afterPause");
+  for (let i = 0; i < physAfterSteps.length; i++) {
+    assert.equal(physAfterPause[i], physAfterSteps[i], `pause mutated phys[${i}]: ${physAfterSteps[i]} -> ${physAfterPause[i]}`);
+  }
+  // KeyR resets phys_* back near initial spawn.
   writePressed(256);
   assert.equal(runTerra(), 1);
   assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 0, "expected cam_mode == 0 after KeyR");
   assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 1, "expected has_shadow == 1 after KeyR");
+  const physAfterReset = checkPhysFinite("afterReset");
+  let resetDiff = 0;
+  for (let i = 0; i < 18; i++) resetDiff += Math.abs(physAfterReset[i] - physAfterPause[i]);
+  assert.ok(resetDiff > 1e-2, `expected KeyR to reset phys_pos, diff=${resetDiff}`);
   writePressed(0);
+  // NaN/Inf/zero-quat poisoning must recover cleanly without corrupting state (T04).
+  {
+    const pf = new Float32Array(te.memory.buffer, st.p, 200);
+    const savedPhys = Float32Array.from(pf.subarray(120, 198));
+    pf[120] = Number.NaN; pf[121] = Number.POSITIVE_INFINITY; pf[122] = Number.NEGATIVE_INFINITY;
+    pf[138] = 0; pf[139] = 0; pf[140] = 0; pf[141] = 0;
+    pf[162] = Number.NaN; pf[180] = Number.POSITIVE_INFINITY;
+    assert.equal(runTerraDt(0.0), 1);
+    const recovered = checkPhysFinite("recoveredPoison");
+    assert.ok(Math.abs(recovered[18 + 3] - 1.0) < 1e-3, `expected zero quat to recover to identity w=1, got ${recovered[21]}`);
+    assert.equal(recovered[42], 0, "expected NaN phys_vel[0] to recover to 0");
+    assert.equal(recovered[60], 0, "expected Inf phys_ang[0] to recover to 0");
+    new Float32Array(te.memory.buffer, st.p, 200).set(savedPhys, 120);
+  }
   // Test audio continuity across 1.0s boundary and mid-stream shadows_enabled toggle (W01/B10).
   let apeak = 0, amaxJump = 0, aprevL = 0, aprevR = 0, ahasPrev = false;
   for (let bi = 0; bi < 102; bi++) {
