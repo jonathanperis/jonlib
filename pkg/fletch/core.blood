@@ -207,6 +207,8 @@ pub struct RenderTextureId {
     pub width: u32
     pub height: u32
     pub texture: TextureId
+    pub depth_texture: TextureId = TextureId.NONE
+    pub hdr: bool = false
 }
 
 pub const RenderTextureId.NONE: RenderTextureId = RenderTextureId {
@@ -215,6 +217,8 @@ pub const RenderTextureId.NONE: RenderTextureId = RenderTextureId {
     width: 0u32,
     height: 0u32,
     texture: TextureId.NONE,
+    depth_texture: TextureId.NONE,
+    hdr: false,
 }
 
 pub fn RenderTextureId.is_none(rt: RenderTextureId) -> bool {
@@ -1136,6 +1140,7 @@ pub service Draw {
     fn end_scissor_mode()
     fn load_render_texture(width: u32, height: u32) -> RenderTextureId
     fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId
+    fn load_render_texture_hdr(width: u32, height: u32, samples: u32) -> RenderTextureId
     fn unload_render_texture(rt: RenderTextureId) -> bool
     fn is_render_texture_valid(rt: RenderTextureId) -> bool
     fn begin_texture_mode(rt: RenderTextureId)
@@ -1152,6 +1157,7 @@ pub service Draw {
     fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32)
     fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32)
     fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32)
+    fn draw_postfx_depth(pass: PostFxPass, color_tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32)
 }
 
 pub fn screen_width() -> u32 needs { Draw } { Draw.width() }
@@ -1171,11 +1177,14 @@ pub fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) needs { Draw } { Draw.
 pub fn end_scissor_mode() needs { Draw } { Draw.end_scissor_mode() }
 pub fn load_render_texture(width: u32, height: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture(width, height) }
 pub fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_msaa(width, height, samples) }
+pub fn load_render_texture_hdr(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_hdr(width, height, samples) }
 pub fn unload_render_texture(rt: RenderTextureId) -> bool needs { Draw } { Draw.unload_render_texture(rt) }
 pub fn is_render_texture_valid(rt: RenderTextureId) -> bool needs { Draw } { Draw.is_render_texture_valid(rt) }
 pub fn begin_texture_mode(rt: RenderTextureId) needs { Draw } { Draw.begin_texture_mode(rt) }
 pub fn end_texture_mode() needs { Draw } { Draw.end_texture_mode() }
 pub fn render_texture_color(rt: RenderTextureId) -> TextureId { rt.texture }
+pub fn render_texture_depth(rt: RenderTextureId) -> TextureId { rt.depth_texture }
+pub fn render_texture_is_hdr(rt: RenderTextureId) -> bool { rt.hdr }
 pub fn load_shader_wgsl(id: str, source: str) -> ShaderId needs { Draw } fails { ShaderError } { Draw.load_shader_wgsl(id, source)? }
 pub fn unload_shader(id: ShaderId) -> bool needs { Draw } { Draw.unload_shader(id) }
 pub fn is_shader_valid(id: ShaderId) -> bool needs { Draw } { Draw.is_shader_valid(id) }
@@ -1188,5 +1197,6 @@ pub fn draw_shader(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.dra
 pub fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_quad(id, dst, time, seed) }
 pub fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_texture(id, tex, dst, time, seed) }
 pub fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx(pass, tex, dst, time) }
+pub fn draw_postfx_depth(pass: PostFxPass, color_tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx_depth(pass, color_tex, depth_tex, dst, time) }
 pub fn begin_shader_mode(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
 pub fn end_shader_mode() needs { Draw } { Draw.flush() }

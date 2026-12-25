@@ -741,8 +741,28 @@ priv fn find_sample_tex_fn(body: str) -> Option<str> {
     .None
 }
 
-priv fn fn_def_span(body: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
-    let needle = "static float4 $fn_name("
+priv fn find_sample_depth_fn(body: str) -> Option<str> {
+    let marker = find_substr(body, "0.000244140625", 0u64) ?? return .None
+    let back = marker
+    while back > 0u64 {
+        let p = back - 1u64
+        if body[p..body.len()].starts_with("static float _sf_") {
+            let name_start = p + 13u64
+            let ne = name_start
+            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+            let slice_end = std.num.min(marker + 64u64, body.len())
+            if find_substr(body[p..slice_end], "0.628318", 0u64) is .Some(_) {
+                return .Some(body[name_start..ne].clone())
+            }
+            return .None
+        }
+        back = p
+    }
+    .None
+}
+
+priv fn fn_def_span_typed(body: str, ret_type: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
+    let needle = "static $ret_type $fn_name("
     let start = find_substr(body, needle, 0u64) ?? return .None
     let lp = start + needle.len() - 1u64
     let rp = find_substr(body, ")", lp) ?? return .None
@@ -756,6 +776,36 @@ priv fn fn_def_span(body: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
         p = p + 1u64
     }
     .Some((start, lp, rp, p))
+}
+
+priv fn fn_def_span(body: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
+    fn_def_span_typed(body, "float4", fn_name)
+}
+
+priv fn replace_depth_fn_def(body: str, depth_fn: str, new_fn_decl: str) -> str {
+    let .Some((start, _lp, _rp, end_p)) = fn_def_span_typed(body, "float", depth_fn) else { return body.clone() }
+    let out = body[0u64..start].clone()
+    out.push(new_fn_decl)
+    out.push(body[end_p..body.len()])
+    out
+}
+
+/// Widens `pkg/shader`'s fragment output clamp from `[0, 1]` to `[0, 65504]` RGB so HDR `RGBA16F` targets preserve highlights > 1.0.
+pub fn widen_msl_hdr_clamp(msl: str) -> str {
+    let needle = "float4(0.0f), float4(1.0f));"
+    let repl = "float4(0.0f), float4(65504.0f, 65504.0f, 65504.0f, 1.0f));"
+    let out = ""
+    let pos: u64 = 0u64
+    while pos < msl.len() {
+        let .Some(hit) = find_substr(msl, needle, pos) else {
+            out.push(msl[pos..msl.len()])
+            break
+        }
+        out.push(msl[pos..hit])
+        out.push(repl)
+        pos = hit + needle.len()
+    }
+    out
 }
 
 priv fn first_param_name(params_text: str) -> str {
@@ -884,18 +934,8 @@ priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra
     out
 }
 
-/// Rewrites `pkg/shader` emitted MSL 3.x to bind a sampled source texture at `texture(0)`/`sampler(0)`.
-pub fn rewrite_msl_with_texture(msl: str) -> str {
-    let parts = extract_msl_parts(msl)
-    let .Some(tex_fn) = find_sample_tex_fn(parts.body) else { return msl.clone() }
-    let .Some((_st, lp, rp, _ep)) = fn_def_span(parts.body, tex_fn) else { return msl.clone() }
-    let arg_name = first_param_name(parts.body[lp + 1u64..rp])
-    let msl_stub = "static inline float4 $tex_fn(float2 $arg_name) { return _src_tex.sample(_src_samp, clamp($arg_name, float2(0.0f), float2(1.0f))); }"
-    let body = replace_sample_tex_def(parts.body, tex_fn, msl_stub)
-
-    // Find every `_sf_*` function calling `sample_tex` directly or transitively.
-    let defs = find_sf_defs(body)
-    let need: Vec<str> = [tex_fn.clone()]
+priv fn collect_callers(body: str, defs: [(str, u64, u64, u64)], seed_fn: str) -> Vec<str> {
+    let need: Vec<str> = [seed_fn.clone()]
     let changed = true
     while changed {
         changed = false
@@ -912,17 +952,70 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
             }
         }
     }
+    need
+}
 
-    // Splice updated body + thread `_src_tex, _src_samp` through calls and declarations.
+/// Rewrites `pkg/shader` emitted MSL 3.x to bind `sample_tex` (`texture(0)`) and/or
+/// `sample_depth` (`texture(1)` as `depth2d<float>`), and widens RGB output clamp for HDR targets.
+pub fn rewrite_msl_with_texture(msl: str) -> str {
+    let parts = extract_msl_parts(msl)
+    let tex_fn_opt = find_sample_tex_fn(parts.body)
+    let depth_fn_opt = find_sample_depth_fn(parts.body)
+    if tex_fn_opt.is_none() && depth_fn_opt.is_none() {
+        return widen_msl_hdr_clamp(msl)
+    }
+    let body = parts.body.clone()
+    let has_tex = false
+    let has_depth = false
+    let tex_fn = ""
+    let depth_fn = ""
+    if tex_fn_opt is .Some(tfn) {
+        if fn_def_span(body, tfn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(body[lp + 1u64..rp])
+            let msl_stub = "static inline float4 $tfn(float2 $arg_name) { return _src_tex.sample(_src_samp, clamp($arg_name, float2(0.0f), float2(1.0f))); }"
+            body = replace_sample_tex_def(body, tfn, msl_stub)
+            tex_fn = tfn
+            has_tex = true
+        }
+    }
+    if depth_fn_opt is .Some(dfn) {
+        if fn_def_span_typed(body, "float", dfn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(body[lp + 1u64..rp])
+            let msl_stub = "static inline float $dfn(float2 $arg_name) { return _depth_tex.sample(_depth_samp, clamp($arg_name, float2(0.0f), float2(1.0f))); }"
+            body = replace_depth_fn_def(body, dfn, msl_stub)
+            depth_fn = dfn
+            has_depth = true
+        }
+    }
+    if !has_tex && !has_depth {
+        return widen_msl_hdr_clamp(msl)
+    }
+
     let body_start = match find_substr(msl, parts.body, 0u64) {
         .Some(k) => k,
-        .None => return msl.clone(),
+        .None => return widen_msl_hdr_clamp(msl),
     }
     let body_end = body_start + parts.body.len()
-    let updated_body = rewrite_msl_fn_args(body, need, "texture2d<float> _src_tex, sampler _src_samp", "_src_tex, _src_samp", 0u32)
+    let updated_body = body
+    let entry_extra_sig = ""
+    let entry_extra_call = ""
+    if has_tex {
+        let defs_t = find_sf_defs(updated_body)
+        let need_t = collect_callers(updated_body, defs_t, tex_fn)
+        updated_body = rewrite_msl_fn_args(updated_body, need_t, "texture2d<float> _src_tex, sampler _src_samp", "_src_tex, _src_samp", 0u32)
+        entry_extra_sig.push(", texture2d<float> _src_tex [[texture(0)]], sampler _src_samp [[sampler(0)]]")
+        entry_extra_call.push("_src_tex, _src_samp")
+    }
+    if has_depth {
+        let defs_d = find_sf_defs(updated_body)
+        let need_d = collect_callers(updated_body, defs_d, depth_fn)
+        updated_body = rewrite_msl_fn_args(updated_body, need_d, "depth2d<float> _depth_tex, sampler _depth_samp", "_depth_tex, _depth_samp", 0u32)
+        entry_extra_sig.push(", depth2d<float> _depth_tex [[texture(1)]], sampler _depth_samp [[sampler(1)]]")
+        if entry_extra_call.len() > 0u64 { entry_extra_call.push(", ") }
+        entry_extra_call.push("_depth_tex, _depth_samp")
+    }
     let tail = msl[body_end..msl.len()].clone()
 
-    // Add texture/sampler params to `shader_fs` and `shader_fs_pm`, plus pass them into the entry call.
     let out_tail = ""
     let tp: u64 = 0u64
     let entry_targets: Vec<str> = [parts.entry_call.clone()]
@@ -958,17 +1051,17 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
             fe = fe + 1u64
         }
         out_tail.push(tail[pos..sig_rp])
-        out_tail.push(", texture2d<float> _src_tex [[texture(0)]], sampler _src_samp [[sampler(0)]]")
+        out_tail.push(entry_extra_sig)
         out_tail.push(tail[sig_rp..fn_ob])
         let fs_body = tail[fn_ob..fe].clone()
-        out_tail.push(rewrite_msl_fn_args(fs_body, entry_targets, "_src_tex, _src_samp", "_src_tex, _src_samp", 0u32))
+        out_tail.push(rewrite_msl_fn_args(fs_body, entry_targets, entry_extra_call, entry_extra_call, 0u32))
         tp = fe
     }
 
     let result = msl[0u64..body_start].clone()
     result.push(updated_body)
     result.push(out_tail)
-    result
+    widen_msl_hdr_clamp(result)
 }
 
 /// Transpiles `pkg/shader` emitted MSL 3.x into Vulkan GLSL 450 fragment source.
@@ -985,7 +1078,18 @@ pub fn transpile_msl_to_glsl450(msl: str) -> str {
                 tex_fn,
                 "static float4 $tex_fn(float2 $arg_name) { return texture(_src_tex, clamp($arg_name, float2(0.0f), float2(1.0f))); }",
             )
-            tex_decl = "layout(set=0, binding=2) uniform sampler2D _src_tex;\n"
+            tex_decl.push("layout(set=0, binding=2) uniform sampler2D _src_tex;\n")
+        }
+    }
+    if find_sample_depth_fn(raw_body) is .Some(depth_fn) {
+        if fn_def_span_typed(raw_body, "float", depth_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_depth_fn_def(
+                raw_body,
+                depth_fn,
+                "static float $depth_fn(float2 $arg_name) { return texture(_depth_tex, clamp($arg_name, float2(0.0f), float2(1.0f))).r; }",
+            )
+            tex_decl.push("layout(set=0, binding=3) uniform sampler2D _depth_tex;\n")
         }
     }
     let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, false)), false)
@@ -1005,7 +1109,7 @@ pub fn transpile_msl_to_glsl450(msl: str) -> str {
     out.push(body)
     out.push("\nlayout(location=0) out vec4 o_col;\nvoid main() {\n")
     out.push(budget_init)
-    out.push("  o_col = clamp(${parts.entry_call}($call_args), vec4(0.0), vec4(1.0));\n}\n")
+    out.push("  o_col = clamp(${parts.entry_call}($call_args), vec4(0.0), vec4(65504.0, 65504.0, 65504.0, 1.0));\n}\n")
     out
 }
 
@@ -1023,7 +1127,18 @@ pub fn transpile_msl_to_hlsl50(msl: str) -> str {
                 tex_fn,
                 "static float4 $tex_fn(float2 $arg_name) { return _src_tex.Sample(_src_samp, saturate($arg_name)); }",
             )
-            tex_decl = "Texture2D _src_tex : register(t0);\nSamplerState _src_samp : register(s0);\n"
+            tex_decl.push("Texture2D _src_tex : register(t0);\nSamplerState _src_samp : register(s0);\n")
+        }
+    }
+    if find_sample_depth_fn(raw_body) is .Some(depth_fn) {
+        if fn_def_span_typed(raw_body, "float", depth_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_depth_fn_def(
+                raw_body,
+                depth_fn,
+                "static float $depth_fn(float2 $arg_name) { return _depth_tex.Sample(_depth_samp, saturate($arg_name)).r; }",
+            )
+            tex_decl.push("Texture2D<float> _depth_tex : register(t1);\nSamplerState _depth_samp : register(s1);\n")
         }
     }
     let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, true)), true)
@@ -1045,6 +1160,6 @@ pub fn transpile_msl_to_hlsl50(msl: str) -> str {
     out.push("  return float4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n\n")
     out.push("float4 ps_main(float4 pos : SV_Position) : SV_TARGET {\n")
     out.push(budget_init)
-    out.push("  return clamp(${parts.entry_call}($call_args), ((float4)(0.0)), ((float4)(1.0)));\n}\n")
+    out.push("  return clamp(${parts.entry_call}($call_args), ((float4)(0.0)), float4(65504.0, 65504.0, 65504.0, 1.0));\n}\n")
     out
 }

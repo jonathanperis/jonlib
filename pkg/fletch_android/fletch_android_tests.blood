@@ -555,3 +555,20 @@ test "M55 retained GpuMeshId lifecycle, parity, and stale-handle safety on Andro
         assert sp.r > 40u8 || sp.g > 40u8 || sp.b > 40u8
     }
 }
+
+@target(os: "linux")
+test "M56 Android HDR RGBA16F and readable Depth32F lifecycle" {
+    provide { AndroidSys, fletch_android.Offscreen(64u32, 48u32) } {
+        let rt = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        assert !rt.is_none() && fletch.render_texture_is_hdr(rt) && !fletch.render_texture_depth(rt).is_none()
+        fletch.begin_texture_mode(rt)
+        fletch.clear_background(fletch.Rgba.rgb(20u8, 30u8, 60u8))
+        fletch.end_texture_mode()
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.volumetric_mist(1.5f32, 0.2f32, 0.5f32, 2.0f32, fletch.SKYBLUE), fletch.render_texture_color(rt), fletch.render_texture_depth(rt), dst, 0.0f32)
+        fletch.draw_postfx(fletch.PostFxPass.agx(1.0f32, 1.0f32, 2.2f32, 1.0f32), fletch.render_texture_color(rt), dst, 0.0f32)
+        assert !fletch_android.OffscreenControl.last_frame_failed()
+        assert fletch.unload_render_texture(rt)
+    }
+}

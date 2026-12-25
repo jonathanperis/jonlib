@@ -125,7 +125,7 @@ static const char *const kFletchMetalShaderSource =
     "    float2 ndc;\n"
     "};\n"
     "\n"
-    "static inline float3 fletch_eval_sky_rgb(float3 dir, constant FletchEnvShadowUniforms &env) {\n"
+    "static inline float3 fletch_eval_sky_rgb(float3 dir, constant FletchEnvShadowUniforms &env, float max_rgb) {\n"
     "    float dl = length(dir);\n"
     "    float3 d = (dl > 1e-8f) ? (dir / dl) : float3(0.0f);\n"
     "    float up = clamp(d.y, 0.0f, 1.0f);\n"
@@ -142,7 +142,7 @@ static const char *const kFletchMetalShaderSource =
     "        float g32 = g8 * g8 * g8 * g8;\n"
     "        col += float3(1.0f, 0.96f, 0.85f) * (g32 * sun_glow);\n"
     "    }\n"
-    "    return clamp(col, 0.0f, 1.0f);\n"
+    "    return clamp(col, 0.0f, max_rgb);\n"
     "}\n"
     "\n"
     "static inline float3 fletch_eval_light(\n"
@@ -304,7 +304,8 @@ static const char *const kFletchMetalShaderSource =
     "        other += u.mat_emissive.xyz * u.mat_pbr.w;\n"
     "        if (env.shadow_params.x < 0.5f) {\n"
     "            float3 sum = other + dir0;\n"
-    "            out.other = (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) ? sum : clamp(sum, 0.0f, 1.0f);\n"
+    "            float v_max = (u.l3_cone.w > 0.5f) ? 65504.0f : 1.0f;\n"
+    "            out.other = (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) ? sum : clamp(sum, 0.0f, v_max);\n"
     "            out.dir0 = float3(0.0f);\n"
     "        } else {\n"
     "            out.other = other;\n"
@@ -391,6 +392,7 @@ static const char *const kFletchMetalShaderSource =
     "            }\n"
     "        }\n"
     "    }\n"
+    "    float max_rgb = (u.l3_cone.w > 0.5f) ? 65504.0f : 1.0f;\n"
     "    int pbr_flags = int(u.camera_pos.w + 0.5f);\n"
     "    if (pbr_flags != 0) {\n"
     "        float4 alb = tex.sample(s, in.uv);\n"
@@ -453,9 +455,9 @@ static const char *const kFletchMetalShaderSource =
     "        lit += fletch_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
     "        lit += fletch_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
     "        if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
-    "            float3 hemi = fletch_eval_sky_rgb(nn, env);\n"
+    "            float3 hemi = fletch_eval_sky_rgb(nn, env, max_rgb);\n"
     "            float3 refl = nn * (2.0f * dot(nn, vdir)) - vdir;\n"
-    "            float3 env_s = fletch_eval_sky_rgb(refl, env);\n"
+    "            float3 env_s = fletch_eval_sky_rgb(refl, env, max_rgb);\n"
     "            float sw = (0.25f + 0.75f * eff_metal) * sm;\n"
     "            lit += (base_rgb * hemi * 0.5f * ao + env_s * sw) * env.sky_horizon.w;\n"
     "        }\n"
@@ -464,7 +466,7 @@ static const char *const kFletchMetalShaderSource =
     "            em *= em_tex.sample(s_em, in.uv).xyz;\n"
     "        }\n"
     "        lit += em;\n"
-    "        float4 out_pbr = float4(clamp(lit, 0.0f, 1.0f), clamp(in.alpha * alb.w, 0.0f, 1.0f));\n"
+    "        float4 out_pbr = float4(clamp(lit, 0.0f, max_rgb), clamp(in.alpha * alb.w, 0.0f, 1.0f));\n"
     "        if (out_pbr.a <= 0.0f) discard_fragment();\n"
     "        return out_pbr;\n"
     "    }\n"
@@ -472,18 +474,18 @@ static const char *const kFletchMetalShaderSource =
     "    if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
     "        float nlen = length(in.wnrm);\n"
     "        float3 wn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
-    "        float3 hemi = fletch_eval_sky_rgb(wn, env);\n"
+    "        float3 hemi = fletch_eval_sky_rgb(wn, env, max_rgb);\n"
     "        float3 vd = u.camera_pos.xyz - in.wpos;\n"
     "        float vl = length(vd);\n"
     "        float3 vdir = (vl > 1e-8f) ? (vd / vl) : float3(0.0f, 0.0f, 1.0f);\n"
     "        float3 refl = wn * (2.0f * dot(wn, vdir)) - vdir;\n"
-    "        float3 env_s = fletch_eval_sky_rgb(refl, env);\n"
+    "        float3 env_s = fletch_eval_sky_rgb(refl, env, max_rgb);\n"
     "        float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
     "        float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
     "        float spec_w = (0.25f + 0.75f * metal) * smooth;\n"
     "        lit += (in.base_rgb * hemi * 0.5f + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
-    "    float4 out_col = tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "    float4 out_col = tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, max_rgb), in.alpha);\n"
     "    if (out_col.a <= 0.0f) discard_fragment();\n"
     "    return out_col;\n"
     "}\n"
@@ -550,7 +552,8 @@ static const char *const kFletchMetalShaderSource =
     "    float4 far_h = inv_vp * float4(in.ndc.x, in.ndc.y, 1.0f, 1.0f);\n"
     "    float3 far_p = (abs(far_h.w) > 1e-6f) ? (far_h.xyz / far_h.w) : float3(0.0f, 1.0f, 0.0f);\n"
     "    float3 dir = far_p - su.cam_pos.xyz;\n"
-    "    return float4(fletch_eval_sky_rgb(dir, env), 1.0f);\n"
+    "    float sky_max = (su.cam_pos.w > 1.5f) ? 65504.0f : 1.0f;\n"
+    "    return float4(fletch_eval_sky_rgb(dir, env, sky_max), 1.0f);\n"
     "}\n";
 
 static int32_t map_mac_keycode(unsigned short keycode) {
@@ -634,7 +637,7 @@ typedef struct FletchTexSlot {
     uint8_t filter; // 0=Point, 1=Bilinear
     uint8_t wrap;   // 0=Clamp, 1=Repeat
     uint8_t rt_owned;
-    uint8_t pad1;
+    uint8_t is_depth;
 } FletchTexSlot;
 
 typedef struct FletchMeshSlot {
@@ -653,6 +656,12 @@ typedef struct FletchRtSlot {
     uint32_t msaaSamples;
     uint32_t tex_slot;
     uint32_t tex_gen;
+    uint32_t depth_tex_slot;
+    uint32_t depth_tex_gen;
+    uint8_t hdr;
+    uint8_t pad_rt0;
+    uint8_t pad_rt1;
+    uint8_t pad_rt2;
     uint32_t gen;
     uint32_t alive;
     uint32_t width;
@@ -663,8 +672,9 @@ typedef struct FletchRtSlot {
 } FletchRtSlot;
 
 typedef struct FletchShaderSlot {
-    __strong id<MTLRenderPipelineState> pso[2][4];
+    __strong id<MTLRenderPipelineState> pso[3][4];
     __strong id<MTLRenderPipelineState> psoMsaa[4];
+    __strong id<MTLRenderPipelineState> psoMsaaHdr[4];
     uint32_t gen;
     uint32_t alive;
 } FletchShaderSlot;
@@ -673,16 +683,20 @@ typedef struct FletchShaderSlot {
 @public
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLRenderPipelineState> pipeline2d[2][4];
-    id<MTLRenderPipelineState> pipeline3d[2][4];
-    id<MTLRenderPipelineState> pipeline3dInst[2][4];
+    id<MTLRenderPipelineState> pipeline2d[3][4];
+    id<MTLRenderPipelineState> pipeline3d[3][4];
+    id<MTLRenderPipelineState> pipeline3dInst[3][4];
     id<MTLRenderPipelineState> pipeline2dMsaa[4];
     id<MTLRenderPipelineState> pipeline3dMsaa[4];
     id<MTLRenderPipelineState> pipeline3dInstMsaa[4];
+    id<MTLRenderPipelineState> pipeline2dMsaaHdr[4];
+    id<MTLRenderPipelineState> pipeline3dMsaaHdr[4];
+    id<MTLRenderPipelineState> pipeline3dInstMsaaHdr[4];
     id<MTLRenderPipelineState> pipelineShadow;
     id<MTLRenderPipelineState> pipelineShadowInst;
-    id<MTLRenderPipelineState> pipelineSkybox[2];
+    id<MTLRenderPipelineState> pipelineSkybox[3];
     id<MTLRenderPipelineState> pipelineSkyboxMsaa;
+    id<MTLRenderPipelineState> pipelineSkyboxMsaaHdr;
     id<MTLSamplerState> samplers[6];
     id<MTLDepthStencilState> depthState2d;
     id<MTLDepthStencilState> depthState3d;
@@ -886,13 +900,14 @@ typedef struct FletchShaderSlot {
     rtFree = NULL;
     if (shaderSlots != NULL) {
         for (size_t i = 0; i < shaderLen; i++) {
-            for (int f = 0; f < 2; f++) {
+            for (int f = 0; f < 3; f++) {
                 for (int b = 0; b < 4; b++) {
                     shaderSlots[i].pso[f][b] = nil;
                 }
             }
             for (int b = 0; b < 4; b++) {
                 shaderSlots[i].psoMsaa[b] = nil;
+                shaderSlots[i].psoMsaaHdr[b] = nil;
             }
         }
         free(shaderSlots);
@@ -1137,8 +1152,8 @@ static BOOL init_metal_common(FletchMacCtx *ctx, MTLPixelFormat colorFormat) {
         return NO;
     }
 
-    MTLPixelFormat fmts[2] = { colorFormat, MTLPixelFormatRGBA8Unorm };
-    for (int f = 0; f < 2; f++) {
+    MTLPixelFormat fmts[3] = { colorFormat, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float };
+    for (int f = 0; f < 3; f++) {
         for (uint32_t b = 0u; b < 4u; b++) {
             MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
             desc.vertexFunction = vs;
@@ -1189,6 +1204,8 @@ static BOOL init_metal_common(FletchMacCtx *ctx, MTLPixelFormat colorFormat) {
             d2.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             configure_blend(d2.colorAttachments[0], b);
             ctx->pipeline2dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d2 error:&err];
+            d2.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            ctx->pipeline2dMsaaHdr[b] = [dev newRenderPipelineStateWithDescriptor:d2 error:&err];
 
             MTLRenderPipelineDescriptor *d3 = [[MTLRenderPipelineDescriptor alloc] init];
             d3.rasterSampleCount = 4;
@@ -1198,6 +1215,8 @@ static BOOL init_metal_common(FletchMacCtx *ctx, MTLPixelFormat colorFormat) {
             d3.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             configure_blend(d3.colorAttachments[0], b);
             ctx->pipeline3dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3 error:&err];
+            d3.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            ctx->pipeline3dMsaaHdr[b] = [dev newRenderPipelineStateWithDescriptor:d3 error:&err];
 
             MTLRenderPipelineDescriptor *d3i = [[MTLRenderPipelineDescriptor alloc] init];
             d3i.rasterSampleCount = 4;
@@ -1207,6 +1226,8 @@ static BOOL init_metal_common(FletchMacCtx *ctx, MTLPixelFormat colorFormat) {
             d3i.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             configure_blend(d3i.colorAttachments[0], b);
             ctx->pipeline3dInstMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3i error:&err];
+            d3i.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            ctx->pipeline3dInstMsaaHdr[b] = [dev newRenderPipelineStateWithDescriptor:d3i error:&err];
         }
         MTLRenderPipelineDescriptor *ds = [[MTLRenderPipelineDescriptor alloc] init];
         ds.rasterSampleCount = 4;
@@ -1215,6 +1236,8 @@ static BOOL init_metal_common(FletchMacCtx *ctx, MTLPixelFormat colorFormat) {
         ds.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         ds.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
         ctx->pipelineSkyboxMsaa = [dev newRenderPipelineStateWithDescriptor:ds error:&err];
+        ds.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+        ctx->pipelineSkyboxMsaaHdr = [dev newRenderPipelineStateWithDescriptor:ds error:&err];
     }
 
     MTLRenderPipelineDescriptor *shd = [[MTLRenderPipelineDescriptor alloc] init];
@@ -1418,7 +1441,20 @@ static id<MTLTexture> ensure_depth_texture(FletchMacCtx *ctx, id<MTLTexture> tar
     return ctx->depthTex;
 }
 
+static BOOL active_is_hdr(FletchMacCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            return ctx->rtSlots[rti].hdr != 0u;
+        }
+    }
+    return NO;
+}
+
 static uint32_t active_format_index(FletchMacCtx *ctx) {
+    if (active_is_hdr(ctx)) {
+        return 2u;
+    }
     if (ctx->rtDepth > 0 || ctx->offscreen) {
         return 1u;
     }
@@ -1489,7 +1525,9 @@ static BOOL is_active_rt_tex_slot(FletchMacCtx *ctx, uint32_t slot, uint32_t gen
     if (gen == 0u || ctx->rtDepth <= 0) return NO;
     int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
     if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
-        return (ctx->rtSlots[rti].tex_slot == slot && ctx->rtSlots[rti].tex_gen == gen) ? YES : NO;
+        FletchRtSlot *rt = &ctx->rtSlots[rti];
+        if (rt->tex_slot == slot && rt->tex_gen == gen) return YES;
+        if (rt->depth_tex_slot == slot && rt->depth_tex_gen == gen) return YES;
     }
     return NO;
 }
@@ -1720,12 +1758,24 @@ void fletch_mac_destroy(uint64_t handle) {
         }
         ctx->depthState2d = nil;
         ctx->depthState3d = nil;
-        for (int f = 0; f < 2; f++) {
+        for (int f = 0; f < 3; f++) {
             for (int b = 0; b < 4; b++) {
                 ctx->pipeline2d[f][b] = nil;
                 ctx->pipeline3d[f][b] = nil;
+                ctx->pipeline3dInst[f][b] = nil;
             }
+            ctx->pipelineSkybox[f] = nil;
         }
+        for (int b = 0; b < 4; b++) {
+            ctx->pipeline2dMsaa[b] = nil;
+            ctx->pipeline3dMsaa[b] = nil;
+            ctx->pipeline3dInstMsaa[b] = nil;
+            ctx->pipeline2dMsaaHdr[b] = nil;
+            ctx->pipeline3dMsaaHdr[b] = nil;
+            ctx->pipeline3dInstMsaaHdr[b] = nil;
+        }
+        ctx->pipelineSkyboxMsaa = nil;
+        ctx->pipelineSkyboxMsaaHdr = nil;
         for (int i = 0; i < 4; i++) {
             ctx->samplers[i] = nil;
         }
@@ -1889,6 +1939,8 @@ static uint64_t alloc_tex_slot(FletchMacCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].height = h;
         ctx->texSlots[slot].filter = 0u;
         ctx->texSlots[slot].wrap = 0u;
+        ctx->texSlots[slot].rt_owned = 0u;
+        ctx->texSlots[slot].is_depth = 0u;
     } else {
         if (ctx->texLen >= ctx->texCap) {
             size_t newCap = ctx->texCap * 2u;
@@ -1904,6 +1956,8 @@ static uint64_t alloc_tex_slot(FletchMacCtx *ctx, id<MTLTexture> tex, uint32_t w
                 next[i].height = ctx->texSlots[i].height;
                 next[i].filter = ctx->texSlots[i].filter;
                 next[i].wrap = ctx->texSlots[i].wrap;
+                next[i].rt_owned = ctx->texSlots[i].rt_owned;
+                next[i].is_depth = ctx->texSlots[i].is_depth;
                 ctx->texSlots[i].tex = nil;
             }
             free(ctx->texSlots);
@@ -1919,6 +1973,8 @@ static uint64_t alloc_tex_slot(FletchMacCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].height = h;
         ctx->texSlots[slot].filter = 0u;
         ctx->texSlots[slot].wrap = 0u;
+        ctx->texSlots[slot].rt_owned = 0u;
+        ctx->texSlots[slot].is_depth = 0u;
     }
     return ((uint64_t)gen << 32) | (uint64_t)slot;
 }
@@ -2078,7 +2134,7 @@ void fletch_mac_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uin
     FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
     if ((size_t)slot >= ctx->texLen) return;
     FletchTexSlot *s = &ctx->texSlots[slot];
-    if (!s->alive || s->gen != gen) return;
+    if (!s->alive || s->gen != gen || s->is_depth) return;
     s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
 }
 
@@ -2154,16 +2210,23 @@ void fletch_mac_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint3
 static int32_t tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t gen, int32_t allow_rt_owned);
 
 uint64_t fletch_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
-    return fletch_mac_rt_create_msaa(handle, w, h, 1u);
+    return fletch_mac_rt_create_ex(handle, w, h, 1u, 0);
 }
 
 uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
+    return fletch_mac_rt_create_ex(handle, w, h, samples, 0);
+}
+
+uint64_t fletch_mac_rt_create_ex(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples, int32_t hdr) {
     if (handle == 0u || w == 0u || h == 0u) return 0u;
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
-        uint32_t msaa = (samples >= 2u && [ctx->device supportsTextureSampleCount:4] && ctx->pipeline2dMsaa[0] != nil) ? 4u : 1u;
+        BOOL useHdr = (hdr != 0);
+        MTLPixelFormat colorFmt = useHdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm;
+        id<MTLRenderPipelineState> msaaProbe = useHdr ? ctx->pipeline2dMsaaHdr[0] : ctx->pipeline2dMsaa[0];
+        uint32_t msaa = (samples >= 2u && [ctx->device supportsTextureSampleCount:4] && msaaProbe != nil) ? 4u : 1u;
         MTLTextureDescriptor *td =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:colorFmt
                                                              width:w
                                                             height:h
                                                          mipmapped:NO];
@@ -2178,7 +2241,7 @@ uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
                                                             height:h
                                                          mipmapped:NO];
         dd.storageMode = MTLStorageModePrivate;
-        dd.usage = MTLTextureUsageRenderTarget;
+        dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         id<MTLTexture> depthTex = [ctx->device newTextureWithDescriptor:dd];
         if (depthTex == nil) return 0u;
 
@@ -2186,7 +2249,7 @@ uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
         id<MTLTexture> msaaDepth = nil;
         if (msaa > 1u) {
             MTLTextureDescriptor *mc =
-                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:colorFmt
                                                                  width:w
                                                                 height:h
                                                              mipmapped:NO];
@@ -2218,6 +2281,18 @@ uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
         uint32_t ts = (uint32_t)(packedTex & 0xFFFFFFFFu);
         uint32_t tg = (uint32_t)(packedTex >> 32);
         ctx->texSlots[ts].rt_owned = 1u;
+        if (useHdr) ctx->texSlots[ts].filter = 1u;
+
+        uint64_t packedDepth = alloc_tex_slot(ctx, depthTex, w, h);
+        if (packedDepth == 0u) {
+            (void)tex_destroy_internal(handle, ts, tg, 1);
+            return 0u;
+        }
+        uint32_t ds = (uint32_t)(packedDepth & 0xFFFFFFFFu);
+        uint32_t dg = (uint32_t)(packedDepth >> 32);
+        ctx->texSlots[ds].rt_owned = 1u;
+        ctx->texSlots[ds].is_depth = 1u;
+        ctx->texSlots[ds].filter = 0u;
 
         uint32_t rtSlot = 0u;
         uint32_t rtGen = 1u;
@@ -2231,6 +2306,7 @@ uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
                 FletchRtSlot *next = calloc(newCap, sizeof(FletchRtSlot));
                 if (next == NULL) {
                     (void)tex_destroy_internal(handle, ts, tg, 1);
+                    (void)tex_destroy_internal(handle, ds, dg, 1);
                     return 0u;
                 }
                 for (size_t i = 0; i < ctx->rtCap; i++) {
@@ -2253,6 +2329,9 @@ uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
         ctx->rtSlots[rtSlot].msaaSamples = msaa;
         ctx->rtSlots[rtSlot].tex_slot = ts;
         ctx->rtSlots[rtSlot].tex_gen = tg;
+        ctx->rtSlots[rtSlot].depth_tex_slot = ds;
+        ctx->rtSlots[rtSlot].depth_tex_gen = dg;
+        ctx->rtSlots[rtSlot].hdr = useHdr ? 1u : 0u;
         ctx->rtSlots[rtSlot].gen = rtGen;
         ctx->rtSlots[rtSlot].alive = 1u;
         ctx->rtSlots[rtSlot].width = w;
@@ -2271,6 +2350,15 @@ uint64_t fletch_mac_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt
     FletchRtSlot *rt = &ctx->rtSlots[rt_slot];
     if (!rt->alive || rt->gen != rt_gen) return 0u;
     return ((uint64_t)rt->tex_gen << 32) | (uint64_t)rt->tex_slot;
+}
+
+uint64_t fletch_mac_rt_depth_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+    if (handle == 0u || rt_gen == 0u) return 0u;
+    FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)rt_slot >= ctx->rtLen) return 0u;
+    FletchRtSlot *rt = &ctx->rtSlots[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0u;
+    return ((uint64_t)rt->depth_tex_gen << 32) | (uint64_t)rt->depth_tex_slot;
 }
 
 int32_t fletch_mac_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
@@ -2293,6 +2381,12 @@ int32_t fletch_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
         }
         sync_gpu_before_tex_mutate(ctx);
         (void)tex_destroy_internal(handle, rt->tex_slot, rt->tex_gen, 1);
+        if (rt->depth_tex_gen != 0u) {
+            (void)tex_destroy_internal(handle, rt->depth_tex_slot, rt->depth_tex_gen, 1);
+        }
+        rt->depth_tex_slot = 0u;
+        rt->depth_tex_gen = 0u;
+        rt->hdr = 0u;
         rt->depthTex = nil;
         rt->msaaColorTex = nil;
         rt->msaaDepthTex = nil;
@@ -2386,6 +2480,13 @@ int32_t fletch_mac_rt_end(uint64_t handle) {
                     rp.colorAttachments[0].resolveTexture = resolveTex;
                     rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
                     rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                    if (rt->msaaDepthTex != nil && rt->depthTex != nil) {
+                        rp.depthAttachment.texture = rt->msaaDepthTex;
+                        rp.depthAttachment.resolveTexture = rt->depthTex;
+                        rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
+                        rp.depthAttachment.loadAction = MTLLoadActionLoad;
+                        rp.depthAttachment.storeAction = MTLStoreActionMultisampleResolve;
+                    }
                     id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
                     if (enc == nil) {
                         if (createdResolveBuf) {
@@ -2466,9 +2567,9 @@ uint64_t fletch_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_
         if (vs == nil || fs == nil) return 0u;
 
         MTLPixelFormat mainFmt = ctx->offscreen ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm;
-        MTLPixelFormat fmts[2] = { mainFmt, MTLPixelFormatRGBA8Unorm };
-        id<MTLRenderPipelineState> psos[2][4];
-        for (int f = 0; f < 2; f++) {
+        MTLPixelFormat fmts[3] = { mainFmt, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float };
+        id<MTLRenderPipelineState> psos[3][4];
+        for (int f = 0; f < 3; f++) {
             for (uint32_t b = 0u; b < 4u; b++) {
                 MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
                 desc.vertexFunction = vs;
@@ -2484,6 +2585,7 @@ uint64_t fletch_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_
             }
         }
         id<MTLRenderPipelineState> psosMsaa[4] = { nil, nil, nil, nil };
+        id<MTLRenderPipelineState> psosMsaaHdr[4] = { nil, nil, nil, nil };
         if ([ctx->device supportsTextureSampleCount:4]) {
             for (uint32_t b = 0u; b < 4u; b++) {
                 MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -2495,6 +2597,8 @@ uint64_t fletch_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_
                 att.pixelFormat = MTLPixelFormatRGBA8Unorm;
                 configure_blend(att, b);
                 psosMsaa[b] = [ctx->device newRenderPipelineStateWithDescriptor:desc error:&err];
+                att.pixelFormat = MTLPixelFormatRGBA16Float;
+                psosMsaaHdr[b] = [ctx->device newRenderPipelineStateWithDescriptor:desc error:&err];
             }
         }
         uint32_t slot = 0u;
@@ -2510,10 +2614,13 @@ uint64_t fletch_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_
                 if (next == NULL) return 0u;
                 for (size_t i = 0; i < ctx->shaderCap; i++) {
                     next[i] = ctx->shaderSlots[i];
-                    for (int f = 0; f < 2; f++) {
+                    for (int f = 0; f < 3; f++) {
                         for (int b = 0; b < 4; b++) ctx->shaderSlots[i].pso[f][b] = nil;
                     }
-                    for (int b = 0; b < 4; b++) ctx->shaderSlots[i].psoMsaa[b] = nil;
+                    for (int b = 0; b < 4; b++) {
+                        ctx->shaderSlots[i].psoMsaa[b] = nil;
+                        ctx->shaderSlots[i].psoMsaaHdr[b] = nil;
+                    }
                 }
                 free(ctx->shaderSlots);
                 ctx->shaderSlots = next;
@@ -2523,13 +2630,14 @@ uint64_t fletch_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_
             ctx->shaderLen += 1u;
             gen = 1u;
         }
-        for (int f = 0; f < 2; f++) {
+        for (int f = 0; f < 3; f++) {
             for (int b = 0; b < 4; b++) {
                 ctx->shaderSlots[slot].pso[f][b] = psos[f][b];
             }
         }
         for (int b = 0; b < 4; b++) {
             ctx->shaderSlots[slot].psoMsaa[b] = psosMsaa[b];
+            ctx->shaderSlots[slot].psoMsaaHdr[b] = psosMsaaHdr[b];
         }
         ctx->shaderSlots[slot].gen = gen;
         ctx->shaderSlots[slot].alive = 1u;
@@ -2546,10 +2654,13 @@ int32_t fletch_mac_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) 
         FletchShaderSlot *ss = &ctx->shaderSlots[slot];
         if (!ss->alive || ss->gen != gen) return 0;
         sync_gpu_before_tex_mutate(ctx);
-        for (int f = 0; f < 2; f++) {
+        for (int f = 0; f < 3; f++) {
             for (int b = 0; b < 4; b++) ss->pso[f][b] = nil;
         }
-        for (int b = 0; b < 4; b++) ss->psoMsaa[b] = nil;
+        for (int b = 0; b < 4; b++) {
+            ss->psoMsaa[b] = nil;
+            ss->psoMsaaHdr[b] = nil;
+        }
         ss->alive = 0u;
         ss->gen = (ss->gen == UINT32_MAX) ? 1u : (ss->gen + 1u);
         if (ctx->shaderFreeLen >= ctx->shaderFreeCap) {
@@ -2568,12 +2679,14 @@ int32_t fletch_mac_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) 
     }
 }
 
-int32_t fletch_mac_shader_draw_tex(
+int32_t fletch_mac_shader_draw_tex_depth(
     uint64_t handle,
     uint32_t slot,
     uint32_t gen,
     uint32_t tex_slot,
     uint32_t tex_gen,
+    uint32_t depth_slot,
+    uint32_t depth_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,
@@ -2638,7 +2751,8 @@ int32_t fletch_mac_shader_draw_tex(
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
-        id<MTLRenderPipelineState> shPso = (msaa > 1u && ss->psoMsaa[bi] != nil) ? ss->psoMsaa[bi] : ss->pso[fi][bi];
+        id<MTLRenderPipelineState> msaaSh = active_is_hdr(ctx) ? ss->psoMsaaHdr[bi] : ss->psoMsaa[bi];
+        id<MTLRenderPipelineState> shPso = (msaa > 1u && msaaSh != nil) ? msaaSh : ss->pso[fi][bi];
         [enc setRenderPipelineState:shPso];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
@@ -2650,6 +2764,13 @@ int32_t fletch_mac_shader_draw_tex(
             if (srcTex == target || is_active_rt_tex_slot(ctx, tex_slot, tex_gen)) {
                 srcTex = ctx->whiteTex;
                 srcSamp = ctx->samplers[0];
+            }
+            id<MTLTexture> dTex = ctx->dummyShadowTex;
+            if (depth_gen != 0u && (size_t)depth_slot < ctx->texLen && !is_active_rt_tex_slot(ctx, depth_slot, depth_gen)) {
+                FletchTexSlot *ds = &ctx->texSlots[depth_slot];
+                if (ds->alive && ds->gen == depth_gen && ds->is_depth && ds->tex != nil && ds->tex != depth) {
+                    dTex = ds->tex;
+                }
             }
             float frameFixed[8];
             memcpy(frameFixed, frame_bytes, 32u);
@@ -2664,12 +2785,38 @@ int32_t fletch_mac_shader_draw_tex(
             }
             [enc setFragmentTexture:srcTex atIndex:0];
             [enc setFragmentSamplerState:srcSamp atIndex:0];
+            [enc setFragmentTexture:dTex atIndex:1];
+            [enc setFragmentSamplerState:ctx->samplers[0] atIndex:1];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
         [enc endEncoding];
         mark_active_cleared(ctx);
         return 1;
     }
+}
+
+int32_t fletch_mac_shader_draw_tex(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+) {
+    return fletch_mac_shader_draw_tex_depth(
+        handle, slot, gen, tex_slot, tex_gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h, time_sec, seed
+    );
 }
 
 int32_t fletch_mac_shader_draw(
@@ -3219,7 +3366,8 @@ int32_t fletch_mac_flush_2d(uint64_t handle) {
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
-        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        id<MTLRenderPipelineState> p2dMsaa = active_is_hdr(ctx) ? ctx->pipeline2dMsaaHdr[bi] : ctx->pipeline2dMsaa[bi];
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && p2dMsaa != nil) ? p2dMsaa : ctx->pipeline2d[fi][bi];
         [enc setRenderPipelineState:p2d];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
@@ -3334,7 +3482,8 @@ int32_t fletch_mac_submit_batch(
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
-        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        id<MTLRenderPipelineState> p2dMsaa = active_is_hdr(ctx) ? ctx->pipeline2dMsaaHdr[bi] : ctx->pipeline2dMsaa[bi];
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && p2dMsaa != nil) ? p2dMsaa : ctx->pipeline2d[fi][bi];
         [enc setRenderPipelineState:p2d];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
@@ -3531,12 +3680,15 @@ int32_t fletch_mac_draw_skybox_3d(
         }
         uint32_t fi = active_format_index(ctx);
         uint32_t msaa = active_msaa_samples(ctx);
-        id<MTLRenderPipelineState> pso = (msaa > 1u && ctx->pipelineSkyboxMsaa != nil) ? ctx->pipelineSkyboxMsaa : ctx->pipelineSkybox[fi];
+        id<MTLRenderPipelineState> skyMsaa = active_is_hdr(ctx) ? ctx->pipelineSkyboxMsaaHdr : ctx->pipelineSkyboxMsaa;
+        id<MTLRenderPipelineState> pso = (msaa > 1u && skyMsaa != nil) ? skyMsaa : ctx->pipelineSkybox[fi];
         [enc setRenderPipelineState:pso];
         [enc setDepthStencilState:ctx->depthStateSkybox];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
-            [enc setFragmentBytes:sky_u length:sizeof(FletchSkyboxUniforms) atIndex:0];
+            FletchSkyboxUniforms skyCopy = *sky_u;
+            skyCopy.cam_pos[3] = active_is_hdr(ctx) ? 2.0f : 1.0f;
+            [enc setFragmentBytes:&skyCopy length:sizeof(FletchSkyboxUniforms) atIndex:0];
             [enc setFragmentBytes:env length:sizeof(FletchEnvShadowUniforms) atIndex:1];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
@@ -3668,18 +3820,23 @@ static int32_t submit_batch_3d_impl(
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
+        BOOL useHdr = active_is_hdr(ctx);
         id<MTLRenderPipelineState> pso = nil;
         if (instances != NULL) {
-            pso = (msaa > 1u && ctx->pipeline3dInstMsaa[bi] != nil) ? ctx->pipeline3dInstMsaa[bi] : ctx->pipeline3dInst[fi][bi];
+            id<MTLRenderPipelineState> pm = useHdr ? ctx->pipeline3dInstMsaaHdr[bi] : ctx->pipeline3dInstMsaa[bi];
+            pso = (msaa > 1u && pm != nil) ? pm : ctx->pipeline3dInst[fi][bi];
         } else {
-            pso = (msaa > 1u && ctx->pipeline3dMsaa[bi] != nil) ? ctx->pipeline3dMsaa[bi] : ctx->pipeline3d[fi][bi];
+            id<MTLRenderPipelineState> pm = useHdr ? ctx->pipeline3dMsaaHdr[bi] : ctx->pipeline3dMsaa[bi];
+            pso = (msaa > 1u && pm != nil) ? pm : ctx->pipeline3d[fi][bi];
         }
         [enc setRenderPipelineState:pso];
         [enc setDepthStencilState:ctx->depthState3d];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            FletchUniforms3D uCopy = *uniforms;
+            uCopy.l3_cone[3] = useHdr ? 1.0f : 0.0f;
             [enc setVertexBuffer:vbuf offset:voff atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(FletchUniforms3D) atIndex:1];
+            [enc setVertexBytes:&uCopy length:sizeof(FletchUniforms3D) atIndex:1];
             if (instBuf != nil) {
                 [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
             }
@@ -3711,7 +3868,7 @@ static int32_t submit_batch_3d_impl(
             [enc setFragmentSamplerState:mrSmp atIndex:2];
             [enc setFragmentSamplerState:emSmp atIndex:3];
             [enc setFragmentBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:0];
-            [enc setFragmentBytes:uniforms length:sizeof(FletchUniforms3D) atIndex:1];
+            [enc setFragmentBytes:&uCopy length:sizeof(FletchUniforms3D) atIndex:1];
             for (size_t i = 0; i < cmd_count; i++) {
                 FletchDrawCmd cmd = cmds[i];
                 if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||

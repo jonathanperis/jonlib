@@ -1,7 +1,7 @@
 {
   "name": "Fletch — 2D/3D Game Engine for Blood",
   "short_name": "Fletch",
-  "description": "Pure-core 2D/3D game engine written in Blood 0.0.22 with embedded collision, 53 proved kernels, 7 hardware targets, and zero-import Wasm32.",
+  "description": "Pure-core 2D/3D game engine written in Blood 0.0.22 with embedded collision, 54 proved kernels, 7 hardware targets, and zero-import Wasm32.",
   "start_url": "/fletch/",
   "scope": "/fletch/",
   "display": "standalone",

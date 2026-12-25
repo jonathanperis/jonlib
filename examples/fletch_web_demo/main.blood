@@ -575,3 +575,167 @@ pub fn fletch_web_build_gpumesh_frame(
         if ok_base == 1u32 && ok_ext == 1u32 && ok_m == 1u32 { 1u32 } else { 0u32 }
     }
 }
+
+/// Exports a linear HDR `RGBA16F` miniature diorama frame with readable `Depth32F`,
+/// Dual-Kawase bloom pyramid, SSAO/contact shadows, tilt-shift DoF, volumetric mist, and AgX tonemap.
+@export("fletch_web_build_hdr_diorama_frame")
+pub fn fletch_web_build_hdr_diorama_frame(
+    w: u32,
+    h: u32,
+    tick: u32,
+    mut out_v3: [fletch_web.WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [fletch_web.WebDraw3DItem],
+    mut out_u3: [fletch_web.WebUniforms3D],
+    mut out_v2: [fletch_web.WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [fletch_web.WebDraw2DItem],
+    mut out_tex_desc: [fletch_web.WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: fletch_web.WebSceneHeader,
+    mut out_shadow_d3: [fletch_web.WebDraw3DExItem],
+    mut out_d3_ex: [fletch_web.WebDraw3DExItem],
+    mut out_inst: [fletch_web.WebInstance3D],
+    mut out_d2_ex: [fletch_web.WebDraw2DExItem],
+    mut out_rt_desc: [fletch_web.WebRtDesc],
+    mut out_postfx: [fletch_web.WebPostFxCmd],
+    mut out_env: fletch_web.WebEnvShadowUniforms,
+    mut out_sky: fletch_web.WebSkyboxUniforms,
+    mut out_ext_hdr: fletch_web.WebM15ExtHeader,
+) -> u32 {
+    if w == 0u32 || h == 0u32 || w > 16384u32 || h > 16384u32 { return 0u32 }
+    provide { fletch_web.GpuPassCanvas(w, h) } {
+        let t = tick.to_f32() * 0.03f32
+        let sc_t = std.f32.sin_cos(t * 0.5f32)
+        let ld = math.Vec3.new(0.45f32, 0.80f32, 0.38f32).normalize_or_zero()
+        let sky = fletch.Skybox3D {
+            zenith: fletch.Rgba.rgb(18u8, 36u8, 96u8),
+            horizon: fletch.Rgba.rgb(164u8, 194u8, 232u8),
+            ground: fletch.Rgba.rgb(34u8, 32u8, 42u8),
+            sun_dir: ld,
+            ibl_strength: 0.35f32,
+            sun_glow: 0.65f32,
+        }
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(sc_t.0 * 7.8f32, 4.4f32, sc_t.1 * 7.8f32),
+            target: math.Vec3.new(0.0f32, 0.7f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 42.0f32,
+            projection: .Perspective,
+            z_near: 0.2f32,
+            z_far: 50.0f32,
+        }
+        let shadow_cfg = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.5f32, 0.5f32, 22.0f32, 256u32, 0.008f32, 0.65f32)
+        let floor_m = fletch.gen_mesh_plane(9.5f32, 9.5f32, fletch.Rgba.rgb(74u8, 84u8, 108u8))
+        let plinth_m = fletch.gen_mesh_cube(1.8f32, 0.9f32, 1.8f32, fletch.Rgba.rgb(92u8, 108u8, 136u8))
+        let beacon_m = fletch.gen_mesh_sphere(0.62f32, 16u32, 12u32, fletch.Rgba.rgb(255u8, 210u8, 120u8))
+        let tower_m = fletch.gen_mesh_cube(0.7f32, 2.0f32, 0.7f32, fletch.WHITE)
+        let rt_scene = fletch.load_render_texture_hdr(w, h, 1u32)
+        let rt_ao = fletch.load_render_texture_hdr(w, h, 1u32)
+        let rt_dof = fletch.load_render_texture_hdr(w, h, 1u32)
+        let rt_fx = fletch.load_render_texture_hdr(w, h, 1u32)
+        let rt_bloom_a = fletch.load_render_texture_hdr(std.num.max(w / 2u32, 1u32), std.num.max(h / 2u32, 1u32), 1u32)
+        let rt_bloom_b = fletch.load_render_texture_hdr(std.num.max(w / 4u32, 1u32), std.num.max(h / 4u32, 1u32), 1u32)
+        if rt_scene.is_none() || rt_ao.is_none() || rt_dof.is_none() || rt_fx.is_none() || rt_bloom_a.is_none() || rt_bloom_b.is_none() { return 0u32 }
+        let full_dst = fletch.RectF.new(0.0f32, 0.0f32, w.to_f32(), h.to_f32())
+        let half_dst = fletch.RectF.new(0.0f32, 0.0f32, rt_bloom_a.width.to_f32(), rt_bloom_a.height.to_f32())
+        let qtr_dst = fletch.RectF.new(0.0f32, 0.0f32, rt_bloom_b.width.to_f32(), rt_bloom_b.height.to_f32())
+
+        fletch.begin_shadow_pass_3d(shadow_cfg)
+        fletch.draw_mesh_3d(plinth_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.45f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(tower_m, math.Mat4.from_translation(math.Vec3.new(-2.1f32, 1.0f32, -1.5f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(tower_m, math.Mat4.from_translation(math.Vec3.new(2.0f32, 1.0f32, -1.4f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+
+        // Pass 1: HDR miniature diorama scene with bright emissive beacon (> 1.0).
+        fletch.begin_texture_mode(rt_scene)
+        fletch.clear_background(fletch.Rgba.rgb(8u8, 12u8, 26u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_ibl_3d(sky)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.14f32, intensity: 0.90f32 })
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(plinth_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.45f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(tower_m, math.Mat4.from_translation(math.Vec3.new(-2.1f32, 1.0f32, -1.5f32)), fletch.TextureId.NONE, fletch.Rgba.rgb(218u8, 86u8, 54u8))
+        fletch.draw_mesh_3d(tower_m, math.Mat4.from_translation(math.Vec3.new(2.0f32, 1.0f32, -1.4f32)), fletch.TextureId.NONE, fletch.Rgba.rgb(44u8, 152u8, 198u8))
+        fletch.set_material_3d(fletch.Material3D {
+            albedo: fletch.WHITE,
+            emissive: fletch.Rgba.rgb(255u8, 165u8, 45u8),
+            emissive_strength: 7.5f32,
+        })
+        fletch.draw_mesh_3d(beacon_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.65f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.set_material_3d(fletch.Material3D.default())
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+
+        // Pass 2: SSAO + contact shadows (rt_scene -> rt_ao).
+        fletch.begin_texture_mode(rt_ao)
+        fletch.clear_background(fletch.BLANK)
+        fletch.draw_postfx_depth(
+            fletch.PostFxPass.ssao_contact(4.5f32, 0.004f32, 1.4f32, 0.85f32),
+            fletch.render_texture_color(rt_scene),
+            fletch.render_texture_depth(rt_scene),
+            full_dst,
+            t,
+        )
+        fletch.end_texture_mode()
+
+        // Pass 3: Depth-aware Tilt-Shift DoF (rt_ao + rt_scene.depth -> rt_dof).
+        fletch.begin_texture_mode(rt_dof)
+        fletch.clear_background(fletch.BLANK)
+        fletch.draw_postfx_depth(
+            fletch.PostFxPass.tilt_shift_dof(0.96f32, 0.04f32, 3.8f32, 0.65f32),
+            fletch.render_texture_color(rt_ao),
+            fletch.render_texture_depth(rt_scene),
+            full_dst,
+            t,
+        )
+        fletch.end_texture_mode()
+
+        // Pass 4: 2-mip Dual-Kawase HDR bloom pyramid (rt_scene -> rt_bloom_a -> rt_bloom_b).
+        fletch.begin_texture_mode(rt_bloom_a)
+        fletch.clear_background(fletch.BLANK)
+        fletch.draw_postfx(fletch.PostFxPass.dual_kawase_down(1.25f32, 0.45f32, 1.35f32), fletch.render_texture_color(rt_scene), half_dst, t)
+        fletch.end_texture_mode()
+
+        fletch.begin_texture_mode(rt_bloom_b)
+        fletch.clear_background(fletch.BLANK)
+        fletch.draw_postfx(fletch.PostFxPass.dual_kawase_down(0.0f32, 0.0f32, 1.6f32), fletch.render_texture_color(rt_bloom_a), qtr_dst, t)
+        fletch.end_texture_mode()
+
+        // Pass 5: Volumetric mist + additive Dual-Kawase bloom composite (rt_dof + rt_scene.depth + rt_bloom_b -> rt_fx).
+        fletch.begin_texture_mode(rt_fx)
+        fletch.clear_background(fletch.BLANK)
+        fletch.draw_postfx_depth(
+            fletch.PostFxPass.volumetric_mist(0.9f32, 0.94f32, 0.22f32, 3.2f32, fletch.Rgba.rgb(42u8, 68u8, 128u8)),
+            fletch.render_texture_color(rt_dof),
+            fletch.render_texture_depth(rt_scene),
+            full_dst,
+            t,
+        )
+        fletch.begin_blend_mode(.Additive)
+        fletch.draw_postfx(fletch.PostFxPass.dual_kawase_up(0.50f32, 1.6f32), fletch.render_texture_color(rt_bloom_b), full_dst, t)
+        fletch.end_blend_mode()
+        fletch.end_texture_mode()
+
+        // Pass 6: AgX filmic tonemapping to the display buffer.
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx(fletch.PostFxPass.agx(1.35f32, 1.25f32, 1.15f32, 1.30f32), fletch.render_texture_color(rt_fx), full_dst, t)
+        fletch.draw_text("HDR DIORAMA + AGX", 10, 10, 8, fletch.RAYWHITE)
+
+        let ok_base = fletch_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = fletch_web.FrameControl.export_m15_ext(
+            mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+            mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+        )
+        let _ = fletch.unload_render_texture(rt_bloom_b)
+        let _ = fletch.unload_render_texture(rt_bloom_a)
+        let _ = fletch.unload_render_texture(rt_fx)
+        let _ = fletch.unload_render_texture(rt_dof)
+        let _ = fletch.unload_render_texture(rt_ao)
+        let _ = fletch.unload_render_texture(rt_scene)
+        if ok_base == 1u32 && ok_ext == 1u32 { 1u32 } else { 0u32 }
+    }
+}

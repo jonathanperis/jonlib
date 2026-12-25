@@ -393,8 +393,8 @@ pub fn Skybox3D.default() -> Skybox3D {
     Skybox3D {}
 }
 
-/// Trig-free deterministic sky RGB evaluation matching GPU shaders exactly.
-pub fn eval_sky_rgb(sky: Skybox3D, dir: math.Vec3) -> (f32, f32, f32) {
+/// Unclamped linear sky RGB evaluation (`[0, 65504]`) used for HDR `RGBA16F` render targets.
+pub fn eval_sky_rgb_hdr(sky: Skybox3D, dir: math.Vec3) -> (f32, f32, f32) {
     let d = dir.normalize_or_zero()
     let up = std.f32.clamp(d.y, 0.0f32, 1.0f32)
     let dn = std.f32.clamp(-d.y, 0.0f32, 1.0f32)
@@ -421,7 +421,13 @@ pub fn eval_sky_rgb(sky: Skybox3D, dir: math.Vec3) -> (f32, f32, f32) {
         g = g + boost * 0.96f32
         b = b + boost * 0.85f32
     }
-    (std.f32.clamp(r, 0.0f32, 1.0f32), std.f32.clamp(g, 0.0f32, 1.0f32), std.f32.clamp(b, 0.0f32, 1.0f32))
+    (std.f32.clamp(r, 0.0f32, 65504.0f32), std.f32.clamp(g, 0.0f32, 65504.0f32), std.f32.clamp(b, 0.0f32, 65504.0f32))
+}
+
+/// Trig-free deterministic sky RGB evaluation matching GPU shaders exactly.
+pub fn eval_sky_rgb(sky: Skybox3D, dir: math.Vec3) -> (f32, f32, f32) {
+    let rgb = eval_sky_rgb_hdr(sky, dir)
+    (std.f32.clamp(rgb.0, 0.0f32, 1.0f32), std.f32.clamp(rgb.1, 0.0f32, 1.0f32), std.f32.clamp(rgb.2, 0.0f32, 1.0f32))
 }
 
 pub fn Skybox3D.eval(sky: Skybox3D, dir: math.Vec3) -> Rgba {
@@ -1436,21 +1442,38 @@ priv fn rasterize_screen_tri_3d(
                         let pc0 = a.inv_w * b0 * inv_d
                         let pc1 = b.inv_w * b1 * inv_d
                         let pc2 = c.inv_w * b2 * inv_d
-                        let vr = std.f32.clamp(a.r * pc0 + b.r * pc1 + c.r * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-                        let vg = std.f32.clamp(a.g * pc0 + b.g * pc1 + c.g * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-                        let vb = std.f32.clamp(a.b * pc0 + b.b * pc1 + c.b * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-                        let va = std.f32.clamp(a.a * pc0 + b.a * pc1 + c.a * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-                        let vert_col = Rgba { r: vr, g: vg, b: vb, a: va }
-                        let final_col = if textured {
-                            let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
-                            let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
-                            textures.sample(tex_id, u, v).tint(vert_col)
+                        if fb.hdr {
+                            let hr = std.f32.clamp(a.r * pc0 + b.r * pc1 + c.r * pc2, 0.0f32, 65504.0f32)
+                            let hg = std.f32.clamp(a.g * pc0 + b.g * pc1 + c.g * pc2, 0.0f32, 65504.0f32)
+                            let hb = std.f32.clamp(a.b * pc0 + b.b * pc1 + c.b * pc2, 0.0f32, 65504.0f32)
+                            let ha = std.f32.clamp(a.a * pc0 + b.a * pc1 + c.a * pc2, 0.0f32, 1.0f32)
+                            if textured {
+                                let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
+                                let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
+                                let tc = textures.sample_rgba_f32(tex_id, u, v)
+                                hr = hr * tc.0; hg = hg * tc.1; hb = hb * tc.2; ha = ha * tc.3
+                            }
+                            if ha > 0.0f32 {
+                                fb.depth[d_idx] = z
+                                fb.set_pixel_hdr(x, y, hr, hg, hb, ha)
+                            }
                         } else {
-                            vert_col
-                        }
-                        if final_col.a > 0u8 {
-                            fb.depth[d_idx] = z
-                            fb.set_pixel(x, y, final_col)
+                            let vr = std.f32.clamp(a.r * pc0 + b.r * pc1 + c.r * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                            let vg = std.f32.clamp(a.g * pc0 + b.g * pc1 + c.g * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                            let vb = std.f32.clamp(a.b * pc0 + b.b * pc1 + c.b * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                            let va = std.f32.clamp(a.a * pc0 + b.a * pc1 + c.a * pc2 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                            let vert_col = Rgba { r: vr, g: vg, b: vb, a: va }
+                            let final_col = if textured {
+                                let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
+                                let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
+                                textures.sample(tex_id, u, v).tint(vert_col)
+                            } else {
+                                vert_col
+                            }
+                            if final_col.a > 0u8 {
+                                fb.depth[d_idx] = z
+                                fb.set_pixel(x, y, final_col)
+                            }
                         }
                     }
                 }
@@ -1458,6 +1481,24 @@ priv fn rasterize_screen_tri_3d(
             x += 1
         }
         y += 1
+    }
+}
+
+priv fn to_clip_vert_hdr(
+    v: Vertex3D,
+    vp: math.Mat4,
+    rig: LightRig,
+    view_pos: math.Vec3,
+    mat: Material3D,
+) -> ClipVert {
+    let sp = rig.shade_surface_split(v.pos, v.normal, v.color, view_pos, mat)
+    ClipVert {
+        clip: vp.mul_vec4(v.pos.extend(1.0f32)),
+        uv: v.uv,
+        r: std.f32.clamp(sp.0.x + sp.1.x, 0.0f32, 65504.0f32),
+        g: std.f32.clamp(sp.0.y + sp.1.y, 0.0f32, 65504.0f32),
+        b: std.f32.clamp(sp.0.z + sp.1.z, 0.0f32, 65504.0f32),
+        a: std.f32.clamp(sp.3, 0.0f32, 1.0f32),
     }
 }
 
@@ -1494,12 +1535,21 @@ pub fn Framebuffer.rasterize_triangle_3d(
 ) {
     if !v0.pos.is_finite() || !v1.pos.is_finite() || !v2.pos.is_finite() { return }
     let empty = ClipVert { clip: math.Vec4.ZERO, uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
-    let poly: [ClipVert; 6] = [
-        to_clip_vert(v0, vp, rig, view_pos, mat),
-        to_clip_vert(v1, vp, rig, view_pos, mat),
-        to_clip_vert(v2, vp, rig, view_pos, mat),
-        empty, empty, empty,
-    ]
+    let poly: [ClipVert; 6] = if fb.hdr {
+        [
+            to_clip_vert_hdr(v0, vp, rig, view_pos, mat),
+            to_clip_vert_hdr(v1, vp, rig, view_pos, mat),
+            to_clip_vert_hdr(v2, vp, rig, view_pos, mat),
+            empty, empty, empty,
+        ]
+    } else {
+        [
+            to_clip_vert(v0, vp, rig, view_pos, mat),
+            to_clip_vert(v1, vp, rig, view_pos, mat),
+            to_clip_vert(v2, vp, rig, view_pos, mat),
+            empty, empty, empty,
+        ]
+    }
     let c1 = clip_poly_plane(poly, 3u64, false)
     if c1.1 < 3u64 { return }
     let c2 = clip_poly_plane(c1.0, c1.1, true)
@@ -2508,12 +2558,16 @@ priv fn rasterize_env_screen_tri(
                         let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
                         let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
                         let la = a.a * pc0 + b.a * pc1 + c.a * pc2
-                        let final_col: Rgba = if has_pbr {
-                            let alb = if textured { textures.sample(tex_id, u, v) } else { WHITE }
+                        let out_r: f32 = 0.0f32
+                        let out_g: f32 = 0.0f32
+                        let out_b: f32 = 0.0f32
+                        let out_a: f32 = 0.0f32
+                        if has_pbr {
+                            let alb = if textured { textures.sample_rgba_f32(tex_id, u, v) } else { (1.0f32, 1.0f32, 1.0f32, 1.0f32) }
                             let base_rgb = math.Vec3.new(
-                                (a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2) * (alb.r.to_f32() / 255.0f32),
-                                (a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2) * (alb.g.to_f32() / 255.0f32),
-                                (a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2) * (alb.b.to_f32() / 255.0f32),
+                                (a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2) * alb.0,
+                                (a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2) * alb.1,
+                                (a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2) * alb.2,
                             )
                             let wn_interp = math.Vec3.new(
                                 a.wnrm.x * pc0 + b.wnrm.x * pc1 + c.wnrm.x * pc2,
@@ -2556,10 +2610,10 @@ priv fn rasterize_env_screen_tri(
                             lit_g = lit_g + l0.y * sh + l1.y + l2.y + l3.y
                             lit_b = lit_b + l0.z * sh + l1.z + l2.z + l3.z
                             if has_ibl && sky.ibl_strength > 0.0f32 {
-                                let hemi = eval_sky_rgb(sky, wn)
+                                let hemi = if fb.hdr { eval_sky_rgb_hdr(sky, wn) } else { eval_sky_rgb(sky, wn) }
                                 let ndv = wn.dot(vdir)
                                 let refl = wn.scale(2.0f32 * ndv).sub(vdir)
-                                let env_s = eval_sky_rgb(sky, refl)
+                                let env_s = if fb.hdr { eval_sky_rgb_hdr(sky, refl) } else { eval_sky_rgb(sky, refl) }
                                 let sw = (0.25f32 + 0.75f32 * eff_metal) * eff_sm
                                 let k = sky.ibl_strength
                                 lit_r = lit_r + (base_rgb.x * hemi.0 * 0.5f32 * ao + env_s.0 * sw) * k
@@ -2570,16 +2624,15 @@ priv fn rasterize_env_screen_tri(
                             let em_g = (mat.emissive.g.to_f32() / 255.0f32) * mat.emissive_strength
                             let em_b = (mat.emissive.b.to_f32() / 255.0f32) * mat.emissive_strength
                             if has_em {
-                                let em_s = textures.sample(pbr_maps.emissive_map, u, v)
-                                em_r = em_r * (em_s.r.to_f32() / 255.0f32)
-                                em_g = em_g * (em_s.g.to_f32() / 255.0f32)
-                                em_b = em_b * (em_s.b.to_f32() / 255.0f32)
+                                let em_s = textures.sample_rgba_f32(pbr_maps.emissive_map, u, v)
+                                em_r = em_r * em_s.0
+                                em_g = em_g * em_s.1
+                                em_b = em_b * em_s.2
                             }
-                            lit_r = lit_r + em_r
-                            lit_g = lit_g + em_g
-                            lit_b = lit_b + em_b
-                            let out_a = (alb.a.to_f32() / 255.0f32) * la
-                            Rgba { r: unit_to_u8(lit_r), g: unit_to_u8(lit_g), b: unit_to_u8(lit_b), a: unit_to_u8(out_a) }
+                            out_r = lit_r + em_r
+                            out_g = lit_g + em_g
+                            out_b = lit_b + em_b
+                            out_a = alb.3 * la
                         } else {
                             let lr = a.other.x * pc0 + b.other.x * pc1 + c.other.x * pc2 + (a.dir0.x * pc0 + b.dir0.x * pc1 + c.dir0.x * pc2) * sh
                             let lg = a.other.y * pc0 + b.other.y * pc1 + c.other.y * pc2 + (a.dir0.y * pc0 + b.dir0.y * pc1 + c.dir0.y * pc2) * sh
@@ -2593,26 +2646,49 @@ priv fn rasterize_env_screen_tri(
                                 let base_r = a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2
                                 let base_g = a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2
                                 let base_b = a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2
-                                let hemi = eval_sky_rgb(sky, wn)
+                                let hemi = if fb.hdr { eval_sky_rgb_hdr(sky, wn) } else { eval_sky_rgb(sky, wn) }
                                 let vdir = view_pos.sub(wpos).normalize_or_zero()
                                 let ndv = wn.dot(vdir)
                                 let refl = wn.scale(2.0f32 * ndv).sub(vdir)
-                                let env_s = eval_sky_rgb(sky, refl)
+                                let env_s = if fb.hdr { eval_sky_rgb_hdr(sky, refl) } else { eval_sky_rgb(sky, refl) }
                                 let k = sky.ibl_strength
                                 lr = lr + (base_r * hemi.0 * 0.5f32 + env_s.0 * spec_weight) * k
                                 lg = lg + (base_g * hemi.1 * 0.5f32 + env_s.1 * spec_weight) * k
                                 lb = lb + (base_b * hemi.2 * 0.5f32 + env_s.2 * spec_weight) * k
                             }
-                            let vert_col = Rgba { r: unit_to_u8(lr), g: unit_to_u8(lg), b: unit_to_u8(lb), a: unit_to_u8(la) }
-                            if textured {
-                                textures.sample(tex_id, u, v).tint(vert_col)
+                            if fb.hdr {
+                                out_r = lr; out_g = lg; out_b = lb; out_a = la
+                                if textured {
+                                    let tc = textures.sample_rgba_f32(tex_id, u, v)
+                                    out_r = out_r * tc.0; out_g = out_g * tc.1; out_b = out_b * tc.2; out_a = out_a * tc.3
+                                }
                             } else {
-                                vert_col
+                                let vert_col = Rgba { r: unit_to_u8(lr), g: unit_to_u8(lg), b: unit_to_u8(lb), a: unit_to_u8(la) }
+                                let final_col = if textured {
+                                    textures.sample(tex_id, u, v).tint(vert_col)
+                                } else {
+                                    vert_col
+                                }
+                                if final_col.a > 0u8 {
+                                    fb.depth[d_idx] = z
+                                    fb.set_pixel(x, y, final_col)
+                                }
+                                x += 1
+                                continue
                             }
                         }
-                        if final_col.a > 0u8 {
-                            fb.depth[d_idx] = z
-                            fb.set_pixel(x, y, final_col)
+                        if fb.hdr {
+                            let ca = std.f32.clamp(out_a, 0.0f32, 1.0f32)
+                            if ca > 0.0f32 {
+                                fb.depth[d_idx] = z
+                                fb.set_pixel_hdr(x, y, out_r, out_g, out_b, ca)
+                            }
+                        } else {
+                            let final_col = Rgba { r: unit_to_u8(out_r), g: unit_to_u8(out_g), b: unit_to_u8(out_b), a: unit_to_u8(out_a) }
+                            if final_col.a > 0u8 {
+                                fb.depth[d_idx] = z
+                                fb.set_pixel(x, y, final_col)
+                            }
                         }
                     }
                 }
@@ -2733,7 +2809,12 @@ pub fn Framebuffer.draw_skybox(mut fb: Framebuffer, cam: Camera3D, sky: Skybox3D
                 if std.f32.abs(far_h.w) > 1e-6f32 {
                     let far_p = math.Vec3.new(far_h.x / far_h.w, far_h.y / far_h.w, far_h.z / far_h.w)
                     let dir = far_p.sub(cam.position).normalize_or_zero()
-                    fb.set_pixel(x.to_i32(), y.to_i32(), sky.eval(dir))
+                    if fb.hdr {
+                        let rgb = eval_sky_rgb_hdr(sky, dir)
+                        fb.set_pixel_hdr(x.to_i32(), y.to_i32(), rgb.0, rgb.1, rgb.2, 1.0f32)
+                    } else {
+                        fb.set_pixel(x.to_i32(), y.to_i32(), sky.eval(dir))
+                    }
                 }
             }
         }

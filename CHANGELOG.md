@@ -2,6 +2,49 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.5] - 2026-12-25
+
+Adds linear HDR `RGBA16F` render targets, readable `Depth32F` textures, and a cross-backend diorama Post-FX stack (AgX filmic tonemapping, multi-mip Dual-Kawase bloom, depth-aware Tilt-Shift / Split DoF, SSAO + screen-space contact shadows, and depth-aware volumetric mist) across all 7 backends.
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Pure-Blood Core & HDR/Depth Targets (`pkg/fletch`):**
+  - Extended `RenderTextureId` with `depth_texture` and `hdr`, added `load_render_texture_hdr(width, height, samples)`, `render_texture_depth(rt)`, `render_texture_is_hdr(rt)`, and `draw_postfx_depth(pass, color_tex, depth_tex, dst, time)` on `service Draw`.
+  - Added linear HDR `Framebuffer.new_hdr` / `set_pixel_hdr`, `TextureSlotMap.{insert_hdr,insert_depth,update_hdr,update_depth,sample_rgba_f32,sample_depth_f32}` (honoring `.Repeat`/`.Clamp` wrap and `.Point`/`.Bilinear` filtering), and `RenderTextureSlotMap.{insert_ex,insert_gpu_only_ex,remove_pair}`.
+  - Fixed `TextureSlotMap.sample_rgba_f32` UV wrapping for non-HDR LDR textures (preserving exact Metal vs. Software parity on `.Repeat` PBR maps).
+  - Unclamped HDR 3D vertex/fragment shading and procedural skyboxes (`eval_sky_rgb_hdr`) up to `65504.0` when rendering to HDR targets.
+- **Diorama Post-FX Stack (`postfx.blood`, `shader_transpile.blood`, `shader_cpu.blood`):**
+  - Added 6 new `PostFxKind` presets (`POSTFX_KIND_COUNT = 13`): `AgxTonemap`, `DualKawaseDown`, `DualKawaseUp`, `TiltShiftDof`, `SsaoContactShadow`, and `VolumetricMist`, plus `DualKawaseBloomChain` (`create`/`render`/`composite`/`unload`) and `apply_postfx_cpu_depth`.
+  - Added proved zero-panic batch kernel `agx_tonemap_buffer` (**kernel #54**, `18 proved, 0 checked`, `@budget(max_heap_allocs: 0)` verified).
+  - Rewrote `pkg/shader` transpilation to bind `sample_depth` (`depth2d<float> _depth_tex` MSL, `sampler2D _depth_tex` GLSL 450, `Texture2D<float> _depth_tex` HLSL 5.0) and widen fragment output clamps to `65504.0` RGB for HDR targets.
+- **All 6 Hardware Backends (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`):**
+  - Added `RGBA16F` (`RGBA16Float` / `R16G16B16A16_SFLOAT` / `R16G16B16A16_FLOAT` / `rgba16float`) 1× and 4× MSAA render targets, readable `Depth32F` textures with MSAA depth resolve (native Metal resolve, Vulkan `gl_FragDepth`, D3D11 `SV_Depth`), HDR shader pipelines, and `shader_draw_tex_depth` across Metal, iOS, Vulkan, Android (`#if FLETCH_HAVE_VK_RENDER` guarded), D3D11, WebGPU (`texture_depth_2d` + `textureLoad`, `pipeCache` keyed by `${fmt}:${depthFmt}`), and WebGL2 (`EXT_color_buffer_float`/`RGBA16F` fallback + `colorFbo` anti-feedback guard).
+  - Raised `pkg/fletch_web` RT limit `8 → 16`, tracked both color and depth slots through deferred mid-frame retirement, exported `fletch_web_build_hdr_diorama_frame` (6-RT ping-pong chain), and verified pixel-identical WebGPU/WebGL2 diorama rendering in headless Chrome 159 (`14/14` CDP cases).
+
+### Verified Snapshot (`v0.1.0-alpha.5`)
+
+- `blood check`: `ok: check`, `blood lint pkg/ examples/`: `0` findings.
+- `blood test --skip-tag display`: `215/215` passed, `0` failed, `32` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `57/57` passed.
+- Standalone `--prove`: `54/54` kernels at `0 checked`.
+- macOS ASan: `8/8` suites green (`fletch_mac` `27`, `fletch_ios` `8`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Wasm32 `--release --opt z`: `fletch_web` `260,752 B`, `nebula_drift_web` `181,158 B`, `terra_bot_web` `401,024 B` (all `0` imports, `stable30=ok`).
+- Chrome 159 CDP: `14/14` green (incl. `hdr-diorama-webgpu` and `hdr-diorama-webgl2`).
+
 ## [0.1.0-alpha.4] - 2026-12-25
 
 Resolves all **17 Review #18 findings** across `GpuMeshId`, `pkg/fletch_web/web/bridge.mjs`, all 6 hardware backends, and `pkg/fletch` manifests, and adds end-to-end WebGPU/WebGL2 retained-mesh browser verification.

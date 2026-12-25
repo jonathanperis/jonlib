@@ -468,3 +468,32 @@ test "M54 retained GpuMeshId parity vs Headless.Software on iOS Metal encoder" {
     let rep = image.diff(sw, ios, image.DiffOptions.within(4u8))?
     assert rep.mismatched <= 350u64
 }
+
+@target(os: "macos")
+test "M56 iOS Metal HDR RGBA16F (1x + 4x MSAA), readable Depth32F, and diorama PostFX lifecycle" {
+    provide { fletch_ios.IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+        let rt = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        let rt_msaa = fletch.load_render_texture_hdr(64u32, 48u32, 4u32)
+        assert !rt.is_none() && fletch.render_texture_is_hdr(rt) && !fletch.render_texture_depth(rt).is_none()
+        assert !rt_msaa.is_none() && fletch.render_texture_is_hdr(rt_msaa) && !fletch.render_texture_depth(rt_msaa).is_none()
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 2.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 45.0f32 }
+        let cube = fletch.gen_mesh_cube(1.2f32, 1.2f32, 1.2f32, fletch.WHITE)
+        fletch.begin_texture_mode(rt_msaa)
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.set_material_3d(fletch.Material3D { emissive: fletch.GOLD, emissive_strength: 5.0f32 })
+        fletch.draw_mesh_3d(cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.tilt_shift_dof(0.8f32, 0.15f32, 3.0f32, 0.5f32), fletch.render_texture_color(rt_msaa), fletch.render_texture_depth(rt_msaa), dst, 0.0f32)
+        fletch.draw_postfx(fletch.PostFxPass.agx(1.0f32, 1.0f32, 2.2f32, 1.0f32), fletch.render_texture_color(rt_msaa), dst, 0.0f32)
+        let img = fletch_ios.Offscreen.snapshot_image()
+        assert !fletch_ios.Offscreen.last_frame_failed()
+        let c = fletch.image_get_pixel(img, 32u32, 24u32)
+        assert c.r > 120u8
+        assert fletch.unload_render_texture(rt_msaa)
+        assert fletch.unload_render_texture(rt)
+    }
+}

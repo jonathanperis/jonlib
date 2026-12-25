@@ -94,7 +94,7 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  version: 'v0.1.0-alpha.4',
+  version: 'v0.1.0-alpha.5',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   releasesUrl: 'https://github.com/jonathanperis/fletch/releases',
@@ -483,6 +483,7 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.collision2d_sap_pair_candidates', module: 'collision2d.blood', proved: 9, category: 'Cloth & Spatial', note: '2D dynamic SAP overlap pair scan' },
   { fn: 'fletch.world3d_count_body_contacts', module: 'world_synergy.blood', proved: 15, category: 'Physics', note: 'body-body + body-world contact count' },
   { fn: 'fletch.validate_gpu_mesh_indices', module: 'render3d.blood', proved: 3, category: 'Rendering & Anim', note: 'retained GpuMeshId index bounds' },
+  { fn: 'fletch.agx_tonemap_buffer', module: 'postfx.blood', proved: 18, category: 'Rendering & Anim', note: 'linear HDR AgX tonemap kernel' },
 ];
 
 export const PROOF_SAMPLE = {
@@ -492,7 +493,7 @@ export const PROOF_SAMPLE = {
 43 proved, 0 checked (100.0% loop-proved)
 
 # CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
-grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 53 / 53 kernels pass`,
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 54 / 54 kernels pass`,
 } as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -594,12 +595,12 @@ export const WASM_DEMOS: WasmDemo[] = [
 ];
 
 export const DOCS_NAV: DocNavEntry[] = [
-  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-alpha.4, run tests, and render your first headless or native frame.' },
+  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-alpha.5, run tests, and render your first headless or native frame.' },
   { slug: 'architecture', title: 'Architecture & Effects', section: 'Start', order: 2, shortDesc: 'caps: [] core boundary, service/layer/provide, generational handles, and 400B PBR ABI.' },
-  { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, retained GpuMeshId, 3D PBR, shadows, IBL, WGSL transpilation, PostFX, models, LOD, UI, and fonts.' },
+  { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, retained GpuMeshId, HDR RGBA16F & Depth32F, 3D PBR, shadows, IBL, WGSL transpilation, 13 PostFX passes, models, LOD, UI, and fonts.' },
   { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, world_synergy unified step_with_collision, CollisionWorld2D/3D, PhysicsWorld2D/3D (GJK+EPA), Ragdoll3D, Cloth3D & IK.' },
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '53/53 proved kernels, 56 std.Tape properties, 8/8 ASan suites, and v0.1.0-alpha.4 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '54/54 proved kernels, 57 std.Tape properties, 8/8 ASan suites, and v0.1.0-alpha.5 benchmarks.' },
 ];

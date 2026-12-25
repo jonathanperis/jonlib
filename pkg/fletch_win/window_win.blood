@@ -11,7 +11,7 @@ pub struct WinContext {
     pub batch3d: fletch.Batcher3D
     pub target_stack: Vec<fletch.RenderTextureId>
     pub shaders: fletch.ShaderSlotMap
-    pub postfx_cache: [fletch.ShaderId; 7]
+    pub postfx_cache: [fletch.ShaderId; 13]
     pub v2_scratch: Vec<WinVertex2D>
     pub v3_scratch: Vec<WinVertex3D>
     pub cmd_scratch: Vec<WinDrawCmd>
@@ -50,7 +50,7 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         batch3d: fletch.Batcher3D.new(),
         target_stack: Vec.with_capacity(4u64),
         shaders: fletch.ShaderSlotMap.new(),
-        postfx_cache: [fletch.ShaderId.NONE; 7],
+        postfx_cache: [fletch.ShaderId.NONE; 13],
         v2_scratch,
         v3_scratch,
         cmd_scratch,
@@ -681,38 +681,42 @@ pub fn WinContext.is_texture_valid(ctx: WinContext, id: fletch.TextureId) -> boo
 }
 
 pub fn WinContext.load_render_texture(ctx: WinContext, rt_w: u32, rt_h: u32) -> fletch.RenderTextureId needs { WinSys } {
-    if ctx.handle == 0u64 || rt_w == 0u32 || rt_h == 0u32 { return fletch.RenderTextureId.NONE }
-    let packed = WinSys.rt_create(ctx.handle, rt_w, rt_h)
-    if packed == 0u64 { return fletch.RenderTextureId.NONE }
-    let slot = (packed & 0xFFFFFFFFu64).to_u32()
-    let gen = (packed >> 32u64).to_u32()
-    let tp = WinSys.rt_tex_packed(ctx.handle, slot, gen)
-    let ts = (tp & 0xFFFFFFFFu64).to_u32()
-    let tg = (tp >> 32u64).to_u32()
-    fletch.RenderTextureId {
-        id: slot,
-        gen,
-        width: rt_w,
-        height: rt_h,
-        texture: fletch.TextureId { id: ts, gen: tg, width: rt_w, height: rt_h },
-    }
+    ctx.load_render_texture_ex(rt_w, rt_h, 1u32, false)
 }
 
 pub fn WinContext.load_render_texture_msaa(ctx: WinContext, rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId needs { WinSys } {
+    ctx.load_render_texture_ex(rt_w, rt_h, samples, false)
+}
+
+pub fn WinContext.load_render_texture_hdr(ctx: WinContext, rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId needs { WinSys } {
+    ctx.load_render_texture_ex(rt_w, rt_h, samples, true)
+}
+
+priv fn WinContext.load_render_texture_ex(ctx: WinContext, rt_w: u32, rt_h: u32, samples: u32, hdr: bool) -> fletch.RenderTextureId needs { WinSys } {
     if ctx.handle == 0u64 || rt_w == 0u32 || rt_h == 0u32 { return fletch.RenderTextureId.NONE }
-    let packed = WinSys.rt_create_msaa(ctx.handle, rt_w, rt_h, samples)
+    let packed = WinSys.rt_create_ex(ctx.handle, rt_w, rt_h, samples, if hdr { 1 } else { 0 })
     if packed == 0u64 { return fletch.RenderTextureId.NONE }
     let slot = (packed & 0xFFFFFFFFu64).to_u32()
     let gen = (packed >> 32u64).to_u32()
     let tp = WinSys.rt_tex_packed(ctx.handle, slot, gen)
     let ts = (tp & 0xFFFFFFFFu64).to_u32()
     let tg = (tp >> 32u64).to_u32()
+    let dp = WinSys.rt_depth_tex_packed(ctx.handle, slot, gen)
+    let ds = (dp & 0xFFFFFFFFu64).to_u32()
+    let dg = (dp >> 32u64).to_u32()
+    let depth_texture = if dg != 0u32 {
+        fletch.TextureId { id: ds, gen: dg, width: rt_w, height: rt_h }
+    } else {
+        fletch.TextureId.NONE
+    }
     fletch.RenderTextureId {
         id: slot,
         gen,
         width: rt_w,
         height: rt_h,
         texture: fletch.TextureId { id: ts, gen: tg, width: rt_w, height: rt_h },
+        depth_texture,
+        hdr,
     }
 }
 
@@ -854,6 +858,18 @@ pub fn WinContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { WinSys } {
+    ctx.draw_shader_texture_depth_impl(id, tex, fletch.TextureId.NONE, dst, time, seed)
+}
+
+pub fn WinContext.draw_shader_texture_depth_impl(
+    mut ctx: WinContext,
+    id: fletch.ShaderId,
+    tex: fletch.TextureId,
+    depth_tex: fletch.TextureId,
+    dst: fletch.RectF,
+    time: f32,
+    seed: f32,
+) needs { WinSys } {
     if ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     if !is_d3d_live(ctx) {
         if ctx.d3d_active { ctx.frame_failed = true }
@@ -864,7 +880,7 @@ pub fn WinContext.draw_shader_texture_impl(
     if ctx.frame_failed { return }
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
-    if WinSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
+    if WinSys.shader_draw_tex_depth(ctx.handle, bslot, bgen, tex.id, tex.gen, depth_tex.id, depth_tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
         ctx.frame_failed = true
     }
 }
@@ -873,6 +889,17 @@ pub fn WinContext.draw_postfx_impl(
     mut ctx: WinContext,
     pass: fletch.PostFxPass,
     tex: fletch.TextureId,
+    dst: fletch.RectF,
+    time: f32,
+) needs { WinSys } {
+    ctx.draw_postfx_depth_impl(pass, tex, fletch.TextureId.NONE, dst, time)
+}
+
+pub fn WinContext.draw_postfx_depth_impl(
+    mut ctx: WinContext,
+    pass: fletch.PostFxPass,
+    tex: fletch.TextureId,
+    depth_tex: fletch.TextureId,
     dst: fletch.RectF,
     time: f32,
 ) needs { WinSys } {
@@ -895,7 +922,7 @@ pub fn WinContext.draw_postfx_impl(
     }
     if sid.is_none() { return }
     let _ = fletch.bind_postfx_params(mut ctx.shaders, sid, pass)
-    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
+    ctx.draw_shader_texture_depth_impl(sid, tex, depth_tex, dst, time, 0.0f32)
 }
 
 pub fn WinContext.snapshot_image(mut ctx: WinContext) -> image.Image needs { WinSys } {
@@ -1180,6 +1207,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
     }
+    fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
     }
@@ -1213,6 +1243,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn draw_postfx_depth(pass: fletch.PostFxPass, tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_depth_impl(pass, tex, depth_tex, dst, time) }
     }
     fn snapshot_image() -> image.Image { Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() } }
     fn checksum() -> u64 {
@@ -1426,6 +1459,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
     }
+    fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
     }
@@ -1459,6 +1495,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn draw_postfx_depth(pass: fletch.PostFxPass, tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_depth_impl(pass, tex, depth_tex, dst, time) }
     }
     fn is_key_down(k: fletch.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
     fn is_key_pressed(k: fletch.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }

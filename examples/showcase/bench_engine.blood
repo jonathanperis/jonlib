@@ -1340,6 +1340,27 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let (syn_ok, syn_ms, syn_bc, syn_wc, syn_ev, syn_sink) = bench_synergy_section()
     if !syn_ok { return 1u8 }
 
+    // 41. M56 AgX filmic tonemapping kernel: 256x256 linear HDR buffer x 50 frames.
+    let agx_px: u64 = 256u64 * 256u64
+    let agx_hdr: Vec<f32> = Vec.filled(agx_px * 4u64, 0.0f32)
+    let agx_out: Vec<u8> = Vec.filled(agx_px * 4u64, 0u8)
+    for ai in 0..agx_px {
+        let ab = ai * 4u64
+        let v = (ai % 256u64).to_f32() * 0.04f32
+        agx_hdr[ab] = v + 0.1f32
+        agx_hdr[ab + 1u64] = v * 0.7f32 + 0.05f32
+        agx_hdr[ab + 2u64] = v * 0.3f32 + 0.02f32
+        agx_hdr[ab + 3u64] = 1.0f32
+    }
+    let agx_sink: u64 = 0u64
+    let t_agx0 = std.perf.now_ns()
+    for _af in 0..50u64 {
+        fletch.agx_tonemap_buffer(agx_hdr, mut agx_out, agx_px, 1.0f32, 1.05f32, 2.2f32, 1.0f32)
+        agx_sink = agx_sink + agx_out[32768u64].to_u64()
+    }
+    let t_agx1 = std.perf.now_ns()
+    let agx_ms = (t_agx1 - t_agx0).to_f64() / 1000000.0
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -1425,6 +1446,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  collision2d_mixed_trace_2000=${cw2_ms}ms brute=${cw2b_ms}ms speedup=${cw2_spd}x hits=${cw2_bvh_hits}/${cw2_brt_hits} hull500=${cw2h_ms}ms(${cw2_hull_hits}) mover500=${cw2m_ms}ms sink=${cw2_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  world_synergy_3d_64x100=${syn_ms}ms body_c=${syn_bc} world_c=${syn_wc} sensor_ev=${syn_ev} sink=${syn_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
+        std.sys.Stdio.write_out("  agx_tonemap_256x256_50=${agx_ms}ms per_frame_ms=${agx_ms / 50.0} sink=${agx_sink}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

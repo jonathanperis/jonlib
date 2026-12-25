@@ -1,7 +1,7 @@
 namespace fletch
 
 /// Built-in cross-backend post-processing shader presets running identically on
-/// `Headless.Software`, Metal (MSL), Vulkan (GLSL 450), and D3D11 (HLSL 5.0).
+/// `Headless.Software`, Metal (MSL), Vulkan (GLSL 450), D3D11 (HLSL 5.0), WebGPU, and WebGL2.
 @derive(Copy, Eq, Show)
 pub enum PostFxKind {
     Passthrough
@@ -11,6 +11,12 @@ pub enum PostFxKind {
     VignetteGrade
     WaterRipple
     EdgeDetect
+    AgxTonemap
+    DualKawaseDown
+    DualKawaseUp
+    TiltShiftDof
+    SsaoContactShadow
+    VolumetricMist
 }
 
 /// Parameters for a single fullscreen or regional post-FX pass.
@@ -100,7 +106,197 @@ pub fn PostFxPass.edge_detect(strength: f32, tint: Rgba) -> PostFxPass {
     }
 }
 
-/// Stable integer index `0..6` used by backend lazy shader caches.
+/// AgX filmic tonemapping pass converting linear HDR radiance `[0, 65504]` to display `[0, 1]`.
+pub fn PostFxPass.agx(exposure: f32, saturation: f32, gamma: f32, punch: f32) -> PostFxPass {
+    PostFxPass {
+        kind: .AgxTonemap,
+        p0: std.f32.clamp(exposure, 0.0f32, 16.0f32),
+        p1: std.f32.clamp(saturation, 0.0f32, 3.0f32),
+        p2: std.f32.clamp(gamma, 0.5f32, 4.0f32),
+        p3: std.f32.clamp(punch, 0.5f32, 2.5f32),
+        tint: WHITE,
+    }
+}
+
+/// Dual-Kawase 5-tap downsample pass with optional soft-knee HDR bright-pass (`threshold > 0`).
+pub fn PostFxPass.dual_kawase_down(threshold: f32, knee: f32, offset: f32) -> PostFxPass {
+    PostFxPass {
+        kind: .DualKawaseDown,
+        p0: std.f32.clamp(threshold, 0.0f32, 64.0f32),
+        p1: std.f32.clamp(knee, 0.0f32, 8.0f32),
+        p2: std.f32.clamp(offset, 0.5f32, 8.0f32),
+        p3: 0.0f32,
+        tint: WHITE,
+    }
+}
+
+/// Dual-Kawase 8-tap weighted tent upsample pass (preserves HDR values for additive bloom composite).
+pub fn PostFxPass.dual_kawase_up(intensity: f32, offset: f32) -> PostFxPass {
+    PostFxPass {
+        kind: .DualKawaseUp,
+        p0: std.f32.clamp(intensity, 0.0f32, 8.0f32),
+        p1: std.f32.clamp(offset, 0.5f32, 8.0f32),
+        p2: 0.0f32,
+        p3: 0.0f32,
+        tint: WHITE,
+    }
+}
+
+/// Depth-aware miniature diorama tilt-shift / split depth-of-field bokeh pass (`sample_depth`).
+pub fn PostFxPass.tilt_shift_dof(focus_depth: f32, focus_range: f32, max_blur_px: f32, tilt_weight: f32) -> PostFxPass {
+    PostFxPass {
+        kind: .TiltShiftDof,
+        p0: std.f32.clamp(focus_depth, 0.0f32, 1.0f32),
+        p1: std.f32.clamp(focus_range, 0.001f32, 1.0f32),
+        p2: std.f32.clamp(max_blur_px, 0.0f32, 16.0f32),
+        p3: std.f32.clamp(tilt_weight, 0.0f32, 1.0f32),
+        tint: WHITE,
+    }
+}
+
+/// Screen-space ambient occlusion + screen-space contact shadow pass (`sample_depth`).
+pub fn PostFxPass.ssao_contact_ex(
+    radius_px: f32,
+    bias: f32,
+    ao_strength: f32,
+    contact_strength: f32,
+    sun_screen_dir: math.Vec2,
+) -> PostFxPass {
+    let sd = sun_screen_dir.normalize_or_zero()
+    let sx = if sd.length_sq() > 1e-6f32 { sd.x } else { 0.65f32 }
+    let sy = if sd.length_sq() > 1e-6f32 { sd.y } else { 0.76f32 }
+    PostFxPass {
+        kind: .SsaoContactShadow,
+        p0: std.f32.clamp(radius_px, 0.5f32, 24.0f32),
+        p1: std.f32.clamp(bias, 0.0001f32, 0.1f32),
+        p2: std.f32.clamp(ao_strength, 0.0f32, 4.0f32),
+        p3: std.f32.clamp(contact_strength, 0.0f32, 2.0f32),
+        tint: Rgba {
+            r: (std.f32.clamp(sx * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8(),
+            g: (std.f32.clamp(sy * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8(),
+            b: 255u8,
+            a: 255u8,
+        },
+    }
+}
+
+pub fn PostFxPass.ssao_contact(radius_px: f32, bias: f32, ao_strength: f32, contact_strength: f32) -> PostFxPass {
+    PostFxPass.ssao_contact_ex(radius_px, bias, ao_strength, contact_strength, math.Vec2.new(0.65f32, 0.76f32))
+}
+
+/// Depth-aware exponential mist + crepuscular volumetric light shafts (`sample_depth`).
+pub fn PostFxPass.volumetric_mist(
+    density: f32,
+    start_depth: f32,
+    shaft_strength: f32,
+    scatter_falloff: f32,
+    mist_color: Rgba,
+) -> PostFxPass {
+    PostFxPass {
+        kind: .VolumetricMist,
+        p0: std.f32.clamp(density, 0.0f32, 8.0f32),
+        p1: std.f32.clamp(start_depth, 0.0f32, 1.0f32),
+        p2: std.f32.clamp(shaft_strength, 0.0f32, 4.0f32),
+        p3: std.f32.clamp(scatter_falloff, 0.1f32, 8.0f32),
+        tint: mist_color,
+    }
+}
+
+/// Multi-mip Dual-Kawase HDR bloom pyramid allocating `1..5` half-resolution `RGBA16F` targets.
+pub struct DualKawaseBloomChain {
+    pub mips: Vec<RenderTextureId>
+    pub base_width: u32
+    pub base_height: u32
+}
+
+pub fn DualKawaseBloomChain.create(width: u32, height: u32, mip_count: u32) -> DualKawaseBloomChain needs { Draw } {
+    let levels = std.num.clamp(mip_count, 1u32, 5u32)
+    let mips: Vec<RenderTextureId> = []
+    let mw = std.num.max(width / 2u32, 1u32)
+    let mh = std.num.max(height / 2u32, 1u32)
+    for _i in 0..levels {
+        let rt = load_render_texture_hdr(mw, mh, 1u32)
+        if rt.is_none() { break }
+        mips.push(rt)
+        mw = std.num.max(mw / 2u32, 1u32)
+        mh = std.num.max(mh / 2u32, 1u32)
+    }
+    DualKawaseBloomChain { mips, base_width: width, base_height: height }
+}
+
+pub fn DualKawaseBloomChain.unload(mut chain: DualKawaseBloomChain) needs { Draw } {
+    for i in 0..chain.mips.len() {
+        let _ = unload_render_texture(chain.mips[i])
+    }
+    chain.mips.clear()
+}
+
+/// Runs Dual-Kawase downsample + upsample across the pyramid, returning the final bloom `TextureId`.
+pub fn DualKawaseBloomChain.render(
+    chain: view DualKawaseBloomChain,
+    src_hdr_tex: TextureId,
+    threshold: f32,
+    knee: f32,
+    offset: f32,
+) -> TextureId needs { Draw } {
+    let n = chain.mips.len()
+    if n == 0u64 { return TextureId.NONE }
+    let prev = src_hdr_tex
+    for i in 0..n {
+        let rt = chain.mips[i]
+        begin_texture_mode(rt)
+        clear_background(BLANK)
+        let thr = if i == 0u64 { threshold } else { 0.0f32 }
+        let kn = if i == 0u64 { knee } else { 0.0f32 }
+        draw_postfx(
+            PostFxPass.dual_kawase_down(thr, kn, offset),
+            prev,
+            RectF.new(0.0f32, 0.0f32, rt.width.to_f32(), rt.height.to_f32()),
+            0.0f32,
+        )
+        end_texture_mode()
+        prev = render_texture_color(rt)
+    }
+    if n > 1u64 {
+        let idx = n - 1u64
+        while idx > 0u64 {
+            idx = idx - 1u64
+            let dst_rt = chain.mips[idx]
+            begin_texture_mode(dst_rt)
+            begin_blend_mode(.Additive)
+            draw_postfx(
+                PostFxPass.dual_kawase_up(0.5f32, offset),
+                prev,
+                RectF.new(0.0f32, 0.0f32, dst_rt.width.to_f32(), dst_rt.height.to_f32()),
+                0.0f32,
+            )
+            end_blend_mode()
+            end_texture_mode()
+            prev = render_texture_color(dst_rt)
+        }
+    }
+    prev
+}
+
+/// Additively composites the bloom pyramid's top mip into the currently active HDR target.
+pub fn DualKawaseBloomChain.composite(
+    chain: view DualKawaseBloomChain,
+    dst: RectF,
+    intensity: f32,
+    offset: f32,
+) needs { Draw } {
+    if chain.mips.len() == 0u64 || intensity <= 0.0f32 { return }
+    begin_blend_mode(.Additive)
+    draw_postfx(
+        PostFxPass.dual_kawase_up(intensity, offset),
+        render_texture_color(chain.mips[0u64]),
+        dst,
+        0.0f32,
+    )
+    end_blend_mode()
+}
+
+/// Stable integer index `0..12` used by backend lazy shader caches.
 pub fn PostFxKind.code(k: PostFxKind) -> u32 {
     match k {
         .Passthrough => 0u32,
@@ -110,10 +306,16 @@ pub fn PostFxKind.code(k: PostFxKind) -> u32 {
         .VignetteGrade => 4u32,
         .WaterRipple => 5u32,
         .EdgeDetect => 6u32,
+        .AgxTonemap => 7u32,
+        .DualKawaseDown => 8u32,
+        .DualKawaseUp => 9u32,
+        .TiltShiftDof => 10u32,
+        .SsaoContactShadow => 11u32,
+        .VolumetricMist => 12u32,
     }
 }
 
-pub const POSTFX_KIND_COUNT: u64 = 7u64
+pub const POSTFX_KIND_COUNT: u64 = 13u64
 
 pub fn postfx_kind_from_code(code: u32) -> PostFxKind {
     match code {
@@ -123,6 +325,12 @@ pub fn postfx_kind_from_code(code: u32) -> PostFxKind {
         4u32 => .VignetteGrade,
         5u32 => .WaterRipple,
         6u32 => .EdgeDetect,
+        7u32 => .AgxTonemap,
+        8u32 => .DualKawaseDown,
+        9u32 => .DualKawaseUp,
+        10u32 => .TiltShiftDof,
+        11u32 => .SsaoContactShadow,
+        12u32 => .VolumetricMist,
         _ => .Passthrough,
     }
 }
@@ -222,6 +430,159 @@ pub fn postfx_wgsl_source(kind: PostFxKind) -> str {
             out.push("  return vec4f(params.tint * g, c0.a);\n")
             out.push("}\n")
         }
+        .AgxTonemap => {
+            out.push("fn agx_poly(x: vec3f) -> vec3f {\n")
+            out.push("  let x2 = x * x;\n")
+            out.push("  let x4 = x2 * x2;\n")
+            out.push("  return x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868 + x2 * 0.4298 + x * 0.1191 - vec3f(0.00232);\n")
+            out.push("}\n")
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let src = sample_tex(uv);\n")
+            out.push("  let c = max(src.rgb * params.p0, vec3f(0.0));\n")
+            out.push("  let ins = vec3f(\n")
+            out.push("    c.r * 0.84247906 + c.g * 0.07843360 + c.b * 0.07922375,\n")
+            out.push("    c.r * 0.04232824 + c.g * 0.87846864 + c.b * 0.07916613,\n")
+            out.push("    c.r * 0.04237565 + c.g * 0.07843360 + c.b * 0.87914297);\n")
+            out.push("  let lv = clamp((log2(max(ins, vec3f(0.0000000001))) + vec3f(12.47393)) / 16.5, vec3f(0.0), vec3f(1.0));\n")
+            out.push("  let sig = agx_poly(lv);\n")
+            out.push("  let outs = vec3f(\n")
+            out.push("    sig.r * 1.19687901 - sig.g * 0.09802088 - sig.b * 0.09902974,\n")
+            out.push("    -sig.r * 0.05289685 + sig.g * 1.15190313 - sig.b * 0.09896118,\n")
+            out.push("    -sig.r * 0.05297164 - sig.g * 0.09804345 + sig.b * 1.15107367);\n")
+            out.push("  let pun = pow(max(outs, vec3f(0.00001)), vec3f(params.p3));\n")
+            out.push("  let lum = pun.r * 0.2126 + pun.g * 0.7152 + pun.b * 0.0722;\n")
+            out.push("  let sat = clamp(mix(vec3f(lum), pun, params.p1) * params.tint, vec3f(0.0), vec3f(1.0));\n")
+            out.push("  let inv_g = 1.0 / max(params.p2, 0.1);\n")
+            out.push("  let mapped = clamp(pow(max(sat, vec3f(0.00001)), vec3f(inv_g)) + vec3f(k), vec3f(0.0), vec3f(1.0));\n")
+            out.push("  return vec4f(mapped, src.a);\n")
+            out.push("}\n")
+        }
+        .DualKawaseDown => {
+            out.push("fn dk_prefilter(c: vec3f, thr: f32, knee: f32) -> vec3f {\n")
+            out.push("  if (thr <= 0.0) { return max(c, vec3f(0.0)); }\n")
+            out.push("  let br = max(c.r, max(c.g, c.b));\n")
+            out.push("  let kn = max(knee, 0.0001);\n")
+            out.push("  let soft = clamp(br - thr + kn, 0.0, 2.0 * kn);\n")
+            out.push("  let sc = (soft * soft) / (4.0 * kn);\n")
+            out.push("  let contrib = max(sc, br - thr) / max(br, 0.0001);\n")
+            out.push("  return max(c, vec3f(0.0)) * max(contrib, 0.0);\n")
+            out.push("}\n")
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let h = vec2f(params.p2 / max(frame.resolution.x, 1.0), params.p2 / max(frame.resolution.y, 1.0));\n")
+            out.push("  let c0 = sample_tex(uv).rgb * 4.0;\n")
+            out.push("  let c1 = sample_tex(uv + vec2f(-h.x, -h.y)).rgb;\n")
+            out.push("  let c2 = sample_tex(uv + vec2f(h.x, -h.y)).rgb;\n")
+            out.push("  let c3 = sample_tex(uv + vec2f(-h.x, h.y)).rgb;\n")
+            out.push("  let c4 = sample_tex(uv + vec2f(h.x, h.y)).rgb;\n")
+            out.push("  let avg = (c0 + c1 + c2 + c3 + c4) * 0.125;\n")
+            out.push("  let out_rgb = dk_prefilter(avg, params.p0, params.p1) + vec3f(k);\n")
+            out.push("  return vec4f(clamp(out_rgb, vec3f(0.0), vec3f(65504.0)), 1.0);\n")
+            out.push("}\n")
+        }
+        .DualKawaseUp => {
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let h = vec2f(params.p1 / max(frame.resolution.x, 1.0), params.p1 / max(frame.resolution.y, 1.0));\n")
+            out.push("  var s = sample_tex(uv + vec2f(-h.x * 2.0, 0.0)).rgb;\n")
+            out.push("  s += sample_tex(uv + vec2f(-h.x, h.y)).rgb * 2.0;\n")
+            out.push("  s += sample_tex(uv + vec2f(0.0, h.y * 2.0)).rgb;\n")
+            out.push("  s += sample_tex(uv + vec2f(h.x, h.y)).rgb * 2.0;\n")
+            out.push("  s += sample_tex(uv + vec2f(h.x * 2.0, 0.0)).rgb;\n")
+            out.push("  s += sample_tex(uv + vec2f(h.x, -h.y)).rgb * 2.0;\n")
+            out.push("  s += sample_tex(uv + vec2f(0.0, -h.y * 2.0)).rgb;\n")
+            out.push("  s += sample_tex(uv + vec2f(-h.x, -h.y)).rgb * 2.0;\n")
+            out.push("  let out_rgb = (s * (params.p0 / 12.0)) * params.tint + vec3f(k);\n")
+            out.push("  return vec4f(clamp(out_rgb, vec3f(0.0), vec3f(65504.0)), 1.0);\n")
+            out.push("}\n")
+        }
+        .TiltShiftDof => {
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let c0 = sample_tex(uv);\n")
+            out.push("  let d0 = sample_depth(uv);\n")
+            out.push("  let rng = max(params.p1, 0.001);\n")
+            out.push("  let d_coc = clamp(abs(d0 - params.p0) / rng, 0.0, 1.0);\n")
+            out.push("  let t_coc = clamp(abs(uv.y - 0.5) * 2.0 - 0.18, 0.0, 1.0) / 0.82;\n")
+            out.push("  let coc = clamp(mix(d_coc, max(d_coc * 0.5, t_coc), params.p3), 0.0, 1.0);\n")
+            out.push("  let rad = coc * params.p2;\n")
+            out.push("  if (rad <= 0.15) { return vec4f(clamp(c0.rgb + vec3f(k), vec3f(0.0), vec3f(65504.0)), c0.a); }\n")
+            out.push("  let tx = rad / max(frame.resolution.x, 1.0);\n")
+            out.push("  let ty = rad / max(frame.resolution.y, 1.0);\n")
+            out.push("  var acc = c0.rgb;\n")
+            out.push("  var wsum = 1.0;\n")
+            out.push("  let uv1 = uv + vec2f(tx * 0.5, ty * 0.0); let w1 = 0.25 + clamp(abs(sample_depth(uv1) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv1).rgb * w1; wsum += w1;\n")
+            out.push("  let uv2 = uv + vec2f(-tx * 0.5, ty * 0.0); let w2 = 0.25 + clamp(abs(sample_depth(uv2) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv2).rgb * w2; wsum += w2;\n")
+            out.push("  let uv3 = uv + vec2f(0.0, ty * 0.5); let w3 = 0.25 + clamp(abs(sample_depth(uv3) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv3).rgb * w3; wsum += w3;\n")
+            out.push("  let uv4 = uv + vec2f(0.0, -ty * 0.5); let w4 = 0.25 + clamp(abs(sample_depth(uv4) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv4).rgb * w4; wsum += w4;\n")
+            out.push("  let uv5 = uv + vec2f(tx * 0.707, ty * 0.707); let w5 = 0.25 + clamp(abs(sample_depth(uv5) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv5).rgb * w5; wsum += w5;\n")
+            out.push("  let uv6 = uv + vec2f(-tx * 0.707, ty * 0.707); let w6 = 0.25 + clamp(abs(sample_depth(uv6) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv6).rgb * w6; wsum += w6;\n")
+            out.push("  let uv7 = uv + vec2f(tx * 0.707, -ty * 0.707); let w7 = 0.25 + clamp(abs(sample_depth(uv7) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv7).rgb * w7; wsum += w7;\n")
+            out.push("  let uv8 = uv + vec2f(-tx * 0.707, -ty * 0.707); let w8 = 0.25 + clamp(abs(sample_depth(uv8) - params.p0) / rng, 0.0, 1.0); acc += sample_tex(uv8).rgb * w8; wsum += w8;\n")
+            out.push("  return vec4f(clamp(acc / max(wsum, 0.001) + vec3f(k), vec3f(0.0), vec3f(65504.0)), c0.a);\n")
+            out.push("}\n")
+        }
+        .SsaoContactShadow => {
+            out.push("fn ao_tap(d0: f32, ds: f32, bias: f32) -> f32 {\n")
+            out.push("  let diff = d0 - ds;\n")
+            out.push("  let ok = diff > bias && diff < 0.25;\n")
+            out.push("  return select(0.0, clamp((diff - bias) * 16.0, 0.0, 1.0), ok);\n")
+            out.push("}\n")
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let c0 = sample_tex(uv);\n")
+            out.push("  let d0 = sample_depth(uv);\n")
+            out.push("  if (d0 >= 0.9999) { return vec4f(clamp(c0.rgb + vec3f(k), vec3f(0.0), vec3f(65504.0)), c0.a); }\n")
+            out.push("  let tx = params.p0 / max(frame.resolution.x, 1.0);\n")
+            out.push("  let ty = params.p0 / max(frame.resolution.y, 1.0);\n")
+            out.push("  var occ = ao_tap(d0, sample_depth(uv + vec2f(tx, 0.0)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(-tx, 0.0)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(0.0, ty)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(0.0, -ty)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(tx * 0.707, ty * 0.707)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(-tx * 0.707, ty * 0.707)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(tx * 0.707, -ty * 0.707)), params.p1);\n")
+            out.push("  occ += ao_tap(d0, sample_depth(uv + vec2f(-tx * 0.707, -ty * 0.707)), params.p1);\n")
+            out.push("  let ao = clamp(1.0 - (occ * 0.125) * params.p2, 0.0, 1.0);\n")
+            out.push("  let sdir = vec2f(params.tint.r * 2.0 - 1.0, params.tint.g * 2.0 - 1.0);\n")
+            out.push("  let sx = sdir.x * (tx * 0.5);\n")
+            out.push("  let sy = sdir.y * (ty * 0.5);\n")
+            out.push("  var cs = ao_tap(d0, sample_depth(uv + vec2f(sx * 1.0, sy * 1.0)), params.p1 * 1.5);\n")
+            out.push("  cs = max(cs, ao_tap(d0, sample_depth(uv + vec2f(sx * 2.0, sy * 2.0)), params.p1 * 1.5));\n")
+            out.push("  cs = max(cs, ao_tap(d0, sample_depth(uv + vec2f(sx * 3.0, sy * 3.0)), params.p1 * 1.5));\n")
+            out.push("  cs = max(cs, ao_tap(d0, sample_depth(uv + vec2f(sx * 4.0, sy * 4.0)), params.p1 * 1.5));\n")
+            out.push("  cs = max(cs, ao_tap(d0, sample_depth(uv + vec2f(sx * 5.0, sy * 5.0)), params.p1 * 1.5));\n")
+            out.push("  cs = max(cs, ao_tap(d0, sample_depth(uv + vec2f(sx * 6.0, sy * 6.0)), params.p1 * 1.5));\n")
+            out.push("  let csh = clamp(1.0 - cs * params.p3 * 0.65, 0.0, 1.0);\n")
+            out.push("  return vec4f(clamp(c0.rgb * (ao * csh) + vec3f(k), vec3f(0.0), vec3f(65504.0)), c0.a);\n")
+            out.push("}\n")
+        }
+        .VolumetricMist => {
+            out.push("fn shade(uv: vec2f, px: vec2f) -> vec4f {\n")
+            out.push("  let k = px.x * 0.0;\n")
+            out.push("  let c0 = sample_tex(uv);\n")
+            out.push("  let d0 = sample_depth(uv);\n")
+            out.push("  let dist = max(d0 - params.p1, 0.0);\n")
+            out.push("  let fog = 1.0 - exp(-dist * params.p0);\n")
+            out.push("  let sun = vec2f(0.5, 0.18);\n")
+            out.push("  let step_uv = (sun - uv) * 0.125;\n")
+            out.push("  var open_sum = 0.0;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 1.0) >= 0.995) * 0.95;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 2.0) >= 0.995) * 0.85;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 3.0) >= 0.995) * 0.75;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 4.0) >= 0.995) * 0.65;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 5.0) >= 0.995) * 0.55;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 6.0) >= 0.995) * 0.45;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 7.0) >= 0.995) * 0.35;\n")
+            out.push("  open_sum += select(0.0, 1.0, sample_depth(uv + step_uv * 8.0) >= 0.995) * 0.25;\n")
+            out.push("  let dsun = length(uv - sun);\n")
+            out.push("  let scatter = exp(-dsun * params.p3);\n")
+            out.push("  let shaft = (open_sum * 0.125) * scatter * params.p2 * (0.25 + 0.75 * d0);\n")
+            out.push("  let rgb = mix(c0.rgb, params.tint, clamp(fog, 0.0, 1.0)) + params.tint * shaft + vec3f(k);\n")
+            out.push("  return vec4f(clamp(rgb, vec3f(0.0), vec3f(65504.0)), c0.a);\n")
+            out.push("}\n")
+        }
     }
     out
 }
@@ -237,12 +598,108 @@ pub fn bind_postfx_params(mut shaders: ShaderSlotMap, id: ShaderId, pass: PostFx
 }
 
 priv fn postfx_sample_rgb(textures: TextureSlotMap, tex: TextureId, u: f32, v: f32) -> (f32, f32, f32, f32) {
-    let c = textures.sample_tex_clamped(tex, std.f32.clamp(u, 0.0f32, 1.0f32), std.f32.clamp(v, 0.0f32, 1.0f32))
-    (c.r.to_f32() / 255.0f32, c.g.to_f32() / 255.0f32, c.b.to_f32() / 255.0f32, c.a.to_f32() / 255.0f32)
+    textures.sample_rgba_f32(tex, std.f32.clamp(u, 0.0f32, 1.0f32), std.f32.clamp(v, 0.0f32, 1.0f32))
 }
 
 priv fn luma_rgb(r: f32, g: f32, b: f32) -> f32 {
     r * 0.299f32 + g * 0.587f32 + b * 0.114f32
+}
+
+priv fn agx_poly_scalar(x: f32) -> f32 {
+    let x2 = x * x
+    let x4 = x2 * x2
+    x4 * x2 * 15.5f32 - x4 * x * 40.14f32 + x4 * 31.96f32 - x2 * x * 6.868f32 + x2 * 0.4298f32 + x * 0.1191f32 - 0.00232f32
+}
+
+priv fn agx_tonemap_rgb(
+    r: f32, g: f32, b: f32,
+    exposure: f32, saturation: f32, gamma: f32, punch: f32,
+    tr: f32, tg: f32, tb: f32,
+) -> (f32, f32, f32) {
+    let er = std.f32.max(r * exposure, 0.0f32)
+    let eg = std.f32.max(g * exposure, 0.0f32)
+    let eb = std.f32.max(b * exposure, 0.0f32)
+    let ir = er * 0.84247906f32 + eg * 0.07843360f32 + eb * 0.07922375f32
+    let ig = er * 0.04232824f32 + eg * 0.87846864f32 + eb * 0.07916613f32
+    let ib = er * 0.04237565f32 + eg * 0.07843360f32 + eb * 0.87914297f32
+    let lr = std.f32.clamp((std.f32.log2(std.f32.max(ir, 0.0000000001f32)) + 12.47393f32) / 16.5f32, 0.0f32, 1.0f32)
+    let lg = std.f32.clamp((std.f32.log2(std.f32.max(ig, 0.0000000001f32)) + 12.47393f32) / 16.5f32, 0.0f32, 1.0f32)
+    let lb = std.f32.clamp((std.f32.log2(std.f32.max(ib, 0.0000000001f32)) + 12.47393f32) / 16.5f32, 0.0f32, 1.0f32)
+    let sr = agx_poly_scalar(lr)
+    let sg = agx_poly_scalar(lg)
+    let sb = agx_poly_scalar(lb)
+    let or = sr * 1.19687901f32 - sg * 0.09802088f32 - sb * 0.09902974f32
+    let og = -sr * 0.05289685f32 + sg * 1.15190313f32 - sb * 0.09896118f32
+    let ob = -sr * 0.05297164f32 - sg * 0.09804345f32 + sb * 1.15107367f32
+    let pr = std.f32.pow(std.f32.max(or, 0.00001f32), punch)
+    let pg = std.f32.pow(std.f32.max(og, 0.00001f32), punch)
+    let pb = std.f32.pow(std.f32.max(ob, 0.00001f32), punch)
+    let lum = pr * 0.2126f32 + pg * 0.7152f32 + pb * 0.0722f32
+    let cr = std.f32.clamp((lum + (pr - lum) * saturation) * tr, 0.0f32, 1.0f32)
+    let cg = std.f32.clamp((lum + (pg - lum) * saturation) * tg, 0.0f32, 1.0f32)
+    let cb = std.f32.clamp((lum + (pb - lum) * saturation) * tb, 0.0f32, 1.0f32)
+    let inv_g = 1.0f32 / std.f32.max(gamma, 0.1f32)
+    (
+        std.f32.clamp(std.f32.pow(std.f32.max(cr, 0.00001f32), inv_g), 0.0f32, 1.0f32),
+        std.f32.clamp(std.f32.pow(std.f32.max(cg, 0.00001f32), inv_g), 0.0f32, 1.0f32),
+        std.f32.clamp(std.f32.pow(std.f32.max(cb, 0.00001f32), inv_g), 0.0f32, 1.0f32),
+    )
+}
+
+/// Proved zero-panic batch AgX filmic tonemapping kernel converting linear HDR `RGBA` floats to `RGBA8` bytes.
+pub fn agx_tonemap_buffer(
+    hdr_rgba: [f32],
+    mut out_rgba8: [u8],
+    pixel_count: u64,
+    exposure: f32,
+    saturation: f32,
+    gamma: f32,
+    punch: f32,
+) {
+    let n = std.num.min(pixel_count, std.num.min(hdr_rgba.len() / 4u64, out_rgba8.len() / 4u64))
+    let exp_v = std.f32.clamp(if std.f32.is_finite(exposure) { exposure } else { 1.0f32 }, 0.0f32, 16.0f32)
+    let sat_v = std.f32.clamp(if std.f32.is_finite(saturation) { saturation } else { 1.0f32 }, 0.0f32, 3.0f32)
+    let gam_v = std.f32.clamp(if std.f32.is_finite(gamma) { gamma } else { 2.2f32 }, 0.5f32, 4.0f32)
+    let pun_v = std.f32.clamp(if std.f32.is_finite(punch) { punch } else { 1.0f32 }, 0.5f32, 2.5f32)
+    for i in 0..n {
+        let base = i * 4u64
+        let r = hdr_rgba[base]
+        let g = hdr_rgba[base + 1u64]
+        let b = hdr_rgba[base + 2u64]
+        let a = hdr_rgba[base + 3u64]
+        let sr = if std.f32.is_finite(r) { r } else { 0.0f32 }
+        let sg = if std.f32.is_finite(g) { g } else { 0.0f32 }
+        let sb = if std.f32.is_finite(b) { b } else { 0.0f32 }
+        let sa = if std.f32.is_finite(a) { a } else { 1.0f32 }
+        let tm = agx_tonemap_rgb(sr, sg, sb, exp_v, sat_v, gam_v, pun_v, 1.0f32, 1.0f32, 1.0f32)
+        out_rgba8[base] = (tm.0 * 255.0f32 + 0.5f32).to_u8()
+        out_rgba8[base + 1u64] = (tm.1 * 255.0f32 + 0.5f32).to_u8()
+        out_rgba8[base + 2u64] = (tm.2 * 255.0f32 + 0.5f32).to_u8()
+        out_rgba8[base + 3u64] = (std.f32.clamp(sa, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+    }
+}
+
+priv fn dk_prefilter_rgb(r: f32, g: f32, b: f32, thr: f32, knee: f32) -> (f32, f32, f32) {
+    let sr = std.f32.max(r, 0.0f32)
+    let sg = std.f32.max(g, 0.0f32)
+    let sb = std.f32.max(b, 0.0f32)
+    if thr <= 0.0f32 { return (sr, sg, sb) }
+    let br = std.f32.max(sr, std.f32.max(sg, sb))
+    let kn = std.f32.max(knee, 0.0001f32)
+    let soft = std.f32.clamp(br - thr + kn, 0.0f32, 2.0f32 * kn)
+    let sc = (soft * soft) / (4.0f32 * kn)
+    let contrib = std.f32.max(sc, br - thr) / std.f32.max(br, 0.0001f32)
+    let k = std.f32.max(contrib, 0.0f32)
+    (sr * k, sg * k, sb * k)
+}
+
+priv fn ao_tap_cpu(d0: f32, ds: f32, bias: f32) -> f32 {
+    let diff = d0 - ds
+    if diff > bias && diff < 0.25f32 {
+        std.f32.clamp((diff - bias) * 16.0f32, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
 }
 
 priv fn bloom_tap_cpu(textures: TextureSlotMap, tex: TextureId, u: f32, v: f32, thr: f32) -> (f32, f32, f32) {
@@ -256,11 +713,12 @@ priv fn f32_to_u8_clamped(v: f32) -> u8 {
     (std.f32.clamp(v, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
 }
 
-/// Deterministic CPU evaluator matching `postfx_wgsl_source(pass.kind)` pixel-for-pixel.
-pub fn apply_postfx_cpu(
+/// Deterministic CPU evaluator matching `postfx_wgsl_source(pass.kind)` with optional `Depth32F` & HDR targets.
+pub fn apply_postfx_cpu_depth(
     mut fb: Framebuffer,
     textures: TextureSlotMap,
     tex: TextureId,
+    depth_tex: TextureId,
     dst: RectF,
     pass: PostFxPass,
     time: f32,
@@ -363,15 +821,151 @@ pub fn apply_postfx_cpu(
                     let g = std.f32.clamp((std.f32.abs(luma_rgb(rr.0, rr.1, rr.2) - luma_rgb(ll.0, ll.1, ll.2)) + std.f32.abs(luma_rgb(dd.0, dd.1, dd.2) - luma_rgb(uu.0, uu.1, uu.2))) * pass.p0, 0.0f32, 1.0f32)
                     out_r = tr * g; out_g = tg * g; out_b = tb * g; out_a = c0.3
                 }
+                .AgxTonemap => {
+                    let src = postfx_sample_rgb(textures, tex, u, v)
+                    let tm = agx_tonemap_rgb(src.0, src.1, src.2, pass.p0, pass.p1, pass.p2, pass.p3, tr, tg, tb)
+                    out_r = tm.0; out_g = tm.1; out_b = tm.2; out_a = src.3
+                }
+                .DualKawaseDown => {
+                    let hx = pass.p2 / fw
+                    let hy = pass.p2 / fh
+                    let c0 = postfx_sample_rgb(textures, tex, u, v)
+                    let c1 = postfx_sample_rgb(textures, tex, u - hx, v - hy)
+                    let c2 = postfx_sample_rgb(textures, tex, u + hx, v - hy)
+                    let c3 = postfx_sample_rgb(textures, tex, u - hx, v + hy)
+                    let c4 = postfx_sample_rgb(textures, tex, u + hx, v + hy)
+                    let ar = (c0.0 * 4.0f32 + c1.0 + c2.0 + c3.0 + c4.0) * 0.125f32
+                    let ag = (c0.1 * 4.0f32 + c1.1 + c2.1 + c3.1 + c4.1) * 0.125f32
+                    let ab = (c0.2 * 4.0f32 + c1.2 + c2.2 + c3.2 + c4.2) * 0.125f32
+                    let pf = dk_prefilter_rgb(ar, ag, ab, pass.p0, pass.p1)
+                    out_r = pf.0; out_g = pf.1; out_b = pf.2; out_a = 1.0f32
+                }
+                .DualKawaseUp => {
+                    let hx = pass.p1 / fw
+                    let hy = pass.p1 / fh
+                    let s0 = postfx_sample_rgb(textures, tex, u - hx * 2.0f32, v)
+                    let s1 = postfx_sample_rgb(textures, tex, u - hx, v + hy)
+                    let s2 = postfx_sample_rgb(textures, tex, u, v + hy * 2.0f32)
+                    let s3 = postfx_sample_rgb(textures, tex, u + hx, v + hy)
+                    let s4 = postfx_sample_rgb(textures, tex, u + hx * 2.0f32, v)
+                    let s5 = postfx_sample_rgb(textures, tex, u + hx, v - hy)
+                    let s6 = postfx_sample_rgb(textures, tex, u, v - hy * 2.0f32)
+                    let s7 = postfx_sample_rgb(textures, tex, u - hx, v - hy)
+                    let k = pass.p0 / 12.0f32
+                    out_r = (s0.0 + s1.0 * 2.0f32 + s2.0 + s3.0 * 2.0f32 + s4.0 + s5.0 * 2.0f32 + s6.0 + s7.0 * 2.0f32) * k * tr
+                    out_g = (s0.1 + s1.1 * 2.0f32 + s2.1 + s3.1 * 2.0f32 + s4.1 + s5.1 * 2.0f32 + s6.1 + s7.1 * 2.0f32) * k * tg
+                    out_b = (s0.2 + s1.2 * 2.0f32 + s2.2 + s3.2 * 2.0f32 + s4.2 + s5.2 * 2.0f32 + s6.2 + s7.2 * 2.0f32) * k * tb
+                    out_a = 1.0f32
+                }
+                .TiltShiftDof => {
+                    let c0 = postfx_sample_rgb(textures, tex, u, v)
+                    let d0 = textures.sample_depth_f32(depth_tex, u, v)
+                    let rng = std.f32.max(pass.p1, 0.001f32)
+                    let d_coc = std.f32.clamp(std.f32.abs(d0 - pass.p0) / rng, 0.0f32, 1.0f32)
+                    let t_coc = std.f32.clamp(std.f32.abs(v - 0.5f32) * 2.0f32 - 0.18f32, 0.0f32, 1.0f32) / 0.82f32
+                    let blended = d_coc + (std.f32.max(d_coc * 0.5f32, t_coc) - d_coc) * pass.p3
+                    let rad = std.f32.clamp(blended, 0.0f32, 1.0f32) * pass.p2
+                    if rad <= 0.15f32 {
+                        out_r = c0.0; out_g = c0.1; out_b = c0.2; out_a = c0.3
+                    } else {
+                        let tx = rad / fw
+                        let ty = rad / fh
+                        let ar = c0.0; let ag = c0.1; let ab = c0.2; let wsum = 1.0f32
+                        let oxs: [f32; 8] = [0.5f32, -0.5f32, 0.0f32, 0.0f32, 0.707f32, -0.707f32, 0.707f32, -0.707f32]
+                        let oys: [f32; 8] = [0.0f32, 0.0f32, 0.5f32, -0.5f32, 0.707f32, 0.707f32, -0.707f32, -0.707f32]
+                        for ti in 0..8u64 {
+                            let su = u + tx * oxs[ti]
+                            let sv = v + ty * oys[ti]
+                            let wt = 0.25f32 + std.f32.clamp(std.f32.abs(textures.sample_depth_f32(depth_tex, su, sv) - pass.p0) / rng, 0.0f32, 1.0f32)
+                            let sc = postfx_sample_rgb(textures, tex, su, sv)
+                            ar = ar + sc.0 * wt
+                            ag = ag + sc.1 * wt
+                            ab = ab + sc.2 * wt
+                            wsum = wsum + wt
+                        }
+                        let inv_w = 1.0f32 / std.f32.max(wsum, 0.001f32)
+                        out_r = ar * inv_w; out_g = ag * inv_w; out_b = ab * inv_w; out_a = c0.3
+                    }
+                }
+                .SsaoContactShadow => {
+                    let c0 = postfx_sample_rgb(textures, tex, u, v)
+                    let d0 = textures.sample_depth_f32(depth_tex, u, v)
+                    if d0 >= 0.9999f32 {
+                        out_r = c0.0; out_g = c0.1; out_b = c0.2; out_a = c0.3
+                    } else {
+                        let tx = pass.p0 / fw
+                        let ty = pass.p0 / fh
+                        let oxs: [f32; 8] = [1.0f32, -1.0f32, 0.0f32, 0.0f32, 0.707f32, -0.707f32, 0.707f32, -0.707f32]
+                        let oys: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, -1.0f32, 0.707f32, 0.707f32, -0.707f32, -0.707f32]
+                        let occ: f32 = 0.0f32
+                        for ti in 0..8u64 {
+                            occ = occ + ao_tap_cpu(d0, textures.sample_depth_f32(depth_tex, u + tx * oxs[ti], v + ty * oys[ti]), pass.p1)
+                        }
+                        let ao = std.f32.clamp(1.0f32 - (occ * 0.125f32) * pass.p2, 0.0f32, 1.0f32)
+                        let sx = (tr * 2.0f32 - 1.0f32) * (tx * 0.5f32)
+                        let sy = (tg * 2.0f32 - 1.0f32) * (ty * 0.5f32)
+                        let cs: f32 = 0.0f32
+                        for si in 1..=6u64 {
+                            let sf = si.to_f32()
+                            cs = std.f32.max(cs, ao_tap_cpu(d0, textures.sample_depth_f32(depth_tex, u + sx * sf, v + sy * sf), pass.p1 * 1.5f32))
+                        }
+                        let csh = std.f32.clamp(1.0f32 - cs * pass.p3 * 0.65f32, 0.0f32, 1.0f32)
+                        let mul = ao * csh
+                        out_r = c0.0 * mul; out_g = c0.1 * mul; out_b = c0.2 * mul; out_a = c0.3
+                    }
+                }
+                .VolumetricMist => {
+                    let c0 = postfx_sample_rgb(textures, tex, u, v)
+                    let d0 = textures.sample_depth_f32(depth_tex, u, v)
+                    let dist = std.f32.max(d0 - pass.p1, 0.0f32)
+                    let fog = std.f32.clamp(1.0f32 - std.f32.exp(-dist * pass.p0), 0.0f32, 1.0f32)
+                    let su = 0.5f32
+                    let sv = 0.18f32
+                    let stx = (su - u) * 0.125f32
+                    let sty = (sv - v) * 0.125f32
+                    let open_sum: f32 = 0.0f32
+                    for si in 1..=8u64 {
+                        let sf = si.to_f32()
+                        let wt = 1.05f32 - sf * 0.1f32
+                        if textures.sample_depth_f32(depth_tex, u + stx * sf, v + sty * sf) >= 0.995f32 {
+                            open_sum = open_sum + wt
+                        }
+                    }
+                    let ddu = u - su
+                    let ddv = v - sv
+                    let dsun = std.f32.sqrt(ddu * ddu + ddv * ddv)
+                    let scatter = std.f32.exp(-dsun * pass.p3)
+                    let shaft = (open_sum * 0.125f32) * scatter * pass.p2 * (0.25f32 + 0.75f32 * d0)
+                    out_r = c0.0 + (tr - c0.0) * fog + tr * shaft
+                    out_g = c0.1 + (tg - c0.1) * fog + tg * shaft
+                    out_b = c0.2 + (tb - c0.2) * fog + tb * shaft
+                    out_a = c0.3
+                }
             }
-            fb.set_pixel(x, y, Rgba {
-                r: f32_to_u8_clamped(out_r),
-                g: f32_to_u8_clamped(out_g),
-                b: f32_to_u8_clamped(out_b),
-                a: f32_to_u8_clamped(out_a),
-            })
+            if fb.hdr {
+                fb.set_pixel_hdr(x, y, out_r, out_g, out_b, out_a)
+            } else {
+                fb.set_pixel(x, y, Rgba {
+                    r: f32_to_u8_clamped(out_r),
+                    g: f32_to_u8_clamped(out_g),
+                    b: f32_to_u8_clamped(out_b),
+                    a: f32_to_u8_clamped(out_a),
+                })
+            }
             x += 1
         }
         y += 1
     }
+}
+
+/// Deterministic CPU evaluator matching `postfx_wgsl_source(pass.kind)` pixel-for-pixel.
+pub fn apply_postfx_cpu(
+    mut fb: Framebuffer,
+    textures: TextureSlotMap,
+    tex: TextureId,
+    dst: RectF,
+    pass: PostFxPass,
+    time: f32,
+) {
+    apply_postfx_cpu_depth(mut fb, textures, tex, TextureId.NONE, dst, pass, time)
 }

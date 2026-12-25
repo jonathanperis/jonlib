@@ -1,25 +1,25 @@
 ---
 title: Verification & Benchmarks
-description: Canonical v0.1.0-alpha.4 verification snapshot — 53/53 loop-proved kernels, 209 tests, 56 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical v0.1.0-alpha.5 verification snapshot — 54/54 loop-proved kernels, 215 tests, 57 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-25` (`v0.1.0-alpha.4`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
+Measured on **`2026-12-25` (`v0.1.0-alpha.5`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
 
-## Verification Summary (`v0.1.0-alpha.4`)
+## Verification Summary (`v0.1.0-alpha.5`)
 
 | Gate | Result |
 |---|---|
 | `blood check` & `blood lint pkg/ examples/` | `ok: check`, `0` lint findings |
-| `blood test --skip-tag display` | **`209/209` passed**, `0` failed, `29` cross-OS skipped |
-| `blood test --seeds 0:64 -k property:` | **`56/56` passed** (VM `std.Tape` shrinking fuzzers) |
-| Standalone `--prove` kernels | **`53/53` at `0 checked`** (strict regex `'(^|[^0-9])0 checked([^0-9]|$)'` across Linux, macOS, Windows CI) |
-| macOS ASan suites | **`8/8` passed** (`fletch_mac` `26`, `fletch_ios` `7`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
+| `blood test --skip-tag display` | **`215/215` passed**, `0` failed, `32` cross-OS skipped |
+| `blood test --seeds 0:64 -k property:` | **`57/57` passed** (VM `std.Tape` shrinking fuzzers) |
+| Standalone `--prove` kernels | **`54/54` at `0 checked`** (strict regex `'(^|[^0-9])0 checked([^0-9]|$)'` across Linux, macOS, Windows CI) |
+| macOS ASan suites | **`8/8` passed** (`fletch_mac` `27`, `fletch_ios` `8`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
 | Bare C23 / ObjC-ARC `-Wall -Wextra -Werror` | `6/6` syntax/object checks clean (incl. `iphoneos` & `iphonesimulator`) |
 | Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
-| Wasm32 `--release --opt z` | `fletch_web` `235,278 B` (incl. retained-mesh demo), `nebula_drift_web` `179,388 B`, `terra_bot_web` `400,419 B` — all **`0` imports**, `stable30=ok` |
-| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`12/12` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `484`/`505`, Retained `GpuMeshId` `82`/`82`, Nebula `563`/`488`, Terra `604`/`591`, AudioWorklet `4096`) |
+| Wasm32 `--release --opt z` | `fletch_web` `260,752 B` (incl. retained-mesh & HDR diorama demos), `nebula_drift_web` `181,158 B`, `terra_bot_web` `401,024 B` — all **`0` imports**, `stable30=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`14/14` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `484`/`486`, Retained `GpuMeshId` `82`/`82`, HDR Diorama `32`/`32`, Nebula `506`/`529`, Terra `604`/`558`, AudioWorklet `4096`) |
 
 ## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed)
 
@@ -29,7 +29,7 @@ Measured on **`2026-12-25` (`v0.1.0-alpha.4`)** on Apple M1 (`arm64`, Darwin `27
 | 100,000 | 400,000 | 0.299 ms | 4.664 ms | 4.048 ms | 247 | 7.64 ms (131 fps) |
 | 250,000 | 1,000,000 | 0.832 ms | **10.702 ms** | **9.933 ms** | **100** | 16.86 ms (59 fps) |
 
-## Pure-Blood Engine Subsystems (`FLETCH_BENCH_ENGINE=1` — 40 measured workloads across 36 sections)
+## Pure-Blood Engine Subsystems (`FLETCH_BENCH_ENGINE=1` — 41 measured workloads across 37 sections)
 
 All timed loops are warmed and include printed checksum sinks so LLVM cannot dead-code-eliminate work. The `Time` column reports the headline accelerated/primary phase; sub-phase timings (`hull500`, `mover`) appear in `Note`.
 
@@ -75,6 +75,7 @@ All timed loops are warmed and include printed checksum sinks so LLVM cannot dea
 | `CollisionWorld3D` (mixed traces) | 256 rotated static + 32 dynamic (2k distinct rays, 500 distinct GJK-cast hulls, 200 movers) | **1.971 ms** | **11.10× speedup** (`655/655` parity, `hull500=3.043 ms` — **`58×` faster**, `7.60 µs`/mover) |
 | `CollisionWorld2D` (mixed traces) | 256 static (incl. `Chain2D`/`TileGrid2D`) + 32 dyn (2k distinct rays, 500 distinct CA hulls, 500 movers) | **1.201 ms** | **28.02× speedup** (`902/902` parity, `hull500=0.615 ms`, `1.42 µs`/mover) |
 | `world_synergy_3d_64x100` (unified world) | 64 staggered mixed dynamic bodies + 4 joints + mover + 3D particles + cloth + decals × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms`/frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`) |
+| `agx_tonemap_256x256_50` (CPU fallback) | 256×256 linear HDR `RGBA` → `RGBA8` AgX × 50 | **442.282 ms** | `8.85 ms`/frame CPU fallback (GPU runs in hardware shader) |
 
 ## Retained 3D GPU Meshes (`FLETCH_BENCH_GPUMESH=1`, Apple M1 Metal `--release`)
 
@@ -82,7 +83,7 @@ All timed loops are warmed and include printed checksum sinks so LLVM cannot dea
 |---|---|---:|---:|---:|---|
 | `gpumesh_307k` | `256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600` (both paths 3-slot warmed, parity asserted) | 1.367 ms | **1.176 ms** | **850** | **`1.16×` faster** (`stream_ck == ret_ck`) |
 
-## All 53 Statically Proved Kernels (`0 checked`)
+## All 54 Statically Proved Kernels (`0 checked`)
 
 Blood's `--prove` pass is intraprocedural per function and runs standalone (never mixed with other flags):
 
@@ -103,13 +104,14 @@ blood profile fletch.collision2d_bvh_aabb_candidates --prove
 blood profile fletch.collision2d_sap_pair_candidates --prove
 blood profile fletch.world3d_count_body_contacts --prove
 blood profile fletch.validate_gpu_mesh_indices --prove
+blood profile fletch.agx_tonemap_buffer --prove
 ```
 
 Every kernel below is verified in `linux`, `macos`, and `windows` CI jobs against `'(^|[^0-9])0 checked([^0-9]|$)'`:
 
 - **World & Nav (10):** `Bvh3D.raycast` (`36/0`), `GridAStar.find_path` (`36/0`), `FlowField2D.build_from_goals` (`122/0`), `step_flock_2d` (`22/0`), `terrain_build_grid_into` (`70/0`), `cull_terrain_chunks` (`5/0`), `terrain_collide_capsule_cells` (`43/0`), `gen_prop_scatter` (`8/0`), `decal_build_terrain_mesh_into` (`76/0`), `nav3d_compute_poly_bounds` (`11/0`).
 - **Physics (17):** `PhysicsWorld2D.step` (`3/0`), `PhysicsWorld2D.step_broadphase` (`13/0`), `physics2d_integrate` (`11/0`), `physics2d_solve_and_correct` (`13/0`), `physics2d_narrowphase_brute` (`6/0`), `physics2d_solve_joints` (`17/0`), `physics3d_integrate` (`35/0`), `physics3d_sap_pairs` (`43/0`), `physics3d_solve_contacts` (`72/0`), `physics3d_solve_joints` (`10/0`), `solve_single_joint_vel` (`28/0`), `project_single_joint_pos` (`18/0`), `gjk3d_support_index` (`4/0`), `convex_hull_world_aabb` (`11/0`), `epa_find_closest_face` (`5/0`), `epa_vis_has_edge` (`3/0`), `world3d_count_body_contacts` (`15/0`).
-- **Rendering & Anim (12):** `ParticleEmitter2D.update` (`9/0`), `skin_mesh_into` (`30/0`), `blend_morph_targets_into` (`12/0`), `cull_boxes` (`5/0`), `step_sprite_animators` (`5/0`), `TransformGraph3D.update_world_transforms` (`27/0`), `solve_fabrik_3d` (`67/0`), `trail2d_build_mesh_into` (`66/0`), `ribbon3d_build_mesh_into` (`50/0`), `blend_skeleton_poses_into` (`17/0`), `lod_accumulate_quadrics` (`19/0`), `validate_gpu_mesh_indices` (`3/0`).
+- **Rendering & Anim (13):** `ParticleEmitter2D.update` (`9/0`), `skin_mesh_into` (`30/0`), `blend_morph_targets_into` (`12/0`), `cull_boxes` (`5/0`), `step_sprite_animators` (`5/0`), `TransformGraph3D.update_world_transforms` (`27/0`), `solve_fabrik_3d` (`67/0`), `trail2d_build_mesh_into` (`66/0`), `ribbon3d_build_mesh_into` (`50/0`), `blend_skeleton_poses_into` (`17/0`), `lod_accumulate_quadrics` (`19/0`), `validate_gpu_mesh_indices` (`3/0`), `agx_tonemap_buffer` (`18/0`).
 - **Cloth & Spatial (14):** `SpatialGrid2D.rebuild` (`58/0`), `SpatialGrid2D.query_pairs` (`36/0`), `SpatialGrid2D.query_active_pairs` (`40/0`), `SpatialGrid2D.query_aabb` (`25/0`), `SpatialGrid2D.query_radius` (`25/0`), `cloth_xpbd_predict` (`10/0`), `cloth_xpbd_solve_constraints` (`5/0`), `cloth_solve_one_constraint` (`6/0`), `collision3d_bvh_ray_candidates` (`16/0`), `collision3d_bvh_aabb_candidates` (`16/0`), `collision3d_sap_pair_candidates` (`9/0`), `collision2d_bvh_ray_candidates` (`16/0`), `collision2d_bvh_aabb_candidates` (`16/0`), `collision2d_sap_pair_candidates` (`9/0`).
 
 ## Reproduce Benchmarks Locally

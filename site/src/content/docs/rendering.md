@@ -13,7 +13,7 @@ All rendering primitives live in `pkg/fletch` and produce identical command stre
 - **Primitives & collisions:** Rectangles (rounded/outlined), circles/rings/sectors, polygons, Bezier curves, gradients, ellipses, 9-slice `NPatchInfo`, and 2D collision checks.
 - **Camera2D:** `get_screen_to_world_2d` / `get_world_to_screen_2d` applied consistently across batcher and software rasterizer.
 - **Textures:** Generational `TextureId` slotmap with `update_texture`, `update_texture_rec`, `TextureFilter` (incl. `Trilinear` + automatic mip regen on the 5 native GPU backends and CPU software backend), `TextureWrap`, and `pkg/noise` procedural generators.
-- **Render targets:** Nested offscreen `RenderTextureId` targets (incl. `4×` MSAA on the 5 native GPU backends, with `2×2` supersampled software resolve in `Headless.Software`), `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `begin_scissor_mode`/`end_scissor_mode`.
+- **Render targets:** Nested offscreen `RenderTextureId` targets — LDR `RGBA8` and linear HDR `RGBA16F` (`load_render_texture_hdr`, `render_texture_is_hdr`) with readable `Depth32F` textures (`render_texture_depth`), `4×` MSAA + hardware depth resolve on the 5 native GPU backends, `2×2` supersampled software resolve in `Headless.Software`, `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `begin_scissor_mode`/`end_scissor_mode`.
 
 ## Focused 3D & PBR (`render3d.blood`, `camera.blood`, `frustum.blood`)
 
@@ -31,7 +31,7 @@ Write fragment shaders once in WGSL using Blood's `pkg/shader`. Codegen is **laz
 - **Metal / iOS:** Native MSL 3.x pipelines with transitive texture/sampler argument threading.
 - **Vulkan / Android:** Pure-Blood transpiler emits GLSL 450 (`std140`) compiled via `shaderc`.
 - **D3D11:** Pure-Blood transpiler emits HLSL SM 5.0 (`cbuffer` explicit padding) compiled via `D3DCompile`.
-- **7 built-in `PostFxKind` presets:** `Passthrough`, `Bloom`, `CrtScanline`, `ChromaticAberration`, `VignetteGrade`, `WaterRipple`, `EdgeDetect`.
+- **13 built-in `PostFxKind` presets + depth/HDR diorama stack:** `Passthrough`, `Bloom`, `CrtScanline`, `ChromaticAberration`, `VignetteGrade`, `WaterRipple`, `EdgeDetect`, `AgxTonemap` (`agx_tonemap_buffer` kernel `18/0` loop-proved), `DualKawaseDown` / `DualKawaseUp` (plus `DualKawaseBloomChain`), `TiltShiftDof`, `SsaoContactShadow`, and `VolumetricMist` via `draw_postfx` / `draw_postfx_depth`. Output clamps automatically widen to `65504.0` RGB on HDR targets.
 
 ## Models & QEM LOD (`model.blood`, `lod.blood`)
 

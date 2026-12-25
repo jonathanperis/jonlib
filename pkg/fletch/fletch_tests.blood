@@ -9719,3 +9719,207 @@ test "property: GpuMeshSlotMap keeps live_count exact, validates indices, and re
     }
     assert map.live_count() == 0u64
 }
+
+priv fn m56_str_has(hay: str, needle: str) -> bool {
+    let n = needle.len()
+    if n == 0u64 { return true }
+    if hay.len() < n { return false }
+    let limit = hay.len() - n
+    let i: u64 = 0u64
+    while i <= limit {
+        if hay[i..i + n] == needle { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn m56_agx_zero_alloc(hdr_rgba: [f32], mut out_rgba8: [u8], pixel_count: u64) {
+    agx_tonemap_buffer(hdr_rgba, mut out_rgba8, pixel_count, 1.0f32, 1.0f32, 2.2f32, 1.0f32)
+}
+
+test "M56 HDR RGBA16F render target, readable Depth32F, diorama PostFX stack, DualKawaseBloomChain, and shader transpilation" {
+    // 1. Shader transpilation parity across all 13 PostFxKind presets (MSL, GLSL 450, HLSL 50).
+    let sm = ShaderSlotMap.new()
+    for code in 0..POSTFX_KIND_COUNT {
+        let kind = postfx_kind_from_code(code.to_u32())
+        let sid = sm.load_wgsl("m56_pfx_${code}", postfx_wgsl_source(kind))?
+        assert sm.is_valid(sid)
+        assert sm.uses_texture(sid)
+        let need_depth = (kind == .TiltShiftDof) || (kind == .SsaoContactShadow) || (kind == .VolumetricMist)
+        assert sm.uses_depth(sid) == need_depth
+        let msl = sm.emit_msl_source(sid)?
+        let glsl = sm.emit_glsl450_source(sid)?
+        let hlsl = sm.emit_hlsl50_source(sid)?
+        if need_depth {
+            assert m56_str_has(msl, "depth2d<float> _depth_tex")
+            assert m56_str_has(glsl, "uniform sampler2D _depth_tex")
+            assert m56_str_has(hlsl, "Texture2D<float> _depth_tex")
+        }
+        assert m56_str_has(msl, "65504.0f")
+        assert m56_str_has(glsl, "65504.0")
+        assert m56_str_has(hlsl, "65504.0")
+        assert sm.remove(sid)
+    }
+
+    // 2. Direct HDR survival (> 1.0) + AgX highlight compression + DualKawase prefilter/up + depth PostFX.
+    let textures = TextureSlotMap.new()
+    let hdr_tex = textures.insert_hdr(16u32, 16u32)
+    let depth_tex = textures.insert_depth(16u32, 16u32)
+    let hdr_buf: Vec<f32> = Vec.filled(16u64 * 16u64 * 4u64, 0.0f32)
+    let depth_buf: Vec<f32> = Vec.filled(16u64 * 16u64, 0.85f32)
+    let preview = gen_image_color(16u32, 16u32, BLACK)
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            let off = (y * 16u64 + x) * 4u64
+            let is_bright = x >= 6u64 && x <= 9u64 && y >= 6u64 && y <= 9u64
+            let rad = if is_bright { 8.0f32 } else { 0.15f32 }
+            hdr_buf[off] = rad
+            hdr_buf[off + 1u64] = if is_bright { 4.0f32 } else { 0.25f32 }
+            hdr_buf[off + 2u64] = if is_bright { 1.5f32 } else { 0.5f32 }
+            hdr_buf[off + 3u64] = 1.0f32
+            if is_bright {
+                depth_buf[y * 16u64 + x] = 0.25f32
+            } else if x >= 4u64 && x <= 11u64 && y >= 4u64 && y <= 11u64 {
+                depth_buf[y * 16u64 + x] = 0.4f32
+            }
+        }
+    }
+    assert textures.update_hdr(hdr_tex, hdr_buf, preview)
+    assert textures.update_depth(depth_tex, depth_buf)
+    assert textures.is_hdr(hdr_tex)
+    assert textures.is_depth(depth_tex)
+    let s_hdr = textures.sample_rgba_f32(hdr_tex, 0.5f32, 0.5f32)
+    assert s_hdr.0 > 7.5f32
+    assert textures.sample_depth_f32(depth_tex, 0.5f32, 0.5f32) < 0.3f32
+    assert textures.sample_depth_f32(depth_tex, 0.05f32, 0.05f32) > 0.8f32
+
+    let dst = RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32)
+    let fb_dk = Framebuffer.new_hdr(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_dk, textures, hdr_tex, depth_tex, dst, PostFxPass.dual_kawase_down(1.0f32, 0.5f32, 1.0f32), 0.0f32)
+    let dk_center = (8u64 * 16u64 + 8u64) * 4u64
+    let dk_corner = 0u64
+    assert fb_dk.hdr_pixels[dk_center] > 1.0f32
+    assert fb_dk.hdr_pixels[dk_corner] < 0.01f32
+
+    let fb_up = Framebuffer.new_hdr(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_up, textures, hdr_tex, depth_tex, dst, PostFxPass.dual_kawase_up(1.0f32, 1.0f32), 0.0f32)
+    assert fb_up.hdr_pixels[dk_center] > 1.0f32
+
+    let fb_dof = Framebuffer.new_hdr(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_dof, textures, hdr_tex, depth_tex, dst, PostFxPass.tilt_shift_dof(0.25f32, 0.1f32, 4.0f32, 0.5f32), 0.0f32)
+    assert fb_dof.hdr_pixels[dk_center] > 5.0f32
+
+    let fb_ao = Framebuffer.new_hdr(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_ao, textures, hdr_tex, depth_tex, dst, PostFxPass.ssao_contact(2.0f32, 0.01f32, 1.5f32, 1.0f32), 0.0f32)
+    let ao_ring = (5u64 * 16u64 + 8u64) * 4u64
+    assert fb_ao.hdr_pixels[ao_ring + 2u64] < 0.5f32
+
+    let fb_mist = Framebuffer.new_hdr(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_mist, textures, hdr_tex, depth_tex, dst, PostFxPass.volumetric_mist(2.5f32, 0.2f32, 0.8f32, 2.0f32, SKYBLUE), 0.0f32)
+    assert fb_mist.hdr_pixels[dk_corner + 2u64] > hdr_buf[dk_corner + 2u64]
+
+    let fb_agx = Framebuffer.new(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_agx, textures, hdr_tex, depth_tex, dst, PostFxPass.agx(1.0f32, 1.0f32, 2.2f32, 1.0f32), 0.0f32)
+    let agx_img = fb_agx.to_image()
+    let p_hi = image_get_pixel(agx_img, 8u32, 8u32)
+    let p_lo = image_get_pixel(agx_img, 1u32, 1u32)
+    assert p_hi.r > p_lo.r && p_hi.r > 180u8 && p_hi.g > 120u8
+
+    // 3. Software Headless HDR RT + DualKawaseBloomChain + draw_postfx_depth end-to-end.
+    provide { Headless.Software(64u32, 48u32) } {
+        let rt_hdr = load_render_texture_hdr(64u32, 48u32, 1u32)
+        assert !rt_hdr.is_none()
+        assert render_texture_is_hdr(rt_hdr)
+        assert !render_texture_depth(rt_hdr).is_none()
+        let chain = DualKawaseBloomChain.create(64u32, 48u32, 3u32)
+        assert chain.mips.len() == 3u64
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 2.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 45.0f32 }
+        let cube = gen_mesh_cube(1.2f32, 1.2f32, 1.2f32, WHITE)
+        begin_texture_mode(rt_hdr)
+        clear_background(Rgba.rgb(12u8, 16u8, 28u8))
+        begin_mode_3d(cam)
+        set_material_3d(Material3D { emissive: Rgba.rgb(255u8, 180u8, 80u8), emissive_strength: 6.0f32 })
+        draw_mesh_3d(cube, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_mode_3d()
+        end_texture_mode()
+        let bloom_tex = chain.render(render_texture_color(rt_hdr), 1.0f32, 0.5f32, 1.0f32)
+        assert !bloom_tex.is_none()
+        begin_texture_mode(rt_hdr)
+        chain.composite(RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.35f32, 1.0f32)
+        end_texture_mode()
+        clear_background(BLACK)
+        draw_postfx_depth(
+            PostFxPass.tilt_shift_dof(0.85f32, 0.15f32, 3.0f32, 0.4f32),
+            render_texture_color(rt_hdr),
+            render_texture_depth(rt_hdr),
+            RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32),
+            0.0f32,
+        )
+        let after_dof = Headless.snapshot_image()
+        clear_background(BLACK)
+        draw_postfx(
+            PostFxPass.agx(1.0f32, 1.05f32, 2.2f32, 1.0f32),
+            render_texture_color(rt_hdr),
+            RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32),
+            0.0f32,
+        )
+        let after_agx = Headless.snapshot_image()
+        let c_dof = image_get_pixel(after_dof, 32u32, 24u32)
+        let c_agx = image_get_pixel(after_agx, 32u32, 24u32)
+        assert c_dof.r > 200u8 && c_agx.r > 150u8
+        assert c_agx.r != c_dof.r || c_agx.g != c_dof.g || c_agx.b != c_dof.b
+        chain.unload()
+        assert unload_render_texture(rt_hdr)
+    }
+}
+
+test "M56 agx_tonemap_buffer zero-alloc budget" {
+    let hdr: Vec<f32> = Vec.filled(64u64 * 4u64, 2.5f32)
+    let out: Vec<u8> = Vec.filled(64u64 * 4u64, 0u8)
+    m56_agx_zero_alloc(hdr, mut out, 64u64)
+    assert out[0u64] > 100u8 && out[3u64] == 255u8
+}
+
+test "property: agx_tonemap_buffer stays finite, bounded, monotonic, and NaN-safe" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let count: u64 = 16u64
+    let hdr_lo: Vec<f32> = Vec.filled(count * 4u64, 0.0f32)
+    let hdr_hi: Vec<f32> = Vec.filled(count * 4u64, 0.0f32)
+    let out_lo: Vec<u8> = Vec.filled(count * 4u64, 0u8)
+    let out_hi: Vec<u8> = Vec.filled(count * 4u64, 0u8)
+    for i in 0..count {
+        let base = i * 4u64
+        let v0 = random.pick(1000u64).to_f32() * 0.01f32
+        let dv = random.pick(5000u64).to_f32() * 0.01f32
+        let a = random.pick(150u64).to_f32() * 0.01f32
+        hdr_lo[base] = v0
+        hdr_lo[base + 1u64] = v0
+        hdr_lo[base + 2u64] = v0
+        hdr_lo[base + 3u64] = a
+        hdr_hi[base] = v0 + dv
+        hdr_hi[base + 1u64] = v0 + dv
+        hdr_hi[base + 2u64] = v0 + dv
+        hdr_hi[base + 3u64] = a
+    }
+    let exp_v = 0.25f32 + random.pick(400u64).to_f32() * 0.01f32
+    let sat_v = random.pick(200u64).to_f32() * 0.01f32
+    let gam_v = 1.0f32 + random.pick(200u64).to_f32() * 0.01f32
+    let pun_v = 0.8f32 + random.pick(120u64).to_f32() * 0.01f32
+    agx_tonemap_buffer(hdr_lo, mut out_lo, count, exp_v, sat_v, gam_v, pun_v)
+    agx_tonemap_buffer(hdr_hi, mut out_hi, count, exp_v, sat_v, gam_v, pun_v)
+    for i in 0..count {
+        let base = i * 4u64
+        assert out_hi[base] >= out_lo[base]
+        assert out_hi[base + 1u64] >= out_lo[base + 1u64]
+        assert out_hi[base + 2u64] >= out_lo[base + 2u64]
+    }
+    // NaN / Inf / negative input sanitization.
+    let bad: [f32; 8] = [0.0f32 / 0.0f32, 1.0f32 / 0.0f32, -5.0f32, -1.0f32, 1.0f32 / 0.0f32, -1.0f32 / 0.0f32, 65504.0f32, 0.0f32 / 0.0f32]
+    let bad_out: [u8; 8] = [0u8; 8]
+    agx_tonemap_buffer(bad, mut bad_out, 2u64, 0.0f32 / 0.0f32, 0.0f32 / 0.0f32, 0.0f32 / 0.0f32, 0.0f32 / 0.0f32)
+    // Pixel 0: NaN/+Inf/-5/-1 -> all sanitized to black + alpha 0.
+    // Pixel 1: +Inf/-Inf/65504/NaN -> extreme blue desaturates toward white under AgX inset, alpha defaults to 255.
+    assert bad_out[0u64] <= 2u8 && bad_out[1u64] <= 2u8 && bad_out[2u64] <= 2u8 && bad_out[3u64] == 0u8
+    assert bad_out[4u64] > 200u8 && bad_out[5u64] > 200u8 && bad_out[6u64] > 200u8 && bad_out[7u64] == 255u8
+}

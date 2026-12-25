@@ -5,23 +5,23 @@ section: Platform & Proof
 order: 7
 ---
 
-All OS, GPU, and audio FFI lives strictly in thin backend packages. Every one of the 7 packages declares `version: "0.1.0-alpha.4"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency (`pkg/fletch_web` is a pure library with zero `ffi:`). Native C/Obj-C shims build cleanly across desktop/mobile targets (with `-Wall -Wextra`, dropping `-Werror` from shipped `package.blood` manifests for consumer compiler-version tolerance) and run under ASan where supported.
+All OS, GPU, and audio FFI lives strictly in thin backend packages. Every one of the 7 packages declares `version: "0.1.0-alpha.5"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency (`pkg/fletch_web` is a pure library with zero `ffi:`). Native C/Obj-C shims build cleanly across desktop/mobile targets (with `-Wall -Wextra`, dropping `-Werror` from shipped `package.blood` manifests for consumer compiler-version tolerance) and run under ASan where supported.
 
-## Adding a Backend (`v0.1.0-alpha.4`)
+## Adding a Backend (`v0.1.0-alpha.5`)
 
 ```sh
 # macOS (Metal + CoreAudio)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_mac --allow-ffi
 # Linux (Vulkan 1.0 + shaderc + Wayland/X11 + Pulse/ALSA)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_linux --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_linux --allow-ffi
 # Windows (D3D11 + WASAPI + XInput)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_win --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_win --allow-ffi
 # iOS (staticlib linked by Xcode host)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_ios --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_ios --allow-ffi
 # Android (NDK Vulkan host)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_android --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_android --allow-ffi
 # Wasm32 (pure library, zero JS host imports, zero --allow-ffi)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_web
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.5 --path pkg/fletch_web
 ```
 
 - **iOS & Android host linking:** `pkg/fletch_ios` emits a staticlib (`--emit staticlib --emit-header`); compile and link `ios/fletch_ios.m` inside your Xcode project against `Metal`, `UIKit`, `QuartzCore`, `GameController`, `AudioToolbox`, and `Foundation`. Likewise, compile `android/fletch_android.c` in your Android NDK Gradle/CMake build (`aarch64-linux-android28+`) with Vulkan and `shaderc`.
@@ -39,7 +39,7 @@ blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_web
 | `pkg/fletch_win` | Windows x64 | Direct3D 11 (WARP fallback, HLSL 5.0) | WASAPI event buffer | Win32 + XInput | `windows-2022` WARP |
 | `pkg/fletch_web` | Wasm32 | WebGPU · WebGL2 · Canvas2D | `AudioWorklet` (fallback node) | DOM KB/Mouse/Touch/Gamepad | ThinLTO + `verify.mjs` (Chrome 159 manual) |
 
-All 6 hardware GPU backends implement identical `PbrMaterialMaps` shading with dedicated per-map samplers, 3×3 PCF shadows, procedural skybox IBL, GPU instancing, blend/scissor modes, and all 7 `PostFxKind` presets. Automatic mip regeneration and `4×` MSAA offscreen render targets are supported on all 5 native GPU backends (with `2×2` supersampled resolve in `Headless.Software`).
+All 6 hardware GPU backends implement identical `PbrMaterialMaps` shading with dedicated per-map samplers, 3×3 PCF shadows, procedural skybox IBL, GPU instancing, blend/scissor modes, and all 13 `PostFxKind` presets (including AgX tonemapping, Dual-Kawase bloom, depth-aware Tilt-Shift DoF, SSAO + contact shadows, and volumetric mist). Linear HDR `RGBA16F` render targets, readable `Depth32F` textures, automatic mip regeneration, and `4×` MSAA offscreen render targets are supported on all 5 native GPU backends (with HDR/depth fallback and `2×2` supersampled resolve in `Headless.Software`, and HDR/depth support on WebGPU and WebGL2 with `RGBA8` fallback where float color attachments are unavailable).
 
 ## Zero-Import Wasm32 Architecture (`pkg/fletch_web`)
 

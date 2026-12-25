@@ -1710,3 +1710,74 @@ test "M54 retained GpuMeshId parity vs Headless.Software on macOS Metal (shadows
     let rep = image.diff(sw, mtl, image.DiffOptions.within(4u8))?
     assert rep.mismatched <= 350u64
 }
+
+@target(os: "macos")
+test "M56 Metal HDR RGBA16F (1x + 4x MSAA), readable Depth32F, DualKawaseBloomChain, and diorama PostFX stack" {
+    provide { fletch_mac.MacSys, fletch_mac.Offscreen(128u32, 96u32) } {
+        let rt_hdr = fletch.load_render_texture_hdr(128u32, 96u32, 1u32)
+        let rt_msaa = fletch.load_render_texture_hdr(128u32, 96u32, 4u32)
+        assert !rt_hdr.is_none() && fletch.render_texture_is_hdr(rt_hdr) && !fletch.render_texture_depth(rt_hdr).is_none()
+        assert !rt_msaa.is_none() && fletch.render_texture_is_hdr(rt_msaa) && !fletch.render_texture_depth(rt_msaa).is_none()
+        let chain = fletch.DualKawaseBloomChain.create(128u32, 96u32, 3u32)
+        assert chain.mips.len() == 3u64
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 3.2f32, 6.2f32), target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), fovy: 45.0f32 }
+        let floor_m = fletch.gen_mesh_plane(10.0f32, 10.0f32, fletch.Rgba.rgb(180u8, 192u8, 210u8))
+        let cube_m = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.WHITE)
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
+
+        // Render bright emissive (> 2.5) 3D diorama into both 1x and 4x MSAA HDR targets.
+        for pass_i in 0..2u64 {
+            let rt = if pass_i == 0u64 { rt_hdr } else { rt_msaa }
+            fletch.begin_texture_mode(rt)
+            fletch.clear_background(fletch.Rgba.rgb(16u8, 24u8, 44u8))
+            fletch.begin_mode_3d(cam)
+            fletch.set_light_3d(fletch.DirLight { dir: math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero(), color: fletch.WHITE, ambient: 0.25f32, intensity: 0.85f32 })
+            fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+            fletch.set_material_3d(fletch.Material3D { emissive: fletch.Rgba.rgb(255u8, 190u8, 90u8), emissive_strength: 6.0f32 })
+            fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.7f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+            fletch.set_material_3d(fletch.Material3D.default())
+            fletch.end_mode_3d()
+            fletch.end_texture_mode()
+        }
+        let _ = chain.render(fletch.render_texture_color(rt_hdr), 1.0f32, 0.5f32, 1.25f32)
+        fletch.begin_texture_mode(rt_hdr)
+        chain.composite(dst, 0.45f32, 1.25f32)
+        fletch.end_texture_mode()
+
+        // 1. Raw AgX tonemap from 1x HDR.
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx(fletch.PostFxPass.agx(1.0f32, 1.05f32, 2.2f32, 1.0f32), fletch.render_texture_color(rt_hdr), dst, 0.0f32)
+        let img_agx = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        // 2. Depth-aware SSAO + contact shadows from 4x MSAA resolved HDR + Depth32F.
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.ssao_contact(4.0f32, 0.008f32, 1.5f32, 0.9f32), fletch.render_texture_color(rt_msaa), fletch.render_texture_depth(rt_msaa), dst, 0.0f32)
+        let img_ssao = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        // 3. Depth-aware Tilt-Shift DoF.
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.tilt_shift_dof(0.85f32, 0.1f32, 5.0f32, 0.7f32), fletch.render_texture_color(rt_hdr), fletch.render_texture_depth(rt_hdr), dst, 0.0f32)
+        let img_dof = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        // 4. Depth-aware Volumetric Mist.
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.volumetric_mist(1.4f32, 0.35f32, 0.65f32, 2.2f32, fletch.SKYBLUE), fletch.render_texture_color(rt_hdr), fletch.render_texture_depth(rt_hdr), dst, 0.0f32)
+        let img_mist = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        let c_agx = fletch.image_get_pixel(img_agx, 64u32, 48u32)
+        assert c_agx.r > 150u8 && c_agx.g > 100u8
+        let diff_ssao_mist = image.diff(img_ssao, img_mist, image.DiffOptions.within(4u8))?
+        assert diff_ssao_mist.mismatched > 500u64
+        let diff_dof_agx = image.diff(img_dof, img_agx, image.DiffOptions.within(4u8))?
+        assert diff_dof_agx.mismatched > 200u64
+
+        chain.unload()
+        assert fletch.unload_render_texture(rt_msaa)
+        assert fletch.unload_render_texture(rt_hdr)
+        assert !fletch_mac.Offscreen.last_frame_failed()
+    }
+}

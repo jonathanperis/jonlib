@@ -202,7 +202,42 @@ for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, 
   assert.equal(helpers.downloadBlob("a.bin", new Uint8Array([1, 2, 3])), false, "downloadBlob must return false when document is absent");
 }
 
-console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx, gpumesh=ok, helpers=ok)`);
+// 7. Verify linear HDR RGBA16F + readable Depth32F + diorama PostFX (AgX, Dual-Kawase, TiltShift, SSAO, Mist).
+{
+  const hv3 = must(2048 * 36), hi3 = must(4096 * 4), hd3 = must(32 * 16), hu3 = must(32 * 400);
+  const hv2 = must(2048 * 20), hi2 = must(4096 * 4), hd2 = must(32 * 16), htd = must(8 * 16), htp = must(4096), hhdr = must(64);
+  const hsd3 = must(32 * 32), hd3x = must(32 * 32), hinst = must(16 * 80), hd2x = must(64 * 32);
+  const hrtd = must(8 * 32), hpfx = must(16 * 64), henv = must(144), hsky = must(80), hehdr = must(64);
+  const okHdr = e.fletch_web_build_hdr_diorama_frame(
+    320, 240, 2,
+    hv3.p, 2048, hi3.p, 4096, hd3.p, 32, hu3.p, 32,
+    hv2.p, 2048, hi2.p, 4096, hd2.p, 32, htd.p, 8, htp.p, 4096, hhdr.p,
+    hsd3.p, 32, hd3x.p, 32, hinst.p, 16, hd2x.p, 64, hrtd.p, 8, hpfx.p, 16,
+    henv.p, hsky.p, hehdr.p,
+  ) >>> 0;
+  assert.equal(okHdr, 1, "fletch_web_build_hdr_diorama_frame failed");
+  const hh = new Uint32Array(e.memory.buffer, hhdr.p, 16);
+  const heh = new Uint32Array(e.memory.buffer, hehdr.p, 16);
+  assert.equal(heh[4], 6, `expected 6 HDR RTs, got ${heh[4]}`);
+  assert.equal(heh[5], 7, `expected 7 diorama PostFX cmds, got ${heh[5]}`);
+  const rtdU = new Uint32Array(e.memory.buffer, hrtd.p, heh[4] * 8);
+  for (let i = 0; i < heh[4]; i++) {
+    const pad1 = rtdU[i * 8 + 7];
+    assert.ok((pad1 & 0x10000) !== 0, `expected HDR flag on RT ${i}`);
+    assert.ok((pad1 & 0xFFFF) > 0, `expected depthTexSlot > 0 on RT ${i}`);
+  }
+  const u3F = new Float32Array(e.memory.buffer, hu3.p, hh[3] * 100);
+  assert.ok(hh[3] >= 1 && u3F[99] === 1.0, `expected u3[0].l3_cone[3] == 1.0 on HDR RT, got ${u3F[99]}`);
+  const pfxU = new Uint32Array(e.memory.buffer, hpfx.p, heh[5] * 16);
+  const seenKinds = new Set();
+  for (let i = 0; i < heh[5]; i++) seenKinds.add(pfxU[i * 16]);
+  for (const k of [7, 8, 9, 10, 11, 12]) {
+    assert.ok(seenKinds.has(k), `expected diorama PostFX kind ${k} in [${Array.from(seenKinds).join(",")}]`);
+  }
+  for (const b of [hv3, hi3, hd3, hu3, hv2, hi2, hd2, htd, htp, hhdr, hsd3, hd3x, hinst, hd2x, hrtd, hpfx, henv, hsky, hehdr]) e.blood_free(b.p, b.n);
+}
+
+console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx, gpumesh=ok, hdr_diorama=ok, helpers=ok)`);
 
 if (nebulaPath) {
   const nb = fs.readFileSync(nebulaPath);

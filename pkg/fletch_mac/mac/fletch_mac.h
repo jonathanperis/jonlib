@@ -193,7 +193,9 @@ int32_t fletch_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 
 uint64_t fletch_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h);
 uint64_t fletch_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples);
+uint64_t fletch_mac_rt_create_ex(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples, int32_t hdr);
 uint64_t fletch_mac_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+uint64_t fletch_mac_rt_depth_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t fletch_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t fletch_mac_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t fletch_mac_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
@@ -225,6 +227,26 @@ int32_t fletch_mac_shader_draw_tex(
     uint32_t gen,
     uint32_t tex_slot,
     uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+);
+int32_t fletch_mac_shader_draw_tex_depth(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    uint32_t depth_slot,
+    uint32_t depth_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,

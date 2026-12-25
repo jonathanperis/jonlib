@@ -507,6 +507,83 @@ async function runGpuMeshCase(label, backendName, outName) {
   console.log(`OK ${label}: actual=${v.backend} c0=${v.c0.join("/")} c1=${v.c1.join("/")} v3=${v.v3} sh=${v.sh} d3x=${v.d3x} centerColorBuckets=${stats.buckets} png=${outPng}`);
 }
 
+async function runHdrDioramaCase(label, backendName, outName) {
+  const targets = await waitForPort(`http://127.0.0.1:${dbgPort}/json/list`);
+  const page = targets.find((t) => t.type === "page");
+  const cdp = makeCdp(page.webSocketDebuggerUrl);
+  await cdp.open;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 240, deviceScaleFactor: 1, mobile: false });
+  const loaded = cdp.onceEvent("Page.loadEventFired");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?mode=demo&backend=canvas2d` });
+  await loaded;
+  const expr = `(async () => {
+    const { allocM15Scratch, freeM15Scratch, createM15WebRenderer } = await import("./bridge.mjs");
+    document.body.innerHTML = "";
+    document.body.style.margin = "0";
+    document.body.style.padding = "0";
+    document.body.style.background = "#000";
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 240;
+    canvas.style.display = "block";
+    canvas.style.width = "320px";
+    canvas.style.height = "240px";
+    canvas.style.border = "0";
+    canvas.style.borderRadius = "0";
+    document.body.appendChild(canvas);
+    const res = await fetch("./fletch_web.wasm");
+    const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+    const e = instance.exports;
+    if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+    const s = allocM15Scratch(e);
+    const renderer = await createM15WebRenderer({ canvas, width: 320, height: 240, preferredBackend: "${backendName}" });
+    const cleanup = () => { renderer.dispose(); freeM15Scratch(e, s); };
+    window.__hdrCleanup = cleanup;
+    try {
+      const ok = e.fletch_web_build_hdr_diorama_frame(
+        320, 240, 6,
+        s.v3.p, s.lim.maxV3, s.i3.p, s.lim.maxI3, s.d3.p, s.lim.maxD3, s.u3.p, s.lim.maxU3,
+        s.v2.p, s.lim.maxV2, s.i2.p, s.lim.maxI2, s.d2.p, s.lim.maxD2, s.td.p, s.lim.maxTd, s.tp.p, s.lim.maxTp, s.hdr.p,
+        s.sd3.p, s.lim.maxSd3, s.d3x.p, s.lim.maxD3x, s.inst.p, s.lim.maxInst, s.d2x.p, s.lim.maxD2x,
+        s.rtd.p, s.lim.maxRtd, s.pfx.p, s.lim.maxPfx, s.env.p, s.sky.p, s.ehdr.p,
+      ) >>> 0;
+      if (ok !== 1) throw new Error("fletch_web_build_hdr_diorama_frame failed");
+      const out = renderer.renderPrepared(e, s);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return { backend: renderer.backend, rts: out?.ex?.rtCount, pfxs: out?.ex?.postfxCount, ok: Boolean(out) };
+    } catch (err) {
+      cleanup();
+      window.__hdrCleanup = null;
+      throw err;
+    }
+  })()`;
+  const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) {
+    cdp.close();
+    throw new Error(`${label} exception: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+  }
+  const v = r.result.value;
+  if (!v || !v.ok || v.backend !== backendName || v.rts !== 6 || v.pfxs !== 7) {
+    await cdp.send("Runtime.evaluate", { expression: "window.__hdrCleanup && window.__hdrCleanup()" });
+    cdp.close();
+    throw new Error(`${label} unexpected result: ${JSON.stringify(v)}`);
+  }
+  const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+  await cdp.send("Runtime.evaluate", { expression: "window.__hdrCleanup && window.__hdrCleanup()" });
+  const pngBuf = Buffer.from(shot.data, "base64");
+  const outPng = path.join(outDir, outName);
+  fs.writeFileSync(outPng, pngBuf);
+  const stats = countCenterColorBuckets(pngBuf);
+  const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
+  cdp.close();
+  if (filteredIssues.length > 0) throw new Error(`${label}: browser issues: ${filteredIssues.join(" | ")}`);
+  if (stats.buckets < 20) throw new Error(`${label}: center canvas looks flat (${stats.buckets} color buckets)`);
+  console.log(`OK ${label}: actual=${v.backend} rts=${v.rts} pfxs=${v.pfxs} centerColorBuckets=${stats.buckets} png=${outPng}`);
+}
+
 try {
   await runCase("webgpu", "mode=demo&backend=webgpu", "fletch-web-webgpu.png", false, 40);
   await runCase("webgl2", "mode=demo&backend=webgl2", "fletch-web-webgl2.png", false, 40);
@@ -515,6 +592,8 @@ try {
   await runCase("m15-webgl2", "mode=m15&backend=webgl2", "m15-webgl2.png", false, 40);
   await runGpuMeshCase("gpumesh-webgpu", "webgpu", "gpumesh-webgpu.png");
   await runGpuMeshCase("gpumesh-webgl2", "webgl2", "gpumesh-webgl2.png");
+  await runHdrDioramaCase("hdr-diorama-webgpu", "webgpu", "fletch_hdr_diorama_webgpu.png");
+  await runHdrDioramaCase("hdr-diorama-webgl2", "webgl2", "fletch_hdr_diorama_webgl2.png");
   if (nebulaPath) {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);

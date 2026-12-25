@@ -593,7 +593,8 @@ function createWebGl2Backend(canvas, width, height) {
       gl.deleteProgram(prog3); gl.deleteProgram(prog2);
       gl.deleteBuffer(vb3); gl.deleteBuffer(ib3); gl.deleteVertexArray(vao3);
       gl.deleteBuffer(vb2); gl.deleteBuffer(ib2); gl.deleteVertexArray(vao2);
-      gl.deleteTexture(whiteTex); gl.deleteTexture(checkerTex);
+      gl.deleteTexture(whiteTex);
+      gl.deleteTexture(checkerTex);
     },
   };
 }
@@ -1437,7 +1438,7 @@ const M15_MAX_SD3 = 32;
 const M15_MAX_D3X = 64;
 const M15_MAX_INST = 64;
 const M15_MAX_D2X = 128;
-const M15_MAX_RTD = 8;
+const M15_MAX_RTD = 16;
 const M15_MAX_PFX = 16;
 const M15_ENV_BYTES = 144;
 const M15_ENV_BUF_BYTES = 160;
@@ -1455,7 +1456,7 @@ struct EnvU {
   sun_dir_ibl: vec4f,
 };
 
-fn eval_sky_rgb(dir: vec3f, env: EnvU) -> vec3f {
+fn eval_sky_rgb(dir: vec3f, env: EnvU, hdr_max: f32) -> vec3f {
   let dl = length(dir);
   let d = select(vec3f(0.0), dir / dl, dl > 1e-8);
   let up = clamp(d.y, 0.0, 1.0);
@@ -1472,7 +1473,7 @@ fn eval_sky_rgb(dir: vec3f, env: EnvU) -> vec3f {
     let g32 = g8 * g8 * g8 * g8;
     col += vec3f(1.0, 0.96, 0.85) * (g32 * sun_glow);
   }
-  return clamp(col, vec3f(0.0), vec3f(1.0));
+  return clamp(col, vec3f(0.0), vec3f(hdr_max));
 }
 `;
 
@@ -1607,7 +1608,8 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
     other += u3.mat_emissive.rgb * u3.mat_pbr.w;
     if (env.shadow_params.x < 0.5) {
       let sum = other + dir0;
-      out.other = select(clamp(sum, vec3f(0.0), vec3f(1.0)), sum, env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0);
+      let hdr_max_v = select(1.0, 65504.0, u3.l3_cone.w > 0.5);
+      out.other = select(clamp(sum, vec3f(0.0), vec3f(hdr_max_v)), sum, (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) || u3.l3_cone.w > 0.5);
       out.dir0 = vec3f(0.0);
     } else {
       out.other = other;
@@ -1731,9 +1733,9 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
     lit_pbr += eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u3.mat_pbr.z, u3.l2_pos_kind, u3.l2_dir_range, u3.l2_color_int, u3.l2_cone);
     lit_pbr += eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u3.mat_pbr.z, u3.l3_pos_kind, u3.l3_dir_range, u3.l3_color_int, u3.l3_cone);
     if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {
-      let hemi = eval_sky_rgb(nn, env);
+      let hemi = eval_sky_rgb(nn, env, 1.0);
       let refl = nn * (2.0 * dot(nn, vdir)) - vdir;
-      let env_s = eval_sky_rgb(refl, env);
+      let env_s = eval_sky_rgb(refl, env, 1.0);
       let sw = (0.25 + 0.75 * eff_metal) * sm;
       lit_pbr += (base_rgb * hemi * 0.5 * ao + env_s * sw) * env.sky_horizon.w;
     }
@@ -1742,7 +1744,8 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
       em *= textureSampleLevel(em_tex, samp_em, in.uv, 0.0).xyz;
     }
     lit_pbr += em;
-    let out_pbr = vec4f(clamp(lit_pbr, vec3f(0.0), vec3f(1.0)), clamp(in.alpha * alb.w, 0.0, 1.0));
+    let hdr_max_p = select(1.0, 65504.0, u3.l3_cone.w > 0.5);
+    let out_pbr = vec4f(clamp(lit_pbr, vec3f(0.0), vec3f(hdr_max_p)), clamp(in.alpha * alb.w, 0.0, 1.0));
     if (out_pbr.a <= 0.0) { discard; }
     return out_pbr;
   }
@@ -1750,18 +1753,19 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
   if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {
     let nlen = length(in.wnrm);
     let wn = select(vec3f(0.0, 1.0, 0.0), in.wnrm / nlen, nlen > 1e-8);
-    let hemi = eval_sky_rgb(wn, env);
+    let hemi = eval_sky_rgb(wn, env, 1.0);
     let vd = u3.camera_pos.xyz - in.wpos;
     let vl = length(vd);
     let vdir = select(vec3f(0.0, 0.0, 1.0), vd / vl, vl > 1e-8);
     let refl = wn * (2.0 * dot(wn, vdir)) - vdir;
-    let env_s = eval_sky_rgb(refl, env);
+    let env_s = eval_sky_rgb(refl, env, 1.0);
     let metal = clamp(u3.mat_pbr.x, 0.0, 1.0);
     let sm = clamp(1.0 - u3.mat_pbr.y, 0.0, 1.0);
     let spec_w = (0.25 + 0.75 * metal) * sm;
     lit += (in.base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;
   }
-  let out_col = textureSampleLevel(tex, samp, in.uv, 0.0) * vec4f(clamp(lit, vec3f(0.0), vec3f(1.0)), in.alpha);
+  let hdr_max = select(1.0, 65504.0, u3.l3_cone.w > 0.5);
+  let out_col = textureSampleLevel(tex, samp, in.uv, 0.0) * vec4f(clamp(lit, vec3f(0.0), vec3f(hdr_max)), in.alpha);
   if (out_col.a <= 0.0) { discard; }
   return out_col;
 }
@@ -1793,7 +1797,8 @@ struct SkyVary {
   let far_h = su.inv_vp * vec4f(in.ndc.x, in.ndc.y, 1.0, 1.0);
   let far_p = select(vec3f(0.0, 1.0, 0.0), far_h.xyz / far_h.w, abs(far_h.w) > 1e-6);
   let dir = far_p - su.cam_pos.xyz;
-  return vec4f(eval_sky_rgb(dir, env), 1.0);
+  let hdr_max = select(1.0, 65504.0, su.cam_pos.w > 1.5);
+  return vec4f(eval_sky_rgb(dir, env, hdr_max), 1.0);
 }
 `;
 
@@ -1812,6 +1817,7 @@ struct PfxVary {
 @group(0) @binding(0) var<uniform> pfx: PfxU;
 @group(1) @binding(0) var samp: sampler;
 @group(1) @binding(1) var src_tex: texture_2d<f32>;
+@group(1) @binding(2) var depth_tex: texture_depth_2d;
 
 fn luma_rgb(c: vec3f) -> f32 {
   return c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
@@ -1819,6 +1825,35 @@ fn luma_rgb(c: vec3f) -> f32 {
 
 fn sample_clamped(uv: vec2f) -> vec4f {
   return textureSampleLevel(src_tex, samp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0);
+}
+
+fn sample_depth_clamped(uv: vec2f) -> f32 {
+  let dims = vec2i(textureDimensions(depth_tex));
+  let cuv = clamp(uv, vec2f(0.0), vec2f(1.0));
+  let sc = clamp(vec2i(floor(cuv * vec2f(dims))), vec2i(0), max(dims - vec2i(1), vec2i(0)));
+  return textureLoad(depth_tex, sc, 0);
+}
+
+fn agx_poly(x: vec3f) -> vec3f {
+  let x2 = x * x;
+  let x4 = x2 * x2;
+  return x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868 + x2 * 0.4298 + x * 0.1191 - vec3f(0.00232);
+}
+
+fn dk_prefilter(c: vec3f, thr: f32, knee: f32) -> vec3f {
+  if (thr <= 0.0) { return max(c, vec3f(0.0)); }
+  let br = max(c.r, max(c.g, c.b));
+  let kn = max(knee, 0.0001);
+  let soft = clamp(br - thr + kn, 0.0, 2.0 * kn);
+  let sc = (soft * soft) / (4.0 * kn);
+  let contrib = max(sc, br - thr) / max(br, 0.0001);
+  return max(c, vec3f(0.0)) * max(contrib, 0.0);
+}
+
+fn ao_tap(d0: f32, ds: f32, bias: f32) -> f32 {
+  let diff = d0 - ds;
+  let ok = diff > bias && diff < 0.25;
+  return select(0.0, clamp((diff - bias) * 16.0, 0.0, 1.0), ok);
 }
 
 fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
@@ -1905,7 +1940,7 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
       let c = sample_clamped(vec2f(u + ox, v + oy));
       col = vec4f(c.rgb * tr, c.a);
     }
-    default: {
+    case 6: {
       let tx = 1.0 / fw;
       let ty = 1.0 / fh;
       let c0 = sample_clamped(in.uv);
@@ -1916,13 +1951,135 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
       let g = clamp((abs(luma_rgb(rr) - luma_rgb(ll)) + abs(luma_rgb(dd) - luma_rgb(uu))) * pfx.p.x, 0.0, 1.0);
       col = vec4f(tr * g, c0.a);
     }
+    case 7: {
+      let src = sample_clamped(in.uv);
+      let c = max(src.rgb * pfx.p.x, vec3f(0.0));
+      let ins = vec3f(
+        c.r * 0.84247906 + c.g * 0.07843360 + c.b * 0.07922375,
+        c.r * 0.04232824 + c.g * 0.87846864 + c.b * 0.07916613,
+        c.r * 0.04237565 + c.g * 0.07843360 + c.b * 0.87914297);
+      let lv = clamp((log2(max(ins, vec3f(0.0000000001))) + vec3f(12.47393)) / 16.5, vec3f(0.0), vec3f(1.0));
+      let sig = agx_poly(lv);
+      let outs = vec3f(
+        sig.r * 1.19687901 - sig.g * 0.09802088 - sig.b * 0.09902974,
+        -sig.r * 0.05289685 + sig.g * 1.15190313 - sig.b * 0.09896118,
+        -sig.r * 0.05297164 - sig.g * 0.09804345 + sig.b * 1.15107367);
+      let pun = pow(max(outs, vec3f(0.00001)), vec3f(pfx.p.w));
+      let lum = pun.r * 0.2126 + pun.g * 0.7152 + pun.b * 0.0722;
+      let sat = clamp(mix(vec3f(lum), pun, pfx.p.y) * tr, vec3f(0.0), vec3f(1.0));
+      let inv_g = 1.0 / max(pfx.p.z, 0.1);
+      col = vec4f(clamp(pow(max(sat, vec3f(0.00001)), vec3f(inv_g)), vec3f(0.0), vec3f(1.0)), src.a);
+    }
+    case 8: {
+      let h = vec2f(pfx.p.z / fw, pfx.p.z / fh);
+      let c0 = sample_clamped(in.uv).rgb * 4.0;
+      let c1 = sample_clamped(in.uv + vec2f(-h.x, -h.y)).rgb;
+      let c2 = sample_clamped(in.uv + vec2f(h.x, -h.y)).rgb;
+      let c3 = sample_clamped(in.uv + vec2f(-h.x, h.y)).rgb;
+      let c4 = sample_clamped(in.uv + vec2f(h.x, h.y)).rgb;
+      let avg = (c0 + c1 + c2 + c3 + c4) * 0.125;
+      col = vec4f(dk_prefilter(avg, pfx.p.x, pfx.p.y), 1.0);
+    }
+    case 9: {
+      let h = vec2f(pfx.p.y / fw, pfx.p.y / fh);
+      var s = sample_clamped(in.uv + vec2f(-h.x * 2.0, 0.0)).rgb;
+      s += sample_clamped(in.uv + vec2f(-h.x, h.y)).rgb * 2.0;
+      s += sample_clamped(in.uv + vec2f(0.0, h.y * 2.0)).rgb;
+      s += sample_clamped(in.uv + vec2f(h.x, h.y)).rgb * 2.0;
+      s += sample_clamped(in.uv + vec2f(h.x * 2.0, 0.0)).rgb;
+      s += sample_clamped(in.uv + vec2f(h.x, -h.y)).rgb * 2.0;
+      s += sample_clamped(in.uv + vec2f(0.0, -h.y * 2.0)).rgb;
+      s += sample_clamped(in.uv + vec2f(-h.x, -h.y)).rgb * 2.0;
+      col = vec4f((s * (pfx.p.x / 12.0)) * tr, 1.0);
+    }
+    case 10: {
+      let c0 = sample_clamped(in.uv);
+      let d0 = sample_depth_clamped(in.uv);
+      let rng = max(pfx.p.y, 0.001);
+      let d_coc = clamp(abs(d0 - pfx.p.x) / rng, 0.0, 1.0);
+      let t_coc = clamp(abs(v - 0.5) * 2.0 - 0.18, 0.0, 1.0) / 0.82;
+      let coc = clamp(mix(d_coc, max(d_coc * 0.5, t_coc), pfx.p.w), 0.0, 1.0);
+      let rad = coc * pfx.p.z;
+      if (rad <= 0.15) {
+        col = c0;
+      } else {
+        let tx = rad / fw;
+        let ty = rad / fh;
+        var acc = c0.rgb;
+        var wsum = 1.0;
+        let uv1 = in.uv + vec2f(tx * 0.5, 0.0); let w1 = 0.25 + clamp(abs(sample_depth_clamped(uv1) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv1).rgb * w1; wsum += w1;
+        let uv2 = in.uv + vec2f(-tx * 0.5, 0.0); let w2 = 0.25 + clamp(abs(sample_depth_clamped(uv2) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv2).rgb * w2; wsum += w2;
+        let uv3 = in.uv + vec2f(0.0, ty * 0.5); let w3 = 0.25 + clamp(abs(sample_depth_clamped(uv3) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv3).rgb * w3; wsum += w3;
+        let uv4 = in.uv + vec2f(0.0, -ty * 0.5); let w4 = 0.25 + clamp(abs(sample_depth_clamped(uv4) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv4).rgb * w4; wsum += w4;
+        let uv5 = in.uv + vec2f(tx * 0.707, ty * 0.707); let w5 = 0.25 + clamp(abs(sample_depth_clamped(uv5) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv5).rgb * w5; wsum += w5;
+        let uv6 = in.uv + vec2f(-tx * 0.707, ty * 0.707); let w6 = 0.25 + clamp(abs(sample_depth_clamped(uv6) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv6).rgb * w6; wsum += w6;
+        let uv7 = in.uv + vec2f(tx * 0.707, -ty * 0.707); let w7 = 0.25 + clamp(abs(sample_depth_clamped(uv7) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv7).rgb * w7; wsum += w7;
+        let uv8 = in.uv + vec2f(-tx * 0.707, -ty * 0.707); let w8 = 0.25 + clamp(abs(sample_depth_clamped(uv8) - pfx.p.x) / rng, 0.0, 1.0); acc += sample_clamped(uv8).rgb * w8; wsum += w8;
+        col = vec4f(acc / max(wsum, 0.001), c0.a);
+      }
+    }
+    case 11: {
+      let c0 = sample_clamped(in.uv);
+      let d0 = sample_depth_clamped(in.uv);
+      if (d0 >= 0.9999) {
+        col = c0;
+      } else {
+        let tx = pfx.p.x / fw;
+        let ty = pfx.p.x / fh;
+        var occ = ao_tap(d0, sample_depth_clamped(in.uv + vec2f(tx, 0.0)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(-tx, 0.0)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(0.0, ty)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(0.0, -ty)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(tx * 0.707, ty * 0.707)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(-tx * 0.707, ty * 0.707)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(tx * 0.707, -ty * 0.707)), pfx.p.y);
+        occ += ao_tap(d0, sample_depth_clamped(in.uv + vec2f(-tx * 0.707, -ty * 0.707)), pfx.p.y);
+        let ao = clamp(1.0 - (occ * 0.125) * pfx.p.z, 0.0, 1.0);
+        let sdir = vec2f(tr.r * 2.0 - 1.0, tr.g * 2.0 - 1.0);
+        let sx = sdir.x * (tx * 0.5);
+        let sy = sdir.y * (ty * 0.5);
+        var cs = ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 1.0, sy * 1.0)), pfx.p.y * 1.5);
+        cs = max(cs, ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 2.0, sy * 2.0)), pfx.p.y * 1.5));
+        cs = max(cs, ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 3.0, sy * 3.0)), pfx.p.y * 1.5));
+        cs = max(cs, ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 4.0, sy * 4.0)), pfx.p.y * 1.5));
+        cs = max(cs, ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 5.0, sy * 5.0)), pfx.p.y * 1.5));
+        cs = max(cs, ao_tap(d0, sample_depth_clamped(in.uv + vec2f(sx * 6.0, sy * 6.0)), pfx.p.y * 1.5));
+        let csh = clamp(1.0 - cs * pfx.p.w * 0.65, 0.0, 1.0);
+        col = vec4f(c0.rgb * (ao * csh), c0.a);
+      }
+    }
+    case 12: {
+      let c0 = sample_clamped(in.uv);
+      let d0 = sample_depth_clamped(in.uv);
+      let dist = max(d0 - pfx.p.y, 0.0);
+      let fog = 1.0 - exp(-dist * pfx.p.x);
+      let sun = vec2f(0.5, 0.18);
+      let step_uv = (sun - in.uv) * 0.125;
+      var open_sum = 0.0;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 1.0) >= 0.995) * 0.95;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 2.0) >= 0.995) * 0.85;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 3.0) >= 0.995) * 0.75;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 4.0) >= 0.995) * 0.65;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 5.0) >= 0.995) * 0.55;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 6.0) >= 0.995) * 0.45;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 7.0) >= 0.995) * 0.35;
+      open_sum += select(0.0, 1.0, sample_depth_clamped(in.uv + step_uv * 8.0) >= 0.995) * 0.25;
+      let dsun = length(in.uv - sun);
+      let scatter = exp(-dsun * pfx.p.w);
+      let shaft = (open_sum * 0.125) * scatter * pfx.p.z * (0.25 + 0.75 * d0);
+      col = vec4f(mix(c0.rgb, tr, clamp(fog, 0.0, 1.0)) + tr * shaft, c0.a);
+    }
+    default: {
+      col = sample_clamped(in.uv);
+    }
   }
-  return vec4f(clamp(col.rgb, vec3f(0.0), vec3f(1.0)), clamp(col.a, 0.0, 1.0));
+  let out_max = select(1.0, 65504.0, kind >= 8);
+  return vec4f(clamp(col.rgb, vec3f(0.0), vec3f(out_max)), clamp(col.a, 0.0, 1.0));
 }
 `;
 
 const GLSL_M15_SKY_HELPER = `
-vec3 evalSkyRgb(vec3 dir, vec4 skyZenith, vec4 skyHorizon, vec4 skyGround, vec4 sunDirIbl) {
+vec3 evalSkyRgb(vec3 dir, vec4 skyZenith, vec4 skyHorizon, vec4 skyGround, vec4 sunDirIbl, float hdrMax) {
   float dl = length(dir);
   vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);
   float up = clamp(d.y, 0.0, 1.0);
@@ -1939,7 +2096,7 @@ vec3 evalSkyRgb(vec3 dir, vec4 skyZenith, vec4 skyHorizon, vec4 skyGround, vec4 
     float g32 = g8 * g8 * g8 * g8;
     col += vec3(1.0, 0.96, 0.85) * (g32 * sunGlow);
   }
-  return clamp(col, 0.0, 1.0);
+  return clamp(col, 0.0, hdrMax);
 }
 `;
 
@@ -2060,7 +2217,8 @@ void shadeVert(vec3 wpos, vec3 n, vec2 uv, vec4 vcol) {
     other += u_data[8].rgb * u_data[7].w;
     if (u_env[4].x < 0.5) {
       vec3 sum = other + dir0;
-      v_other = (u_env[5].w > 0.5 && u_env[6].w > 0.0) ? sum : clamp(sum, 0.0, 1.0);
+      float hdrMaxV = (u_data[24].w > 0.5) ? 65504.0 : 1.0;
+      v_other = ((u_env[5].w > 0.5 && u_env[6].w > 0.0) || u_data[24].w > 0.5) ? sum : clamp(sum, 0.0, hdrMaxV);
       v_dir0 = vec3(0.0);
     } else {
       v_other = other;
@@ -2241,9 +2399,9 @@ void main() {
       litPbr += evalLightFs(v_wpos, nn, vdir, baseRgb, diffF, specTint, shininess, u_data[7].z, u_data[bi], u_data[bi+1], u_data[bi+2], u_data[bi+3]);
     }
     if (u_env[5].w > 0.5 && u_env[6].w > 0.0) {
-      vec3 hemi = evalSkyRgb(nn, u_env[5], u_env[6], u_env[7], u_env[8]);
+      vec3 hemi = evalSkyRgb(nn, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
       vec3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;
-      vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8]);
+      vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
       float sw = (0.25 + 0.75 * effMetal) * sm;
       litPbr += (baseRgb * hemi * 0.5 * ao + envS * sw) * u_env[6].w;
     }
@@ -2252,7 +2410,8 @@ void main() {
       em *= texture(u_em_tex, v_uv).xyz;
     }
     litPbr += em;
-    vec4 outPbr = vec4(clamp(litPbr, 0.0, 1.0), clamp(v_alpha * alb.w, 0.0, 1.0));
+    float hdrMaxP = (u_data[24].w > 0.5) ? 65504.0 : 1.0;
+    vec4 outPbr = vec4(clamp(litPbr, 0.0, hdrMaxP), clamp(v_alpha * alb.w, 0.0, 1.0));
     if (outPbr.a <= 0.0) discard;
     o_col = outPbr;
     return;
@@ -2261,18 +2420,19 @@ void main() {
   if (u_env[5].w > 0.5 && u_env[6].w > 0.0) {
     float nl = length(v_wnrm);
     vec3 wn = (nl > 1e-8) ? (v_wnrm / nl) : vec3(0.0, 1.0, 0.0);
-    vec3 hemi = evalSkyRgb(wn, u_env[5], u_env[6], u_env[7], u_env[8]);
+    vec3 hemi = evalSkyRgb(wn, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
     vec3 vd = u_data[4].xyz - v_wpos;
     float vl = length(vd);
     vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);
     vec3 refl = wn * (2.0 * dot(wn, vdir)) - vdir;
-    vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8]);
+    vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
     float metal = clamp(u_data[7].x, 0.0, 1.0);
     float sm = clamp(1.0 - u_data[7].y, 0.0, 1.0);
     float specW = (0.25 + 0.75 * metal) * sm;
     lit += (v_base_rgb * hemi * 0.5 + envS * specW) * u_env[6].w;
   }
-  vec4 col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);
+  float hdrMax = (u_data[24].w > 0.5) ? 65504.0 : 1.0;
+  vec4 col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, hdrMax), v_alpha);
   if (col.a <= 0.0) discard;
   o_col = col;
 }`;
@@ -2300,7 +2460,8 @@ void main() {
   vec4 farH = invVp * vec4(v_ndc.x, v_ndc.y, 1.0, 1.0);
   vec3 farP = (abs(farH.w) > 1e-6) ? (farH.xyz / farH.w) : vec3(0.0, 1.0, 0.0);
   vec3 dir = farP - u_sky[4].xyz;
-  o_col = vec4(evalSkyRgb(dir, u_env[5], u_env[6], u_env[7], u_env[8]), 1.0);
+  float hdrMax = (u_sky[4].w > 1.5) ? 65504.0 : 1.0;
+  o_col = vec4(evalSkyRgb(dir, u_env[5], u_env[6], u_env[7], u_env[8], hdrMax), 1.0);
 }`;
 
 const GLSL_M15_VS_2D = `#version 300 es
@@ -2342,9 +2503,29 @@ uniform vec4 u_meta;
 uniform vec4 u_p;
 uniform vec4 u_tint;
 uniform sampler2D u_src;
+uniform sampler2D u_depth;
 out vec4 o_col;
 float lumaRgb(vec3 c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114; }
 vec4 sampleClamped(vec2 uv) { return texture(u_src, clamp(uv, 0.0, 1.0)); }
+float sampleDepthClamped(vec2 uv) { return texture(u_depth, clamp(uv, 0.0, 1.0)).r; }
+vec3 agxPoly(vec3 x) {
+  vec3 x2 = x * x;
+  vec3 x4 = x2 * x2;
+  return x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868 + x2 * 0.4298 + x * 0.1191 - vec3(0.00232);
+}
+vec3 dkPrefilter(vec3 c, float thr, float knee) {
+  if (thr <= 0.0) return max(c, vec3(0.0));
+  float br = max(c.r, max(c.g, c.b));
+  float kn = max(knee, 0.0001);
+  float soft = clamp(br - thr + kn, 0.0, 2.0 * kn);
+  float sc = (soft * soft) / (4.0 * kn);
+  float contrib = max(sc, br - thr) / max(br, 0.0001);
+  return max(c, vec3(0.0)) * max(contrib, 0.0);
+}
+float aoTap(float d0, float ds, float bias) {
+  float diff = d0 - ds;
+  return (diff > bias && diff < 0.25) ? clamp((diff - bias) * 16.0, 0.0, 1.0) : 0.0;
+}
 vec3 bloomTap(vec2 uv, float thr) {
   vec3 s = sampleClamped(uv).rgb;
   float w = clamp((lumaRgb(s) - thr) / max(1.0 - thr, 0.001), 0.0, 1.0);
@@ -2395,7 +2576,7 @@ void main() {
     float oy = cos(u * u_p.y + time * u_p.z * 0.8) * ay;
     vec4 c = sampleClamped(vec2(u + ox, v + oy));
     col = vec4(c.rgb * tr, c.a);
-  } else {
+  } else if (kind == 6) {
     float tx = 1.0 / fw, ty = 1.0 / fh;
     vec4 c0 = sampleClamped(v_uv);
     vec3 ll = sampleClamped(vec2(u - tx, v)).rgb;
@@ -2404,8 +2585,116 @@ void main() {
     vec3 dd = sampleClamped(vec2(u, v + ty)).rgb;
     float g = clamp((abs(lumaRgb(rr) - lumaRgb(ll)) + abs(lumaRgb(dd) - lumaRgb(uu))) * u_p.x, 0.0, 1.0);
     col = vec4(tr * g, c0.a);
+  } else if (kind == 7) {
+    vec4 src = sampleClamped(v_uv);
+    vec3 c = max(src.rgb * u_p.x, vec3(0.0));
+    vec3 ins = vec3(
+      c.r * 0.84247906 + c.g * 0.07843360 + c.b * 0.07922375,
+      c.r * 0.04232824 + c.g * 0.87846864 + c.b * 0.07916613,
+      c.r * 0.04237565 + c.g * 0.07843360 + c.b * 0.87914297);
+    vec3 lv = clamp((log2(max(ins, vec3(0.0000000001))) + vec3(12.47393)) / 16.5, 0.0, 1.0);
+    vec3 sig = agxPoly(lv);
+    vec3 outs = vec3(
+      sig.r * 1.19687901 - sig.g * 0.09802088 - sig.b * 0.09902974,
+      -sig.r * 0.05289685 + sig.g * 1.15190313 - sig.b * 0.09896118,
+      -sig.r * 0.05297164 - sig.g * 0.09804345 + sig.b * 1.15107367);
+    vec3 pun = pow(max(outs, vec3(0.00001)), vec3(u_p.w));
+    float lum = pun.r * 0.2126 + pun.g * 0.7152 + pun.b * 0.0722;
+    vec3 sat = clamp(mix(vec3(lum), pun, u_p.y) * tr, 0.0, 1.0);
+    float invG = 1.0 / max(u_p.z, 0.1);
+    col = vec4(clamp(pow(max(sat, vec3(0.00001)), vec3(invG)), 0.0, 1.0), src.a);
+  } else if (kind == 8) {
+    vec2 h = vec2(u_p.z / fw, u_p.z / fh);
+    vec3 c0 = sampleClamped(v_uv).rgb * 4.0;
+    vec3 c1 = sampleClamped(v_uv + vec2(-h.x, -h.y)).rgb;
+    vec3 c2 = sampleClamped(v_uv + vec2(h.x, -h.y)).rgb;
+    vec3 c3 = sampleClamped(v_uv + vec2(-h.x, h.y)).rgb;
+    vec3 c4 = sampleClamped(v_uv + vec2(h.x, h.y)).rgb;
+    vec3 avg = (c0 + c1 + c2 + c3 + c4) * 0.125;
+    col = vec4(dkPrefilter(avg, u_p.x, u_p.y), 1.0);
+  } else if (kind == 9) {
+    vec2 h = vec2(u_p.y / fw, u_p.y / fh);
+    vec3 s = sampleClamped(v_uv + vec2(-h.x * 2.0, 0.0)).rgb;
+    s += sampleClamped(v_uv + vec2(-h.x, h.y)).rgb * 2.0;
+    s += sampleClamped(v_uv + vec2(0.0, h.y * 2.0)).rgb;
+    s += sampleClamped(v_uv + vec2(h.x, h.y)).rgb * 2.0;
+    s += sampleClamped(v_uv + vec2(h.x * 2.0, 0.0)).rgb;
+    s += sampleClamped(v_uv + vec2(h.x, -h.y)).rgb * 2.0;
+    s += sampleClamped(v_uv + vec2(0.0, -h.y * 2.0)).rgb;
+    s += sampleClamped(v_uv + vec2(-h.x, -h.y)).rgb * 2.0;
+    col = vec4((s * (u_p.x / 12.0)) * tr, 1.0);
+  } else if (kind == 10) {
+    vec4 c0 = sampleClamped(v_uv);
+    float d0 = sampleDepthClamped(v_uv);
+    float rng = max(u_p.y, 0.001);
+    float dCoc = clamp(abs(d0 - u_p.x) / rng, 0.0, 1.0);
+    float tCoc = clamp(abs(v - 0.5) * 2.0 - 0.18, 0.0, 1.0) / 0.82;
+    float coc = clamp(mix(dCoc, max(dCoc * 0.5, tCoc), u_p.w), 0.0, 1.0);
+    float rad = coc * u_p.z;
+    if (rad <= 0.15) {
+      col = c0;
+    } else {
+      float tx = rad / fw, ty = rad / fh;
+      vec3 acc = c0.rgb;
+      float wsum = 1.0;
+      vec2 offs[8];
+      offs[0] = vec2(tx * 0.5, 0.0); offs[1] = vec2(-tx * 0.5, 0.0);
+      offs[2] = vec2(0.0, ty * 0.5); offs[3] = vec2(0.0, -ty * 0.5);
+      offs[4] = vec2(tx * 0.707, ty * 0.707); offs[5] = vec2(-tx * 0.707, ty * 0.707);
+      offs[6] = vec2(tx * 0.707, -ty * 0.707); offs[7] = vec2(-tx * 0.707, -ty * 0.707);
+      for (int i = 0; i < 8; i++) {
+        vec2 suv = v_uv + offs[i];
+        float wt = 0.25 + clamp(abs(sampleDepthClamped(suv) - u_p.x) / rng, 0.0, 1.0);
+        acc += sampleClamped(suv).rgb * wt;
+        wsum += wt;
+      }
+      col = vec4(acc / max(wsum, 0.001), c0.a);
+    }
+  } else if (kind == 11) {
+    vec4 c0 = sampleClamped(v_uv);
+    float d0 = sampleDepthClamped(v_uv);
+    if (d0 >= 0.9999) {
+      col = c0;
+    } else {
+      float tx = u_p.x / fw, ty = u_p.x / fh;
+      float occ = aoTap(d0, sampleDepthClamped(v_uv + vec2(tx, 0.0)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(-tx, 0.0)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(0.0, ty)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(0.0, -ty)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(tx * 0.707, ty * 0.707)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(-tx * 0.707, ty * 0.707)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(tx * 0.707, -ty * 0.707)), u_p.y);
+      occ += aoTap(d0, sampleDepthClamped(v_uv + vec2(-tx * 0.707, -ty * 0.707)), u_p.y);
+      float ao = clamp(1.0 - (occ * 0.125) * u_p.z, 0.0, 1.0);
+      vec2 sdir = vec2(tr.r * 2.0 - 1.0, tr.g * 2.0 - 1.0);
+      float sx = sdir.x * (tx * 0.5), sy = sdir.y * (ty * 0.5);
+      float cs = 0.0;
+      for (int si = 1; si <= 6; si++) {
+        cs = max(cs, aoTap(d0, sampleDepthClamped(v_uv + vec2(sx * float(si), sy * float(si))), u_p.y * 1.5));
+      }
+      float csh = clamp(1.0 - cs * u_p.w * 0.65, 0.0, 1.0);
+      col = vec4(c0.rgb * (ao * csh), c0.a);
+    }
+  } else if (kind == 12) {
+    vec4 c0 = sampleClamped(v_uv);
+    float d0 = sampleDepthClamped(v_uv);
+    float dist = max(d0 - u_p.y, 0.0);
+    float fog = 1.0 - exp(-dist * u_p.x);
+    vec2 sun = vec2(0.5, 0.18);
+    vec2 stepUv = (sun - v_uv) * 0.125;
+    float openSum = 0.0;
+    for (int si = 1; si <= 8; si++) {
+      float wt = 1.05 - float(si) * 0.1;
+      if (sampleDepthClamped(v_uv + stepUv * float(si)) >= 0.995) openSum += wt;
+    }
+    float scatter = exp(-length(v_uv - sun) * u_p.w);
+    float shaft = (openSum * 0.125) * scatter * u_p.z * (0.25 + 0.75 * d0);
+    col = vec4(mix(c0.rgb, tr, clamp(fog, 0.0, 1.0)) + tr * shaft, c0.a);
+  } else {
+    col = sampleClamped(v_uv);
   }
-  o_col = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
+  float outMax = (kind >= 8) ? 65504.0 : 1.0;
+  o_col = vec4(clamp(col.rgb, 0.0, outMax), clamp(col.a, 0.0, 1.0));
 }`;
 
 const M15_DEFAULT_LIMITS = {
@@ -2546,7 +2835,12 @@ function readM15RtDescs(memory, ptr, count) {
   const out = [];
   for (let i = 0; i < count; i++) {
     const b = i * 8;
-    out.push({ rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3], clearRgba: u[b + 4], samples: u[b + 5], passOrder: u[b + 6] });
+    const pad1 = u[b + 7];
+    out.push({
+      rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3],
+      clearRgba: u[b + 4], samples: u[b + 5], passOrder: u[b + 6],
+      depthTexSlot: pad1 & 0xFFFF, hdr: (pad1 & 0x10000) !== 0,
+    });
   }
   return out;
 }
@@ -2557,8 +2851,9 @@ function readM15PostFx(memory, ptr, count) {
   const out = [];
   for (let i = 0; i < count; i++) {
     const b = i * 16;
+    const rawTarget = u[b + 2];
     out.push({
-      kind: u[b], srcTexSlot: u[b + 1], targetRt: u[b + 2], flags: u[b + 3],
+      kind: u[b], srcTexSlot: u[b + 1], targetRt: rawTarget & 0xFF, depthTexSlot: (rawTarget >>> 16) & 0xFFFF, flags: u[b + 3],
       dstX: f[b + 4], dstY: f[b + 5], dstW: f[b + 6], dstH: f[b + 7],
       p0: f[b + 8], p1: f[b + 9], p2: f[b + 10], p3: f[b + 11],
       tintR: f[b + 12], tintG: f[b + 13], tintB: f[b + 14], timeSec: f[b + 15],
@@ -2633,10 +2928,11 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const bglU3 = device.createBindGroupLayout({
     entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: UNIFORMS_3D_BYTES } }],
   });
-  const bglTex = device.createBindGroupLayout({
+  const bglPfxTex = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
     ],
   });
   const bglTex3 = device.createBindGroupLayout({
@@ -2687,19 +2983,19 @@ async function createM15WebGpuBackend(canvas, width, height) {
     depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
   });
 
-  const mkPipe3 = (fmt, entry, bufs) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
+  const mkPipe3 = (fmt, depthFmt, entry, bufs) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bglU3, bglTex3, bglEnv] }),
     vertex: { module: mod3, entryPoint: entry, buffers: bufs },
     fragment: { module: mod3, entryPoint: "fs_3d", targets: [{ format: fmt, blend }] },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+    depthStencil: { format: depthFmt, depthWriteEnabled: true, depthCompare: "less" },
   }));
-  const mkPipeSky = (fmt) => device.createRenderPipeline({
+  const mkPipeSky = (fmt, depthFmt) => device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bglSky] }),
     vertex: { module: modSky, entryPoint: "vs_sky" },
     fragment: { module: modSky, entryPoint: "fs_sky", targets: [{ format: fmt }] },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less-equal" },
+    depthStencil: { format: depthFmt, depthWriteEnabled: false, depthCompare: "less-equal" },
   });
   const mkPipe2Set = (fmt) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl2] }),
@@ -2708,27 +3004,29 @@ async function createM15WebGpuBackend(canvas, width, height) {
     primitive: { topology: "triangle-list", cullMode: "none" },
   }));
   const mkPipePfxSet = (fmt) => M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bglPfxU, bglTex] }),
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bglPfxU, bglPfxTex] }),
     vertex: { module: modPfx, entryPoint: "vs_pfx", buffers: [{ arrayStride: 16, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }, { shaderLocation: 1, offset: 8, format: "float32x2" }] }] },
     fragment: { module: modPfx, entryPoint: "fs_pfx", targets: [{ format: fmt, blend }] },
     primitive: { topology: "triangle-list", cullMode: "none" },
   }));
 
   const pipeCache = new Map();
-  const getPipesForFormat = (fmt) => {
-    if (!pipeCache.has(fmt)) {
-      pipeCache.set(fmt, {
-        p3: mkPipe3(fmt, "vs_3d", [v3Layout]),
-        p3Inst: mkPipe3(fmt, "vs_3d_inst", [v3Layout, instLayout]),
-        pSky: mkPipeSky(fmt),
+  const getPipesForFormat = (fmt, depthFmt = "depth24plus") => {
+    const key = `${fmt}:${depthFmt}`;
+    if (!pipeCache.has(key)) {
+      pipeCache.set(key, {
+        p3: mkPipe3(fmt, depthFmt, "vs_3d", [v3Layout]),
+        p3Inst: mkPipe3(fmt, depthFmt, "vs_3d_inst", [v3Layout, instLayout]),
+        pSky: mkPipeSky(fmt, depthFmt),
         p2: mkPipe2Set(fmt),
         pPfx: mkPipePfxSet(fmt),
       });
     }
-    return pipeCache.get(fmt);
+    return pipeCache.get(key);
   };
-  getPipesForFormat(format);
-  getPipesForFormat("rgba8unorm");
+  getPipesForFormat(format, "depth24plus");
+  getPipesForFormat("rgba8unorm", "depth32float");
+  getPipesForFormat("rgba16float", "depth32float");
 
   let vb3 = device.createBuffer({ size: M15_MAX_V3 * 36, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   let ib3 = device.createBuffer({ size: M15_MAX_I3 * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
@@ -2790,7 +3088,14 @@ async function createM15WebGpuBackend(canvas, width, height) {
         { binding: 7, resource: sampNear },
       ],
     }),
-    bgPfx: device.createBindGroup({ layout: bglTex, entries: [{ binding: 0, resource: sampLin }, { binding: 1, resource: view }] }),
+    bgPfx: device.createBindGroup({
+      layout: bglPfxTex,
+      entries: [
+        { binding: 0, resource: sampLin },
+        { binding: 1, resource: view },
+        { binding: 2, resource: dummyShadowView },
+      ],
+    }),
     bg2Near: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNear }, { binding: 2, resource: view }] }),
     bg2Lin: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLin }, { binding: 2, resource: view }] }),
     bg2NearRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNearRep }, { binding: 2, resource: view }] }),
@@ -2806,6 +3111,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const rtCache = new Map();
   const meshCache = new Map();
   const pbrBgCache = new Map();
+  const pfxTexBgCache = new Map();
   let getViews = null;
 
   // Upload or evict retained static GPU meshes exported by `FrameControl.export_gpu_meshes`.
@@ -2934,21 +3240,24 @@ async function createM15WebGpuBackend(canvas, width, height) {
       if (needVp > vpStaging.length) vpStaging = new Float32Array(needVp);
       const seenRtSlots = new Set();
       const rtMap = new Map();
+      const depthMap = new Map();
       vpStaging[0] = width; vpStaging[1] = height;
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > maxRtd || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
         seenRtSlots.add(rt.rtSlot);
         let cached = rtCache.get(rt.rtSlot);
-        if (!cached || cached.w !== rt.width || cached.h !== rt.height || cached.texSlot !== rt.texSlot) {
+        if (!cached || cached.w !== rt.width || cached.h !== rt.height || cached.texSlot !== rt.texSlot || cached.depthTexSlot !== rt.depthTexSlot || cached.hdr !== rt.hdr) {
           if (cached) { cached.colorTex.destroy(); cached.depthTex.destroy(); }
-          const colorTex = device.createTexture({ size: [rt.width, rt.height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-          const dTex = device.createTexture({ size: [rt.width, rt.height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+          const colorFmt = rt.hdr ? "rgba16float" : "rgba8unorm";
+          const colorTex = device.createTexture({ size: [rt.width, rt.height], format: colorFmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+          const dTex = device.createTexture({ size: [rt.width, rt.height], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
           const cv = colorTex.createView();
-          cached = { colorTex, depthTex: dTex, colorView: cv, depthView: dTex.createView(), w: rt.width, h: rt.height, texSlot: rt.texSlot, ent: makeTexEntries(cv) };
+          const dv = dTex.createView();
+          cached = { colorTex, depthTex: dTex, colorView: cv, depthView: dv, depthViewId: nextViewId++, w: rt.width, h: rt.height, texSlot: rt.texSlot, depthTexSlot: rt.depthTexSlot, hdr: rt.hdr, ent: makeTexEntries(cv) };
           rtCache.set(rt.rtSlot, cached);
           invalidatePbr = true;
         }
-        rtMap.set(rt.rtSlot, { desc: rt, colorView: cached.colorView, depthView: cached.depthView, ent: cached.ent });
+        rtMap.set(rt.rtSlot, { desc: rt, colorView: cached.colorView, depthView: cached.depthView, depthViewId: cached.depthViewId, ent: cached.ent });
         const b = (rt.rtSlot * M15_VP_STRIDE) / 4;
         vpStaging[b] = rt.width; vpStaging[b + 1] = rt.height;
       }
@@ -2961,6 +3270,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       }
       if (invalidatePbr || pbrBgCache.size > 128) pbrBgCache.clear();
+      if (invalidatePbr || pfxTexBgCache.size > 128) pfxTexBgCache.clear();
 
       if (d.v3Count > 0) {
         vb3 = ensureGpuBuf(vb3, d.v3Count * 36, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST).buf;
@@ -3007,6 +3317,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
         invalidatePbr = true;
         pbrBgCache.clear();
+        pfxTexBgCache.clear();
       }
       device.queue.writeBuffer(ub2, 0, vpStaging);
       envStaging.set(mv.u8.subarray(s.env.p, s.env.p + M15_ENV_BYTES), 0);
@@ -3185,35 +3496,62 @@ async function createM15WebGpuBackend(canvas, width, height) {
             const blendIdx = (pf.flags >>> 3) & 3;
             const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
             const ent = texMap.get(safeSrc) || whiteEnt;
+            let pfxBg = ent.bgPfx;
+            if (pf.depthTexSlot !== 0) {
+              const dEnt = depthMap.get(pf.depthTexSlot);
+              if (dEnt) {
+                const key = `${ent.viewId}:${dEnt.viewId}`;
+                pfxBg = pfxTexBgCache.get(key);
+                if (!pfxBg) {
+                  pfxBg = device.createBindGroup({
+                    layout: bglPfxTex,
+                    entries: [
+                      { binding: 0, resource: sampLin },
+                      { binding: 1, resource: ent.view },
+                      { binding: 2, resource: dEnt.view },
+                    ],
+                  });
+                  pfxTexBgCache.set(key, pfxBg);
+                }
+              }
+            }
             pass.setScissorRect(0, 0, vpW, vpH);
             pass.setVertexBuffer(0, vbPfx);
             pass.setPipeline(pipes.pPfx[blendIdx]);
             pass.setBindGroup(0, pfxUBg, [idx * M15_PFX_STRIDE]);
-            pass.setBindGroup(1, ent.bgPfx);
+            pass.setBindGroup(1, pfxBg);
             pass.draw(6, 1, idx * 6, 0);
           }
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` so producers always populate texMap before consumers (W02).
-      const rtPipes = getPipesForFormat("rgba8unorm");
+      // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` so producers always populate texMap/depthMap before consumers (W02).
       const orderedRts = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
       for (const rt of orderedRts) {
         const entry = rtMap.get(rt.rtSlot);
         if (!entry) continue;
+        const rtPipes = getPipesForFormat(rt.hdr ? "rgba16float" : "rgba8unorm", "depth32float");
         const rp2 = enc.beginRenderPass({
           colorAttachments: [{ view: entry.colorView, clearValue: unpackClear(rt.clearRgba), loadOp: "clear", storeOp: "store" }],
         });
         emit2dAndPfx(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
         rp2.end();
-        if (d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot)) {
+        const has3d = d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot);
+        if (has3d) {
           const rp3 = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
             depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
           });
           emit3dList(rp3, rtPipes, rt.rtSlot, false);
           rp3.end();
+        } else if (rt.depthTexSlot !== 0) {
+          const rpd = enc.beginRenderPass({
+            colorAttachments: [],
+            depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+          });
+          rpd.end();
         }
+        if (rt.depthTexSlot !== 0) depthMap.set(rt.depthTexSlot, { view: entry.depthView, viewId: entry.depthViewId });
         const hasRtPfx = pfxs.some((pf) => pf.targetRt === rt.rtSlot && (pf.flags & 1) !== 0);
         const hasRtOverlay2d = d2x.some((item) => ((item.flags >>> 8) & 255) === rt.rtSlot && (item.flags & 1) !== 0);
         if (hasRtPfx || hasRtOverlay2d) {
@@ -3227,7 +3565,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
       }
 
       // 3. Main canvas pass (clear + bg 2D/PostFX -> depth-attached 3D + skybox -> overlay 2D/PostFX HUD).
-      const mainPipes = getPipesForFormat(format);
+      const mainPipes = getPipesForFormat(format, "depth24plus");
       const targetView = ctx.getCurrentTexture().createView();
       const passMainBg = enc.beginRenderPass({
         colorAttachments: [{ view: targetView, clearValue: unpackClear(d.clearRgba), loadOp: "clear", storeOp: "store" }],
@@ -3261,6 +3599,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
     },
     dispose() {
       pbrBgCache.clear();
+      pfxTexBgCache.clear();
       for (const m of meshCache.values()) { m.vbuf.destroy(); m.ibuf.destroy(); }
       meshCache.clear();
       for (const c of texCache.values()) c.tex.destroy();
@@ -3280,6 +3619,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
 function createM15WebGl2Backend(canvas, width, height) {
   const gl = canvas.getContext("webgl2", { antialias: false, depth: true });
   if (!gl) return null;
+  const hasHdrFbo = Boolean(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
   const progSh = compileGlProgram(gl, GLSL_M15_VS_SHADOW, GLSL_M15_FS_SHADOW);
   const progShInst = compileGlProgram(gl, GLSL_M15_VS_SHADOW_INST, GLSL_M15_FS_SHADOW);
   const prog3 = compileGlProgram(gl, GLSL_M15_VS_3D, GLSL_M15_FS_3D);
@@ -3295,7 +3635,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     p3IData: gl.getUniformLocation(prog3Inst, "u_data"), p3IEnv: gl.getUniformLocation(prog3Inst, "u_env"), p3IFlip: gl.getUniformLocation(prog3Inst, "u_flip_y"), p3ITex: gl.getUniformLocation(prog3Inst, "u_tex"), p3ISh: gl.getUniformLocation(prog3Inst, "u_shadow_tex"), p3INorm: gl.getUniformLocation(prog3Inst, "u_normal_tex"), p3IMr: gl.getUniformLocation(prog3Inst, "u_mr_tex"), p3IEm: gl.getUniformLocation(prog3Inst, "u_em_tex"),
     skyData: gl.getUniformLocation(progSky, "u_sky"), skyEnv: gl.getUniformLocation(progSky, "u_env"), skyFlip: gl.getUniformLocation(progSky, "u_flip_y"),
     p2Vp: gl.getUniformLocation(prog2, "u_viewport"), p2Flip: gl.getUniformLocation(prog2, "u_flip_y"), p2Tex: gl.getUniformLocation(prog2, "u_tex"),
-    pfxVp: gl.getUniformLocation(progPfx, "u_vp"), pfxFlip: gl.getUniformLocation(progPfx, "u_flip_y"), pfxMeta: gl.getUniformLocation(progPfx, "u_meta"), pfxP: gl.getUniformLocation(progPfx, "u_p"), pfxTint: gl.getUniformLocation(progPfx, "u_tint"), pfxSrc: gl.getUniformLocation(progPfx, "u_src"),
+    pfxVp: gl.getUniformLocation(progPfx, "u_vp"), pfxFlip: gl.getUniformLocation(progPfx, "u_flip_y"), pfxMeta: gl.getUniformLocation(progPfx, "u_meta"), pfxP: gl.getUniformLocation(progPfx, "u_p"), pfxTint: gl.getUniformLocation(progPfx, "u_tint"), pfxSrc: gl.getUniformLocation(progPfx, "u_src"), pfxDepth: gl.getUniformLocation(progPfx, "u_depth"),
   };
 
   const vb3 = gl.createBuffer();
@@ -3366,7 +3706,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     else if (idx === 3) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   };
-  const mkTex = (tw, th, bytes, lin) => {
+  const mkTex = (tw, th, bytes, lin, hdr = false) => {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     const f = lin ? gl.LINEAR : gl.NEAREST;
@@ -3374,10 +3714,34 @@ function createM15WebGl2Backend(canvas, width, height) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    if (hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, tw, th, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return t;
+  };
+  const mkDepthTex = (tw, th) => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, tw, th, 0, gl.DEPTH_COMPONENT, gl.FLOAT, null);
     return t;
   };
   const whiteTex = mkTex(1, 1, new Uint8Array([255, 255, 255, 255]), false);
+  const dummyDepthTex = mkDepthTex(1, 1);
+  {
+    const df = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, df);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dummyDepthTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.clearDepth(1.0);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(df);
+  }
   const mkGlSampler = (lin, rep) => {
     const smp = gl.createSampler();
     const f = lin ? gl.LINEAR : gl.NEAREST;
@@ -3741,7 +4105,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindSampler(4, null);
       };
 
-      const emit2dAndPfxGl = (rtSlot, vpW, vpH, flipY, overlayMode) => {
+      const emit2dAndPfxGl = (rtSlot, vpW, vpH, flipY, overlayMode, depthMapGl) => {
         const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
@@ -3797,7 +4161,13 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.useProgram(progPfx);
             gl.uniform1f(locs.pfxFlip, flipY);
             gl.uniform1i(locs.pfxSrc, 0);
+            gl.uniform1i(locs.pfxDepth, 1);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindSampler(1, null);
+            const dt = (pf.depthTexSlot !== 0 && depthMapGl.get(pf.depthTexSlot)) || dummyDepthTex;
+            gl.bindTexture(gl.TEXTURE_2D, dt);
             gl.activeTexture(gl.TEXTURE0);
+            gl.bindSampler(0, null);
             gl.bindVertexArray(vaoPfx);
             setGlBlend((pf.flags >>> 3) & 3);
             const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
@@ -3816,30 +4186,42 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       };
 
-      // 2. Allocate RT FBOs & evict stale RTs; publish each RT to texMap only after rendering it (X07).
+      // 2. Allocate RT FBOs & evict stale RTs; publish each RT to texMap/depthMapGl only after rendering it (X07).
+      const depthMapGl = new Map();
       const seenRtSlots = new Set();
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > maxRtd || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
         seenRtSlots.add(rt.rtSlot);
+        const wantHdr = Boolean(rt.hdr && hasHdrFbo);
         let cached = rtCache.get(rt.rtSlot);
-        if (!cached || cached.w !== rt.width || cached.h !== rt.height) {
-          if (cached) { gl.deleteFramebuffer(cached.fbo); gl.deleteRenderbuffer(cached.depthRb); gl.deleteTexture(cached.colorTex); }
-          const colorTex = mkTex(rt.width, rt.height, null, true);
-          const depthRb = gl.createRenderbuffer();
-          gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
-          gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, rt.width, rt.height);
+        if (!cached || cached.w !== rt.width || cached.h !== rt.height || cached.hdr !== wantHdr) {
+          if (cached) { gl.deleteFramebuffer(cached.fbo); gl.deleteFramebuffer(cached.colorFbo); gl.deleteTexture(cached.depthTex); gl.deleteTexture(cached.colorTex); }
+          let actualHdr = wantHdr;
+          let colorTex = mkTex(rt.width, rt.height, null, true, actualHdr);
+          let depthTex = mkDepthTex(rt.width, rt.height);
           const fbo = gl.createFramebuffer();
           gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
           gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
-          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
-          cached = { colorTex, depthRb, fbo, w: rt.width, h: rt.height };
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+          if (actualHdr && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            gl.deleteTexture(colorTex);
+            actualHdr = false;
+            colorTex = mkTex(rt.width, rt.height, null, true, false);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+          }
+          const colorFbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, colorFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          cached = { colorTex, depthTex, fbo, colorFbo, w: rt.width, h: rt.height, hdr: actualHdr };
           rtCache.set(rt.rtSlot, cached);
         }
       }
       for (const [rtSlot, cached] of rtCache.entries()) {
         if (!seenRtSlots.has(rtSlot)) {
           gl.deleteFramebuffer(cached.fbo);
-          gl.deleteRenderbuffer(cached.depthRb);
+          gl.deleteFramebuffer(cached.colorFbo);
+          gl.deleteTexture(cached.depthTex);
           gl.deleteTexture(cached.colorTex);
           rtCache.delete(rtSlot);
         }
@@ -3856,10 +4238,16 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.viewport(0, 0, rt.width, rt.height);
         gl.disable(gl.SCISSOR_TEST);
         gl.clearColor(rc.r, rc.g, rc.b, rc.a);
+        gl.clearDepth(1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, false);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cached.colorFbo);
+        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, false, depthMapGl);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
         emit3d(rt.rtSlot, -1.0, false);
-        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, true);
+        // Bind color-only FBO during overlay PostFX so reading this RT's depthTex never triggers a GL feedback loop.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cached.colorFbo);
+        if (rt.depthTexSlot !== 0) depthMapGl.set(rt.depthTexSlot, cached.depthTex);
+        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, true, depthMapGl);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.colorTex);
       }
@@ -3869,10 +4257,11 @@ function createM15WebGl2Backend(canvas, width, height) {
       gl.viewport(0, 0, width, height);
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(mc.r, mc.g, mc.b, mc.a);
+      gl.clearDepth(1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      emit2dAndPfxGl(0, width, height, 1.0, false);
+      emit2dAndPfxGl(0, width, height, 1.0, false, depthMapGl);
       emit3d(0, 1.0, ex.hasSkybox === 1);
-      emit2dAndPfxGl(0, width, height, 1.0, true);
+      emit2dAndPfxGl(0, width, height, 1.0, true, depthMapGl);
       gl.bindVertexArray(null);
       return { d, ex };
   };
@@ -3894,7 +4283,7 @@ function createM15WebGl2Backend(canvas, width, height) {
       meshCache.clear();
       for (const c of texCache.values()) gl.deleteTexture(c.tex);
       texCache.clear();
-      for (const c of rtCache.values()) { gl.deleteFramebuffer(c.fbo); gl.deleteRenderbuffer(c.depthRb); gl.deleteTexture(c.colorTex); }
+      for (const c of rtCache.values()) { gl.deleteFramebuffer(c.fbo); gl.deleteFramebuffer(c.colorFbo); gl.deleteTexture(c.depthTex); gl.deleteTexture(c.colorTex); }
       rtCache.clear();
       gl.deleteProgram(progSh); gl.deleteProgram(progShInst); gl.deleteProgram(prog3); gl.deleteProgram(prog3Inst);
       gl.deleteProgram(progSky); gl.deleteProgram(prog2); gl.deleteProgram(progPfx);
@@ -3906,6 +4295,7 @@ function createM15WebGl2Backend(canvas, width, height) {
       if (shadowTex) gl.deleteTexture(shadowTex);
       for (const smp of glSamplers) gl.deleteSampler(smp);
       gl.deleteTexture(whiteTex);
+      gl.deleteTexture(dummyDepthTex);
     },
   };
 }

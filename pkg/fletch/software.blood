@@ -8,13 +8,23 @@ pub struct Framebuffer {
     pub depth: Vec<f32>
     pub blend: BlendMode = .Alpha
     pub scissor: Option<Rect> = .None
+    pub hdr: bool = false
+    pub hdr_pixels: Vec<f32> = []
 }
 
 pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer {
     let pixel_count = width.to_u64() * height.to_u64()
     let pixels: Vec<u8> = Vec.filled(pixel_count * 4u64, 0u8)
     let depth: Vec<f32> = Vec.filled(pixel_count, 1.0f32)
-    Framebuffer { width, height, pixels, depth, blend: .Alpha, scissor: .None }
+    Framebuffer { width, height, pixels, depth, blend: .Alpha, scissor: .None, hdr: false, hdr_pixels: [] }
+}
+
+pub fn Framebuffer.new_hdr(width: u32, height: u32) -> Framebuffer {
+    let pixel_count = width.to_u64() * height.to_u64()
+    let pixels: Vec<u8> = Vec.filled(pixel_count * 4u64, 0u8)
+    let hdr_pixels: Vec<f32> = Vec.filled(pixel_count * 4u64, 0.0f32)
+    let depth: Vec<f32> = Vec.filled(pixel_count, 1.0f32)
+    Framebuffer { width, height, pixels, depth, blend: .Alpha, scissor: .None, hdr: true, hdr_pixels }
 }
 
 pub fn Framebuffer.clear_depth(mut fb: Framebuffer) {
@@ -29,12 +39,23 @@ pub fn Framebuffer.to_image(fb: Framebuffer) -> image.Image {
 
 pub fn Framebuffer.clear(mut fb: Framebuffer, c: Rgba) {
     let count = fb.width.to_u64() * fb.height.to_u64()
+    let rf = c.r.to_f32() / 255.0f32
+    let gf = c.g.to_f32() / 255.0f32
+    let bf = c.b.to_f32() / 255.0f32
+    let af = c.a.to_f32() / 255.0f32
+    let use_hdr = fb.hdr && fb.hdr_pixels.len() >= count * 4u64
     for i in 0..count {
         let base = i * 4u64
         fb.pixels[base] = c.r
         fb.pixels[base + 1u64] = c.g
         fb.pixels[base + 2u64] = c.b
         fb.pixels[base + 3u64] = c.a
+        if use_hdr {
+            fb.hdr_pixels[base] = rf
+            fb.hdr_pixels[base + 1u64] = gf
+            fb.hdr_pixels[base + 2u64] = bf
+            fb.hdr_pixels[base + 3u64] = af
+        }
     }
     fb.clear_depth()
 }
@@ -61,6 +82,80 @@ priv fn premul_chan(dst: u8, src: u8, alpha: u64) -> u8 {
     std.num.min(v, 255u64).to_u8()
 }
 
+/// Writes a linear HDR pixel (`[0, 65504]` RGB, `[0, 1]` A) with full `BlendMode` parity and updates RGBA8 preview.
+pub fn Framebuffer.set_pixel_hdr(mut fb: Framebuffer, x: i32, y: i32, r: f32, g: f32, b: f32, a: f32) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= fb.width.to_u64() || uy >= fb.height.to_u64() { return }
+    if fb.scissor is .Some(sc) {
+        if !sc.contains(x, y) { return }
+    }
+    let sr = if std.f32.is_finite(r) { std.f32.clamp(r, 0.0f32, 65504.0f32) } else { 0.0f32 }
+    let sg = if std.f32.is_finite(g) { std.f32.clamp(g, 0.0f32, 65504.0f32) } else { 0.0f32 }
+    let sb = if std.f32.is_finite(b) { std.f32.clamp(b, 0.0f32, 65504.0f32) } else { 0.0f32 }
+    let sa = if std.f32.is_finite(a) { std.f32.clamp(a, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let base = (uy * fb.width.to_u64() + ux) * 4u64
+    if !fb.hdr || base + 3u64 >= fb.hdr_pixels.len() {
+        fb.set_pixel(x, y, Rgba {
+            r: (std.f32.clamp(sr, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8(),
+            g: (std.f32.clamp(sg, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8(),
+            b: (std.f32.clamp(sb, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8(),
+            a: (sa * 255.0f32 + 0.5f32).to_u8(),
+        })
+        return
+    }
+    let dr = fb.hdr_pixels[base]
+    let dg = fb.hdr_pixels[base + 1u64]
+    let db = fb.hdr_pixels[base + 2u64]
+    let da = fb.hdr_pixels[base + 3u64]
+    let inv = 1.0f32 - sa
+    let or = dr
+    let og = dg
+    let ob = db
+    let oa = da
+    match fb.blend {
+        .Alpha => {
+            if sa <= 0.0f32 { return }
+            or = sr * sa + dr * inv
+            og = sg * sa + dg * inv
+            ob = sb * sa + db * inv
+            oa = sa + da * inv
+        }
+        .Additive => {
+            if sa <= 0.0f32 { return }
+            or = dr + sr * sa
+            og = dg + sg * sa
+            ob = db + sb * sa
+            oa = da
+        }
+        .Multiply => {
+            or = dr * sr + dr * inv
+            og = dg * sg + dg * inv
+            ob = db * sb + db * inv
+            oa = da
+        }
+        .Premultiplied => {
+            or = sr + dr * inv
+            og = sg + dg * inv
+            ob = sb + db * inv
+            oa = sa + da * inv
+        }
+    }
+    or = std.f32.clamp(or, 0.0f32, 65504.0f32)
+    og = std.f32.clamp(og, 0.0f32, 65504.0f32)
+    ob = std.f32.clamp(ob, 0.0f32, 65504.0f32)
+    oa = std.f32.clamp(oa, 0.0f32, 1.0f32)
+    fb.hdr_pixels[base] = or
+    fb.hdr_pixels[base + 1u64] = og
+    fb.hdr_pixels[base + 2u64] = ob
+    fb.hdr_pixels[base + 3u64] = oa
+    fb.pixels[base] = (std.f32.clamp(or, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+    fb.pixels[base + 1u64] = (std.f32.clamp(og, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+    fb.pixels[base + 2u64] = (std.f32.clamp(ob, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+    fb.pixels[base + 3u64] = (oa * 255.0f32 + 0.5f32).to_u8()
+}
+
 pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: i32, y: i32, c: Rgba) {
     if x < 0 || y < 0 { return }
     let ux = x.to_u64()
@@ -68,6 +163,10 @@ pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: i32, y: i32, c: Rgba) {
     if ux >= fb.width.to_u64() || uy >= fb.height.to_u64() { return }
     if fb.scissor is .Some(sc) {
         if !sc.contains(x, y) { return }
+    }
+    if fb.hdr && fb.hdr_pixels.len() >= fb.width.to_u64() * fb.height.to_u64() * 4u64 {
+        fb.set_pixel_hdr(x, y, c.r.to_f32() / 255.0f32, c.g.to_f32() / 255.0f32, c.b.to_f32() / 255.0f32, c.a.to_f32() / 255.0f32)
+        return
     }
     let base = (uy * fb.width.to_u64() + ux) * 4u64
     match fb.blend {
@@ -385,6 +484,8 @@ priv struct RenderTextureSlot {
     gen: u32
     alive: bool
     texture: TextureId
+    depth_texture: TextureId = TextureId.NONE
+    hdr: bool = false
     msaa_samples: u32 = 1u32
     fb: Option<Framebuffer>
     msaa_fb: Option<Framebuffer>
@@ -408,7 +509,7 @@ pub fn RenderTextureSlotMap.new() -> RenderTextureSlotMap {
 }
 
 pub fn RenderTextureSlotMap.insert(mut m: RenderTextureSlotMap, width: u32, height: u32, tex: TextureId) -> RenderTextureId {
-    m.insert_msaa(width, height, tex, 1u32)
+    m.insert_ex(width, height, tex, TextureId.NONE, 1u32, false)
 }
 
 pub fn RenderTextureSlotMap.insert_msaa(
@@ -418,10 +519,22 @@ pub fn RenderTextureSlotMap.insert_msaa(
     tex: TextureId,
     samples: u32,
 ) -> RenderTextureId {
+    m.insert_ex(width, height, tex, TextureId.NONE, samples, false)
+}
+
+pub fn RenderTextureSlotMap.insert_ex(
+    mut m: RenderTextureSlotMap,
+    width: u32,
+    height: u32,
+    tex: TextureId,
+    depth_tex: TextureId,
+    samples: u32,
+    hdr: bool,
+) -> RenderTextureId {
     let clamped_samples = if samples >= 2u32 { 4u32 } else { 1u32 }
-    let fb = Framebuffer.new(width, height)
+    let fb = if hdr { Framebuffer.new_hdr(width, height) } else { Framebuffer.new(width, height) }
     let msaa_fb: Option<Framebuffer> = if clamped_samples >= 2u32 {
-        .Some(Framebuffer.new(width * 2u32, height * 2u32))
+        .Some(if hdr { Framebuffer.new_hdr(width * 2u32, height * 2u32) } else { Framebuffer.new(width * 2u32, height * 2u32) })
     } else {
         .None
     }
@@ -431,19 +544,21 @@ pub fn RenderTextureSlotMap.insert_msaa(
         let gen = m.slots[slot_i].gen
         m.slots[slot_i].alive = true
         m.slots[slot_i].texture = tex
+        m.slots[slot_i].depth_texture = depth_tex
+        m.slots[slot_i].hdr = hdr
         m.slots[slot_i].msaa_samples = clamped_samples
         m.slots[slot_i].fb = .Some(move fb)
         m.slots[slot_i].msaa_fb = move msaa_fb
         m.live_count = m.live_count + 1u64
-        return RenderTextureId { id: idx, gen, width, height, texture: tex }
+        return RenderTextureId { id: idx, gen, width, height, texture: tex, depth_texture: depth_tex, hdr }
     }
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     m.slots.push(RenderTextureSlot {
-        gen, alive: true, texture: tex, msaa_samples: clamped_samples, fb: .Some(move fb), msaa_fb: move msaa_fb,
+        gen, alive: true, texture: tex, depth_texture: depth_tex, hdr, msaa_samples: clamped_samples, fb: .Some(move fb), msaa_fb: move msaa_fb,
     })
     m.live_count = m.live_count + 1u64
-    RenderTextureId { id: idx, gen, width, height, texture: tex }
+    RenderTextureId { id: idx, gen, width, height, texture: tex, depth_texture: depth_tex, hdr }
 }
 
 /// Registers a render-target slot without allocating CPU `Framebuffer` color/depth storage.
@@ -454,6 +569,18 @@ pub fn RenderTextureSlotMap.insert_gpu_only(
     tex: TextureId,
     samples: u32,
 ) -> RenderTextureId {
+    m.insert_gpu_only_ex(width, height, tex, TextureId.NONE, samples, false)
+}
+
+pub fn RenderTextureSlotMap.insert_gpu_only_ex(
+    mut m: RenderTextureSlotMap,
+    width: u32,
+    height: u32,
+    tex: TextureId,
+    depth_tex: TextureId,
+    samples: u32,
+    hdr: bool,
+) -> RenderTextureId {
     let clamped_samples = if samples >= 2u32 { 4u32 } else { 1u32 }
     if m.free_list.len() > 0u64 {
         let idx = m.free_list.try_pop() ?? 0u32
@@ -461,19 +588,21 @@ pub fn RenderTextureSlotMap.insert_gpu_only(
         let gen = m.slots[slot_i].gen
         m.slots[slot_i].alive = true
         m.slots[slot_i].texture = tex
+        m.slots[slot_i].depth_texture = depth_tex
+        m.slots[slot_i].hdr = hdr
         m.slots[slot_i].msaa_samples = clamped_samples
         m.slots[slot_i].fb = .None
         m.slots[slot_i].msaa_fb = .None
         m.live_count = m.live_count + 1u64
-        return RenderTextureId { id: idx, gen, width, height, texture: tex }
+        return RenderTextureId { id: idx, gen, width, height, texture: tex, depth_texture: depth_tex, hdr }
     }
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     m.slots.push(RenderTextureSlot {
-        gen, alive: true, texture: tex, msaa_samples: clamped_samples, fb: .None, msaa_fb: .None,
+        gen, alive: true, texture: tex, depth_texture: depth_tex, hdr, msaa_samples: clamped_samples, fb: .None, msaa_fb: .None,
     })
     m.live_count = m.live_count + 1u64
-    RenderTextureId { id: idx, gen, width, height, texture: tex }
+    RenderTextureId { id: idx, gen, width, height, texture: tex, depth_texture: depth_tex, hdr }
 }
 
 pub fn RenderTextureSlotMap.is_valid(m: RenderTextureSlotMap, rt: RenderTextureId) -> bool {
@@ -483,19 +612,29 @@ pub fn RenderTextureSlotMap.is_valid(m: RenderTextureSlotMap, rt: RenderTextureI
     m.slots[idx].alive && m.slots[idx].gen == rt.gen
 }
 
-pub fn RenderTextureSlotMap.remove(mut m: RenderTextureSlotMap, rt: RenderTextureId) -> Option<TextureId> {
+pub fn RenderTextureSlotMap.remove_pair(mut m: RenderTextureSlotMap, rt: RenderTextureId) -> Option<(TextureId, TextureId)> {
     if !m.is_valid(rt) { return .None }
     let idx = rt.id.to_u64()
     let tex = m.slots[idx].texture
+    let dtex = m.slots[idx].depth_texture
     m.slots[idx].alive = false
     m.slots[idx].texture = TextureId.NONE
+    m.slots[idx].depth_texture = TextureId.NONE
+    m.slots[idx].hdr = false
     m.slots[idx].msaa_samples = 1u32
     m.slots[idx].fb = .None
     m.slots[idx].msaa_fb = .None
     m.slots[idx].gen = next_rt_gen(m.slots[idx].gen)
     m.free_list.push(rt.id)
     m.live_count = m.live_count - 1u64
-    .Some(tex)
+    .Some((tex, dtex))
+}
+
+pub fn RenderTextureSlotMap.remove(mut m: RenderTextureSlotMap, rt: RenderTextureId) -> Option<TextureId> {
+    match m.remove_pair(rt) {
+        .Some((c, _d)) => .Some(c),
+        .None => .None,
+    }
 }
 
 priv struct TexShaderCacheEntry {
@@ -1087,14 +1226,28 @@ pub fn SoftwareRenderer.load_render_texture_msaa(
         h: height,
         pixels: Vec.filled(width.to_u64() * height.to_u64() * 4u64, 0u8),
     })
-    r.render_targets.insert_msaa(width, height, tex, samples)
+    let dtex = r.textures.insert_depth(width, height)
+    r.render_targets.insert_ex(width, height, tex, dtex, samples, false)
+}
+
+pub fn SoftwareRenderer.load_render_texture_hdr(
+    mut r: SoftwareRenderer,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> RenderTextureId {
+    if width == 0u32 || height == 0u32 { return RenderTextureId.NONE }
+    let tex = r.textures.insert_hdr(width, height)
+    let dtex = r.textures.insert_depth(width, height)
+    r.render_targets.insert_ex(width, height, tex, dtex, samples, true)
 }
 
 pub fn SoftwareRenderer.unload_render_texture(mut r: SoftwareRenderer, rt: RenderTextureId) -> bool {
     r.flush()
-    match r.render_targets.remove(rt) {
-        .Some(tex) => {
+    match r.render_targets.remove_pair(rt) {
+        .Some((tex, dtex)) => {
             let _ = r.textures.remove(tex)
+            if !dtex.is_none() { let _ = r.textures.remove(dtex) }
             true
         }
         .None => false,
@@ -1115,6 +1268,7 @@ priv fn resolve_msaa_2x_into(src: view Framebuffer, mut dst: Framebuffer) {
     let w = dst.width
     let h = dst.height
     let sw = src.width.to_u64()
+    let use_hdr = dst.hdr && src.hdr && src.hdr_pixels.len() >= src.width.to_u64() * src.height.to_u64() * 4u64 && dst.hdr_pixels.len() >= w.to_u64() * h.to_u64() * 4u64
     for y in 0..h {
         let sy0 = (y * 2u32).to_u64()
         let sy1 = sy0 + 1u64
@@ -1126,9 +1280,22 @@ priv fn resolve_msaa_2x_into(src: view Framebuffer, mut dst: Framebuffer) {
             let b01 = (sy1 * sw + sx0) * 4u64
             let b11 = (sy1 * sw + sx1) * 4u64
             let db = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
-            for c in 0..4u64 {
-                let s = src.pixels[b00 + c].to_u64() + src.pixels[b10 + c].to_u64() + src.pixels[b01 + c].to_u64() + src.pixels[b11 + c].to_u64()
-                dst.pixels[db + c] = ((s + 2u64) / 4u64).to_u8()
+            if use_hdr {
+                for c in 0..4u64 {
+                    let s = (src.hdr_pixels[b00 + c] + src.hdr_pixels[b10 + c] + src.hdr_pixels[b01 + c] + src.hdr_pixels[b11 + c]) * 0.25f32
+                    dst.hdr_pixels[db + c] = s
+                    dst.pixels[db + c] = (std.f32.clamp(s, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+                }
+            } else {
+                for c in 0..4u64 {
+                    let s = src.pixels[b00 + c].to_u64() + src.pixels[b10 + c].to_u64() + src.pixels[b01 + c].to_u64() + src.pixels[b11 + c].to_u64()
+                    dst.pixels[db + c] = ((s + 2u64) / 4u64).to_u8()
+                }
+            }
+            let d00 = src.depth[sy0 * sw + sx0]
+            let di = y.to_u64() * w.to_u64() + x.to_u64()
+            if di < dst.depth.len() {
+                dst.depth[di] = d00
             }
         }
     }
@@ -1140,16 +1307,22 @@ pub fn SoftwareRenderer.end_texture_mode(mut r: SoftwareRenderer) {
     let .Some(rt) = r.target_stack.try_pop() else { return }
     if !r.render_targets.is_valid(rt) { return }
     let rt_i = rt.id.to_u64()
+    let is_hdr = r.render_targets.slots[rt_i].hdr
+    let dtex = r.render_targets.slots[rt_i].depth_texture
     if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
         let mopt = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
         let fopt = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
         let img_opt: Option<image.Image> = .None
+        let hdr_opt: Option<Vec<f32>> = .None
+        let depth_opt: Option<Vec<f32>> = .None
         match mopt {
             .Some(mfb) => {
                 match fopt {
                     .Some(rfb) => {
                         resolve_msaa_2x_into(mfb, mut rfb)
                         img_opt = .Some(rfb.to_image())
+                        if is_hdr { hdr_opt = .Some(rfb.hdr_pixels.clone()) }
+                        if !dtex.is_none() { depth_opt = .Some(rfb.depth.clone()) }
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
                     }
                     .None => {}
@@ -1161,16 +1334,37 @@ pub fn SoftwareRenderer.end_texture_mode(mut r: SoftwareRenderer) {
             }
         }
         if img_opt is .Some(img) {
-            let _ = r.textures.update(rt.texture, img)
+            if hdr_opt is .Some(hpx) {
+                let _ = r.textures.update_hdr(rt.texture, hpx, img)
+            } else {
+                let _ = r.textures.update(rt.texture, img)
+            }
+        }
+        if depth_opt is .Some(dpx) {
+            let _ = r.textures.update_depth(dtex, dpx)
         }
         return
     }
-    let pixels_copy: Option<image.Image> = match r.render_targets.slots[rt_i].fb {
-        .Some(rfb) => .Some(rfb.to_image()),
-        .None => .None,
+    let pixels_copy: Option<image.Image> = .None
+    let hdr_copy: Option<Vec<f32>> = .None
+    let depth_copy: Option<Vec<f32>> = .None
+    match r.render_targets.slots[rt_i].fb {
+        .Some(rfb) => {
+            pixels_copy = .Some(rfb.to_image())
+            if is_hdr { hdr_copy = .Some(rfb.hdr_pixels.clone()) }
+            if !dtex.is_none() { depth_copy = .Some(rfb.depth.clone()) }
+        }
+        .None => {}
     }
     if pixels_copy is .Some(img) {
-        let _ = r.textures.update(rt.texture, img)
+        if hdr_copy is .Some(hpx) {
+            let _ = r.textures.update_hdr(rt.texture, hpx, img)
+        } else {
+            let _ = r.textures.update(rt.texture, img)
+        }
+    }
+    if depth_copy is .Some(dpx) {
+        let _ = r.textures.update_depth(dtex, dpx)
     }
 }
 
@@ -1274,10 +1468,11 @@ pub fn SoftwareRenderer.draw_shader_impl(
     composite_shader_pixels(mut r.fb, rgba, w, h, dst)
 }
 
-pub fn SoftwareRenderer.draw_postfx_impl(
+pub fn SoftwareRenderer.draw_postfx_depth_impl(
     mut r: SoftwareRenderer,
     pass: PostFxPass,
-    tex: TextureId,
+    color_tex: TextureId,
+    depth_tex: TextureId,
     dst: RectF,
     time: f32,
 ) {
@@ -1293,7 +1488,7 @@ pub fn SoftwareRenderer.draw_postfx_impl(
                     .Some(mfb) => {
                         mfb.blend = r.blend_mode
                         mfb.scissor = scale_scissor_2x(r.scissor)
-                        apply_postfx_cpu(mut mfb, r.textures, tex, scale_rect_2x(dst), pass, time)
+                        apply_postfx_cpu_depth(mut mfb, r.textures, color_tex, depth_tex, scale_rect_2x(dst), pass, time)
                         r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
                     }
                     .None => {}
@@ -1304,7 +1499,7 @@ pub fn SoftwareRenderer.draw_postfx_impl(
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
                         rfb.scissor = r.scissor
-                        apply_postfx_cpu(mut rfb, r.textures, tex, dst, pass, time)
+                        apply_postfx_cpu_depth(mut rfb, r.textures, color_tex, depth_tex, dst, pass, time)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
                     }
                     .None => {}
@@ -1315,7 +1510,17 @@ pub fn SoftwareRenderer.draw_postfx_impl(
     }
     r.fb.blend = r.blend_mode
     r.fb.scissor = r.scissor
-    apply_postfx_cpu(mut r.fb, r.textures, tex, dst, pass, time)
+    apply_postfx_cpu_depth(mut r.fb, r.textures, color_tex, depth_tex, dst, pass, time)
+}
+
+pub fn SoftwareRenderer.draw_postfx_impl(
+    mut r: SoftwareRenderer,
+    pass: PostFxPass,
+    tex: TextureId,
+    dst: RectF,
+    time: f32,
+) {
+    r.draw_postfx_depth_impl(pass, tex, TextureId.NONE, dst, time)
 }
 
 pub fn SoftwareRenderer.draw_shader_texture_impl(
@@ -1547,6 +1752,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> RenderTextureId {
         Shared.with_mutex(state) { mut r => r.load_render_texture_msaa(rt_w, rt_h, samples) }
     }
+    fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> RenderTextureId {
+        Shared.with_mutex(state) { mut r => r.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
     fn unload_render_texture(rt: RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r => r.unload_render_texture(rt) }
     }
@@ -1594,6 +1802,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) {
         Shared.with_mutex(state) { mut r => r.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn draw_postfx_depth(pass: PostFxPass, color_tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_postfx_depth_impl(pass, color_tex, depth_tex, dst, time) }
     }
     fn snapshot_image() -> image.Image {
         Shared.with_mutex(state) { mut r => r.snapshot_image() }

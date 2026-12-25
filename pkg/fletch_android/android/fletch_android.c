@@ -139,7 +139,7 @@ typedef struct FletchVkTexSlot {
     uint8_t filter; // 0=Point, 1=Bilinear, 2=Trilinear
     uint8_t wrap;   // 0=Clamp, 1=Repeat
     uint8_t rt_owned;
-    uint8_t pad1;
+    uint8_t is_depth;
 } FletchVkTexSlot;
 
 typedef struct FletchVkMeshSlot {
@@ -157,6 +157,7 @@ typedef struct FletchVkRtSlot {
     VkImage depth_img;
     VkDeviceMemory depth_mem;
     VkImageView depth_view;
+    VkImageLayout depth_layout;
     VkImage msaa_color_img;
     VkDeviceMemory msaa_color_mem;
     VkImageView msaa_color_view;
@@ -164,10 +165,17 @@ typedef struct FletchVkRtSlot {
     VkImage msaa_depth_img;
     VkDeviceMemory msaa_depth_mem;
     VkImageView msaa_depth_view;
+    VkImageLayout msaa_depth_layout;
+    VkFramebuffer depth_res_fb;
+    VkDescriptorSet depth_res_desc;
     uint32_t msaa_samples;
     VkFramebuffer fb;
     uint32_t tex_slot;
     uint32_t tex_gen;
+    uint32_t depth_tex_slot;
+    uint32_t depth_tex_gen;
+    uint8_t hdr;
+    uint8_t pad_rt[3];
     uint32_t width;
     uint32_t height;
     uint32_t gen;
@@ -179,6 +187,8 @@ typedef struct FletchVkRtSlot {
 typedef struct FletchVkShaderSlot {
     VkPipeline pipes[4];
     VkPipeline pipes_msaa[4];
+    VkPipeline pipes_hdr[4];
+    VkPipeline pipes_msaa_hdr[4];
     uint32_t gen;
     uint32_t alive;
 } FletchVkShaderSlot;
@@ -275,8 +285,17 @@ typedef struct FletchAndroidWindow {
     VkRenderPass vk_rp_load;
     VkRenderPass vk_rp_msaa_clear;
     VkRenderPass vk_rp_msaa_load;
+    VkRenderPass vk_rp_hdr_clear;
+    VkRenderPass vk_rp_hdr_load;
+    VkRenderPass vk_rp_hdr_msaa_clear;
+    VkRenderPass vk_rp_hdr_msaa_load;
     VkRenderPass vk_rp_shadow_clear;
     VkRenderPass vk_rp_shadow_load;
+    VkDescriptorSetLayout vk_depth_res_dsl;
+    VkPipelineLayout vk_depth_res_layout;
+    VkPipeline vk_depth_res_pipe;
+    int32_t vk_hdr_ok;
+    int32_t vk_depth_sampled_ok;
     VkSampleCountFlagBits vk_msaa_max;
     VkDescriptorSetLayout vk_env_dsl;
     VkDescriptorSet vk_env_desc;
@@ -289,6 +308,14 @@ typedef struct FletchAndroidWindow {
     VkPipeline vk_pipe3d_msaa[4];
     VkPipeline vk_pipe3d_inst_msaa[4];
     VkPipeline vk_pipe_sky_msaa;
+    VkPipeline vk_pipe2d_hdr[4];
+    VkPipeline vk_pipe3d_hdr[4];
+    VkPipeline vk_pipe3d_inst_hdr[4];
+    VkPipeline vk_pipe_sky_hdr;
+    VkPipeline vk_pipe2d_msaa_hdr[4];
+    VkPipeline vk_pipe3d_msaa_hdr[4];
+    VkPipeline vk_pipe3d_inst_msaa_hdr[4];
+    VkPipeline vk_pipe_sky_msaa_hdr;
     VkPipeline vk_pipe_shadow;
     VkPipeline vk_pipe_shadow_inst;
     VkSampler vk_samplers[6];
@@ -351,6 +378,7 @@ typedef struct FletchAndroidWindow {
     VkSampler bound_pbr_em_samp;
     VkImageView bound_sh_view;
     VkSampler bound_sh_samp;
+    VkImageView bound_sh_depth_view;
 #endif
     VkImage vk_color_img;
     VkDeviceMemory vk_color_mem;
@@ -1073,7 +1101,8 @@ static const char *const kFletchVkVs3D =
     "        other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
     "        if (env.shadow_params.x < 0.5) {\n"
     "            vec3 sum = other + dir0;\n"
-    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, 1.0);\n"
+    "            float v_max = (u.l3_cp.w > 0.5) ? 65504.0 : 1.0;\n"
+    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, v_max);\n"
     "            v_dir0 = vec3(0.0);\n"
     "        } else {\n"
     "            v_other = other;\n"
@@ -1195,7 +1224,8 @@ static const char *const kFletchVkVs3DInst =
     "        other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
     "        if (env.shadow_params.x < 0.5) {\n"
     "            vec3 sum = other + dir0;\n"
-    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, 1.0);\n"
+    "            float v_max = (u.l3_cp.w > 0.5) ? 65504.0 : 1.0;\n"
+    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, v_max);\n"
     "            v_dir0 = vec3(0.0);\n"
     "        } else {\n"
     "            v_other = other;\n"
@@ -1279,7 +1309,7 @@ static const char *const kFletchVkFs3D =
     "    }\n"
     "    return (baseRgb * diffFactor * ndl + specTint * spec) * ci.xyz * (ci.w * atten);\n"
     "}\n"
-    "vec3 evalSky(vec3 dir) {\n"
+    "vec3 evalSky(vec3 dir, float max_rgb) {\n"
     "    float dl = length(dir);\n"
     "    vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);\n"
     "    float up = clamp(d.y, 0.0, 1.0);\n"
@@ -1294,7 +1324,7 @@ static const char *const kFletchVkFs3D =
     "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
     "        col += vec3(1.0, 0.96, 0.85) * (g32 * sg);\n"
     "    }\n"
-    "    return clamp(col, 0.0, 1.0);\n"
+    "    return clamp(col, 0.0, max_rgb);\n"
     "}\n"
     "void main() {\n"
     "    float sh = 1.0;\n"
@@ -1319,6 +1349,7 @@ static const char *const kFletchVkFs3D =
     "            }\n"
     "        }\n"
     "    }\n"
+    "    float max_rgb = (u.l3_cp.w > 0.5) ? 65504.0 : 1.0;\n"
     "    int pbr_flags = int(u.camera_pos.w + 0.5);\n"
     "    if (pbr_flags != 0) {\n"
     "        vec4 alb = texture(u_tex, v_uv);\n"
@@ -1381,9 +1412,9 @@ static const char *const kFletchVkFs3D =
     "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
     "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
     "        if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
-    "            vec3 hemi = evalSky(nn);\n"
+    "            vec3 hemi = evalSky(nn, max_rgb);\n"
     "            vec3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;\n"
-    "            vec3 env_s = evalSky(refl);\n"
+    "            vec3 env_s = evalSky(refl, max_rgb);\n"
     "            float sw = (0.25 + 0.75 * eff_metal) * sm;\n"
     "            lit += (base_rgb * hemi * 0.5 * ao + env_s * sw) * env.sky_horizon.w;\n"
     "        }\n"
@@ -1392,7 +1423,7 @@ static const char *const kFletchVkFs3D =
     "            em *= texture(u_em_tex, v_uv).rgb;\n"
     "        }\n"
     "        lit += em;\n"
-    "        o_col = vec4(clamp(lit, 0.0, 1.0), clamp(v_alpha * alb.a, 0.0, 1.0));\n"
+    "        o_col = vec4(clamp(lit, 0.0, max_rgb), clamp(v_alpha * alb.a, 0.0, 1.0));\n"
     "        if (o_col.a <= 0.0) discard;\n"
     "        return;\n"
     "    }\n"
@@ -1400,18 +1431,18 @@ static const char *const kFletchVkFs3D =
     "    if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
     "        float nl = length(v_wnrm);\n"
     "        vec3 wn = (nl > 1e-8) ? (v_wnrm / nl) : vec3(0.0, 1.0, 0.0);\n"
-    "        vec3 hemi = evalSky(wn);\n"
+    "        vec3 hemi = evalSky(wn, max_rgb);\n"
     "        vec3 vd = u.camera_pos.xyz - v_wpos;\n"
     "        float vl = length(vd);\n"
     "        vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);\n"
     "        vec3 refl = wn * (2.0 * dot(wn, vdir)) - vdir;\n"
-    "        vec3 env_s = evalSky(refl);\n"
+    "        vec3 env_s = evalSky(refl, max_rgb);\n"
     "        float metal = clamp(u.mat_pbr.x, 0.0, 1.0);\n"
     "        float sm = clamp(1.0 - u.mat_pbr.y, 0.0, 1.0);\n"
     "        float spec_w = (0.25 + 0.75 * metal) * sm;\n"
     "        lit += (v_base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
-    "    o_col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);\n"
+    "    o_col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, max_rgb), v_alpha);\n"
     "    if (o_col.a <= 0.0) discard;\n"
     "}\n";
 
@@ -1493,7 +1524,8 @@ static const char *const kFletchVkFsSkybox =
     "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
     "        col += vec3(1.0, 0.96, 0.85) * (g32 * sg);\n"
     "    }\n"
-    "    o_col = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
+    "    float sky_max = (su.cam_pos.w > 1.5) ? 65504.0 : 1.0;\n"
+    "    o_col = vec4(clamp(col, 0.0, sky_max), 1.0);\n"
     "}\n";
 
 static const char *const kFletchVkFs =
@@ -1924,10 +1956,10 @@ static VkPipelineColorBlendAttachmentState vk_blend_state(uint32_t mode) {
     return b;
 }
 
-static VkRenderPass vk_create_rp_ex(FletchAndroidWindow *win, int load_existing, VkSampleCountFlagBits samples) {
+static VkRenderPass vk_create_rp_fmt(FletchAndroidWindow *win, VkFormat color_fmt, int load_existing, VkSampleCountFlagBits samples) {
     VkAttachmentDescription atts[2] = {
         {
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .format = color_fmt,
             .samples = samples,
             .loadOp = load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -1965,6 +1997,10 @@ static VkRenderPass vk_create_rp_ex(FletchAndroidWindow *win, int load_existing,
     VkRenderPass rp = VK_NULL_HANDLE;
     (void)vkCreateRenderPass(win->vk_dev, &rpci, NULL, &rp);
     return rp;
+}
+
+static VkRenderPass vk_create_rp_ex(FletchAndroidWindow *win, int load_existing, VkSampleCountFlagBits samples) {
+    return vk_create_rp_fmt(win, VK_FORMAT_R8G8B8A8_UNORM, load_existing, samples);
 }
 
 static VkRenderPass vk_create_rp(FletchAndroidWindow *win, int load_existing) {
@@ -2259,18 +2295,79 @@ static void vk_active_target(
     }
 }
 
+static int vk_active_is_hdr(const FletchAndroidWindow *win) {
+    if (win->vk_rt_depth > 0) {
+        int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+        if (rt_i >= 0 && (size_t)rt_i < win->vk_rt_len && win->vk_rt[rt_i].alive) {
+            return win->vk_rt[rt_i].hdr != 0u;
+        }
+    }
+    return 0;
+}
+
+static VkRenderPass vk_active_rp(const FletchAndroidWindow *win, int do_clear, int is_msaa, int is_hdr) {
+    if (is_hdr) {
+        if (is_msaa) return do_clear ? win->vk_rp_hdr_msaa_clear : win->vk_rp_hdr_msaa_load;
+        return do_clear ? win->vk_rp_hdr_clear : win->vk_rp_hdr_load;
+    }
+    if (is_msaa) return do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load;
+    return do_clear ? win->vk_rp_clear : win->vk_rp_load;
+}
+
+static VkImageAspectFlags vk_depth_barrier_aspect(const FletchAndroidWindow *win) {
+    return (win->vk_depth_fmt == VK_FORMAT_D32_SFLOAT)
+        ? VK_IMAGE_ASPECT_DEPTH_BIT
+        : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+}
+
+static void vk_prepare_active_rt_depth(FletchAndroidWindow *win, VkCommandBuffer cb, int do_clear) {
+    if (do_clear || win->vk_rt_depth <= 0) return;
+    int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+    if (rt_i < 0 || (size_t)rt_i >= win->vk_rt_len) return;
+    FletchVkRtSlot *rt = &win->vk_rt[rt_i];
+    VkImageAspectFlags d_aspect = vk_depth_barrier_aspect(win);
+    if (rt->msaa_samples > 1u) {
+        if (rt->msaa_depth_img != VK_NULL_HANDLE && rt->msaa_depth_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+            vk_transition_image_ex(cb, rt->msaa_depth_img, d_aspect, 0u, 1u,
+                rt->msaa_depth_layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        }
+    } else if (rt->depth_img != VK_NULL_HANDLE && rt->depth_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        vk_transition_image_ex(cb, rt->depth_img, d_aspect, 0u, 1u,
+            rt->depth_layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
+}
+
+static void vk_mark_active_rt_depth_attached(FletchAndroidWindow *win) {
+    if (win->vk_rt_depth <= 0) return;
+    int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+    if (rt_i < 0 || (size_t)rt_i >= win->vk_rt_len) return;
+    FletchVkRtSlot *rt = &win->vk_rt[rt_i];
+    if (rt->msaa_samples > 1u) {
+        rt->msaa_depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    } else {
+        rt->depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        if (rt->depth_tex_gen != 0u && rt->depth_tex_slot < win->vk_tex_len) {
+            win->vk_tex[rt->depth_tex_slot].layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        }
+    }
+}
+
 static int vk_is_active_rt_tex(const FletchAndroidWindow *win, uint32_t tex_slot, uint32_t tex_gen) {
     if (win->vk_rt_depth <= 0 || tex_gen == 0u || tex_slot >= win->vk_tex_len) return 0;
     int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
     if (rt_i < 0 || (size_t)rt_i >= win->vk_rt_len) return 0;
     const FletchVkRtSlot *rt = &win->vk_rt[rt_i];
-    return (rt->alive && rt->tex_slot == tex_slot && win->vk_tex[tex_slot].gen == tex_gen) ? 1 : 0;
+    if (!rt->alive) return 0;
+    if (rt->tex_slot == tex_slot && win->vk_tex[tex_slot].gen == tex_gen) return 1;
+    if (rt->depth_tex_gen != 0u && rt->depth_tex_slot == tex_slot && win->vk_tex[tex_slot].gen == tex_gen) return 1;
+    return 0;
 }
 
 static void vk_reclaim_tex_slot(FletchAndroidWindow *win, uint32_t slot) {
     if (slot >= win->vk_tex_len) return;
     win->vk_tex[slot].alive = 0u;
     win->vk_tex[slot].rt_owned = 0u;
+    win->vk_tex[slot].is_depth = 0u;
     win->vk_tex[slot].mip_levels = 0u;
     if (win->vk_tex_free_len == win->vk_tex_free_cap) {
         size_t nc = win->vk_tex_free_cap == 0u ? 16u : win->vk_tex_free_cap * 2u;
@@ -2530,7 +2627,14 @@ static const char *const kFletchVkVsFsq =
     "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 
-static VkPipeline vk_create_shader_pipe(FletchAndroidWindow *win, VkShaderModule fs, uint32_t blend_mode, int is_msaa) {
+static const char *const kFletchVkFsDepthResolve =
+    "#version 450\n"
+    "layout(set=0, binding=0) uniform sampler2DMS u_msaa_depth;\n"
+    "void main() {\n"
+    "    gl_FragDepth = texelFetch(u_msaa_depth, ivec2(gl_FragCoord.xy), 0).r;\n"
+    "}\n";
+
+static VkPipeline vk_create_depth_resolve_pipe(FletchAndroidWindow *win, VkShaderModule fs) {
     VkPipelineShaderStageCreateInfo stages[2] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = win->vk_sh_vs, .pName = "main" },
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
@@ -2554,7 +2658,70 @@ static VkPipeline vk_create_shader_pipe(FletchAndroidWindow *win, VkShaderModule
     };
     VkPipelineMultisampleStateCreateInfo ms = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = is_msaa ? win->vk_msaa_max : VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineDepthStencilStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE,
+        .depthWriteEnable = VK_TRUE,
+        .depthCompareOp = VK_COMPARE_OP_ALWAYS,
+    };
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = 0u,
+    };
+    VkDynamicState dyns[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 2u,
+        .pDynamicStates = dyns,
+    };
+    VkGraphicsPipelineCreateInfo pci = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2u,
+        .pStages = stages,
+        .pVertexInputState = &vi,
+        .pInputAssemblyState = &ia,
+        .pViewportState = &vp,
+        .pRasterizationState = &rs,
+        .pMultisampleState = &ms,
+        .pDepthStencilState = &ds,
+        .pColorBlendState = &cb,
+        .pDynamicState = &dy,
+        .layout = win->vk_depth_res_layout,
+        .renderPass = win->vk_rp_shadow_clear,
+        .subpass = 0u,
+    };
+    VkPipeline pipe = VK_NULL_HANDLE;
+    (void)vkCreateGraphicsPipelines(win->vk_dev, VK_NULL_HANDLE, 1u, &pci, NULL, &pipe);
+    return pipe;
+}
+
+static VkPipeline vk_create_shader_pipe_rp(FletchAndroidWindow *win, VkShaderModule fs, uint32_t blend_mode, VkSampleCountFlagBits samples, VkRenderPass rp) {
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = win->vk_sh_vs, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
+    };
+    VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1u,
+        .scissorCount = 1u,
+    };
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = samples,
     };
     VkPipelineDepthStencilStateCreateInfo ds = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -2586,12 +2753,16 @@ static VkPipeline vk_create_shader_pipe(FletchAndroidWindow *win, VkShaderModule
         .pColorBlendState = &cb,
         .pDynamicState = &dy,
         .layout = win->vk_sh_layout,
-        .renderPass = is_msaa ? win->vk_rp_msaa_load : win->vk_rp_load,
+        .renderPass = rp,
         .subpass = 0u,
     };
     VkPipeline pipe = VK_NULL_HANDLE;
     (void)vkCreateGraphicsPipelines(win->vk_dev, VK_NULL_HANDLE, 1u, &pci, NULL, &pipe);
     return pipe;
+}
+
+static VkPipeline vk_create_shader_pipe(FletchAndroidWindow *win, VkShaderModule fs, uint32_t blend_mode, int is_msaa) {
+    return vk_create_shader_pipe_rp(win, fs, blend_mode, is_msaa ? win->vk_msaa_max : VK_SAMPLE_COUNT_1_BIT, is_msaa ? win->vk_rp_msaa_load : win->vk_rp_load);
 }
 
 static void vk_destroy_renderer(FletchAndroidWindow *win) {
@@ -2609,6 +2780,12 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
                 if (win->vk_shaders[i].pipes_msaa[b] != VK_NULL_HANDLE) {
                     vkDestroyPipeline(win->vk_dev, win->vk_shaders[i].pipes_msaa[b], NULL);
                 }
+                if (win->vk_shaders[i].pipes_hdr[b] != VK_NULL_HANDLE) {
+                    vkDestroyPipeline(win->vk_dev, win->vk_shaders[i].pipes_hdr[b], NULL);
+                }
+                if (win->vk_shaders[i].pipes_msaa_hdr[b] != VK_NULL_HANDLE) {
+                    vkDestroyPipeline(win->vk_dev, win->vk_shaders[i].pipes_msaa_hdr[b], NULL);
+                }
             }
         }
         free(win->vk_shaders);
@@ -2616,6 +2793,9 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
     }
     free(win->vk_sh_free);
     win->vk_sh_free = NULL;
+    if (win->vk_depth_res_pipe != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_depth_res_pipe, NULL); win->vk_depth_res_pipe = VK_NULL_HANDLE; }
+    if (win->vk_depth_res_layout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(win->vk_dev, win->vk_depth_res_layout, NULL); win->vk_depth_res_layout = VK_NULL_HANDLE; }
+    if (win->vk_depth_res_dsl != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(win->vk_dev, win->vk_depth_res_dsl, NULL); win->vk_depth_res_dsl = VK_NULL_HANDLE; }
     if (win->vk_shaderc != NULL) { shaderc_compiler_release(win->vk_shaderc); win->vk_shaderc = NULL; }
     if (win->vk_sh_vs != VK_NULL_HANDLE) { vkDestroyShaderModule(win->vk_dev, win->vk_sh_vs, NULL); win->vk_sh_vs = VK_NULL_HANDLE; }
     if (win->vk_sh_layout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(win->vk_dev, win->vk_sh_layout, NULL); win->vk_sh_layout = VK_NULL_HANDLE; }
@@ -2628,6 +2808,7 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
     if (win->vk_sh_params_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_sh_params_mem, NULL); win->vk_sh_params_mem = VK_NULL_HANDLE; }
     if (win->vk_rt != NULL) {
         for (size_t i = 0u; i < win->vk_rt_len; i++) {
+            if (win->vk_rt[i].depth_res_fb != VK_NULL_HANDLE) vkDestroyFramebuffer(win->vk_dev, win->vk_rt[i].depth_res_fb, NULL);
             if (win->vk_rt[i].fb != VK_NULL_HANDLE) vkDestroyFramebuffer(win->vk_dev, win->vk_rt[i].fb, NULL);
             if (win->vk_rt[i].msaa_depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].msaa_depth_view, NULL);
             if (win->vk_rt[i].msaa_depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].msaa_depth_img, NULL);
@@ -2635,9 +2816,11 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
             if (win->vk_rt[i].msaa_color_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].msaa_color_view, NULL);
             if (win->vk_rt[i].msaa_color_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].msaa_color_img, NULL);
             if (win->vk_rt[i].msaa_color_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].msaa_color_mem, NULL);
-            if (win->vk_rt[i].depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].depth_view, NULL);
-            if (win->vk_rt[i].depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].depth_img, NULL);
-            if (win->vk_rt[i].depth_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].depth_mem, NULL);
+            if (win->vk_rt[i].depth_tex_gen == 0u) {
+                if (win->vk_rt[i].depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].depth_view, NULL);
+                if (win->vk_rt[i].depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].depth_img, NULL);
+                if (win->vk_rt[i].depth_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].depth_mem, NULL);
+            }
         }
         free(win->vk_rt);
         win->vk_rt = NULL;
@@ -2720,9 +2903,17 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
         if (win->vk_pipe2d_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_msaa[i], NULL);
         if (win->vk_pipe3d_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_msaa[i], NULL);
         if (win->vk_pipe3d_inst_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_msaa[i], NULL);
+        if (win->vk_pipe2d_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_hdr[i], NULL);
+        if (win->vk_pipe3d_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_hdr[i], NULL);
+        if (win->vk_pipe3d_inst_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_hdr[i], NULL);
+        if (win->vk_pipe2d_msaa_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_msaa_hdr[i], NULL);
+        if (win->vk_pipe3d_msaa_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_msaa_hdr[i], NULL);
+        if (win->vk_pipe3d_inst_msaa_hdr[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_msaa_hdr[i], NULL);
     }
     if (win->vk_pipe_sky != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky, NULL);
     if (win->vk_pipe_sky_msaa != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_msaa, NULL);
+    if (win->vk_pipe_sky_hdr != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_hdr, NULL);
+    if (win->vk_pipe_sky_msaa_hdr != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_msaa_hdr, NULL);
     if (win->vk_pipe_shadow != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_shadow, NULL);
     if (win->vk_pipe_shadow_inst != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_shadow_inst, NULL);
     for (int i = 0; i < 6; i++) {
@@ -2735,6 +2926,10 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
     if (win->vk_rp_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_load, NULL);
     if (win->vk_rp_msaa_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_clear, NULL);
     if (win->vk_rp_msaa_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_load, NULL);
+    if (win->vk_rp_hdr_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_clear, NULL);
+    if (win->vk_rp_hdr_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_load, NULL);
+    if (win->vk_rp_hdr_msaa_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_msaa_clear, NULL);
+    if (win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_msaa_load, NULL);
     if (win->vk_rp_shadow_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_shadow_clear, NULL);
     if (win->vk_rp_shadow_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_shadow_load, NULL);
     if (win->vk_desc_pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(win->vk_dev, win->vk_desc_pool, NULL);
@@ -2791,7 +2986,14 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     vkGetPhysicalDeviceFormatProperties(phys, win->vk_depth_fmt, &fp);
     if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0u) {
         win->vk_depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
+        vkGetPhysicalDeviceFormatProperties(phys, win->vk_depth_fmt, &fp);
     }
+    win->vk_depth_sampled_ok = ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0u) ? 1 : 0;
+    VkFormatProperties hdr_fp;
+    vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_R16G16B16A16_SFLOAT, &hdr_fp);
+    VkFormatFeatureFlags hdr_need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    win->vk_hdr_ok = ((hdr_fp.optimalTilingFeatures & hdr_need) == hdr_need) ? 1 : 0;
 
     VkCommandPoolCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -2839,14 +3041,14 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     if (vkCreateDescriptorSetLayout(win->vk_dev, &env_dslci, NULL, &win->vk_env_dsl) != VK_SUCCESS) goto fail;
 
     VkDescriptorPoolSize pools[3] = {
-        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 528u },
-        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 544u },
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 600u },
+        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 680u },
         { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 16u },
     };
     VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-        .maxSets = 528u,
+        .maxSets = 600u,
         .poolSizeCount = 3u,
         .pPoolSizes = pools,
     };
@@ -2892,6 +3094,22 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
             if (win->vk_rp_msaa_clear != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_clear, NULL); win->vk_rp_msaa_clear = VK_NULL_HANDLE; }
             if (win->vk_rp_msaa_load != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_load, NULL); win->vk_rp_msaa_load = VK_NULL_HANDLE; }
             win->vk_msaa_max = VK_SAMPLE_COUNT_1_BIT;
+        }
+    }
+    if (win->vk_hdr_ok) {
+        win->vk_rp_hdr_clear = vk_create_rp_fmt(win, VK_FORMAT_R16G16B16A16_SFLOAT, 0, VK_SAMPLE_COUNT_1_BIT);
+        win->vk_rp_hdr_load = vk_create_rp_fmt(win, VK_FORMAT_R16G16B16A16_SFLOAT, 1, VK_SAMPLE_COUNT_1_BIT);
+        if (win->vk_rp_hdr_clear == VK_NULL_HANDLE || win->vk_rp_hdr_load == VK_NULL_HANDLE) {
+            if (win->vk_rp_hdr_clear != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_clear, NULL); win->vk_rp_hdr_clear = VK_NULL_HANDLE; }
+            if (win->vk_rp_hdr_load != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_load, NULL); win->vk_rp_hdr_load = VK_NULL_HANDLE; }
+            win->vk_hdr_ok = 0;
+        } else if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+            win->vk_rp_hdr_msaa_clear = vk_create_rp_fmt(win, VK_FORMAT_R16G16B16A16_SFLOAT, 0, win->vk_msaa_max);
+            win->vk_rp_hdr_msaa_load = vk_create_rp_fmt(win, VK_FORMAT_R16G16B16A16_SFLOAT, 1, win->vk_msaa_max);
+            if (win->vk_rp_hdr_msaa_clear == VK_NULL_HANDLE || win->vk_rp_hdr_msaa_load == VK_NULL_HANDLE) {
+                if (win->vk_rp_hdr_msaa_clear != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_msaa_clear, NULL); win->vk_rp_hdr_msaa_clear = VK_NULL_HANDLE; }
+                if (win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_hdr_msaa_load, NULL); win->vk_rp_hdr_msaa_load = VK_NULL_HANDLE; }
+            }
         }
     }
 
@@ -2966,6 +3184,51 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     win->vk_pipe_sky = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
     if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
         win->vk_pipe_sky_msaa = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
+    }
+    if (win->vk_hdr_ok && win->vk_rp_hdr_load != VK_NULL_HANDLE) {
+        for (uint32_t i = 0u; i < 4u; i++) {
+            win->vk_pipe2d_hdr[i] = vk_create_pipeline_ex(win, vs2, fs, 0, 0, 1, i, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout, win->vk_rp_hdr_load, VK_FALSE, VK_FALSE, VK_COMPARE_OP_ALWAYS);
+            win->vk_pipe3d_hdr[i] = vk_create_pipeline_ex(win, vs3, fs3, 1, 0, 1, i, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_hdr_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            win->vk_pipe3d_inst_hdr[i] = vk_create_pipeline_ex(win, vs3i, fs3, 1, 0, 1, i, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_hdr_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            if (win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) {
+                win->vk_pipe2d_msaa_hdr[i] = vk_create_pipeline_ex(win, vs2, fs, 0, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout, win->vk_rp_hdr_msaa_load, VK_FALSE, VK_FALSE, VK_COMPARE_OP_ALWAYS);
+                win->vk_pipe3d_msaa_hdr[i] = vk_create_pipeline_ex(win, vs3, fs3, 1, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_hdr_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+                win->vk_pipe3d_inst_msaa_hdr[i] = vk_create_pipeline_ex(win, vs3i, fs3, 1, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_hdr_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            }
+        }
+        win->vk_pipe_sky_hdr = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_hdr_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
+        if (win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) {
+            win->vk_pipe_sky_msaa_hdr = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_hdr_msaa_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
+        }
+        int hdr_pipes_ok = (win->vk_pipe_sky_hdr != VK_NULL_HANDLE);
+        for (uint32_t i = 0u; i < 4u; i++) {
+            if (win->vk_pipe2d_hdr[i] == VK_NULL_HANDLE || win->vk_pipe3d_hdr[i] == VK_NULL_HANDLE || win->vk_pipe3d_inst_hdr[i] == VK_NULL_HANDLE) {
+                hdr_pipes_ok = 0;
+            }
+        }
+        if (!hdr_pipes_ok) {
+            for (uint32_t i = 0u; i < 4u; i++) {
+                if (win->vk_pipe2d_hdr[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_hdr[i], NULL); win->vk_pipe2d_hdr[i] = VK_NULL_HANDLE; }
+                if (win->vk_pipe3d_hdr[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_hdr[i], NULL); win->vk_pipe3d_hdr[i] = VK_NULL_HANDLE; }
+                if (win->vk_pipe3d_inst_hdr[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_hdr[i], NULL); win->vk_pipe3d_inst_hdr[i] = VK_NULL_HANDLE; }
+            }
+            if (win->vk_pipe_sky_hdr != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_hdr, NULL); win->vk_pipe_sky_hdr = VK_NULL_HANDLE; }
+            win->vk_hdr_ok = 0;
+        }
+    }
+    if (win->vk_depth_fmt == VK_FORMAT_D32_SFLOAT && win->vk_depth_sampled_ok && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+        VkDescriptorSetLayoutBinding dr_b = { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT };
+        VkDescriptorSetLayoutCreateInfo dr_dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1u, .pBindings = &dr_b };
+        if (vkCreateDescriptorSetLayout(win->vk_dev, &dr_dslci, NULL, &win->vk_depth_res_dsl) == VK_SUCCESS) {
+            VkPipelineLayoutCreateInfo dr_plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1u, .pSetLayouts = &win->vk_depth_res_dsl };
+            if (vkCreatePipelineLayout(win->vk_dev, &dr_plci, NULL, &win->vk_depth_res_layout) == VK_SUCCESS) {
+                VkShaderModule fs_dr = vk_compile_glsl(win, win->vk_shaderc, kFletchVkFsDepthResolve, shaderc_glsl_fragment_shader);
+                if (fs_dr != VK_NULL_HANDLE) {
+                    win->vk_depth_res_pipe = vk_create_depth_resolve_pipe(win, fs_dr);
+                    vkDestroyShaderModule(win->vk_dev, fs_dr, NULL);
+                }
+            }
+        }
     }
     win->vk_pipe_shadow = vk_create_pipeline_ex(win, vssh, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
     win->vk_pipe_shadow_inst = vk_create_pipeline_ex(win, vsshi, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
@@ -3083,15 +3346,16 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
         win->bound_inst_size = sizeof(FletchAndroidInstance3D);
     }
 
-    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + optional source sampler (binding 2).
-    VkDescriptorSetLayoutBinding sh_bindings[3] = {
+    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + source sampler (binding 2) + depth sampler (binding 3).
+    VkDescriptorSetLayoutBinding sh_bindings[4] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo sh_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 3u,
+        .bindingCount = 4u,
         .pBindings = sh_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &sh_dslci, NULL, &win->vk_sh_dsl) != VK_SUCCESS) goto fail;
@@ -3160,15 +3424,16 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
         .imageView = win->vk_white.view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet sh_wds = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = win->vk_sh_desc,
-        .dstBinding = 2u,
-        .descriptorCount = 1u,
-        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .pImageInfo = &sh_wii,
+    VkDescriptorImageInfo sh_dii = {
+        .sampler = win->vk_shadow_sampler,
+        .imageView = win->vk_dummy_shadow_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+    VkWriteDescriptorSet sh_wds[2] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_wii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 2u, sh_wds, 0u, NULL);
     VkDescriptorImageInfo pbr_init_ii = {
         .sampler = win->vk_samplers[0],
         .imageView = win->vk_white.view,
@@ -3188,6 +3453,7 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     win->bound_pbr_em_samp = win->vk_samplers[0];
     win->bound_sh_view = win->vk_white.view;
     win->bound_sh_samp = win->vk_samplers[0];
+    win->bound_sh_depth_view = win->vk_dummy_shadow_view;
     win->vk_ready = 1;
     win->pending_clear = 1;
     return 1;
@@ -3332,7 +3598,9 @@ static int vk_submit_common(
     }
 
     if (is_3d && uniforms != NULL) {
-        memcpy(win->vk_ubo3d_ptr, uniforms, sizeof(FletchAndroidUniforms3D));
+        FletchAndroidUniforms3D u_copy = *uniforms;
+        u_copy.l3_cone[3] = vk_active_is_hdr(win) ? 1.0f : 0.0f;
+        memcpy(win->vk_ubo3d_ptr, &u_copy, sizeof(FletchAndroidUniforms3D));
         memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
     }
 
@@ -3372,10 +3640,12 @@ static int vk_submit_common(
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
     int is_msaa = (vk_active_msaa(win) > 1u);
+    int is_hdr = vk_active_is_hdr(win);
     int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
     if (!do_clear) {
         vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
+    vk_prepare_active_rt_depth(win, cb, do_clear);
     VkClearValue clears[2];
     clears[0].color.float32[0] = (float)clr[0] / 255.0f;
     clears[0].color.float32[1] = (float)clr[1] / 255.0f;
@@ -3383,7 +3653,7 @@ static int vk_submit_common(
     clears[0].color.float32[3] = (float)clr[3] / 255.0f;
     clears[1].depthStencil.depth = 1.0f;
     clears[1].depthStencil.stencil = 0u;
-    VkRenderPass rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
+    VkRenderPass rp = vk_active_rp(win, do_clear, is_msaa, is_hdr);
     VkRenderPassBeginInfo rpbi = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = rp,
@@ -3452,12 +3722,15 @@ static int vk_submit_common(
     VkPipelineLayout play = is_3d ? win->vk_pipe_layout_3d : win->vk_pipe_layout;
     if (is_3d) {
         if (has_inst) {
-            pipe = is_msaa ? win->vk_pipe3d_inst_msaa[bm] : win->vk_pipe3d_inst[bm];
+            pipe = is_hdr ? (is_msaa ? win->vk_pipe3d_inst_msaa_hdr[bm] : win->vk_pipe3d_inst_hdr[bm])
+                          : (is_msaa ? win->vk_pipe3d_inst_msaa[bm] : win->vk_pipe3d_inst[bm]);
         } else {
-            pipe = is_msaa ? win->vk_pipe3d_msaa[bm] : win->vk_pipe3d[bm];
+            pipe = is_hdr ? (is_msaa ? win->vk_pipe3d_msaa_hdr[bm] : win->vk_pipe3d_hdr[bm])
+                          : (is_msaa ? win->vk_pipe3d_msaa[bm] : win->vk_pipe3d[bm]);
         }
     } else {
-        pipe = is_msaa ? win->vk_pipe2d_msaa[bm] : win->vk_pipe2d[bm];
+        pipe = is_hdr ? (is_msaa ? win->vk_pipe2d_msaa_hdr[bm] : win->vk_pipe2d_hdr[bm])
+                      : (is_msaa ? win->vk_pipe2d_msaa[bm] : win->vk_pipe2d[bm]);
     }
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
@@ -3488,6 +3761,7 @@ static int vk_submit_common(
     if (sub_ok != 0) {
         *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         *pend_clear = 0;
+        vk_mark_active_rt_depth_attached(win);
     }
     return sub_ok > 0 ? 1 : 0;
 }
@@ -3932,8 +4206,13 @@ static void vk_unbind_view_from_shared_descs(FletchAndroidWindow *win, VkImageVi
         .imageView = win->vk_white.view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet ws[4];
+    VkWriteDescriptorSet ws[5];
     uint32_t wn = 0u;
+    VkDescriptorImageInfo di = {
+        .sampler = win->vk_shadow_sampler,
+        .imageView = win->vk_dummy_shadow_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
     if (win->vk_env_desc != VK_NULL_HANDLE) {
         if (win->bound_pbr_normal_view == old_view) {
             ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
@@ -3956,6 +4235,10 @@ static void vk_unbind_view_from_shared_descs(FletchAndroidWindow *win, VkImageVi
         win->bound_sh_view = win->vk_white.view;
         win->bound_sh_samp = win->vk_samplers[0];
     }
+    if (win->vk_sh_desc != VK_NULL_HANDLE && win->bound_sh_depth_view == old_view && win->vk_dummy_shadow_view != VK_NULL_HANDLE) {
+        ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &di };
+        win->bound_sh_depth_view = win->vk_dummy_shadow_view;
+    }
     if (wn > 0u) vkUpdateDescriptorSets(win->vk_dev, wn, ws, 0u, NULL);
 }
 #endif
@@ -3966,7 +4249,7 @@ int32_t fletch_android_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, 
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth) return 0;
     return vk_upload_tex_region(win, s, 0u, 0u, s->width, s->height, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)rgba; (void)len;
@@ -3980,7 +4263,7 @@ int32_t fletch_android_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t g
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth) return 0;
     return vk_upload_tex_region(win, s, x, y, w, h, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)x; (void)y; (void)w; (void)h; (void)rgba; (void)len;
@@ -3994,7 +4277,7 @@ void fletch_android_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen,
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen) return;
+    if (!s->alive || s->gen != gen || s->is_depth) return;
     s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
     vk_update_tex_desc(win, s);
 #else
@@ -4008,7 +4291,7 @@ int32_t fletch_android_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t 
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen || s->image == VK_NULL_HANDLE || s->rt_owned) return 0;
+    if (!s->alive || s->gen != gen || s->image == VK_NULL_HANDLE || s->rt_owned || s->is_depth) return 0;
     if (s->width <= 1u && s->height <= 1u) return 1;
     uint32_t max_dim = s->width > s->height ? s->width : s->height;
     uint32_t mips = 1u;
@@ -4117,6 +4400,7 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
     if (s->memory != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, s->memory, NULL); s->memory = VK_NULL_HANDLE; }
     s->alive = 0u;
     s->rt_owned = 0u;
+    s->is_depth = 0u;
     s->mip_levels = 0u;
     s->gen = (s->gen == 0xFFFFFFFFu) ? 1u : s->gen + 1u;
     if (win->vk_tex_free_len == win->vk_tex_free_cap) {
@@ -4149,15 +4433,27 @@ int32_t fletch_android_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
 }
 
 uint64_t fletch_android_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
-    return fletch_android_rt_create_msaa(handle, w, h, 1u);
+    return fletch_android_rt_create_ex(handle, w, h, 1u, 0);
 }
 
 uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
+    return fletch_android_rt_create_ex(handle, w, h, samples, 0);
+}
+
+uint64_t fletch_android_rt_create_ex(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples, int32_t hdr) {
 #if FLETCH_HAVE_VK_RENDER
     if (handle == 0u || w == 0u || h == 0u) return 0u;
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready) return 0u;
-    uint32_t msaa = (samples >= 2u && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) ? (uint32_t)win->vk_msaa_max : 1u;
+    int use_hdr = (hdr != 0 && win->vk_hdr_ok && win->vk_rp_hdr_load != VK_NULL_HANDLE);
+    VkFormat color_fmt = use_hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    int msaa_pipes_ok = use_hdr
+        ? (win->vk_rp_hdr_msaa_clear != VK_NULL_HANDLE && win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE &&
+           win->vk_pipe2d_msaa_hdr[0] != VK_NULL_HANDLE && win->vk_pipe3d_msaa_hdr[0] != VK_NULL_HANDLE &&
+           win->vk_pipe3d_inst_msaa_hdr[0] != VK_NULL_HANDLE && win->vk_pipe_sky_msaa_hdr != VK_NULL_HANDLE)
+        : (win->vk_rp_msaa_clear != VK_NULL_HANDLE && win->vk_rp_msaa_load != VK_NULL_HANDLE);
+    uint32_t msaa = (samples >= 2u && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT && msaa_pipes_ok) ? (uint32_t)win->vk_msaa_max : 1u;
+
     uint32_t tslot = 0u;
     if (win->vk_tex_free_len > 0u) tslot = win->vk_tex_free[--win->vk_tex_free_len];
     else {
@@ -4172,8 +4468,8 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         win->vk_tex[tslot].gen = 1u;
     }
     FletchVkTexSlot *ts = &win->vk_tex[tslot];
-    ts->width = w; ts->height = h; ts->mip_levels = 1u; ts->filter = 0u; ts->wrap = 0u; ts->rt_owned = 1u; ts->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!vk_create_image(win, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+    ts->width = w; ts->height = h; ts->mip_levels = 1u; ts->filter = use_hdr ? 1u : 0u; ts->wrap = 0u; ts->rt_owned = 1u; ts->is_depth = 0u; ts->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!vk_create_image(win, w, h, color_fmt,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT, &ts->image, &ts->memory, &ts->view)) {
         ts->rt_owned = 0u;
@@ -4185,21 +4481,75 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
         return 0u;
     }
+    ts->alive = 1u;
+
+    VkImageUsageFlags d_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (win->vk_depth_sampled_ok ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
+    VkImage d_img = VK_NULL_HANDLE;
+    VkDeviceMemory d_mem = VK_NULL_HANDLE;
+    VkImageView d_view = VK_NULL_HANDLE;
+    if (!vk_create_image(win, w, h, win->vk_depth_fmt, d_usage, VK_IMAGE_ASPECT_DEPTH_BIT, &d_img, &d_mem, &d_view)) {
+        (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        return 0u;
+    }
+
+    uint32_t dslot = 0u;
+    uint32_t dgen = 0u;
+    if (win->vk_depth_sampled_ok) {
+        if (win->vk_tex_free_len > 0u) dslot = win->vk_tex_free[--win->vk_tex_free_len];
+        else {
+            if (win->vk_tex_len == win->vk_tex_cap) {
+                size_t nc = win->vk_tex_cap == 0u ? 16u : win->vk_tex_cap * 2u;
+                FletchVkTexSlot *nt = realloc(win->vk_tex, nc * sizeof(FletchVkTexSlot));
+                if (nt == NULL) {
+                    vkDestroyImageView(win->vk_dev, d_view, NULL);
+                    vkDestroyImage(win->vk_dev, d_img, NULL);
+                    vkFreeMemory(win->vk_dev, d_mem, NULL);
+                    (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+                    return 0u;
+                }
+                memset(nt + win->vk_tex_cap, 0, (nc - win->vk_tex_cap) * sizeof(FletchVkTexSlot));
+                win->vk_tex = nt; win->vk_tex_cap = nc;
+            }
+            dslot = (uint32_t)win->vk_tex_len++;
+            win->vk_tex[dslot].gen = 1u;
+        }
+        ts = &win->vk_tex[tslot];
+        FletchVkTexSlot *ds = &win->vk_tex[dslot];
+        ds->image = d_img; ds->memory = d_mem; ds->view = d_view;
+        ds->width = w; ds->height = h; ds->mip_levels = 1u;
+        ds->filter = 0u; ds->wrap = 0u; ds->rt_owned = 1u; ds->is_depth = 1u;
+        ds->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ds->alive = 1u;
+        if (!vk_alloc_tex_desc(win, ds)) {
+            (void)vk_tex_destroy_internal(handle, dslot, ds->gen, 1);
+            (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+            return 0u;
+        }
+        dgen = ds->gen;
+    }
+
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) {
-        ts->alive = 1u;
-        (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        if (dgen != 0u) (void)vk_tex_destroy_internal(handle, dslot, dgen, 1);
+        else { vkDestroyImageView(win->vk_dev, d_view, NULL); vkDestroyImage(win->vk_dev, d_img, NULL); vkFreeMemory(win->vk_dev, d_mem, NULL); }
+        (void)vk_tex_destroy_internal(handle, tslot, win->vk_tex[tslot].gen, 1);
         return 0u;
     }
+    ts = &win->vk_tex[tslot];
     vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (win->vk_depth_sampled_ok) {
+        vk_transition_image_ex(cb, d_img, vk_depth_barrier_aspect(win), 0u, 1u,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     int rt_ok = vk_end_once(win, cb);
-    if (rt_ok != 0) ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     if (rt_ok <= 0) {
-        ts->alive = 1u;
-        (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        if (dgen != 0u) (void)vk_tex_destroy_internal(handle, dslot, dgen, 1);
+        else { vkDestroyImageView(win->vk_dev, d_view, NULL); vkDestroyImage(win->vk_dev, d_img, NULL); vkFreeMemory(win->vk_dev, d_mem, NULL); }
+        (void)vk_tex_destroy_internal(handle, tslot, win->vk_tex[tslot].gen, 1);
         return 0u;
     }
-    ts->alive = 1u;
+    ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (dgen != 0u) win->vk_tex[dslot].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     uint32_t rslot = 0u;
     if (win->vk_rt_free_len > 0u) rslot = win->vk_rt_free[--win->vk_rt_free_len];
@@ -4207,7 +4557,12 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         if (win->vk_rt_len == win->vk_rt_cap) {
             size_t nc = win->vk_rt_cap == 0u ? 8u : win->vk_rt_cap * 2u;
             FletchVkRtSlot *nr = realloc(win->vk_rt, nc * sizeof(FletchVkRtSlot));
-            if (nr == NULL) { (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1); return 0u; }
+            if (nr == NULL) {
+                if (dgen != 0u) (void)vk_tex_destroy_internal(handle, dslot, dgen, 1);
+                else { vkDestroyImageView(win->vk_dev, d_view, NULL); vkDestroyImage(win->vk_dev, d_img, NULL); vkFreeMemory(win->vk_dev, d_mem, NULL); }
+                (void)vk_tex_destroy_internal(handle, tslot, win->vk_tex[tslot].gen, 1);
+                return 0u;
+            }
             memset(nr + win->vk_rt_cap, 0, (nc - win->vk_rt_cap) * sizeof(FletchVkRtSlot));
             win->vk_rt = nr; win->vk_rt_cap = nc;
         }
@@ -4215,21 +4570,46 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         win->vk_rt[rslot].gen = 1u;
     }
     FletchVkRtSlot *rt = &win->vk_rt[rslot];
-    rt->tex_slot = tslot; rt->tex_gen = ts->gen; rt->width = w; rt->height = h; rt->pending_clear = 1;
-    rt->msaa_samples = 1u;
+    rt->depth_img = d_img;
+    rt->depth_mem = (dgen != 0u) ? VK_NULL_HANDLE : d_mem;
+    rt->depth_view = d_view;
+    rt->depth_layout = win->vk_depth_sampled_ok ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    rt->msaa_depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     rt->msaa_color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    rt->depth_res_fb = VK_NULL_HANDLE;
+    rt->depth_res_desc = VK_NULL_HANDLE;
+    rt->fb = VK_NULL_HANDLE;
+    rt->tex_slot = tslot; rt->tex_gen = win->vk_tex[tslot].gen;
+    rt->depth_tex_slot = dslot; rt->depth_tex_gen = dgen;
+    rt->hdr = use_hdr ? 1u : 0u;
+    rt->width = w; rt->height = h; rt->pending_clear = 1;
+    rt->msaa_samples = 1u;
     memset(rt->clear_rgba, 0, 4u);
+
+    VkRenderPass rp_1x = use_hdr ? win->vk_rp_hdr_load : win->vk_rp_load;
+    VkRenderPass rp_ms = use_hdr ? win->vk_rp_hdr_msaa_load : win->vk_rp_msaa_load;
     if (msaa > 1u) {
-        if (vk_create_image_ex(win, w, h, 1u, win->vk_msaa_max, VK_FORMAT_R8G8B8A8_UNORM,
+        int can_sample_msaa_d = 0;
+        if (win->vk_depth_fmt == VK_FORMAT_D32_SFLOAT && win->vk_depth_res_pipe != VK_NULL_HANDLE &&
+            win->vk_depth_res_dsl != VK_NULL_HANDLE) {
+            VkImageFormatProperties ifp;
+            if (vkGetPhysicalDeviceImageFormatProperties(win->vk_phys, win->vk_depth_fmt, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL,
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0u, &ifp) == VK_SUCCESS &&
+                (ifp.sampleCounts & win->vk_msaa_max) != 0u) {
+                can_sample_msaa_d = 1;
+            }
+        }
+        VkImageUsageFlags md_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (can_sample_msaa_d ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
+        if (vk_create_image_ex(win, w, h, 1u, win->vk_msaa_max, color_fmt,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT, &rt->msaa_color_img, &rt->msaa_color_mem, &rt->msaa_color_view) &&
             vk_create_image_ex(win, w, h, 1u, win->vk_msaa_max, win->vk_depth_fmt,
-                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                VK_IMAGE_ASPECT_DEPTH_BIT, &rt->msaa_depth_img, &rt->msaa_depth_mem, &rt->msaa_depth_view)) {
+                md_usage, VK_IMAGE_ASPECT_DEPTH_BIT, &rt->msaa_depth_img, &rt->msaa_depth_mem, &rt->msaa_depth_view)) {
             VkImageView views[2] = { rt->msaa_color_view, rt->msaa_depth_view };
             VkFramebufferCreateInfo fbci = {
                 .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-                .renderPass = win->vk_rp_msaa_load,
+                .renderPass = rp_ms,
                 .attachmentCount = 2u,
                 .pAttachments = views,
                 .width = w,
@@ -4238,6 +4618,43 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
             };
             if (vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &rt->fb) == VK_SUCCESS) {
                 rt->msaa_samples = msaa;
+                if (can_sample_msaa_d) {
+                    VkFramebufferCreateInfo dr_fbci = {
+                        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                        .renderPass = win->vk_rp_shadow_clear,
+                        .attachmentCount = 1u,
+                        .pAttachments = &rt->depth_view,
+                        .width = w,
+                        .height = h,
+                        .layers = 1u,
+                    };
+                    VkDescriptorSetAllocateInfo dr_dsai = {
+                        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                        .descriptorPool = win->vk_desc_pool,
+                        .descriptorSetCount = 1u,
+                        .pSetLayouts = &win->vk_depth_res_dsl,
+                    };
+                    if (vkCreateFramebuffer(win->vk_dev, &dr_fbci, NULL, &rt->depth_res_fb) == VK_SUCCESS &&
+                        vkAllocateDescriptorSets(win->vk_dev, &dr_dsai, &rt->depth_res_desc) == VK_SUCCESS) {
+                        VkDescriptorImageInfo dr_ii = {
+                            .sampler = win->vk_shadow_sampler,
+                            .imageView = rt->msaa_depth_view,
+                            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        };
+                        VkWriteDescriptorSet dr_w = {
+                            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                            .dstSet = rt->depth_res_desc,
+                            .dstBinding = 0u,
+                            .descriptorCount = 1u,
+                            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            .pImageInfo = &dr_ii,
+                        };
+                        vkUpdateDescriptorSets(win->vk_dev, 1u, &dr_w, 0u, NULL);
+                    } else {
+                        if (rt->depth_res_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->depth_res_fb, NULL); rt->depth_res_fb = VK_NULL_HANDLE; }
+                        if (rt->depth_res_desc != VK_NULL_HANDLE) { vkFreeDescriptorSets(win->vk_dev, win->vk_desc_pool, 1u, &rt->depth_res_desc); rt->depth_res_desc = VK_NULL_HANDLE; }
+                    }
+                }
             }
         }
         if (rt->fb == VK_NULL_HANDLE) {
@@ -4250,18 +4667,26 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         }
     }
     if (rt->fb == VK_NULL_HANDLE) {
-        if (!vk_create_image(win, w, h, win->vk_depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                VK_IMAGE_ASPECT_DEPTH_BIT, &rt->depth_img, &rt->depth_mem, &rt->depth_view)) {
-            (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
-            vk_reclaim_rt_slot(win, rslot);
-            return 0u;
-        }
-        rt->fb = vk_create_fb(win, ts->view, rt->depth_view, w, h);
-        if (rt->fb == VK_NULL_HANDLE) {
-            vkDestroyImageView(win->vk_dev, rt->depth_view, NULL); rt->depth_view = VK_NULL_HANDLE;
-            vkDestroyImage(win->vk_dev, rt->depth_img, NULL); rt->depth_img = VK_NULL_HANDLE;
-            vkFreeMemory(win->vk_dev, rt->depth_mem, NULL); rt->depth_mem = VK_NULL_HANDLE;
-            (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        VkImageView views[2] = { win->vk_tex[tslot].view, rt->depth_view };
+        VkFramebufferCreateInfo fbci = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = rp_1x,
+            .attachmentCount = 2u,
+            .pAttachments = views,
+            .width = w,
+            .height = h,
+            .layers = 1u,
+        };
+        if (vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &rt->fb) != VK_SUCCESS) {
+            if (dgen != 0u) {
+                rt->depth_img = VK_NULL_HANDLE; rt->depth_mem = VK_NULL_HANDLE; rt->depth_view = VK_NULL_HANDLE;
+                (void)vk_tex_destroy_internal(handle, dslot, dgen, 1);
+            } else {
+                vkDestroyImageView(win->vk_dev, rt->depth_view, NULL); rt->depth_view = VK_NULL_HANDLE;
+                vkDestroyImage(win->vk_dev, rt->depth_img, NULL); rt->depth_img = VK_NULL_HANDLE;
+                vkFreeMemory(win->vk_dev, rt->depth_mem, NULL); rt->depth_mem = VK_NULL_HANDLE;
+            }
+            (void)vk_tex_destroy_internal(handle, tslot, win->vk_tex[tslot].gen, 1);
             vk_reclaim_rt_slot(win, rslot);
             return 0u;
         }
@@ -4269,7 +4694,21 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
     rt->alive = 1u;
     return (uint64_t)rslot | ((uint64_t)rt->gen << 32u);
 #else
-    (void)handle; (void)w; (void)h; (void)samples;
+    (void)handle; (void)w; (void)h; (void)samples; (void)hdr;
+    return 0u;
+#endif
+}
+
+uint64_t fletch_android_rt_depth_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || rt_gen == 0u) return 0u;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || rt_slot >= win->vk_rt_len) return 0u;
+    FletchVkRtSlot *rt = &win->vk_rt[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen || rt->depth_tex_gen == 0u) return 0u;
+    return (uint64_t)rt->depth_tex_slot | ((uint64_t)rt->depth_tex_gen << 32u);
+#else
+    (void)handle; (void)rt_slot; (void)rt_gen;
     return 0u;
 #endif
 }
@@ -4302,6 +4741,8 @@ int32_t fletch_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt
         win->vk_ready = 0;
         win->vk_lost = 1;
     }
+    if (rt->depth_res_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->depth_res_fb, NULL); rt->depth_res_fb = VK_NULL_HANDLE; }
+    if (rt->depth_res_desc != VK_NULL_HANDLE) { vkFreeDescriptorSets(win->vk_dev, win->vk_desc_pool, 1u, &rt->depth_res_desc); rt->depth_res_desc = VK_NULL_HANDLE; }
     if (rt->fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->fb, NULL); rt->fb = VK_NULL_HANDLE; }
     if (rt->msaa_depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->msaa_depth_view, NULL); rt->msaa_depth_view = VK_NULL_HANDLE; }
     if (rt->msaa_depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_depth_img, NULL); rt->msaa_depth_img = VK_NULL_HANDLE; }
@@ -4310,9 +4751,19 @@ int32_t fletch_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt
     if (rt->msaa_color_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_color_img, NULL); rt->msaa_color_img = VK_NULL_HANDLE; }
     if (rt->msaa_color_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->msaa_color_mem, NULL); rt->msaa_color_mem = VK_NULL_HANDLE; }
     rt->msaa_samples = 1u;
-    if (rt->depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->depth_view, NULL); rt->depth_view = VK_NULL_HANDLE; }
-    if (rt->depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->depth_img, NULL); rt->depth_img = VK_NULL_HANDLE; }
-    if (rt->depth_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->depth_mem, NULL); rt->depth_mem = VK_NULL_HANDLE; }
+    if (rt->depth_tex_gen != 0u) {
+        rt->depth_img = VK_NULL_HANDLE;
+        rt->depth_mem = VK_NULL_HANDLE;
+        rt->depth_view = VK_NULL_HANDLE;
+        (void)vk_tex_destroy_internal(handle, rt->depth_tex_slot, rt->depth_tex_gen, 1);
+    } else {
+        if (rt->depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->depth_view, NULL); rt->depth_view = VK_NULL_HANDLE; }
+        if (rt->depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->depth_img, NULL); rt->depth_img = VK_NULL_HANDLE; }
+        if (rt->depth_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->depth_mem, NULL); rt->depth_mem = VK_NULL_HANDLE; }
+    }
+    rt->depth_tex_slot = 0u;
+    rt->depth_tex_gen = 0u;
+    rt->hdr = 0u;
     (void)vk_tex_destroy_internal(handle, rt->tex_slot, rt->tex_gen, 1);
     rt->alive = 0u;
     rt->gen = (rt->gen == 0xFFFFFFFFu) ? 1u : rt->gen + 1u;
@@ -4387,6 +4838,8 @@ int32_t fletch_android_rt_end(uint64_t handle) {
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
     int did_msaa_clear = 0;
+    int is_hdr = (rt->hdr != 0u);
+    VkImageAspectFlags d_aspect = vk_depth_barrier_aspect(win);
     VkImageLayout msaa_src_layout = rt->msaa_color_layout;
     if (rt->msaa_samples > 1u && rt->msaa_color_img != VK_NULL_HANDLE) {
         if (rt->pending_clear || msaa_src_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
@@ -4399,7 +4852,7 @@ int32_t fletch_android_rt_end(uint64_t handle) {
             clears[1].depthStencil.stencil = 0u;
             VkRenderPassBeginInfo rpbi = {
                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                .renderPass = win->vk_rp_msaa_clear,
+                .renderPass = vk_active_rp(win, 1, 1, is_hdr),
                 .framebuffer = rt->fb,
                 .renderArea = { .offset = { 0, 0 }, .extent = { rt->width, rt->height } },
                 .clearValueCount = 2u,
@@ -4408,6 +4861,7 @@ int32_t fletch_android_rt_end(uint64_t handle) {
             vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdEndRenderPass(cb);
             msaa_src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            rt->msaa_depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             did_msaa_clear = 1;
         }
         vk_transition_image(cb, rt->msaa_color_img, msaa_src_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -4420,17 +4874,92 @@ int32_t fletch_android_rt_end(uint64_t handle) {
         vkCmdResolveImage(cb, rt->msaa_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tx->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &res);
         vk_transition_image(cb, rt->msaa_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         vk_transition_image(cb, tx->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        int did_depth_res = 0;
+        if (rt->depth_res_fb != VK_NULL_HANDLE && rt->depth_res_desc != VK_NULL_HANDLE &&
+            win->vk_depth_res_pipe != VK_NULL_HANDLE && rt->msaa_depth_img != VK_NULL_HANDLE) {
+            vk_transition_image_ex(cb, rt->msaa_depth_img, d_aspect, 0u, 1u,
+                rt->msaa_depth_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkClearValue dcv;
+            dcv.depthStencil.depth = 1.0f;
+            dcv.depthStencil.stencil = 0u;
+            VkRenderPassBeginInfo drpbi = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = win->vk_rp_shadow_clear,
+                .framebuffer = rt->depth_res_fb,
+                .renderArea = { .offset = { 0, 0 }, .extent = { rt->width, rt->height } },
+                .clearValueCount = 1u,
+                .pClearValues = &dcv,
+            };
+            vkCmdBeginRenderPass(cb, &drpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_depth_res_pipe);
+            VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)rt->width, .height = (float)rt->height, .minDepth = 0.0f, .maxDepth = 1.0f };
+            VkRect2D sc = { .offset = { 0, 0 }, .extent = { rt->width, rt->height } };
+            vkCmdSetViewport(cb, 0u, 1u, &vp);
+            vkCmdSetScissor(cb, 0u, 1u, &sc);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_depth_res_layout, 0u, 1u, &rt->depth_res_desc, 0u, NULL);
+            vkCmdDraw(cb, 3u, 1u, 0u, 0u);
+            vkCmdEndRenderPass(cb);
+            vk_transition_image_ex(cb, rt->msaa_depth_img, d_aspect, 0u, 1u,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            vk_transition_image_ex(cb, rt->depth_img, d_aspect, 0u, 1u,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            did_depth_res = 1;
+        }
         int sub_ok = vk_end_once(win, cb);
         if (sub_ok != 0) {
             if (did_msaa_clear) rt->pending_clear = 0;
             rt->msaa_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            if (did_depth_res) {
+                rt->msaa_depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                rt->depth_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (rt->depth_tex_gen != 0u && rt->depth_tex_slot < win->vk_tex_len) {
+                    win->vk_tex[rt->depth_tex_slot].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+            }
         }
         return sub_ok > 0 ? 1 : 0;
     } else {
-        vk_transition_image(cb, tx->image, tx->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        int did_clear = 0;
+        VkImageLayout src_l = tx->layout;
+        if (rt->pending_clear || src_l == VK_IMAGE_LAYOUT_UNDEFINED) {
+            VkClearValue clears[2];
+            clears[0].color.float32[0] = (float)rt->clear_rgba[0] / 255.0f;
+            clears[0].color.float32[1] = (float)rt->clear_rgba[1] / 255.0f;
+            clears[0].color.float32[2] = (float)rt->clear_rgba[2] / 255.0f;
+            clears[0].color.float32[3] = (float)rt->clear_rgba[3] / 255.0f;
+            clears[1].depthStencil.depth = 1.0f;
+            clears[1].depthStencil.stencil = 0u;
+            VkRenderPassBeginInfo rpbi = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = vk_active_rp(win, 1, 0, is_hdr),
+                .framebuffer = rt->fb,
+                .renderArea = { .offset = { 0, 0 }, .extent = { rt->width, rt->height } },
+                .clearValueCount = 2u,
+                .pClearValues = clears,
+            };
+            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdEndRenderPass(cb);
+            src_l = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            rt->depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            did_clear = 1;
+        }
+        vk_transition_image(cb, tx->image, src_l, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (rt->depth_img != VK_NULL_HANDLE && win->vk_depth_sampled_ok && rt->depth_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            vk_transition_image_ex(cb, rt->depth_img, d_aspect, 0u, 1u,
+                rt->depth_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
         int sub_ok = vk_end_once(win, cb);
-        if (sub_ok != 0) tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (sub_ok != 0) {
+            if (did_clear) rt->pending_clear = 0;
+            tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            if (rt->depth_img != VK_NULL_HANDLE && win->vk_depth_sampled_ok) {
+                rt->depth_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (rt->depth_tex_gen != 0u && rt->depth_tex_slot < win->vk_tex_len) {
+                    win->vk_tex[rt->depth_tex_slot].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
+            }
+        }
         return sub_ok > 0 ? 1 : 0;
     }
 #else
@@ -4480,7 +5009,7 @@ int32_t fletch_android_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8
             clears[1].depthStencil.stencil = 0u;
             VkRenderPassBeginInfo rpbi = {
                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                .renderPass = (vk_active_msaa(win) > 1u) ? win->vk_rp_msaa_clear : win->vk_rp_clear,
+                .renderPass = vk_active_rp(win, 1, vk_active_msaa(win) > 1u, vk_active_is_hdr(win)),
                 .framebuffer = fb,
                 .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
                 .clearValueCount = 2u,
@@ -4492,6 +5021,7 @@ int32_t fletch_android_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8
             if (sub_ok != 0) {
                 *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 *pend_clear = 0;
+                vk_mark_active_rt_depth_attached(win);
             }
             return sub_ok > 0 ? 1 : 0;
         }
@@ -4814,13 +5344,17 @@ int32_t fletch_android_draw_skybox_3d(
     uint8_t *clr = NULL;
     vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
     if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
-    memcpy(win->vk_sky_ptr, sky_u, sizeof(FletchAndroidSkyboxUniforms));
+    int is_hdr = vk_active_is_hdr(win);
+    FletchAndroidSkyboxUniforms sky_copy = *sky_u;
+    sky_copy.cam_pos[3] = is_hdr ? 2.0f : 1.0f;
+    memcpy(win->vk_sky_ptr, &sky_copy, sizeof(FletchAndroidSkyboxUniforms));
     memcpy(win->vk_env_ptr, env, sizeof(FletchAndroidEnvShadowUniforms));
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
     int is_msaa = (vk_active_msaa(win) > 1u);
     int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
     if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    vk_prepare_active_rt_depth(win, cb, do_clear);
     VkClearValue clears[2];
     clears[0].color.float32[0] = (float)clr[0] / 255.0f;
     clears[0].color.float32[1] = (float)clr[1] / 255.0f;
@@ -4828,7 +5362,7 @@ int32_t fletch_android_draw_skybox_3d(
     clears[0].color.float32[3] = (float)clr[3] / 255.0f;
     clears[1].depthStencil.depth = 1.0f;
     clears[1].depthStencil.stencil = 0u;
-    VkRenderPass rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
+    VkRenderPass rp = vk_active_rp(win, do_clear, is_msaa, is_hdr);
     VkRenderPassBeginInfo rpbi = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = rp,
@@ -4838,7 +5372,10 @@ int32_t fletch_android_draw_skybox_3d(
         .pClearValues = do_clear ? clears : NULL,
     };
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
+    VkPipeline sky_pipe = is_hdr
+        ? (is_msaa ? win->vk_pipe_sky_msaa_hdr : win->vk_pipe_sky_hdr)
+        : (is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
     int64_t sx0 = 0, sy0 = 0, sx1 = (int64_t)aw, sy1 = (int64_t)ah;
     if (win->scissor_enabled) {
@@ -4863,6 +5400,7 @@ int32_t fletch_android_draw_skybox_3d(
     if (sub_ok != 0) {
         *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         *pend_clear = 0;
+        vk_mark_active_rt_depth_attached(win);
     }
     return sub_ok > 0 ? 1 : 0;
 #else
@@ -5133,12 +5671,22 @@ uint64_t fletch_android_shader_create(uint64_t handle, const uint8_t *glsl_src, 
             ss->pipes_msaa[b] = vk_create_shader_pipe(win, fs, b, 1);
             if (ss->pipes_msaa[b] == VK_NULL_HANDLE) ok = 0;
         }
+        if (win->vk_rp_hdr_load != VK_NULL_HANDLE) {
+            ss->pipes_hdr[b] = vk_create_shader_pipe_rp(win, fs, b, VK_SAMPLE_COUNT_1_BIT, win->vk_rp_hdr_load);
+            if (ss->pipes_hdr[b] == VK_NULL_HANDLE) ok = 0;
+        }
+        if (win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) {
+            ss->pipes_msaa_hdr[b] = vk_create_shader_pipe_rp(win, fs, b, win->vk_msaa_max, win->vk_rp_hdr_msaa_load);
+            if (ss->pipes_msaa_hdr[b] == VK_NULL_HANDLE) ok = 0;
+        }
     }
     vkDestroyShaderModule(win->vk_dev, fs, NULL);
     if (!ok) {
         for (uint32_t b = 0u; b < 4u; b++) {
             if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
             if (ss->pipes_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa[b], NULL); ss->pipes_msaa[b] = VK_NULL_HANDLE; }
+            if (ss->pipes_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_hdr[b], NULL); ss->pipes_hdr[b] = VK_NULL_HANDLE; }
+            if (ss->pipes_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa_hdr[b], NULL); ss->pipes_msaa_hdr[b] = VK_NULL_HANDLE; }
         }
         if (win->vk_sh_free_len < win->vk_sh_free_cap) win->vk_sh_free[win->vk_sh_free_len++] = slot;
         return 0u;
@@ -5165,6 +5713,8 @@ int32_t fletch_android_shader_destroy(uint64_t handle, uint32_t slot, uint32_t g
     for (uint32_t b = 0u; b < 4u; b++) {
         if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
         if (ss->pipes_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa[b], NULL); ss->pipes_msaa[b] = VK_NULL_HANDLE; }
+        if (ss->pipes_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_hdr[b], NULL); ss->pipes_hdr[b] = VK_NULL_HANDLE; }
+        if (ss->pipes_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa_hdr[b], NULL); ss->pipes_msaa_hdr[b] = VK_NULL_HANDLE; }
     }
     ss->alive = 0u;
     ss->gen = (ss->gen == 0xFFFFFFFFu) ? 1u : ss->gen + 1u;
@@ -5181,12 +5731,14 @@ int32_t fletch_android_shader_destroy(uint64_t handle, uint32_t slot, uint32_t g
 #endif
 }
 
-int32_t fletch_android_shader_draw_tex(
+int32_t fletch_android_shader_draw_tex_depth(
     uint64_t handle,
     uint32_t slot,
     uint32_t gen,
     uint32_t tex_slot,
     uint32_t tex_gen,
+    uint32_t depth_slot,
+    uint32_t depth_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,
@@ -5253,13 +5805,24 @@ int32_t fletch_android_shader_draw_tex(
             ts_slot = cand;
         }
     }
+    VkImageView d_view = win->vk_dummy_shadow_view;
+    FletchVkTexSlot *ds_slot = NULL;
+    if (depth_gen != 0u && depth_slot < win->vk_tex_len) {
+        FletchVkTexSlot *cand = &win->vk_tex[depth_slot];
+        if (cand->alive && cand->gen == depth_gen && cand->is_depth && cand->view != VK_NULL_HANDLE && !vk_is_active_rt_tex(win, depth_slot, depth_gen)) {
+            d_view = cand->view;
+            ds_slot = cand;
+        }
+    }
+    VkWriteDescriptorSet sh_upd[2];
+    uint32_t sh_upd_n = 0u;
+    VkDescriptorImageInfo sh_ii = {
+        .sampler = src_samp,
+        .imageView = src_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
     if (win->bound_sh_view != src_view || win->bound_sh_samp != src_samp) {
-        VkDescriptorImageInfo sh_ii = {
-            .sampler = src_samp,
-            .imageView = src_view,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
-        VkWriteDescriptorSet sh_wds = {
+        sh_upd[sh_upd_n++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = win->vk_sh_desc,
             .dstBinding = 2u,
@@ -5267,10 +5830,26 @@ int32_t fletch_android_shader_draw_tex(
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &sh_ii,
         };
-        vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
         win->bound_sh_view = src_view;
         win->bound_sh_samp = src_samp;
     }
+    VkDescriptorImageInfo sh_di = {
+        .sampler = win->vk_shadow_sampler,
+        .imageView = d_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    if (win->bound_sh_depth_view != d_view) {
+        sh_upd[sh_upd_n++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = win->vk_sh_desc,
+            .dstBinding = 3u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &sh_di,
+        };
+        win->bound_sh_depth_view = d_view;
+    }
+    if (sh_upd_n > 0u) vkUpdateDescriptorSets(win->vk_dev, sh_upd_n, sh_upd, 0u, NULL);
 
     memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
     size_t copy_n = (params_bytes != NULL && params_len > 0u) ? (params_len < 4096u ? params_len : 4096u) : 0u;
@@ -5289,8 +5868,16 @@ int32_t fletch_android_shader_draw_tex(
         vk_transition_image(cb, ts_slot->image, ts_slot->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         ts_transitioned = 1;
     }
+    int ds_transitioned = 0;
+    if (ds_slot != NULL && ds_slot->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        vk_transition_image_ex(cb, ds_slot->image, vk_depth_barrier_aspect(win), 0u, 1u,
+            ds_slot->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ds_transitioned = 1;
+    }
+    int is_hdr = vk_active_is_hdr(win);
     int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
     if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    vk_prepare_active_rt_depth(win, cb, do_clear);
     VkClearValue clears[2];
     clears[0].color.float32[0] = (float)clr[0] / 255.0f;
     clears[0].color.float32[1] = (float)clr[1] / 255.0f;
@@ -5299,8 +5886,10 @@ int32_t fletch_android_shader_draw_tex(
     clears[1].depthStencil.depth = 1.0f;
     clears[1].depthStencil.stencil = 0u;
     uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
-    int is_msaa = (vk_active_msaa(win) > 1u && ss->pipes_msaa[bm] != VK_NULL_HANDLE);
-    VkRenderPass sh_rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
+    VkPipeline pipe_ms = is_hdr ? ss->pipes_msaa_hdr[bm] : ss->pipes_msaa[bm];
+    VkPipeline pipe_1x = is_hdr ? ss->pipes_hdr[bm] : ss->pipes[bm];
+    int is_msaa = (vk_active_msaa(win) > 1u && pipe_ms != VK_NULL_HANDLE);
+    VkRenderPass sh_rp = vk_active_rp(win, do_clear, is_msaa, is_hdr);
     VkRenderPassBeginInfo rpbi = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = sh_rp,
@@ -5310,7 +5899,7 @@ int32_t fletch_android_shader_draw_tex(
         .pClearValues = do_clear ? clears : NULL,
     };
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? ss->pipes_msaa[bm] : ss->pipes[bm]);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? pipe_ms : pipe_1x);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
     vkCmdSetViewport(cb, 0u, 1u, &vp);
     vkCmdSetScissor(cb, 0u, 1u, &sc);
@@ -5322,17 +5911,43 @@ int32_t fletch_android_shader_draw_tex(
         if (ts_transitioned && ts_slot != NULL) {
             ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
+        if (ds_transitioned && ds_slot != NULL) {
+            ds_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
         *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         *pend_clear = 0;
+        vk_mark_active_rt_depth_attached(win);
     }
     if (sub_ok <= 0) return 0;
     return 1;
 #else
-    (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;
+    (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen; (void)depth_slot; (void)depth_gen;
     (void)frame_bytes; (void)frame_len; (void)params_bytes; (void)params_len;
     (void)has_dst; (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h;
     return 0;
 #endif
+}
+
+int32_t fletch_android_shader_draw_tex(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+    return fletch_android_shader_draw_tex_depth(
+        handle, slot, gen, tex_slot, tex_gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h
+    );
 }
 
 int32_t fletch_android_shader_draw(
