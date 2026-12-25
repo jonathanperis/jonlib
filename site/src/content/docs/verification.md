@@ -1,0 +1,99 @@
+---
+title: Verification & Benchmarks
+description: Canonical M43 verification snapshot — 40/40 loop-proved kernels, 185 tests, 51 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+section: Platform & Proof
+order: 8
+---
+
+Measured on **`2026-12-25` (M43)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page is the canonical reference kept in sync with `docs/BENCHMARKS.md` and `.github/workflows/ci.yml`.
+
+## Verification Summary (M43)
+
+| Gate | Result |
+|---|---|
+| `blood check` & `blood lint pkg/ examples/` | `ok: check`, `0` lint findings |
+| `blood test --skip-tag display` | **`185/185` passed**, `0` failed, `26` cross-OS skipped |
+| `blood test --seeds 0:64 -k property:` | **`51/51` passed** (VM `std.Tape` shrinking fuzzers) |
+| Standalone `--prove` kernels | **`40/40` at `0 checked`** (strict regex `'(^|[^0-9])0 checked([^0-9]|$)'` across Linux, macOS, Windows CI) |
+| macOS ASan suites | **`8/8` passed** (`fletch_mac` `25`, `fletch_ios` `6`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
+| Bare C23 / ObjC-ARC `-Wall -Wextra -Werror` | `7/7` syntax/object checks clean (incl. `iphoneos` & `iphonesimulator`) |
+| Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
+| Wasm32 `--release --opt z` | `fletch_web` `197,778 B`, `nebula_drift_web` `177,418 B`, `terra_bot_web` `348,354 B` — all **`0` imports**, `stable30=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, M15, Nebula, Terra, AudioWorklet) |
+
+## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed, M20B)
+
+| Bunnies | Vertices | `step` | `per_quad` | `bulk` | `bulk` FPS | Raylib `v6.2` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 50,000 | 200,000 | 0.138 ms | 2.733 ms | 2.199 ms | 454 | 4.49 ms (223 fps) |
+| 100,000 | 400,000 | 0.299 ms | 4.664 ms | 4.048 ms | 247 | 7.64 ms (131 fps) |
+| 250,000 | 1,000,000 | 0.832 ms | **10.702 ms** | **9.933 ms** | **100** | 16.86 ms (59 fps) |
+
+## Pure-Blood Engine Subsystems (`FLETCH_BENCH_ENGINE=1`, M43)
+
+All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminate work.
+
+| Subsystem | Workload | Time | Note |
+|---|---|---:|---|
+| `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 0.849 ms | flat iterative stack |
+| `Bvh3D.raycast` | 2,000 rays vs 2,304-tri torus | **3.373 ms** | **22.50× speedup** vs `75.870 ms` |
+| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.971 ms** | `0.070 ms`/10k pass |
+| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks | **1.214 ms** | `12.14 µs`/tick, zero alloc |
+| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks | **1.480 ms** | `14.80 µs`/tick, zero alloc |
+| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **16.231 ms** | `81.15 µs`/mesh |
+| `blend_morph_targets_into` | 1,024 verts, 2 morphs × 200 | **2.042 ms** | `10.21 µs`/mesh |
+| `Mixer.render_interleaved` | 8×3D voices + QOA, `48,128` frames | **1.972 ms** | **508.5× realtime** |
+| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | 8-comb/4-AP + chorus + clip, `48,128` | **4.023 ms** | **249.3× realtime** |
+| `InputReplay.to_bytes` | 1,000 frames (`44,020` B, N=200) | **0.012 ms** | `"FRPL"` v1 |
+| `InputReplay.from_bytes` | 1,000 frames (`44,020` B, N=200) | **0.013 ms** | full bounds/NaN validation |
+| `GridAStar.find_path` | 64×64 double-wall maze × 200 | **32.663 ms** | `0.163 ms`/search |
+| `SpringVec3.step` + `ease` | 4,096 springs × 100 ticks | **8.850 ms** | `88.5 µs`/4,096 |
+| `TileMap2D.move_and_slide` | 100,000 swept AABB moves | **1.773 ms** | `17.7 ns`/move |
+| `PhysicsWorld2D.step` | 128 circles/boxes × 200 | **7.534 ms** | `37.7 µs`/step |
+| `PhysicsWorld2D.step_broadphase` | 512 bodies × 100 (`SpatialGrid2D`) | **2.901 ms** | **9.26× speedup** (`3529/3529` parity) |
+| `PhysicsWorld2D` + joints | 128 bodies + 128 joints × 200 | **7.864 ms** | `39.3 µs`/step |
+| `step_sprite_animators` | 4,096 animators × 200 ticks | **6.465 ms** | `7.9 ns`/animator |
+| `CharacterState3D.step` | 2,000 BVH capsule steps | **4.169 ms** | `2.08 µs`/step |
+| `CharacterState3D.step_on_terrain` | 2,000 direct heightfield steps | **3.434 ms** | `1.72 µs`/step |
+| `TransformGraph3D` | 4,096-node tree × 200 updates | **38.617 ms** | **`47.1 ns`/node** |
+| `FlowField2D.build_from_goals` | 64×64 maze × 200 rebuilds | **12.106 ms** | **`60.5 µs`/rebuild** |
+| `step_flock_2d` | 512 boids × 100 steps | **18.789 ms** | `187.9 µs`/tick |
+| `TerrainField.raycast` | 64×64 (`8,192` tris) × 2,000 rays | **0.673 ms** | **`337 ns`/ray** |
+| `solve_fabrik_3d` | 4-bone chain × 10,000 solves | **2.426 ms** | **`243 ns`/solve** |
+| `ribbon3d_build_mesh_into` | 128-pt ribbon × 1,000 rebuilds | **3.521 ms** | **`3.52 µs`/rebuild** |
+| `gen_prop_scatter` | 128 props × 500 rebuilds | **25.592 ms** | `51.2 µs`/rebuild |
+| `decal_build_terrain_mesh_into` | 64 decals × 1,000 rebuilds | **45.351 ms** | `45.4 µs`/rebuild |
+| `PhysicsWorld3D.step` (SAP) | 256 mixed bodies × 100 | **73.793 ms** | **2.50× speedup** (`55,648/55,648` parity) |
+| `PhysicsWorld3D.step_on_terrain` | 64 mixed bodies × 100 | **7.852 ms** | `78.5 µs`/step |
+| `PhysicsWorld3D` + joints | 64 bodies, 8×8-link chains × 100 | **12.298 ms** | `123.0 µs`/step |
+| `blend_skeleton_poses_into` | 64-bone masked blend × 10,000 | **52.947 ms** | `5.29 µs`/blend |
+| `simplify_mesh_3d` (QEM LOD) | 2,304 → 1,152 & → 576 (N=20 avg) | **5.002 ms** | exact 50%/25% targets |
+| `Ragdoll3D` (`8×10` humanoids) | 80 limbs, 72 joints × 100 | **50.782 ms** | `0.508 ms`/step |
+| `NavMesh3D` (`find_path_into`) | 32×32 terrain + obs (`928` polys) × 200 | **4.988 ms** | **`24.9 µs`/query** (`200/200` reached) |
+| `Cloth3D` (XPBD + mesh) | 16×16 (`256` p, `1,378` c) × 100 | **52.917 ms** | `0.529 ms`/frame |
+
+## All 40 Statically Proved Kernels (`0 checked`)
+
+Blood's `--prove` pass is intraprocedural per function and runs standalone (never mixed with other flags):
+
+```sh
+blood profile fletch.nav3d_compute_poly_bounds --prove
+blood profile fletch.cloth_xpbd_predict --prove
+blood profile fletch.cloth_xpbd_solve_constraints --prove
+```
+
+Every kernel below is verified in `linux`, `macos`, and `windows` CI jobs against `'(^|[^0-9])0 checked([^0-9]|$)'`:
+
+- **World & Nav (10):** `Bvh3D.raycast` (`36/0`), `GridAStar.find_path` (`36/0`), `FlowField2D.build_from_goals` (`122/0`), `step_flock_2d` (`22/0`), `terrain_build_grid_into` (`70/0`), `cull_terrain_chunks` (`5/0`), `terrain_collide_capsule_cells` (`43/0`), `gen_prop_scatter` (`8/0`), `decal_build_terrain_mesh_into` (`76/0`), `nav3d_compute_poly_bounds` (`11/0`).
+- **Physics (12):** `PhysicsWorld2D.step` (`3/0`), `PhysicsWorld2D.step_broadphase` (`13/0`), `physics2d_integrate` (`11/0`), `physics2d_solve_and_correct` (`13/0`), `physics2d_narrowphase_brute` (`6/0`), `physics2d_solve_joints` (`17/0`), `physics3d_integrate` (`35/0`), `physics3d_sap_pairs` (`41/0`), `physics3d_solve_contacts` (`72/0`), `physics3d_solve_joints` (`10/0`), `solve_single_joint_vel` (`28/0`), `project_single_joint_pos` (`18/0`).
+- **Rendering & Anim (11):** `ParticleEmitter2D.update` (`9/0`), `skin_mesh_into` (`30/0`), `blend_morph_targets_into` (`12/0`), `cull_boxes` (`5/0`), `step_sprite_animators` (`5/0`), `TransformGraph3D.update_world_transforms` (`27/0`), `solve_fabrik_3d` (`67/0`), `trail2d_build_mesh_into` (`66/0`), `ribbon3d_build_mesh_into` (`50/0`), `blend_skeleton_poses_into` (`17/0`), `lod_accumulate_quadrics` (`19/0`).
+- **Cloth & Spatial (7):** `SpatialGrid2D.rebuild` (`58/0`), `SpatialGrid2D.query_pairs` (`36/0`), `SpatialGrid2D.query_active_pairs` (`40/0`), `SpatialGrid2D.query_aabb` (`25/0`), `SpatialGrid2D.query_radius` (`25/0`), `cloth_xpbd_predict` (`9/0`), `cloth_xpbd_solve_constraints` (`12/0`).
+
+## Reproduce Benchmarks Locally
+
+```sh
+blood build showcase.main --release -o /tmp/showcase_rel
+FLETCH_BENCH_BUNNIES=250000 /tmp/showcase_rel
+FLETCH_BENCH_ENGINE=1 /tmp/showcase_rel
+rm -f /tmp/showcase_rel
+```

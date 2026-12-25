@@ -1,0 +1,393 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import DemoStage from '../components/DemoStage.astro';
+import {
+  SITE_META,
+  BENCH_TABS,
+  PROVED_KERNELS,
+  BACKEND_TARGETS,
+  DOCS_NAV,
+} from '../data/fletch';
+import { withBase } from '../lib/url';
+
+const proofCategories = ['All', 'Physics', 'Rendering & Anim', 'World & Nav', 'Cloth & Spatial'] as const;
+const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood test --skip-tag display';
+---
+
+<BaseLayout
+  title="Fletch — Pure-core 2D/3D game engine for Blood"
+  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 40 statically loop-proved kernels."
+  activeNav="home"
+>
+  <main class="bs-wide-main">
+    <!-- Hero -->
+    <header class="bs-hero">
+      <div class="hero-kicker">
+        <span>Pure-core 2D/3D engine</span>
+        <span>·</span>
+        <span>Blood {SITE_META.bloodVersion}</span>
+        <span>·</span>
+        <span>{SITE_META.milestone} verified</span>
+      </div>
+
+      <h1 class="hero-lockup">
+        <svg class="hero-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M6 52L58 6L45 28L58 34L27 39L20 58Z" fill="#dc1f3a" />
+          <path d="M6 52L58 6L35 27L6 52Z" fill="#f4f3ef" />
+          <path d="M13 47L28 33" stroke="#090909" stroke-width="3" stroke-linecap="square" />
+        </svg>
+        <span class="hero-wordmark">FLETCH</span>
+      </h1>
+
+      <div class="hero-sub">
+        <p class="hero-lead">
+          A native <strong>2D/3D game and graphics engine</strong> written from the ground up in
+          <strong>Blood {SITE_META.bloodVersion}</strong>. Keep your entire simulation pure
+          (<code>caps: []</code>, zero FFI), run one codebase across <strong>7 hardware targets</strong>,
+          and ship playable <strong>WebGPU/WebGL2 Wasm32</strong> builds with
+          <span class="stamp">0 imports</span>.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href={withBase('/docs/')}>Read the Docs</a>
+          <a class="btn" href={withBase('/demos/')}>Run Live Wasm32 Demos</a>
+          <a class="btn" href={withBase('/docs/verification/')}>Proofs &amp; Benchmarks</a>
+        </div>
+
+        <div class="install-bar">
+          <code><span class="prompt">$</span>{installCmd}</code>
+          <button type="button" class="copy-btn" data-copy={installCmd}>copy</button>
+        </div>
+      </div>
+
+      <div class="stat-strip" aria-label="Engine metrics">
+        {SITE_META.heroStats.map((s) => (
+          <div class="stat-cell">
+            <span class="stat-val">{s.value}</span>
+            <span class="stat-lbl">{s.label}</span>
+          </div>
+        ))}
+      </div>
+    </header>
+
+    <!-- Band 1: Live in Browser -->
+    <section id="demos" class="bs-band">
+      <div class="bs-rail">
+        <h2>Zero-import WebAssembly</h2>
+        <p>
+          Same pure-Blood simulation compiled with LLVM ThinLTO (<code>--release --opt z</code>)
+          straight to freestanding <code>cdylib</code> modules with zero JS host imports.
+        </p>
+        <p>
+          <span class="stamp">177 KB</span> for playable Nebula Drift (down <code>75.3%</code> from M18)
+          and <span class="stamp">348 KB</span> for full 3D Terra Bot with PCF shadows, IK, rigid bodies,
+          and AudioWorklet audio.
+        </p>
+        <a class="bs-rail-link" href={withBase('/demos/')}>open full demo stage →</a>
+      </div>
+      <div class="bs-body">
+        <DemoStage compact={true} uid="home-stage" />
+      </div>
+    </section>
+
+    <!-- Band 2: Benchmarks -->
+    <section id="bench" class="bs-band">
+      <div class="bs-rail">
+        <h2>Really fast</h2>
+        <p>
+          <span class="stamp">1.70×</span> faster than Raylib <code>v6.2</code> rendering 250,000 bunnies
+          (1M vertices/frame) on Apple M1 Metal via a zero-mutex direct-to-ring 2D fast path.
+        </p>
+        <p>
+          <span class="stamp">22.50×</span> BVH raycast speedup, <span class="stamp">9.26×</span> CSR
+          2D broadphase, bit-for-bit 3D SAP parity (<code>55,648/55,648</code>), and
+          <span class="stamp">508.5×</span> realtime 8×3D+QOA audio mixing.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 32 workloads &amp; commands →</a>
+      </div>
+
+      <div class="bs-body" data-bench-root>
+        <div class="bs-tabs" role="tablist" aria-label="Benchmark suites">
+          {BENCH_TABS.map((tab, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="bs-tab"
+              data-bench-tab={tab.id}
+              aria-selected={idx === 0 ? 'true' : 'false'}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {BENCH_TABS.map((tab, idx) => (
+          <div class="bench-panel" data-bench-panel={tab.id} hidden={idx !== 0}>
+            <div class="bench-head">
+              <span>{tab.leftHead}</span>
+              <span class="col-bar">relative</span>
+              <span>{tab.fletchHead}</span>
+              <span class="col-rival">{tab.rivalHead}</span>
+              <span>{tab.gainHead}</span>
+            </div>
+            {tab.rows.map((row) => (
+              <div class="bench-row">
+                <div class="bench-label">
+                  <strong>{row.label}</strong>
+                  <small>{row.sub}</small>
+                </div>
+                <div class="bench-track" aria-hidden="true">
+                  <div class="bar-wrap">
+                    <div class="bar-fill" style={`width: ${row.fletchPct}%`}></div>
+                  </div>
+                  {row.rivalPct !== undefined && (
+                    <div class="bar-wrap">
+                      <div class="bar-fill rival" style={`width: ${row.rivalPct}%`}></div>
+                    </div>
+                  )}
+                </div>
+                <span class="cell-r bench-fletch">{row.fletchMs}</span>
+                <span class="cell-r bench-rival">{row.rivalMs ?? row.rivalLabel}</span>
+                <span class="cell-r bench-gain">{row.gain}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <!-- Band 3: Effects, Not Globals -->
+    <section id="effects" class="bs-band">
+      <div class="bs-rail">
+        <h2>Effects, not globals</h2>
+        <p>
+          Classic C engines hide mutable state in global singletons. Fletch replaces them with Blood
+          <code>service</code> + <code>layer</code> + <code>provide</code>.
+        </p>
+        <p>
+          One frame function runs deterministically in <code>Headless.Software</code> for golden PNG tests,
+          or directly on Metal, Vulkan, D3D11, and Wasm32 — with zero ambient globals and LIFO teardown.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/architecture/')}>architecture &amp; effects guide →</a>
+      </div>
+
+      <div class="bs-body">
+        <div class="home-source" role="region" aria-label="Annotated Blood 0.0.22 example">
+          <div class="source-row">
+            <span class="source-text"><span class="kw">namespace</span> demo</span>
+            <span class="source-note">// pure core, caps: []</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text"></span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text"><span class="kw">pub fn</span> main() -&gt; <span class="ty">u8</span> <mark>needs</mark> {'{ std.sys.Stdio }'} {'{'}</span>
+            <span class="source-note">// typed effect signature</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">    <span class="kw">let</span> result = <mark>provide</mark> {'{ fletch.Headless.Software(128u32, 96u32) } {'}</span>
+            <span class="source-note">// swap in fletch_mac.Window(...)</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        fletch.clear_background(fletch.SLATE)</span>
+            <span class="source-note">// zero mutable globals</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        <span class="kw">let</span> tex = fletch.load_texture_from_image(</span>
+            <span class="source-note">// Copy generational TextureId</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">            fletch.gen_image_checked(16u32, 16u32, 4u32, 4u32, fletch.WHITE, fletch.SKYBLUE)</span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        )</span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        fletch.draw_circle(38, 44, 12.0f32, fletch.GOLD)</span>
+            <span class="source-note">// immediate-mode batcher</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        fletch.draw_text(<span class="str">"FLETCH M43"</span>, 8, 6, 8, fletch.RAYWHITE)</span>
+            <span class="source-note">// embedded 8×8 font</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">        (fletch.Headless.snapshot_image(), fletch.Headless.checksum())</span>
+            <span class="source-note">// FNV-1a deterministic PNG</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">    {'}'}</span>
+            <span class="source-note">// LIFO resource teardown</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">    0u8</span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">{'}'}</span>
+            <span class="source-note"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 4: Statically Proved Kernels -->
+    <section id="proofs" class="bs-band">
+      <div class="bs-rail">
+        <h2>Statically proved</h2>
+        <p>
+          Blood checks integer and bounds arithmetic by default even in release mode. All
+          <strong>40 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
+          with <span class="stamp">0 checked</span> — enforced in Linux, macOS, and Windows CI.
+        </p>
+        <p>
+          Paired with <code>@budget(max_heap_allocs: 0)</code> hot-loop wrappers and
+          <strong>51</strong> VM <code>std.Tape</code> property tests at <code>--seeds 0:64</code>.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>inspect proof policy →</a>
+      </div>
+
+      <div class="bs-body" data-proof-root>
+        <div class="bs-tabs" role="tablist" aria-label="Filter proved kernels">
+          {proofCategories.map((cat, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="bs-tab"
+              data-proof-filter={cat}
+              aria-selected={idx === 0 ? 'true' : 'false'}
+            >
+              {cat === 'All'
+                ? `All (${PROVED_KERNELS.length})`
+                : `${cat} (${PROVED_KERNELS.filter((k) => k.category === cat).length})`}
+            </button>
+          ))}
+        </div>
+
+        <div class="proof-grid">
+          {PROVED_KERNELS.map((k) => (
+            <div class="proof-item" data-proof-cat={k.category}>
+              <span class="proof-fn" title={k.note}>{k.fn}</span>
+              <span class="proof-meta">
+                <span class="proof-ok">{k.proved}/0</span> · {k.module}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 5: 7 Targets -->
+    <section id="targets" class="bs-band">
+      <div class="bs-rail">
+        <h2>Seven targets, one core</h2>
+        <p>
+          Every hardware backend consumes the exact same universal <strong>400-byte PBR block</strong>,
+          20B <code>Vertex2D</code>, 36B <code>Vertex3D</code>, 80B <code>Instance3D</code>, and
+          144B shadow/IBL uniforms.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/backends/')}>backend &amp; ABI guide →</a>
+      </div>
+
+      <div class="bs-body">
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Target</th>
+                <th>GPU</th>
+                <th>Audio</th>
+                <th>CI</th>
+              </tr>
+            </thead>
+            <tbody>
+              {BACKEND_TARGETS.map((t) => (
+                <tr>
+                  <td><code>{t.pkg}</code></td>
+                  <td>{t.platform}</td>
+                  <td>{t.gpu}</td>
+                  <td>{t.audio}</td>
+                  <td>{t.ci}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 6: Lean Framework Docs Catalog -->
+    <section id="subsystems" class="bs-band">
+      <div class="bs-rail">
+        <h2>Lean docs, full stack</h2>
+        <p>
+          Eight tight, source-of-truth guides covering everything from your first headless frame to
+          XPBD cloth, NavMesh funnel smoothing, custom WGSL shaders, and Wasm32 ThinLTO.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/')}>start reading →</a>
+      </div>
+
+      <div class="bs-body">
+        <div class="bs-props-grid">
+          {DOCS_NAV.map((doc) => (
+            <div class="bs-props-card">
+              <span class="card-kicker">{doc.section} · 0{doc.order}</span>
+              <a class="card-title" href={withBase(doc.slug ? `/docs/${doc.slug}/` : '/docs/')}>
+                {doc.title} →
+              </a>
+              <p>{doc.shortDesc}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Copy install command
+    document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.dataset.copy || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = 'copied';
+          setTimeout(() => { btn.textContent = prev || 'copy'; }, 1400);
+        } catch {
+          btn.textContent = 'select';
+        }
+      });
+    });
+
+    // Benchmark tabs
+    document.querySelectorAll<HTMLElement>('[data-bench-root]').forEach((root) => {
+      const tabs = root.querySelectorAll<HTMLButtonElement>('[data-bench-tab]');
+      const panels = root.querySelectorAll<HTMLElement>('[data-bench-panel]');
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const target = tab.dataset.benchTab;
+          tabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+          panels.forEach((p) => { p.hidden = p.dataset.benchPanel !== target; });
+        });
+      });
+    });
+
+    // Proof category filter
+    document.querySelectorAll<HTMLElement>('[data-proof-root]').forEach((root) => {
+      const tabs = root.querySelectorAll<HTMLButtonElement>('[data-proof-filter]');
+      const items = root.querySelectorAll<HTMLElement>('[data-proof-cat]');
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const cat = tab.dataset.proofFilter;
+          tabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+          items.forEach((el) => {
+            el.hidden = cat !== 'All' && el.dataset.proofCat !== cat;
+          });
+        });
+      });
+    });
+  </script>
+</BaseLayout>

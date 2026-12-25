@@ -1,0 +1,43 @@
+---
+title: Rendering & Shaders
+description: Immediate-mode 2D batching, 3D PBR lighting, PCF shadows, IBL, GPU instancing, WGSL transpilation, PostFX, models, LOD, UI, and fonts.
+section: Core Engine
+order: 3
+---
+
+All rendering primitives live in `pkg/fletch` and produce identical command streams for `Headless.Software`, Metal, Vulkan, D3D11, WebGPU, and WebGL2.
+
+## Immediate-Mode 2D (`batch.blood`, `shapes.blood`, `textures.blood`)
+
+- **Zero-alloc batcher:** Packs `@repr(C)` 20-byte `Vertex2D` quads/triangles + index stream and `DrawCmd` headers. On macOS Metal, the zero-mutex 3-slot ring staging fast path pushes **250,000 bunnies (1M vertices/frame) in `9.93 ms` (`100 fps`)**.
+- **Primitives & collisions:** Rectangles (rounded/outlined), circles/rings/sectors, polygons, Bezier curves, gradients, ellipses, 9-slice `NPatch`, and 2D collision checks.
+- **Camera2D:** `get_screen_to_world_2d` / `get_world_to_screen_2d` applied consistently across batcher and software rasterizer.
+- **Textures:** Generational `TextureId` slotmap with `update_texture`, `update_texture_rec`, `TextureFilter` (incl. `Trilinear` + automatic mip regen across all 6 GPU backends), `TextureWrap`, and `pkg/noise` procedural generators.
+- **Render targets:** Nested offscreen `RenderTextureId` targets (incl. `4×` MSAA with `2×2` supersampled software resolve), `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `ScissorMode`.
+
+## Focused 3D & PBR (`render3d.blood`, `camera.blood`, `frustum.blood`)
+
+- **Camera3D & `camera.blood`:** Right-handed ZO `[0,1]` projections, `Free`/`Orbital`/`FirstPerson`/`ThirdPerson` modes with gimbal clamp, and screen-to-world ray picking.
+- **4-light `LightRig` & OpenPBR:** `Directional`, `Point`, and `Spot` lights paired with `Material3D` (mapped from `pkg/materials.MatSpec`) and optional `PbrMaterialMaps` (`normal_map`, `metallic_roughness_map`, `emissive_map`) using cotangent TBN and dedicated per-map samplers on every hardware backend.
+- **Shadows, IBL & Instancing:** 3×3 PCF directional shadow maps (`begin_shadow_pass_3d`/`end_shadow_pass_3d`), trig-free procedural `Skybox3D` + hemisphere/reflection IBL, and 80B `Instance3D` hardware instancing (`draw_mesh_instanced_3d`).
+- **Frustum culling:** ZO `[0,1]` Gribb-Hartmann `Frustum3D` with `cull_boxes` (`5/0` proved, `0.070 ms` per 10,000 AABBs).
+
+## WGSL Shaders & Post-FX (`shader_bridge.blood`, `shader_cpu.blood`, `shader_transpile.blood`, `postfx.blood`)
+
+Write fragment shaders once in WGSL using Blood's `pkg/shader`. Codegen is **lazy** per backend — unused emitters are stripped by LLVM ThinLTO (shrinking `nebula_drift_web.wasm` by `-226 KB`).
+
+- **CPU (`Headless.Software`):** Bounded recursive-descent evaluator supporting `sample_tex(uv)`.
+- **Metal / iOS:** Native MSL 3.x pipelines with transitive texture/sampler argument threading.
+- **Vulkan / Android:** Pure-Blood transpiler emits GLSL 450 (`std140`) compiled via `shaderc`.
+- **D3D11:** Pure-Blood transpiler emits HLSL SM 5.0 (`cbuffer` explicit padding) compiled via `D3DCompile`.
+- **7 built-in `PostFxKind` presets:** `Passthrough`, `Bloom`, `CrtScanline`, `ChromaticAberration`, `VignetteGrade`, `WaterRipple`, `EdgeDetect`.
+
+## Models & QEM LOD (`model.blood`, `lod.blood`)
+
+- **`.obj` & binary glTF 2.0 `.glb`:** Loads meshes, PBR texture maps, morph targets (up to 16/primitive), weights, skins, and animations with fuzz-tested bounds checks.
+- **Garland-Heckbert QEM (`lod.blood`):** Position-welded crack-free UV-seam edge collapse (`simplify_mesh_3d`) with `f64` symmetric quadrics, link-condition + duplicate-face guards, boundary preservation planes, and area-weighted `f64` normals. `lod_accumulate_quadrics` is `19/0` loop-proved. `LodGroup3D.select_lod` applies step-by-step upgrade/downgrade hysteresis.
+
+## Immediate-Mode UI & Typography (`ui.blood`, `ttf.blood`, `text_layout.blood`)
+
+- **Zero-global UI:** `UiContext` + `UiStyle` (`dark`/`light`/`cyber`) providing `ui_panel`, `ui_label`, `ui_progress_bar`, `ui_button`, `ui_checkbox`, `ui_slider_f32`, `ui_stepper_i32`, `ui_textbox`, and scissor-clipped nested scroll areas.
+- **Typography:** Embedded 8×8 bitmap font, pure-Blood TrueType parser with 4×4 supersampled rasterization, strict UTF-8 decoder, multi-page & SDF atlases (`draw_text_sdf`), `FontStack` fallback, OpenType `GSUB` ligatures & `GPOS` kerning, combining-mark clustering, lightweight visual bidi + RTL bracket mirroring, word wrap, and `Left`/`Center`/`Right`/`Justify` alignment.

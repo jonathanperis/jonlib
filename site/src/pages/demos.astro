@@ -1,0 +1,95 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import DemoStage from '../components/DemoStage.astro';
+import { WASM_DEMOS } from '../data/fletch';
+import { withBase } from '../lib/url';
+---
+
+<BaseLayout
+  title="Live Wasm32 Demos — Fletch"
+  description="Interactive zero-import WebGPU and WebGL2 demos compiled straight from pure Blood 0.0.22."
+  activeNav="demos"
+>
+  <main class="bs-wide-main">
+    <p class="doc-kicker">WebAssembly · ThinLTO · 0 imports</p>
+    <h1 style="font-family: var(--font-display); font-size: clamp(38px, 6vw, 68px); font-weight: 400; margin: 0 0 12px; color: var(--ink-bright); line-height: 0.96; text-transform: uppercase;">
+      Live Wasm32 Demos
+    </h1>
+    <p class="hero-lead" style="max-width: 72ch; margin-bottom: 28px;">
+      Every demo below runs the same pure-Blood simulation compiled with LLVM ThinLTO
+      (<code>--release --opt z</code>) into a freestanding module with
+      <span class="stamp">0 imports</span>. WebGPU is preferred automatically with seamless WebGL2
+      fallback and streaming WebAudio <code>AudioWorklet</code> output.
+    </p>
+
+    <DemoStage compact={false} uid="demos-page-stage" />
+
+    <section class="bs-band" style="padding-top: 48px;">
+      <div class="bs-rail">
+        <h2>Artifact breakdown</h2>
+        <p>
+          Sizes verified on M43 with <code>clang 23</code> + <code>lld 23</code> ThinLTO and
+          <code>pkg/fletch_web/web/verify.mjs</code>.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/backends/')}>build Wasm32 yourself →</a>
+      </div>
+      <div class="bs-body">
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Demo</th>
+                <th>Source</th>
+                <th>Raw Size</th>
+                <th>Imports</th>
+                <th>Controls</th>
+              </tr>
+            </thead>
+            <tbody>
+              {WASM_DEMOS.map((d) => (
+                <tr>
+                  <td><strong>{d.title}</strong></td>
+                  <td><code>{d.source}</code></td>
+                  <td>{d.bytes}</td>
+                  <td>0</td>
+                  <td>{d.controls}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="bs-band">
+      <div class="bs-rail">
+        <h2>Reproduce locally</h2>
+        <p>Run the exact same script used by GitHub Pages CI to build all three modules.</p>
+      </div>
+      <div class="bs-body">
+        <div class="home-source">
+          <div class="source-row">
+            <span class="source-text"><span class="str">./scripts/build-site-wasm.sh</span></span>
+            <span class="source-note">// builds all 3 zero-import .wasm files</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">node pkg/fletch_web/web/verify.mjs \</span>
+            <span class="source-note">// checks 0 imports + stable30</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">  site/public/wasm/fletch_web.wasm \</span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">  --nebula site/public/wasm/nebula_drift_web.wasm \</span>
+            <span class="source-note"></span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">  --terra site/public/wasm/terra_bot_web.wasm</span>
+            <span class="source-note"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</BaseLayout>

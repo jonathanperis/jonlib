@@ -1,0 +1,23 @@
+# Fletch
+
+> Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (`caps: []`), zero-import Wasm32 WebGPU/WebGL2, 7 backends, 40 statically loop-proved zero-bounds-check kernels.
+
+Canonical site: https://jonathanperis.github.io/fletch/
+Repository: https://github.com/jonathanperis/fletch
+Pinned toolchain: Blood 0.0.22 (`workspace.blood`)
+Verified snapshot: M43 (`185/185` tests, `51/51` VM `std.Tape` properties at `--seeds 0:64`, `40/40` strict `--prove` kernels, `8/8` macOS ASan suites, `0` Wasm32 imports)
+
+## Documentation
+
+- [Getting Started](https://jonathanperis.github.io/fletch/docs/): Install Blood 0.0.22, repo layout, check/lint/test commands, first headless frame and native window.
+- [Architecture & Effects](https://jonathanperis.github.io/fletch/docs/architecture/): `caps: []` pure core boundary, `service`/`layer`/`provide` instead of ambient globals, generational handles, universal 400B PBR uniform block, Blood 0.0.22 idioms.
+- [Rendering & Shaders](https://jonathanperis.github.io/fletch/docs/rendering/): Immediate-mode 2D batcher, 3D multi-light PBR, `PbrMaterialMaps`, 3x3 PCF shadows, skybox IBL, instancing, 4x MSAA, WGSL shader bridge (CPU/MSL/GLSL/HLSL), 7 PostFx presets, `.obj`/`.glb` models, QEM LOD, immediate-mode UI, TrueType/SDF/OpenType typography.
+- [Simulation, Physics & Cloth](https://jonathanperis.github.io/fletch/docs/simulation/): `FixedStepLoop`, `TransformGraph3D`, `PhysicsWorld2D` + `SpatialGrid2D`, `PhysicsWorld3D` (Sphere/OBB 15-axis SAT, SAP broadphase, coupled joints), `Ragdoll3D`, `Cloth3D` XPBD cloth & rope, skeletal animation/blending/morphs, TwoBone/FABRIK/Aim IK, sprites, particles, trails.
+- [World, Terrain & AI](https://jonathanperis.github.io/fletch/docs/world-ai/): `TerrainField` heightfields + DDA raycast + capsule collision, `gen_prop_scatter`, `DecalPool3D`, `TileMap2D` + `GridAStar`, `FlowField2D` + boids, `NavMesh3D` + zero-alloc A* & SSFA funnel pathfinding, `Bvh3D`.
+- [Audio, Input & Replays](https://jonathanperis.github.io/fletch/docs/audio-input/): WAV/QOA/FLAC/Ogg Vorbis I/MP3 codecs, `sfx.blood`, 3D spatial audio, zero-alloc DSP (`Reverb`/`Chorus`/`SoftClip`), `service Input` (keyboard/mouse/gamepad/10-point touch/`GestureDetector`), binary `"FRPL"` `InputReplay`/`Headless.Replay`.
+- [Backends & Wasm32](https://jonathanperis.github.io/fletch/docs/backends/): 7 targets (`Headless.Software`, `fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`), `GpuPassCanvas`, `AudioWorklet`, and ThinLTO `--opt z` build instructions.
+- [Verification & Benchmarks](https://jonathanperis.github.io/fletch/docs/verification/): All 40 proved kernels (`0 checked`), `@budget(max_heap_allocs: 0)` rules, 51 VM properties, 8/8 ASan suites, Apple M1 `--release` BunnyMark + 32-workload engine benchmark suite, Wasm32 sizes.
+
+## Live Demos
+
+- [Interactive Wasm32 Demos](https://jonathanperis.github.io/fletch/demos/): Terra Bot (348 KB, 0 imports), Nebula Drift (177 KB, 0 imports), M15 Modern GPU (198 KB, 0 imports) running via WebGPU/WebGL2 + AudioWorklet.

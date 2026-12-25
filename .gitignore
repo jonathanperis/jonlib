@@ -7,3 +7,7 @@ target/
 *.dylib
 *.so
 *.a
+site/node_modules/
+site/dist/
+site/.astro/
+site/public/wasm/

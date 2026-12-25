@@ -4,6 +4,8 @@
 
 `fletch` is a ground-up pure-core (`caps: []`) 2D/3D rendering, physics, animation, terrain, text, and streaming audio engine written in **Blood `0.0.22`** (pinned in [workspace.blood](workspace.blood)). Composing directly on Blood's zero-alloc packages (`math`, `color`, `image`, `shader`, `noise`, `materials`, `flac`, `audio`, and `abi`), it runs one shared simulation across 7 backends — Headless Software, macOS/iOS Metal, Linux/Android Vulkan, Windows D3D11, and zero-import Wasm32 WebGPU/WebGL2 — backed by 40 statically loop-proved zero-bounds-check kernels. *(Originally inspired by raylib's immediate-mode ergonomics.)*
 
+**Docs & Live Wasm32 Demos (canonical source of truth):** [jonathanperis.github.io/fletch](https://jonathanperis.github.io/fletch/)
+
 > The previous Bend 2 implementation is preserved intact at git tag **`archive/bend2`**.
 
 ## Quick Start
@@ -55,6 +57,7 @@ blood run hello_frame.main
 - [examples/terra_bot_linux/](examples/terra_bot_linux/) — Terra Bot Linux live window / Vulkan offscreen runner (`terra_bot_linux.main`)
 - [examples/terra_bot_win/](examples/terra_bot_win/) — Terra Bot Windows live window / D3D11 offscreen runner (`terra_bot_win.main`)
 - [examples/terra_bot_web/](examples/terra_bot_web/) — playable zero-import Wasm32 WebGPU/WebGL2 build of Terra Bot (`?mode=terra`)
+- [site/](site/) — Astro marketing & canonical framework documentation site deployed to GitHub Pages (`.github/workflows/pages.yml`, `scripts/build-site-wasm.sh`)
 
 ## Verified Snapshot (M43)
 

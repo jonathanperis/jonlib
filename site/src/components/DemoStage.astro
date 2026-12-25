@@ -1,0 +1,259 @@
+---
+import { WASM_DEMOS } from '../data/fletch';
+import { withBase } from '../lib/url';
+
+interface Props {
+  compact?: boolean;
+  uid?: string;
+}
+
+const { compact = false, uid = 'stage' } = Astro.props;
+const demoPayload = WASM_DEMOS.map((d) => ({
+  ...d,
+  posterUrl: withBase(d.poster),
+  wasmUrl: withBase(d.wasm),
+}));
+const bridgeUrl = withBase('/wasm/bridge.mjs');
+---
+
+<div
+  class="demo-stage"
+  data-demo-stage={uid}
+  data-bridge-url={bridgeUrl}
+  data-demos={JSON.stringify(demoPayload)}
+>
+  <div class="demo-stage-head">
+    <div class="bs-tabs" role="tablist" aria-label="Wasm32 Demos">
+      {demoPayload.map((demo, idx) => (
+        <button
+          type="button"
+          role="tab"
+          class="bs-tab"
+          data-demo-tab={demo.id}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+        >
+          {demo.tabLabel}
+        </button>
+      ))}
+    </div>
+    <span class="demo-badge" data-demo-badge>0 imports · idle</span>
+  </div>
+
+  <div class={`demo-viewport ${compact ? 'compact' : ''}`}>
+    <img
+      class="demo-poster"
+      data-demo-poster
+      src={demoPayload[0].posterUrl}
+      alt={`${demoPayload[0].title} WebGPU poster frame`}
+      width="800"
+      height="600"
+    />
+    <div class="demo-canvas-mount" data-demo-mount></div>
+    <div class="demo-overlay" data-demo-overlay>
+      <button type="button" class="btn btn-primary" data-demo-launch>
+        Launch Live Demo
+      </button>
+      <span class="demo-status" data-demo-status hidden></span>
+    </div>
+  </div>
+
+  <div class="demo-meta">
+    <div class="demo-info">
+      <strong data-demo-title>{demoPayload[0].title} ({demoPayload[0].bytes})</strong>
+      <p data-demo-summary>{demoPayload[0].summary}</p>
+      <span class="demo-controls-line" data-demo-controls>{demoPayload[0].controls}</span>
+    </div>
+    <div class="demo-buttons">
+      <button type="button" class="btn" data-demo-audio hidden>Start Audio</button>
+      <button type="button" class="btn" data-demo-stop hidden>Stop</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  interface DemoSpec {
+    id: 'terra' | 'nebula' | 'm15';
+    title: string;
+    bytes: string;
+    summary: string;
+    controls: string;
+    posterUrl: string;
+    wasmUrl: string;
+  }
+
+  interface MountedDemo {
+    backend: string;
+    dispose?: () => void;
+    startAudioStream?: (sr?: number) => Promise<boolean> | boolean;
+    stopAudioStream?: () => void;
+    isAudioStreaming?: () => boolean;
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-demo-stage]').forEach((root) => {
+    const bridgeUrl = root.dataset.bridgeUrl || '';
+    const demos: DemoSpec[] = JSON.parse(root.dataset.demos || '[]');
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-demo-tab]'));
+    const poster = root.querySelector<HTMLImageElement>('[data-demo-poster]')!;
+    const mountEl = root.querySelector<HTMLElement>('[data-demo-mount]')!;
+    const overlay = root.querySelector<HTMLElement>('[data-demo-overlay]')!;
+    const launchBtn = root.querySelector<HTMLButtonElement>('[data-demo-launch]')!;
+    const statusEl = root.querySelector<HTMLElement>('[data-demo-status]')!;
+    const badgeEl = root.querySelector<HTMLElement>('[data-demo-badge]')!;
+    const titleEl = root.querySelector<HTMLElement>('[data-demo-title]')!;
+    const summaryEl = root.querySelector<HTMLElement>('[data-demo-summary]')!;
+    const controlsEl = root.querySelector<HTMLElement>('[data-demo-controls]')!;
+    const audioBtn = root.querySelector<HTMLButtonElement>('[data-demo-audio]')!;
+    const stopBtn = root.querySelector<HTMLButtonElement>('[data-demo-stop]')!;
+
+    let activeId: DemoSpec['id'] = demos[0]?.id || 'terra';
+    let mounted: MountedDemo | null = null;
+    let launching = false;
+    let audioOn = false;
+
+    const getDemo = (id: DemoSpec['id']) => demos.find((d) => d.id === id) || demos[0];
+
+    const setStatus = (msg: string | null) => {
+      if (!msg) {
+        statusEl.hidden = true;
+        statusEl.textContent = '';
+      } else {
+        statusEl.hidden = false;
+        statusEl.textContent = msg;
+      }
+    };
+
+    const stopCurrent = () => {
+      if (mounted) {
+        try {
+          mounted.dispose?.();
+        } catch {}
+        mounted = null;
+      }
+      audioOn = false;
+      audioBtn.hidden = true;
+      audioBtn.textContent = 'Start Audio';
+      stopBtn.hidden = true;
+      mountEl.dataset.live = 'false';
+      mountEl.innerHTML = '';
+      poster.hidden = false;
+      overlay.hidden = false;
+      launchBtn.disabled = false;
+      badgeEl.textContent = '0 imports · idle';
+      setStatus(null);
+    };
+
+    const selectDemo = (id: DemoSpec['id']) => {
+      stopCurrent();
+      activeId = id;
+      const d = getDemo(id);
+      tabs.forEach((t) => {
+        t.setAttribute('aria-selected', t.dataset.demoTab === id ? 'true' : 'false');
+      });
+      poster.src = d.posterUrl;
+      poster.alt = `${d.title} WebGPU poster frame`;
+      titleEl.textContent = `${d.title} (${d.bytes})`;
+      summaryEl.textContent = d.summary;
+      controlsEl.textContent = d.controls;
+    };
+
+    const launchDemo = async () => {
+      if (launching || mounted) return;
+      launching = true;
+      const d = getDemo(activeId);
+      launchBtn.disabled = true;
+      setStatus(`Instantiating ${d.bytes} zero-import Wasm32...`);
+      badgeEl.textContent = '0 imports · loading';
+
+      try {
+        const mod = await import(/* @vite-ignore */ bridgeUrl);
+        mountEl.innerHTML = '';
+        const canvas = document.createElement('canvas');
+        canvas.width = 800;
+        canvas.height = 600;
+        canvas.tabIndex = 0;
+        mountEl.appendChild(canvas);
+
+        let handle: MountedDemo;
+        if (activeId === 'terra') {
+          handle = await mod.mountTerraWeb({
+            wasmUrl: d.wasmUrl,
+            canvas,
+            width: 800,
+            height: 600,
+            preferredBackend: 'auto',
+          });
+        } else if (activeId === 'nebula') {
+          handle = await mod.mountNebulaWeb({
+            wasmUrl: d.wasmUrl,
+            canvas,
+            width: 800,
+            height: 600,
+            preferredBackend: 'auto',
+          });
+        } else {
+          handle = await mod.mountM15Web({
+            wasmUrl: d.wasmUrl,
+            canvas,
+            width: 800,
+            height: 600,
+            preferredBackend: 'auto',
+          });
+        }
+
+        mounted = handle;
+        poster.hidden = true;
+        overlay.hidden = true;
+        mountEl.dataset.live = 'true';
+        stopBtn.hidden = false;
+        badgeEl.textContent = `0 imports · ${handle.backend} live`;
+        if (typeof handle.startAudioStream === 'function') {
+          audioBtn.hidden = false;
+          audioBtn.textContent = 'Start Audio';
+        }
+        canvas.focus();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        stopCurrent();
+        setStatus(`Live backend unavailable: ${msg}`);
+        badgeEl.textContent = '0 imports · fallback';
+      } finally {
+        launching = false;
+        launchBtn.disabled = false;
+      }
+    };
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const id = tab.dataset.demoTab as DemoSpec['id'];
+        if (id && id !== activeId) selectDemo(id);
+      });
+    });
+
+    launchBtn.addEventListener('click', () => {
+      void launchDemo();
+    });
+
+    stopBtn.addEventListener('click', () => {
+      stopCurrent();
+    });
+
+    audioBtn.addEventListener('click', async () => {
+      if (!mounted || typeof mounted.startAudioStream !== 'function') return;
+      if (!audioOn) {
+        try {
+          await mounted.startAudioStream(48000);
+          audioOn = true;
+          audioBtn.textContent = 'Mute Audio';
+        } catch (err) {
+          badgeEl.textContent = `audio error: ${err instanceof Error ? err.message : err}`;
+        }
+      } else {
+        mounted.stopAudioStream?.();
+        audioOn = false;
+        audioBtn.textContent = 'Start Audio';
+      }
+    });
+
+    window.addEventListener('pagehide', () => stopCurrent());
+  });
+</script>

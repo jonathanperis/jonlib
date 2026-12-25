@@ -1,0 +1,78 @@
+name: Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM/LLD for Wasm32 ThinLTO
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install Blood 0.0.22
+        run: |
+          set -euo pipefail
+          URL="https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz"
+          EXPECTED="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+          curl -fsSL "$URL" -o /tmp/blood.tar.gz
+          echo "${EXPECTED}  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
+          if [ -f /tmp/blood-extract/blood ]; then
+            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v0.0.22/"
+          else
+            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v0.0.22/"
+          fi
+          rm -rf /tmp/blood.tar.gz /tmp/blood-extract
+          ln -sf "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/default"
+          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch Blood dependencies and build zero-import Wasm32 demos
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          ./scripts/build-site-wasm.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Build Astro site
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

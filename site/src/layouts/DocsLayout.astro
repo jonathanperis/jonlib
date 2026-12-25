@@ -1,0 +1,106 @@
+---
+import BaseLayout from './BaseLayout.astro';
+import { DOCS_NAV } from '../data/fletch';
+import { withBase } from '../lib/url';
+
+interface Heading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  section: string;
+  currentSlug: string;
+  headings: Heading[];
+}
+
+const { title, description, section, currentSlug, headings } = Astro.props;
+
+const groups = ['Start', 'Core Engine', 'Platform & Proof'] as const;
+const currentIndex = DOCS_NAV.findIndex((d) => d.slug === currentSlug);
+const prevDoc = currentIndex > 0 ? DOCS_NAV[currentIndex - 1] : null;
+const nextDoc = currentIndex >= 0 && currentIndex < DOCS_NAV.length - 1 ? DOCS_NAV[currentIndex + 1] : null;
+const docHref = (slug: string) => withBase(slug ? `/docs/${slug}/` : '/docs/');
+const tocItems = headings.filter((h) => h.depth === 2 || h.depth === 3);
+---
+
+<BaseLayout title={`${title} — Fletch Docs`} description={description} activeNav="docs">
+  <div class="docs-shell">
+    <aside class="docs-sidebar" aria-label="Documentation">
+      {groups.map((group) => (
+        <div>
+          <p class="docs-group-title">{group}</p>
+          <ul class="docs-nav-list">
+            {DOCS_NAV.filter((d) => d.section === group).map((doc) => (
+              <li>
+                <a href={docHref(doc.slug)} data-active={doc.slug === currentSlug ? 'true' : undefined}>
+                  {doc.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </aside>
+
+    <div style="min-width: 0;">
+      <details class="docs-mobile-nav">
+        <summary>Docs Menu — {title}</summary>
+        <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 14px;">
+          {groups.map((group) => (
+            <div>
+              <p class="docs-group-title">{group}</p>
+              <ul class="docs-nav-list">
+                {DOCS_NAV.filter((d) => d.section === group).map((doc) => (
+                  <li>
+                    <a href={docHref(doc.slug)} data-active={doc.slug === currentSlug ? 'true' : undefined}>
+                      {doc.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </details>
+
+      <article class="sd-prose">
+        <p class="doc-kicker">{section}</p>
+        <h1>{title}</h1>
+        <p class="doc-lead">{description}</p>
+        <slot />
+
+        <nav class="doc-pager" aria-label="Pagination">
+          {prevDoc && (
+            <a href={docHref(prevDoc.slug)}>
+              <small>← Previous</small>
+              <strong>{prevDoc.title}</strong>
+            </a>
+          )}
+          {nextDoc && (
+            <a class="next" href={docHref(nextDoc.slug)}>
+              <small>Next →</small>
+              <strong>{nextDoc.title}</strong>
+            </a>
+          )}
+        </nav>
+      </article>
+    </div>
+
+    {tocItems.length > 0 && (
+      <aside class="docs-toc" aria-label="On this page">
+        <p class="docs-group-title">On this page</p>
+        <ul>
+          {tocItems.map((h) => (
+            <li class={`depth-${h.depth}`}>
+              <a href={`#${h.slug}`}>{h.text}</a>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    )}
+  </div>
+</BaseLayout>

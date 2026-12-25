@@ -1,0 +1,53 @@
+---
+title: Simulation & Physics
+description: Fixed-step loops, scene graphs, 2D/3D rigid-body physics with joints, Ragdoll3D, XPBD Cloth3D, skeletal animation, IK, particles, and trails.
+section: Core Engine
+order: 4
+---
+
+Every simulation subsystem in `pkg/fletch` is zero-allocation in its steady-state hot loop and deterministically reproducible across native and Wasm32 targets.
+
+## Fixed-Step Loop & Scene Graph (`scene.blood`)
+
+- **`FixedStepLoop`:** Clamps frame `dt`, prevents spiral-of-death accumulation, exposes interpolation `alpha`, and clears `NaN` accumulators.
+- **`TransformGraph3D`:** Generational `NodeId` hierarchy with intrusive child lists, bounded cycle rejection, `despawn_subtree`, dirty-subtree pruning, and `update_world_transforms` (`27/0` loop-proved, **`47.1 ns`/node** on 4,096 nodes).
+
+## 2D Physics & Broadphase (`physics2d.blood`, `spatial.blood`)
+
+- **Fixed-capacity `PhysicsWorld2D`:** Generational `Body2DId`, 64-byte `Body2D`, `Circle`/`Box` narrowphase (SAT + interior closest-point), `Dynamic`/`Static`/`Kinematic`, sensors, layer/mask filtering, sequential impulse solver with restitution & Coulomb friction, exact `f64` Minkowski `circle_cast`, and `raycast`.
+- **Joints:** Generational `Joint2DId` supporting `Distance` and backward-Euler `Spring` joints (`physics2d_solve_joints` `17/0` proved).
+- **`SpatialGrid2D`:** Flat counting-sort CSR broadphase (`rebuild` `58/0`, `query_pairs` `36/0`, `query_active_pairs` `40/0`, `query_aabb` `25/0`, `query_radius` `25/0`). Yields **`9.26×` speedup** on 512 dynamic bodies with **bit-for-bit `3,529/3,529` contact parity** vs `O(N²)`.
+
+## 3D Rigid-Body Physics (`physics3d.blood`)
+
+- **Shapes & Narrowphase:** `Sphere` and oriented `Box` (OBB) with exact `f64` Sphere–Sphere, Sphere–OBB, 15-axis OBB–OBB SAT (4-point face clipping + edge-edge closest segments), and direct heightfield terrain contacts.
+- **SAP Broadphase & Solver:** Sweep-and-prune (`physics3d_sap_pairs` `41/0`) delivers **`2.50×` speedup** on 256 mixed bodies with **bit-for-bit `55,648/55,648` contact parity**. Erin Catto accumulated-impulse solver (`physics3d_solve_contacts` `72/0`) with tangent friction and Baumgarte stabilization.
+- **Coupled 3D Joints:** `Distance` (rod or bounded rope), implicit CFM/ERP `Spring`, exact 3×3 `BallSocket`, and `Hinge` with parallel-transported bind refs, motors, and twist limits (`physics3d_solve_joints` `10/0`, `solve_single_joint_vel` `28/0`, `project_single_joint_pos` `18/0`).
+- **Queries & Transitions:** `raycast`, `sphere_cast`, `query_aabb`, `set_body_kind` (preserving live joints & recovering `gravity_scale`), and `debug_draw`.
+
+## Articulated Ragdolls (`ragdoll.blood`)
+
+Composes `PhysicsWorld3D`, `Skeleton`, and `SkeletonPose` without duplicating physics state:
+
+- `spawn_from_defs` and symmetric 10-limb/9-joint `spawn_humanoid_preset` + `humanoid_skeleton`.
+- Velocity-tracking `set_kinematic_pose` (zero double-integration across `w.step()`).
+- Dynamic promotion (`activate_dynamic`) and kinematic recovery (`deactivate_kinematic`) with cached pose momentum transfer.
+- Strictly zero-alloc `sync_to_pose_into` supporting arbitrary non-topological parent ordering and bone-local offsets.
+- Measured: **8×10-limb humanoids (`80` limbs, `72` joints) in `0.508 ms`/step**.
+
+## XPBD 3D Cloth & Rope (`cloth.blood`)
+
+Zero-alloc Extended Position-Based Dynamics soft bodies with proved kernels (`cloth_xpbd_predict` `9/0`, `cloth_xpbd_solve_constraints` `12/0`):
+
+- **`Cloth3D.grid`:** Stretch, diagonal shear, and 2-hop bend constraints with collinear basis rejection.
+- **`Cloth3D.rope`:** 1D chain with stretch and 2-hop bend constraints.
+- **Forces & Colliders:** Exponential substep-invariant damping, aerodynamic triangle wind + wrapped turbulence, dimensionless Coulomb friction (`friction * pen / vt_len`), all 4 `ClothCollider3D` primitives (`Sphere`, `Capsule`, `Plane`, `Aabb`), and `step_with_terrain` heightfield drape.
+- **Mesh Output:** Zero-alloc `build_mesh_into` with smooth vertex normals and optional double-sided winding.
+- Measured: **16×16 patch (`256` particles, `1,378` constraints + wind + sphere + double-sided mesh) in `0.529 ms`/frame**.
+
+## Animation, IK, Sprites, Particles & Trails
+
+- **Skeletal Animation (`anim.blood`):** TRS/slerp sampling, `skin_mesh_into` (`30/0` proved, mirrored-bone cofactor normals), `blend_morph_targets_into` (`12/0` proved), `SkeletonPose`, `blend_skeleton_poses_into` (`17/0` proved, masked shortest-path slerp), `apply_masked_layer_into`, and `AnimBlender3D` crossfade state machine.
+- **Inverse Kinematics (`ik.blood`):** Exact `f64` Law-of-Cosines `solve_two_bone_ik_3d`/`2d`, pole-stabilized zero-alloc `solve_fabrik_3d` (`67/0` proved, **`243 ns`/solve**), and antiparallel-safe `solve_aim_ik_3d`.
+- **2D Sprites (`sprite_anim.blood`):** `SpriteSheet`, `SpriteClip` (`Once`/`Loop`/`PingPong`), `SpriteAnimator`, `SpriteStateMachine`, and `step_sprite_animators` (`5/0` proved, **`7.9 ns`/animator**).
+- **Particles & Trails (`particles.blood`, `trails.blood`):** Fixed-capacity swap-remove `ParticleEmitter2D`/`3D` (`update` `9/0` proved) and ring-buffered `Trail2D` (`66/0`) + camera-facing `RibbonTrail3D` (`50/0`).
