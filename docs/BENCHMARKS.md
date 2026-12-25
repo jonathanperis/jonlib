@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M27**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M28B**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -52,15 +52,15 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **195,067 B** *(M27: **0 bytes added** vs. M26B)* | **0** | Strict backend: WebGPU `235`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **173,111 B** *(M27: **0 bytes added** vs. M26B; `-75.9%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `488`, WebGL2 `528`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **195,537 B** *(M28B: `+470 B` vs. M27 for deferred RT slot recycling & `draw_seq` ordering)* | **0** | Strict backend: WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **173,639 B** *(M28B: `+528 B` vs. M27; `-75.8%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `521`, WebGL2 `440`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
 - **M24B Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):** `1.142 ms/frame` (`2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 - **Unified M15 GPU-Pass Web Host (`pkg/jonlib_web/web/bridge.mjs`):** Dropped `-498` lines of duplicated `createNebulaWebGpuBackend` / `createNebulaWebGl2Backend` / `WGSL_NEB_3D` code; `nebula_drift_web` now runs on `GpuPassCanvas` + `export_m15_ext` with zero CPU `Framebuffer` radar PIP and working `Point`/`Repeat` Perlin canyon sampling on both WebGPU and WebGL2.
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M27 (**`21/21` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced in CI via `grep -q '0 checked'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M28B (**`21/21` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -80,13 +80,13 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.SpatialGrid2D.rebuild` | **`100.0%` loop-proved** | `58 proved, 0 checked` |
 | `jonlib.SpatialGrid2D.query_pairs` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
 | `jonlib.SpatialGrid2D.query_active_pairs` | **`100.0%` loop-proved** | `40 proved, 0 checked` |
-| `jonlib.SpatialGrid2D.query_aabb` | **`100.0%` loop-proved** | `18 proved, 0 checked` |
-| `jonlib.SpatialGrid2D.query_radius` | **`100.0%` loop-proved** | `18 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_aabb` | **`100.0%` loop-proved** *(M28A)* | `25 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_radius` | **`100.0%` loop-proved** *(M28A)* | `25 proved, 0 checked` |
 | `jonlib.step_sprite_animators` | **`100.0%` loop-proved** | `5 proved, 0 checked` |
-| `jonlib.TransformGraph3D.update_world_transforms` | **`100.0%` loop-proved** *(M27)* | `25 proved, 0 checked` |
-| `jonlib.FlowField2D.build_from_goals` | **`100.0%` loop-proved** *(M27)* | `117 proved, 0 checked` |
-| `jonlib.step_flock_2d` | **`100.0%` loop-proved** *(M27)* | `20 proved, 0 checked` |
-| `jonlib.physics2d_solve_joints` | **`100.0%` loop-proved** *(M27)* | `15 proved, 0 checked` |
+| `jonlib.TransformGraph3D.update_world_transforms` | **`100.0%` loop-proved** *(M28A)* | `27 proved, 0 checked` |
+| `jonlib.FlowField2D.build_from_goals` | **`100.0%` loop-proved** *(M28A)* | `122 proved, 0 checked` |
+| `jonlib.step_flock_2d` | **`100.0%` loop-proved** *(M28A)* | `22 proved, 0 checked` |
+| `jonlib.physics2d_solve_joints` | **`100.0%` loop-proved** *(M28A)* | `17 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 

@@ -391,3 +391,57 @@ test "M26B WebGpuRecorder recycles texture slots past 1024 and protects RT place
         assert jonlib.unload_render_texture(rec_rt)
     }
 }
+
+test "M28B WebGpuRecorder defers mid-frame RT slot recycling and orders interleaved 2D/PostFX sequences" {
+    provide { GpuPassCanvas(64u32, 48u32) } {
+        let rt = jonlib.load_render_texture(16u32, 16u32)
+        let rt_tex = jonlib.render_texture_color(rt)
+        // Interleave 2D -> PostFX -> 2D on main canvas and verify strictly ascending sequence bits (X04).
+        jonlib.draw_rectangle(0, 0, 8, 8, jonlib.RED)
+        jonlib.draw_postfx(jonlib.PostFxPass.passthrough(), rt_tex, jonlib.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), 0.0f32)
+        jonlib.draw_rectangle(8, 0, 8, 8, jonlib.BLUE)
+        // Unload RT while main canvas PostFX still samples it (X01); slot recycles after reset_frame().
+        assert jonlib.unload_render_texture(rt)
+
+        let v3: Vec<WebVertex3D> = Vec.filled(16u64, WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+        let i3: Vec<u32> = Vec.filled(16u64, 0u32)
+        let d3: Vec<WebDraw3DItem> = Vec.filled(4u64, WebDraw3DItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32 })
+        let u3: Vec<WebUniforms3D> = Vec.filled(2u64, WebUniforms3D {
+            mvp_x: [0.0f32; 4], mvp_y: [0.0f32; 4], mvp_z: [0.0f32; 4], mvp_w: [0.0f32; 4],
+            camera_pos: [0.0f32; 4], ambient: [0.0f32; 4], mat_albedo: [0.0f32; 4], mat_pbr: [0.0f32; 4], mat_emissive: [0.0f32; 4],
+            l0_pos_kind: [0.0f32; 4], l0_dir_range: [0.0f32; 4], l0_color_int: [0.0f32; 4], l0_cone: [0.0f32; 4],
+            l1_pos_kind: [0.0f32; 4], l1_dir_range: [0.0f32; 4], l1_color_int: [0.0f32; 4], l1_cone: [0.0f32; 4],
+            l2_pos_kind: [0.0f32; 4], l2_dir_range: [0.0f32; 4], l2_color_int: [0.0f32; 4], l2_cone: [0.0f32; 4],
+            l3_pos_kind: [0.0f32; 4], l3_dir_range: [0.0f32; 4], l3_color_int: [0.0f32; 4], l3_cone: [0.0f32; 4],
+        })
+        let v2: Vec<WebVertex2D> = Vec.filled(32u64, WebVertex2D { px: 0.0f32, py: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+        let i2: Vec<u32> = Vec.filled(32u64, 0u32)
+        let d2: Vec<WebDraw2DItem> = Vec.filled(8u64, WebDraw2DItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32 })
+        let td: Vec<WebTexUpload> = Vec.filled(4u64, WebTexUpload { slot: 0u32, width: 0u32, height: 0u32, byte_offset: 0u32 })
+        let tp: Vec<u8> = Vec.filled(64u64, 0u8)
+        let hdr = WebSceneHeader { v3_count: 0u32, i3_count: 0u32, d3_count: 0u32, u3_count: 0u32, v2_count: 0u32, i2_count: 0u32, d2_count: 0u32, tex_count: 0u32, tex_bytes: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, score: 0u32, shield_pct: 0u32, cam_mode: 0u32, dsp_preset: 0u32 }
+        let sd3: Vec<WebDraw3DExItem> = Vec.filled(4u64, WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+        let d3x: Vec<WebDraw3DExItem> = Vec.filled(4u64, WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+        let inst: Vec<WebInstance3D> = Vec.filled(4u64, WebInstance3D { model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], tint: [0.0f32; 4] })
+        let d2x: Vec<WebDraw2DExItem> = Vec.filled(8u64, WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32, sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+        let rtd: Vec<WebRtDesc> = Vec.filled(4u64, WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
+        let pfx: Vec<WebPostFxCmd> = Vec.filled(4u64, WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
+        let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
+        let skyu = WebSkyboxUniforms { inv_vp_x: [0.0f32; 4], inv_vp_y: [0.0f32; 4], inv_vp_z: [0.0f32; 4], inv_vp_w: [0.0f32; 4], cam_pos: [0.0f32; 4] }
+        let ehdr = WebM15ExtHeader { shadow_d3_count: 0u32, d3_ex_count: 0u32, inst_count: 0u32, d2_ex_count: 0u32, rt_count: 0u32, postfx_count: 0u32, has_skybox: 0u32, has_shadow: 0u32, shadow_map_size: 0u32, pad0: 0u32, pad1: 0u32, pad2: 0u32, pad3: 0u32, pad4: 0u32, pad5: 0u32, pad6: 0u32 }
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert ehdr.d2_ex_count == 2u32 && ehdr.postfx_count == 1u32
+        let s0 = d2x[0u64].flags >> 16u32
+        let sp = pfx[0u64].flags >> 16u32
+        let s1 = d2x[1u64].flags >> 16u32
+        assert s0 < sp && sp < s1
+        // Reset frame drains pending_free_tex_slots so the next RT reuses slot 1 (X01).
+        FrameControl.reset_frame()
+        let rt2 = jonlib.load_render_texture(16u32, 16u32)
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert ehdr.rt_count == 1u32 && rtd[0u64].tex_slot == 1u32
+        assert jonlib.unload_render_texture(rt2)
+    }
+}

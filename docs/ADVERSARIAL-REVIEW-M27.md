@@ -2,7 +2,7 @@
 
 Four-axis adversarial audit performed at `9d8fd3c` (**M27**) covering `scene.blood`, `nav.blood`, M27 `physics2d.blood` joints/`circle_cast`, and M26B native/web/CI changes (`653f26a`).
 
-**Totals:** `48` findings (`0` P0, `15` P1, `33` P2).
+**Totals:** `48/48` findings resolved (`0` P0, `15` P1, `33` P2; `37` fixed in M28A, `11` fixed in M28B).
 
 | ID | Sev | Area | Location | Summary | Status |
 |---|---|---|---|---|---|
@@ -43,14 +43,14 @@ Four-axis adversarial audit performed at `9d8fd3c` (**M27**) covering `scene.blo
 | P10 | P2 | Physics2D | `pkg/jonlib/physics2d.blood:937-938,966-967` | `physics2d_solve_joints` runs after contacts with no follow-up pass, pulling bodies into static walls | Fixed in M28A |
 | P11 | P2 | Physics2D | `pkg/jonlib/physics2d.blood:1299-1306` | Per-body `nv.is_finite()` accepts one spring impulse update while dropping the other on overflow | Fixed in M28A |
 | P12 | P2 | Physics2D | `pkg/jonlib/physics2d.blood:1096-1098` | `circle_cast` delegates negative `radius` to `raycast` instead of returning `RayHit2D.MISS` | Fixed in M28A |
-| X01 | P1 | Web | `pkg/jonlib_web/runtime_web.blood:538-568,832-867` | Mid-frame `unload_render_texture` leaks RT `tex_slot` permanently when still sampled on main canvas | Pending M28B |
-| X02 | P1 | Vulkan | `jonlib_linux.c:3165,3343,4344,4635,4900,4968`; `jonlib_android.c` | Six remaining Vulkan submit paths commit layouts/`pending_clear` before `vk_end_once`/submit succeeds | Pending M28B |
-| X03 | P1 | CI | `.github/workflows/ci.yml:80,186` | Unanchored `grep -q '0 checked'` matches `10 checked`/`20 checked`, silently passing proof regressions | Pending M28B |
-| X04 | P1 | Web | `pkg/jonlib_web/web/bridge.mjs:2725-2777,3254-3273` | Hardcoded `2D -> PostFX -> 3D -> PostFX -> 2D` reorders interleaved PostFX/2D draws vs `Headless.Software` | Pending M28B |
-| X05 | P1 | Vulkan | `jonlib_linux.c:4939-4943`; `jonlib_android.c:4982-4986` | `end_frame` returns `1` unconditionally on hard `vk_create_swapchain` errors (surface/device lost) | Pending M28B |
-| X06 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:651-662,731` | `onprocessorerror` and repeated `pushChunk` errors stop `AudioWorklet` without invoking `fallbackFn` | Pending M28B |
-| X07 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:3214-3259` | WebGL2/WebGPU RT pre-pass allows forward cross-RT sampling of prior-frame/uninit pixels | Pending M28B |
-| X08 | P2 | Vulkan | `jonlib_linux.c:4374`; `jonlib_android.c:4417` | `begin_frame` ignores `vk_resize_main_target` failure, leaving `vk_color_w/h` stale | Pending M28B |
-| X09 | P2 | Vulkan | `jonlib_linux.c:4450-4465`; `jonlib_android.c:4493-4508` | `shadow_begin` leaves dangling `vk_shadow_img` with `vk_shadow_fb == NULL` on framebuffer error | Pending M28B |
-| X10 | P2 | Metal | `jonlib_mac.m:1523,3683`; `jonlib_ios.m:1624,3857` | `encode_empty_clear` returns `void`; MSAA `window_readback` can resolve uninitialized `msaaColorTex` | Pending M28B |
-| X11 | P2 | CI | `.github/workflows/ci.yml:81-101,229-239` | Missing Linux `showcase --asan`, Windows `--prove`, and NDK full link note | Pending M28B |
+| X01 | P1 | Web | `pkg/jonlib_web/runtime_web.blood:538-568,832-867` | Mid-frame `unload_render_texture` leaks RT `tex_slot` permanently when still sampled on main canvas | Fixed in M28B |
+| X02 | P1 | Vulkan | `jonlib_linux.c:3165,3343,4344,4635,4900,4968`; `jonlib_android.c` | Six remaining Vulkan submit paths commit layouts/`pending_clear` before `vk_end_once`/submit succeeds | Fixed in M28B |
+| X03 | P1 | CI | `.github/workflows/ci.yml:80,186` | Unanchored `grep -q '0 checked'` matches `10 checked`/`20 checked`, silently passing proof regressions | Fixed in M28B |
+| X04 | P1 | Web | `pkg/jonlib_web/web/bridge.mjs:2725-2777,3254-3273` | Hardcoded `2D -> PostFX -> 3D -> PostFX -> 2D` reorders interleaved PostFX/2D draws vs `Headless.Software` | Fixed in M28B |
+| X05 | P1 | Vulkan | `jonlib_linux.c:4939-4943`; `jonlib_android.c:4982-4986` | `end_frame` returns `1` unconditionally on hard `vk_create_swapchain` errors (surface/device lost) | Fixed in M28B |
+| X06 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:651-662,731` | `onprocessorerror` and repeated `pushChunk` errors stop `AudioWorklet` without invoking `fallbackFn` | Fixed in M28B |
+| X07 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:3214-3259` | WebGL2/WebGPU RT pre-pass allows forward cross-RT sampling of prior-frame/uninit pixels | Fixed in M28B |
+| X08 | P2 | Vulkan | `jonlib_linux.c:4374`; `jonlib_android.c:4417` | `begin_frame` ignores `vk_resize_main_target` failure, leaving `vk_color_w/h` stale | Fixed in M28B |
+| X09 | P2 | Vulkan | `jonlib_linux.c:4450-4465`; `jonlib_android.c:4493-4508` | `shadow_begin` leaves dangling `vk_shadow_img` with `vk_shadow_fb == NULL` on framebuffer error | Fixed in M28B |
+| X10 | P2 | Metal | `jonlib_mac.m:1523,3683`; `jonlib_ios.m:1624,3857` | `encode_empty_clear` returns `void`; MSAA `window_readback` can resolve uninitialized `msaaColorTex` | Fixed in M28B |
+| X11 | P2 | CI | `.github/workflows/ci.yml:81-101,229-239` | Missing Linux `showcase --asan`, Windows `--prove`, and NDK full link note | Fixed in M28B |

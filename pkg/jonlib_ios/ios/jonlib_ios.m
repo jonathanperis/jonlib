@@ -1621,14 +1621,17 @@ static BOOL apply_scissor_rect(
     return YES;
 }
 
-static void encode_empty_clear(JonlibIosCtx *ctx) {
+static BOOL encode_empty_clear(JonlibIosCtx *ctx) {
     id<MTLTexture> target = active_target_texture(ctx);
     id<MTLTexture> depth = ensure_depth_texture(ctx, target);
     if (target == nil || depth == nil) {
-        return;
+        return NO;
     }
     if (ctx->currentCmdBuf == nil) {
         ctx->currentCmdBuf = [ctx->queue commandBuffer];
+    }
+    if (ctx->currentCmdBuf == nil) {
+        return NO;
     }
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
@@ -1640,8 +1643,12 @@ static void encode_empty_clear(JonlibIosCtx *ctx) {
     rp.depthAttachment.storeAction = MTLStoreActionStore;
     rp.depthAttachment.clearDepth = 1.0;
     id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+    if (enc == nil) {
+        return NO;
+    }
     [enc endEncoding];
     mark_active_cleared(ctx);
+    return YES;
 }
 
 uint64_t jonlib_ios_offscreen_create(uint32_t w, uint32_t h) {
@@ -3855,7 +3862,7 @@ int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
         size_t needed = rowBytes * (size_t)th;
         if (out_len < needed) return 0;
         if (active_pending_clear(ctx) || (ctx->rtDepth == 0 && !ctx->hasSubmitted)) {
-            encode_empty_clear(ctx);
+            if (!encode_empty_clear(ctx)) return 0;
         }
         if (ctx->currentCmdBuf == nil && (msaaResolveSrc != nil || (!ctx->offscreen && ctx->currentDrawable != nil))) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];

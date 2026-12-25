@@ -629,6 +629,9 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
   let consecutiveErrors = 0;
   const chunkFrames = 4096;
 
+  let fellBack = false;
+  let activeFallbackRate = 48000;
+  let activeCtxRef = null;
   function stop(isDispose = false) {
     epoch += 1;
     active = false;
@@ -639,9 +642,16 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       const old = node;
       node = null;
       old.port.onmessage = null;
+      old.onprocessorerror = null;
       try { old.port.postMessage({ type: "stop" }); } catch {}
       try { old.disconnect(); } catch {}
     }
+  }
+  function triggerFallback(rateHint) {
+    if (fellBack || disposed) return;
+    if (activeCtxRef && activeCtxRef.state === "closed") return;
+    fellBack = true;
+    fallbackFn(Math.round(rateHint || activeFallbackRate || 48000));
   }
 
   function pushChunk(sampleRate) {
@@ -651,13 +661,13 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       interleaved = renderInterleavedFn(chunkFrames, sampleRate);
     } catch {
       consecutiveErrors += 1;
-      if (consecutiveErrors >= 4) { stop(false); return; }
+      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return; }
       try { node.port.postMessage({ type: "nack" }); } catch {}
       return;
     }
     if (!interleaved || interleaved.length < chunkFrames * 2) {
       consecutiveErrors += 1;
-      if (consecutiveErrors >= 4) { stop(false); return; }
+      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return; }
       try { node.port.postMessage({ type: "nack" }); } catch {}
       return;
     }
@@ -696,24 +706,26 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       if (startPromise) return startPromise;
       const myEpoch = ++epoch;
       consecutiveErrors = 0;
+      fellBack = false;
       let run = null;
       run = (async () => {
         try {
           const ctx = getAudioCtx(sampleRate);
+          activeCtxRef = ctx;
           if (!ctx || ctx.state === "closed") return false;
           if ((ctx.state === "suspended" || ctx.state === "interrupted") && typeof ctx.resume === "function") {
             await ctx.resume();
           }
           if (myEpoch !== epoch || disposed || ctx.state === "closed") return false;
           if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") {
-            fallbackFn(Math.round(ctx.sampleRate || sampleRate));
+            triggerFallback(ctx.sampleRate || sampleRate);
             return false;
           }
           try {
             await ensureModule(ctx);
           } catch {
             if (myEpoch === epoch && !disposed && ctx.state !== "closed") {
-              fallbackFn(Math.round(ctx.sampleRate || sampleRate));
+              triggerFallback(ctx.sampleRate || sampleRate);
             }
             return false;
           }
@@ -728,9 +740,15 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
             try { created.disconnect(); } catch {}
             return false;
           }
-          created.onprocessorerror = () => stop(false);
-          node = created;
           activeRate = Math.round(ctx.sampleRate || sampleRate);
+          activeFallbackRate = activeRate;
+          created.onprocessorerror = () => {
+            if (myEpoch !== epoch || disposed) return;
+            const r = activeRate;
+            stop(false);
+            triggerFallback(r);
+          };
+          node = created;
           active = true;
           node.port.onmessage = (ev) => {
             if (ev.data && ev.data.type === "need" && active && !disposed) {
@@ -2533,8 +2551,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
           rtCache.set(rt.rtSlot, cached);
           invalidatePbr = true;
         }
-        rtMap.set(rt.rtSlot, { desc: rt, colorView: cached.colorView, depthView: cached.depthView });
-        if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.ent);
+        rtMap.set(rt.rtSlot, { desc: rt, colorView: cached.colorView, depthView: cached.depthView, ent: cached.ent });
         const b = (rt.rtSlot * M15_VP_STRIDE) / 4;
         vpStaging[b] = rt.width; vpStaging[b + 1] = rt.height;
       }
@@ -2704,24 +2721,63 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      const emitPfxList = (pass, pipes, rtSlot, overlayMode) => {
+      const emit2dAndPfx = (pass, pipes, rtSlot, vpW, vpH, overlayMode) => {
         const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
-        pass.setVertexBuffer(0, vbPfx);
-        for (let pi = 0; pi < pfxs.length; pi++) {
-          const pf = pfxs[pi];
-          if (pf.targetRt !== rtSlot) continue;
-          if (((pf.flags & 1) !== 0) !== overlayMode) continue;
-          const blendIdx = (pf.flags >>> 3) & 3;
-          const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
-          const ent = texMap.get(safeSrc) || whiteEnt;
-          pass.setPipeline(pipes.pPfx[blendIdx]);
-          pass.setBindGroup(0, pfxUBg, [pi * M15_PFX_STRIDE]);
-          pass.setBindGroup(1, ent.bgPfx);
-          pass.draw(6, 1, pi * 6, 0);
+        const vpOff = rtSlot * M15_VP_STRIDE;
+        let di = 0;
+        let pi = 0;
+        while (di < d2x.length || pi < pfxs.length) {
+          while (di < d2x.length) {
+            const it = d2x[di];
+            if (((it.flags >>> 8) & 255) === rtSlot && it.indexCount > 0 && inRange(it.firstIndex, it.indexCount, d.i2Count) &&
+                (overlayMode === null || ((it.flags & 1) !== 0) === overlayMode)) break;
+            di += 1;
+          }
+          while (pi < pfxs.length) {
+            const pf = pfxs[pi];
+            if (pf.targetRt === rtSlot && (((pf.flags & 1) !== 0) === overlayMode)) break;
+            pi += 1;
+          }
+          if (di >= d2x.length && pi >= pfxs.length) break;
+          const dSeq = di < d2x.length ? (d2x[di].flags >>> 16) : 0x100000;
+          const pSeq = pi < pfxs.length ? (pfxs[pi].flags >>> 16) : 0x100000;
+          if (dSeq <= pSeq) {
+            const item = d2x[di++];
+            const blendIdx = (item.flags >>> 3) & 3;
+            if ((item.flags & 32) !== 0) {
+              const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
+              if (sc.w <= 0 || sc.h <= 0) continue;
+              pass.setScissorRect(sc.x, sc.y, sc.w, sc.h);
+            } else {
+              pass.setScissorRect(0, 0, vpW, vpH);
+            }
+            const safeSlot = (selfTex !== 0 && item.texSlot === selfTex) ? 0 : item.texSlot;
+            const ent = texMap.get(safeSlot) || whiteEnt;
+            const lin = (item.flags & 2) !== 0;
+            const rep = (item.flags & 4) !== 0;
+            const bg = rep ? (lin ? ent.bg2LinRep : ent.bg2NearRep) : (lin ? ent.bg2Lin : ent.bg2Near);
+            pass.setVertexBuffer(0, vb2);
+            pass.setIndexBuffer(ib2, "uint32");
+            pass.setPipeline(pipes.p2[blendIdx]);
+            pass.setBindGroup(0, bg, [vpOff]);
+            pass.drawIndexed(item.indexCount, 1, item.firstIndex, 0, 0);
+          } else {
+            const pf = pfxs[pi];
+            const idx = pi++;
+            const blendIdx = (pf.flags >>> 3) & 3;
+            const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
+            const ent = texMap.get(safeSrc) || whiteEnt;
+            pass.setScissorRect(0, 0, vpW, vpH);
+            pass.setVertexBuffer(0, vbPfx);
+            pass.setPipeline(pipes.pPfx[blendIdx]);
+            pass.setBindGroup(0, pfxUBg, [idx * M15_PFX_STRIDE]);
+            pass.setBindGroup(1, ent.bgPfx);
+            pass.draw(6, 1, idx * 6, 0);
+          }
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes (pre-3D 2D+PostFX -> depth-attached 3D -> overlay PostFX+2D).
+      // 2. Offscreen GPU RenderTexture2D passes (pre-3D -> depth-attached 3D -> overlay); register texMap after each pass.
       const rtPipes = getPipesForFormat("rgba8unorm");
       for (const rt of rtds) {
         const entry = rtMap.get(rt.rtSlot);
@@ -2729,8 +2785,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         const rp2 = enc.beginRenderPass({
           colorAttachments: [{ view: entry.colorView, clearValue: unpackClear(rt.clearRgba), loadOp: "clear", storeOp: "store" }],
         });
-        emit2dList(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
-        emitPfxList(rp2, rtPipes, rt.rtSlot, false);
+        emit2dAndPfx(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
         rp2.end();
         if (d3x.some((item) => item.targetRt === rt.rtSlot)) {
           const rp3 = enc.beginRenderPass({
@@ -2746,20 +2801,19 @@ async function createM15WebGpuBackend(canvas, width, height) {
           const rpp = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
           });
-          if (hasRtPfx) emitPfxList(rpp, rtPipes, rt.rtSlot, true);
-          if (hasRtOverlay2d) emit2dList(rpp, rtPipes, rt.rtSlot, rt.width, rt.height, true);
+          emit2dAndPfx(rpp, rtPipes, rt.rtSlot, rt.width, rt.height, true);
           rpp.end();
         }
+        if (rt.texSlot !== 0) texMap.set(rt.texSlot, entry.ent);
       }
 
-      // 3. Main canvas pass (clear + bg 2D+PostFX -> depth-attached 3D + skybox -> overlay PostFX+2D HUD).
+      // 3. Main canvas pass (clear + bg 2D/PostFX -> depth-attached 3D + skybox -> overlay 2D/PostFX HUD).
       const mainPipes = getPipesForFormat(format);
       const targetView = ctx.getCurrentTexture().createView();
       const passMainBg = enc.beginRenderPass({
         colorAttachments: [{ view: targetView, clearValue: unpackClear(d.clearRgba), loadOp: "clear", storeOp: "store" }],
       });
-      emit2dList(passMainBg, mainPipes, 0, width, height, false);
-      emitPfxList(passMainBg, mainPipes, 0, false);
+      emit2dAndPfx(passMainBg, mainPipes, 0, width, height, false);
       passMainBg.end();
 
       const passMain3d = enc.beginRenderPass({
@@ -2772,8 +2826,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
       const passMainHud = enc.beginRenderPass({
         colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }],
       });
-      emitPfxList(passMainHud, mainPipes, 0, true);
-      emit2dList(passMainHud, mainPipes, 0, width, height, true);
+      emit2dAndPfx(passMainHud, mainPipes, 0, width, height, true);
       passMainHud.end();
 
       device.queue.submit([enc.finish()]);
@@ -3181,36 +3234,82 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindSampler(4, null);
       };
 
-      const emitPfx = (rtSlot, vpW, vpH, flipY, overlayMode) => {
+      const emit2dAndPfxGl = (rtSlot, vpW, vpH, flipY, overlayMode) => {
         const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
-        gl.useProgram(progPfx);
-        gl.uniform1f(locs.pfxFlip, flipY);
-        gl.uniform1i(locs.pfxSrc, 0);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindVertexArray(vaoPfx);
-        for (let pi = 0; pi < pfxs.length; pi++) {
-          const pf = pfxs[pi];
-          if (pf.targetRt !== rtSlot) continue;
-          if (((pf.flags & 1) !== 0) !== overlayMode) continue;
-          setGlBlend((pf.flags >>> 3) & 3);
-          const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
-          const t = texMap.get(safeSrc) || whiteTex;
-          gl.bindTexture(gl.TEXTURE_2D, t);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          gl.uniform4f(locs.pfxVp, vpW, vpH, pf.dstW, pf.dstH);
-          gl.uniform4f(locs.pfxMeta, pf.kind, pf.timeSec, 0, 0);
-          gl.uniform4f(locs.pfxP, pf.p0, pf.p1, pf.p2, pf.p3);
-          gl.uniform4f(locs.pfxTint, pf.tintR, pf.tintG, pf.tintB, 1);
-          gl.drawArrays(gl.TRIANGLES, pi * 6, 6);
+        let di = 0;
+        let pi = 0;
+        while (di < d2x.length || pi < pfxs.length) {
+          while (di < d2x.length) {
+            const it = d2x[di];
+            if (((it.flags >>> 8) & 255) === rtSlot && it.indexCount > 0 && inRange(it.firstIndex, it.indexCount, d.i2Count) &&
+                (overlayMode === null || ((it.flags & 1) !== 0) === overlayMode)) break;
+            di += 1;
+          }
+          while (pi < pfxs.length) {
+            const pf = pfxs[pi];
+            if (pf.targetRt === rtSlot && (((pf.flags & 1) !== 0) === overlayMode)) break;
+            pi += 1;
+          }
+          if (di >= d2x.length && pi >= pfxs.length) break;
+          const dSeq = di < d2x.length ? (d2x[di].flags >>> 16) : 0x100000;
+          const pSeq = pi < pfxs.length ? (pfxs[pi].flags >>> 16) : 0x100000;
+          if (dSeq <= pSeq) {
+            const item = d2x[di++];
+            setGlBlend((item.flags >>> 3) & 3);
+            if ((item.flags & 32) !== 0) {
+              const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
+              if (sc.w <= 0 || sc.h <= 0) continue;
+              gl.enable(gl.SCISSOR_TEST);
+              gl.scissor(sc.x, flipY < 0 ? sc.y : (vpH - sc.y - sc.h), sc.w, sc.h);
+            } else {
+              gl.disable(gl.SCISSOR_TEST);
+            }
+            gl.useProgram(prog2);
+            gl.uniform2f(locs.p2Vp, vpW, vpH);
+            gl.uniform1f(locs.p2Flip, flipY);
+            gl.uniform1i(locs.p2Tex, 0);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindVertexArray(vao2);
+            const safeSlot = (selfTex !== 0 && item.texSlot === selfTex) ? 0 : item.texSlot;
+            const t = texMap.get(safeSlot) || whiteTex;
+            const f = (item.flags & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+            const wm = (item.flags & 4) !== 0 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wm);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wm);
+            gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
+            gl.disable(gl.SCISSOR_TEST);
+          } else {
+            const pf = pfxs[pi];
+            const idx = pi++;
+            gl.disable(gl.SCISSOR_TEST);
+            gl.useProgram(progPfx);
+            gl.uniform1f(locs.pfxFlip, flipY);
+            gl.uniform1i(locs.pfxSrc, 0);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindVertexArray(vaoPfx);
+            setGlBlend((pf.flags >>> 3) & 3);
+            const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
+            const t = texMap.get(safeSrc) || whiteTex;
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.uniform4f(locs.pfxVp, vpW, vpH, pf.dstW, pf.dstH);
+            gl.uniform4f(locs.pfxMeta, pf.kind, pf.timeSec, 0, 0);
+            gl.uniform4f(locs.pfxP, pf.p0, pf.p1, pf.p2, pf.p3);
+            gl.uniform4f(locs.pfxTint, pf.tintR, pf.tintG, pf.tintB, 1);
+            gl.drawArrays(gl.TRIANGLES, idx * 6, 6);
+          }
         }
       };
 
-      // 2. Pre-populate all RT FBOs & texMap entries before rendering (matching WebGPU for cross-RT sampling).
+      // 2. Allocate RT FBOs & evict stale RTs; publish each RT to texMap only after rendering it (X07).
       const seenRtSlots = new Set();
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
@@ -3229,7 +3328,6 @@ function createM15WebGl2Backend(canvas, width, height) {
           cached = { colorTex, depthRb, fbo, w: rt.width, h: rt.height };
           rtCache.set(rt.rtSlot, cached);
         }
-        if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.colorTex);
       }
       for (const [rtSlot, cached] of rtCache.entries()) {
         if (!seenRtSlots.has(rtSlot)) {
@@ -3251,12 +3349,11 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.disable(gl.SCISSOR_TEST);
         gl.clearColor(rc.r, rc.g, rc.b, rc.a);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, false);
-        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0, false);
+        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, false);
         emit3d(rt.rtSlot, -1.0, false);
-        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0, true);
-        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, true);
+        emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, true);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.colorTex);
       }
 
       // 3. Main canvas pass.
@@ -3265,11 +3362,9 @@ function createM15WebGl2Backend(canvas, width, height) {
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(mc.r, mc.g, mc.b, mc.a);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      emit2d(0, width, height, 1.0, false);
-      emitPfx(0, width, height, 1.0, false);
+      emit2dAndPfxGl(0, width, height, 1.0, false);
       emit3d(0, 1.0, ex.hasSkybox === 1);
-      emitPfx(0, width, height, 1.0, true);
-      emit2d(0, width, height, 1.0, true);
+      emit2dAndPfxGl(0, width, height, 1.0, true);
       gl.bindVertexArray(null);
       return { d, ex };
   };
