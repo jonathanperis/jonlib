@@ -16,7 +16,7 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
   - `Ogg Vorbis I` streaming decoder with Floor 1, Residue 0/1/2, FFT IMDCT (`ogg_vorbis.blood`)
   - `MPEG-1/2/2.5 Layer III` MP3 decoder with bit reservoir & ID3 skipping (`mp3.blood`)
 - **Arcade SFX (`sfx.blood`):** Deterministic 8-preset synthesizer (`Laser`, `Jump`, `Coin`, `Explosion`, `Powerup`, `Hit`, `Blip`, `Alarm`) with ADSR, pitch sweep, vibrato, and xorshift64* noise.
-- **Handles:** Generational `SoundId` and `MusicId` (`MusicStream` streaming playback) inside `SoundSlotMap`.
+- **Handles:** Generational `SoundId` and `MusicId` (backed by `Mixer.music: Vec<MusicSlot>`) inside `SoundSlotMap`.
 
 ## 3D Spatial Audio & Master DSP (`spatial_audio.blood`, `audio.blood`)
 
@@ -34,7 +34,7 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
 - Mouse (position, delta, buttons, wheel, hide/lock)
 - Gamepads (`GameController` macOS/iOS, `evdev` Linux, `XInput` Windows, Gamepad API Web)
 - Multi-touch up to `MAX_TOUCH_POINTS` (10) across all 7 backends
-- Pure-Blood `GestureDetector` emitting `Tap`, `DoubleTap`, `Hold`, `Drag`, `Swipe`, `Pinch`, and `PinchZoom`
+- Pure-Blood `GestureDetector` emitting `Tap`, `DoubleTap`, `Hold`, `Drag`, `SwipeRight`, `SwipeLeft`, `SwipeUp`, `SwipeDown`, `PinchIn`, and `PinchOut`
 
 ## Deterministic Binary Replays (`replay.blood`)
 

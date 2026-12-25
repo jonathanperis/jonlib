@@ -10,17 +10,17 @@ All rendering primitives live in `pkg/fletch` and produce identical command stre
 ## Immediate-Mode 2D (`batch.blood`, `shapes.blood`, `textures.blood`)
 
 - **Zero-alloc batcher:** Packs `@repr(C)` 20-byte `Vertex2D` quads/triangles + index stream and `DrawCmd` headers. On macOS Metal, the zero-mutex 3-slot ring staging fast path pushes **250,000 bunnies (1M vertices/frame) in `9.93 ms` (`100 fps`)**.
-- **Primitives & collisions:** Rectangles (rounded/outlined), circles/rings/sectors, polygons, Bezier curves, gradients, ellipses, 9-slice `NPatch`, and 2D collision checks.
+- **Primitives & collisions:** Rectangles (rounded/outlined), circles/rings/sectors, polygons, Bezier curves, gradients, ellipses, 9-slice `NPatchInfo`, and 2D collision checks.
 - **Camera2D:** `get_screen_to_world_2d` / `get_world_to_screen_2d` applied consistently across batcher and software rasterizer.
-- **Textures:** Generational `TextureId` slotmap with `update_texture`, `update_texture_rec`, `TextureFilter` (incl. `Trilinear` + automatic mip regen across all 6 GPU backends), `TextureWrap`, and `pkg/noise` procedural generators.
-- **Render targets:** Nested offscreen `RenderTextureId` targets (incl. `4×` MSAA with `2×2` supersampled software resolve), `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `ScissorMode`.
+- **Textures:** Generational `TextureId` slotmap with `update_texture`, `update_texture_rec`, `TextureFilter` (incl. `Trilinear` + automatic mip regen on the 5 native GPU backends and CPU software backend), `TextureWrap`, and `pkg/noise` procedural generators.
+- **Render targets:** Nested offscreen `RenderTextureId` targets (incl. `4×` MSAA on the 5 native GPU backends, with `2×2` supersampled software resolve in `Headless.Software`), `BlendMode` (`Alpha`, `Additive`, `Multiply`, `Premultiplied`), and pixel-space `begin_scissor_mode`/`end_scissor_mode`.
 
 ## Focused 3D & PBR (`render3d.blood`, `camera.blood`, `frustum.blood`)
 
 - **Camera3D & `camera.blood`:** Right-handed ZO `[0,1]` projections, `Free`/`Orbital`/`FirstPerson`/`ThirdPerson` modes with gimbal clamp, and screen-to-world ray picking.
 - **4-light `LightRig` & OpenPBR:** `Directional`, `Point`, and `Spot` lights paired with `Material3D` (mapped from `pkg/materials.MatSpec`) and optional `PbrMaterialMaps` (`normal_map`, `metallic_roughness_map`, `emissive_map`) using cotangent TBN and dedicated per-map samplers on every hardware backend.
 - **Shadows, IBL & Instancing:** 3×3 PCF directional shadow maps (`begin_shadow_pass_3d`/`end_shadow_pass_3d`), trig-free procedural `Skybox3D` + hemisphere/reflection IBL, and 80B `Instance3D` hardware instancing (`draw_mesh_instanced_3d`).
-- **Frustum culling:** ZO `[0,1]` Gribb-Hartmann `Frustum3D` with `cull_boxes` (`5/0` proved, `0.070 ms` per 10,000 AABBs).
+- **Frustum culling:** ZO `[0,1]` Gribb-Hartmann `Frustum3D` with `fletch.cull_boxes` (`5/0` proved, `0.070 ms` per 10,000 AABBs).
 
 ## WGSL Shaders & Post-FX (`shader_bridge.blood`, `shader_cpu.blood`, `shader_transpile.blood`, `postfx.blood`)
 

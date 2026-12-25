@@ -8,7 +8,7 @@ Native 2D/3D game and graphics engine written in **Blood `0.0.22`** *(originally
 - **PATH:** Always run `export PATH="$HOME/.blood/bin:$PATH"` before invoking `blood`.
 - **Blood mastery skill:** Read `~/.agents/skills/blood-lang/SKILL.md` (and relevant `references/*.md`) before writing non-trivial Blood code.
 - **Design docs:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
-- **Canonical docs site:** [site/](site/) (`https://jonathanperis.github.io/fletch/`, deployed by `.github/workflows/pages.yml`) is the source of truth for external framework docs, live Wasm32 demos, benchmarks, and proved kernels — keep `site/src/data/fletch.ts` and `site/src/content/docs/` synced on milestones.
+- **Canonical docs site:** [site/](site/) (`https://jonathanperis.dev/fletch/`, deployed by `.github/workflows/pages.yml`) is the source of truth for external framework docs, live Wasm32 demos, benchmarks, and proved kernels — keep `site/src/data/fletch.ts` and `site/src/content/docs/` synced on milestones.
 - **Live API lookup:** Never guess `v0.0.x` signatures from `dev` docs. Run `blood map --sig 'math.*'` / `blood show --docs <sym>` inside the workspace.
 
 ## Workflow

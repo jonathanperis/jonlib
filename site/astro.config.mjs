@@ -1,7 +1,7 @@
 import { defineConfig } from 'astro/config';
 
 export default defineConfig({
-  site: 'https://jonathanperis.github.io',
+  site: 'https://jonathanperis.dev',
   base: '/fletch',
   trailingSlash: 'always',
   markdown: {

@@ -11,12 +11,12 @@ import {
 import { withBase } from '../lib/url';
 
 const proofCategories = ['All', 'Physics', 'Rendering & Anim', 'World & Nav', 'Cloth & Spatial'] as const;
-const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood test --skip-tag display';
+const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood pkg fetch && blood test --skip-tag display';
 ---
 
 <BaseLayout
   title="Fletch — Pure-core 2D/3D game engine for Blood"
-  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 40 statically loop-proved kernels."
+  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 41 statically loop-proved kernels."
   activeNav="home"
 >
   <main class="bs-wide-main">
@@ -103,7 +103,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
           2D broadphase, bit-for-bit 3D SAP parity (<code>55,648/55,648</code>), and
           <span class="stamp">508.5×</span> realtime 8×3D+QOA audio mixing.
         </p>
-        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 32 workloads &amp; commands →</a>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 36 workloads (32 sections) →</a>
       </div>
 
       <div class="bs-body" data-bench-root>
@@ -112,6 +112,9 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
             <button
               type="button"
               role="tab"
+              id={`bench-tab-${tab.id}`}
+              aria-controls={`bench-panel-${tab.id}`}
+              tabindex={idx === 0 ? 0 : -1}
               class="bs-tab"
               data-bench-tab={tab.id}
               aria-selected={idx === 0 ? 'true' : 'false'}
@@ -122,7 +125,14 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
         </div>
 
         {BENCH_TABS.map((tab, idx) => (
-          <div class="bench-panel" data-bench-panel={tab.id} hidden={idx !== 0}>
+          <div
+            class="bench-panel"
+            id={`bench-panel-${tab.id}`}
+            role="tabpanel"
+            aria-labelledby={`bench-tab-${tab.id}`}
+            data-bench-panel={tab.id}
+            hidden={idx !== 0}
+          >
             <div class="bench-head">
               <span>{tab.leftHead}</span>
               <span class="col-bar">relative</span>
@@ -210,16 +220,28 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
             <span class="source-note">// immediate-mode batcher</span>
           </div>
           <div class="source-row">
+            <span class="source-text">        fletch.draw_texture(tex, 88, 36, fletch.WHITE)</span>
+            <span class="source-note">// draw generational handle</span>
+          </div>
+          <div class="source-row">
             <span class="source-text">        fletch.draw_text(<span class="str">"FLETCH M43"</span>, 8, 6, 8, fletch.RAYWHITE)</span>
             <span class="source-note">// embedded 8×8 font</span>
           </div>
           <div class="source-row">
-            <span class="source-text">        (fletch.Headless.snapshot_image(), fletch.Headless.checksum())</span>
-            <span class="source-note">// FNV-1a deterministic PNG</span>
+            <span class="source-text">        fletch.Headless.checksum()</span>
+            <span class="source-note">// FNV-1a deterministic hash</span>
           </div>
           <div class="source-row">
             <span class="source-text">    {'}'}</span>
             <span class="source-note">// LIFO resource teardown</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">    <span class="kw">try</span> {'{ std.sys.Stdio.write_out('}<span class="str">"fnv1a=${'{result}'}\n"</span>{')? }'}</span>
+            <span class="source-note">// explicit fallible tail call</span>
+          </div>
+          <div class="source-row">
+            <span class="source-text">    <span class="kw">catch</span> {'{ std.sys.IoError { .. } => return 1u8 }'}</span>
+            <span class="source-note"></span>
           </div>
           <div class="source-row">
             <span class="source-text">    0u8</span>
@@ -239,7 +261,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
         <h2>Statically proved</h2>
         <p>
           Blood checks integer and bounds arithmetic by default even in release mode. All
-          <strong>40 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
+          <strong>41 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
           with <span class="stamp">0 checked</span> — enforced in Linux, macOS, and Windows CI.
         </p>
         <p>
@@ -255,6 +277,9 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
             <button
               type="button"
               role="tab"
+              id={`proof-tab-${cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+              aria-controls="proof-panel"
+              tabindex={idx === 0 ? 0 : -1}
               class="bs-tab"
               data-proof-filter={cat}
               aria-selected={idx === 0 ? 'true' : 'false'}
@@ -266,7 +291,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
           ))}
         </div>
 
-        <div class="proof-grid">
+        <div class="proof-grid" id="proof-panel" role="tabpanel" aria-labelledby="proof-tab-all" data-proof-panel>
           {PROVED_KERNELS.map((k) => (
             <div class="proof-item" data-proof-cat={k.category}>
               <span class="proof-fn" title={k.note}>{k.fn}</span>
@@ -362,30 +387,55 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
       });
     });
 
+    const wireTabKeyboard = (tabs: HTMLButtonElement[], activate: (tab: HTMLButtonElement, focus: boolean) => void) => {
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => activate(tab, false));
+        tab.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabs.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            activate(tabs[nextIdx], true);
+          }
+        });
+      });
+    };
+
     // Benchmark tabs
     document.querySelectorAll<HTMLElement>('[data-bench-root]').forEach((root) => {
-      const tabs = root.querySelectorAll<HTMLButtonElement>('[data-bench-tab]');
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-bench-tab]'));
       const panels = root.querySelectorAll<HTMLElement>('[data-bench-panel]');
-      tabs.forEach((tab) => {
-        tab.addEventListener('click', () => {
-          const target = tab.dataset.benchTab;
-          tabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
-          panels.forEach((p) => { p.hidden = p.dataset.benchPanel !== target; });
+      wireTabKeyboard(tabs, (tab, focus) => {
+        const target = tab.dataset.benchTab;
+        tabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
         });
+        panels.forEach((p) => { p.hidden = p.dataset.benchPanel !== target; });
       });
     });
 
     // Proof category filter
     document.querySelectorAll<HTMLElement>('[data-proof-root]').forEach((root) => {
-      const tabs = root.querySelectorAll<HTMLButtonElement>('[data-proof-filter]');
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-proof-filter]'));
+      const panel = root.querySelector<HTMLElement>('[data-proof-panel]');
       const items = root.querySelectorAll<HTMLElement>('[data-proof-cat]');
-      tabs.forEach((tab) => {
-        tab.addEventListener('click', () => {
-          const cat = tab.dataset.proofFilter;
-          tabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
-          items.forEach((el) => {
-            el.hidden = cat !== 'All' && el.dataset.proofCat !== cat;
-          });
+      wireTabKeyboard(tabs, (tab, focus) => {
+        const cat = tab.dataset.proofFilter;
+        tabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
+        });
+        if (panel && tab.id) panel.setAttribute('aria-labelledby', tab.id);
+        items.forEach((el) => {
+          el.hidden = cat !== 'All' && el.dataset.proofCat !== cat;
         });
       });
     });

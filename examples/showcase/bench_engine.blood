@@ -868,17 +868,18 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let nav_f = fletch.NavFilter3D.default()
     let nav_ext = math.Vec3.new(2.5f32, 6.0f32, 2.5f32)
     let nav_wp: Vec<math.Vec3> = Vec.with_capacity(256u64)
+    let nav_sink: f64 = 0.0
     for wi in 0..8u64 {
         let off = (wi.to_f32() - 3.5f32) * 2.0f32
-        let _ = nav_q.find_path_into(nav, math.Vec3.new(-12.5f32, 0.0f32, off), math.Vec3.new(12.5f32, 0.0f32, -off), nav_ext, nav_f, mut nav_wp)
+        let wres = nav_q.find_path_into(nav, math.Vec3.new(-12.5f32, 0.0f32, off), math.Vec3.new(12.5f32, 0.0f32, -off), nav_ext, nav_f, mut nav_wp)
+        nav_sink = nav_sink + wres.total_cost.to_f64() * 0.0001
     }
     let nav_reached = 0u64
     let nav_wp_sum = 0u64
-    let nav_sink: f64 = 0.0
     let t_nav0 = std.perf.now_ns()
     for qi in 0..200u64 {
         let sz = (qi % 25u64).to_f32() - 12.0f32
-        let gz = ((qi * 7u64) % 25u64).to_f32() - 12.0f32
+        let gz = ((qi * 7u64 + (qi / 25u64) * 3u64) % 25u64).to_f32() - 12.0f32
         let res = nav_q.find_path_into(
             nav,
             math.Vec3.new(-13.0f32, 0.0f32, sz),
@@ -889,9 +890,13 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         )
         if res.reached { nav_reached = nav_reached + 1u64 }
         nav_wp_sum = nav_wp_sum + res.waypoint_count.to_u64()
+        nav_sink = nav_sink + res.total_cost.to_f64()
         if nav_wp.len() > 0u64 {
-            let mid = nav_wp[nav_wp.len() / 2u64]
-            nav_sink = nav_sink + std.f64.abs(mid.x.to_f64()) + std.f64.abs(mid.y.to_f64()) + std.f64.abs(mid.z.to_f64())
+            let p0 = nav_wp[0u64]
+            let plast = nav_wp[nav_wp.len() - 1u64]
+            nav_sink = nav_sink
+                + std.f64.abs(p0.x.to_f64()) + std.f64.abs(p0.y.to_f64()) + std.f64.abs(p0.z.to_f64())
+                + std.f64.abs(plast.x.to_f64()) + std.f64.abs(plast.y.to_f64()) + std.f64.abs(plast.z.to_f64())
         }
     }
     let t_nav1 = std.perf.now_ns()
@@ -919,18 +924,26 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         vertices: Vec.with_capacity(512u64),
         indices: Vec.with_capacity(2700u64),
     }
+    let cloth_sink: f64 = 0.0
     for _wi in 0..8u64 {
         cloth.step(1.0f32 / 60.0f32, cloth_cfg, cloth_cols)
         cloth.build_mesh_into(fletch.WHITE, true, mut cloth_mesh)
+        if cloth_mesh.vertices.len() > 0u64 && cloth_mesh.indices.len() > 0u64 {
+            cloth_sink = cloth_sink + cloth_mesh.vertices[0u64].pos.y.to_f64() * 0.0001 + cloth_mesh.indices[0u64].to_f64() * 0.0001
+        }
     }
-    let cloth_sink: f64 = 0.0
     let t_cl0 = std.perf.now_ns()
     for ci in 0..100u64 {
         cloth.step(1.0f32 / 60.0f32, cloth_cfg, cloth_cols)
         cloth.build_mesh_into(fletch.WHITE, true, mut cloth_mesh)
         if cloth_mesh.vertices.len() > 0u64 {
             let v = cloth_mesh.vertices[(ci * 17u64) % cloth_mesh.vertices.len()]
-            cloth_sink = cloth_sink + (v.pos.x + v.pos.y + v.pos.z + v.normal.z).to_f64()
+            cloth_sink = cloth_sink
+                + std.f64.abs(v.pos.x.to_f64()) + std.f64.abs(v.pos.y.to_f64()) + std.f64.abs(v.pos.z.to_f64())
+                + std.f64.abs(v.normal.x.to_f64()) + std.f64.abs(v.normal.y.to_f64()) + std.f64.abs(v.normal.z.to_f64())
+        }
+        if cloth_mesh.indices.len() > 0u64 {
+            cloth_sink = cloth_sink + cloth_mesh.indices[(ci * 31u64) % cloth_mesh.indices.len()].to_f64() * 0.001
         }
     }
     let t_cl1 = std.perf.now_ns()
@@ -1011,7 +1024,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  qem_lod_2304_to_50_25=${lod_ms}ms tris=${lod_tris50}/${lod_tris25} sink=${(lod_sink * 100.0).to_i32()}\n")?
         std.sys.Stdio.write_out("  ragdoll_8x10_100=${rag_ms}ms joints=${rag_w.joint_count()} contacts=${rag_contacts} sink=${rag_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  nav3d_terrain_32x32_200=${nav_ms}ms polys=${nav.poly_count()} reached=${nav_reached}/200 wp_sum=${nav_wp_sum} sink=${nav_sink.to_i32()}\n")?
-        std.sys.Stdio.write_out("  cloth3d_16x16_100=${cloth_ms}ms particles=${cloth.particle_count()} constraints=${cloth.constraint_count()} verts=${cloth_mesh.vertices.len()} sink=${cloth_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  cloth3d_16x16_100=${cloth_ms}ms particles=${cloth.particle_count()} constraints=${cloth.constraint_count()} verts=${cloth_mesh.vertices.len()} tris=${cloth_mesh.indices.len() / 3u64} sink=${cloth_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

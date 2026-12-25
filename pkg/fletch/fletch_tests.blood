@@ -6929,6 +6929,17 @@ priv fn cloth3d_step_and_mesh_zero_alloc(
     c.build_mesh_into(WHITE, true, mut out)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn cloth3d_step_terrain_zero_alloc(
+    mut c: Cloth3D,
+    dt: f32,
+    cfg: ClothConfig3D,
+    colliders: [ClothCollider3D],
+    terrain: view TerrainField,
+) {
+    c.step_with_terrain(dt, cfg, colliders, terrain)
+}
+
 test "M43 NavMesh3D build, A*+funnel pathfinding, zero-alloc query, raycast, and surface slide" {
     // 1. Flat terrain with a central obstacle wall splitting direct LOS while leaving a gap.
     let tf = TerrainField.flat(17u32, 17u32, 1.0f32, math.Vec3.new(-8.0f32, 0.0f32, -8.0f32), 0.0f32)
@@ -7007,7 +7018,96 @@ test "M43 NavMesh3D build, A*+funnel pathfinding, zero-alloc query, raycast, and
     block_f.include_mask = 4294967295u32 ^ (1u32 << 1u32)
     let blk = q.find_path_into(nav, math.Vec3.new(-5.5f32, 0.0f32, -5.0f32), math.Vec3.new(5.5f32, 0.0f32, -5.0f32), ext, block_f, mut wp)
     assert blk.reached
-    for i in 0..wp.len() { assert wp[i].is_finite() }
+    let blk_avoided = true
+    for i in 0..wp.len() {
+        assert wp[i].is_finite()
+        if i + 1u64 < wp.len() {
+            let mid = wp[i].lerp(wp[i + 1u64], 0.5f32)
+            for pi in 0..nav.poly_count() {
+                if nav.poly(pi.to_u32()) is .Some(pl) {
+                    if pl.area == 1u8
+                        && mid.x > pl.aabb_min.x + 0.05f32 && mid.x < pl.aabb_max.x - 0.05f32
+                        && mid.z > pl.aabb_min.z + 0.05f32 && mid.z < pl.aabb_max.z - 0.05f32
+                    {
+                        blk_avoided = false
+                    }
+                }
+            }
+        }
+    }
+    assert blk_avoided
+
+    // 4b. Partial path in sealed corridor moves toward the wall boundary (not backward to center),
+    //     same-poly query returns 2 points, undersized NavQuery3D returns empty, negative extents -> None.
+    let sealed_obs: [math.Aabb; 1] = [
+        math.Aabb.new(math.Vec3.new(-0.5f32, -2.0f32, -9.0f32), math.Vec3.new(0.5f32, 2.0f32, 9.0f32)),
+    ]
+    let sealed_nav = NavMesh3D.from_terrain_with_obstacles(tf, 45.0f32, 1u32, sealed_obs)
+    let sealed_q = NavQuery3D.new(sealed_nav.poly_count())
+    let p_res = sealed_q.find_path_into(sealed_nav, math.Vec3.new(-3.0f32, 0.0f32, 0.0f32), math.Vec3.new(5.0f32, 0.0f32, 0.0f32), ext, filter, mut wp)
+    assert !p_res.reached && p_res.partial && wp.len() >= 1u64
+    assert wp[wp.len() - 1u64].x > -2.5f32 && wp[wp.len() - 1u64].x < 0.0f32
+    let same_res = q.find_path_into(nav, math.Vec3.new(-5.5f32, 0.0f32, 5.5f32), math.Vec3.new(-5.4f32, 0.0f32, 5.6f32), ext, filter, mut wp)
+    assert same_res.reached && !same_res.partial && same_res.waypoint_count == 2u32
+    let tiny_q = NavQuery3D.new(1u64)
+    let tiny_res = tiny_q.find_path_into(nav, math.Vec3.new(-5.5f32, 0.0f32, -5.0f32), math.Vec3.new(5.5f32, 0.0f32, -5.0f32), ext, filter, mut wp)
+    assert !tiny_res.reached && !tiny_res.partial && tiny_res.waypoint_count == 0u32 && wp.len() == 0u64
+    assert nav.find_nearest_poly(math.Vec3.ZERO, math.Vec3.new(-1.0f32, 1.0f32, 1.0f32), filter) is .None
+
+    // 4c. Sloped terrain Y elevation, 3D hill ridge preservation (N06), and step_cells=2 obstacle capture (N12).
+    let ridge_hs: Vec<f32> = Vec.with_capacity(17u64 * 17u64)
+    for rz in 0..17u64 {
+        for rx in 0..17u64 {
+            let fx = rx.to_f32() - 8.0f32
+            let y = std.f32.exp(-(fx * fx) * 0.25f32) * 1.4f32
+            ridge_hs.push(y)
+        }
+    }
+    let ridge_tf = TerrainField.new(17u32, 17u32, 1.0f32, math.Vec3.new(-8.0f32, 0.0f32, -8.0f32), ridge_hs)
+    let ridge_nav = NavMesh3D.from_terrain(ridge_tf, 55.0f32, 1u32)
+    let ridge_q = NavQuery3D.new(ridge_nav.poly_count())
+    let r_ext = math.Vec3.new(2.0f32, 4.0f32, 2.0f32)
+    let ridge_res = ridge_q.find_path_into(ridge_nav, math.Vec3.new(-6.0f32, 0.0f32, 0.0f32), math.Vec3.new(6.0f32, 1.0f32, 0.0f32), r_ext, filter, mut wp)
+    assert ridge_res.reached && wp.len() >= 3u64
+    let peak_y = -10.0f32
+    for i in 0..wp.len() {
+        if wp[i].y > peak_y { peak_y = wp[i].y }
+    }
+    assert peak_y > 1.0f32
+    let step2_obs: [math.Aabb; 1] = [
+        math.Aabb.new(math.Vec3.new(-0.3f32, -1.0f32, -0.3f32), math.Vec3.new(0.3f32, 2.0f32, 0.3f32)),
+    ]
+    let step2_nav = NavMesh3D.from_terrain_with_obstacles(tf, 45.0f32, 2u32, step2_obs)
+    let step2_full = NavMesh3D.from_terrain(tf, 45.0f32, 2u32)
+    assert step2_nav.poly_count() < step2_full.poly_count()
+
+    // 4d. Curved 60-quad corridor funnel stays completely inside the corridor (N03).
+    let curve_verts: Vec<math.Vec3> = []
+    let curve_idxs: Vec<u32> = []
+    let n_segs = 60u32
+    for si in 0..(n_segs + 1u32) {
+        let ang = si.to_f32() * 0.08f32
+        let r_in = 8.0f32
+        let r_out = 10.5f32
+        curve_verts.push(math.Vec3.new(std.f32.cos(ang) * r_in, 0.0f32, std.f32.sin(ang) * r_in))
+        curve_verts.push(math.Vec3.new(std.f32.cos(ang) * r_out, 0.0f32, std.f32.sin(ang) * r_out))
+    }
+    for si in 0..n_segs {
+        let b = si * 2u32
+        curve_idxs.push(b); curve_idxs.push(b + 2u32); curve_idxs.push(b + 1u32)
+        curve_idxs.push(b + 1u32); curve_idxs.push(b + 2u32); curve_idxs.push(b + 3u32)
+    }
+    let curve_nav = NavMesh3D.from_triangles(curve_verts, curve_idxs, 45.0f32, 0.001f32)
+    let curve_q = NavQuery3D.new(curve_nav.poly_count())
+    let end_ang = n_segs.to_f32() * 0.08f32
+    let c_start = math.Vec3.new(9.2f32, 0.0f32, 0.2f32)
+    let c_goal = math.Vec3.new(std.f32.cos(end_ang - 0.04f32) * 9.2f32, 0.0f32, std.f32.sin(end_ang - 0.04f32) * 9.2f32)
+    let c_res = curve_q.find_path_into(curve_nav, c_start, c_goal, math.Vec3.new(2.0f32, 2.0f32, 2.0f32), filter, mut wp)
+    assert c_res.reached && wp.len() >= 4u64
+    for i in 0..wp.len() {
+        let rad = std.f32.sqrt(wp[i].x * wp[i].x + wp[i].z * wp[i].z)
+        assert rad >= 7.85f32 && rad <= 10.65f32
+    }
 
     // 5. from_triangles / from_mesh slope rejection + cross-cell vertex welding (dcx == 1 boundary).
     let verts: [math.Vec3; 9] = [
@@ -7048,6 +7148,34 @@ test "M43 NavMesh3D build, A*+funnel pathfinding, zero-alloc query, raycast, and
     let bad_slid = nav3d_move_along_surface(nav, NavPoint3D.NONE, math.Vec3.ZERO, filter)
     assert !bad_slid.is_valid()
 
+    // 6b. Corner-grazing unobstructed raycast (N01) and diagonal-wall move_along_surface non-stall (N02).
+    let diag_v: [math.Vec3; 6] = [
+        math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+        math.Vec3.new(4.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(4.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+        math.Vec3.new(4.0f32, 0.0f32, 4.0f32),
+    ]
+    let diag_i: [u32; 6] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+    let diag_nav = NavMesh3D.from_triangles(diag_v, diag_i, 45.0f32, 0.001f32)
+    if diag_nav.find_nearest_poly(math.Vec3.new(0.5f32, 0.0f32, 0.5f32), ext, filter) is .Some(dp0) {
+        let graze = nav3d_raycast(diag_nav, dp0, math.Vec3.new(3.5f32, 0.0f32, 3.5f32), filter)
+        assert !graze.hit && graze.t == 1.0f32
+    }
+    let diag_wall_v: [math.Vec3; 3] = [
+        math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        math.Vec3.new(5.0f32, 0.0f32, 0.0f32),
+    ]
+    let diag_wall_i: [u32; 3] = [0u32, 1u32, 2u32]
+    let dw_nav = NavMesh3D.from_triangles(diag_wall_v, diag_wall_i, 45.0f32, 0.001f32)
+    if dw_nav.find_nearest_poly(math.Vec3.new(1.0f32, 0.0f32, 1.0f32), ext, filter) is .Some(dwp) {
+        let d_slid = nav3d_move_along_surface(dw_nav, dwp, math.Vec3.new(4.0f32, 0.0f32, 4.0f32), filter)
+        assert d_slid.is_valid() && d_slid.pos.x > 1.5f32 && d_slid.pos.z > 1.5f32
+        assert d_slid.pos.x + d_slid.pos.z <= 5.05f32
+    }
+
     // 7. Immediate-mode debug_draw renders non-empty pixels in Headless.Software.
     let img = provide { Headless.Software(128u32, 96u32) } {
         clear_background(BLACK)
@@ -7083,6 +7211,7 @@ test "M43 Cloth3D XPBD grid/rope, colliders, terrain drape, zero-alloc step/mesh
     assert Cloth3D.grid(4u32, 4u32, nan, math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y, 0.0f32, 0.0f32, 0.0f32).particle_count() == 0u64
     assert Cloth3D.grid(4u32, 4u32, 0.2f32, math.Vec3.ZERO, math.Vec3.X, math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), 0.0f32, 0.0f32, 0.0f32).particle_count() == 0u64
     assert Cloth3D.rope(0u32, 1.0f32, math.Vec3.ZERO, math.Vec3.X, 0.0f32, 0.0f32).particle_count() == 0u64
+    assert Cloth3D.rope(4294967295u32, 1.0f32, math.Vec3.ZERO, math.Vec3.X, 0.0f32, 0.0f32).particle_count() == 0u64
 
     // 2. Grid pins + zero-alloc step + double-sided mesh build.
     let cloth = Cloth3D.grid(8u32, 8u32, 0.25f32, math.Vec3.new(-0.875f32, 3.0f32, 0.0f32), math.Vec3.X, math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 0.0f32, 0.0005f32, 0.005f32)
@@ -7120,6 +7249,37 @@ test "M43 Cloth3D XPBD grid/rope, colliders, terrain drape, zero-alloc step/mesh
         let .Some(pi) = cloth.position(i) else { assert false; return }
         assert pi.is_finite() && pi.y >= 0.8f32 + cfg.particle_radius - 0.03f32
         assert pi.sub(math.Vec3.new(0.0f32, 2.0f32, 0.1f32)).length() >= 0.45f32 + cfg.particle_radius - 0.03f32
+        // Capsule non-penetration (base=(-0.6,1.4,0.0), r=0.18, h=0.7 -> segment y=[1.58, 1.92]).
+        let cap_cy = if pi.y < 1.58f32 { 1.58f32 } else if pi.y > 1.92f32 { 1.92f32 } else { pi.y }
+        let cap_d = pi.sub(math.Vec3.new(-0.6f32, cap_cy, 0.0f32)).length()
+        assert cap_d >= 0.18f32 + cfg.particle_radius - 0.04f32
+        // AABB non-penetration (min=(0.4,1.2,-0.3), max=(0.9,1.7,0.3)).
+        let cx = if pi.x < 0.4f32 { 0.4f32 } else if pi.x > 0.9f32 { 0.9f32 } else { pi.x }
+        let cy = if pi.y < 1.2f32 { 1.2f32 } else if pi.y > 1.7f32 { 1.7f32 } else { pi.y }
+        let cz = if pi.z < -0.3f32 { -0.3f32 } else if pi.z > 0.3f32 { 0.3f32 } else { pi.z }
+        let box_d = pi.sub(math.Vec3.new(cx, cy, cz)).length()
+        assert box_d >= cfg.particle_radius - 0.04f32
+    }
+    // Single-sided mesh output check (T04).
+    let single_mesh = Mesh3D {
+        vertices: Vec.with_capacity(cloth.particle_count()),
+        indices: Vec.with_capacity(cloth.triangle_count() * 3u64),
+    }
+    cloth.build_mesh_into(WHITE, false, mut single_mesh)
+    assert single_mesh.vertices.len() == 64u64 && single_mesh.indices.len() == cloth.triangle_count() * 3u64
+
+    // 2b. Extreme XPBD params stay finite: tiny dt, huge compliance, huge drag (C02, C04).
+    let ext_c = Cloth3D.grid(4u32, 4u32, 0.25f32, math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Vec3.X, math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 0.0f32, 1e35f32, 1e35f32)
+    ext_c.pin_top_row()
+    let ext_cfg = ClothConfig3D.default()
+    ext_cfg.drag = 300.0f32
+    ext_cfg.wind = math.Vec3.new(0.0f32, 0.0f32, 20.0f32)
+    ext_c.step(1e-20f32, ext_cfg, [])
+    for _t in 0..10u64 { ext_c.step(1.0f32 / 60.0f32, ext_cfg, []) }
+    for i in 0..ext_c.particle_count() {
+        let .Some(ep) = ext_c.position(i) else { assert false; return }
+        let .Some(ev) = ext_c.velocity(i) else { assert false; return }
+        assert ep.is_finite() && ev.is_finite() && ep.length() < 50.0f32
     }
 
     // 3. set_pinned_pos, pin_corners, pin_left_edge, unpin, and aerodynamic wind banner.
@@ -7127,8 +7287,11 @@ test "M43 Cloth3D XPBD grid/rope, colliders, terrain drape, zero-alloc step/mesh
     banner.pin_corners()
     assert banner.is_pinned(0u64) && banner.is_pinned(5u64)
     assert banner.unpin(5u64, 1.0f32) && !banner.is_pinned(5u64)
+    assert !banner.set_pinned_pos(5u64, math.Vec3.new(9.0f32, 9.0f32, 9.0f32))
     banner.pin_left_edge()
     assert banner.set_pinned_pos(0u64, math.Vec3.new(0.0f32, 2.2f32, 0.0f32))
+    let .Some(bp0) = banner.position(0u64) else { assert false; return }
+    assert std.f32.abs(bp0.y - 2.2f32) < 1e-5f32
     let still_banner = Cloth3D.grid(6u32, 4u32, 0.3f32, math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Vec3.X, math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 0.0f32, 0.001f32, 0.01f32)
     still_banner.pin_left_edge()
     assert still_banner.set_pinned_pos(0u64, math.Vec3.new(0.0f32, 2.2f32, 0.0f32))
@@ -7169,11 +7332,30 @@ test "M43 Cloth3D XPBD grid/rope, colliders, terrain drape, zero-alloc step/mesh
     }
     let tf = TerrainField.new(11u32, 11u32, 0.5f32, math.Vec3.new(-2.5f32, 0.0f32, -2.5f32), tf_hs)
     let drape = Cloth3D.grid(6u32, 6u32, 0.35f32, math.Vec3.new(-0.9f32, 1.2f32, -0.9f32), math.Vec3.X, math.Vec3.Z, 0.0f32, 0.001f32, 0.01f32)
-    for _t in 0..60u64 { drape.step_with_terrain(1.0f32 / 60.0f32, cfg, [], tf) }
+    cloth3d_step_terrain_zero_alloc(mut drape, 1.0f32 / 60.0f32, cfg, [], tf)
+    for _t in 0..59u64 { drape.step_with_terrain(1.0f32 / 60.0f32, cfg, [], tf) }
+    let saw_fell = false
     for i in 0..drape.particle_count() {
         let .Some(p) = drape.position(i) else { assert false; return }
         let ty = tf.sample_height_clamped(p.x, p.z)
         assert p.is_finite() && p.y >= ty + cfg.particle_radius - 0.05f32
+        if p.y < 0.95f32 { saw_fell = true }
+    }
+    assert saw_fell
+    // Tiny/zero particle_radius still collides with terrain without 0.35m jump (C03).
+    for r_case in [0.0f32, 0.001f32] {
+        let small_cfg = ClothConfig3D.default()
+        small_cfg.particle_radius = r_case
+        let dc = Cloth3D.grid(4u32, 4u32, 0.35f32, math.Vec3.new(-0.5f32, 1.1f32, -0.5f32), math.Vec3.X, math.Vec3.Z, 0.0f32, 0.001f32, 0.01f32)
+        for _t in 0..45u64 { dc.step_with_terrain(1.0f32 / 60.0f32, small_cfg, [], tf) }
+        let fell_small = false
+        for i in 0..dc.particle_count() {
+            let .Some(sp) = dc.position(i) else { assert false; return }
+            let sty = tf.sample_height_clamped(sp.x, sp.z)
+            assert sp.is_finite() && sp.y >= sty - 0.05f32
+            if sp.y < 0.95f32 { fell_small = true }
+        }
+        assert fell_small
     }
     let img = provide { Headless.Software(128u32, 96u32) } {
         clear_background(BLACK)
@@ -7231,19 +7413,49 @@ test "property: NavMesh3D build, query, funnel, and raycast stay valid and finit
     let wp: Vec<math.Vec3> = Vec.with_capacity(nav.poly_count() + 8u64)
     let ext = math.Vec3.new(3.0f32, 5.0f32, 3.0f32)
     let nan = 0.0f32 / 0.0f32
-    let sx = if random.pick(12u64) == 0u64 { nan } else { (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32 }
+    // Verify neighbor link symmetry across all polygons (N15, T05).
+    for pi in 0..nav.poly_count() {
+        if nav.poly(pi.to_u32()) is .Some(p) {
+            for ei in 0..p.vert_count.to_u64() {
+                let nb = p.neighbors[ei]
+                if nb != NAV3D_NONE {
+                    let sym = false
+                    if nav.poly(nb) is .Some(np) {
+                        for nei in 0..np.vert_count.to_u64() {
+                            if np.neighbors[nei] == pi.to_u32() { sym = true }
+                        }
+                    }
+                    assert sym
+                }
+            }
+        }
+    }
+    let sx_nan = random.pick(12u64) == 0u64
+    let gx_nan = random.pick(12u64) == 0u64
+    let sx = if sx_nan { nan } else { (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32 }
     let sz = (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32
-    let gx = (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32
+    let gx = if gx_nan { nan } else { (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32 }
     let gz = (random.pick(21u64).to_f32() - 10.0f32) * 0.45f32
     let res = q.find_path_into(nav, math.Vec3.new(sx, 0.0f32, sz), math.Vec3.new(gx, 0.0f32, gz), ext, filter, mut wp)
     assert res.waypoint_count == wp.len().to_u32()
     assert std.f32.is_finite(res.total_cost) && res.total_cost >= 0.0f32
+    if sx_nan || gx_nan {
+        assert !res.reached && !res.partial && res.waypoint_count == 0u32 && wp.len() == 0u64
+    }
+    if res.reached {
+        assert !res.partial && res.poly_count >= 1u32
+    }
     for i in 0..wp.len() { assert wp[i].is_finite() }
     if nav.find_nearest_poly(math.Vec3.new(sx, 0.0f32, sz), ext, filter) is .Some(sp) {
         let hit = nav3d_raycast(nav, sp, math.Vec3.new(gx, 0.0f32, gz), filter)
         assert std.f32.is_finite(hit.t) && hit.t >= 0.0f32 && hit.t <= 1.0f32
+        if !hit.hit { assert hit.t == 1.0f32 }
         assert hit.pos.is_finite() && hit.normal.is_finite()
-        assert hit.end_poly < nav.poly_count().to_u32()
+        if gx_nan {
+            assert !hit.hit && hit.end_poly == NAV3D_NONE
+        } else {
+            assert hit.end_poly < nav.poly_count().to_u32()
+        }
         let slid = nav3d_move_along_surface(nav, sp, math.Vec3.new(gx, 0.0f32, gz), filter)
         assert slid.is_valid() && slid.pos.is_finite()
         assert slid.poly < nav.poly_count().to_u32()
@@ -7263,24 +7475,43 @@ test "property: Cloth3D XPBD step and build_mesh_into stay finite, pinned, and b
     let pin_idx = random.pick(pn)
     assert cloth.pin(pin_idx)
     let .Some(pin_p0) = cloth.position(pin_idx) else { assert false; return }
+    let nan = 0.0f32 / 0.0f32
     let cols: Vec<ClothCollider3D> = []
+    let bad_col = random.pick(12u64) == 0u64
     match random.pick(4u64) {
-        0u64 => cols.push(.Sphere { center: math.Vec3.new(0.0f32, 1.5f32, 0.0f32), radius: 0.4f32 }),
-        1u64 => cols.push(.Capsule { capsule: Capsule3D { base: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), radius: 0.2f32, height: 0.8f32 } }),
-        2u64 => cols.push(.Plane { point: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), normal: math.Vec3.Y }),
-        _ => cols.push(.Aabb { bounds: math.Aabb.new(math.Vec3.new(-0.5f32, 1.0f32, -0.5f32), math.Vec3.new(0.5f32, 1.5f32, 0.5f32)) }),
+        0u64 => cols.push(.Sphere { center: math.Vec3.new(0.0f32, 1.5f32, 0.0f32), radius: if bad_col { -1.0f32 } else { 0.4f32 } }),
+        1u64 => cols.push(.Capsule { capsule: Capsule3D { base: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), radius: 0.2f32, height: if bad_col { 0.1f32 } else { 0.8f32 } } }),
+        2u64 => cols.push(.Plane { point: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), normal: if bad_col { math.Vec3.ZERO } else { math.Vec3.Y } }),
+        _ => cols.push(.Aabb { bounds: math.Aabb.new(math.Vec3.new(-0.5f32, 1.0f32, -0.5f32), math.Vec3.new(if bad_col { -1.0f32 } else { 0.5f32 }, 1.5f32, 0.5f32)) }),
     }
     let cfg = ClothConfig3D.default()
     cfg.wind = math.Vec3.new((random.pick(21u64).to_f32() - 10.0f32) * 0.6f32, 0.0f32, (random.pick(21u64).to_f32() - 10.0f32) * 0.6f32)
-    cfg.wind_turbulence = random.pick(5u64).to_f32() * 0.5f32
+    cfg.wind_turbulence = if random.pick(12u64) == 0u64 { 200.0f32 } else { random.pick(5u64).to_f32() * 0.5f32 }
+    if random.pick(12u64) == 0u64 { cfg.drag = 250.0f32 }
+    if random.pick(12u64) == 0u64 { cfg.particle_radius = 0.0f32 }
     cfg.substeps = 1u32 + random.pick(4u64).to_u32()
     cfg.iterations = 1u32 + random.pick(4u64).to_u32()
-    let nan = 0.0f32 / 0.0f32
+    let tf_hs: Vec<f32> = Vec.with_capacity(6u64 * 6u64)
+    for _hi in 0..36u64 { tf_hs.push((random.pick(11u64).to_f32() - 5.0f32) * 0.08f32) }
+    let tf = TerrainField.new(6u32, 6u32, 1.0f32, math.Vec3.new(-2.5f32, 0.0f32, -2.5f32), tf_hs)
+    let use_terrain = random.pick(2u64) == 0u64
+    let moved_pin = false
+    if random.pick(6u64) == 0u64 {
+        let tgt = math.Vec3.new(pin_p0.x + 0.15f32, pin_p0.y, pin_p0.z)
+        assert cloth.set_pinned_pos(pin_idx, tgt)
+        pin_p0 = tgt
+        moved_pin = true
+    }
+    let _ = moved_pin
+    if pn > 1u64 {
+        let unp = if pin_idx == 0u64 { 1u64 } else { 0u64 }
+        assert !cloth.set_pinned_pos(unp, math.Vec3.new(10.0f32, 10.0f32, 10.0f32))
+    }
     let steps = 2u64 + random.pick(6u64)
-    for si in 0..steps {
-        let dt = match random.pick(12u64) { 0u64 => nan, 1u64 => -0.02f32, 2u64 => 1.0f32, _ => 0.016f32 }
-        if si == 0u64 && random.pick(2u64) == 0u64 {
-            cloth.step(dt, cfg, cols)
+    for _si in 0..steps {
+        let dt = match random.pick(12u64) { 0u64 => nan, 1u64 => -0.02f32, 2u64 => 1.0f32, 3u64 => 1e-12f32, _ => 0.016f32 }
+        if use_terrain {
+            cloth.step_with_terrain(dt, cfg, cols, tf)
         } else {
             cloth.step(dt, cfg, cols)
         }
@@ -7292,12 +7523,18 @@ test "property: Cloth3D XPBD step and build_mesh_into stay finite, pinned, and b
         let .Some(v) = cloth.velocity(i) else { assert false; return }
         assert p.is_finite() && v.is_finite() && p.length() < 100.0f32
     }
-    if !is_rope {
-        let mesh = Mesh3D { vertices: [], indices: [] }
-        cloth.build_mesh_into(WHITE, random.pick(2u64) == 0u64, mut mesh)
-        assert mesh.indices.len() % 3u64 == 0u64
+    let mesh = Mesh3D { vertices: [], indices: [] }
+    let dbl = random.pick(2u64) == 0u64
+    cloth.build_mesh_into(WHITE, dbl, mut mesh)
+    if is_rope {
+        assert mesh.vertices.len() == 0u64 && mesh.indices.len() == 0u64
+    } else {
+        let exp_v = if dbl { pn * 2u64 } else { pn }
+        let exp_i = if dbl { cloth.triangle_count() * 6u64 } else { cloth.triangle_count() * 3u64 }
+        assert mesh.vertices.len() == exp_v && mesh.indices.len() == exp_i
         for vi in 0..mesh.vertices.len() {
             assert mesh.vertices[vi].pos.is_finite() && mesh.vertices[vi].normal.is_finite()
+            assert std.f32.abs(mesh.vertices[vi].normal.length() - 1.0f32) < 0.05f32
         }
         for ii in 0..mesh.indices.len() {
             assert mesh.indices[ii].to_u64() < mesh.vertices.len()

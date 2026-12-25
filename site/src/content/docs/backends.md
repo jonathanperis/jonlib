@@ -17,9 +17,9 @@ All OS, GPU, and audio FFI lives strictly in thin backend packages. `pkg/fletch`
 | `pkg/fletch_linux` | Linux x64 | Vulkan 1.0 + `shaderc` (Wayland/X11 swapchain) | PulseAudio / ALSA thread | `xdg-shell` / `X11` + `evdev` | `ubuntu-24.04` Lavapipe + Weston ASan |
 | `pkg/fletch_android` | Android arm64 | Vulkan 1.0/1.1 + `shaderc` (NDK) | `AAudio` ring callback | `AMotionEvent` + `AKeyEvent` | NDK C23 object + Lavapipe ASan |
 | `pkg/fletch_win` | Windows x64 | Direct3D 11 (WARP fallback, HLSL 5.0) | WASAPI event buffer | Win32 + XInput | `windows-2022` WARP |
-| `pkg/fletch_web` | Wasm32 | WebGPU · WebGL2 · Canvas2D | `AudioWorklet` (fallback node) | DOM KB/Mouse/Touch/Gamepad | ThinLTO + Chrome 159 CDP |
+| `pkg/fletch_web` | Wasm32 | WebGPU · WebGL2 · Canvas2D | `AudioWorklet` (fallback node) | DOM KB/Mouse/Touch/Gamepad | ThinLTO + `verify.mjs` (Chrome 159 manual) |
 
-All 6 hardware GPU backends implement identical `PbrMaterialMaps` shading with dedicated per-map samplers, 3×3 PCF shadows, procedural skybox IBL, GPU instancing, mip regeneration, 4× MSAA offscreen render targets, blend/scissor modes, and all 7 `PostFxKind` presets.
+All 6 hardware GPU backends implement identical `PbrMaterialMaps` shading with dedicated per-map samplers, 3×3 PCF shadows, procedural skybox IBL, GPU instancing, blend/scissor modes, and all 7 `PostFxKind` presets. Automatic mip regeneration and `4×` MSAA offscreen render targets are supported on all 5 native GPU backends (with `2×2` supersampled resolve in `Headless.Software`).
 
 ## Zero-Import Wasm32 Architecture (`pkg/fletch_web`)
 

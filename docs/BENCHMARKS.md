@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M43**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -27,7 +27,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 |---|---|---:|---|
 | `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 0.849 ms | Flat iterative stack, zero recursion |
 | `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **3.373 ms** | **22.50× speedup** vs. brute-force `75.870 ms` (`2000/2000` hits match, `warm=1,783`; `36/0` proved) |
-| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.971 ms** | `0.070 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
+| `fletch.cull_boxes` | 10,000 AABBs × 100 passes | **6.971 ms** | `0.070 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
 | `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.214 ms** | `12.14 µs` / tick (`active=4096`, zero alloc) |
 | `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.480 ms** | `14.80 µs` / tick (`active=4096`, zero alloc) |
 | `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **16.231 ms** | `81.15 µs` / mesh (per-joint cofactor `det < 0` + `normalize_or_zero` for mirrored bones; `30/0` proved) |
@@ -59,8 +59,8 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `blend_skeleton_poses_into` | 64-bone masked pose blend (varied antipodal quats + 10-lane sink) × 10,000 | **52.947 ms** | **`5.29 µs` / blend** (`82.7 ns`/bone, `sink=57,057`; `17/0` proved) |
 | `simplify_mesh_3d` (QEM LOD) | Two `2,304`-tri torus passes (`-> 1,152` & `-> 576`), link-condition + dup-face guard + 13-neighbor weld + `f64` normals (`N=20` warmed avg) | **5.002 ms** | **Exact 50%/25% targets** (`tris=1152/576`, `sink=2,462`; `lod_accumulate_quadrics` `19/0` proved) |
 | `Ragdoll3D` (`8×10` humanoids) | 8 articulated 10-limb humanoids (`80` limbs, `72` joints) + floor × 100 `PhysicsWorld3D.step` calls (40-step touchdown warmup; physics-step only) | **50.782 ms** | **`0.508 ms` / step** (`63.5 µs`/humanoid/step, `contacts=17,784`, `sink=406`) |
-| `NavMesh3D` (`NavQuery3D.find_path_into`) | 32×32 rolling terrain + 2 central obstacle walls (`928` polys) × 200 cross-map A* + SSFA funnel queries | **4.988 ms** | **`24.9 µs` / query** (`200/200` reached, `wp_sum=1,152`, `sink=2,221`; `nav3d_compute_poly_bounds` `11/0` proved) |
-| `Cloth3D` (XPBD step + double-sided mesh) | 16×16 cloth patch (`256` particles, `1,378` constraints, wind + sphere collider) × 100 frames + `build_mesh_into` | **52.917 ms** | **`0.529 ms` / frame** (`512` double-sided verts, `sink=135`; `cloth_xpbd_predict` `9/0` + `cloth_xpbd_solve_constraints` `12/0` proved) |
+| `NavMesh3D` (`NavQuery3D.find_path_into`) | 32×32 rolling terrain + 2 central obstacle walls (`932` polys) × 200 distinct cross-map A* + SSFA funnel queries (3D ridge points) | **4.773 ms** | **`23.9 µs` / query** (`200/200` reached, `wp_sum=5,058`, `sink=14,003`; `nav3d_compute_poly_bounds` `11/0` proved) |
+| `Cloth3D` (XPBD step + double-sided mesh) | 16×16 cloth patch (`256` particles, `1,378` constraints, wind + sphere collider + friction snapshot) × 100 frames + `build_mesh_into` | **47.925 ms** | **`0.479 ms` / frame** (`512` double-sided verts, `900` tris, `sink=526`; `cloth_xpbd_predict` `10/0` + `cloth_xpbd_solve_constraints` `5/0` + `cloth_solve_one_constraint` `6/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
@@ -74,7 +74,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M43 (**`40/40` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M44A (**`41/41` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -118,8 +118,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.blend_skeleton_poses_into` | **`100.0%` loop-proved** *(M39)* | `17 proved, 0 checked` |
 | `fletch.lod_accumulate_quadrics` | **`100.0%` loop-proved** *(M41)* | `19 proved, 0 checked` |
 | `fletch.nav3d_compute_poly_bounds` | **`100.0%` loop-proved** *(M43)* | `11 proved, 0 checked` |
-| `fletch.cloth_xpbd_predict` | **`100.0%` loop-proved** *(M43)* | `9 proved, 0 checked` |
-| `fletch.cloth_xpbd_solve_constraints` | **`100.0%` loop-proved** *(M43)* | `12 proved, 0 checked` |
+| `fletch.cloth_xpbd_predict` | **`100.0%` loop-proved** *(M44A)* | `10 proved, 0 checked` |
+| `fletch.cloth_xpbd_solve_constraints` | **`100.0%` loop-proved** *(M44A)* | `5 proved, 0 checked` |
+| `fletch.cloth_solve_one_constraint` | **fully proved** *(M44A)* | `6 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -195,4 +196,5 @@ blood profile fletch.lod_accumulate_quadrics --prove
 blood profile fletch.nav3d_compute_poly_bounds --prove
 blood profile fletch.cloth_xpbd_predict --prove
 blood profile fletch.cloth_xpbd_solve_constraints --prove
+blood profile fletch.cloth_solve_one_constraint --prove
 ```

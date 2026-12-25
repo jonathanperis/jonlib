@@ -100,6 +100,7 @@ provide {
     fletch_mac.CoreAudio(48000u32, false),
 } {
     while !fletch.window_should_close() {
+        fletch_mac.poll_events()
         fletch_mac.begin_drawing()
         let dt = fletch.get_frame_time()
         fletch.clear_background(fletch.SLATE)

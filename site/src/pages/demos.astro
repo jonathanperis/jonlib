@@ -2,6 +2,7 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import DemoStage from '../components/DemoStage.astro';
 import { WASM_DEMOS } from '../data/fletch';
+import wasmSizes from '../data/wasm-sizes.json';
 import { withBase } from '../lib/url';
 ---
 
@@ -28,8 +29,9 @@ import { withBase } from '../lib/url';
       <div class="bs-rail">
         <h2>Artifact breakdown</h2>
         <p>
-          Sizes verified on M43 with <code>clang 23</code> + <code>lld 23</code> ThinLTO and
-          <code>pkg/fletch_web/web/verify.mjs</code>.
+          Sizes built from <code>scripts/build-site-wasm.sh</code> with
+          <code>clang {wasmSizes.clangMajor}</code> + <code>lld {wasmSizes.lldMajor}</code> ThinLTO and
+          verified in CI by <code>pkg/fletch_web/web/verify.mjs</code>.
         </p>
         <a class="bs-rail-link" href={withBase('/docs/backends/')}>build Wasm32 yourself →</a>
       </div>

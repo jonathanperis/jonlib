@@ -78,6 +78,11 @@ a:hover {
   color: var(--ink-bright);
 }
 
+:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
 img {
   max-width: 100%;
   display: block;
@@ -241,7 +246,7 @@ input {
 .hero-sub {
   margin-top: clamp(24px, 3vw, 38px);
   width: 100%;
-  max-width: 880px;
+  max-width: 1020px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -310,7 +315,7 @@ input {
   border-bottom: 1px solid var(--rule);
   padding: 10px 0;
   width: 100%;
-  max-width: 880px;
+  max-width: 1020px;
   min-width: 0;
   font-size: 12px;
 }

@@ -31,7 +31,7 @@ Blood has no ambient mutable globals. Fletch delivers immediate-mode ergonomics 
 |---|---|---|
 | Global `CORE` / `RLGL` / `AUDIO` | `service` + `layer` + `provide` | Deterministic headless testing, LIFO teardown |
 | Raw handles / pointers | `@derive(Copy)` generational IDs in slotmaps | Safe in `Vec`/game state, catches dangling reuse |
-| Function pointer callbacks | `service` hooks (`TraceLog`, `AudioProcessor`) | Works without stored capturing closures |
+| Function pointer callbacks | `service` hooks (`Draw`, `Draw3D`, `Input`, `Time`, `Audio`, `ReplayControl`) | Works without stored capturing closures |
 | Virtual backend vtables | Tagged `enum` / static `service` dispatch | Zero indirect-call overhead, zero `dyn` |
 | Unchecked release math | Checked default + `@overflow(wrap)` + `--prove` | Memory/bounds safety without losing speed |
 
@@ -46,7 +46,7 @@ Blood has no ambient mutable globals. Fletch delivers immediate-mode ergonomics 
 
 ## Universal Hardware ABI
 
-Every GPU backend (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`) consumes the exact same binary structs:
+Every GPU backend (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`) consumes the exact same binary uniform layout (named per backend, e.g., `MetalUniforms3D` / `WebUniforms3D` and `MetalSkyboxUniforms` / `WebSkyboxUniforms`, alongside shared `EnvShadowUniforms`):
 
 | Struct | Size | Purpose |
 |---|---:|---|
@@ -54,8 +54,8 @@ Every GPU backend (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`,
 | `Vertex3D` | 36 B | Position, normal, UV, RGBA8 color |
 | `DrawCmd` | 16 B | Batcher draw command header |
 | `Instance3D` | 80 B | 4×4 model matrix + RGBA tint |
-| `SkyboxUniforms` | 80 B | Procedural skybox & horizon gradient |
+| `*SkyboxUniforms` | 80 B | Procedural skybox & horizon gradient |
 | `EnvShadowUniforms` | 144 B | Light-space matrix, PCF flags, IBL sky/ground |
-| `Uniforms3D` | 400 B | MVP, camera + `pbr_flags`, material PBR, 4× `Light3D` |
+| `*Uniforms3D` | 400 B | MVP, camera + `pbr_flags`, material PBR, 4× `Light3D` |
 
-`PbrMaterialMaps` packs its flags into unused `.w` lanes (`camera_pos[3]`, `mat_emissive[3]`, `l3_cone[2]`) so untextured vertex-lit draws keep their exact fast path when `pbr_flags == 0`.
+`PbrMaterialMaps` packs its flags into unused lanes (`camera_pos[3]` and `mat_emissive[3]` `.w`, plus `l3_cone[2]` `.z`) so untextured vertex-lit draws keep their exact fast path when `pbr_flags == 0`.

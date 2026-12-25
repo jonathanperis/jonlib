@@ -11,11 +11,12 @@ interface Props {
 
 const {
   title,
-  description = 'A native 2D/3D game and graphics engine for Blood. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 40 statically proved kernels.',
+  description = 'A native 2D/3D game and graphics engine for Blood. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 41 statically proved kernels.',
   activeNav = 'home',
 } = Astro.props;
 
-const canonicalUrl = new URL(Astro.url.pathname, SITE_META.siteUrl).href;
+const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? SITE_META.siteUrl).href;
+const ogImageUrl = new URL(withBase('/posters/terra-bot.png'), Astro.site ?? SITE_META.siteUrl).href;
 ---
 
 <!doctype html>
@@ -34,7 +35,7 @@ const canonicalUrl = new URL(Astro.url.pathname, SITE_META.siteUrl).href;
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonicalUrl} />
-    <meta property="og:image" content={new URL(withBase('/posters/terra-bot.png'), 'https://jonathanperis.github.io').href} />
+    <meta property="og:image" content={ogImageUrl} />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

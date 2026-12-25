@@ -59,9 +59,11 @@ pub struct Cloth3D {
     priv lambdas: Vec<f32>
     priv tri_indices: Vec<u32>
     priv normal_scratch: Vec<math.Vec3>
+    priv col_scratch: Vec<math.Vec3>
+    priv rest_normal: math.Vec3
     priv cols: u32
     priv rows: u32
-    priv sim_time: f32
+    priv sim_time: f64
 }
 
 pub fn Cloth3D.empty() -> Cloth3D {
@@ -75,9 +77,11 @@ pub fn Cloth3D.empty() -> Cloth3D {
         lambdas: [],
         tri_indices: [],
         normal_scratch: [],
+        col_scratch: [],
+        rest_normal: math.Vec3.Z,
         cols: 0u32,
         rows: 0u32,
-        sim_time: 0.0f32,
+        sim_time: 0.0,
     }
 }
 
@@ -113,6 +117,9 @@ pub fn cloth_xpbd_predict(
     damp_mul: f32,
     sub_dt: f32,
 ) -> u64 {
+    if !accel.is_finite() || !std.f32.is_finite(damp_mul) || !std.f32.is_finite(sub_dt) || sub_dt <= 0.0f32 {
+        return 0u64
+    }
     let n0 = std.num.min(pos.len(), prev_pos.len())
     let n1 = std.num.min(vel.len(), inv_mass.len())
     let n = std.num.min(n0, n1)
@@ -121,19 +128,95 @@ pub fn cloth_xpbd_predict(
         let p = pos[i]
         prev_pos[i] = p
         let w = inv_mass[i]
-        if w > 0.0f32 {
+        if std.f32.is_finite(w) && w > 0.0f32 {
             let v0 = vel[i]
             let vx = (v0.x + accel.x * sub_dt) * damp_mul
             let vy = (v0.y + accel.y * sub_dt) * damp_mul
             let vz = (v0.z + accel.z * sub_dt) * damp_mul
-            vel[i] = math.Vec3.new(vx, vy, vz)
-            pos[i] = math.Vec3.new(p.x + vx * sub_dt, p.y + vy * sub_dt, p.z + vz * sub_dt)
-            moved = moved + 1u64
+            let nv = math.Vec3.new(vx, vy, vz)
+            let np = math.Vec3.new(p.x + vx * sub_dt, p.y + vy * sub_dt, p.z + vz * sub_dt)
+            if nv.is_finite() && np.is_finite() {
+                vel[i] = nv
+                pos[i] = np
+                moved = moved + 1u64
+            } else {
+                vel[i] = math.Vec3.ZERO
+            }
         } else {
             vel[i] = math.Vec3.ZERO
         }
     }
     moved
+}
+
+priv fn cloth_solve_one_constraint(
+    mut pos: [math.Vec3],
+    inv_mass: [f32],
+    c: ClothConstraint3D,
+    lam: f32,
+    inv_dt2: f32,
+) -> (bool, f32) {
+    let pn = std.num.min(pos.len(), inv_mass.len())
+    let ai = c.a.to_u64()
+    let bi = c.b.to_u64()
+    if ai >= pn || bi >= pn || ai == bi { return (false, lam) }
+    if !std.f32.is_finite(c.rest_len) || c.rest_len < 0.0f32 || !std.f32.is_finite(lam) {
+        return (false, 0.0f32)
+    }
+    let wa = inv_mass[ai]
+    let wb = inv_mass[bi]
+    if !std.f32.is_finite(wa) || !std.f32.is_finite(wb) || wa < 0.0f32 || wb < 0.0f32 {
+        return (false, lam)
+    }
+    let w_sum = wa + wb
+    if !std.f32.is_finite(w_sum) || w_sum <= 0.0f32 { return (false, lam) }
+    let pa = pos[ai]
+    let pb = pos[bi]
+    if !pa.is_finite() || !pb.is_finite() { return (false, lam) }
+    let dx = pb.x - pa.x
+    let dy = pb.y - pa.y
+    let dz = pb.z - pa.z
+    let d_sq = dx * dx + dy * dy + dz * dz
+    if !std.f32.is_finite(d_sq) { return (false, lam) }
+    let alpha_tilde = if std.f32.is_finite(c.compliance) && c.compliance > 0.0f32 {
+        c.compliance * inv_dt2
+    } else if c.compliance <= 0.0f32 {
+        0.0f32
+    } else {
+        return (false, lam)
+    }
+    if !std.f32.is_finite(alpha_tilde) { return (false, lam) }
+    let denom = w_sum + alpha_tilde
+    if !std.f32.is_finite(denom) || denom <= 1e-12f32 { return (false, lam) }
+    let nx = 1.0f32
+    let ny = 0.0f32
+    let nz = 0.0f32
+    let dist = 0.0f32
+    if d_sq > 1e-12f32 {
+        dist = std.f32.sqrt(d_sq)
+        nx = dx / dist
+        ny = dy / dist
+        nz = dz / dist
+    } else if c.rest_len <= 1e-6f32 {
+        return (false, lam)
+    }
+    let c_val = dist - c.rest_len
+    let dlambda = (-c_val - alpha_tilde * lam) / denom
+    let new_lam = lam + dlambda
+    if !std.f32.is_finite(dlambda) || !std.f32.is_finite(new_lam) { return (false, lam) }
+    let cx = nx * dlambda
+    let cy = ny * dlambda
+    let cz = nz * dlambda
+    if !std.f32.is_finite(cx) || !std.f32.is_finite(cy) || !std.f32.is_finite(cz) { return (false, lam) }
+    if wa > 0.0f32 {
+        let npa = math.Vec3.new(pa.x - cx * wa, pa.y - cy * wa, pa.z - cz * wa)
+        if npa.is_finite() { pos[ai] = npa }
+    }
+    if wb > 0.0f32 {
+        let npb = math.Vec3.new(pb.x + cx * wb, pb.y + cy * wb, pb.z + cz * wb)
+        if npb.is_finite() { pos[bi] = npb }
+    }
+    (true, new_lam)
 }
 
 /// True XPBD distance constraint Gauss-Seidel pass (`0 checked` under `--prove`).
@@ -144,50 +227,36 @@ pub fn cloth_xpbd_solve_constraints(
     mut lambdas: [f32],
     inv_dt2: f32,
 ) -> u64 {
-    let pn = std.num.min(pos.len(), inv_mass.len())
+    if !std.f32.is_finite(inv_dt2) || inv_dt2 < 0.0f32 { return 0u64 }
     let cn = std.num.min(constraints.len(), lambdas.len())
     let solved = 0u64
     for i in 0..cn {
-        let c = constraints[i]
-        let ai = c.a.to_u64()
-        let bi = c.b.to_u64()
-        if ai < pn && bi < pn && ai != bi {
-            let wa = inv_mass[ai]
-            let wb = inv_mass[bi]
-            let w_sum = wa + wb
-            if w_sum > 0.0f32 {
-                let pa = pos[ai]
-                let pb = pos[bi]
-                let dx = pb.x - pa.x
-                let dy = pb.y - pa.y
-                let dz = pb.z - pa.z
-                let d_sq = dx * dx + dy * dy + dz * dz
-                if d_sq > 1e-12f32 {
-                    let dist = std.f32.sqrt(d_sq)
-                    let c_val = dist - c.rest_len
-                    let comp = if c.compliance > 0.0f32 { c.compliance } else { 0.0f32 }
-                    let alpha_tilde = comp * inv_dt2
-                    let denom = w_sum + alpha_tilde
-                    if denom > 1e-12f32 {
-                        let dlambda = (-c_val - alpha_tilde * lambdas[i]) / denom
-                        lambdas[i] = lambdas[i] + dlambda
-                        let inv_d = dlambda / dist
-                        let cx = dx * inv_d
-                        let cy = dy * inv_d
-                        let cz = dz * inv_d
-                        if wa > 0.0f32 {
-                            pos[ai] = math.Vec3.new(pa.x - cx * wa, pa.y - cy * wa, pa.z - cz * wa)
-                        }
-                        if wb > 0.0f32 {
-                            pos[bi] = math.Vec3.new(pb.x + cx * wb, pb.y + cy * wb, pb.z + cz * wb)
-                        }
-                        solved = solved + 1u64
-                    }
-                }
-            }
+        let (ok, new_lam) = cloth_solve_one_constraint(mut pos, inv_mass, constraints[i], lambdas[i], inv_dt2)
+        if ok {
+            lambdas[i] = new_lam
+            solved = solved + 1u64
         }
     }
     solved
+}
+
+priv fn cloth_xpbd_solve_constraints_rev(
+    mut pos: [math.Vec3],
+    inv_mass: [f32],
+    constraints: [ClothConstraint3D],
+    mut lambdas: [f32],
+    inv_dt2: f32,
+) {
+    if !std.f32.is_finite(inv_dt2) || inv_dt2 < 0.0f32 { return }
+    let cn = std.num.min(constraints.len(), lambdas.len())
+    let rem = cn
+    while rem > 0u64 {
+        rem = rem - 1u64
+        let (ok, new_lam) = cloth_solve_one_constraint(mut pos, inv_mass, constraints[rem], lambdas[rem], inv_dt2)
+        if ok {
+            lambdas[rem] = new_lam
+        }
+    }
 }
 
 // ============================================================================
@@ -225,7 +294,7 @@ pub fn Cloth3D.grid(
     if cols < 2u32 || rows < 2u32 || cols.to_u64() * rows.to_u64() > MAX_CLOTH_PARTICLES {
         return Cloth3D.empty()
     }
-    if !std.f32.is_finite(spacing) || spacing <= 1e-4f32 || !origin.is_finite() {
+    if !std.f32.is_finite(spacing) || spacing <= 1e-4f32 || spacing >= 1e6f32 || !origin.is_finite() {
         return Cloth3D.empty()
     }
     let rx = right_dir.normalize_or_zero()
@@ -233,9 +302,11 @@ pub fn Cloth3D.grid(
     if rx.length_sq() < 0.5f32 || dy.length_sq() < 0.5f32 {
         return Cloth3D.empty()
     }
-    if rx.cross(dy).length_sq() < 1e-4f32 {
+    let rest_n_raw = dy.cross(rx)
+    if rest_n_raw.length_sq() < 1e-4f32 {
         return Cloth3D.empty()
     }
+    let rest_normal = rest_n_raw.normalize_or_zero()
 
     let n = cols.to_u64() * rows.to_u64()
     let pos: Vec<math.Vec3> = Vec.with_capacity(n)
@@ -243,13 +314,15 @@ pub fn Cloth3D.grid(
     let vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     let inv_mass: Vec<f32> = Vec.filled(n, 1.0f32)
     let uvs: Vec<math.Vec2> = Vec.with_capacity(n)
-    let normal_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.Z)
+    let normal_scratch: Vec<math.Vec3> = Vec.filled(n, rest_normal)
+    let col_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     let cu = cols.to_u64()
     let inv_w = 1.0f32 / (cols - 1u32).to_f32()
     let inv_h = 1.0f32 / (rows - 1u32).to_f32()
     for r in 0..rows {
         for c in 0..cols {
             let p = origin.add(rx.scale(c.to_f32() * spacing)).add(dy.scale(r.to_f32() * spacing))
+            if !p.is_finite() { return Cloth3D.empty() }
             pos.push(p)
             prev_pos.push(p)
             uvs.push(math.Vec2.new(c.to_f32() * inv_w, r.to_f32() * inv_h))
@@ -280,6 +353,7 @@ pub fn Cloth3D.grid(
             }
         }
     }
+    if constraints.len() == 0u64 { return Cloth3D.empty() }
 
     let tri_cap = (cols - 1u32).to_u64() * (rows - 1u32).to_u64() * 6u64
     let tri_indices: Vec<u32> = Vec.with_capacity(tri_cap)
@@ -305,9 +379,11 @@ pub fn Cloth3D.grid(
         lambdas,
         tri_indices,
         normal_scratch,
+        col_scratch,
+        rest_normal,
         cols,
         rows,
-        sim_time: 0.0f32,
+        sim_time: 0.0,
     }
 }
 
@@ -320,7 +396,7 @@ pub fn Cloth3D.rope(
     stretch_compliance: f32,
     bend_compliance: f32,
 ) -> Cloth3D {
-    if segments == 0u32 || (segments + 1u32).to_u64() > MAX_CLOTH_PARTICLES {
+    if segments == 0u32 || segments.to_u64() + 1u64 > MAX_CLOTH_PARTICLES {
         return Cloth3D.empty()
     }
     if !std.f32.is_finite(length) || length <= 1e-4f32 || !start.is_finite() {
@@ -328,16 +404,21 @@ pub fn Cloth3D.rope(
     }
     let d = dir.normalize_or_zero()
     if d.length_sq() < 0.5f32 { return Cloth3D.empty() }
-    let n = (segments + 1u32).to_u64()
     let step_l = length / segments.to_f32()
+    if !std.f32.is_finite(step_l) || step_l <= 1e-4f32 || step_l >= 1e6f32 {
+        return Cloth3D.empty()
+    }
+    let n = segments.to_u64() + 1u64
     let pos: Vec<math.Vec3> = Vec.with_capacity(n)
     let prev_pos: Vec<math.Vec3> = Vec.with_capacity(n)
     let vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     let inv_mass: Vec<f32> = Vec.filled(n, 1.0f32)
     let uvs: Vec<math.Vec2> = Vec.with_capacity(n)
     let normal_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.Y)
+    let col_scratch: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     for i in 0..n {
         let p = start.add(d.scale(i.to_f32() * step_l))
+        if !p.is_finite() { return Cloth3D.empty() }
         pos.push(p)
         prev_pos.push(p)
         uvs.push(math.Vec2.new(i.to_f32() / segments.to_f32(), 0.0f32))
@@ -350,6 +431,7 @@ pub fn Cloth3D.rope(
     for i in 0..(n - 2u64) {
         cloth_push_constraint(mut constraints, mut lambdas, pos, i, i + 2u64, bend_compliance)
     }
+    if constraints.len() == 0u64 { return Cloth3D.empty() }
     Cloth3D {
         pos,
         prev_pos,
@@ -360,9 +442,11 @@ pub fn Cloth3D.rope(
         lambdas,
         tri_indices: [],
         normal_scratch,
+        col_scratch,
+        rest_normal: math.Vec3.Y,
         cols: segments + 1u32,
         rows: 1u32,
-        sim_time: 0.0f32,
+        sim_time: 0.0,
     }
 }
 
@@ -374,7 +458,7 @@ pub fn Cloth3D.pin(mut c: Cloth3D, idx: u64) -> bool {
 }
 
 pub fn Cloth3D.unpin(mut c: Cloth3D, idx: u64, mass: f32) -> bool {
-    if idx >= c.inv_mass.len() || !std.f32.is_finite(mass) || mass <= 1e-6f32 { return false }
+    if idx >= c.inv_mass.len() || !std.f32.is_finite(mass) || mass < 1e-3f32 || mass > 1e6f32 { return false }
     c.inv_mass[idx] = 1.0f32 / mass
     true
 }
@@ -399,7 +483,7 @@ pub fn Cloth3D.pin_left_edge(mut c: Cloth3D) {
 }
 
 pub fn Cloth3D.set_pinned_pos(mut c: Cloth3D, idx: u64, p: math.Vec3) -> bool {
-    if idx >= c.pos.len() || !p.is_finite() { return false }
+    if idx >= c.pos.len() || c.inv_mass[idx] > 0.0f32 || !p.is_finite() { return false }
     c.pos[idx] = p
     c.prev_pos[idx] = p
     c.vel[idx] = math.Vec3.ZERO
@@ -410,8 +494,24 @@ pub fn Cloth3D.set_pinned_pos(mut c: Cloth3D, idx: u64, p: math.Vec3) -> bool {
 // Collision projection & stepping (strictly zero heap allocations)
 // ============================================================================
 
+priv fn cloth_safe_normalize(v: math.Vec3, fallback: math.Vec3) -> math.Vec3 {
+    if !v.is_finite() { return fallback }
+    let ax = std.f32.abs(v.x)
+    let ay = std.f32.abs(v.y)
+    let az = std.f32.abs(v.z)
+    let m = std.f32.max(ax, std.f32.max(ay, az))
+    if !std.f32.is_finite(m) || m <= 0.0f32 { return fallback }
+    let sx = v.x / m
+    let sy = v.y / m
+    let sz = v.z / m
+    let l = std.f32.sqrt(sx * sx + sy * sy + sz * sz)
+    if !std.f32.is_finite(l) || l <= 0.0f32 { return fallback }
+    math.Vec3.new(sx / l, sy / l, sz / l)
+}
+
 priv fn cloth_apply_friction(
     mut pos: [math.Vec3],
+    disp_ref: [math.Vec3],
     prev_pos: [math.Vec3],
     idx: u64,
     normal: math.Vec3,
@@ -419,15 +519,126 @@ priv fn cloth_apply_friction(
     friction: f32,
 ) {
     let p = pos[idx]
-    let pp = prev_pos[idx]
-    let disp = p.sub(pp)
+    let disp = disp_ref[idx].sub(prev_pos[idx])
     let vn = disp.dot(normal)
     let vt = disp.sub(normal.scale(vn))
     let vt_len = vt.length()
-    if vt_len > 1e-7f32 && friction > 0.0f32 && pen > 0.0f32 {
+    if std.f32.is_finite(vt_len) && vt_len > 1e-7f32 && friction > 0.0f32 && pen > 0.0f32 {
         let f_scale = std.f32.clamp(friction * pen / vt_len, 0.0f32, 1.0f32)
-        pos[idx] = p.sub(vt.scale(f_scale))
+        let np = p.sub(vt.scale(f_scale))
+        if np.is_finite() { pos[idx] = np }
     }
+}
+
+priv fn cloth_project_collider_one(
+    p: math.Vec3,
+    col: ClothCollider3D,
+    p_radius: f32,
+) -> (bool, math.Vec3, math.Vec3, f32) {
+    match col {
+        .Sphere { center, radius } => {
+            if !center.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 || radius > 1e6f32 {
+                return (false, p, math.Vec3.Y, 0.0f32)
+            }
+            let r = radius + p_radius
+            let d = p.sub(center)
+            let d2 = d.length_sq()
+            if std.f32.is_finite(d2) && d2 < r * r {
+                let dist = std.f32.sqrt(d2)
+                let norm = if dist > 1e-6f32 { d.scale(1.0f32 / dist) } else { math.Vec3.Y }
+                return (true, center.add(norm.scale(r)), norm, r - dist)
+            }
+        }
+        .Capsule { capsule } => {
+            if !capsule.base.is_finite()
+                || !std.f32.is_finite(capsule.radius)
+                || !std.f32.is_finite(capsule.height)
+                || capsule.radius <= 1e-4f32
+                || capsule.radius > 1e6f32
+                || capsule.height < capsule.radius * 2.0f32
+                || capsule.height > 1e6f32
+            {
+                return (false, p, math.Vec3.Y, 0.0f32)
+            }
+            let a = math.Vec3.new(capsule.base.x, capsule.base.y + capsule.radius, capsule.base.z)
+            let b = math.Vec3.new(capsule.base.x, capsule.base.y + capsule.height - capsule.radius, capsule.base.z)
+            let ab = b.sub(a)
+            let ab2 = ab.length_sq()
+            let t = if std.f32.is_finite(ab2) && ab2 > 1e-12f32 {
+                std.f32.clamp(p.sub(a).dot(ab) / ab2, 0.0f32, 1.0f32)
+            } else {
+                0.0f32
+            }
+            let cp = a.add(ab.scale(t))
+            let r = capsule.radius + p_radius
+            let d = p.sub(cp)
+            let d2 = d.length_sq()
+            if std.f32.is_finite(d2) && d2 < r * r {
+                let dist = std.f32.sqrt(d2)
+                let norm = if dist > 1e-6f32 {
+                    d.scale(1.0f32 / dist)
+                } else if ab2 > 1e-12f32 && t < 1.0f32 {
+                    math.Vec3.X
+                } else {
+                    math.Vec3.Y
+                }
+                return (true, cp.add(norm.scale(r)), norm, r - dist)
+            }
+        }
+        .Plane { point, normal } => {
+            if !point.is_finite() || !normal.is_finite() { return (false, p, math.Vec3.Y, 0.0f32) }
+            let norm = cloth_safe_normalize(normal, math.Vec3.ZERO)
+            if norm.length_sq() < 0.5f32 { return (false, p, math.Vec3.Y, 0.0f32) }
+            let dist = p.sub(point).dot(norm)
+            if std.f32.is_finite(dist) && dist < p_radius {
+                let pen = p_radius - dist
+                return (true, p.add(norm.scale(pen)), norm, pen)
+            }
+        }
+        .Aabb { bounds } => {
+            if !bounds.is_finite() || bounds.is_empty() { return (false, p, math.Vec3.Y, 0.0f32) }
+            let ext = bounds.max.sub(bounds.min)
+            if !ext.is_finite() || ext.x > 2e6f32 || ext.y > 2e6f32 || ext.z > 2e6f32 {
+                return (false, p, math.Vec3.Y, 0.0f32)
+            }
+            // Exact rounded Minkowski sum for outside particles; face-axis ejection when strictly inside (C09).
+            let q = math.Vec3.new(
+                std.f32.clamp(p.x, bounds.min.x, bounds.max.x),
+                std.f32.clamp(p.y, bounds.min.y, bounds.max.y),
+                std.f32.clamp(p.z, bounds.min.z, bounds.max.z),
+            )
+            let d = p.sub(q)
+            let d2 = d.length_sq()
+            if d2 > 1e-12f32 {
+                if std.f32.is_finite(d2) && d2 < p_radius * p_radius {
+                    let dist = std.f32.sqrt(d2)
+                    let norm = d.scale(1.0f32 / dist)
+                    let pen = p_radius - dist
+                    return (true, q.add(norm.scale(p_radius)), norm, pen)
+                }
+            } else {
+                let dx0 = p.x - bounds.min.x; let dx1 = bounds.max.x - p.x
+                let dy0 = p.y - bounds.min.y; let dy1 = bounds.max.y - p.y
+                let dz0 = p.z - bounds.min.z; let dz1 = bounds.max.z - p.z
+                let pen = dx0; let axis = 0u32; let sign = -1.0f32
+                if dx1 < pen { pen = dx1; axis = 0u32; sign = 1.0f32 }
+                if dy0 < pen { pen = dy0; axis = 1u32; sign = -1.0f32 }
+                if dy1 < pen { pen = dy1; axis = 1u32; sign = 1.0f32 }
+                if dz0 < pen { pen = dz0; axis = 2u32; sign = -1.0f32 }
+                if dz1 < pen { pen = dz1; axis = 2u32; sign = 1.0f32 }
+                let norm = if axis == 0u32 {
+                    math.Vec3.new(sign, 0.0f32, 0.0f32)
+                } else if axis == 1u32 {
+                    math.Vec3.new(0.0f32, sign, 0.0f32)
+                } else {
+                    math.Vec3.new(0.0f32, 0.0f32, sign)
+                }
+                let tot_pen = pen + p_radius
+                return (true, p.add(norm.scale(tot_pen)), norm, tot_pen)
+            }
+        }
+    }
+    (false, p, math.Vec3.Y, 0.0f32)
 }
 
 priv fn cloth_resolve_colliders(
@@ -435,79 +646,17 @@ priv fn cloth_resolve_colliders(
     colliders: [ClothCollider3D],
     p_radius: f32,
     friction: f32,
+    apply_fric: bool,
 ) {
     let n = c.pos.len()
     for i in 0..n {
         if c.inv_mass[i] <= 0.0f32 { continue }
         for ci in 0..colliders.len() {
-            match colliders[ci] {
-                .Sphere { center, radius } => {
-                    if !center.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 { continue }
-                    let r = radius + p_radius
-                    let d = c.pos[i].sub(center)
-                    let d2 = d.length_sq()
-                    if d2 < r * r {
-                        let dist = std.f32.sqrt(d2)
-                        let norm = if dist > 1e-6f32 { d.scale(1.0f32 / dist) } else { math.Vec3.Y }
-                        let pen = r - dist
-                        c.pos[i] = center.add(norm.scale(r))
-                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
-                    }
-                }
-                .Capsule { capsule } => {
-                    if !capsule.base.is_finite() || !std.f32.is_finite(capsule.radius) || capsule.radius <= 0.0f32 { continue }
-                    let (a, b) = capsule.segment()
-                    let ab = b.sub(a)
-                    let ab2 = ab.length_sq()
-                    let t = if ab2 > 1e-12f32 { std.f32.clamp(c.pos[i].sub(a).dot(ab) / ab2, 0.0f32, 1.0f32) } else { 0.0f32 }
-                    let cp = a.add(ab.scale(t))
-                    let r = capsule.radius + p_radius
-                    let d = c.pos[i].sub(cp)
-                    let d2 = d.length_sq()
-                    if d2 < r * r {
-                        let dist = std.f32.sqrt(d2)
-                        let norm = if dist > 1e-6f32 { d.scale(1.0f32 / dist) } else { math.Vec3.Y }
-                        let pen = r - dist
-                        c.pos[i] = cp.add(norm.scale(r))
-                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
-                    }
-                }
-                .Plane { point, normal } => {
-                    if !point.is_finite() || !normal.is_finite() { continue }
-                    let norm = normal.normalize_or_zero()
-                    if norm.length_sq() < 0.5f32 { continue }
-                    let dist = c.pos[i].sub(point).dot(norm)
-                    if dist < p_radius {
-                        let pen = p_radius - dist
-                        c.pos[i] = c.pos[i].add(norm.scale(pen))
-                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
-                    }
-                }
-                .Aabb { bounds } => {
-                    if !bounds.is_finite() || bounds.is_empty() { continue }
-                    let bmin = math.Vec3.new(bounds.min.x - p_radius, bounds.min.y - p_radius, bounds.min.z - p_radius)
-                    let bmax = math.Vec3.new(bounds.max.x + p_radius, bounds.max.y + p_radius, bounds.max.z + p_radius)
-                    let p = c.pos[i]
-                    if p.x > bmin.x && p.x < bmax.x && p.y > bmin.y && p.y < bmax.y && p.z > bmin.z && p.z < bmax.z {
-                        let dx0 = p.x - bmin.x; let dx1 = bmax.x - p.x
-                        let dy0 = p.y - bmin.y; let dy1 = bmax.y - p.y
-                        let dz0 = p.z - bmin.z; let dz1 = bmax.z - p.z
-                        let pen = dx0; let axis = 0u32; let sign = -1.0f32
-                        if dx1 < pen { pen = dx1; axis = 0u32; sign = 1.0f32 }
-                        if dy0 < pen { pen = dy0; axis = 1u32; sign = -1.0f32 }
-                        if dy1 < pen { pen = dy1; axis = 1u32; sign = 1.0f32 }
-                        if dz0 < pen { pen = dz0; axis = 2u32; sign = -1.0f32 }
-                        if dz1 < pen { pen = dz1; axis = 2u32; sign = 1.0f32 }
-                        let norm = if axis == 0u32 {
-                            math.Vec3.new(sign, 0.0f32, 0.0f32)
-                        } else if axis == 1u32 {
-                            math.Vec3.new(0.0f32, sign, 0.0f32)
-                        } else {
-                            math.Vec3.new(0.0f32, 0.0f32, sign)
-                        }
-                        c.pos[i] = p.add(norm.scale(pen))
-                        cloth_apply_friction(mut c.pos, c.prev_pos, i, norm, pen, friction)
-                    }
+            let (hit, np, norm, pen) = cloth_project_collider_one(c.pos[i], colliders[ci], p_radius)
+            if hit && np.is_finite() {
+                c.pos[i] = np
+                if apply_fric {
+                    cloth_apply_friction(mut c.pos, c.col_scratch, c.prev_pos, i, norm, pen, friction)
                 }
             }
         }
@@ -515,31 +664,69 @@ priv fn cloth_resolve_colliders(
 }
 
 priv fn cloth_apply_aero_wind(mut c: Cloth3D, wind: math.Vec3, drag: f32, sub_dt: f32) {
-    if drag <= 0.0f32 || c.tri_indices.len() < 3u64 { return }
+    if drag <= 0.0f32 { return }
     let pn = c.pos.len()
-    let tri_n = c.tri_indices.len() / 3u64
-    for t in 0..tri_n {
-        let base = t * 3u64
-        let i0 = c.tri_indices[base].to_u64()
-        let i1 = c.tri_indices[base + 1u64].to_u64()
-        let i2 = c.tri_indices[base + 2u64].to_u64()
-        if i0 >= pn || i1 >= pn || i2 >= pn { continue }
-        let p0 = c.pos[i0]; let p1 = c.pos[i1]; let p2 = c.pos[i2]
-        let e1 = p1.sub(p0)
-        let e2 = p2.sub(p0)
-        let area_n = e1.cross(e2)
-        let twice_area = area_n.length()
-        if twice_area <= 1e-6f32 { continue }
-        let n = area_n.scale(1.0f32 / twice_area)
-        let v_avg = c.vel[i0].add(c.vel[i1]).add(c.vel[i2]).scale(1.0f32 / 3.0f32)
-        let rel = wind.sub(v_avg)
-        let vn = rel.dot(n)
-        let f_mag = vn * twice_area * 0.5f32 * drag * (1.0f32 / 3.0f32)
-        let impulse = n.scale(f_mag * sub_dt)
-        if !impulse.is_finite() { continue }
-        if c.inv_mass[i0] > 0.0f32 { c.vel[i0] = c.vel[i0].add(impulse.scale(c.inv_mass[i0])) }
-        if c.inv_mass[i1] > 0.0f32 { c.vel[i1] = c.vel[i1].add(impulse.scale(c.inv_mass[i1])) }
-        if c.inv_mass[i2] > 0.0f32 { c.vel[i2] = c.vel[i2].add(impulse.scale(c.inv_mass[i2])) }
+    if c.tri_indices.len() >= 3u64 {
+        let tri_n = c.tri_indices.len() / 3u64
+        for t in 0..tri_n {
+            let base = t * 3u64
+            let i0 = c.tri_indices[base].to_u64()
+            let i1 = c.tri_indices[base + 1u64].to_u64()
+            let i2 = c.tri_indices[base + 2u64].to_u64()
+            if i0 >= pn || i1 >= pn || i2 >= pn { continue }
+            let e1 = c.pos[i1].sub(c.pos[i0])
+            let e2 = c.pos[i2].sub(c.pos[i0])
+            let area_n = e1.cross(e2)
+            let twice_area = area_n.length()
+            if !std.f32.is_finite(twice_area) || twice_area <= 1e-6f32 { continue }
+            let n = area_n.scale(1.0f32 / twice_area)
+            let v_avg = c.vel[i0].add(c.vel[i1]).add(c.vel[i2]).scale(1.0f32 / 3.0f32)
+            let vn = wind.sub(v_avg).dot(n)
+            if !std.f32.is_finite(vn) { continue }
+            let area_third = twice_area * 0.5f32 * (1.0f32 / 3.0f32)
+            // Unconditionally stable implicit drag fraction k / (1 + k) in [0, 1) (C04).
+            let verts: [u64; 3] = [i0, i1, i2]
+            for vi in 0..3u64 {
+                let idx = verts[vi]
+                let w = c.inv_mass[idx]
+                if w > 0.0f32 {
+                    let k = w * area_third * drag * sub_dt
+                    let frac = if std.f32.is_finite(k) && k > 0.0f32 { k / (1.0f32 + k) } else { 0.0f32 }
+                    let dv = n.scale(vn * frac)
+                    if dv.is_finite() {
+                        let nv = c.vel[idx].add(dv)
+                        if nv.is_finite() { c.vel[idx] = nv }
+                    }
+                }
+            }
+        }
+    } else if pn >= 2u64 {
+        // Stable normal-axis wind/drag for 1D ropes (C14).
+        for i in 0..(pn - 1u64) {
+            let e = c.pos[i + 1u64].sub(c.pos[i])
+            let seg_len = e.length()
+            if !std.f32.is_finite(seg_len) || seg_len <= 1e-6f32 { continue }
+            let t_dir = e.scale(1.0f32 / seg_len)
+            let v_avg = c.vel[i].add(c.vel[i + 1u64]).scale(0.5f32)
+            let rel = wind.sub(v_avg)
+            let rel_perp = rel.sub(t_dir.scale(rel.dot(t_dir)))
+            if !rel_perp.is_finite() { continue }
+            let eff_area = seg_len * 0.08f32
+            let pair: [u64; 2] = [i, i + 1u64]
+            for vi in 0..2u64 {
+                let idx = pair[vi]
+                let w = c.inv_mass[idx]
+                if w > 0.0f32 {
+                    let k = w * eff_area * drag * sub_dt
+                    let frac = if std.f32.is_finite(k) && k > 0.0f32 { k / (1.0f32 + k) } else { 0.0f32 }
+                    let dv = rel_perp.scale(frac)
+                    if dv.is_finite() {
+                        let nv = c.vel[idx].add(dv)
+                        if nv.is_finite() { c.vel[idx] = nv }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -551,29 +738,45 @@ priv fn cloth_step_inner(
     terrain_opt: Option<view TerrainField>,
 ) {
     let pn = c.pos.len()
-    if pn == 0u64 || !std.f32.is_finite(dt) || dt <= 0.0f32 { return }
+    if pn == 0u64 || !std.f32.is_finite(dt) || dt < 1e-6f32 { return }
     let safe_dt = std.f32.min(dt, 0.05f32)
     let substeps = std.num.clamp(cfg.substeps, 1u32, 16u32)
     let iters = std.num.clamp(cfg.iterations, 1u32, 32u32)
-    let sub_dt = safe_dt / substeps.to_f32()
+    let sub_dt = std.f32.max(safe_dt / substeps.to_f32(), 1e-5f32)
     let inv_dt2 = 1.0f32 / (sub_dt * sub_dt)
     let grav = if cfg.gravity.is_finite() { cfg.gravity } else { math.Vec3.new(0.0f32, -9.81f32, 0.0f32) }
     let base_wind = if cfg.wind.is_finite() { cfg.wind } else { math.Vec3.ZERO }
-    let turb = if std.f32.is_finite(cfg.wind_turbulence) && cfg.wind_turbulence > 0.0f32 { cfg.wind_turbulence } else { 0.0f32 }
-    let drag = if std.f32.is_finite(cfg.drag) && cfg.drag > 0.0f32 { cfg.drag } else { 0.0f32 }
+    let turb = if std.f32.is_finite(cfg.wind_turbulence) && cfg.wind_turbulence > 0.0f32 {
+        std.f32.min(cfg.wind_turbulence, 100.0f32)
+    } else {
+        0.0f32
+    }
+    let drag = if std.f32.is_finite(cfg.drag) && cfg.drag > 0.0f32 { std.f32.min(cfg.drag, 50.0f32) } else { 0.0f32 }
     let damp = if std.f32.is_finite(cfg.damping) { std.f32.clamp(cfg.damping, 0.0f32, 20.0f32) } else { 0.01f32 }
     let damp_mul = std.f32.exp(-damp * sub_dt)
-    let p_rad = if std.f32.is_finite(cfg.particle_radius) && cfg.particle_radius >= 0.0f32 { cfg.particle_radius } else { 0.02f32 }
+    let p_rad = if std.f32.is_finite(cfg.particle_radius) && cfg.particle_radius >= 0.0f32 {
+        std.f32.min(cfg.particle_radius, 10.0f32)
+    } else {
+        0.02f32
+    }
     let fric = if std.f32.is_finite(cfg.friction) { std.f32.clamp(cfg.friction, 0.0f32, 1.0f32) } else { 0.35f32 }
     let max_speed = 60.0f32
     let max_speed_sq = max_speed * max_speed
+    let has_terrain = match terrain_opt {
+        .Some(t) => t.is_valid(),
+        .None => false,
+    }
+    let need_reproject = colliders.len() > 1u64 || (colliders.len() > 0u64 && has_terrain)
+    let eff_tr = std.f32.max(p_rad, 0.002f32)
+    let tr_bias = eff_tr - p_rad
+    let tau10 = 62.83185307179586
 
     for _s in 0..substeps {
-        c.sim_time = c.sim_time + sub_dt
-        if c.sim_time > 6283.185f32 { c.sim_time = c.sim_time - 6283.185f32 }
+        c.sim_time = c.sim_time + sub_dt.to_f64()
+        if c.sim_time >= tau10 { c.sim_time = c.sim_time - tau10 }
         let wind = if turb > 0.0f32 {
-            let gx = std.f32.sin(c.sim_time * 3.1f32) * turb
-            let gz = std.f32.cos(c.sim_time * 2.3f32) * turb * 0.6f32
+            let gx = (std.f64.sin(c.sim_time * 3.1) * turb.to_f64()).to_f32()
+            let gz = (std.f64.cos(c.sim_time * 2.3) * turb.to_f64() * 0.6).to_f32()
             math.Vec3.new(base_wind.x + gx, base_wind.y, base_wind.z + gz)
         } else {
             base_wind
@@ -582,21 +785,47 @@ priv fn cloth_step_inner(
         let _ = cloth_xpbd_predict(mut c.pos, mut c.prev_pos, mut c.vel, c.inv_mass, grav, damp_mul, sub_dt)
 
         for lam in mut c.lambdas { lam = 0.0f32 }
-        for _it in 0..iters {
-            let _ = cloth_xpbd_solve_constraints(mut c.pos, c.inv_mass, c.constraints, mut c.lambdas, inv_dt2)
+        for it in 0..iters {
+            if (it & 1u32) == 0u32 {
+                let _ = cloth_xpbd_solve_constraints(mut c.pos, c.inv_mass, c.constraints, mut c.lambdas, inv_dt2)
+            } else {
+                cloth_xpbd_solve_constraints_rev(mut c.pos, c.inv_mass, c.constraints, mut c.lambdas, inv_dt2)
+            }
         }
 
-        if colliders.len() > 0u64 {
-            cloth_resolve_colliders(mut c, colliders, p_rad, fric)
-        }
-        if terrain_opt is .Some(terrain) {
-            if terrain.is_valid() {
-                for i in 0..pn {
-                    if c.inv_mass[i] <= 0.0f32 { continue }
-                    let tc = terrain.collide_sphere(c.pos[i], p_rad)
-                    if tc.hit && tc.penetration > 0.0f32 {
-                        c.pos[i] = c.pos[i].add(tc.normal.scale(tc.penetration))
-                        cloth_apply_friction(mut c.pos, c.prev_pos, i, tc.normal, tc.penetration, fric)
+        if colliders.len() > 0u64 || has_terrain {
+            for i in 0..pn { c.col_scratch[i] = c.pos[i] }
+            if colliders.len() > 0u64 {
+                cloth_resolve_colliders(mut c, colliders, p_rad, fric, true)
+            }
+            if terrain_opt is .Some(terrain) {
+                if terrain.is_valid() {
+                    for i in 0..pn {
+                        if c.inv_mass[i] <= 0.0f32 { continue }
+                        let tc = terrain.collide_sphere(c.pos[i], eff_tr)
+                        let pen = tc.penetration - tr_bias
+                        if tc.hit && pen > 0.0f32 {
+                            c.pos[i] = c.pos[i].add(tc.normal.scale(pen))
+                            cloth_apply_friction(mut c.pos, c.col_scratch, c.prev_pos, i, tc.normal, pen, fric)
+                        }
+                    }
+                }
+            }
+            // Final projection-only pass so friction never pushes back into earlier colliders (C06).
+            if need_reproject {
+                if colliders.len() > 0u64 {
+                    cloth_resolve_colliders(mut c, colliders, p_rad, fric, false)
+                }
+                if terrain_opt is .Some(terrain) {
+                    if terrain.is_valid() {
+                        for i in 0..pn {
+                            if c.inv_mass[i] <= 0.0f32 { continue }
+                            let tc = terrain.collide_sphere(c.pos[i], eff_tr)
+                            let pen = tc.penetration - tr_bias
+                            if tc.hit && pen > 0.0f32 {
+                                c.pos[i] = c.pos[i].add(tc.normal.scale(pen))
+                            }
+                        }
                     }
                 }
             }
@@ -607,20 +836,20 @@ priv fn cloth_step_inner(
             if c.inv_mass[i] <= 0.0f32 {
                 c.pos[i] = c.prev_pos[i]
                 c.vel[i] = math.Vec3.ZERO
+            } else if !c.pos[i].is_finite() {
+                c.pos[i] = c.prev_pos[i]
+                c.vel[i] = math.Vec3.ZERO
             } else {
-                if !c.pos[i].is_finite() {
-                    c.pos[i] = c.prev_pos[i]
+                let d_all = c.pos[i].sub(c.prev_pos[i])
+                let v = d_all.scale(inv_dt)
+                let v2 = v.length_sq()
+                if !v.is_finite() {
                     c.vel[i] = math.Vec3.ZERO
+                } else if !std.f32.is_finite(v2) || v2 > max_speed_sq {
+                    let vdir = cloth_safe_normalize(v, math.Vec3.ZERO)
+                    c.vel[i] = vdir.scale(max_speed)
                 } else {
-                    let v = c.pos[i].sub(c.prev_pos[i]).scale(inv_dt)
-                    let v2 = v.length_sq()
-                    if !v.is_finite() {
-                        c.vel[i] = math.Vec3.ZERO
-                    } else if v2 > max_speed_sq {
-                        c.vel[i] = v.scale(max_speed / std.f32.sqrt(v2))
-                    } else {
-                        c.vel[i] = v
-                    }
+                    c.vel[i] = v
                 }
             }
         }
@@ -671,9 +900,7 @@ pub fn Cloth3D.build_mesh_into(mut c: Cloth3D, color: Rgba, double_sided: bool, 
         }
     }
     for i in 0..pn {
-        let n = c.normal_scratch[i]
-        let l2 = n.length_sq()
-        let un = if std.f32.is_finite(l2) && l2 > 1e-12f32 { n.scale(1.0f32 / std.f32.sqrt(l2)) } else { math.Vec3.Z }
+        let un = cloth_safe_normalize(c.normal_scratch[i], c.rest_normal)
         c.normal_scratch[i] = un
         out.vertices.push(Vertex3D.new(c.pos[i], un, c.uvs[i], color))
     }
@@ -701,17 +928,22 @@ pub fn Cloth3D.build_mesh_into(mut c: Cloth3D, color: Rgba, double_sided: bool, 
 /// Immediate-mode wireframe debug rendering for constraints and pinned particles.
 pub fn Cloth3D.debug_draw(c: view Cloth3D, edge_color: Rgba, pin_color: Rgba) needs { Draw3D } {
     let pn = c.pos.len()
+    let pin_r = if c.constraints.len() > 0u64 && std.f32.is_finite(c.constraints[0u64].rest_len) {
+        std.f32.clamp(c.constraints[0u64].rest_len * 0.18f32, 0.005f32, 0.5f32)
+    } else {
+        0.04f32
+    }
     for i in 0..c.constraints.len() {
         let cs = c.constraints[i]
         let ai = cs.a.to_u64()
         let bi = cs.b.to_u64()
-        if ai < pn && bi < pn {
+        if ai < pn && bi < pn && c.pos[ai].is_finite() && c.pos[bi].is_finite() {
             draw_line_3d(c.pos[ai], c.pos[bi], edge_color)
         }
     }
     for i in 0..pn {
-        if c.inv_mass[i] <= 0.0f32 {
-            draw_sphere(c.pos[i], 0.04f32, 4u32, 6u32, pin_color)
+        if c.inv_mass[i] <= 0.0f32 && c.pos[i].is_finite() {
+            draw_sphere(c.pos[i], pin_r, 4u32, 6u32, pin_color)
         }
     }
 }

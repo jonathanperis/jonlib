@@ -97,7 +97,8 @@ jobs:
             fletch.lod_accumulate_quadrics \
             fletch.nav3d_compute_poly_bounds \
             fletch.cloth_xpbd_predict \
-            fletch.cloth_xpbd_solve_constraints; do
+            fletch.cloth_xpbd_solve_constraints \
+            fletch.cloth_solve_one_constraint; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -234,7 +235,8 @@ jobs:
             fletch.lod_accumulate_quadrics \
             fletch.nav3d_compute_poly_bounds \
             fletch.cloth_xpbd_predict \
-            fletch.cloth_xpbd_solve_constraints; do
+            fletch.cloth_xpbd_solve_constraints \
+            fletch.cloth_solve_one_constraint; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -359,7 +361,8 @@ jobs:
             'fletch.lod_accumulate_quadrics',
             'fletch.nav3d_compute_poly_bounds',
             'fletch.cloth_xpbd_predict',
-            'fletch.cloth_xpbd_solve_constraints'
+            'fletch.cloth_xpbd_solve_constraints',
+            'fletch.cloth_solve_one_constraint'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)

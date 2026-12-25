@@ -32,11 +32,11 @@ Fletch provides complete spatial indexing, terrain authoring, and 2D/3D AI navig
 
 Zero-alloc convex polygon navigation mesh supporting up to 6-vertex polygons, 32 area cost tags, and smooth string-pulled paths:
 
-- **Builders:** `from_triangles`, `from_mesh`, `from_terrain`, and `from_terrain_with_obstacles` with slope filtering, bbox-shifted 13-neighbor union-find vertex welding (with path halving), manifold half-edge adjacency linking, and convex quad merging.
+- **Builders:** `from_triangles`, `from_mesh`, `from_terrain`, and `from_terrain_with_obstacles` with slope filtering, 13-axis `f64` SAT obstacle tests, bbox-shifted 14-cell `O(N log N)` union-find vertex welding, duplicate-triangle deduplication, global max-dot manifold half-edge adjacency linking, and convex quad merging.
 - **Bounds Kernel:** `nav3d_compute_poly_bounds` (`11/0` proved).
-- **Pathfinding:** `find_nearest_poly` + reusable `NavQuery3D.find_path_into` (indexed binary min-heap, generational stamps, triangle-fan-safe SSFA funnel string-pulling). Strictly zero heap allocations once sized.
-- **Queries & Debug:** `nav3d_raycast` (2.5D polygon walking with projection-based fallback `t`), `nav3d_move_along_surface` (boundary sliding), and `NavMesh3D.debug_draw`.
-- Measured: **`24.9 µs`/query** on a 32×32 rolling terrain with obstacles (`928` polys, `200/200` reached).
+- **Pathfinding:** `find_nearest_poly` (Ericson §5.1.5 closest-on-poly) + reusable `NavQuery3D.find_path_into` (indexed binary min-heap, portal-midpoint A* weights, generational stamps, triangle-fan-safe SSFA funnel string-pulling with 3D ridge points). Strictly zero heap allocations once sized.
+- **Queries & Debug:** `nav3d_raycast` (2.5D Cyrus-Beck min-`t` polygon walking with monotonicity/cycle guards), `nav3d_move_along_surface` (`f64` inward-biased boundary sliding), and `NavMesh3D.debug_draw`.
+- Measured: **`23.9 µs`/query** on a 32×32 rolling terrain with obstacles (`932` polys, `200/200` reached).
 
 ```text
 let nav = fletch.NavMesh3D.from_terrain_with_obstacles(terrain, 45.0f32, 1u32, obstacles)

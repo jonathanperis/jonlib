@@ -37,13 +37,13 @@ Composes `PhysicsWorld3D`, `Skeleton`, and `SkeletonPose` without duplicating ph
 
 ## XPBD 3D Cloth & Rope (`cloth.blood`)
 
-Zero-alloc Extended Position-Based Dynamics soft bodies with proved kernels (`cloth_xpbd_predict` `9/0`, `cloth_xpbd_solve_constraints` `12/0`):
+Zero-alloc Extended Position-Based Dynamics soft bodies with proved kernels (`cloth_xpbd_predict` `10/0`, `cloth_xpbd_solve_constraints` `5/0`, `cloth_solve_one_constraint` `6/0`):
 
 - **`Cloth3D.grid`:** Stretch, diagonal shear, and 2-hop bend constraints with collinear basis rejection.
 - **`Cloth3D.rope`:** 1D chain with stretch and 2-hop bend constraints.
 - **Forces & Colliders:** Exponential substep-invariant damping, aerodynamic triangle wind + wrapped turbulence, dimensionless Coulomb friction (`friction * pen / vt_len`), all 4 `ClothCollider3D` primitives (`Sphere`, `Capsule`, `Plane`, `Aabb`), and `step_with_terrain` heightfield drape.
 - **Mesh Output:** Zero-alloc `build_mesh_into` with smooth vertex normals and optional double-sided winding.
-- Measured: **16×16 patch (`256` particles, `1,378` constraints + wind + sphere + double-sided mesh) in `0.529 ms`/frame**.
+- Measured: **16×16 patch (`256` particles, `1,378` constraints + wind + sphere + double-sided mesh) in `0.479 ms`/frame**.
 
 ## Animation, IK, Sprites, Particles & Trails
 

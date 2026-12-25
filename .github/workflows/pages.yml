@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -17,31 +15,47 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
 
       - name: Install LLVM/LLD for Wasm32 ThinLTO
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
 
+      - name: Cache Blood 0.0.22 toolchain and packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-0.0.22-${{ runner.os }}-${{ hashFiles('workspace.blood', 'package.lock') }}
+
       - name: Install Blood 0.0.22
         run: |
           set -euo pipefail
-          URL="https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz"
-          EXPECTED="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
-          curl -fsSL "$URL" -o /tmp/blood.tar.gz
-          echo "${EXPECTED}  /tmp/blood.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/bin" /tmp/blood-extract
-          tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
-          if [ -f /tmp/blood-extract/blood ]; then
-            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v0.0.22/"
-          else
-            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v0.0.22/"
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            URL="https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz"
+            EXPECTED="f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b"
+            curl -fsSL "$URL" -o /tmp/blood.tar.gz
+            echo "${EXPECTED}  /tmp/blood.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/bin" /tmp/blood-extract
+            tar -xzf /tmp/blood.tar.gz -C /tmp/blood-extract
+            if [ -f /tmp/blood-extract/blood ]; then
+              mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v0.0.22/"
+            else
+              mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v0.0.22/"
+            fi
+            rm -rf /tmp/blood.tar.gz /tmp/blood-extract
+            ln -sf "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/default"
+            ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
           fi
-          rm -rf /tmp/blood.tar.gz /tmp/blood-extract
-          ln -sf "$HOME/.blood/toolchains/v0.0.22" "$HOME/.blood/default"
-          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
@@ -51,11 +65,15 @@ jobs:
           blood pkg fetch
           ./scripts/build-site-wasm.sh
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
+      - name: Verify Wasm32 modules and JS bridge
+        run: |
+          set -euo pipefail
+          node --check site/public/wasm/bridge.mjs
+          node --check site/public/wasm/audio_worklet.js
+          node pkg/fletch_web/web/verify.mjs \
+            site/public/wasm/fletch_web.wasm \
+            --nebula site/public/wasm/nebula_drift_web.wasm \
+            --terra site/public/wasm/terra_bot_web.wasm
 
       - name: Build Astro site
         working-directory: site
@@ -70,6 +88,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -1,3 +1,5 @@
+import wasmSizes from './wasm-sizes.json';
+
 export interface BenchRow {
   label: string;
   sub: string;
@@ -58,14 +60,18 @@ export interface DocNavEntry {
   shortDesc: string;
 }
 
+const fmtKb = (b: number) => `${Math.round(b / 1000)} KB`;
+const fmtBytes = (b: number) => `${b.toLocaleString('en-US')} B`;
+const nebulaPctVsM18 = Math.round(((wasmSizes.nebula - 718244) / 718244) * 1000) / 10;
+
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M43',
+  milestone: 'M44A',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
-  siteUrl: 'https://jonathanperis.github.io/fletch/',
+  siteUrl: 'https://jonathanperis.dev/fletch/',
   heroStats: [
-    { value: '40/40', label: 'loop-proved kernels' },
+    { value: '41/41', label: 'loop-proved kernels' },
     { value: '7', label: 'hardware targets' },
     { value: '0', label: 'Wasm32 imports' },
     { value: '185', label: 'tests · 51 properties' },
@@ -128,9 +134,9 @@ export const BENCH_TABS: BenchTab[] = [
     id: 'physics',
     label: 'Spatial & Physics',
     leftHead: 'workload (Apple M1, --release)',
-    fletchHead: 'accelerated',
-    rivalHead: 'brute force',
-    gainHead: 'speedup',
+    fletchHead: 'time',
+    rivalHead: 'baseline',
+    gainHead: 'result',
     rows: [
       {
         label: 'Bvh3D.raycast (2,000 rays)',
@@ -173,10 +179,10 @@ export const BENCH_TABS: BenchTab[] = [
       {
         label: 'Cloth3D XPBD (16×16 × 100)',
         sub: '256 particles, 1,378 constraints + mesh',
-        fletchMs: '52.92 ms',
-        rivalLabel: '0.529 ms/frame',
+        fletchMs: '47.93 ms',
+        rivalLabel: '0.479 ms/frame',
         gain: 'zero-alloc',
-        fletchPct: 28.7,
+        fletchPct: 26.0,
       },
     ],
   },
@@ -190,11 +196,11 @@ export const BENCH_TABS: BenchTab[] = [
     rows: [
       {
         label: 'NavMesh3D (32×32 × 200)',
-        sub: '928 polys + obstacles, 200/200 reached',
-        fletchMs: '4.99 ms',
+        sub: '932 polys + obstacles, 200/200 reached',
+        fletchMs: '4.77 ms',
         rivalLabel: 'A* + SSFA funnel',
-        gain: '24.9 µs/query',
-        fletchPct: 15.3,
+        gain: '23.9 µs/query',
+        fletchPct: 14.6,
       },
       {
         label: 'GridAStar (64×64 × 200)',
@@ -229,7 +235,7 @@ export const BENCH_TABS: BenchTab[] = [
         fletchPct: 7.4,
       },
       {
-        label: 'Frustum3D.cull_boxes',
+        label: 'fletch.cull_boxes',
         sub: '10,000 AABBs × 100 passes',
         fletchMs: '6.97 ms',
         rivalLabel: '100% proved',
@@ -269,28 +275,28 @@ export const BENCH_TABS: BenchTab[] = [
       {
         label: 'nebula_drift_web.wasm',
         sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: '177 KB',
+        fletchMs: fmtKb(wasmSizes.nebula),
         rivalMs: '718 KB',
         rivalLabel: 'M18 baseline',
-        gain: '-75.3% smaller',
-        fletchPct: 24.7,
+        gain: `${nebulaPctVsM18}% smaller`,
+        fletchPct: Math.round((wasmSizes.nebula / 718244) * 1000) / 10,
         rivalPct: 100,
       },
       {
         label: 'fletch_web.wasm',
         sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: '198 KB',
+        fletchMs: fmtKb(wasmSizes.m15),
         rivalLabel: 'WebGPU+GL2+2D',
         gain: '0 imports',
-        fletchPct: 27.5,
+        fletchPct: Math.round((wasmSizes.m15 / 718244) * 1000) / 10,
       },
       {
         label: 'terra_bot_web.wasm',
         sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: '348 KB',
+        fletchMs: fmtKb(wasmSizes.terra),
         rivalLabel: 'full 3D sandbox',
         gain: '0 imports',
-        fletchPct: 48.5,
+        fletchPct: Math.round((wasmSizes.terra / 718244) * 1000) / 10,
       },
     ],
   },
@@ -335,8 +341,9 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.blend_skeleton_poses_into', module: 'anim.blood', proved: 17, category: 'Rendering & Anim', note: 'masked slerp pose blend' },
   { fn: 'fletch.lod_accumulate_quadrics', module: 'lod.blood', proved: 19, category: 'Rendering & Anim', note: 'Garland-Heckbert QEM sum' },
   { fn: 'fletch.nav3d_compute_poly_bounds', module: 'nav3d.blood', proved: 11, category: 'World & Nav', note: 'NavPoly3D AABBs & centers' },
-  { fn: 'fletch.cloth_xpbd_predict', module: 'cloth.blood', proved: 9, category: 'Cloth & Spatial', note: 'XPBD Euler prediction' },
-  { fn: 'fletch.cloth_xpbd_solve_constraints', module: 'cloth.blood', proved: 12, category: 'Cloth & Spatial', note: 'XPBD Gauss-Seidel solve' },
+  { fn: 'fletch.cloth_xpbd_predict', module: 'cloth.blood', proved: 10, category: 'Cloth & Spatial', note: 'XPBD Euler prediction' },
+  { fn: 'fletch.cloth_xpbd_solve_constraints', module: 'cloth.blood', proved: 5, category: 'Cloth & Spatial', note: 'XPBD Gauss-Seidel solve' },
+  { fn: 'fletch.cloth_solve_one_constraint', module: 'cloth.blood', proved: 6, category: 'Cloth & Spatial', note: 'XPBD inner constraint kernel' },
 ];
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -401,17 +408,17 @@ export const BACKEND_TARGETS: BackendTarget[] = [
     audio: 'WebAudio AudioWorklet',
     input: 'DOM Keyboard/Mouse/Touch/Pad',
     parity: '400B PBR · Shadows · IBL · PostFX',
-    ci: 'ThinLTO + Chrome 159 CDP',
+    ci: 'ThinLTO + verify.mjs (Chrome 159 manual)',
   },
 ];
 
 export const WASM_DEMOS: WasmDemo[] = [
   {
     id: 'terra',
-    tabLabel: 'Terra Bot (348 KB)',
+    tabLabel: `Terra Bot (${fmtKb(wasmSizes.terra)})`,
     title: 'Terra Bot — 3D Sandbox',
-    sizeLabel: '348 KB',
-    bytes: '348,354 B',
+    sizeLabel: fmtKb(wasmSizes.terra),
+    bytes: fmtBytes(wasmSizes.terra),
     summary: 'Heightfield terrain, 4-leg two-bone IK gait, FABRIK arm, FlowField boids, 3D rigid bodies + tow spring & coupling rod joints, instanced boulders/pines, decals, and 512×512 PCF shadows — compiled straight to zero-import Wasm32.',
     controls: 'WASD move · Q/E turn · C camera · H shadows · R reset',
     poster: '/posters/terra-bot.png',
@@ -420,10 +427,10 @@ export const WASM_DEMOS: WasmDemo[] = [
   },
   {
     id: 'nebula',
-    tabLabel: 'Nebula Drift (177 KB)',
+    tabLabel: `Nebula Drift (${fmtKb(wasmSizes.nebula)})`,
     title: 'Nebula Drift — Canyon Flyer',
-    sizeLabel: '177 KB',
-    bytes: '177,418 B',
+    sizeLabel: fmtKb(wasmSizes.nebula),
+    bytes: fmtBytes(wasmSizes.nebula),
     summary: 'Pure-Blood canyon runner sharing one simulation core across Metal, Vulkan, D3D11, and zero-import Wasm32. Features GPU offscreen PIP radar, procedural Perlin textures, brass PBR rings, and live stereo DSP audio.',
     controls: 'WASD/Arrows steer · Space boost · C camera · F DSP filter',
     poster: '/posters/nebula-drift.png',
@@ -432,10 +439,10 @@ export const WASM_DEMOS: WasmDemo[] = [
   },
   {
     id: 'm15',
-    tabLabel: 'M15 Modern GPU (198 KB)',
+    tabLabel: `M15 Modern GPU (${fmtKb(wasmSizes.m15)})`,
     title: 'M15 Modern GPU Feature Test',
-    sizeLabel: '198 KB',
-    bytes: '197,778 B',
+    sizeLabel: fmtKb(wasmSizes.m15),
+    bytes: fmtBytes(wasmSizes.m15),
     summary: 'Compact hardware-parity scene driving 3×3 PCF directional shadows, skybox hemisphere/reflection IBL, 80B GPU instancing, PBR material maps, offscreen RenderTexture2D passes, blend/scissor modes, and WGSL post-FX.',
     controls: 'Auto-orbiting showcase · switch WebGPU / WebGL2 host',
     poster: '/posters/m15-modern.png',
@@ -452,5 +459,5 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '40/40 proved kernels, 51 std.Tape properties, 8/8 ASan suites, and full M43 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '41/41 proved kernels, 51 std.Tape properties, 8/8 ASan suites, and full M44A benchmarks.' },
 ];
