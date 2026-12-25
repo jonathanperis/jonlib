@@ -209,10 +209,12 @@ pub fn TerrainField.set_height_at_vertex(mut t: TerrainField, x: u32, z: u32, he
     }
     let idx = z.to_u64() * t.cols.to_u64() + x.to_u64()
     let old = t.heights[idx]
+    let old_min = t.min_h
+    let old_max = t.max_h
     t.heights[idx] = height
     if height < t.min_h { t.min_h = height }
     if height > t.max_h { t.max_h = height }
-    if (old == t.min_h && height > old) || (old == t.max_h && height < old) {
+    if (old == old_min && height > old) || (old == old_max && height < old) {
         t.recompute_bounds()
     }
     true

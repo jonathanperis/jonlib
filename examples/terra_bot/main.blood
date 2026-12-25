@@ -1,15 +1,18 @@
 namespace terra_bot
 
-priv fn parse_u64_ascii(s: str) -> u64 {
+priv fn parse_u64_ascii(s: str) -> Option<u64> {
     let bytes: [u8] = s
-    if bytes.len() == 0u64 { return 0u64 }
+    if bytes.len() == 0u64 { return .None }
     let acc: u64 = 0u64
+    let max_u64: u64 = 0xFFFFFFFFFFFFFFFFu64
     for i in 0..bytes.len() {
         let b = bytes[i]
-        if b < 48u8 || b > 57u8 { return 0u64 }
-        acc = acc * 10u64 + (b - 48u8).to_u64()
+        if b < 48u8 || b > 57u8 { return .None }
+        let d = (b - 48u8).to_u64()
+        if acc > (max_u64 - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
     }
-    acc
+    .Some(acc)
 }
 
 priv fn top_up_audio(target_q: u32) needs { jonlib_mac.AudioControl } {
@@ -17,12 +20,6 @@ priv fn top_up_audio(target_q: u32) needs { jonlib_mac.AudioControl } {
     if cur_q < target_q {
         let _ = jonlib_mac.pump_audio((target_q - cur_q).to_u64())
     }
-}
-
-priv fn write_png(path: str, img: image.Image) -> u64 needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
-    let png = jonlib.image_encode_png(img)?
-    std.sys.Fs.write_atomic(path, png)?
-    png.len()
 }
 
 priv fn make_demo_world(seed: u64, screen_w: u32, screen_h: u32) -> terra_core.TerraWorld {
@@ -38,6 +35,16 @@ priv fn make_demo_world(seed: u64, screen_w: u32, screen_h: u32) -> terra_core.T
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.sys.Env.var_non_empty("TERRA_HEADLESS_PNG") is .Some(mtl_path) {
+        let max_mismatch: u64 = match std.sys.Env.var_non_empty("TERRA_MAX_MISMATCH") {
+            .Some(raw) => match parse_u64_ascii(raw) {
+                .Some(v) => v,
+                .None => {
+                    std.sys.Stdio.eprintln("terra_bot: invalid TERRA_MAX_MISMATCH '${raw}'")
+                    return 1u8
+                }
+            },
+            .None => 512u64,
+        }
         let mtl_res = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(640u32, 480u32) } {
             let w = make_demo_world(42u64, 640u32, 480u32)
             let assets = terra_core.TerraAssets.create(w)
@@ -54,29 +61,53 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             assets.destroy()
             (img, vc)
         }
-        let sw_path = std.sys.Env.var_non_empty("TERRA_SW_PNG") ?? "/tmp/terra_sw.png"
+        let sw_path = std.sys.Env.var_non_empty("TERRA_SW_PNG") ?? "${mtl_path}.sw.png"
         try {
-            let mn = write_png(mtl_path, mtl_res.0)?
-            let sn = write_png(sw_path, sw_res.0)?
             let diff_rep = image.diff(sw_res.0, mtl_res.0, image.DiffOptions.within(3u8))?
+            let mtl_png = jonlib.image_encode_png(mtl_res.0)?
+            let sw_png = jonlib.image_encode_png(sw_res.0)?
+            std.sys.Fs.write_atomic(mtl_path, mtl_png)?
+            std.sys.Fs.write_atomic(sw_path, sw_png)?
             std.sys.Stdio.write_out(
-                "terra_bot snapshots: metal=${mn}B (${mtl_path}) sw=${sn}B (${sw_path}) vis_chunks=${mtl_res.1}/${sw_res.1} mismatched=${diff_rep.mismatched}\n",
+                "terra_bot snapshots: metal=${mtl_png.len()}B (${mtl_path}) sw=${sw_png.len()}B (${sw_path}) vis_chunks=${mtl_res.1}/${sw_res.1} mismatched=${diff_rep.mismatched}\n",
             )?
-            return 0u8
-        } catch {
-            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
-                std.sys.Stdio.eprintln("terra_bot: PNG/diff failed")
+            if mtl_res.1 != sw_res.1 || mtl_res.1 == 0u32 {
+                std.sys.Stdio.eprintln("terra_bot: visible chunk mismatch (${mtl_res.1} vs ${sw_res.1})")
                 return 1u8
             }
-            std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("terra_bot: write failed")
+            if diff_rep.mismatched > max_mismatch {
+                std.sys.Stdio.eprintln("terra_bot: Metal/SW mismatch ${diff_rep.mismatched} > ${max_mismatch}")
+                return 1u8
+            }
+            return 0u8
+        } catch {
+            image.Error.Malformed => {
+                std.sys.Stdio.eprintln("terra_bot: PNG/diff failed (Malformed)")
+                return 1u8
+            }
+            image.Error.Unsupported => {
+                std.sys.Stdio.eprintln("terra_bot: PNG/diff failed (Unsupported)")
+                return 1u8
+            }
+            image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("terra_bot: PNG/diff failed (PixelLimit)")
+                return 1u8
+            }
+            e => {
+                std.sys.Stdio.eprintln("terra_bot: snapshot write failed: ${e}")
                 return 1u8
             }
         }
     }
 
     let smoke_frames: u64 = match std.sys.Env.var_non_empty("TERRA_SMOKE_FRAMES") {
-        .Some(raw) => parse_u64_ascii(raw),
+        .Some(raw) => match parse_u64_ascii(raw) {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("terra_bot: invalid TERRA_SMOKE_FRAMES '${raw}'")
+                return 1u8
+            }
+        },
         .None => 0u64,
     }
     let result = provide {
@@ -84,6 +115,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         jonlib_mac.Window("Terra Bot — Jonlib M31", 960u32, 640u32),
         jonlib_mac.CoreAudio(48000u32, false),
     } {
+        jonlib.set_gamepad_deadzone(0.15f32)
         let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
         let pulse_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
         let w = terra_core.TerraWorld.new(42u64)
@@ -93,8 +125,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
 
         while !jonlib.window_should_close() {
             jonlib_mac.begin_drawing()
+            if jonlib.window_should_close() { break }
             let dt = jonlib.get_frame_time()
-            let step_dt = if dt > 0.0f32 { dt } else { 1.0f32 / 60.0f32 }
+            let step_dt = if std.f32.is_finite(dt) && dt > 0.0f32 {
+                std.f32.clamp(dt, 0.0f32, 0.25f32)
+            } else {
+                1.0f32 / 60.0f32
+            }
             let mx: f32 = 0.0f32
             let mz: f32 = 0.0f32
             let turn: f32 = 0.0f32
@@ -103,6 +140,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 turn = if (frames % 20u64) < 10u64 { 0.35f32 } else { -0.35f32 }
                 if frames == 10u64 { w.cycle_camera() }
             } else {
+                if jonlib.is_key_pressed(.Escape) { break }
+                if jonlib.is_key_pressed(.R) { w = terra_core.TerraWorld.new(42u64 + frames) }
                 if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { mx = mx - 1.0f32 }
                 if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { mx = mx + 1.0f32 }
                 if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { mz = mz - 1.0f32 }
@@ -119,10 +158,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                     if jonlib.is_gamepad_button_pressed(0u32, .FaceRight) { w.toggle_shadows() }
                 }
             }
-            let (_, ev) = w.advance(mx, mz, turn, step_dt)
+            let (steps, ev) = w.advance(mx, mz, turn, step_dt)
             let sw = jonlib.screen_width()
             let sh = jonlib.screen_height()
-            w.push_hud_trail_for_screen(sw, sh, step_dt)
+            if steps > 0u32 && sw >= 16u32 && sh >= 16u32 {
+                w.push_hud_trail_for_screen(sw, sh, steps.to_f32() * w.loop_state.fixed_dt)
+            }
 
             let cam = w.active_camera()
             let fwd = cam.target.sub(cam.position).normalize_or_zero()
@@ -139,7 +180,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             if ev.beacon_pulse {
                 let _ = jonlib.play_sound_3d(pulse_sfx, jonlib.AudioSource3D.at(ev.beacon_pos), 0.25f32, false)
             }
-            top_up_audio(3072u32)
+            top_up_audio(4608u32)
             vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
             jonlib_mac.end_drawing()
             frames = frames + 1u64

@@ -1,9 +1,18 @@
 namespace terra_core
 
 @budget(max_heap_allocs: 0)
-priv fn step_zero_alloc_wrapper(mut w: TerraWorld) -> bool {
-    let ev = w.step_fixed(0.45f32, -0.35f32, 0.25f32, 1.0f32 / 60.0f32)
-    ev.footstep_planted || ev.beacon_pulse || ev.ray_hit
+priv fn step_zero_alloc_burst_wrapper(mut w: TerraWorld) -> (bool, bool, bool) {
+    let saw_step = false
+    let saw_hit = false
+    let goal0 = w.last_goal
+    let moved_cell = false
+    for _i in 0..48u64 {
+        let ev = w.step_fixed(0.35f32, -0.92f32, 0.25f32, 1.0f32 / 60.0f32)
+        if ev.footstep_planted { saw_step = true }
+        if ev.ray_hit { saw_hit = true }
+        if w.last_goal.x != goal0.x || w.last_goal.y != goal0.y { moved_cell = true }
+    }
+    (saw_step, saw_hit, moved_cell)
 }
 
 priv fn step_terra_from_input(mut w: TerraWorld) needs { jonlib.Input, jonlib.Time } {
@@ -27,27 +36,39 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
     assert w.boids.len() == 12u64
 
     let saw_step = false
+    let saw_paired = false
     let saw_pulse = false
     let saw_hit = false
+    let step_pos = math.Vec3.ZERO
+    let pulse_pos = math.Vec3.ZERO
     for i in 0..120u64 {
         let ev = w.step_fixed(0.25f32, -0.75f32, 0.22f32, 1.0f32 / 60.0f32)
-        if ev.footstep_planted { saw_step = true }
-        if ev.beacon_pulse { saw_pulse = true }
+        if ev.footstep_planted {
+            saw_step = true
+            step_pos = ev.footstep_pos
+            if ev.footstep_count >= 2u32 && ev.planted_mask != 0u8 { saw_paired = true }
+        }
+        if ev.beacon_pulse {
+            saw_pulse = true
+            pulse_pos = ev.beacon_pos
+        }
         if ev.ray_hit { saw_hit = true }
         if (i % 4u64) == 0u64 {
             w.push_hud_trail_for_screen(160u32, 120u32, 1.0f32 / 15.0f32)
         }
     }
-    assert saw_step
+    assert saw_step && saw_paired
     assert saw_pulse
     assert saw_hit
     assert w.beacon_trail.count() >= 2u64
     assert w.arm_trail.count() >= 2u64
     assert w.hud_trail.count() >= 2u64
 
-    let _ = step_zero_alloc_wrapper(mut w)
+    // Confirm zero heap allocations across a nav-cell boundary crossing AND footstep dust burst.
+    let (za_step, za_hit, za_cell) = step_zero_alloc_burst_wrapper(mut w)
+    assert za_step && za_hit && za_cell
 
-    // Verify 3D spatialized SFX mix cleanly in Headless.Audio.
+    // Drive 3D spatial audio playback directly from emitted footstep & beacon events.
     provide { jonlib.Headless.Audio(48000u32) } {
         let step_clip = jonlib.SoundClip.sfx(48000u32, .Hit)
         let pulse_clip = jonlib.SoundClip.sfx(48000u32, .Powerup)
@@ -62,8 +83,8 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
             velocity: math.Vec3.ZERO,
             speed_of_sound: 343.0f32,
         })
-        assert jonlib.play_sound_3d(sid_step, jonlib.AudioSource3D.at(w.foot_curr[0u64]), 0.5f32, false) >= 0
-        assert jonlib.play_sound_3d(sid_pulse, jonlib.AudioSource3D.at(w.beacon_pos), 0.35f32, false) >= 0
+        assert jonlib.play_sound_3d(sid_step, jonlib.AudioSource3D.at(step_pos), 0.5f32, false) >= 0
+        assert jonlib.play_sound_3d(sid_pulse, jonlib.AudioSource3D.at(pulse_pos), 0.35f32, false) >= 0
         let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
         assert jonlib.Headless.audio_render_frames(mut pcm) == 256u64
         let peak = 0.0f32
@@ -76,22 +97,60 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
         let _ = jonlib.unload_sound(sid_pulse)
     }
 
-    // Exercise all 3 camera modes and shadows on/off.
+    // Exercise all 3 camera modes (incl. wrap) and shadows on/off/on with real pixel diffs.
     let img = provide { jonlib.Headless.Software(128u32, 96u32) } {
         let assets = TerraAssets.create(w)
         let vc0 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        assert vc0 >= 1u32
+        let h0 = jonlib.Headless.checksum()
+        assert vc0 >= 1u32 && vc0 <= w.chunk_metas.len().to_u32()
         w.cycle_camera()
         let vc1 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        assert vc1 >= 1u32
+        let h1 = jonlib.Headless.checksum()
+        assert vc1 >= 1u32 && vc1 <= w.chunk_metas.len().to_u32() && h1 != h0
         w.cycle_camera()
-        w.toggle_shadows()
         let vc2 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        assert vc2 >= 1u32
+        let h2 = jonlib.Headless.checksum()
+        assert vc2 >= 1u32 && vc2 <= w.chunk_metas.len().to_u32() && h2 != h1 && h2 != h0
+        w.toggle_shadows()
+        let _ = render_terra_frame(w, mut assets, 128u32, 96u32)
+        let h2_noshd = jonlib.Headless.checksum()
+        assert h2_noshd != h2
+        w.toggle_shadows()
+        assert w.shadows_enabled
+        w.cycle_camera()
+        assert w.cam_mode == .Follow
         assets.destroy()
         jonlib.Headless.snapshot_image()
     }
     assert img.w == 128u32 && img.h == 96u32
+}
+
+test "M32A TerraWorld advance edge cases and tiny-screen hud_trail safety" {
+    let w = TerraWorld.new(11u64)
+    let (s0, _) = w.advance(0.5f32, -0.5f32, 0.2f32, 0.0f32)
+    let (s1, _) = w.advance(0.5f32, -0.5f32, 0.2f32, -1.0f32)
+    let (s2, _) = w.advance(0.5f32, -0.5f32, 0.2f32, 0.0f32 / 0.0f32)
+    assert s0 == 0u32 && s1 == 0u32 && s2 == 0u32
+
+    // Large dt clamps to max_frame_dt / max_substeps without hanging or producing NaN.
+    let (s_big, _) = w.advance(1.0f32, -1.0f32, 1.0f32, 10.0f32)
+    assert s_big >= 1u32 && s_big <= 8u32
+    assert w.walker_pos.is_finite() && w.body_rot.is_finite() && w.turret_rot.is_finite()
+
+    // Reconfigured 120 Hz FixedStepLoop must use loop_state.fixed_dt (not hardcoded 1/60s).
+    let w120 = TerraWorld.new(11u64)
+    w120.loop_state = jonlib.FixedStepLoop.new(120.0f32)
+    let (s120, _) = w120.advance(0.0f32, -1.0f32, 0.0f32, 0.05f32)
+    assert s120 >= 5u32
+    assert std.f64.abs(w120.sim_time_f64 - (s120.to_f64() / 120.0)) < 1e-4
+
+    // Tiny/zero screens must never push bogus coords or invert clamp bounds.
+    let before = w.hud_trail.count()
+    w.push_hud_trail_for_screen(0u32, 0u32, 0.016f32)
+    w.push_hud_trail_for_screen(8u32, 8u32, 0.016f32)
+    assert w.hud_trail.count() == before
+    w.push_hud_trail_for_screen(256u32, 192u32, 0.016f32)
+    assert w.hud_trail.count() == before + 1u64
 }
 
 test "M31 TerraWorld live Input matches binary InputReplay via Headless.Replay" {
@@ -113,7 +172,7 @@ test "M31 TerraWorld live Input matches binary InputReplay via Headless.Replay" 
         let assets = TerraAssets.create(w)
         let _ = render_terra_frame(w, mut assets, 96u32, 72u32)
         assets.destroy()
-        (w.state_hash(), jonlib.Headless.checksum())
+        (w.state_hash(), jonlib.Headless.checksum(), w.cam_mode, w.shadows_enabled)
     }
     let raw = rec.finish().to_bytes()
     let parsed = jonlib.InputReplay.from_bytes(raw)?
@@ -126,40 +185,63 @@ test "M31 TerraWorld live Input matches binary InputReplay via Headless.Replay" 
         let assets = TerraAssets.create(w)
         let _ = render_terra_frame(w, mut assets, 96u32, 72u32)
         assets.destroy()
-        (w.state_hash(), jonlib.Headless.checksum())
+        (w.state_hash(), jonlib.Headless.checksum(), w.cam_mode, w.shadows_enabled)
     }
+    assert live_res.0 != 0u64 && live_res.1 != 0u64
     assert live_res.0 == rep_res.0
     assert live_res.1 == rep_res.1
+    assert rep_res.2 == .Orbital && !rep_res.3
 }
 
 test "property: TerraWorld step_fixed keeps walker, 4-leg IK, FABRIK, drones, trails, and DDA finite" (seed: u64, mut random: std.Tape) {
     let w = TerraWorld.new(seed)
-    let steps = random.pick(28u64) + 4u64
-    for _i in 0..steps {
-        let mx = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
-        let mz = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
-        let turn = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
-        let dt = (random.pick(35u64).to_f32() + 5.0f32) / 1000.0f32
+    let steps = random.pick(28u64) + 6u64
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    for i in 0..steps {
+        let kind = random.pick(16u64)
+        let mx = if kind == 0u64 { nan } else if kind == 1u64 { inf } else if kind == 2u64 { -1000.0f32 } else { random.int_span(-100i64, 100i64).to_f32() / 100.0f32 }
+        let mz = if kind == 0u64 { inf } else if kind == 1u64 { -inf } else { random.int_span(-100i64, 100i64).to_f32() / 100.0f32 }
+        let turn = if kind == 3u64 { nan } else { random.int_span(-100i64, 100i64).to_f32() / 100.0f32 }
+        let dt = if kind == 4u64 { nan } else if kind == 5u64 { -0.5f32 } else if kind == 6u64 { 10.0f32 } else { (random.pick(35u64).to_f32() + 5.0f32) / 1000.0f32 }
         let _ = w.step_fixed(mx, mz, turn, dt)
-        assert w.walker_pos.is_finite() && w.body_y.is_finite() && w.body_rot.is_finite()
+        if (i % 5u64) == 0u64 {
+            w.push_hud_trail_for_screen(if kind == 7u64 { 0u32 } else { 160u32 }, if kind == 7u64 { 0u32 } else { 120u32 }, dt)
+        }
+        if kind == 8u64 { w.cycle_camera() }
+        if kind == 9u64 { w.toggle_shadows() }
+
+        assert w.walker_pos.is_finite() && w.walker_vel.is_finite() && std.f32.is_finite(w.walker_yaw)
+        assert w.body_y.is_finite() && w.body_rot.is_finite() && w.turret_rot.is_finite()
         assert w.walker_pos.x >= -WALKER_LIMIT_XZ && w.walker_pos.x <= WALKER_LIMIT_XZ
         assert w.walker_pos.y >= -WALKER_LIMIT_XZ && w.walker_pos.y <= WALKER_LIMIT_XZ
         assert w.beacon_pos.is_finite()
         assert w.arm_result.residual.is_finite()
+        // Turret must stay roll-locked upright (S01).
+        let turret_up = w.turret_rot.mul_vec3(math.Vec3.Y)
+        assert turret_up.is_finite() && turret_up.y > 0.0f32
         for ji in 0..5u64 {
             assert w.arm_joints[ji].is_finite()
         }
         for li in 0..4u64 {
             let ik = w.leg_ik[li]
-            assert ik.root.is_finite() && ik.mid.is_finite() && ik.tip.is_finite()
+            assert ik.root.is_finite() && ik.mid.is_finite() && ik.tip.is_finite() && ik.bend_normal.is_finite()
             let gy = w.terrain.sample_height_clamped(w.foot_curr[li].x, w.foot_curr[li].z)
             assert w.foot_curr[li].y + 1e-3f32 >= gy
+            // Planted/swinging foot IK tip must stay attached to foot_curr within tight tolerance (S03).
+            assert ik.tip.sub(w.foot_curr[li]).length() <= 0.05f32
         }
         for bi in 0..w.boids.len() {
             assert w.boids[bi].pos.is_finite() && w.boids[bi].vel.is_finite()
         }
         if w.scan_hit.hit {
+            assert std.f32.is_finite(w.scan_hit.t) && w.scan_hit.t >= 0.0f32
             assert w.scan_hit.point.is_finite() && w.scan_hit.normal.is_finite()
         }
+        assert w.beacon_trail.count() <= w.beacon_trail.capacity()
+        assert w.arm_trail.count() <= w.arm_trail.capacity()
+        assert w.hud_trail.count() <= w.hud_trail.capacity()
+        assert w.dust_emitter.active_count <= w.dust_emitter.capacity
+        assert w.graph.world_matrix(w.turret_node) is .Some(_)
     }
 }

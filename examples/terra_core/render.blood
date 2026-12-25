@@ -14,6 +14,7 @@ pub struct TerraAssets {
     pub arm_mat: jonlib.Material3D
     pub beacon_mat: jonlib.Material3D
     pub drone_mat: jonlib.Material3D
+    pub fx_mat: jonlib.Material3D
     pub sky: jonlib.Skybox3D
 }
 
@@ -46,15 +47,25 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
     jonlib.set_texture_wrap(terrain_tex, .Repeat)
     jonlib.set_texture_filter(terrain_tex, .Bilinear)
 
-    let dust_tex = jonlib.load_texture_from_image(
-        jonlib.gen_image_gradient_radial(
-            16u32,
-            16u32,
-            0.2f32,
-            jonlib.Rgba.new(255u8, 245u8, 224u8, 255u8),
-            jonlib.Rgba.new(255u8, 245u8, 224u8, 0u8),
-        ),
+    let dust_img = jonlib.gen_image_gradient_radial(
+        16u32,
+        16u32,
+        0.2f32,
+        jonlib.Rgba.new(255u8, 245u8, 224u8, 255u8),
+        jonlib.Rgba.new(255u8, 245u8, 224u8, 0u8),
     )
+    // Zero 1-px border so Clamp+Bilinear never draws a faint alpha≈19 square rim on billboards (R07).
+    for dy in 0..dust_img.h {
+        for dx in 0..dust_img.w {
+            if dx == 0u32 || dy == 0u32 || dx + 1u32 == dust_img.w || dy + 1u32 == dust_img.h {
+                let off = (dy.to_u64() * dust_img.w.to_u64() + dx.to_u64()) * 4u64
+                if off + 3u64 < dust_img.pixels.len() {
+                    dust_img.pixels[off + 3u64] = 0u8
+                }
+            }
+        }
+    }
+    let dust_tex = jonlib.load_texture_from_image(dust_img)
     jonlib.set_texture_filter(dust_tex, .Bilinear)
 
     let cube_mesh = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
@@ -78,7 +89,7 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         emissive_strength: 0.18f32,
     }
     let leg_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(92u8, 152u8, 208u8),
+        albedo: jonlib.WHITE,
         metallic: 0.42f32,
         roughness: 0.40f32,
         specular: 0.65f32,
@@ -86,12 +97,12 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         emissive_strength: 0.0f32,
     }
     let arm_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(245u8, 128u8, 72u8),
+        albedo: jonlib.WHITE,
         metallic: 0.35f32,
         roughness: 0.38f32,
         specular: 0.70f32,
-        emissive: jonlib.Rgba.rgb(64u8, 24u8, 8u8),
-        emissive_strength: 0.22f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
     }
     let beacon_mat = jonlib.Material3D {
         albedo: jonlib.GOLD,
@@ -108,6 +119,14 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         specular: 0.85f32,
         emissive: jonlib.Rgba.rgb(32u8, 128u8, 210u8),
         emissive_strength: 0.36f32,
+    }
+    let fx_mat = jonlib.Material3D {
+        albedo: jonlib.WHITE,
+        metallic: 0.0f32,
+        roughness: 1.0f32,
+        specular: 0.0f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
     }
     let sky = jonlib.Skybox3D {
         zenith: jonlib.Rgba.rgb(36u8, 78u8, 148u8),
@@ -132,6 +151,7 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         arm_mat,
         beacon_mat,
         drone_mat,
+        fx_mat,
         sky,
     }
 }
@@ -147,8 +167,8 @@ priv fn draw_terra_geometry(
     cam: jonlib.Camera3D,
     in_shadow_pass: bool,
 ) needs { jonlib.Draw3D } {
-    // 1. Frustum-culled terrain chunks.
-    jonlib.set_material_3d(a.terrain_mat)
+    // 1. Frustum-culled terrain chunks (skip material flushes during depth-only shadow pass, R10).
+    if !in_shadow_pass { jonlib.set_material_3d(a.terrain_mat) }
     let n_chunks = std.num.min(a.chunk_meshes.len(), a.vis_scratch.len())
     for ci in 0..n_chunks {
         if !in_shadow_pass && a.vis_scratch[ci] == 0u8 { continue }
@@ -156,7 +176,7 @@ priv fn draw_terra_geometry(
     }
 
     // 2. Walker chassis & aimed turret driven directly by TransformGraph3D world matrices.
-    jonlib.set_material_3d(a.chassis_mat)
+    if !in_shadow_pass { jonlib.set_material_3d(a.chassis_mat) }
     if w.graph.world_matrix(w.root_node) is .Some(root_m) {
         let hull_tf = root_m.mul(math.Mat4.from_scale(math.Vec3.new(1.52f32, 0.50f32, 1.48f32)))
         jonlib.draw_mesh_3d(a.cube_mesh, hull_tf, jonlib.TextureId.NONE, jonlib.WHITE)
@@ -170,7 +190,7 @@ priv fn draw_terra_geometry(
     }
 
     // 3. Four two-bone IK legs + knee/foot pads.
-    jonlib.set_material_3d(a.leg_mat)
+    if !in_shadow_pass { jonlib.set_material_3d(a.leg_mat) }
     for i in 0..4u64 {
         let ik = w.leg_ik[i]
         jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(ik.root, ik.mid, math.Vec3.Y, 0.16f32), jonlib.TextureId.NONE, jonlib.RAYWHITE)
@@ -181,20 +201,25 @@ priv fn draw_terra_geometry(
         jonlib.draw_mesh_3d(a.sphere_mesh, foot_tf, jonlib.TextureId.NONE, jonlib.GOLD)
     }
 
-    // 4. Four-segment FABRIK manipulator arm.
-    jonlib.set_material_3d(a.arm_mat)
+    // 4. Four-segment FABRIK manipulator arm + elbow/wrist joint caps (R15).
+    if !in_shadow_pass { jonlib.set_material_3d(a.arm_mat) }
     for si in 0..ARM_SEGS {
         let seg_col = if (si % 2u64) == 0u64 { jonlib.Rgba.rgb(255u8, 128u8, 72u8) } else { jonlib.GOLD }
         let thick = 0.15f32 - si.to_f32() * 0.018f32
         jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(w.arm_joints[si], w.arm_joints[si + 1u64], math.Vec3.Y, thick), jonlib.TextureId.NONE, seg_col)
+        if si > 0u64 {
+            let jr = 0.105f32 - si.to_f32() * 0.010f32
+            let j_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(jr, jr, jr), math.Quat.IDENTITY, w.arm_joints[si])
+            jonlib.draw_mesh_3d(a.sphere_mesh, j_tf, jonlib.TextureId.NONE, jonlib.RAYWHITE)
+        }
     }
 
     // 5. Beacon orb & scout drone flock hovering above TerrainField.
-    jonlib.set_material_3d(a.beacon_mat)
+    if !in_shadow_pass { jonlib.set_material_3d(a.beacon_mat) }
     let b_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.28f32, 0.28f32, 0.28f32), math.Quat.IDENTITY, w.beacon_pos)
     jonlib.draw_mesh_3d(a.sphere_mesh, b_tf, jonlib.TextureId.NONE, jonlib.WHITE)
 
-    jonlib.set_material_3d(a.drone_mat)
+    if !in_shadow_pass { jonlib.set_material_3d(a.drone_mat) }
     for bi in 0..w.boids.len() {
         let b = w.boids[bi]
         let by = w.terrain.sample_height_clamped(b.pos.x, b.pos.y) + 2.85f32 + std.f32.sin(w.sim_time * 3.0f32 + bi.to_f32() * 0.9f32) * 0.28f32
@@ -205,7 +230,8 @@ priv fn draw_terra_geometry(
     }
 
     if !in_shadow_pass {
-        // DDA laser scan beam + terrain hit marker.
+        // Bind neutral matte material so laser, hit marker, trails, and dust preserve exact vertex hues (R02).
+        jonlib.set_material_3d(a.fx_mat)
         if w.scan_hit.hit {
             jonlib.draw_line_3d(w.scan_origin, w.scan_hit.point, jonlib.SKYBLUE)
             let h_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.18f32, 0.18f32, 0.18f32), math.Quat.IDENTITY, w.scan_hit.point)
@@ -241,8 +267,8 @@ pub fn render_terra_frame(
     }
 
     if w.shadows_enabled {
-        let shadow_target = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
-        let scfg = jonlib.ShadowConfig.ortho_for_light(sun_dir, shadow_target, 11.0f32, 0.5f32, 34.0f32, 512u32, 0.006f32, 0.55f32)
+        // Stable world-centered ortho box covers [-12,+12] arena with zero shadow swimming/clipping (R09).
+        let scfg = jonlib.ShadowConfig.ortho_for_light(sun_dir, math.Vec3.ZERO, 17.5f32, 1.0f32, 48.0f32, 512u32, 0.006f32, 0.55f32)
         jonlib.begin_shadow_pass_3d(scfg)
         draw_terra_geometry(w, a, cam, true)
         jonlib.end_shadow_pass_3d()
@@ -262,19 +288,31 @@ pub fn render_terra_frame(
     w.hud_trail.draw(jonlib.TextureId.NONE)
     let scale: i32 = if screen_w >= 480u32 { 16 } else { 8 }
     let pad: i32 = if screen_w >= 480u32 { 12 } else { 6 }
-    if screen_w >= 320u32 {
-        jonlib.draw_rectangle(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(12u8, 20u8, 34u8, 185u8))
-        jonlib.draw_rectangle_lines(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(102u8, 191u8, 255u8, 120u8))
-    }
-    jonlib.draw_text("TERRA BOT", pad, pad, scale, jonlib.RAYWHITE)
     let cam_lbl = match w.cam_mode {
         .Follow => "FOLLOW",
         .Orbital => "ORBIT",
         .Overview => "TOP",
     }
     let sh_lbl = if w.shadows_enabled { "PCF" } else { "OFF" }
-    jonlib.draw_text("CHUNKS ${vis_chunks}/${w.chunk_metas.len()}  CAM ${cam_lbl}  SHD ${sh_lbl}", pad, pad + scale + 4, 8, jonlib.GOLD)
     let reach_lbl = if w.arm_result.reached { "LOCK" } else { "EXT" }
-    jonlib.draw_text("ARM ${reach_lbl}  DRONES ${w.boids.len()}", pad, pad + scale + 16, 8, jonlib.SKYBLUE)
+    if screen_w >= 320u32 {
+        jonlib.draw_rectangle(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(12u8, 20u8, 34u8, 185u8))
+        jonlib.draw_rectangle_lines(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(102u8, 191u8, 255u8, 120u8))
+        jonlib.draw_text("TERRA BOT", pad, pad, scale, jonlib.RAYWHITE)
+        jonlib.draw_text("CHUNKS ${vis_chunks}/${w.chunk_metas.len()}  CAM ${cam_lbl}  SHD ${sh_lbl}", pad, pad + scale + 4, 8, jonlib.GOLD)
+        jonlib.draw_text("ARM ${reach_lbl}  DRONES ${w.boids.len()}", pad, pad + scale + 16, 8, jonlib.SKYBLUE)
+    } else if screen_w >= 120u32 {
+        let cam_s = match w.cam_mode {
+            .Follow => "F",
+            .Orbital => "O",
+            .Overview => "T",
+        }
+        let bw = std.num.min(screen_w.to_i32() - pad, 176)
+        jonlib.draw_rectangle(pad - 3, pad - 3, bw, 34, jonlib.Rgba.new(12u8, 20u8, 34u8, 185u8))
+        jonlib.draw_rectangle_lines(pad - 3, pad - 3, bw, 34, jonlib.Rgba.new(102u8, 191u8, 255u8, 120u8))
+        jonlib.draw_text("TERRA BOT", pad, pad, 8, jonlib.RAYWHITE)
+        jonlib.draw_text("C${vis_chunks}/${w.chunk_metas.len()} ${cam_s} ${sh_lbl} ${reach_lbl}", pad, pad + 11, 8, jonlib.GOLD)
+        jonlib.draw_text("DRN ${w.boids.len()}", pad, pad + 21, 8, jonlib.SKYBLUE)
+    }
     vis_chunks
 }

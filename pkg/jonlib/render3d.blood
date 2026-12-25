@@ -68,7 +68,7 @@ pub fn Camera3D.world_to_screen(cam: Camera3D, pos: math.Vec3, width: u32, heigh
     if width == 0u32 || height == 0u32 { return .None }
     let vp = cam.view_projection(width.to_f32() / height.to_f32())
     let clip = vp.mul_vec4(pos.extend(1.0f32))
-    if clip.w <= 0.0001f32 { return .None }
+    if !clip.is_finite() || clip.w <= 0.0001f32 { return .None }
     let inv_w = 1.0f32 / clip.w
     let ndc_x = clip.x * inv_w
     let ndc_y = clip.y * inv_w

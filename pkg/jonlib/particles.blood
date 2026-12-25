@@ -395,6 +395,40 @@ pub fn ParticleEmitter3D.draw_billboards(
     texture: TextureId,
 ) needs { Draw3D } {
     let n = std.num.min(e.active_count, e.particles.len())
+    if n == 0u64 { return }
+    // Sort translucent billboards back-to-front on the stack (zero heap alloc) so swap-remove never creates depth-write cutouts.
+    if n <= 128u64 {
+        let order: [u64; 128] = [0u64; 128]
+        let dists: [f32; 128] = [0.0f32; 128]
+        for i in 0..n {
+            let p = e.particles[i]
+            let d = if p.pos.is_finite() { p.pos.sub(cam.position).length_sq() } else { -1.0f32 }
+            order[i] = i
+            dists[i] = if std.f32.is_finite(d) { d } else { -1.0f32 }
+        }
+        for i in 1..n {
+            let key_idx = order[i]
+            let key_d = dists[i]
+            let j = i
+            while j > 0u64 && dists[j - 1u64] < key_d {
+                order[j] = order[j - 1u64]
+                dists[j] = dists[j - 1u64]
+                j -= 1u64
+            }
+            order[j] = key_idx
+            dists[j] = key_d
+        }
+        for k in 0..n {
+            let p = e.particles[order[k]]
+            let t = std.f32.clamp(p.age / std.f32.max(p.life, 0.0001f32), 0.0f32, 1.0f32)
+            let sz = particle_lerp_f32(p.size_start, p.size_end, t)
+            if !std.f32.is_finite(sz) || !(sz > 0.001f32) || !p.pos.is_finite() { continue }
+            let col = particle_lerp_rgba(p.color_start, p.color_end, t)
+            if col.a == 0u8 { continue }
+            draw_billboard_3d(cam, texture, p.pos, math.Vec2.new(sz, sz), col)
+        }
+        return
+    }
     for i in 0..n {
         let p = e.particles[i]
         let t = std.f32.clamp(p.age / std.f32.max(p.life, 0.0001f32), 0.0f32, 1.0f32)

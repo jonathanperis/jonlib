@@ -8,10 +8,14 @@ pub const NAV_DIM: u32 = 16u32
 pub const NAV_TILE_SIZE: f32 = 1.5f32
 pub const DRONE_COUNT: u64 = 12u64
 pub const WALKER_LIMIT_XZ: f32 = 8.2f32
-pub const LEG_UPPER_LEN: f32 = 0.88f32
-pub const LEG_LOWER_LEN: f32 = 0.92f32
+pub const LEG_UPPER_LEN: f32 = 1.04f32
+pub const LEG_LOWER_LEN: f32 = 1.06f32
 pub const ARM_SEGS: u64 = 4u64
 pub const BEACON_PULSE_PERIOD: f32 = 1.5f32
+pub const TAU_F32: f32 = 6.2831853f32
+pub const PI_F32: f32 = 3.1415927f32
+pub const TAU_F64: f64 = 6.283185307179586
+pub const PI_F64: f64 = 3.141592653589793
 
 @derive(Copy, Eq, Show)
 pub enum TerraCamMode {
@@ -24,7 +28,10 @@ pub enum TerraCamMode {
 pub struct TerraStepEvents {
     pub footstep_planted: bool
     pub footstep_pos: math.Vec3
+    pub planted_mask: u8
+    pub footstep_count: u32
     pub beacon_pulse: bool
+    pub pulse_count: u32
     pub beacon_pos: math.Vec3
     pub ray_hit: bool
 }
@@ -32,6 +39,7 @@ pub struct TerraStepEvents {
 pub struct TerraWorld {
     pub terrain: jonlib.TerrainField
     pub chunk_metas: Vec<jonlib.TerrainChunkMeta>
+    /// 16x16 obstacle grid (tile_w/h=150 represent 1.5m world cells in cm; world queries use NAV_TILE_SIZE + TERRAIN_ORIGIN_XZ).
     pub nav_map: jonlib.TileMap2D
     pub flow: jonlib.FlowField2D
     pub last_goal: jonlib.GridCell
@@ -39,6 +47,8 @@ pub struct TerraWorld {
     pub flock_ws: jonlib.FlockWorkspace2D
     pub loop_state: jonlib.FixedStepLoop
     pub sim_time: f32
+    pub sim_time_f64: f64
+    pub pulse_timer: f64
     pub step_count: u64
     pub graph: jonlib.TransformGraph3D
     pub root_node: jonlib.NodeId
@@ -102,6 +112,20 @@ priv fn clamp_finite(x: f32, lo: f32, hi: f32) -> f32 {
     std.f32.clamp(x, lo, hi)
 }
 
+priv fn wrap_angle_signed_f32(a: f32) -> f32 {
+    if !std.f32.is_finite(a) { return 0.0f32 }
+    let x = a.to_f64()
+    let turns = std.f64.floor((x + PI_F64) / TAU_F64)
+    (x - turns * TAU_F64).to_f32()
+}
+
+priv fn wrap_angle_pos_f32(a: f32) -> f32 {
+    if !std.f32.is_finite(a) { return 0.0f32 }
+    let x = a.to_f64()
+    let turns = std.f64.floor(x / TAU_F64)
+    (x - turns * TAU_F64).to_f32()
+}
+
 priv fn world_to_nav_cell(pos: math.Vec2) -> jonlib.GridCell {
     let fx = (pos.x - TERRAIN_ORIGIN_XZ) / NAV_TILE_SIZE
     let fz = (pos.y - TERRAIN_ORIGIN_XZ) / NAV_TILE_SIZE
@@ -141,7 +165,21 @@ priv fn hash_mix_u64(h: u64, v: u64) -> u64 {
 }
 
 priv fn hash_f32(h: u64, f: f32) -> u64 {
-    hash_mix_u64(h, f.to_bits().to_u64())
+    let bits = if f == 0.0f32 { 0u64 } else { f.to_bits().to_u64() }
+    hash_mix_u64(h, bits)
+}
+
+priv fn hash_vec3(h: u64, v: math.Vec3) -> u64 {
+    let x = hash_f32(h, v.x)
+    x = hash_f32(x, v.y)
+    hash_f32(x, v.z)
+}
+
+priv fn hash_quat(h: u64, q: math.Quat) -> u64 {
+    let x = hash_f32(h, q.x)
+    x = hash_f32(x, q.y)
+    x = hash_f32(x, q.z)
+    hash_f32(x, q.w)
 }
 
 priv fn build_terrain() -> jonlib.TerrainField {
@@ -304,11 +342,11 @@ pub fn TerraWorld.new(seed: u64) -> TerraWorld {
         bend_normal: math.Vec3.Y,
         reached: false,
     }
-    let beacon_trail = jonlib.RibbonTrail3D.new(32u64, 2.4f32, 0.04f32)
+    let beacon_trail = jonlib.RibbonTrail3D.new(96u64, 1.6f32, 0.04f32)
     beacon_trail.set_taper(0.18f32, true)
-    let arm_trail = jonlib.RibbonTrail3D.new(24u64, 1.5f32, 0.03f32)
+    let arm_trail = jonlib.RibbonTrail3D.new(64u64, 1.05f32, 0.03f32)
     arm_trail.set_taper(0.22f32, true)
-    let hud_trail = jonlib.Trail2D.new(24u64, 1.8f32, 1.5f32)
+    let hud_trail = jonlib.Trail2D.new(48u64, 1.6f32, 1.5f32)
     hud_trail.set_taper(0.20f32, true)
 
     let world = TerraWorld {
@@ -321,6 +359,8 @@ pub fn TerraWorld.new(seed: u64) -> TerraWorld {
         flock_ws,
         loop_state: jonlib.FixedStepLoop.new(60.0f32),
         sim_time: 0.0f32,
+        sim_time_f64: 0.0,
+        pulse_timer: 0.0,
         step_count: 0u64,
         graph,
         root_node,
@@ -378,20 +418,27 @@ pub fn TerraWorld.step_fixed(
         return TerraStepEvents {
             footstep_planted: false,
             footstep_pos: math.Vec3.ZERO,
+            planted_mask: 0u8,
+            footstep_count: 0u32,
             beacon_pulse: false,
+            pulse_count: 0u32,
             beacon_pos: w.beacon_pos,
             ray_hit: w.scan_hit.hit,
         }
     }
 
-    w.sim_time = w.sim_time + dt
+    if !std.f64.is_finite(w.sim_time_f64) || w.sim_time_f64 < 0.0 {
+        w.sim_time_f64 = 0.0
+    }
+    w.sim_time_f64 = w.sim_time_f64 + dt.to_f64()
+    w.sim_time = w.sim_time_f64.to_f32()
     w.step_count = w.step_count + 1u64
 
     let ix = clamp_finite(move_x, -1.0f32, 1.0f32)
     let iz = clamp_finite(move_z, -1.0f32, 1.0f32)
     let it = clamp_finite(turn, -1.0f32, 1.0f32)
 
-    w.walker_yaw = w.walker_yaw + it * 1.45f32 * dt
+    w.walker_yaw = wrap_angle_signed_f32(w.walker_yaw + it * 1.45f32 * dt)
     let local_in = math.Vec2.new(ix, iz)
     let in_len = local_in.length()
     let norm_in = if in_len > 1.0f32 { local_in.scale(1.0f32 / in_len) } else { local_in }
@@ -399,12 +446,12 @@ pub fn TerraWorld.step_fixed(
     let desired_vel = world_dir.scale(2.8f32)
     let blend = std.f32.clamp(dt * 8.0f32, 0.0f32, 1.0f32)
     w.walker_vel = math.Vec2.new(
-        w.walker_vel.x + (desired_vel.x - w.walker_vel.x) * blend,
-        w.walker_vel.y + (desired_vel.y - w.walker_vel.y) * blend,
+        clamp_finite(w.walker_vel.x + (desired_vel.x - w.walker_vel.x) * blend, -4.0f32, 4.0f32),
+        clamp_finite(w.walker_vel.y + (desired_vel.y - w.walker_vel.y) * blend, -4.0f32, 4.0f32),
     )
     w.walker_pos = math.Vec2.new(
-        std.f32.clamp(w.walker_pos.x + w.walker_vel.x * dt, -WALKER_LIMIT_XZ, WALKER_LIMIT_XZ),
-        std.f32.clamp(w.walker_pos.y + w.walker_vel.y * dt, -WALKER_LIMIT_XZ, WALKER_LIMIT_XZ),
+        clamp_finite(w.walker_pos.x + w.walker_vel.x * dt, -WALKER_LIMIT_XZ, WALKER_LIMIT_XZ),
+        clamp_finite(w.walker_pos.y + w.walker_vel.y * dt, -WALKER_LIMIT_XZ, WALKER_LIMIT_XZ),
     )
 
     // Rebuild FlowField2D only when the walker moves into a new nav cell (zero alloc).
@@ -432,6 +479,17 @@ pub fn TerraWorld.step_fixed(
         let vz = clamp_finite(b.vel.y, -3.5f32, 3.5f32)
         if bx != b.pos.x { vx = -vx * 0.5f32 }
         if bz != b.pos.y { vz = -vz * 0.5f32 }
+        // Steer drones gently back toward the walker if pushed onto a solid ridge cell (S07).
+        let bc = world_to_nav_cell(math.Vec2.new(bx, bz))
+        if w.flow.cost_at(bc.x, bc.y) == jonlib.FLOW_UNREACHABLE {
+            let to_w = w.walker_pos.sub(math.Vec2.new(bx, bz))
+            let lsq = to_w.length_sq()
+            if lsq > 1e-4f32 {
+                let dir_in = to_w.scale(1.0f32 / std.f32.sqrt(lsq))
+                vx = clamp_finite(vx + dir_in.x * 4.5f32 * dt, -3.5f32, 3.5f32)
+                vz = clamp_finite(vz + dir_in.y * 4.5f32 * dt, -3.5f32, 3.5f32)
+            }
+        }
         b.pos = math.Vec2.new(bx, bz)
         b.vel = math.Vec2.new(vx, vz)
     }
@@ -439,6 +497,8 @@ pub fn TerraWorld.step_fixed(
     // Alternating diagonal trot gait (0,3) vs (1,2) grounded on TerrainField.
     let footstep_planted = false
     let footstep_pos = math.Vec3.ZERO
+    let planted_mask: u8 = 0u8
+    let footstep_count: u32 = 0u32
     let pair_a_swing = w.foot_swinging[0u64] || w.foot_swinging[3u64]
     let pair_b_swing = w.foot_swinging[1u64] || w.foot_swinging[2u64]
 
@@ -448,8 +508,8 @@ pub fn TerraWorld.step_fixed(
     for i in 0..4u64 {
         let r_off = rotate_xz(foot_rest_local_xz(i), w.walker_yaw)
         let lead = w.walker_vel.scale(0.14f32)
-        let gx = std.f32.clamp(w.walker_pos.x + r_off.x + lead.x, -10.5f32, 10.5f32)
-        let gz = std.f32.clamp(w.walker_pos.y + r_off.y + lead.y, -10.5f32, 10.5f32)
+        let gx = clamp_finite(w.walker_pos.x + r_off.x + lead.x, -10.5f32, 10.5f32)
+        let gz = clamp_finite(w.walker_pos.y + r_off.y + lead.y, -10.5f32, 10.5f32)
         goals_xz[i] = math.Vec2.new(gx, gz)
         if !w.foot_swinging[i] {
             let dx = gx - w.foot_curr[i].x
@@ -488,34 +548,39 @@ pub fn TerraWorld.step_fixed(
                 w.foot_swing_t[i] = 0.0f32
                 w.foot_swinging[i] = false
                 w.foot_curr[i] = w.foot_goal[i]
-                footstep_planted = true
-                footstep_pos = w.foot_goal[i]
+                if !footstep_planted {
+                    footstep_planted = true
+                    footstep_pos = w.foot_goal[i]
+                }
+                planted_mask = planted_mask | (1u8 << i.to_u8())
+                footstep_count = footstep_count + 1u32
                 w.dust_emitter.config.origin = w.foot_goal[i]
                 let _ = w.dust_emitter.emit_burst(4u32)
             } else {
                 w.foot_swing_t[i] = nt
                 let s = w.foot_start[i]
                 let g = w.foot_goal[i]
-                let fx = s.x + (g.x - s.x) * nt
-                let fz = s.z + (g.z - s.z) * nt
+                let fx = clamp_finite(s.x + (g.x - s.x) * nt, -10.5f32, 10.5f32)
+                let fz = clamp_finite(s.z + (g.z - s.z) * nt, -10.5f32, 10.5f32)
                 let ground = w.terrain.sample_height_clamped(fx, fz)
                 let base_y = s.y + (g.y - s.y) * nt
-                let arc = std.f32.sin(nt * 3.1415927f32) * 0.42f32
+                let arc = std.f32.sin(nt * PI_F32) * 0.42f32
                 w.foot_curr[i] = math.Vec3.new(fx, std.f32.max(base_y + arc, ground), fz)
             }
         } else {
             let r_off = rotate_xz(foot_rest_local_xz(i), w.walker_yaw)
             let ix = w.walker_pos.x + r_off.x
             let iz = w.walker_pos.y + r_off.y
-            let fx = w.foot_curr[i].x
-            let fz = w.foot_curr[i].z
+            let fx = clamp_finite(w.foot_curr[i].x, -10.5f32, 10.5f32)
+            let fz = clamp_finite(w.foot_curr[i].z, -10.5f32, 10.5f32)
             let ddx = fx - ix
             let ddz = fz - iz
             let dsq = ddx * ddx + ddz * ddz
-            if dsq > 1.0f32 {
-                let inv = 0.98f32 / std.f32.sqrt(dsq)
-                fx = std.f32.clamp(ix + ddx * inv, -10.5f32, 10.5f32)
-                fz = std.f32.clamp(iz + ddz * inv, -10.5f32, 10.5f32)
+            // Keep stance foot well inside the 2.10m two-bone leg reach even during max walk+turn (S03).
+            if dsq > 0.44f32 {
+                let inv = 0.66f32 / std.f32.sqrt(dsq)
+                fx = clamp_finite(ix + ddx * inv, -10.5f32, 10.5f32)
+                fz = clamp_finite(iz + ddz * inv, -10.5f32, 10.5f32)
             }
             let gy = w.terrain.sample_height_clamped(fx, fz)
             w.foot_curr[i] = math.Vec3.new(fx, gy, fz)
@@ -533,20 +598,33 @@ pub fn TerraWorld.step_fixed(
     let yaw_q = math.Quat.from_rotation_y(w.walker_yaw)
     w.body_rot = tilt_q.mul(yaw_q).normalize_or_identity()
 
-    // Orbiting energy beacon + turret Aim IK.
-    w.beacon_angle = w.beacon_angle + dt * 1.15f32
+    // Orbiting energy beacon + roll-locked turret yaw/pitch tracking (S01, S05).
+    w.beacon_angle = wrap_angle_pos_f32(w.beacon_angle + dt * 1.15f32)
     w.beacon_pos = compute_beacon_pos(w.terrain, w.walker_pos, w.beacon_angle)
-    let pulse_idx = (w.sim_time / BEACON_PULSE_PERIOD).to_u64()
-    let beacon_pulse = pulse_idx > w.last_pulse_idx
-    if beacon_pulse { w.last_pulse_idx = pulse_idx }
+    if !std.f64.is_finite(w.pulse_timer) || w.pulse_timer < 0.0 {
+        w.pulse_timer = 0.0
+    }
+    w.pulse_timer = w.pulse_timer + dt.to_f64()
+    let beacon_pulse = false
+    let pulse_count: u32 = 0u32
+    let pulse_period = BEACON_PULSE_PERIOD.to_f64()
+    if w.pulse_timer >= pulse_period {
+        w.pulse_timer = w.pulse_timer - pulse_period
+        if w.pulse_timer >= pulse_period { w.pulse_timer = 0.0 }
+        beacon_pulse = true
+        pulse_count = 1u32
+        w.last_pulse_idx = w.last_pulse_idx + 1u64
+    }
 
     let root_world = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
     let _ = w.graph.set_local(w.root_node, jonlib.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
     let turret_world = root_world.add(w.body_rot.mul_vec3(math.Vec3.new(0.0f32, 0.36f32, 0.0f32)))
-    let fwd_world = w.body_rot.mul_vec3(math.Vec3.NEG_Z)
-    let world_aim = jonlib.solve_aim_ik_3d(turret_world, fwd_world, w.beacon_pos, math.Vec3.Y, 3.1415927f32)
-    // Convert desired turret world aim delta into turret local rotation relative to root_node.
-    let local_aim = w.body_rot.conjugate().mul(world_aim.mul(w.body_rot)).normalize_or_identity()
+    let to_beacon_local = w.body_rot.conjugate().mul_vec3(w.beacon_pos.sub(turret_world))
+    let horiz_sq = to_beacon_local.x * to_beacon_local.x + to_beacon_local.z * to_beacon_local.z
+    let horiz = if horiz_sq > 1e-8f32 { std.f32.sqrt(horiz_sq) } else { 0.0f32 }
+    let tyaw = if horiz > 1e-4f32 { std.f32.atan2(-to_beacon_local.x, -to_beacon_local.z) } else { 0.0f32 }
+    let tpitch = std.f32.clamp(std.f32.atan2(to_beacon_local.y, horiz), -0.55f32, 0.90f32)
+    let local_aim = math.Quat.from_rotation_y(tyaw).mul(math.Quat.from_rotation_x(tpitch)).normalize_or_identity()
     w.turret_rot = local_aim
     let _ = w.graph.set_local_rot(w.turret_node, local_aim)
     let _ = w.graph.update_world_transforms()
@@ -564,7 +642,10 @@ pub fn TerraWorld.step_fixed(
     TerraStepEvents {
         footstep_planted,
         footstep_pos,
+        planted_mask,
+        footstep_count,
         beacon_pulse,
+        pulse_count,
         beacon_pos: w.beacon_pos,
         ray_hit,
     }
@@ -581,19 +662,30 @@ pub fn TerraWorld.advance(
     let acc = TerraStepEvents {
         footstep_planted: false,
         footstep_pos: math.Vec3.ZERO,
+        planted_mask: 0u8,
+        footstep_count: 0u32,
         beacon_pulse: false,
+        pulse_count: 0u32,
         beacon_pos: w.beacon_pos,
         ray_hit: w.scan_hit.hit,
     }
+    let fdt = w.loop_state.fixed_dt
     for _i in 0..steps {
-        let ev = w.step_fixed(move_x, move_z, turn, 1.0f32 / 60.0f32)
+        let ev = w.step_fixed(move_x, move_z, turn, fdt)
         if ev.footstep_planted {
-            acc.footstep_planted = true
-            acc.footstep_pos = ev.footstep_pos
+            if !acc.footstep_planted {
+                acc.footstep_planted = true
+                acc.footstep_pos = ev.footstep_pos
+            }
+            acc.planted_mask = acc.planted_mask | ev.planted_mask
+            acc.footstep_count = acc.footstep_count + ev.footstep_count
         }
         if ev.beacon_pulse {
-            acc.beacon_pulse = true
-            acc.beacon_pos = ev.beacon_pos
+            if !acc.beacon_pulse {
+                acc.beacon_pulse = true
+                acc.beacon_pos = ev.beacon_pos
+            }
+            acc.pulse_count = acc.pulse_count + ev.pulse_count
         }
         acc.ray_hit = ev.ray_hit
     }
@@ -658,11 +750,20 @@ pub fn TerraWorld.active_camera(w: view TerraWorld) -> jonlib.Camera3D {
 }
 
 pub fn TerraWorld.push_hud_trail_for_screen(mut w: TerraWorld, screen_w: u32, screen_h: u32, dt: f32) {
+    let safe_dt = if std.f32.is_finite(dt) && dt > 0.0f32 {
+        std.f32.clamp(dt, 0.0f32, 0.25f32)
+    } else {
+        0.0f32
+    }
+    if screen_w < 16u32 || screen_h < 16u32 {
+        w.hud_trail.update(safe_dt)
+        return
+    }
     let cam = w.active_camera()
     let pt = match cam.world_to_screen(w.beacon_pos, screen_w, screen_h) {
         .Some(sp) => math.Vec2.new(
-            std.f32.clamp(sp.x, 8.0f32, screen_w.to_f32() - 8.0f32),
-            std.f32.clamp(sp.y, 8.0f32, screen_h.to_f32() - 8.0f32),
+            clamp_finite(sp.x, 8.0f32, screen_w.to_f32() - 8.0f32),
+            clamp_finite(sp.y, 8.0f32, screen_h.to_f32() - 8.0f32),
         ),
         .None => math.Vec2.new(
             screen_w.to_f32() * 0.5f32 + std.f32.cos(w.beacon_angle) * 40.0f32,
@@ -670,32 +771,65 @@ pub fn TerraWorld.push_hud_trail_for_screen(mut w: TerraWorld, screen_w: u32, sc
         ),
     }
     let _ = w.hud_trail.push(pt, if screen_w >= 400u32 { 7.0f32 } else { 3.5f32 }, jonlib.Rgba.new(255u8, 212u8, 92u8, 220u8))
-    w.hud_trail.update(dt)
+    w.hud_trail.update(safe_dt)
 }
 
 pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
     let h = 0xcbf29ce484222325u64
     h = hash_mix_u64(h, w.step_count)
+    h = hash_mix_u64(h, w.loop_state.total_steps)
     h = hash_f32(h, w.sim_time)
     h = hash_f32(h, w.walker_pos.x)
     h = hash_f32(h, w.walker_pos.y)
+    h = hash_f32(h, w.walker_vel.x)
+    h = hash_f32(h, w.walker_vel.y)
     h = hash_f32(h, w.walker_yaw)
     h = hash_f32(h, w.body_y)
-    h = hash_f32(h, w.beacon_pos.x)
-    h = hash_f32(h, w.beacon_pos.y)
-    h = hash_f32(h, w.beacon_pos.z)
-    h = hash_f32(h, w.arm_joints[ARM_SEGS].x)
-    h = hash_f32(h, w.arm_joints[ARM_SEGS].y)
-    h = hash_f32(h, w.arm_joints[ARM_SEGS].z)
+    h = hash_quat(h, w.body_rot)
+    h = hash_quat(h, w.turret_rot)
+    h = hash_f32(h, w.beacon_angle)
+    h = hash_mix_u64(h, w.last_pulse_idx)
+    h = hash_mix_u64(h, w.last_goal.x.to_u64())
+    h = hash_mix_u64(h, w.last_goal.y.to_u64())
+    h = hash_vec3(h, w.beacon_pos)
+    h = hash_vec3(h, w.scan_origin)
+    h = hash_mix_u64(h, if w.scan_hit.hit { 1u64 } else { 0u64 })
+    h = hash_f32(h, w.scan_hit.t)
+    h = hash_vec3(h, w.scan_hit.point)
+    h = hash_vec3(h, w.scan_hit.normal)
+    h = hash_mix_u64(h, w.scan_hit.cell_x.to_u64())
+    h = hash_mix_u64(h, w.scan_hit.cell_z.to_u64())
+    h = hash_f32(h, w.arm_result.residual)
+    h = hash_mix_u64(h, if w.arm_result.reached { 1u64 } else { 0u64 })
+    for ji in 0..5u64 {
+        h = hash_vec3(h, w.arm_joints[ji])
+    }
     for i in 0..4u64 {
-        h = hash_f32(h, w.foot_curr[i].x)
-        h = hash_f32(h, w.foot_curr[i].y)
-        h = hash_f32(h, w.foot_curr[i].z)
+        h = hash_vec3(h, w.foot_curr[i])
+        h = hash_vec3(h, w.foot_start[i])
+        h = hash_vec3(h, w.foot_goal[i])
+        h = hash_f32(h, w.foot_swing_t[i])
+        h = hash_mix_u64(h, if w.foot_swinging[i] { 1u64 } else { 0u64 })
+        h = hash_vec3(h, w.leg_ik[i].mid)
+        h = hash_vec3(h, w.leg_ik[i].tip)
     }
     for bi in 0..w.boids.len() {
         h = hash_f32(h, w.boids[bi].pos.x)
         h = hash_f32(h, w.boids[bi].pos.y)
+        h = hash_f32(h, w.boids[bi].vel.x)
+        h = hash_f32(h, w.boids[bi].vel.y)
     }
-    h = hash_mix_u64(h, if w.scan_hit.hit { 1u64 } else { 0u64 })
+    h = hash_mix_u64(h, w.beacon_trail.count())
+    h = hash_mix_u64(h, w.arm_trail.count())
+    h = hash_mix_u64(h, w.hud_trail.count())
+    h = hash_mix_u64(h, w.dust_emitter.active_count)
+    h = hash_mix_u64(h, w.dust_emitter.rng_state)
+    let cm = match w.cam_mode {
+        .Follow => 0u64,
+        .Orbital => 1u64,
+        .Overview => 2u64,
+    }
+    h = hash_mix_u64(h, cm)
+    h = hash_mix_u64(h, if w.shadows_enabled { 1u64 } else { 0u64 })
     h
 }

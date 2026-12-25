@@ -1,6 +1,6 @@
 namespace terra_bot
 
-priv fn draw_parity_terra() -> u32 needs { jonlib.Draw, jonlib.Draw3D } {
+priv fn build_parity_world() -> terra_core.TerraWorld {
     let w = terra_core.TerraWorld.new(42u64)
     for i in 0..48u64 {
         let _ = w.step_fixed(0.28f32, -0.76f32, 0.24f32, 1.0f32 / 60.0f32)
@@ -8,68 +8,129 @@ priv fn draw_parity_terra() -> u32 needs { jonlib.Draw, jonlib.Draw3D } {
             w.push_hud_trail_for_screen(256u32, 192u32, 2.0f32 / 60.0f32)
         }
     }
+    w
+}
+
+priv fn draw_sky_only() needs { jonlib.Draw, jonlib.Draw3D } {
+    let w = build_parity_world()
+    let assets = terra_core.TerraAssets.create(w)
+    jonlib.clear_background(jonlib.Rgba.rgb(36u8, 72u8, 126u8))
+    jonlib.begin_mode_3d(w.active_camera())
+    jonlib.draw_skybox_3d(assets.sky)
+    jonlib.end_mode_3d()
+    assets.destroy()
+}
+
+priv fn draw_parity_terra(overview_noshd: bool) -> u32 needs { jonlib.Draw, jonlib.Draw3D } {
+    let w = build_parity_world()
+    if overview_noshd {
+        w.cycle_camera()
+        w.cycle_camera()
+        w.toggle_shadows()
+    }
     let assets = terra_core.TerraAssets.create(w)
     let vis = terra_core.render_terra_frame(w, mut assets, 256u32, 192u32)
     assets.destroy()
     vis
 }
 
-priv fn count_non_bg(img: view image.Image) -> u64 {
-    let non_bg = 0u64
+priv fn count_diff_px(a: view image.Image, b: view image.Image, tol: u8) -> u64 {
+    let n = std.num.min(a.pixels.len(), b.pixels.len())
+    let diff = 0u64
     let pi = 0u64
-    while pi + 3u64 < img.pixels.len() {
-        if img.pixels[pi] != 36u8 || img.pixels[pi + 1u64] != 72u8 || img.pixels[pi + 2u64] != 126u8 {
-            non_bg = non_bg + 1u64
+    let t = tol.to_i32()
+    while pi + 3u64 < n {
+        let dr = a.pixels[pi].to_i32() - b.pixels[pi].to_i32()
+        let dg = a.pixels[pi + 1u64].to_i32() - b.pixels[pi + 1u64].to_i32()
+        let db = a.pixels[pi + 2u64].to_i32() - b.pixels[pi + 2u64].to_i32()
+        if dr > t || dr < -t || dg > t || dg < -t || db > t || db < -t {
+            diff = diff + 1u64
         }
         pi = pi + 4u64
     }
-    non_bg
+    diff
+}
+
+priv fn check_sw_delta() -> (image.Image, image.Image, u32, u32) {
+    let sky = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        draw_sky_only()
+        jonlib.Headless.snapshot_image()
+    }
+    let sw_follow = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        let vc = draw_parity_terra(false)
+        (jonlib.Headless.snapshot_image(), vc)
+    }
+    let sw_noshd = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        let w = build_parity_world()
+        w.toggle_shadows()
+        let assets = terra_core.TerraAssets.create(w)
+        let _ = terra_core.render_terra_frame(w, mut assets, 256u32, 192u32)
+        assets.destroy()
+        jonlib.Headless.snapshot_image()
+    }
+    let sw_top = provide { jonlib.Headless.Software(256u32, 192u32) } {
+        let vc = draw_parity_terra(true)
+        (jonlib.Headless.snapshot_image(), vc)
+    }
+    // Defeat skybox-only vacuous coverage (R01): prove geometry & PCF shadow pass both change the frame.
+    assert count_diff_px(sky, sw_follow.0, 2u8) > 10000u64
+    assert count_diff_px(sw_follow.0, sw_noshd, 2u8) > 150u64
+    (sw_follow.0, sw_top.0, sw_follow.1, sw_top.1)
 }
 
 @target(os: "macos")
 test "M31 Terra Bot Metal frame matches Headless.Software" {
-    let sw_res = provide { jonlib.Headless.Software(256u32, 192u32) } {
-        let vc = draw_parity_terra()
-        (jonlib.Headless.snapshot_image(), vc)
-    }
-    let mtl_res = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
-        let vc = draw_parity_terra()
+    let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
+    let mtl_f = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(false)
         (jonlib_mac.Offscreen.snapshot_image(), vc)
     }
-    assert sw_res.1 >= 1u32 && mtl_res.1 >= 1u32
-    assert count_non_bg(sw_res.0) > 8000u64
-    let rep = image.diff(sw_res.0, mtl_res.0, image.DiffOptions.within(3u8))?
-    assert rep.mismatched <= 192u64
+    let mtl_t = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(true)
+        (jonlib_mac.Offscreen.snapshot_image(), vc)
+    }
+    assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == mtl_f.1
+    assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == mtl_t.1
+    let rep_f = image.diff(sw_f, mtl_f.0, image.DiffOptions.within(3u8))?
+    let rep_t = image.diff(sw_t, mtl_t.0, image.DiffOptions.within(3u8))?
+    assert rep_f.mismatched <= 192u64
+    assert rep_t.mismatched <= 192u64
 }
 
 @target(os: "linux")
 test "M31 Terra Bot Vulkan frame matches Headless.Software" {
-    let sw_res = provide { jonlib.Headless.Software(256u32, 192u32) } {
-        let vc = draw_parity_terra()
-        (jonlib.Headless.snapshot_image(), vc)
-    }
-    let vk_res = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
-        let vc = draw_parity_terra()
+    let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
+    let vk_f = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(false)
         (jonlib_linux.OffscreenControl.snapshot_image(), vc)
     }
-    assert sw_res.1 >= 1u32 && vk_res.1 >= 1u32
-    assert count_non_bg(sw_res.0) > 8000u64
-    let rep = image.diff(sw_res.0, vk_res.0, image.DiffOptions.within(3u8))?
-    assert rep.mismatched <= 192u64
+    let vk_t = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(true)
+        (jonlib_linux.OffscreenControl.snapshot_image(), vc)
+    }
+    assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == vk_f.1
+    assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == vk_t.1
+    let rep_f = image.diff(sw_f, vk_f.0, image.DiffOptions.within(3u8))?
+    let rep_t = image.diff(sw_t, vk_t.0, image.DiffOptions.within(3u8))?
+    assert rep_f.mismatched <= 192u64
+    assert rep_t.mismatched <= 192u64
 }
 
 @target(os: "windows")
 test "M31 Terra Bot D3D11 frame matches Headless.Software" {
-    let sw_res = provide { jonlib.Headless.Software(256u32, 192u32) } {
-        let vc = draw_parity_terra()
-        (jonlib.Headless.snapshot_image(), vc)
-    }
-    let d3d_res = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
-        let vc = draw_parity_terra()
+    let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
+    let d3d_f = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(false)
         (jonlib_win.OffscreenControl.snapshot_image(), vc)
     }
-    assert sw_res.1 >= 1u32 && d3d_res.1 >= 1u32
-    assert count_non_bg(sw_res.0) > 8000u64
-    let rep = image.diff(sw_res.0, d3d_res.0, image.DiffOptions.within(3u8))?
-    assert rep.mismatched <= 192u64
+    let d3d_t = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
+        let vc = draw_parity_terra(true)
+        (jonlib_win.OffscreenControl.snapshot_image(), vc)
+    }
+    assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == d3d_f.1
+    assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == d3d_t.1
+    let rep_f = image.diff(sw_f, d3d_f.0, image.DiffOptions.within(3u8))?
+    let rep_t = image.diff(sw_t, d3d_t.0, image.DiffOptions.within(3u8))?
+    assert rep_f.mismatched <= 192u64
+    assert rep_t.mismatched <= 192u64
 }

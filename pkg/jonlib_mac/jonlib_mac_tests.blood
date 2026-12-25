@@ -1433,7 +1433,7 @@ priv fn draw_m29_scene(
     let fr = jonlib.Frustum3D.from_camera(cam, 256.0f32 / 192.0f32)
     let vis = Vec.filled(metas.len(), 0u8)
     let vis_count = jonlib.cull_terrain_chunks(metas, fr, mut vis)
-    assert vis_count >= 1u32
+    assert vis_count >= 1u32 && vis_count <= metas.len().to_u32()
 
     jonlib.begin_mode_3d(cam)
     jonlib.set_light_3d(jonlib.DirLight {
@@ -1486,7 +1486,8 @@ priv fn draw_m29_scene(
         arm_base.add(math.Vec3.new(0.0f32, 2.8f32, 0.0f32)),
     ]
     let arm_lens: [f32; 4] = [0.75f32, 0.75f32, 0.65f32, 0.55f32]
-    let _ = jonlib.solve_fabrik_3d(mut arm_js, arm_lens, beacon, arm_base.add(math.Vec3.new(0.0f32, 2.0f32, -2.0f32)), 2e-3f32, 24u32)
+    let fabrik_res = jonlib.solve_fabrik_3d(mut arm_js, arm_lens, beacon, arm_base.add(math.Vec3.new(0.0f32, 2.0f32, -2.0f32)), 2e-3f32, 24u32)
+    assert fabrik_res.residual.is_finite()
     for si in 0..4u64 {
         let seg_col = if (si % 2u64) == 0u64 { jonlib.Rgba.rgb(255u8, 110u8, 80u8) } else { jonlib.GOLD }
         jonlib.draw_mesh_3d(cube1, jonlib.ik_segment_transform(arm_js[si], arm_js[si + 1u64], math.Vec3.Y, 0.16f32), jonlib.TextureId.NONE, seg_col)
@@ -1515,7 +1516,7 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
     let metas = terrain.build_chunk_metas(6u32)
 
     let t3 = jonlib.RibbonTrail3D.new(24u64, 2.0f32, 0.05f32)
-    t3.set_taper(0.15f32, false)
+    t3.set_taper(0.15f32, true)
     let beacon = math.Vec3.ZERO
     for i in 0..20u64 {
         let ang = i.to_f32() * 0.24f32
@@ -1523,7 +1524,7 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
         let by = 1.65f32 + std.f32.sin(ang * 1.5f32) * 0.35f32
         let bz = std.f32.sin(ang) * 1.2f32
         beacon = math.Vec3.new(bx, by, bz)
-        let _ = t3.push(beacon, 0.22f32, jonlib.Rgba.rgb(255u8, 210u8, 90u8))
+        assert t3.push(beacon, 0.22f32, jonlib.Rgba.rgb(255u8, 210u8, 90u8))
         t3.update(0.05f32)
     }
 
@@ -1531,7 +1532,7 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
     t2.set_taper(0.2f32, true)
     for i in 0..16u64 {
         let fi = i.to_f32()
-        let _ = t2.push(math.Vec2.new(16.0f32 + fi * 13.0f32, 22.0f32 + std.f32.sin(fi * 0.45f32) * 10.0f32), 8.0f32, jonlib.SKYBLUE)
+        assert t2.push(math.Vec2.new(16.0f32 + fi * 13.0f32, 22.0f32 + std.f32.sin(fi * 0.45f32) * 10.0f32), 8.0f32, jonlib.SKYBLUE)
         t2.update(0.05f32)
     }
 
@@ -1544,15 +1545,21 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
         jonlib_mac.Offscreen.snapshot_image()
     }
     let non_bg = 0u64
+    let hud_band_non_bg = 0u64
     let pi = 0u64
     while pi + 3u64 < sw.pixels.len() {
         let r = sw.pixels[pi]
         let g = sw.pixels[pi + 1u64]
         let b = sw.pixels[pi + 2u64]
-        if r != 18u8 || g != 28u8 || b != 46u8 { non_bg = non_bg + 1u64 }
+        if r != 18u8 || g != 28u8 || b != 46u8 {
+            non_bg = non_bg + 1u64
+            if (pi / 4u64) < 256u64 * 40u64 {
+                hud_band_non_bg = hud_band_non_bg + 1u64
+            }
+        }
         pi = pi + 4u64
     }
-    assert non_bg > 5000u64
+    assert non_bg > 5000u64 && hud_band_non_bg > 100u64
     let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
     assert rep.mismatched <= 64u64
 }
