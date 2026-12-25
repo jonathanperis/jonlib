@@ -37,7 +37,7 @@ JONLIB_LINUX_DEP_LIB("vulkan");
 #if __has_include(<shaderc/shaderc.h>)
 #define JONLIB_HAVE_SHADERC 1
 #include <shaderc/shaderc.h>
-JONLIB_LINUX_DEP_LIB("shaderc_shared");
+JONLIB_LINUX_DEP_LIB("shaderc");
 #endif
 #if __has_include(<pulse/simple.h>) && __has_include(<pulse/error.h>)
 #define JONLIB_HAVE_PULSE 1
