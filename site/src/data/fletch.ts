@@ -93,17 +93,17 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M46',
+  milestone: 'M47',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
   bmcUrl: 'https://buymeacoffee.com/jonathanperis',
   pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
-  testCount: 189,
-  propertyCount: 52,
-  proofCount: 45,
-  workloadCount: 37,
-  sectionCount: 33,
+  testCount: 193,
+  propertyCount: 53,
+  proofCount: 48,
+  workloadCount: 38,
+  sectionCount: 34,
 } as const;
 
 export const BENCH_TABS: BenchTab[] = [
@@ -205,7 +205,7 @@ export const BENCH_TABS: BenchTab[] = [
     id: 'world',
     label: 'World & AI',
     headlineStamp: '22.50×',
-    headlineCopy: 'BVH raycast speedup on a 2,304-tri torus, 23.9 µs NavMesh3D funnel queries, and 337 ns f64 heightfield DDA rays.',
+    headlineCopy: 'BVH raycast speedup on a 2,304-tri torus, 8.81× CollisionWorld3D mixed traces, 23.9 µs NavMesh3D funnel queries, and 337 ns f64 heightfield DDA rays.',
     leftHead: 'workload (apple m1, --release)',
     fletchHead: 'fletch',
     baselineHead: 'baseline',
@@ -225,6 +225,14 @@ export const BENCH_TABS: BenchTab[] = [
         baselineVal: '75.87 ms',
         gain: '337 ns/ray',
         barPct: 2.1,
+      },
+      {
+        label: 'CollisionWorld3D (2,000 rays)',
+        sub: '256 static + 32 dynamic · 842/842 parity',
+        fletchVal: '2.25 ms',
+        baselineVal: '19.80 ms',
+        gain: '8.81× faster',
+        barPct: 11.4,
       },
       {
         label: 'NavMesh3D (32×32 × 200)',
@@ -416,6 +424,9 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 11, category: 'Physics', note: 'build-time + query_aabb hull AABB' },
   { fn: 'fletch.epa_find_closest_face', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'EPA min-distance face scan' },
   { fn: 'fletch.epa_vis_has_edge', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'EPA horizon edge lookup' },
+  { fn: 'fletch.collision3d_bvh_ray_candidates', module: 'collision3d.blood', proved: 13, category: 'Cloth & Spatial', note: 'static BVH ray candidate scan' },
+  { fn: 'fletch.collision3d_bvh_aabb_candidates', module: 'collision3d.blood', proved: 13, category: 'Cloth & Spatial', note: 'static BVH AABB candidate scan' },
+  { fn: 'fletch.collision3d_sap_pair_candidates', module: 'collision3d.blood', proved: 9, category: 'Cloth & Spatial', note: 'dynamic SAP overlap pair scan' },
 ];
 
 export const PROOF_SAMPLE = {
@@ -425,7 +436,7 @@ export const PROOF_SAMPLE = {
 43 proved, 0 checked (100.0% loop-proved)
 
 # CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
-grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 45 / 45 kernels pass`,
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 48 / 48 kernels pass`,
 } as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -530,9 +541,9 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, run tests, render your first headless frame and native window.' },
   { slug: 'architecture', title: 'Architecture & Effects', section: 'Start', order: 2, shortDesc: 'caps: [] core boundary, service/layer/provide, generational handles, and 400B PBR ABI.' },
   { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, 3D PBR, shadows, IBL, WGSL transpilation, PostFX, models, LOD, UI, and fonts.' },
-  { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, PhysicsWorld2D/3D (GJK+EPA hulls/capsules), Ragdoll3D, Cloth3D & IK.' },
+  { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, CollisionWorld3D, PhysicsWorld2D/3D (GJK+EPA), Ragdoll3D, Cloth3D & IK.' },
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '45/45 proved kernels, 52 std.Tape properties, 8/8 ASan suites, and full M46 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '48/48 proved kernels, 53 std.Tape properties, 8/8 ASan suites, and full M47 benchmarks.' },
 ];

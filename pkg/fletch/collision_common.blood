@@ -1,0 +1,403 @@
+namespace fletch
+
+// ---------------------------------------------------------------------------
+// Source-Engine-inspired Surface Properties, Contents & 3-Tier Filtering
+// Shared pure-Blood vocabulary across 2D and 3D collision & physics (`caps: []`).
+// ---------------------------------------------------------------------------
+
+pub const MAX_SURFACE_PROPS: u64 = 128u64
+
+/// Generational-free compact index into a `SurfacePropTable` (`0..MAX_SURFACE_PROPS`).
+@derive(Copy, Eq)
+pub struct SurfacePropId {
+    pub id: u16
+}
+
+pub const SurfacePropId.DEFAULT: SurfacePropId = SurfacePropId { id: 0u16 }
+pub const SurfacePropId.CONCRETE: SurfacePropId = SurfacePropId { id: 1u16 }
+pub const SurfacePropId.METAL: SurfacePropId = SurfacePropId { id: 2u16 }
+pub const SurfacePropId.WOOD: SurfacePropId = SurfacePropId { id: 3u16 }
+pub const SurfacePropId.DIRT: SurfacePropId = SurfacePropId { id: 4u16 }
+pub const SurfacePropId.GRASS: SurfacePropId = SurfacePropId { id: 5u16 }
+pub const SurfacePropId.GLASS: SurfacePropId = SurfacePropId { id: 6u16 }
+pub const SurfacePropId.FLESH: SurfacePropId = SurfacePropId { id: 7u16 }
+pub const SurfacePropId.WATER: SurfacePropId = SurfacePropId { id: 8u16 }
+pub const SurfacePropId.ICE: SurfacePropId = SurfacePropId { id: 9u16 }
+pub const SurfacePropId.FOLIAGE: SurfacePropId = SurfacePropId { id: 10u16 }
+pub const SurfacePropId.RUBBER: SurfacePropId = SurfacePropId { id: 11u16 }
+
+pub const SURF_CLIMBABLE: u32 = 1u32
+pub const SURF_SLIPPERY: u32 = 2u32
+pub const SURF_NO_DECALS: u32 = 4u32
+pub const SURF_NO_DRAW: u32 = 8u32
+pub const SURF_LIQUID: u32 = 16u32
+pub const SURF_BREAKABLE: u32 = 32u32
+
+/// Physical and gameplay response properties attached to colliders (inspired by Source `surfaceprops`).
+@derive(Copy)
+pub struct SurfaceProp {
+    pub friction: f32
+    pub restitution: f32
+    pub density: f32
+    pub drag: f32
+    pub penetration_mod: f32
+    pub flags: u32
+    pub impact_sound_tag: u16
+    pub scrape_sound_tag: u16
+    pub footstep_sound_tag: u16
+    pub decal_tag: u16
+    pub particle_tag: u16
+}
+
+priv fn sanitize_surface_prop(p: SurfaceProp) -> SurfaceProp {
+    let fr = if std.f32.is_finite(p.friction) && p.friction >= 0.0f32 { std.f32.clamp(p.friction, 0.0f32, 4.0f32) } else { 0.5f32 }
+    let rs = if std.f32.is_finite(p.restitution) && p.restitution >= 0.0f32 { std.f32.clamp(p.restitution, 0.0f32, 1.0f32) } else { 0.1f32 }
+    let dn = if std.f32.is_finite(p.density) && p.density > 0.0f32 { std.f32.clamp(p.density, 1.0f32, 50000.0f32) } else { 1000.0f32 }
+    let dg = if std.f32.is_finite(p.drag) && p.drag >= 0.0f32 { std.f32.clamp(p.drag, 0.0f32, 100.0f32) } else { 0.0f32 }
+    let pm = if std.f32.is_finite(p.penetration_mod) && p.penetration_mod >= 0.0f32 { std.f32.clamp(p.penetration_mod, 0.0f32, 1.0f32) } else { 0.0f32 }
+    SurfaceProp {
+        friction: fr,
+        restitution: rs,
+        density: dn,
+        drag: dg,
+        penetration_mod: pm,
+        flags: p.flags,
+        impact_sound_tag: p.impact_sound_tag,
+        scrape_sound_tag: p.scrape_sound_tag,
+        footstep_sound_tag: p.footstep_sound_tag,
+        decal_tag: p.decal_tag,
+        particle_tag: p.particle_tag,
+    }
+}
+
+priv fn make_preset_prop(
+    friction: f32,
+    restitution: f32,
+    density: f32,
+    drag: f32,
+    pen_mod: f32,
+    flags: u32,
+    tag: u16,
+) -> SurfaceProp {
+    SurfaceProp {
+        friction,
+        restitution,
+        density,
+        drag,
+        penetration_mod: pen_mod,
+        flags,
+        impact_sound_tag: tag,
+        scrape_sound_tag: tag,
+        footstep_sound_tag: tag,
+        decal_tag: tag,
+        particle_tag: tag,
+    }
+}
+
+/// Fixed-cap registry of `SurfaceProp` entries, seeded with 12 engine presets (`0..11`).
+pub struct SurfacePropTable {
+    props: Vec<SurfaceProp>
+}
+
+pub fn SurfacePropTable.default() -> SurfacePropTable {
+    let props: Vec<SurfaceProp> = Vec.with_capacity(16u64)
+    props.push(make_preset_prop(0.50f32, 0.15f32, 1000.0f32, 0.0f32, 0.0f32, 0u32, 0u16)) // DEFAULT
+    props.push(make_preset_prop(0.65f32, 0.12f32, 2400.0f32, 0.0f32, 0.1f32, 0u32, 1u16)) // CONCRETE
+    props.push(make_preset_prop(0.45f32, 0.25f32, 7800.0f32, 0.0f32, 0.05f32, 0u32, 2u16)) // METAL
+    props.push(make_preset_prop(0.55f32, 0.18f32, 650.0f32, 0.0f32, 0.65f32, 0u32, 3u16)) // WOOD
+    props.push(make_preset_prop(0.70f32, 0.08f32, 1600.0f32, 0.0f32, 0.45f32, 0u32, 4u16)) // DIRT
+    props.push(make_preset_prop(0.72f32, 0.06f32, 1200.0f32, 0.0f32, 0.50f32, 0u32, 5u16)) // GRASS
+    props.push(make_preset_prop(0.22f32, 0.20f32, 2500.0f32, 0.0f32, 0.90f32, SURF_BREAKABLE, 6u16)) // GLASS
+    props.push(make_preset_prop(0.58f32, 0.05f32, 1050.0f32, 0.0f32, 0.70f32, 0u32, 7u16)) // FLESH
+    props.push(make_preset_prop(0.05f32, 0.00f32, 1000.0f32, 2.8f32, 1.00f32, SURF_LIQUID | SURF_NO_DECALS, 8u16)) // WATER
+    props.push(make_preset_prop(0.06f32, 0.18f32, 917.0f32, 0.0f32, 0.35f32, SURF_SLIPPERY, 9u16)) // ICE
+    props.push(make_preset_prop(0.60f32, 0.02f32, 350.0f32, 0.4f32, 0.95f32, SURF_NO_DECALS, 10u16)) // FOLIAGE
+    props.push(make_preset_prop(0.95f32, 0.82f32, 1200.0f32, 0.0f32, 0.25f32, 0u32, 11u16)) // RUBBER
+    SurfacePropTable { props }
+}
+
+pub fn SurfacePropTable.len(t: view SurfacePropTable) -> u64 {
+    t.props.len()
+}
+
+pub fn SurfacePropTable.get(t: view SurfacePropTable, id: SurfacePropId) -> SurfaceProp {
+    let idx = id.id.to_u64()
+    if idx < t.props.len() {
+        t.props[idx]
+    } else if t.props.len() > 0u64 {
+        t.props[0u64]
+    } else {
+        make_preset_prop(0.5f32, 0.15f32, 1000.0f32, 0.0f32, 0.0f32, 0u32, 0u16)
+    }
+}
+
+pub fn SurfacePropTable.register(mut t: SurfacePropTable, prop: SurfaceProp) -> SurfacePropId {
+    if t.props.len() >= MAX_SURFACE_PROPS {
+        return SurfacePropId.DEFAULT
+    }
+    let idx = t.props.len().to_u16()
+    t.props.push(sanitize_surface_prop(prop))
+    SurfacePropId { id: idx }
+}
+
+pub fn surface_combine_friction(a: SurfaceProp, b: SurfaceProp) -> f32 {
+    let p = a.friction.to_f64() * b.friction.to_f64()
+    if std.f64.is_finite(p) && p > 0.0 {
+        std.f64.sqrt(p).to_f32()
+    } else {
+        0.0f32
+    }
+}
+
+pub fn surface_combine_restitution(a: SurfaceProp, b: SurfaceProp) -> f32 {
+    std.f32.max(a.restitution, b.restitution)
+}
+
+// ---------------------------------------------------------------------------
+// Source `CONTENTS_*` & `MASK_*` Bitmasks
+// ---------------------------------------------------------------------------
+
+pub const CONTENTS_EMPTY: u32 = 0u32
+pub const CONTENTS_SOLID: u32 = 1u32
+pub const CONTENTS_WINDOW: u32 = 2u32
+pub const CONTENTS_GRATE: u32 = 4u32
+pub const CONTENTS_WATER: u32 = 8u32
+pub const CONTENTS_PLAYERCLIP: u32 = 16u32
+pub const CONTENTS_MONSTERCLIP: u32 = 32u32
+pub const CONTENTS_TRIGGER: u32 = 64u32
+pub const CONTENTS_HITBOX: u32 = 128u32
+pub const CONTENTS_DEBRIS: u32 = 256u32
+pub const CONTENTS_MOVEABLE: u32 = 512u32
+pub const CONTENTS_LADDER: u32 = 1024u32
+pub const CONTENTS_ONE_WAY: u32 = 2048u32
+
+pub const MASK_ALL: u32 = 4294967295u32
+pub const MASK_SOLID: u32 = 519u32 // SOLID | WINDOW | GRATE | MOVEABLE
+pub const MASK_PLAYERSOLID: u32 = 535u32 // MASK_SOLID | PLAYERCLIP
+pub const MASK_NPCSOLID: u32 = 551u32 // MASK_SOLID | MONSTERCLIP
+pub const MASK_SHOT: u32 = 643u32 // SOLID | WINDOW | MOVEABLE | HITBOX
+pub const MASK_OPAQUE: u32 = 513u32 // SOLID | MOVEABLE
+pub const MASK_WATER: u32 = 8u32 // CONTENTS_WATER
+
+// ---------------------------------------------------------------------------
+// 3-Tier Source / Jolt / Rapier Collision Filtering
+// ---------------------------------------------------------------------------
+
+pub const CGROUP_DEFAULT: u8 = 0u8
+pub const CGROUP_WORLD: u8 = 1u8
+pub const CGROUP_PLAYER: u8 = 2u8
+pub const CGROUP_DEBRIS: u8 = 3u8
+pub const CGROUP_PROP: u8 = 4u8
+pub const CGROUP_PROJECTILE: u8 = 5u8
+pub const CGROUP_TRIGGER: u8 = 6u8
+pub const CGROUP_NPC: u8 = 7u8
+
+pub const CFLAG_SENSOR: u32 = 1u32
+pub const CFLAG_CONTACT_EVENTS: u32 = 2u32
+pub const CFLAG_SENSOR_EVENTS: u32 = 4u32
+pub const CFLAG_ONE_WAY: u32 = 8u32
+pub const CFLAG_DISABLED: u32 = 16u32
+
+/// Source-style coarse collision-group matrix.
+/// Debris ignores players, NPCs, and other debris; triggers ignore static world geometry.
+pub fn collision_groups_interact(a: u8, b: u8) -> bool {
+    if (a == CGROUP_DEBRIS && (b == CGROUP_PLAYER || b == CGROUP_NPC || b == CGROUP_DEBRIS))
+        || (b == CGROUP_DEBRIS && (a == CGROUP_PLAYER || a == CGROUP_NPC || a == CGROUP_DEBRIS))
+    {
+        return false
+    }
+    if (a == CGROUP_TRIGGER && b == CGROUP_WORLD) || (b == CGROUP_TRIGGER && a == CGROUP_WORLD) {
+        return false
+    }
+    true
+}
+
+/// Unified 3-tier collision filter:
+/// 1) `CollisionGroup` coarse matrix (`collision_groups_interact`),
+/// 2) negative `sub_group` self-collision suppression (e.g., ragdoll limbs & vehicles),
+/// 3) symmetric `contents` vs `mask` (detection) and `solver_mask` (physical response).
+@derive(Copy, Eq)
+pub struct CollisionFilter {
+    pub contents: u32
+    pub mask: u32
+    pub solver_mask: u32
+    pub group: u8
+    pub sub_group: i32
+    pub flags: u32
+}
+
+pub fn CollisionFilter.world_solid() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_SOLID,
+        mask: MASK_ALL,
+        solver_mask: MASK_ALL,
+        group: CGROUP_WORLD,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.player() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_MOVEABLE | CONTENTS_HITBOX,
+        mask: MASK_PLAYERSOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
+        solver_mask: MASK_PLAYERSOLID,
+        group: CGROUP_PLAYER,
+        sub_group: 0,
+        flags: CFLAG_CONTACT_EVENTS,
+    }
+}
+
+pub fn CollisionFilter.npc() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_MOVEABLE | CONTENTS_HITBOX,
+        mask: MASK_NPCSOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
+        solver_mask: MASK_NPCSOLID,
+        group: CGROUP_NPC,
+        sub_group: 0,
+        flags: CFLAG_CONTACT_EVENTS,
+    }
+}
+
+pub fn CollisionFilter.prop() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_MOVEABLE,
+        mask: MASK_SOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
+        solver_mask: MASK_SOLID,
+        group: CGROUP_PROP,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.debris() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_DEBRIS,
+        mask: CONTENTS_SOLID | CONTENTS_MOVEABLE,
+        solver_mask: CONTENTS_SOLID | CONTENTS_MOVEABLE,
+        group: CGROUP_DEBRIS,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.trigger() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_TRIGGER,
+        mask: CONTENTS_MOVEABLE | CONTENTS_HITBOX | CONTENTS_DEBRIS,
+        solver_mask: 0u32,
+        group: CGROUP_TRIGGER,
+        sub_group: 0,
+        flags: CFLAG_SENSOR | CFLAG_SENSOR_EVENTS,
+    }
+}
+
+pub fn CollisionFilter.water() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_WATER,
+        mask: CONTENTS_MOVEABLE | CONTENTS_HITBOX | CONTENTS_DEBRIS,
+        solver_mask: 0u32,
+        group: CGROUP_DEFAULT,
+        sub_group: 0,
+        flags: CFLAG_SENSOR | CFLAG_SENSOR_EVENTS,
+    }
+}
+
+pub fn CollisionFilter.grate() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_GRATE,
+        mask: MASK_PLAYERSOLID | MASK_NPCSOLID,
+        solver_mask: MASK_PLAYERSOLID | MASK_NPCSOLID,
+        group: CGROUP_WORLD,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.window() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_WINDOW,
+        mask: MASK_ALL,
+        solver_mask: MASK_ALL,
+        group: CGROUP_WORLD,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.player_clip() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_PLAYERCLIP,
+        mask: MASK_PLAYERSOLID,
+        solver_mask: MASK_PLAYERSOLID,
+        group: CGROUP_WORLD,
+        sub_group: 0,
+        flags: 0u32,
+    }
+}
+
+pub fn CollisionFilter.hitbox() -> CollisionFilter {
+    CollisionFilter {
+        contents: CONTENTS_HITBOX,
+        mask: CONTENTS_SOLID | CONTENTS_TRIGGER | CONTENTS_MOVEABLE,
+        solver_mask: 0u32,
+        group: CGROUP_DEFAULT,
+        sub_group: 0,
+        flags: CFLAG_SENSOR | CFLAG_SENSOR_EVENTS,
+    }
+}
+
+pub fn CollisionFilter.with_sub_group(f: CollisionFilter, sub_group: i32) -> CollisionFilter {
+    CollisionFilter {
+        contents: f.contents,
+        mask: f.mask,
+        solver_mask: f.solver_mask,
+        group: f.group,
+        sub_group,
+        flags: f.flags,
+    }
+}
+
+pub fn CollisionFilter.is_sensor(f: CollisionFilter) -> bool {
+    (f.flags & CFLAG_SENSOR) != 0u32
+}
+
+pub fn CollisionFilter.is_disabled(f: CollisionFilter) -> bool {
+    (f.flags & CFLAG_DISABLED) != 0u32
+}
+
+pub fn CollisionFilter.can_detect(a: CollisionFilter, b: CollisionFilter) -> bool {
+    if a.is_disabled() || b.is_disabled() { return false }
+    if a.sub_group < 0 && a.sub_group == b.sub_group { return false }
+    if !collision_groups_interact(a.group, b.group) { return false }
+    (a.contents & b.mask) != 0u32 && (b.contents & a.mask) != 0u32
+}
+
+pub fn CollisionFilter.can_solve(a: CollisionFilter, b: CollisionFilter) -> bool {
+    if a.is_sensor() || b.is_sensor() { return false }
+    if !a.can_detect(b) { return false }
+    (a.contents & b.solver_mask) != 0u32 && (b.contents & a.solver_mask) != 0u32
+}
+
+pub fn CollisionFilter.matches_query(f: CollisionFilter, query_mask: u32, include_sensors: bool) -> bool {
+    if f.is_disabled() { return false }
+    if !include_sensors && f.is_sensor() { return false }
+    (f.contents & query_mask) != 0u32
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Post-Step Event Kinds
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum OverlapEventKind {
+    Begin
+    End
+}
+
+@derive(Copy, Eq)
+pub enum ContactEventKind {
+    Begin
+    End
+    Hit
+}

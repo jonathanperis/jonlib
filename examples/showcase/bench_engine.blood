@@ -995,6 +995,93 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         }
     }
 
+    // 34. M47 Source-inspired CollisionWorld3D (256 static + 32 dynamic, BVH vs brute trace_ray, trace_hull, move_and_slide).
+    let cw = fletch.CollisionWorld3D.new(300u64)
+    let .Some(cw_hull) = fletch.ConvexHull3D.regular_octahedron(0.45f32) else { return 1u8 }
+    let cw_hid = cw.register_hull(move cw_hull)
+    let cw_tid = cw.register_trimesh(fletch.Bvh3D.build_mesh(torus))
+    let cw_tf_hs: Vec<f32> = Vec.with_capacity(17u64 * 17u64)
+    for cz in 0..17u64 {
+        for cx in 0..17u64 {
+            cw_tf_hs.push(std.f32.sin(cx.to_f32() * 0.35f32) * 0.4f32 + std.f32.cos(cz.to_f32() * 0.35f32) * 0.3f32)
+        }
+    }
+    let cw_fid = cw.register_heightfield(fletch.TerrainField.new(17u32, 17u32, 1.5f32, math.Vec3.new(-12.0f32, -2.0f32, -12.0f32), cw_tf_hs))
+    let cw_cmp = fletch.CompoundShape3D.new()
+    let _ = cw_cmp.add_part(.Sphere { radius: 0.35f32 }, math.Vec3.new(0.0f32, 0.35f32, 0.0f32), math.Quat.IDENTITY, fletch.SurfacePropId.METAL)
+    let _ = cw_cmp.add_part(.Box { half_extents: math.Vec3.new(0.3f32, 0.3f32, 0.3f32) }, math.Vec3.new(0.0f32, -0.3f32, 0.0f32), math.Quat.IDENTITY, fletch.SurfacePropId.WOOD)
+    let cw_cmid = cw.register_compound(move cw_cmp)
+    let _ = cw.spawn(fletch.Collider3DDef.static_trimesh(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), cw_tid).with_surface(fletch.SurfacePropId.METAL))
+    let _ = cw.spawn(fletch.Collider3DDef.static_heightfield(math.Vec3.ZERO, cw_fid).with_surface(fletch.SurfacePropId.GRASS))
+    let _ = cw.spawn(fletch.Collider3DDef.water_box(math.Vec3.new(-5.0f32, 0.0f32, -5.0f32), math.Vec3.new(3.0f32, 1.0f32, 3.0f32)))
+    for si in 0..253u64 {
+        let sx = ((si % 16u64).to_f32() - 7.5f32) * 1.4f32
+        let sz = ((si / 16u64).to_f32() - 7.5f32) * 1.4f32
+        let sy = ((si % 5u64).to_f32() - 1.0f32) * 0.65f32
+        let def = match si % 5u64 {
+            0u64 => fletch.Collider3DDef.static_box(math.Vec3.new(sx, sy, sz), math.Vec3.new(0.45f32, 0.45f32, 0.45f32)).with_surface(fletch.SurfacePropId.CONCRETE),
+            1u64 => fletch.Collider3DDef.static_sphere(math.Vec3.new(sx, sy, sz), 0.42f32).with_filter(fletch.CollisionFilter.grate()),
+            2u64 => fletch.Collider3DDef.static_capsule(math.Vec3.new(sx, sy, sz), 0.28f32, 0.38f32),
+            3u64 => fletch.Collider3DDef.static_hull(math.Vec3.new(sx, sy, sz), cw_hid),
+            _ => fletch.Collider3DDef.static_compound(math.Vec3.new(sx, sy, sz), cw_cmid),
+        }
+        let _ = cw.spawn(def)
+    }
+    for di in 0..32u64 {
+        let dx = ((di % 8u64).to_f32() - 3.5f32) * 1.8f32
+        let dz = ((di / 8u64).to_f32() - 1.5f32) * 1.8f32
+        let _ = cw.spawn(fletch.Collider3DDef.dynamic_sphere(math.Vec3.new(dx, 1.5f32, dz), 0.35f32))
+    }
+    cw.sync_broadphase()
+    let cw_qf = fletch.QueryFilter3D.shot()
+    let cw_sink: f64 = 0.0
+    for wi in 0..16u64 {
+        let wt = cw.trace_ray(math.Vec3.new(-14.0f32, 0.5f32, (wi.to_f32() - 8.0f32) * 0.8f32), math.Vec3.X, 28.0f32, cw_qf)
+        cw_sink = cw_sink + wt.distance.to_f64() * 0.001
+    }
+    let cw_bvh_hits = 0u64
+    let t_cw0 = std.perf.now_ns()
+    for ri in 0..2000u64 {
+        let rz = ((ri % 100u64).to_f32() - 50.0f32) * 0.2f32
+        let ry = ((ri / 100u64).to_f32() - 10.0f32) * 0.22f32
+        let tr = cw.trace_ray(math.Vec3.new(-14.0f32, ry, rz), math.Vec3.X, 28.0f32, cw_qf)
+        if tr.hit {
+            cw_bvh_hits = cw_bvh_hits + 1u64
+            cw_sink = cw_sink + tr.distance.to_f64() + tr.surface.id.to_f64() * 0.01
+        }
+    }
+    let t_cw1 = std.perf.now_ns()
+    let cw_brt_hits = 0u64
+    let t_cwb0 = std.perf.now_ns()
+    for ri in 0..2000u64 {
+        let rz = ((ri % 100u64).to_f32() - 50.0f32) * 0.2f32
+        let ry = ((ri / 100u64).to_f32() - 10.0f32) * 0.22f32
+        let tr = cw.trace_ray_brute(math.Vec3.new(-14.0f32, ry, rz), math.Vec3.X, 28.0f32, cw_qf)
+        if tr.hit {
+            cw_brt_hits = cw_brt_hits + 1u64
+            cw_sink = cw_sink + tr.distance.to_f64() * 0.0001
+        }
+    }
+    let t_cwb1 = std.perf.now_ns()
+    let cw_hull_hits = 0u64
+    let t_cwh0 = std.perf.now_ns()
+    for hi in 0..500u64 {
+        let hz = ((hi % 25u64).to_f32() - 12.0f32) * 0.6f32
+        let tr = cw.trace_hull(.Capsule { radius: 0.3f32, half_height: 0.4f32 }, math.Vec3.new(-10.0f32, 0.8f32, hz), math.Quat.IDENTITY, math.Vec3.new(20.0f32, 0.0f32, 0.0f32), cw_qf)
+        if tr.hit { cw_hull_hits = cw_hull_hits + 1u64; cw_sink = cw_sink + tr.fraction.to_f64() }
+    }
+    let t_cwh1 = std.perf.now_ns()
+    let mv_pos = math.Vec3.new(-8.0f32, 3.0f32, -8.0f32)
+    let mv_vel = math.Vec3.new(2.5f32, -1.0f32, 2.2f32)
+    let t_cwm0 = std.perf.now_ns()
+    for _mi in 0..200u64 {
+        let mr = cw.move_and_slide_capsule(mv_pos, mv_vel, 1.0f32 / 60.0f32, 0.3f32, 0.4f32, 45.0f32, 0.35f32, fletch.QueryFilter3D.player_solid())
+        mv_pos = mr.position
+        mv_vel = mr.velocity
+        cw_sink = cw_sink + std.f64.abs(mv_pos.x.to_f64()) * 0.001 + mr.hit_count.to_f64() * 0.001
+    }
+    let t_cwm1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -1040,6 +1127,11 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let nav_ms = (t_nav1 - t_nav0).to_f64() / 1000000.0
     let cloth_ms = (t_cl1 - t_cl0).to_f64() / 1000000.0
     let p3m_ms = (t_p3m1 - t_p3m0).to_f64() / 1000000.0
+    let cw_ms = (t_cw1 - t_cw0).to_f64() / 1000000.0
+    let cwb_ms = (t_cwb1 - t_cwb0).to_f64() / 1000000.0
+    let cw_spd = if cw_ms > 0.0 { cwb_ms / cw_ms } else { 0.0 }
+    let cwh_ms = (t_cwh1 - t_cwh0).to_f64() / 1000000.0
+    let cwm_ms = (t_cwm1 - t_cwm0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -1074,6 +1166,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  nav3d_terrain_32x32_200=${nav_ms}ms polys=${nav.poly_count()} reached=${nav_reached}/200 wp_sum=${nav_wp_sum} sink=${nav_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  cloth3d_16x16_100=${cloth_ms}ms particles=${cloth.particle_count()} constraints=${cloth.constraint_count()} verts=${cloth_mesh.vertices.len()} tris=${cloth_mesh.indices.len() / 3u64} sink=${cloth_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  physics3d_convex_capsule_128x100=${p3m_ms}ms warm_contacts=${p3m_warm_contacts} contacts=${p3m_contacts} sink=${p3m_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  collision3d_mixed_trace_2000=${cw_ms}ms brute=${cwb_ms}ms speedup=${cw_spd}x hits=${cw_bvh_hits}/${cw_brt_hits} hull500=${cwh_ms}ms(${cw_hull_hits}) mover200=${cwm_ms}ms sink=${cw_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

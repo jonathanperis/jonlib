@@ -1,6 +1,6 @@
 ---
 title: Simulation & Physics
-description: Fixed-step loops, scene graphs, 2D/3D rigid-body physics with joints, Ragdoll3D, XPBD Cloth3D, skeletal animation, IK, particles, and trails.
+description: Fixed-step loops, scene graphs, embedded Source-inspired CollisionWorld3D, 2D/3D rigid-body physics with joints, Ragdoll3D, XPBD Cloth3D, skeletal animation, IK, particles, and trails.
 section: Core Engine
 order: 4
 ---
@@ -17,6 +17,16 @@ Every simulation subsystem in `pkg/fletch` is zero-allocation in its steady-stat
 - **Fixed-capacity `PhysicsWorld2D`:** Generational `Body2DId`, 64-byte `Body2D`, `Circle`/`Box` narrowphase (SAT + interior closest-point), `Dynamic`/`Static`/`Kinematic`, sensors, layer/mask filtering, sequential impulse solver with restitution & Coulomb friction, exact `f64` Minkowski `circle_cast`, and `raycast`.
 - **Joints:** Generational `Joint2DId` supporting `Distance` and backward-Euler `Spring` joints (`physics2d_solve_joints` `17/0` proved).
 - **`SpatialGrid2D`:** Flat counting-sort CSR broadphase (`rebuild` `58/0`, `query_pairs` `36/0`, `query_active_pairs` `40/0`, `query_aabb` `25/0`, `query_radius` `25/0`). Yields **`9.26×` speedup** on 512 dynamic bodies with **bit-for-bit `3,529/3,529` contact parity** vs `O(N²)`.
+
+## Embedded 3D Collision & Traces (`collision_common.blood`, `collision3d.blood`)
+
+Inspired by Valve's Source Engine (`IEngineTrace` / `SurfaceProp` / `CONTENTS_*`) alongside Box2D v3, Rapier, and Jolt ergonomics, Fletch provides a standalone zero-dynamics collision world that also exposes immediate-mode typed effects:
+
+- **Surface Properties & Filtering (`collision_common.blood`):** `SurfacePropId` (12 presets `DEFAULT..RUBBER`), `SURF_*` flags, `SurfacePropTable` (`surface_combine_friction`/`surface_combine_restitution`), Source `CONTENTS_*` (`EMPTY..ONE_WAY`) and `MASK_*` (`ALL`, `SOLID`, `PLAYERSOLID`, `NPCSOLID`, `SHOT`, `OPAQUE`, `WATER`), `CGROUP_*`, `CollisionFilter` (`can_detect`, `can_solve`, `matches_query`, presets + `with_sub_group`), and `OverlapEventKind`/`ContactEventKind`.
+- **`CollisionWorld3D` (`collision3d.blood`):** Opaque generational IDs (`Collider3DId`, `TriMesh3DId`, `Heightfield3DId`, `Compound3DId`), 7 shapes (`Sphere`, `Box`, `Capsule`, `ConvexHull`, `TriMesh`, `Heightfield`, `Compound`), split preorder static BVH + dynamic SAP broadphase (`collision3d_bvh_ray_candidates` `13/0`, `collision3d_bvh_aabb_candidates` `13/0`, `collision3d_sap_pair_candidates` `9/0` proved), and decoupled Begin/End sensor event tracking across Static/Kinematic/Dynamic colliders.
+- **Traces & Mover Queries:** `trace_ray`, `trace_ray_all_into`, `trace_hull`, `point_contents`, `point_project`, `overlap_aabb_into`, `overlap_shape_into`, `collide_pair`, `collide_mover_into`, `solve_mover_planes`, `move_and_slide_capsule` (with rounded-capsule stair-lip step-up), and `debug_draw`.
+- **Effect Layer (`service Collision3D`):** `layer fletch.Collision3D.World(max_colliders)` backs immediate-mode calls (`trace_ray_3d`, `trace_hull_3d`, `point_contents_3d`, `point_project_3d`, `move_and_slide_3d`, `get_surface_prop_3d`) with zero ambient globals.
+- **Measured:** 256 static + 32 dynamic colliders, 2,000 rays **`2.247 ms` BVH vs `19.804 ms` brute (`8.81×` speedup, `842/842` parity)**; `move_and_slide_capsule` **`4.80 µs`/step** (`0.960 ms`/200).
 
 ## 3D Rigid-Body Physics (`physics3d.blood`)
 

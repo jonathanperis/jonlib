@@ -102,7 +102,10 @@ jobs:
             fletch.gjk3d_support_index \
             fletch.convex_hull_world_aabb \
             fletch.epa_find_closest_face \
-            fletch.epa_vis_has_edge; do
+            fletch.epa_vis_has_edge \
+            fletch.collision3d_bvh_ray_candidates \
+            fletch.collision3d_bvh_aabb_candidates \
+            fletch.collision3d_sap_pair_candidates; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -244,7 +247,10 @@ jobs:
             fletch.gjk3d_support_index \
             fletch.convex_hull_world_aabb \
             fletch.epa_find_closest_face \
-            fletch.epa_vis_has_edge; do
+            fletch.epa_vis_has_edge \
+            fletch.collision3d_bvh_ray_candidates \
+            fletch.collision3d_bvh_aabb_candidates \
+            fletch.collision3d_sap_pair_candidates; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -374,7 +380,10 @@ jobs:
             'fletch.gjk3d_support_index',
             'fletch.convex_hull_world_aabb',
             'fletch.epa_find_closest_face',
-            'fletch.epa_vis_has_edge'
+            'fletch.epa_vis_has_edge',
+            'fletch.collision3d_bvh_ray_candidates',
+            'fletch.collision3d_bvh_aabb_candidates',
+            'fletch.collision3d_sap_pair_candidates'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)
