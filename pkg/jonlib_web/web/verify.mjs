@@ -165,18 +165,38 @@ if (nebulaPath) {
   ne.nebula_web_init(42, st.p);
   const nv3 = nm(8192 * 36), ni3 = nm(24576 * 4), nd3 = nm(64 * 16), nu3 = nm(64 * 400);
   const nv2 = nm(8192 * 20), ni2 = nm(24576 * 4), nd2 = nm(128 * 16), ntd = nm(32 * 16), ntp = nm(262144), nhdr = nm(64);
+  const nsd3 = nm(32 * 32), nd3x = nm(64 * 32), ninstb = nm(64 * 80), nd2x = nm(128 * 32);
+  const nrtd = nm(8 * 32), npfx = nm(16 * 64), nenv = nm(144), nsky = nm(80), nehdr = nm(64);
   const okN = ne.nebula_web_frame(
     st.p, inp.p, 0.016, 320, 240,
     nv3.p, 8192, ni3.p, 24576, nd3.p, 64, nu3.p, 64,
     nv2.p, 8192, ni2.p, 24576, nd2.p, 128, ntd.p, 32, ntp.p, 262144, nhdr.p,
+    nsd3.p, 32, nd3x.p, 64, ninstb.p, 64, nd2x.p, 128, nrtd.p, 8, npfx.p, 16,
+    nenv.p, nsky.p, nehdr.p,
   ) >>> 0;
   assert.equal(okN, 1, `nebula_web_frame failed: ${okN}`);
   const hu = new Uint32Array(ne.memory.buffer, nhdr.p, 16);
-  assert.ok(hu[0] > 0 && hu[2] >= 3 && hu[3] >= 3 && hu[4] > 0 && hu[6] >= 2 && hu[7] >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
-  const nd2u = new Uint32Array(ne.memory.buffer, nd2.p, hu[6] * 4);
-  const pipOverlay = Array.from({ length: hu[6] }, (_, i) => ({ slot: nd2u[i * 4 + 2], flags: nd2u[i * 4 + 3] }))
-    .some((x) => (x.flags & 1) !== 0 && x.slot !== 0);
-  assert.ok(pipOverlay, "expected PIP radar overlay d2 item to bind a non-zero texture slot");
+  const ehu = new Uint32Array(ne.memory.buffer, nehdr.p, 16);
+  assert.ok(hu[0] > 0 && hu[2] >= 3 && hu[3] >= 3 && hu[4] > 0 && hu[6] >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
+  assert.equal(hu[7], 2, `expected exactly 2 CPU texture uploads (bg_tex + canyon_tex, no CPU pip_rt), got ${hu[7]}`);
+  assert.equal(hu[8], 53248, `expected exactly 53248 uploaded texture bytes (128x96x4 + 32x32x4), got ${hu[8]}`);
+  const [, d3xCount, , d2xCount, rtCount] = ehu;
+  assert.equal(rtCount, 1, `expected 1 GPU RenderTexture (pip_rt), got ${rtCount}`);
+  assert.ok(d3xCount >= 4 && d2xCount >= 3, `expected d3x >= 4 && d2x >= 3, got ${d3xCount}/${d2xCount}`);
+  const rt0 = new Uint32Array(ne.memory.buffer, nrtd.p, 8);
+  assert.equal(rt0[0], 1, `expected pip_rt rtSlot == 1, got ${rt0[0]}`);
+  assert.ok(rt0[1] !== 0 && rt0[2] === 48 && rt0[3] === 36, `unexpected pip_rt desc: ${Array.from(rt0).join(",")}`);
+  const nd2xu = new Uint32Array(ne.memory.buffer, nd2x.p, d2xCount * 8);
+  let hasRtDraw = false, hasPipOverlay = false;
+  for (let i = 0; i < d2xCount; i++) {
+    const slot = nd2xu[i * 8 + 2];
+    const flags = nd2xu[i * 8 + 3];
+    const targetRt = (flags >>> 8) & 255;
+    if (targetRt === 1) hasRtDraw = true;
+    if (targetRt === 0 && (flags & 1) !== 0 && slot === rt0[1]) hasPipOverlay = true;
+  }
+  assert.ok(hasRtDraw, "expected at least one d2_ex draw targeting GPU pip_rt (targetRt == 1)");
+  assert.ok(hasPipOverlay, `expected main-screen overlay d2_ex draw binding pip_rt texSlot ${rt0[1]}`);
   const apcm = nm(256 * 2 * 4);
   const amixed = ne.nebula_web_mix_audio(st.p, 48000, apcm.p, 256 * 2) >>> 0;
   assert.equal(amixed, 256, `expected 256 nebula audio frames, got ${amixed}`);
@@ -184,6 +204,6 @@ if (nebulaPath) {
   let apeak = 0;
   for (let i = 0; i < af.length; i++) apeak = Math.max(apeak, Math.abs(af[i]));
   assert.ok(apeak > 0.01, `nebula audio peak too low: ${apeak}`);
-  for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, apcm]) ne.blood_free(b.p, b.n);
-  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex, audio_peak=${apeak.toFixed(3)})`);
+  for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, nsd3, nd3x, ninstb, nd2x, nrtd, npfx, nenv, nsky, nehdr, apcm]) ne.blood_free(b.p, b.n);
+  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)})`);
 }

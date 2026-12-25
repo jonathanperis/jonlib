@@ -287,7 +287,12 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
     if n_len == 0u64 || !ray.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
         return BvhHit.MISS
     }
-    let root_hit = bvh_ray_aabb(ray, bvh.nodes[0u64].bounds, max_dist)
+    let nodes: [BvhNode] = bvh.nodes
+    if nodes.len() == 0u64 { return BvhHit.MISS }
+    let tris: [u32] = bvh.tri_indices
+    let idxs: [u32] = bvh.indices
+    let pos: [math.Vec3] = bvh.positions
+    let root_hit = bvh_ray_aabb(ray, nodes[0u64].bounds, max_dist)
     if !root_hit.0 { return BvhHit.MISS }
 
     let stack: [u32; 64] = [0u32; 64]
@@ -296,15 +301,15 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
     let hit = false
     let best_tri: u32 = 0u32
     let best_nrm = math.Vec3.ZERO
-    let t_len = bvh.tri_indices.len()
-    let i_len = bvh.indices.len()
-    let p_len = bvh.positions.len()
+    let t_len = tris.len()
+    let i_len = idxs.len()
+    let p_len = pos.len()
 
-    while sp > 0u64 {
+    while sp > 0u64 && sp <= BVH_STACK_CAP {
         sp -= 1u64
         let ni = stack[sp].to_u64()
-        if ni >= n_len { continue }
-        let node = bvh.nodes[ni]
+        if ni >= nodes.len() { continue }
+        let node = nodes[ni]
         let box_hit = bvh_ray_aabb(ray, node.bounds, best_t)
         if !box_hit.0 { continue }
 
@@ -314,14 +319,14 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
             for k in 0..count {
                 let slot = start + k
                 if slot < t_len {
-                    let ti = bvh.tri_indices[slot].to_u64()
+                    let ti = tris[slot].to_u64()
                     let base = ti * 3u64
                     if base + 2u64 < i_len {
-                        let i0 = bvh.indices[base].to_u64()
-                        let i1 = bvh.indices[base + 1u64].to_u64()
-                        let i2 = bvh.indices[base + 2u64].to_u64()
+                        let i0 = idxs[base].to_u64()
+                        let i1 = idxs[base + 1u64].to_u64()
+                        let i2 = idxs[base + 2u64].to_u64()
                         if i0 < p_len && i1 < p_len && i2 < p_len {
-                            let res = bvh_ray_triangle(ray, bvh.positions[i0], bvh.positions[i1], bvh.positions[i2])
+                            let res = bvh_ray_triangle(ray, pos[i0], pos[i1], pos[i2])
                             if res.0 && res.1 <= best_t {
                                 best_t = res.1
                                 best_tri = ti.to_u32()
@@ -335,8 +340,8 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
         } else {
             let li = ni + 1u64
             let ri = node.first_or_right.to_u64()
-            let lh = if li < n_len { bvh_ray_aabb(ray, bvh.nodes[li].bounds, best_t) } else { (false, 0.0f32) }
-            let rh = if ri < n_len { bvh_ray_aabb(ray, bvh.nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
+            let lh = if li < nodes.len() { bvh_ray_aabb(ray, nodes[li].bounds, best_t) } else { (false, 0.0f32) }
+            let rh = if ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
             if lh.0 && rh.0 {
                 // Push farther child first so nearer child is popped and pruned earlier.
                 if lh.1 <= rh.1 {

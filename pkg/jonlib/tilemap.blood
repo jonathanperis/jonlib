@@ -478,12 +478,14 @@ pub fn GridAStar.find_path(
     let gen = a.gen
     let s_idx = cell_index(a.width, start.x, start.y)
     let g_idx = cell_index(a.width, goal.x, goal.y)
+    if s_idx >= a.open_gen.len() || s_idx >= a.g_score.len() || s_idx >= a.parent.len() { return false }
     a.open_gen[s_idx] = gen
     a.g_score[s_idx] = 0u64
     a.parent[s_idx] = -1
     heap_push(mut a, s_idx.to_u32(), astar_heuristic(start.x, start.y, goal.x, goal.y, mode))
 
-    let w_i = a.width.to_i32()
+    let w_u = a.width.to_u64()
+    if w_u == 0u64 { return false }
     let found = false
     let max_pops = a.open_gen.len()
     let pops: u64 = 0u64
@@ -491,13 +493,15 @@ pub fn GridAStar.find_path(
         pops = pops + 1u64
         let cur_u = heap_pop(mut a)
         let cur = cur_u.to_u64()
+        if cur >= a.closed_gen.len() || cur >= a.g_score.len() { break }
         a.closed_gen[cur] = gen
         if cur == g_idx {
             found = true
             break
         }
-        let cx = (cur.to_i32()) % w_i
-        let cy = (cur.to_i32()) / w_i
+        let cx = (cur % w_u).to_i32()
+        let cy = (cur / w_u).to_i32()
+        if cx < 0 || cx >= 0x3FFFFFFF || cy < 0 || cy >= 0x3FFFFFFF { break }
         let cg = a.g_score[cur]
 
         try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy, goal.x, goal.y, 10u64, mode)
@@ -524,7 +528,8 @@ pub fn GridAStar.find_path(
     let count: u64 = 0u64
     while walk >= 0 && count < max_len {
         let wu = walk.to_u64()
-        out_path.push(GridCell { x: (walk % w_i), y: (walk / w_i) })
+        if wu >= a.parent.len() { break }
+        out_path.push(GridCell { x: (wu % w_u).to_i32(), y: (wu / w_u).to_i32() })
         walk = a.parent[wu]
         count = count + 1u64
     }

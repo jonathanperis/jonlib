@@ -117,7 +117,7 @@ examples/
   nebula_drift/    # M9 flagship native 3D game
   nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
 docs/
-  BENCHMARKS.md    # M20B/M21 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, true kernel --prove)
+  BENCHMARKS.md    # M20B/M22 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, 6/6 100% kernel --prove)
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
 ```
 
@@ -131,5 +131,5 @@ docs/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `184,253` B raw for `jonlib_web` and `173,996` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `184,253` B raw for `jonlib_web` and `166,504` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs ASan for macOS/iOS/showcase/nebula_drift; `ubuntu-24.04` runs ASan for Linux/Android/nebula_drift under Lavapipe; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan in `.github/workflows/ci.yml`).
