@@ -6940,6 +6940,15 @@ priv fn cloth3d_step_terrain_zero_alloc(
     c.step_with_terrain(dt, cfg, colliders, terrain)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn physics3d_convex_capsule_step_zero_alloc(
+    mut w: PhysicsWorld3D,
+    dt: f32,
+    iterations: u32,
+) -> Physics3DStats {
+    w.step(dt, iterations)
+}
+
 test "M43 NavMesh3D build, A*+funnel pathfinding, zero-alloc query, raycast, and surface slide" {
     // 1. Flat terrain with a central obstacle wall splitting direct LOS while leaving a gap.
     let tf = TerrainField.flat(17u32, 17u32, 1.0f32, math.Vec3.new(-8.0f32, 0.0f32, -8.0f32), 0.0f32)
@@ -7539,5 +7548,331 @@ test "property: Cloth3D XPBD step and build_mesh_into stay finite, pinned, and b
         for ii in 0..mesh.indices.len() {
             assert mesh.indices[ii].to_u64() < mesh.vertices.len()
         }
+    }
+}
+
+test "M45 ConvexHull3D build, GJK+EPA penetration/normals, raycast, and sphere_cast" {
+    // 1. Primitive hull constructors + invalid/coplanar rejection.
+    let .Some(box_h) = ConvexHull3D.box_hull(math.Vec3.new(0.8f32, 0.5f32, 0.6f32)) else { assert false; return }
+    assert box_h.is_valid() && box_h.vertex_count() == 8u64 && box_h.face_count() >= 6u64
+    assert box_h.contains_local_point(math.Vec3.ZERO)
+    assert !box_h.contains_local_point(math.Vec3.new(1.2f32, 0.0f32, 0.0f32))
+
+    let .Some(wedge_h) = ConvexHull3D.wedge(math.Vec3.new(0.6f32, 0.5f32, 0.6f32)) else { assert false; return }
+    assert wedge_h.is_valid() && wedge_h.vertex_count() == 6u64 && wedge_h.face_count() >= 5u64
+    assert wedge_h.contains_local_point(math.Vec3.new(0.0f32, -0.2f32, 0.0f32))
+
+    let .Some(prism_h) = ConvexHull3D.prism(0.5f32, 0.7f32, 6u32) else { assert false; return }
+    assert prism_h.is_valid() && prism_h.vertex_count() == 12u64 && prism_h.face_count() >= 8u64
+
+    let .Some(oct_h) = ConvexHull3D.regular_octahedron(0.75f32) else { assert false; return }
+    assert oct_h.is_valid() && oct_h.vertex_count() == 6u64 && oct_h.face_count() == 8u64
+
+    let hull_mesh = oct_h.to_mesh(GOLD)
+    assert hull_mesh.vertices.len() == oct_h.face_count() * 3u64 && hull_mesh.indices.len() == oct_h.face_count() * 3u64
+    let .Some(rebuilt_h) = ConvexHull3D.from_mesh(hull_mesh) else { assert false; return }
+    assert rebuilt_h.is_valid() && rebuilt_h.vertex_count() == 6u64
+
+    // Coplanar and degenerate inputs return .None.
+    let coplanar: [math.Vec3; 4] = [
+        math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(0.0f32, 0.0f32, 1.0f32),
+        math.Vec3.new(1.0f32, 0.0f32, 1.0f32),
+    ]
+    assert ConvexHull3D.from_points(coplanar) is .None
+    assert ConvexHull3D.box_hull(math.Vec3.new(0.0f32, 1.0f32, 1.0f32)) is .None
+    assert ConvexHull3D.prism(0.5f32, 0.5f32, 2u32) is .None
+    assert ConvexHull3D.regular_octahedron(-1.0f32) is .None
+
+    // 2. GJK+EPA narrowphase across all hull/sphere/box/capsule pairs: verify normal A -> B and penetration depth.
+    let q_id = math.Quat.IDENTITY
+    // Hull-Hull (+X separation: box_h half_x=0.8, oct_h radius=0.75, center dist=1.3 -> pen=0.25, normal=+X).
+    let c_hh = gjk_collide_hulls(box_h, math.Vec3.ZERO, q_id, oct_h, math.Vec3.new(1.3f32, 0.0f32, 0.0f32), q_id)
+    assert c_hh.hit && c_hh.normal.x > 0.99f32 && std.f32.abs(c_hh.penetration - 0.25f32) < 0.02f32
+    let c_hh_miss = gjk_collide_hulls(box_h, math.Vec3.ZERO, q_id, oct_h, math.Vec3.new(2.0f32, 0.0f32, 0.0f32), q_id)
+    assert !c_hh_miss.hit
+
+    // Sphere-Hull (+Y separation: r=0.5 at y=0.0 vs box_h half_y=0.5 at y=0.8 -> pen=0.2, normal=+Y).
+    let c_sh = gjk_collide_sphere_hull(math.Vec3.ZERO, 0.5f32, box_h, math.Vec3.new(0.0f32, 0.8f32, 0.0f32), q_id)
+    assert c_sh.hit && c_sh.normal.y > 0.99f32 && std.f32.abs(c_sh.penetration - 0.2f32) < 0.02f32
+
+    // Box-Hull (-Z separation: box half_z=0.4 at z=0 vs box_h half_z=0.6 at z=-0.85 -> pen=0.15, normal=-Z).
+    let c_bh = gjk_collide_box_hull(math.Vec3.ZERO, q_id, math.Vec3.new(0.4f32, 0.4f32, 0.4f32), box_h, math.Vec3.new(0.0f32, 0.0f32, -0.85f32), q_id)
+    assert c_bh.hit && c_bh.normal.z < -0.99f32 && std.f32.abs(c_bh.penetration - 0.15f32) < 0.02f32
+
+    // Capsule-Hull (vertical capsule r=0.3, hh=0.5 at (0,0,0) vs prism_h r=0.5 at (0.65,0,0) -> pen=0.15, normal=+X).
+    let c_ch = gjk_collide_capsule_hull(math.Vec3.ZERO, q_id, 0.3f32, 0.5f32, prism_h, math.Vec3.new(0.65f32, 0.0f32, 0.0f32), q_id)
+    assert c_ch.hit && c_ch.normal.x > 0.95f32 && std.f32.abs(c_ch.penetration - 0.15f32) < 0.03f32
+
+    // Capsule-Box (capsule at (0,0.85,0) r=0.3, hh=0.5 vs box half=(1,0.5,1) at (0,0,0) -> pen=0.45, normal=-Y).
+    let c_cb = gjk_collide_capsule_box(math.Vec3.new(0.0f32, 0.85f32, 0.0f32), q_id, 0.3f32, 0.5f32, math.Vec3.ZERO, q_id, math.Vec3.new(1.0f32, 0.5f32, 1.0f32))
+    assert c_cb.hit && c_cb.normal.y < -0.99f32 && std.f32.abs(c_cb.penetration - 0.45f32) < 0.03f32
+
+    // Analytical Capsule-Sphere.
+    let c_cs = gjk_collide_capsule_sphere(math.Vec3.ZERO, q_id, 0.3f32, 0.5f32, math.Vec3.new(0.45f32, 0.25f32, 0.0f32), 0.3f32)
+    assert c_cs.hit && c_cs.normal.x > 0.99f32 && std.f32.abs(c_cs.penetration - 0.15f32) < 0.01f32
+
+    // Analytical Capsule-Capsule: parallel pair emits 2 contacts; crossed pair emits 1 contact.
+    let cc_out: [GjkContact3D; 2] = [GjkContact3D.MISS, GjkContact3D.MISS]
+    let cc_par = gjk_collide_capsule_capsule_into(math.Vec3.ZERO, q_id, 0.3f32, 0.6f32, math.Vec3.new(0.45f32, 0.0f32, 0.0f32), q_id, 0.3f32, 0.6f32, mut cc_out)
+    assert cc_par == 2u64
+    assert cc_out[0u64].hit && cc_out[1u64].hit
+    assert cc_out[0u64].normal.x > 0.99f32 && std.f32.abs(cc_out[0u64].penetration - 0.15f32) < 0.01f32
+    assert std.f32.abs(cc_out[0u64].point.y - cc_out[1u64].point.y) > 0.5f32
+
+    let q_z90 = math.Quat.from_axis_angle(math.Vec3.Z, 1.5707963f32)
+    let cc_cross = gjk_collide_capsule_capsule_into(math.Vec3.ZERO, q_id, 0.3f32, 0.6f32, math.Vec3.new(0.0f32, 0.0f32, 0.45f32), q_z90, 0.3f32, 0.6f32, mut cc_out)
+    assert cc_cross == 1u64 && cc_out[0u64].hit && cc_out[0u64].normal.z > 0.99f32 && std.f32.abs(cc_out[0u64].penetration - 0.15f32) < 0.01f32
+
+    // 3. Hull raycast & sphere_cast (direct hit, miss, t=0 overlap, diagonal grazing).
+    let w = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 64u64)
+    let hid = w.register_convex_hull(move box_h)
+    assert w.is_hull_valid(hid)
+    let hb = w.spawn(Body3DDef.static_convex_hull(math.Vec3.ZERO, hid))
+    assert !hb.is_none()
+    let r_hit = w.raycast(math.Vec3.new(-3.0f32, 0.1f32, 0.0f32), math.Vec3.X, 10.0f32, 4294967295u32)
+    assert r_hit.hit && r_hit.body == hb && std.f32.abs(r_hit.distance - 2.2f32) < 0.01f32 && r_hit.normal.x < -0.99f32
+    let r_miss = w.raycast(math.Vec3.new(-3.0f32, 2.0f32, 0.0f32), math.Vec3.X, 10.0f32, 4294967295u32)
+    assert !r_miss.hit
+    let r_in = w.raycast(math.Vec3.ZERO, math.Vec3.X, 10.0f32, 4294967295u32)
+    assert r_in.hit && r_in.distance == 0.0f32
+
+    let sc_hit = w.sphere_cast(math.Vec3.new(-3.0f32, 0.0f32, 0.0f32), 0.2f32, math.Vec3.X, 10.0f32, 4294967295u32)
+    assert sc_hit.hit && sc_hit.body == hb && std.f32.abs(sc_hit.distance - 2.0f32) < 0.02f32 && sc_hit.normal.x < -0.99f32
+    let sc_zero = w.sphere_cast(math.Vec3.new(0.5f32, 0.0f32, 0.0f32), 0.5f32, math.Vec3.X, 10.0f32, 4294967295u32)
+    assert sc_zero.hit && sc_zero.distance == 0.0f32
+    let sc_miss = w.sphere_cast(math.Vec3.new(-3.0f32, 1.5f32, 0.0f32), 0.2f32, math.Vec3.X, 10.0f32, 4294967295u32)
+    assert !sc_miss.hit
+    // Diagonal ray well outside corner should miss cleanly (separating hyperplane early exit).
+    let sc_diag_miss = w.sphere_cast(math.Vec3.new(2.0f32, 2.0f32, 0.0f32), 0.2f32, math.Vec3.new(1.0f32, -0.5f32, 0.0f32), 10.0f32, 4294967295u32)
+    assert !sc_diag_miss.hit
+
+    // Capsule raycast check.
+    let cb = w.spawn(Body3DDef.static_capsule(math.Vec3.new(4.0f32, 0.0f32, 0.0f32), 0.35f32, 0.6f32))
+    assert !cb.is_none()
+    let cr_hit = w.raycast(math.Vec3.new(4.0f32, 0.2f32, 2.0f32), math.Vec3.new(0.0f32, 0.0f32, -1.0f32), 5.0f32, 4294967295u32)
+    assert cr_hit.hit && cr_hit.body == cb && std.f32.abs(cr_hit.distance - 1.65f32) < 0.02f32 && cr_hit.normal.z > 0.99f32
+    let sc_cap = w.sphere_cast(math.Vec3.new(4.0f32, 0.2f32, 2.0f32), 0.15f32, math.Vec3.new(0.0f32, 0.0f32, -1.0f32), 5.0f32, 4294967295u32)
+    assert sc_cap.hit && sc_cap.body == cb && std.f32.abs(sc_cap.distance - 1.5f32) < 0.02f32
+}
+
+test "M45 PhysicsWorld3D Capsule & ConvexHull SAP/brute parity, zero-alloc step, terrain tumbling, and Ragdoll3D capsules" {
+    // 1. Hull registration, alive-body unregister guard, invalid hull spawn, and clear() persistence.
+    let w = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 32u64, 256u64)
+    let .Some(oct) = ConvexHull3D.regular_octahedron(0.45f32) else { assert false; return }
+    let .Some(wdg) = ConvexHull3D.wedge(math.Vec3.new(0.4f32, 0.35f32, 0.4f32)) else { assert false; return }
+    let hid_oct = w.register_convex_hull(move oct)
+    let hid_wdg = w.register_convex_hull(move wdg)
+    assert w.hull_count() == 2u64 && w.is_hull_valid(hid_oct) && w.is_hull_valid(hid_wdg)
+    assert w.spawn(Body3DDef.convex_hull(math.Vec3.ZERO, ConvexHullId.NONE, 1.0f32)).is_none()
+
+    let b_ref = w.spawn(Body3DDef.convex_hull(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), hid_oct, 1.0f32))
+    assert !b_ref.is_none()
+    // Cannot unregister while a live body references the hull.
+    assert !w.unregister_convex_hull(hid_oct) && w.is_hull_valid(hid_oct)
+    // clear() removes bodies but preserves registered hulls.
+    w.clear()
+    assert w.body_count() == 0u32 && w.hull_count() == 2u64 && w.is_hull_valid(hid_oct)
+    // Now unreferenced hull unregisters cleanly and subsequent spawn fails.
+    assert w.unregister_convex_hull(hid_wdg) && !w.is_hull_valid(hid_wdg) && w.hull_count() == 1u64
+    assert w.spawn(Body3DDef.convex_hull(math.Vec3.ZERO, hid_wdg, 1.0f32)).is_none()
+    let .Some(prism) = ConvexHull3D.prism(0.35f32, 0.45f32, 5u32) else { assert false; return }
+    let hid_prism = w.register_convex_hull(move prism)
+    assert w.is_hull_valid(hid_prism) && w.hull_count() == 2u64
+
+    // 2. SAP vs brute contact parity across Sphere, Box, Capsule, and ConvexHull.
+    let w_sap = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 24u64, 256u64)
+    let w_brt = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 24u64, 256u64)
+    let .Some(p_a) = ConvexHull3D.regular_octahedron(0.4f32) else { assert false; return }
+    let p_b = p_a.duplicate()
+    let hs_a = w_sap.register_convex_hull(move p_a)
+    let hs_b = w_brt.register_convex_hull(move p_b)
+    let _ = w_sap.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 8.0f32)))
+    let _ = w_brt.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 8.0f32)))
+    let b_cap_s = w_sap.spawn(Body3DDef.capsule(math.Vec3.new(-0.3f32, 0.7f32, 0.0f32), 0.25f32, 0.4f32, 1.5f32))
+    let b_cap_b = w_brt.spawn(Body3DDef.capsule(math.Vec3.new(-0.3f32, 0.7f32, 0.0f32), 0.25f32, 0.4f32, 1.5f32))
+    let b_hul_s = w_sap.spawn(Body3DDef.convex_hull(math.Vec3.new(0.3f32, 0.6f32, 0.0f32), hs_a, 1.2f32))
+    let b_hul_b = w_brt.spawn(Body3DDef.convex_hull(math.Vec3.new(0.3f32, 0.6f32, 0.0f32), hs_b, 1.2f32))
+    let _ = w_sap.spawn(Body3DDef.sphere(math.Vec3.new(0.0f32, 1.4f32, 0.1f32), 0.3f32, 0.8f32))
+    let _ = w_brt.spawn(Body3DDef.sphere(math.Vec3.new(0.0f32, 1.4f32, 0.1f32), 0.3f32, 0.8f32))
+    let _ = w_sap.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 1.9f32, -0.1f32), math.Vec3.new(0.3f32, 0.3f32, 0.3f32), 1.0f32))
+    let _ = w_brt.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 1.9f32, -0.1f32), math.Vec3.new(0.3f32, 0.3f32, 0.3f32), 1.0f32))
+    assert w_sap.set_body_kind(b_cap_s, .Dynamic, 2.0f32)
+    assert w_brt.set_body_kind(b_cap_b, .Dynamic, 2.0f32)
+
+    // First step through zero-alloc wrapper on w_sap.
+    let st0_s = physics3d_convex_capsule_step_zero_alloc(mut w_sap, 1.0f32 / 60.0f32, 6u32)
+    let st0_b = w_brt.step_brute(1.0f32 / 60.0f32, 6u32)
+    assert st0_s.contact_count == st0_b.contact_count
+    let sap_sum = st0_s.contact_count.to_u64()
+    let brt_sum = st0_b.contact_count.to_u64()
+    for _it in 0..59u64 {
+        let ss = w_sap.step(1.0f32 / 60.0f32, 6u32)
+        let sb = w_brt.step_brute(1.0f32 / 60.0f32, 6u32)
+        assert ss.contact_count == sb.contact_count
+        sap_sum = sap_sum + ss.contact_count.to_u64()
+        brt_sum = brt_sum + sb.contact_count.to_u64()
+    }
+    assert sap_sum > 0u64 && sap_sum == brt_sum
+    let .Some(ps) = w_sap.position(b_hul_s) else { assert false; return }
+    let .Some(pb) = w_brt.position(b_hul_b) else { assert false; return }
+    assert ps.is_finite() && ps.y > -0.2f32 && ps.sub(pb).length() < 1e-4f32
+
+    // query_aabb finds floor (top y=0.0) plus all 4 hull/capsule/sphere/box bodies cleanly.
+    let q_ids: [Body3DId; 8] = [Body3DId.NONE; 8]
+    let q_hits = w_sap.query_aabb(math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), math.Vec3.new(2.0f32, 4.0f32, 2.0f32), 4294967295u32, mut q_ids)
+    assert q_hits == 5u32
+
+    // 3. Terrain tumbling for Capsule + ConvexHull.
+    let tf_hs: Vec<f32> = Vec.with_capacity(11u64 * 11u64)
+    for rz in 0..11u64 {
+        for rx in 0..11u64 {
+            tf_hs.push(std.f32.sin(rx.to_f32() * 0.45f32) * 0.25f32 + std.f32.cos(rz.to_f32() * 0.45f32) * 0.2f32)
+        }
+    }
+    let tf = TerrainField.new(11u32, 11u32, 0.6f32, math.Vec3.new(-3.0f32, 0.0f32, -3.0f32), tf_hs)
+    let wt = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let .Some(tw) = ConvexHull3D.wedge(math.Vec3.new(0.35f32, 0.3f32, 0.35f32)) else { assert false; return }
+    let t_hid = wt.register_convex_hull(move tw)
+    let tc = wt.spawn(Body3DDef.capsule(math.Vec3.new(-0.6f32, 1.8f32, 0.0f32), 0.22f32, 0.35f32, 1.2f32))
+    let th = wt.spawn(Body3DDef.convex_hull(math.Vec3.new(0.6f32, 1.8f32, 0.0f32), t_hid, 1.4f32))
+    let terr_contacts = 0u64
+    for _ti in 0..50u64 {
+        let ts = wt.step_on_terrain(tf, 1.0f32 / 60.0f32, 6u32)
+        terr_contacts = terr_contacts + ts.terrain_contact_count.to_u64()
+    }
+    assert terr_contacts > 0u64
+    let .Some(tcp) = wt.position(tc) else { assert false; return }
+    let .Some(thp) = wt.position(th) else { assert false; return }
+    assert tcp.is_finite() && thp.is_finite()
+    assert tcp.y >= tf.sample_height_clamped(tcp.x, tcp.z) - 0.1f32
+    assert thp.y >= tf.sample_height_clamped(thp.x, thp.z) - 0.1f32
+
+    // 4. Ragdoll3D using .Capsule limbs.
+    let limb_defs: [RagdollLimbDef; 2] = [
+        RagdollLimbDef { bone_node: 0u32, shape: .Capsule { radius: 0.18f32, half_height: 0.32f32 }, rest_pos: math.Vec3.new(0.0f32, 1.5f32, 0.0f32), local_offset: math.Vec3.ZERO, mass: 4.0f32, restitution: 0.1f32, friction: 0.6f32 },
+        RagdollLimbDef { bone_node: 1u32, shape: .Capsule { radius: 0.14f32, half_height: 0.28f32 }, rest_pos: math.Vec3.new(0.0f32, 0.7f32, 0.0f32), local_offset: math.Vec3.ZERO, mass: 2.0f32, restitution: 0.1f32, friction: 0.6f32 },
+    ]
+    let joint_defs: [RagdollJointDef; 1] = [
+        RagdollJointDef {
+            parent_limb: 0u32,
+            child_limb: 1u32,
+            kind: .BallSocket,
+            local_anchor_parent: math.Vec3.new(0.0f32, -0.42f32, 0.0f32),
+            local_anchor_child: math.Vec3.new(0.0f32, 0.38f32, 0.0f32),
+            local_axis_parent: math.Vec3.Y,
+            local_axis_child: math.Vec3.Y,
+            enable_limits: true,
+            lower_angle: -0.8f32,
+            upper_angle: 0.8f32,
+        },
+    ]
+    let wr = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let _ = wr.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(6.0f32, 0.5f32, 6.0f32)))
+    let rag = Ragdoll3D.spawn_from_defs(mut wr, limb_defs, joint_defs, math.Vec3.ZERO, math.Quat.IDENTITY, true)
+    assert rag.is_alive(wr) && rag.limb_count() == 2u64 && rag.joint_count() == 1u64
+    for _ri in 0..30u64 { let _ = wr.step(1.0f32 / 60.0f32, 6u32) }
+    let .Some(lp0) = wr.position(rag.limb_id(0u64)) else { assert false; return }
+    let .Some(lp1) = wr.position(rag.limb_id(1u64)) else { assert false; return }
+    assert lp0.is_finite() && lp1.is_finite() && lp0.y > -0.2f32 && lp1.y > -0.2f32
+
+    // 5. debug_draw renders Capsule & ConvexHull wireframes cleanly in Headless.Software.
+    let img = provide { Headless.Software(128u32, 96u32) } {
+        clear_background(BLACK)
+        let cam = Camera3D {
+            position: math.Vec3.new(0.0f32, 2.2f32, 4.5f32),
+            target: math.Vec3.new(0.0f32, 0.8f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 50.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 40.0f32,
+        }
+        begin_mode_3d(cam)
+        w_sap.debug_draw(SKYBLUE, GREEN, GOLD)
+        end_mode_3d()
+        Headless.snapshot_image()
+    }
+    let non_bg = 0u64
+    let p_idx = 0u64
+    while p_idx + 3u64 < img.pixels.len() {
+        if img.pixels[p_idx] > 10u8 || img.pixels[p_idx + 1u64] > 10u8 || img.pixels[p_idx + 2u64] > 10u8 {
+            non_bg = non_bg + 1u64
+        }
+        p_idx = p_idx + 4u64
+    }
+    assert non_bg > 80u64
+}
+
+test "property: ConvexHull3D, GJK+EPA, and Capsule/Hull PhysicsWorld3D stay finite, bounded, and SAP-parity clean" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let w_sap = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 20u64, 256u64)
+    let w_brt = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 20u64, 256u64)
+    let kind = random.pick(4u64)
+    let hull_opt = match kind {
+        0u64 => ConvexHull3D.box_hull(math.Vec3.new(0.25f32 + random.pick(5u64).to_f32() * 0.05f32, 0.25f32, 0.25f32 + random.pick(5u64).to_f32() * 0.05f32)),
+        1u64 => ConvexHull3D.wedge(math.Vec3.new(0.3f32, 0.28f32, 0.3f32)),
+        2u64 => ConvexHull3D.prism(0.28f32, 0.32f32, 5u32 + random.pick(3u64).to_u32()),
+        _ => ConvexHull3D.regular_octahedron(0.32f32 + random.pick(4u64).to_f32() * 0.04f32),
+    }
+    let .Some(hull_a) = hull_opt else { assert false; return }
+    assert hull_a.is_valid() && hull_a.vertex_count() >= 4u64
+    let hull_b = hull_a.duplicate()
+    let hull_c = hull_a.duplicate()
+    let hs_a = w_sap.register_convex_hull(move hull_a)
+    let hs_b = w_brt.register_convex_hull(move hull_b)
+    let _ = w_sap.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(6.0f32, 0.5f32, 6.0f32)))
+    let _ = w_brt.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(6.0f32, 0.5f32, 6.0f32)))
+
+    // Direct GJK+EPA contact invariants: finite unit normal and positive penetration on hit.
+    let off = math.Vec3.new((random.pick(11u64).to_f32() - 5.0f32) * 0.12f32, (random.pick(11u64).to_f32() - 5.0f32) * 0.12f32, (random.pick(11u64).to_f32() - 5.0f32) * 0.12f32)
+    let ang = random.pick(12u64).to_f32() * 0.5f32
+    let rq = math.Quat.from_axis_angle(math.Vec3.new(0.3f32, 0.8f32, 0.2f32).normalize_or_zero(), ang)
+    let gc = gjk_collide_hulls(hull_c, math.Vec3.ZERO, math.Quat.IDENTITY, hull_c, off, rq)
+    if gc.hit {
+        assert gc.normal.is_finite() && gc.point.is_finite() && std.f32.is_finite(gc.penetration)
+        assert gc.penetration > 0.0f32 && std.f32.abs(gc.normal.length() - 1.0f32) < 1e-3f32
+    }
+
+    let n_dyn = 4u64 + random.pick(5u64)
+    let ids_s: Vec<Body3DId> = Vec.with_capacity(n_dyn)
+    for bi in 0..n_dyn {
+        let px = (random.pick(11u64).to_f32() - 5.0f32) * 0.25f32
+        let py = 0.5f32 + bi.to_f32() * 0.55f32
+        let pz = (random.pick(11u64).to_f32() - 5.0f32) * 0.25f32
+        let def = match bi % 4u64 {
+            0u64 => Body3DDef.convex_hull(math.Vec3.new(px, py, pz), hs_a, 1.0f32),
+            1u64 => Body3DDef.capsule(math.Vec3.new(px, py, pz), 0.2f32, 0.25f32, 1.0f32),
+            2u64 => Body3DDef.sphere(math.Vec3.new(px, py, pz), 0.24f32, 1.0f32),
+            _ => Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.new(0.22f32, 0.22f32, 0.22f32), 1.0f32),
+        }
+        let def_b = match bi % 4u64 {
+            0u64 => Body3DDef.convex_hull(math.Vec3.new(px, py, pz), hs_b, 1.0f32),
+            1u64 => Body3DDef.capsule(math.Vec3.new(px, py, pz), 0.2f32, 0.25f32, 1.0f32),
+            2u64 => Body3DDef.sphere(math.Vec3.new(px, py, pz), 0.24f32, 1.0f32),
+            _ => Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.new(0.22f32, 0.22f32, 0.22f32), 1.0f32),
+        }
+        ids_s.push(w_sap.spawn(def))
+        let _ = w_brt.spawn(def_b)
+    }
+    let steps = 4u64 + random.pick(10u64)
+    for _si in 0..steps {
+        let ss = w_sap.step(1.0f32 / 60.0f32, 4u32)
+        let sb = w_brt.step_brute(1.0f32 / 60.0f32, 4u32)
+        assert ss.contact_count == sb.contact_count
+    }
+    for bi in 0..ids_s.len() {
+        let .Some(p) = w_sap.position(ids_s[bi]) else { assert false; return }
+        let .Some(q) = w_sap.rotation(ids_s[bi]) else { assert false; return }
+        assert p.is_finite() && q.is_finite() && p.length() < 50.0f32 && p.y > -1.0f32
+    }
+    let r = w_sap.raycast(math.Vec3.new(-3.0f32, 0.5f32, 0.0f32), math.Vec3.X, 6.0f32, 4294967295u32)
+    if r.hit {
+        assert r.point.is_finite() && r.normal.is_finite() && std.f32.is_finite(r.distance) && r.distance >= 0.0f32
+    }
+    let sc = w_sap.sphere_cast(math.Vec3.new(-3.0f32, 0.5f32, 0.0f32), 0.2f32, math.Vec3.X, 6.0f32, 4294967295u32)
+    if sc.hit {
+        assert sc.point.is_finite() && sc.normal.is_finite() && std.f32.is_finite(sc.distance) && sc.distance >= 0.0f32
     }
 }

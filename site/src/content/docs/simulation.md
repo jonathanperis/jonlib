@@ -20,16 +20,16 @@ Every simulation subsystem in `pkg/fletch` is zero-allocation in its steady-stat
 
 ## 3D Rigid-Body Physics (`physics3d.blood`)
 
-- **Shapes & Narrowphase:** `Sphere` and oriented `Box` (OBB) with exact `f64` Sphere–Sphere, Sphere–OBB, 15-axis OBB–OBB SAT (4-point face clipping + edge-edge closest segments), and direct heightfield terrain contacts.
-- **SAP Broadphase & Solver:** Sweep-and-prune (`physics3d_sap_pairs` `41/0`) delivers **`2.50×` speedup** on 256 mixed bodies with **bit-for-bit `55,648/55,648` contact parity**. Erin Catto accumulated-impulse solver (`physics3d_solve_contacts` `72/0`) with tangent friction and Baumgarte stabilization.
+- **Shapes & Narrowphase (`physics3d.blood`, `gjk3d.blood`):** `Sphere`, oriented `Box` (OBB), Y-axis `Capsule`, and `ConvexHull` (`ConvexHull3D`, up to 64 verts / 128 faces: `from_points`, `from_mesh`, `box_hull`, `wedge`, `prism`, `regular_octahedron`). Covers all 16 shape pairs with exact `f64` Sphere–Sphere, Sphere–OBB, 15-axis OBB–OBB SAT, analytical Capsule–Sphere & 2-contact parallel Capsule–Capsule, zero-alloc `f64` **GJK + EPA** (non-`Copy` SoA buffers, proved `gjk3d_support_index` `3/0` & `convex_hull_world_aabb` `5/0`), and direct heightfield terrain contacts.
+- **Hull Pool & Broadphase:** Generational `ConvexHullId` pool (`register_convex_hull(move hull)` persists across `clear()`, alive-body `unregister_convex_hull` guard). Cached local bounds keep sweep-and-prune (`physics3d_sap_pairs` `43/0`) hull-slice-free, delivering **`2.54×` speedup** on 256 mixed bodies with **bit-for-bit `55,648/55,648` contact parity**. Erin Catto accumulated-impulse solver (`physics3d_solve_contacts` `72/0`) with tangent friction and Baumgarte stabilization.
 - **Coupled 3D Joints:** `Distance` (rod or bounded rope), implicit CFM/ERP `Spring`, exact 3×3 `BallSocket`, and `Hinge` with parallel-transported bind refs, motors, and twist limits (`physics3d_solve_joints` `10/0`, `solve_single_joint_vel` `28/0`, `project_single_joint_pos` `18/0`).
-- **Queries & Transitions:** `raycast`, `sphere_cast`, `query_aabb`, `set_body_kind` (preserving live joints & recovering `gravity_scale`), and `debug_draw`.
+- **Queries & Transitions:** `raycast` (incl. Cyrus-Beck hull & exact capsule), conservative-advancement `sphere_cast`, `query_aabb`, `set_body_kind` (preserving live joints & recovering `gravity_scale`), and `debug_draw`.
 
 ## Articulated Ragdolls (`ragdoll.blood`)
 
 Composes `PhysicsWorld3D`, `Skeleton`, and `SkeletonPose` without duplicating physics state:
 
-- `spawn_from_defs` and symmetric 10-limb/9-joint `spawn_humanoid_preset` + `humanoid_skeleton`.
+- `spawn_from_defs` (supports `.Sphere`, `.Box`, `.Capsule`, and `.ConvexHull` limbs) and symmetric 10-limb/9-joint `spawn_humanoid_preset` + `humanoid_skeleton`.
 - Velocity-tracking `set_kinematic_pose` (zero double-integration across `w.step()`).
 - Dynamic promotion (`activate_dynamic`) and kinematic recovery (`deactivate_kinematic`) with cached pose momentum transfer.
 - Strictly zero-alloc `sync_to_pose_into` supporting arbitrary non-topological parent ordering and bone-local offsets.

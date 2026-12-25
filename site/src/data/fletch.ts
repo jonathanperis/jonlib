@@ -66,15 +66,15 @@ const nebulaPctVsM18 = Math.round(((wasmSizes.nebula - 718244) / 718244) * 1000)
 
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M44',
+  milestone: 'M45',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
   heroStats: [
-    { value: '41/41', label: 'loop-proved kernels' },
+    { value: '43/43', label: 'loop-proved kernels' },
     { value: '7', label: 'hardware targets' },
     { value: '0', label: 'Wasm32 imports' },
-    { value: '185', label: 'tests · 51 properties' },
+    { value: '188', label: 'tests · 52 properties' },
     { value: 'caps: []', label: 'pure simulation core' },
   ],
 } as const;
@@ -161,12 +161,20 @@ export const BENCH_TABS: BenchTab[] = [
       {
         label: 'PhysicsWorld3D (256 × 100)',
         sub: 'SAP broadphase, 55,648/55,648 parity',
-        fletchMs: '73.79 ms',
-        rivalMs: '184.31 ms',
+        fletchMs: '73.73 ms',
+        rivalMs: '187.15 ms',
         rivalLabel: 'brute force',
-        gain: '2.50× faster',
-        fletchPct: 40.0,
+        gain: '2.54× faster',
+        fletchPct: 39.4,
         rivalPct: 100,
+      },
+      {
+        label: 'PhysicsWorld3D GJK (128 × 100)',
+        sub: 'Sphere/Box/Capsule/ConvexHull + floor',
+        fletchMs: '30.41 ms',
+        rivalLabel: '0.304 ms/step',
+        gain: '17,960 contacts',
+        fletchPct: 16.3,
       },
       {
         label: 'Ragdoll3D (8×10 humanoids)',
@@ -333,7 +341,7 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.gen_prop_scatter', module: 'terrain.blood', proved: 8, category: 'World & Nav', note: 'slope/spacing prop scatter' },
   { fn: 'fletch.decal_build_terrain_mesh_into', module: 'decal.blood', proved: 76, category: 'World & Nav', note: 'terrain-conforming decals' },
   { fn: 'fletch.physics3d_integrate', module: 'physics3d.blood', proved: 35, category: 'Physics', note: '3D rigid-body integration' },
-  { fn: 'fletch.physics3d_sap_pairs', module: 'physics3d.blood', proved: 41, category: 'Physics', note: 'sweep-and-prune broadphase' },
+  { fn: 'fletch.physics3d_sap_pairs', module: 'physics3d.blood', proved: 43, category: 'Physics', note: 'sweep-and-prune broadphase' },
   { fn: 'fletch.physics3d_solve_contacts', module: 'physics3d.blood', proved: 72, category: 'Physics', note: 'accumulated impulse solver' },
   { fn: 'fletch.physics3d_solve_joints', module: 'physics3d.blood', proved: 10, category: 'Physics', note: 'coupled 3D constraint loop' },
   { fn: 'fletch.solve_single_joint_vel', module: 'physics3d.blood', proved: 28, category: 'Physics', note: 'velocity constraint kernel' },
@@ -344,6 +352,8 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.cloth_xpbd_predict', module: 'cloth.blood', proved: 10, category: 'Cloth & Spatial', note: 'XPBD Euler prediction' },
   { fn: 'fletch.cloth_xpbd_solve_constraints', module: 'cloth.blood', proved: 5, category: 'Cloth & Spatial', note: 'XPBD Gauss-Seidel solve' },
   { fn: 'fletch.cloth_solve_one_constraint', module: 'cloth.blood', proved: 6, category: 'Cloth & Spatial', note: 'XPBD inner constraint kernel' },
+  { fn: 'fletch.gjk3d_support_index', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'convex hull support vertex' },
+  { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'oriented hull world AABB' },
 ];
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -455,9 +465,9 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, run tests, render your first headless frame and native window.' },
   { slug: 'architecture', title: 'Architecture & Effects', section: 'Start', order: 2, shortDesc: 'caps: [] core boundary, service/layer/provide, generational handles, and 400B PBR ABI.' },
   { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, 3D PBR, shadows, IBL, WGSL transpilation, PostFX, models, LOD, UI, and fonts.' },
-  { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, PhysicsWorld2D/3D, joints, Ragdoll3D, XPBD Cloth3D, skeletal anim & IK.' },
+  { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, PhysicsWorld2D/3D (GJK+EPA hulls/capsules), Ragdoll3D, Cloth3D & IK.' },
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '41/41 proved kernels, 51 std.Tape properties, 8/8 ASan suites, and full M44 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '43/43 proved kernels, 52 std.Tape properties, 8/8 ASan suites, and full M45 benchmarks.' },
 ];

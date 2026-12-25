@@ -13,11 +13,27 @@ pub fn Body3DId.is_none(id: Body3DId) -> bool {
     id.gen == 0u32
 }
 
+/// Generational handle to a `ConvexHull3D` registered inside `PhysicsWorld3D`.
+@derive(Copy, Eq, Show)
+pub struct ConvexHullId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const ConvexHullId.NONE: ConvexHullId = ConvexHullId { id: 0u32, gen: 0u32 }
+
+pub fn ConvexHullId.is_none(id: ConvexHullId) -> bool {
+    id.gen == 0u32
+}
+
 /// Supported 3D collision shapes centered at the body's origin.
+/// `Capsule` is oriented along the body's local `+Y` axis with endcaps at `±half_height`.
 @derive(Copy, Eq)
 pub enum Shape3D {
     Sphere { radius: f32 }
     Box { half_extents: math.Vec3 }
+    Capsule { radius: f32, half_height: f32 }
+    ConvexHull { hull: ConvexHullId }
 }
 
 /// Simulation integration class for a 3D rigid body.
@@ -79,6 +95,58 @@ pub fn Body3DDef.static_sphere(pos: math.Vec3, radius: f32) -> Body3DDef {
     }
 }
 
+pub fn Body3DDef.capsule(pos: math.Vec3, radius: f32, half_height: f32, mass: f32) -> Body3DDef {
+    Body3DDef { kind: .Dynamic, shape: .Capsule { radius, half_height }, pos, mass }
+}
+
+pub fn Body3DDef.static_capsule(pos: math.Vec3, radius: f32, half_height: f32) -> Body3DDef {
+    Body3DDef {
+        kind: .Static,
+        shape: .Capsule { radius, half_height },
+        pos,
+        mass: 0.0f32,
+        restitution: 0.15f32,
+        friction: 0.65f32,
+        gravity_scale: 0.0f32,
+    }
+}
+
+pub fn Body3DDef.convex_hull(pos: math.Vec3, hull: ConvexHullId, mass: f32) -> Body3DDef {
+    Body3DDef { kind: .Dynamic, shape: .ConvexHull { hull }, pos, mass }
+}
+
+pub fn Body3DDef.static_convex_hull(pos: math.Vec3, hull: ConvexHullId) -> Body3DDef {
+    Body3DDef {
+        kind: .Static,
+        shape: .ConvexHull { hull },
+        pos,
+        mass: 0.0f32,
+        restitution: 0.15f32,
+        friction: 0.65f32,
+        gravity_scale: 0.0f32,
+    }
+}
+
+priv struct ConvexHullSlot {
+    gen: u32
+    alive: bool
+    hull: ConvexHull3D
+}
+
+priv fn empty_hull_3d() -> ConvexHull3D {
+    ConvexHull3D {
+        vertices: [],
+        face_normals: [],
+        face_offsets: [],
+        face_tris: [],
+        aabb_min: math.Vec3.ZERO,
+        aabb_max: math.Vec3.ZERO,
+        centroid: math.Vec3.ZERO,
+        bound_radius: 0.0f32,
+        inertia_unit_mass: math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+    }
+}
+
 /// Internal generational slot representing one 3D rigid body.
 pub struct Body3D {
     pub gen: u32 = 1u32
@@ -101,6 +169,8 @@ pub struct Body3D {
     pub is_sensor: bool = false
     pub force: math.Vec3 = math.Vec3.ZERO
     pub torque: math.Vec3 = math.Vec3.ZERO
+    pub bound_center_local: math.Vec3 = math.Vec3.ZERO
+    pub bound_half_extents: math.Vec3 = math.Vec3.ZERO
 }
 
 pub fn Body3D.empty() -> Body3D {
@@ -129,6 +199,8 @@ pub fn Body3D.duplicate(b: view Body3D) -> Body3D {
         is_sensor: b.is_sensor,
         force: b.force,
         torque: b.torque,
+        bound_center_local: b.bound_center_local,
+        bound_half_extents: b.bound_half_extents,
     }
 }
 
@@ -311,10 +383,16 @@ priv fn sanitize_shape(s: Shape3D) -> Shape3D {
             let hz = if std.f32.is_finite(half_extents.z) { std.f32.clamp(half_extents.z, 0.01f32, 1000.0f32) } else { 0.5f32 }
             .Box { half_extents: math.Vec3.new(hx, hy, hz) }
         }
+        .Capsule { radius, half_height } => {
+            let r = if std.f32.is_finite(radius) { std.f32.clamp(radius, 0.01f32, 1000.0f32) } else { 0.35f32 }
+            let hh = if std.f32.is_finite(half_height) { std.f32.clamp(half_height, 0.0f32, 1000.0f32) } else { 0.5f32 }
+            .Capsule { radius: r, half_height: hh }
+        }
+        .ConvexHull { hull } => .ConvexHull { hull },
     }
 }
 
-priv fn compute_mass_inertia(kind: Body3DKind, shape: Shape3D, raw_mass: f32) -> (f32, math.Vec3) {
+priv fn compute_mass_inertia(kind: Body3DKind, shape: Shape3D, raw_mass: f32, hull_inertia: math.Vec3) -> (f32, math.Vec3) {
     match kind {
         .Static | .Kinematic => (0.0f32, math.Vec3.ZERO),
         .Dynamic => {
@@ -343,6 +421,28 @@ priv fn compute_mass_inertia(kind: Body3DKind, shape: Shape3D, raw_mass: f32) ->
                         std.f32.clamp(iz, 0.0f32, 1e6f32),
                     )
                 }
+                .Capsule { radius, half_height } => {
+                    let r = radius.to_f64()
+                    let hh = half_height.to_f64()
+                    let h = hh * 2.0
+                    let r2 = r * r
+                    let v_cyl = 3.141592653589793 * r2 * h
+                    let v_sph = (4.0 / 3.0) * 3.141592653589793 * r2 * r
+                    let v_tot = std.f64.max(v_cyl + v_sph, 1e-8)
+                    let mc = m * (v_cyl / v_tot)
+                    let ms = m * (v_sph / v_tot)
+                    let iy_val = 0.5 * mc * r2 + 0.4 * ms * r2
+                    let ix_val = mc * (h * h / 12.0 + r2 * 0.25) + ms * (0.4 * r2 + hh * hh + 0.75 * r * hh)
+                    let ix = std.f32.clamp((1.0 / std.f64.max(ix_val, 1e-8)).to_f32(), 0.0f32, 1e6f32)
+                    let iy = std.f32.clamp((1.0 / std.f64.max(iy_val, 1e-8)).to_f32(), 0.0f32, 1e6f32)
+                    math.Vec3.new(ix, iy, ix)
+                }
+                .ConvexHull { .. } => {
+                    let ix = std.f32.clamp((1.0 / std.f64.max(m * hull_inertia.x.to_f64(), 1e-8)).to_f32(), 0.0f32, 1e6f32)
+                    let iy = std.f32.clamp((1.0 / std.f64.max(m * hull_inertia.y.to_f64(), 1e-8)).to_f32(), 0.0f32, 1e6f32)
+                    let iz = std.f32.clamp((1.0 / std.f64.max(m * hull_inertia.z.to_f64(), 1e-8)).to_f32(), 0.0f32, 1e6f32)
+                    math.Vec3.new(ix, iy, iz)
+                }
             }
             (inv_m, inv_i)
         }
@@ -359,7 +459,13 @@ priv fn world_inv_inertia_mul(q: math.Quat, inv_local: math.Vec3, v: math.Vec3) 
     qn.mul_vec3(scaled)
 }
 
-priv fn body_world_aabb(pos: math.Vec3, rot: math.Quat, shape: Shape3D) -> (math.Vec3, math.Vec3) {
+priv fn body_world_aabb(
+    pos: math.Vec3,
+    rot: math.Quat,
+    shape: Shape3D,
+    bound_center_local: math.Vec3,
+    bound_half_extents: math.Vec3,
+) -> (math.Vec3, math.Vec3) {
     match shape {
         .Sphere { radius } => {
             let r = math.Vec3.splat(radius)
@@ -375,6 +481,31 @@ priv fn body_world_aabb(pos: math.Vec3, rot: math.Quat, shape: Shape3D) -> (math
             let ez = (std.f64.abs(ax[0u64].z) * hx + std.f64.abs(ax[1u64].z) * hy + std.f64.abs(ax[2u64].z) * hz).to_f32()
             let e = math.Vec3.new(ex, ey, ez)
             (pos.sub(e), pos.add(e))
+        }
+        .Capsule { radius, half_height } => {
+            let ay = dquat_rot_vec(rot, dv(0.0, 1.0, 0.0))
+            let hh = half_height.to_f64()
+            let r = radius.to_f64()
+            let e = math.Vec3.new(
+                (std.f64.abs(ay.x) * hh + r).to_f32(),
+                (std.f64.abs(ay.y) * hh + r).to_f32(),
+                (std.f64.abs(ay.z) * hh + r).to_f32(),
+            )
+            (pos.sub(e), pos.add(e))
+        }
+        .ConvexHull { .. } => {
+            let ax = dquat_axes(rot)
+            let lc = dv_from_v3(bound_center_local)
+            let wc = dv_add(dv_from_v3(pos), dv_add(dv_scale(ax[0u64], lc.x), dv_add(dv_scale(ax[1u64], lc.y), dv_scale(ax[2u64], lc.z))))
+            let hx = bound_half_extents.x.to_f64()
+            let hy = bound_half_extents.y.to_f64()
+            let hz = bound_half_extents.z.to_f64()
+            let ex = (std.f64.abs(ax[0u64].x) * hx + std.f64.abs(ax[1u64].x) * hy + std.f64.abs(ax[2u64].x) * hz).to_f32()
+            let ey = (std.f64.abs(ax[0u64].y) * hx + std.f64.abs(ax[1u64].y) * hy + std.f64.abs(ax[2u64].y) * hz).to_f32()
+            let ez = (std.f64.abs(ax[0u64].z) * hx + std.f64.abs(ax[1u64].z) * hy + std.f64.abs(ax[2u64].z) * hz).to_f32()
+            let cp = dv_to_v3(wc)
+            let e = math.Vec3.new(ex, ey, ez)
+            (cp.sub(e), cp.add(e))
         }
     }
 }
@@ -966,7 +1097,7 @@ pub fn physics3d_sap_pairs(
         let q = bodies[i].rot
         let sh = bodies[i].shape
         if !p.is_finite() { continue }
-        let (mn, mx) = body_world_aabb(p, q, sh)
+        let (mn, mx) = body_world_aabb(p, q, sh, bodies[i].bound_center_local, bodies[i].bound_half_extents)
         if !mn.is_finite() || !mx.is_finite() {
             // Clamp huge finite AABBs instead of dropping the body so SAP keeps parity with brute force (S11).
             let lim = 3.4e38f32
@@ -2099,6 +2230,8 @@ pub struct PhysicsWorld3D {
     body_counts: Vec<u32>
     sap_entries: Vec<SapEntry3D>
     sap_pairs: Vec<u64>
+    hulls: Vec<ConvexHullSlot>
+    hull_free: Vec<u32>
     active_contacts: u64
     live_count: u32
     live_joints: u32
@@ -2132,11 +2265,66 @@ pub fn PhysicsWorld3D.new(gravity: math.Vec3, max_bodies: u64, max_contacts: u64
         body_counts: Vec.filled(mb, 0u32),
         sap_entries: Vec.filled(mb, dummy_sap),
         sap_pairs: Vec.filled(max_pairs, 0u64),
+        hulls: [],
+        hull_free: [],
         active_contacts: 0u64,
         live_count: 0u32,
         live_joints: 0u32,
         no_collide_joints: 0u32,
     }
+}
+
+/// Registers a valid `ConvexHull3D` in the world's slot pool.
+/// Registered hulls remain valid across `PhysicsWorld3D.clear()`.
+pub fn PhysicsWorld3D.register_convex_hull(mut w: PhysicsWorld3D, move hull: ConvexHull3D) -> ConvexHullId {
+    if !hull.is_valid() { return ConvexHullId.NONE }
+    if w.hull_free.len() > 0u64 {
+        let slot = try { w.hull_free.pop()?.to_u64() } catch { std.NotFound { .. } => return ConvexHullId.NONE }
+        if slot < w.hulls.len() && w.hulls[slot].gen != 0u32 {
+            let g = w.hulls[slot].gen
+            w.hulls[slot] = ConvexHullSlot { gen: g, alive: true, hull }
+            return ConvexHullId { id: slot.to_u32(), gen: g }
+        }
+    }
+    if w.hulls.len() >= 1024u64 { return ConvexHullId.NONE }
+    let slot = w.hulls.len()
+    w.hulls.push(ConvexHullSlot { gen: 1u32, alive: true, hull })
+    ConvexHullId { id: slot.to_u32(), gen: 1u32 }
+}
+
+pub fn PhysicsWorld3D.is_hull_valid(w: view PhysicsWorld3D, id: ConvexHullId) -> bool {
+    let idx = id.id.to_u64()
+    !id.is_none() && idx < w.hulls.len() && w.hulls[idx].alive && w.hulls[idx].gen == id.gen
+}
+
+pub fn PhysicsWorld3D.hull_count(w: view PhysicsWorld3D) -> u64 {
+    let c = 0u64
+    for i in 0..w.hulls.len() {
+        if w.hulls[i].alive { c = c + 1u64 }
+    }
+    c
+}
+
+/// Removes a registered `ConvexHull3D` if no live body currently references it.
+pub fn PhysicsWorld3D.unregister_convex_hull(mut w: PhysicsWorld3D, id: ConvexHullId) -> bool {
+    if !w.is_hull_valid(id) { return false }
+    for i in 0..w.bodies.len() {
+        if !w.bodies[i].alive { continue }
+        if w.bodies[i].shape is .ConvexHull { hull } && hull == id {
+            return false
+        }
+    }
+    let idx = id.id.to_u64()
+    w.hulls[idx].alive = false
+    w.hulls[idx].hull = empty_hull_3d()
+    let ng = w.hulls[idx].gen.wrapping_add(1u32)
+    if ng == 0u32 {
+        w.hulls[idx].gen = 0u32
+    } else {
+        w.hulls[idx].gen = ng
+        w.hull_free.push(id.id)
+    }
+    true
 }
 
 pub fn PhysicsWorld3D.gravity(w: view PhysicsWorld3D) -> math.Vec3 {
@@ -2436,7 +2624,17 @@ pub fn PhysicsWorld3D.spawn(mut w: PhysicsWorld3D, def: Body3DDef) -> Body3DId {
     let g = w.bodies[slot].gen
     if g == 0u32 { return Body3DId.NONE }
     let shape = sanitize_shape(def.shape)
-    let (inv_m, inv_i) = compute_mass_inertia(def.kind, shape, def.mass)
+    let bound_center_local = math.Vec3.ZERO
+    let bound_half_extents = math.Vec3.ZERO
+    let hull_inertia = math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    if shape is .ConvexHull { hull } {
+        if !w.is_hull_valid(hull) { return Body3DId.NONE }
+        let hs: view ConvexHull3D = w.hulls[hull.id.to_u64()].hull
+        bound_center_local = hs.aabb_min.add(hs.aabb_max).scale(0.5f32)
+        bound_half_extents = hs.aabb_max.sub(hs.aabb_min).scale(0.5f32)
+        hull_inertia = hs.inertia_unit_mass
+    }
+    let (inv_m, inv_i) = compute_mass_inertia(def.kind, shape, def.mass, hull_inertia)
     let rot = if def.rot.is_finite() { def.rot.normalize_or_identity() } else { math.Quat.IDENTITY }
     let init_vel = match def.kind { .Static => math.Vec3.ZERO, .Dynamic | .Kinematic => safe_v3(def.vel, math.Vec3.ZERO) }
     let init_ang = match def.kind { .Static => math.Vec3.ZERO, .Dynamic | .Kinematic => safe_v3(def.ang_vel, math.Vec3.ZERO) }
@@ -2461,6 +2659,8 @@ pub fn PhysicsWorld3D.spawn(mut w: PhysicsWorld3D, def: Body3DDef) -> Body3DId {
         is_sensor: def.is_sensor,
         force: math.Vec3.ZERO,
         torque: math.Vec3.ZERO,
+        bound_center_local,
+        bound_half_extents,
     }
     w.live_count = w.live_count + 1u32
     Body3DId { id: slot.to_u32(), gen: g }
@@ -2552,7 +2752,13 @@ pub fn PhysicsWorld3D.set_body_kind(mut w: PhysicsWorld3D, id: Body3DId, kind: B
     }
     let idx = id.id.to_u64()
     let was_static = match w.bodies[idx].kind { .Static => true, .Dynamic | .Kinematic => false }
-    let (inv_m, inv_i) = compute_mass_inertia(kind, w.bodies[idx].shape, mass)
+    let hull_inertia = math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    if w.bodies[idx].shape is .ConvexHull { hull } {
+        if w.is_hull_valid(hull) {
+            hull_inertia = w.hulls[hull.id.to_u64()].hull.inertia_unit_mass
+        }
+    }
+    let (inv_m, inv_i) = compute_mass_inertia(kind, w.bodies[idx].shape, mass, hull_inertia)
     w.bodies[idx].kind = kind
     w.bodies[idx].inv_mass = inv_m
     w.bodies[idx].inv_inertia_local = inv_i
@@ -2652,6 +2858,7 @@ pub fn PhysicsWorld3D.apply_impulse_at_point(mut w: PhysicsWorld3D, id: Body3DId
 
 priv fn emit_pair_contacts(
     bodies: [Body3D],
+    hulls: [ConvexHullSlot],
     ia: u64,
     ib: u64,
     mut out: [Contact3D],
@@ -2692,6 +2899,118 @@ priv fn emit_pair_contacts(
         (.Box { half_extents: hea }, .Box { half_extents: heb }) => {
             let _ = collide_obb_obb_into(id_a, pa, qa, hea, id_b, pb, qb, heb, is_sensor, mut out, mut out_n)
         }
+        (.Capsule { radius: ra, half_height: hha }, .Sphere { radius: rb }) => {
+            let c = gjk_collide_capsule_sphere(pa, qa, ra, hha, pb, rb)
+            if c.hit {
+                out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                out_n = out_n + 1u64
+            }
+        }
+        (.Sphere { radius: ra }, .Capsule { radius: rb, half_height: hhb }) => {
+            let c = gjk_collide_capsule_sphere(pb, qb, rb, hhb, pa, ra)
+            if c.hit {
+                out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal.neg(), point: c.point, penetration: c.penetration, is_sensor }
+                out_n = out_n + 1u64
+            }
+        }
+        (.Capsule { radius: ra, half_height: hha }, .Capsule { radius: rb, half_height: hhb }) => {
+            let buf: [GjkContact3D; 2] = [GjkContact3D.MISS; 2]
+            let cn = gjk_collide_capsule_capsule_into(pa, qa, ra, hha, pb, qb, rb, hhb, mut buf)
+            for ci in 0..cn {
+                if out_n >= out.len() { break }
+                let c = buf[ci]
+                out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                out_n = out_n + 1u64
+            }
+        }
+        (.Capsule { radius: ra, half_height: hha }, .Box { half_extents: heb }) => {
+            let c = gjk_collide_capsule_box(pa, qa, ra, hha, pb, qb, heb)
+            if c.hit {
+                out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                out_n = out_n + 1u64
+            }
+        }
+        (.Box { half_extents: hea }, .Capsule { radius: rb, half_height: hhb }) => {
+            let c = gjk_collide_capsule_box(pb, qb, rb, hhb, pa, qa, hea)
+            if c.hit {
+                out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal.neg(), point: c.point, penetration: c.penetration, is_sensor }
+                out_n = out_n + 1u64
+            }
+        }
+        (.Sphere { radius: ra }, .ConvexHull { hull: hb }) => {
+            let hbi = hb.id.to_u64()
+            if !hb.is_none() && hbi < hulls.len() && hulls[hbi].alive && hulls[hbi].gen == hb.gen {
+                let c = gjk_collide_sphere_hull(pa, ra, hulls[hbi].hull, pb, qb)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.ConvexHull { hull: ha }, .Sphere { radius: rb }) => {
+            let hai = ha.id.to_u64()
+            if !ha.is_none() && hai < hulls.len() && hulls[hai].alive && hulls[hai].gen == ha.gen {
+                let c = gjk_collide_sphere_hull(pb, rb, hulls[hai].hull, pa, qa)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal.neg(), point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.Box { half_extents: hea }, .ConvexHull { hull: hb }) => {
+            let hbi = hb.id.to_u64()
+            if !hb.is_none() && hbi < hulls.len() && hulls[hbi].alive && hulls[hbi].gen == hb.gen {
+                let c = gjk_collide_box_hull(pa, qa, hea, hulls[hbi].hull, pb, qb)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.ConvexHull { hull: ha }, .Box { half_extents: heb }) => {
+            let hai = ha.id.to_u64()
+            if !ha.is_none() && hai < hulls.len() && hulls[hai].alive && hulls[hai].gen == ha.gen {
+                let c = gjk_collide_box_hull(pb, qb, heb, hulls[hai].hull, pa, qa)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal.neg(), point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.Capsule { radius: ra, half_height: hha }, .ConvexHull { hull: hb }) => {
+            let hbi = hb.id.to_u64()
+            if !hb.is_none() && hbi < hulls.len() && hulls[hbi].alive && hulls[hbi].gen == hb.gen {
+                let c = gjk_collide_capsule_hull(pa, qa, ra, hha, hulls[hbi].hull, pb, qb)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.ConvexHull { hull: ha }, .Capsule { radius: rb, half_height: hhb }) => {
+            let hai = ha.id.to_u64()
+            if !ha.is_none() && hai < hulls.len() && hulls[hai].alive && hulls[hai].gen == ha.gen {
+                let c = gjk_collide_capsule_hull(pb, qb, rb, hhb, hulls[hai].hull, pa, qa)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal.neg(), point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
+        (.ConvexHull { hull: ha }, .ConvexHull { hull: hb }) => {
+            let hai = ha.id.to_u64()
+            let hbi = hb.id.to_u64()
+            if !ha.is_none() && !hb.is_none() && hai < hulls.len() && hbi < hulls.len() &&
+                hulls[hai].alive && hulls[hai].gen == ha.gen &&
+                hulls[hbi].alive && hulls[hbi].gen == hb.gen
+            {
+                let c = gjk_collide_hulls(hulls[hai].hull, pa, qa, hulls[hbi].hull, pb, qb)
+                if c.hit {
+                    out[out_n] = Contact3D { body_a: id_a, body_b: id_b, normal: c.normal, point: c.point, penetration: c.penetration, is_sensor }
+                    out_n = out_n + 1u64
+                }
+            }
+        }
     }
     if is_sensor && out_n > before {
         sensor_n = sensor_n + (out_n - before).to_u32()
@@ -2700,6 +3019,7 @@ priv fn emit_pair_contacts(
 
 priv fn emit_terrain_contacts(
     bodies: [Body3D],
+    hulls: [ConvexHullSlot],
     terrain: view TerrainField,
     mut out: [Contact3D],
     mut out_n: u64,
@@ -2834,6 +3154,109 @@ priv fn emit_terrain_contacts(
                     }
                 }
             }
+            .Capsule { radius, half_height } => {
+                let ay = dquat_rot_vec(q, dv(0.0, 1.0, 0.0))
+                let hh = half_height.to_f64()
+                let pc = dv_from_v3(p)
+                let pts: [math.Vec3; 3] = [
+                    dv_to_v3(dv_sub(pc, dv_scale(ay, hh))),
+                    p,
+                    dv_to_v3(dv_add(pc, dv_scale(ay, hh))),
+                ]
+                let best_pen: [f32; 2] = [0.0f32; 2]
+                let best_pt: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+                let best_n: [math.Vec3; 2] = [math.Vec3.Y; 2]
+                let found = 0u64
+                for pi in 0..3u64 {
+                    let tc = terrain.collide_sphere(pts[pi], radius)
+                    if tc.hit && tc.penetration > 0.0f32 && tc.normal.is_finite() && tc.point.is_finite() {
+                        if found < 2u64 {
+                            best_pen[found] = tc.penetration
+                            best_pt[found] = tc.point
+                            best_n[found] = tc.normal
+                            found = found + 1u64
+                        } else {
+                            let min_idx = if best_pen[1u64] < best_pen[0u64] { 1u64 } else { 0u64 }
+                            if tc.penetration > best_pen[min_idx] {
+                                best_pen[min_idx] = tc.penetration
+                                best_pt[min_idx] = tc.point
+                                best_n[min_idx] = tc.normal
+                            }
+                        }
+                    }
+                }
+                for fi in 0..found {
+                    if out_n >= max_out { break }
+                    out[out_n] = Contact3D {
+                        body_a: Body3DId.NONE,
+                        body_b: id,
+                        normal: best_n[fi],
+                        point: best_pt[fi],
+                        penetration: best_pen[fi],
+                        is_sensor: false,
+                    }
+                    out_n = out_n + 1u64
+                    terr_n = terr_n + 1u32
+                }
+            }
+            .ConvexHull { hull } => {
+                let hi = hull.id.to_u64()
+                if hull.is_none() || hi >= hulls.len() || !hulls[hi].alive || hulls[hi].gen != hull.gen { continue }
+                let h: view ConvexHull3D = hulls[hi].hull
+                let ax = dquat_axes(q)
+                let pc = dv_from_v3(p)
+                let best_pen: [f32; 4] = [0.0f32; 4]
+                let best_pt: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
+                let best_n: [math.Vec3; 4] = [math.Vec3.Y; 4]
+                let found = 0u64
+                for vi in 0..h.vertices.len() {
+                    let lv = dv_from_v3(h.vertices[vi])
+                    let vw = dv_to_v3(dv_add(pc, dv_add(dv_scale(ax[0u64], lv.x), dv_add(dv_scale(ax[1u64], lv.y), dv_scale(ax[2u64], lv.z)))))
+                    let vx64 = vw.x.to_f64()
+                    let vz64 = vw.z.to_f64()
+                    if !vw.is_finite() || vx64 < ox64 || vx64 > max_x64 || vz64 < oz64 || vz64 > max_z64 { continue }
+                    let gy = terrain.sample_height_clamped(vw.x, vw.z)
+                    if vw.y < gy {
+                        let gn = terrain.sample_normal(vw.x, vw.z)
+                        let ny = std.f32.clamp(gn.y, 0.0f32, 1.0f32)
+                        if ny > 1e-4f32 && gn.is_finite() {
+                            let pen = (gy - vw.y) * ny
+                            if pen > 0.0f32 && std.f32.is_finite(pen) {
+                                let pt = vw.add(gn.scale(pen))
+                                if found < 4u64 {
+                                    best_pen[found] = pen
+                                    best_pt[found] = pt
+                                    best_n[found] = gn
+                                    found = found + 1u64
+                                } else {
+                                    let min_idx = 0u64
+                                    for k in 1..4u64 {
+                                        if best_pen[k] < best_pen[min_idx] { min_idx = k }
+                                    }
+                                    if pen > best_pen[min_idx] {
+                                        best_pen[min_idx] = pen
+                                        best_pt[min_idx] = pt
+                                        best_n[min_idx] = gn
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for fi in 0..found {
+                    if out_n >= max_out { break }
+                    out[out_n] = Contact3D {
+                        body_a: Body3DId.NONE,
+                        body_b: id,
+                        normal: best_n[fi],
+                        point: best_pt[fi],
+                        penetration: best_pen[fi],
+                        is_sensor: false,
+                    }
+                    out_n = out_n + 1u64
+                    terr_n = terr_n + 1u32
+                }
+            }
         }
     }
     terr_n
@@ -2879,7 +3302,7 @@ priv fn step_impl(
                 let ia = key >> 32u64
                 let ib = key & 0xFFFFFFFFu64
                 if pair_blocked_by_joint(w, ia, ib) { continue }
-                emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
+                emit_pair_contacts(w.bodies, w.hulls, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
     }
@@ -2894,7 +3317,7 @@ priv fn step_impl(
                 let dyn_ok = body_is_dynamic(w.bodies[ia].kind) || body_is_dynamic(w.bodies[ib].kind)
                 let filt_ok = (w.bodies[ia].layer & w.bodies[ib].mask) != 0u32 && (w.bodies[ib].layer & w.bodies[ia].mask) != 0u32
                 if !dyn_ok || !filt_ok || pair_blocked_by_joint(w, ia, ib) { continue }
-                emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
+                emit_pair_contacts(w.bodies, w.hulls, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
     }
@@ -2944,7 +3367,7 @@ pub fn PhysicsWorld3D.step_on_terrain(
     let out_n = 0u64
     let sensor_n = 0u32
     // Emit terrain contacts first so dense body-body/sensor piles never starve ground support (S05).
-    let terr_n = emit_terrain_contacts(w.bodies, terrain, mut w.contacts_buf, mut out_n)
+    let terr_n = emit_terrain_contacts(w.bodies, w.hulls, terrain, mut w.contacts_buf, mut out_n)
     let pair_n = physics3d_sap_pairs(w.bodies, mut w.sap_entries, mut w.sap_pairs)
     if pair_n >= w.sap_pairs.len() {
         let b_len = w.bodies.len()
@@ -2957,7 +3380,7 @@ pub fn PhysicsWorld3D.step_on_terrain(
                 let dyn_ok = body_is_dynamic(w.bodies[ia].kind) || body_is_dynamic(w.bodies[ib].kind)
                 let filt_ok = (w.bodies[ia].layer & w.bodies[ib].mask) != 0u32 && (w.bodies[ib].layer & w.bodies[ia].mask) != 0u32
                 if !dyn_ok || !filt_ok || pair_blocked_by_joint(w, ia, ib) { continue }
-                emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
+                emit_pair_contacts(w.bodies, w.hulls, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
             }
         }
     } else {
@@ -2967,7 +3390,7 @@ pub fn PhysicsWorld3D.step_on_terrain(
             let ia = key >> 32u64
             let ib = key & 0xFFFFFFFFu64
             if pair_blocked_by_joint(w, ia, ib) { continue }
-            emit_pair_contacts(w.bodies, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
+            emit_pair_contacts(w.bodies, w.hulls, ia, ib, mut w.contacts_buf, mut out_n, mut sensor_n)
         }
     }
     w.active_contacts = out_n
@@ -3069,6 +3492,50 @@ priv fn ray_obb_f64(origin: P3DVec, dir: P3DVec, center: P3DVec, rot: math.Quat,
     .Some((tmin, n))
 }
 
+priv fn ray_capsule_f64(
+    origin: P3DVec,
+    dir: P3DVec,
+    center: P3DVec,
+    rot: math.Quat,
+    radius: f64,
+    half_height: f64,
+    max_dist: f64,
+) -> Option<(f64, P3DVec)> {
+    let ax = dquat_axes(rot)
+    let rel = dv_sub(origin, center)
+    let lo = dv(dv_dot(rel, ax[0u64]), dv_dot(rel, ax[1u64]), dv_dot(rel, ax[2u64]))
+    let ld = dv(dv_dot(dir, ax[0u64]), dv_dot(dir, ax[1u64]), dv_dot(dir, ax[2u64]))
+    let cy = std.f64.clamp(lo.y, -half_height, half_height)
+    let d_in = dv_sub(lo, dv(0.0, cy, 0.0))
+    let d2_in = dv_len_sq(d_in)
+    if d2_in <= radius * radius {
+        let ln = if d2_in < radius * radius - 1e-12 {
+            dv_scale(ld, -1.0)
+        } else {
+            dv_norm_or(d_in, dv_scale(ld, -1.0))
+        }
+        let wn = dv_add(dv_scale(ax[0u64], ln.x), dv_add(dv_scale(ax[1u64], ln.y), dv_scale(ax[2u64], ln.z)))
+        return .Some((0.0, wn))
+    }
+    let best_t = max_dist + 1.0
+    let best_ln = dv_scale(ld, -1.0)
+    let found = false
+    if half_height > 1e-6 {
+        if ray_cylinder_axis_f64(lo, ld, 1u64, 0.0, 0.0, half_height, radius, max_dist) is .Some((t, n)) {
+            if t < best_t { best_t = t; best_ln = n; found = true }
+        }
+    }
+    if ray_sphere_f64(lo, ld, dv(0.0, half_height, 0.0), radius, std.f64.min(max_dist, best_t)) is .Some((t, n)) {
+        if t < best_t { best_t = t; best_ln = n; found = true }
+    }
+    if ray_sphere_f64(lo, ld, dv(0.0, -half_height, 0.0), radius, std.f64.min(max_dist, best_t)) is .Some((t, n)) {
+        if t < best_t { best_t = t; best_ln = n; found = true }
+    }
+    if !found || best_t > max_dist { return .None }
+    let wn = dv_add(dv_scale(ax[0u64], best_ln.x), dv_add(dv_scale(ax[1u64], best_ln.y), dv_scale(ax[2u64], best_ln.z)))
+    .Some((best_t, dv_norm_or(wn, dv_scale(dir, -1.0))))
+}
+
 pub fn PhysicsWorld3D.raycast(
     w: view PhysicsWorld3D,
     origin: math.Vec3,
@@ -3091,6 +3558,18 @@ pub fn PhysicsWorld3D.raycast(
         let res: Option<(f64, P3DVec)> = match w.bodies[i].shape {
             .Sphere { radius } => ray_sphere_f64(o, d, c, radius.to_f64(), best),
             .Box { half_extents } => ray_obb_f64(o, d, c, w.bodies[i].rot, dv_from_v3(half_extents), best),
+            .Capsule { radius, half_height } => ray_capsule_f64(o, d, c, w.bodies[i].rot, radius.to_f64(), half_height.to_f64(), best),
+            .ConvexHull { hull } => {
+                let hi = hull.id.to_u64()
+                if !hull.is_none() && hi < w.hulls.len() && w.hulls[hi].alive && w.hulls[hi].gen == hull.gen {
+                    match gjk_raycast_hull_f64(gv(o.x, o.y, o.z), gv(d.x, d.y, d.z), w.hulls[hi].hull, gv(c.x, c.y, c.z), w.bodies[i].rot, best) {
+                        .Some((t, n)) => .Some((t, dv(n.x, n.y, n.z))),
+                        .None => .None,
+                    }
+                } else {
+                    .None
+                }
+            }
         }
         if res is .Some((t, n)) {
             if t < best || !hit.hit {
@@ -3250,6 +3729,32 @@ pub fn PhysicsWorld3D.sphere_cast(
                 }
             }
             .Box { half_extents } => sphere_cast_obb_f64(o, d, c, w.bodies[i].rot, dv_from_v3(half_extents), r, best),
+            .Capsule { radius: br, half_height } => {
+                match ray_capsule_f64(o, d, c, w.bodies[i].rot, br.to_f64() + r, half_height.to_f64(), best) {
+                    .Some((t, n)) => {
+                        let pt = if t == 0.0 {
+                            let ax_y = dquat_rot_vec(w.bodies[i].rot, dv(0.0, 1.0, 0.0))
+                            let proj = std.f64.clamp(dv_dot(dv_sub(o, c), ax_y), -half_height.to_f64(), half_height.to_f64())
+                            dv_add(dv_add(c, dv_scale(ax_y, proj)), dv_scale(n, br.to_f64()))
+                        } else {
+                            dv_sub(dv_add(o, dv_scale(d, t)), dv_scale(n, r))
+                        }
+                        .Some((t, n, pt))
+                    }
+                    .None => .None,
+                }
+            }
+            .ConvexHull { hull } => {
+                let hi = hull.id.to_u64()
+                if !hull.is_none() && hi < w.hulls.len() && w.hulls[hi].alive && w.hulls[hi].gen == hull.gen {
+                    match gjk_sphere_cast_hull_f64(gv(o.x, o.y, o.z), gv(d.x, d.y, d.z), r, w.hulls[hi].hull, gv(c.x, c.y, c.z), w.bodies[i].rot, best) {
+                        .Some((t, n, pt)) => .Some((t, dv(n.x, n.y, n.z), dv(pt.x, pt.y, pt.z))),
+                        .None => .None,
+                    }
+                } else {
+                    .None
+                }
+            }
         }
         if res is .Some((t, n, pt)) {
             if t < best || !hit.hit {
@@ -3281,7 +3786,7 @@ pub fn PhysicsWorld3D.query_aabb(
     for i in 0..w.bodies.len() {
         if n >= cap { break }
         if !w.bodies[i].alive || (w.bodies[i].layer & mask) == 0u32 { continue }
-        let (bmin, bmax) = body_world_aabb(w.bodies[i].pos, w.bodies[i].rot, w.bodies[i].shape)
+        let (bmin, bmax) = body_world_aabb(w.bodies[i].pos, w.bodies[i].rot, w.bodies[i].shape, w.bodies[i].bound_center_local, w.bodies[i].bound_half_extents)
         if bmin.x <= max_pt.x && bmax.x >= min_pt.x && bmin.y <= max_pt.y && bmax.y >= min_pt.y && bmin.z <= max_pt.z && bmax.z >= min_pt.z {
             out[n] = Body3DId { id: i.to_u32(), gen: w.bodies[i].gen }
             n = n + 1u64
@@ -3328,6 +3833,51 @@ pub fn PhysicsWorld3D.debug_draw(
                 draw_line_3d(c[4u64], c[6u64], col); draw_line_3d(c[5u64], c[7u64], col)
                 draw_line_3d(c[0u64], c[4u64], col); draw_line_3d(c[1u64], c[5u64], col)
                 draw_line_3d(c[2u64], c[6u64], col); draw_line_3d(c[3u64], c[7u64], col)
+            }
+            .Capsule { radius, half_height } => {
+                let ax = dquat_axes(q)
+                let pc = dv_from_v3(p)
+                let hh = half_height.to_f64()
+                let r = radius.to_f64()
+                let c_top = dv_add(pc, dv_scale(ax[1u64], hh))
+                let c_bot = dv_sub(pc, dv_scale(ax[1u64], hh))
+                for s in 0..8u64 {
+                    let a0 = s.to_f64() * 0.7853981633974483
+                    let a1 = (s + 1u64).to_f64() * 0.7853981633974483
+                    let o0 = dv_add(dv_scale(ax[0u64], std.f64.cos(a0) * r), dv_scale(ax[2u64], std.f64.sin(a0) * r))
+                    let o1 = dv_add(dv_scale(ax[0u64], std.f64.cos(a1) * r), dv_scale(ax[2u64], std.f64.sin(a1) * r))
+                    draw_line_3d(dv_to_v3(dv_add(c_top, o0)), dv_to_v3(dv_add(c_top, o1)), col)
+                    draw_line_3d(dv_to_v3(dv_add(c_bot, o0)), dv_to_v3(dv_add(c_bot, o1)), col)
+                    if (s & 1u64) == 0u64 {
+                        draw_line_3d(dv_to_v3(dv_add(c_bot, o0)), dv_to_v3(dv_add(c_top, o0)), col)
+                    }
+                }
+            }
+            .ConvexHull { hull } => {
+                let hi = hull.id.to_u64()
+                if !hull.is_none() && hi < w.hulls.len() && w.hulls[hi].alive && w.hulls[hi].gen == hull.gen {
+                    let h: view ConvexHull3D = w.hulls[hi].hull
+                    let ax = dquat_axes(q)
+                    let pc = dv_from_v3(p)
+                    let vn = h.vertices.len()
+                    for fi in 0..h.face_normals.len() {
+                        let b = fi * 3u64
+                        if b + 2u64 >= h.face_tris.len() { break }
+                        let ia = h.face_tris[b].to_u64()
+                        let ib = h.face_tris[b + 1u64].to_u64()
+                        let ic = h.face_tris[b + 2u64].to_u64()
+                        if ia >= vn || ib >= vn || ic >= vn { continue }
+                        let va = dv_from_v3(h.vertices[ia])
+                        let vb = dv_from_v3(h.vertices[ib])
+                        let vc = dv_from_v3(h.vertices[ic])
+                        let wa = dv_to_v3(dv_add(pc, dv_add(dv_scale(ax[0u64], va.x), dv_add(dv_scale(ax[1u64], va.y), dv_scale(ax[2u64], va.z)))))
+                        let wb = dv_to_v3(dv_add(pc, dv_add(dv_scale(ax[0u64], vb.x), dv_add(dv_scale(ax[1u64], vb.y), dv_scale(ax[2u64], vb.z)))))
+                        let wc = dv_to_v3(dv_add(pc, dv_add(dv_scale(ax[0u64], vc.x), dv_add(dv_scale(ax[1u64], vc.y), dv_scale(ax[2u64], vc.z)))))
+                        draw_line_3d(wa, wb, col)
+                        draw_line_3d(wb, wc, col)
+                        draw_line_3d(wc, wa, col)
+                    }
+                }
             }
         }
     }

@@ -948,6 +948,43 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_cl1 = std.perf.now_ns()
 
+    // 33. M45 PhysicsWorld3D 128 mixed dynamic Sphere/Box/Capsule/ConvexHull bodies x 100 steps (warmed + sink).
+    let p3m_w = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 144u64, 2048u64)
+    let .Some(p3m_oct) = fletch.ConvexHull3D.regular_octahedron(0.38f32) else { return 1u8 }
+    let .Some(p3m_wdg) = fletch.ConvexHull3D.wedge(math.Vec3.new(0.34f32, 0.30f32, 0.34f32)) else { return 1u8 }
+    let p3m_hid_oct = p3m_w.register_convex_hull(move p3m_oct)
+    let p3m_hid_wdg = p3m_w.register_convex_hull(move p3m_wdg)
+    let _ = p3m_w.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(16.0f32, 0.5f32, 16.0f32)))
+    let p3m_ids: Vec<fletch.Body3DId> = Vec.with_capacity(128u64)
+    for bi in 0..128u64 {
+        let bx = ((bi % 8u64).to_f32() - 3.5f32) * 1.1f32
+        let bz = (((bi / 8u64) % 4u64).to_f32() - 1.5f32) * 1.1f32
+        let by = 0.7f32 + (bi / 32u64).to_f32() * 1.15f32
+        let def = match bi % 4u64 {
+            0u64 => fletch.Body3DDef.sphere(math.Vec3.new(bx, by, bz), 0.32f32, 1.0f32),
+            1u64 => fletch.Body3DDef.box_dyn(math.Vec3.new(bx, by, bz), math.Vec3.new(0.3f32, 0.3f32, 0.3f32), 1.2f32),
+            2u64 => fletch.Body3DDef.capsule(math.Vec3.new(bx, by, bz), 0.24f32, 0.32f32, 1.3f32),
+            _ => fletch.Body3DDef.convex_hull(math.Vec3.new(bx, by, bz), if (bi / 4u64) % 2u64 == 0u64 { p3m_hid_oct } else { p3m_hid_wdg }, 1.4f32),
+        }
+        p3m_ids.push(p3m_w.spawn(def))
+    }
+    let p3m_contacts = 0u64
+    for _wi in 0..4u64 {
+        let wst = p3m_w.step(1.0f32 / 60.0f32, 4u32)
+        p3m_contacts = p3m_contacts + wst.contact_count.to_u64() * 0u64
+    }
+    let t_p3m0 = std.perf.now_ns()
+    for _it in 0..100u64 {
+        p3m_contacts = p3m_contacts + p3m_w.step(1.0f32 / 60.0f32, 4u32).contact_count.to_u64()
+    }
+    let t_p3m1 = std.perf.now_ns()
+    let p3m_sink: f64 = 0.0
+    for bi in 0..p3m_ids.len() {
+        if p3m_w.position(p3m_ids[bi]) is .Some(mp) {
+            p3m_sink = p3m_sink + std.f64.abs(mp.x.to_f64()) + std.f64.abs(mp.y.to_f64()) + std.f64.abs(mp.z.to_f64())
+        }
+    }
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -992,6 +1029,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let rag_ms = (t_rag1 - t_rag0).to_f64() / 1000000.0
     let nav_ms = (t_nav1 - t_nav0).to_f64() / 1000000.0
     let cloth_ms = (t_cl1 - t_cl0).to_f64() / 1000000.0
+    let p3m_ms = (t_p3m1 - t_p3m0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -1025,6 +1063,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  ragdoll_8x10_100=${rag_ms}ms joints=${rag_w.joint_count()} contacts=${rag_contacts} sink=${rag_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  nav3d_terrain_32x32_200=${nav_ms}ms polys=${nav.poly_count()} reached=${nav_reached}/200 wp_sum=${nav_wp_sum} sink=${nav_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  cloth3d_16x16_100=${cloth_ms}ms particles=${cloth.particle_count()} constraints=${cloth.constraint_count()} verts=${cloth_mesh.vertices.len()} tris=${cloth_mesh.indices.len() / 3u64} sink=${cloth_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  physics3d_convex_capsule_128x100=${p3m_ms}ms contacts=${p3m_contacts} sink=${p3m_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

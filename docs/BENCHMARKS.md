@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A/M45** — `physics3d_256x100`, #33 `physics3d_convex_capsule_128x100`, Wasm32, and `43/43` proofs measured at **M45**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -53,7 +53,8 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `CharacterState3D.step_on_terrain` | 2,000 direct heightfield capsule steps (no BVH) | **3.434 ms** | **`1.72 µs` / step** (`sink=1,764`; `terrain_collide_capsule_cells` `43/0` proved) |
 | `gen_prop_scatter` | 128 slope/spacing-filtered props × 500 rebuilds | **25.592 ms** | **`51.2 µs` / rebuild** (`64,000` placed, `sink=1,131`; `8/0` proved) |
 | `decal_build_terrain_mesh_into` | 64 terrain-conforming 3×3 decals × 1,000 rebuilds | **45.351 ms** | **`45.4 µs` / rebuild** (`576,000` verts, `sink=2,702`; `76/0` proved) |
-| `PhysicsWorld3D.step` (SAP) | 256 mixed spheres/OBBs + floor × 100 steps | **73.793 ms** | **2.50× speedup** vs. brute `184.305 ms` (`0.738 ms`/step; **`contacts=55648/55648` bit-for-bit parity**, `sink=507`; `35/0`+`41/0`+`72/0` proved) |
+| `PhysicsWorld3D.step` (SAP) | 256 mixed spheres/OBBs + floor × 100 steps | **73.733 ms** | **2.54× speedup** vs. brute `187.149 ms` (`0.737 ms`/step; **`contacts=55648/55648` bit-for-bit parity**, `sink=507`; `35/0`+`43/0`+`72/0` proved) |
+| `PhysicsWorld3D.step` (Capsule/Hull) | 128 mixed dynamic Sphere/Box/Capsule/ConvexHull + floor × 100 steps | **30.413 ms** | **`0.304 ms` / step** (`contacts=17,960`, `sink=527`; `gjk3d_support_index` `3/0` + `convex_hull_world_aabb` `5/0` proved) |
 | `PhysicsWorld3D.step_on_terrain` | 64 mixed spheres/OBBs tumbling on 64×64 heightfield × 100 | **7.852 ms** | **`78.5 µs` / step** (`contacts=4,343`, zero alloc, `sink=173`) |
 | `PhysicsWorld3D` + joints | 64 bodies, 8 swinging 8-link mixed chains (`BallSocket`/`Hinge`/`Spring`/`Distance`, `64` joints) × 100 steps | **12.298 ms** | **`123.0 µs` / step** (`sink=215`; `physics3d_solve_joints` `10/0` + `solve_single_joint_vel` `28/0` + `project_single_joint_pos` `18/0` proved) |
 | `blend_skeleton_poses_into` | 64-bone masked pose blend (varied antipodal quats + 10-lane sink) × 10,000 | **52.947 ms** | **`5.29 µs` / blend** (`82.7 ns`/bone, `sink=57,057`; `17/0` proved) |
@@ -66,15 +67,15 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **197,778 B** *(M43: `+0 B` vs rename, re-verified)* | **0** | Strict backend (M43): WebGPU `242`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M43: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M43): WebGPU `522`, WebGL2 `517`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **348,354 B** *(M43: `+0 B` vs rename, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M43): WebGPU `582` (`toggleDiff=112538 reset=ok`), WebGL2 `596` (`toggleDiff=114837 reset=ok`) |
+| `fletch_web-optz.wasm` | **197,778 B** *(M45: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M45): WebGPU `259`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M45: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M45): WebGPU `557`, WebGL2 `454`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **379,949 B** *(M45: `+31,595 B` vs M44 linking `gjk3d.blood` via `PhysicsWorld3D`, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M45): WebGPU `559` (`toggleDiff=107832 reset=ok`), WebGL2 `613` (`toggleDiff=113483 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M44A (**`41/41` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M45 (**`43/43` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -110,7 +111,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.gen_prop_scatter` | **`100.0%` loop-proved** *(M36A)* | `8 proved, 0 checked` |
 | `fletch.decal_build_terrain_mesh_into` | **`100.0%` loop-proved** *(M36A)* | `76 proved, 0 checked` |
 | `fletch.physics3d_integrate` | **`100.0%` loop-proved** *(M38A)* | `35 proved, 0 checked` |
-| `fletch.physics3d_sap_pairs` | **`100.0%` loop-proved** *(M38A)* | `41 proved, 0 checked` |
+| `fletch.physics3d_sap_pairs` | **`100.0%` loop-proved** *(M45)* | `43 proved, 0 checked` |
 | `fletch.physics3d_solve_contacts` | **`100.0%` loop-proved** *(M38A)* | `72 proved, 0 checked` |
 | `fletch.physics3d_solve_joints` | **`100.0%` loop-proved** *(M40A)* | `10 proved, 0 checked` |
 | `fletch.solve_single_joint_vel` | **fully proved** *(M40A)* | `28 proved, 0 checked` |
@@ -121,6 +122,8 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.cloth_xpbd_predict` | **`100.0%` loop-proved** *(M44A)* | `10 proved, 0 checked` |
 | `fletch.cloth_xpbd_solve_constraints` | **`100.0%` loop-proved** *(M44A)* | `5 proved, 0 checked` |
 | `fletch.cloth_solve_one_constraint` | **fully proved** *(M44A)* | `6 proved, 0 checked` |
+| `fletch.gjk3d_support_index` | **`100.0%` loop-proved** *(M45)* | `3 proved, 0 checked` |
+| `fletch.convex_hull_world_aabb` | **`100.0%` loop-proved** *(M45)* | `5 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -197,4 +200,6 @@ blood profile fletch.nav3d_compute_poly_bounds --prove
 blood profile fletch.cloth_xpbd_predict --prove
 blood profile fletch.cloth_xpbd_solve_constraints --prove
 blood profile fletch.cloth_solve_one_constraint --prove
+blood profile fletch.gjk3d_support_index --prove
+blood profile fletch.convex_hull_world_aabb --prove
 ```

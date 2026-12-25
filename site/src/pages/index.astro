@@ -16,7 +16,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
 
 <BaseLayout
   title="Fletch — Pure-core 2D/3D game engine for Blood"
-  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 41 statically loop-proved kernels."
+  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 43 statically loop-proved kernels."
   activeNav="home"
 >
   <main class="bs-wide-main">
@@ -80,7 +80,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
         </p>
         <p>
           <span class="stamp">177 KB</span> for playable Nebula Drift (down <code>75.3%</code> from M18)
-          and <span class="stamp">348 KB</span> for full 3D Terra Bot with PCF shadows, IK, rigid bodies,
+          and <span class="stamp">380 KB</span> for full 3D Terra Bot with PCF shadows, IK, rigid bodies,
           and AudioWorklet audio.
         </p>
         <a class="bs-rail-link" href={withBase('/demos/')}>open full demo stage →</a>
@@ -103,7 +103,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
           2D broadphase, bit-for-bit 3D SAP parity (<code>55,648/55,648</code>), and
           <span class="stamp">508.5×</span> realtime 8×3D+QOA audio mixing.
         </p>
-        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 36 workloads (32 sections) →</a>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 37 workloads (33 sections) →</a>
       </div>
 
       <div class="bs-body" data-bench-root>
@@ -224,7 +224,7 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
             <span class="source-note">// draw generational handle</span>
           </div>
           <div class="source-row">
-            <span class="source-text">        fletch.draw_text(<span class="str">"FLETCH M43"</span>, 8, 6, 8, fletch.RAYWHITE)</span>
+            <span class="source-text">        fletch.draw_text(<span class="str">"FLETCH M45"</span>, 8, 6, 8, fletch.RAYWHITE)</span>
             <span class="source-note">// embedded 8×8 font</span>
           </div>
           <div class="source-row">
@@ -261,12 +261,12 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
         <h2>Statically proved</h2>
         <p>
           Blood checks integer and bounds arithmetic by default even in release mode. All
-          <strong>41 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
+          <strong>43 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
           with <span class="stamp">0 checked</span> — enforced in Linux, macOS, and Windows CI.
         </p>
         <p>
           Paired with <code>@budget(max_heap_allocs: 0)</code> hot-loop wrappers and
-          <strong>51</strong> VM <code>std.Tape</code> property tests at <code>--seeds 0:64</code>.
+          <strong>52</strong> VM <code>std.Tape</code> property tests at <code>--seeds 0:64</code>.
         </p>
         <a class="bs-rail-link" href={withBase('/docs/verification/')}>inspect proof policy →</a>
       </div>
