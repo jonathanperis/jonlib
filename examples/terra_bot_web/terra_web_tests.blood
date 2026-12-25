@@ -61,6 +61,7 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert terra_web_frame(mut st, inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.cam_mode == 1u32 && st.step_count == 37u32
     assert hdr.tex_count == 2u32 && ehdr.has_skybox == 1u32 && ehdr.has_shadow == 1u32 && ehdr.shadow_map_size == 512u32
+    assert ehdr.inst_count >= 16u32
     assert hdr.v3_count > 1000u32 && hdr.i3_count > 3000u32
 
     // dt == 0.0 pauses simulation cleanly (W04).

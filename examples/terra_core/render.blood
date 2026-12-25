@@ -8,7 +8,15 @@ pub struct TerraAssets {
     pub cube_mesh: jonlib.Mesh3D
     pub sphere_mesh: jonlib.Mesh3D
     pub drone_mesh: jonlib.Mesh3D
+    pub rock_mesh: jonlib.Mesh3D
+    pub spire_mesh: jonlib.Mesh3D
+    pub rock_instances: Vec<jonlib.Instance3D>
+    pub spire_instances: Vec<jonlib.Instance3D>
+    pub decal_v_scratch: Vec<jonlib.Vertex3D>
+    pub decal_i_scratch: Vec<u32>
     pub terrain_mat: jonlib.Material3D
+    pub rock_mat: jonlib.Material3D
+    pub spire_mat: jonlib.Material3D
     pub chassis_mat: jonlib.Material3D
     pub leg_mat: jonlib.Material3D
     pub arm_mat: jonlib.Material3D
@@ -71,6 +79,59 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
     let cube_mesh = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
     let sphere_mesh = jonlib.gen_mesh_sphere(1.0f32, 8u32, 10u32, jonlib.WHITE)
     let drone_mesh = jonlib.gen_mesh_cone(0.18f32, 0.44f32, 6u32, jonlib.WHITE)
+    let rock_mesh = jonlib.gen_mesh_sphere(0.42f32, 5u32, 6u32, jonlib.WHITE)
+    let spire_mesh = jonlib.gen_mesh_cone(0.30f32, 1.35f32, 5u32, jonlib.WHITE)
+
+    let dummy_inst = jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)
+    let rock_buf = Vec.filled(14u64, dummy_inst.clone())
+    let rock_cfg = jonlib.PropScatterConfig {
+        seed: 2025u64,
+        min_x: -10.5f32,
+        max_x: 10.5f32,
+        min_z: -10.5f32,
+        max_z: 10.5f32,
+        min_height: -4.0f32,
+        max_height: 8.0f32,
+        min_slope_cos: 0.65f32,
+        min_spacing: 2.4f32,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 4.2f32,
+        scale_min: 0.85f32,
+        scale_max: 1.45f32,
+        align_to_normal: 0.7f32,
+        sink_y: -0.24f32,
+        max_attempts: 512u32,
+        tint_a: jonlib.Rgba.rgb(122u8, 128u8, 134u8),
+        tint_b: jonlib.Rgba.rgb(168u8, 162u8, 152u8),
+    }
+    let n_rocks = jonlib.gen_prop_scatter(w.terrain, rock_cfg, mut rock_buf)
+    let rock_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_rocks.to_u64())
+    for ri in 0..n_rocks.to_u64() { rock_instances.push(rock_buf[ri].clone()) }
+
+    let spire_buf = Vec.filled(10u64, dummy_inst)
+    let spire_cfg = jonlib.PropScatterConfig {
+        seed: 9091u64,
+        min_x: -10.5f32,
+        max_x: 10.5f32,
+        min_z: -10.5f32,
+        max_z: 10.5f32,
+        min_height: -4.0f32,
+        max_height: 8.0f32,
+        min_slope_cos: 0.72f32,
+        min_spacing: 2.8f32,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 5.2f32,
+        scale_min: 0.80f32,
+        scale_max: 1.35f32,
+        align_to_normal: 0.25f32,
+        sink_y: -0.58f32,
+        max_attempts: 512u32,
+        tint_a: jonlib.Rgba.rgb(52u8, 118u8, 86u8),
+        tint_b: jonlib.Rgba.rgb(86u8, 152u8, 108u8),
+    }
+    let n_spires = jonlib.gen_prop_scatter(w.terrain, spire_cfg, mut spire_buf)
+    let spire_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_spires.to_u64())
+    for si in 0..n_spires.to_u64() { spire_instances.push(spire_buf[si].clone()) }
 
     let terrain_mat = jonlib.Material3D {
         albedo: jonlib.Rgba.rgb(138u8, 170u8, 126u8),
@@ -79,6 +140,22 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         specular: 0.22f32,
         emissive: jonlib.Rgba.rgb(16u8, 24u8, 18u8),
         emissive_strength: 0.14f32,
+    }
+    let rock_mat = jonlib.Material3D {
+        albedo: jonlib.WHITE,
+        metallic: 0.08f32,
+        roughness: 0.88f32,
+        specular: 0.25f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
+    }
+    let spire_mat = jonlib.Material3D {
+        albedo: jonlib.WHITE,
+        metallic: 0.05f32,
+        roughness: 0.78f32,
+        specular: 0.22f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
     }
     let chassis_mat = jonlib.Material3D {
         albedo: jonlib.Rgba.rgb(218u8, 228u8, 242u8),
@@ -145,7 +222,15 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         cube_mesh,
         sphere_mesh,
         drone_mesh,
+        rock_mesh,
+        spire_mesh,
+        rock_instances,
+        spire_instances,
+        decal_v_scratch: Vec.filled(32u64 * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE)),
+        decal_i_scratch: Vec.filled(32u64 * 24u64, 0u32),
         terrain_mat,
+        rock_mat,
+        spire_mat,
         chassis_mat,
         leg_mat,
         arm_mat,
@@ -163,7 +248,7 @@ pub fn TerraAssets.destroy(move a: TerraAssets) needs { jonlib.Draw } {
 
 priv fn draw_terra_geometry(
     w: view TerraWorld,
-    a: view TerraAssets,
+    mut a: TerraAssets,
     cam: jonlib.Camera3D,
     in_shadow_pass: bool,
 ) needs { jonlib.Draw3D } {
@@ -173,6 +258,16 @@ priv fn draw_terra_geometry(
     for ci in 0..n_chunks {
         if !in_shadow_pass && a.vis_scratch[ci] == 0u8 { continue }
         jonlib.draw_mesh_3d(a.chunk_meshes[ci], math.Mat4.IDENTITY, a.terrain_tex, jonlib.WHITE)
+    }
+
+    // 1b. Instanced boulders and pine/crystal spires scattered over TerrainField.
+    if a.rock_instances.len() > 0u64 {
+        if !in_shadow_pass { jonlib.set_material_3d(a.rock_mat) }
+        jonlib.draw_mesh_instanced_3d(a.rock_mesh, a.rock_instances, jonlib.TextureId.NONE)
+    }
+    if a.spire_instances.len() > 0u64 {
+        if !in_shadow_pass { jonlib.set_material_3d(a.spire_mat) }
+        jonlib.draw_mesh_instanced_3d(a.spire_mesh, a.spire_instances, jonlib.TextureId.NONE)
     }
 
     // 2. Walker chassis & aimed turret driven directly by TransformGraph3D world matrices.
@@ -230,8 +325,9 @@ priv fn draw_terra_geometry(
     }
 
     if !in_shadow_pass {
-        // Bind neutral matte material so laser, hit marker, trails, and dust preserve exact vertex hues (R02).
+        // Bind neutral matte material so laser, hit marker, decals, trails, and dust preserve exact vertex hues (R02).
         jonlib.set_material_3d(a.fx_mat)
+        w.decals.draw_on_terrain_with_scratch(w.terrain, a.dust_tex, 0.03f32, mut a.decal_v_scratch, mut a.decal_i_scratch)
         if w.scan_hit.hit {
             jonlib.draw_line_3d(w.scan_origin, w.scan_hit.point, jonlib.SKYBLUE)
             let h_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.18f32, 0.18f32, 0.18f32), math.Quat.IDENTITY, w.scan_hit.point)
@@ -270,7 +366,7 @@ pub fn render_terra_frame(
         // Stable world-centered ortho box covers [-12,+12] arena with zero shadow swimming/clipping (R09).
         let scfg = jonlib.ShadowConfig.ortho_for_light(sun_dir, math.Vec3.ZERO, 17.5f32, 1.0f32, 48.0f32, 512u32, 0.006f32, 0.55f32)
         jonlib.begin_shadow_pass_3d(scfg)
-        draw_terra_geometry(w, a, cam, true)
+        draw_terra_geometry(w, mut a, cam, true)
         jonlib.end_shadow_pass_3d()
     } else {
         jonlib.clear_shadow_map_3d()
@@ -281,7 +377,7 @@ pub fn render_terra_frame(
     jonlib.set_ibl_3d(a.sky)
     jonlib.set_light_rig_3d(rig)
     jonlib.draw_skybox_3d(a.sky)
-    draw_terra_geometry(w, a, cam, false)
+    draw_terra_geometry(w, mut a, cam, false)
     jonlib.end_mode_3d()
 
     // 2D HUD tracking swoosh + compact telemetry.

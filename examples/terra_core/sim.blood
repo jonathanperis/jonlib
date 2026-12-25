@@ -78,6 +78,7 @@ pub struct TerraWorld {
     pub beacon_trail: jonlib.RibbonTrail3D
     pub arm_trail: jonlib.RibbonTrail3D
     pub hud_trail: jonlib.Trail2D
+    pub decals: jonlib.DecalPool3D
     pub dust_emitter: jonlib.ParticleEmitter3D
     pub cam_mode: TerraCamMode
     pub shadows_enabled: bool
@@ -394,6 +395,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         beacon_trail,
         arm_trail,
         hud_trail,
+        decals: jonlib.DecalPool3D.with_capacity(32u64),
         dust_emitter: jonlib.ParticleEmitter3D.with_capacity(48u64, seed ^ 0xA5A5u64, make_dust_config()),
         cam_mode: .Follow,
         shadows_enabled: true,
@@ -560,6 +562,15 @@ pub fn TerraWorld.step_fixed(
                 footstep_count = footstep_count + 1u32
                 w.dust_emitter.config.origin = w.foot_goal[i]
                 let _ = w.dust_emitter.emit_burst(4u32)
+                let _ = w.decals.spawn_on_terrain(
+                    w.terrain,
+                    w.foot_goal[i].x,
+                    w.foot_goal[i].z,
+                    0.58f32,
+                    w.walker_yaw,
+                    4.5f32,
+                    jonlib.Rgba.new(34u8, 44u8, 32u8, 175u8),
+                )
             } else {
                 w.foot_swing_t[i] = nt
                 let s = w.foot_start[i]
@@ -635,12 +646,24 @@ pub fn TerraWorld.step_fixed(
 
     solve_all_legs(mut w)
     let ray_hit = solve_arm_and_scan(mut w)
+    if beacon_pulse && ray_hit {
+        let _ = w.decals.spawn_on_terrain(
+            w.terrain,
+            w.scan_hit.point.x,
+            w.scan_hit.point.z,
+            0.85f32,
+            w.beacon_angle,
+            3.2f32,
+            jonlib.Rgba.new(72u8, 210u8, 255u8, 195u8),
+        )
+    }
 
-    // Trails & dust particles (all pre-sized, zero heap alloc).
+    // Trails, decals & dust particles (all pre-sized, zero heap alloc).
     let _ = w.beacon_trail.push(w.beacon_pos, 0.22f32, jonlib.GOLD)
     w.beacon_trail.update(dt)
     let _ = w.arm_trail.push(w.arm_joints[ARM_SEGS], 0.13f32, jonlib.SKYBLUE)
     w.arm_trail.update(dt)
+    w.decals.update(dt)
     w.dust_emitter.update(dt)
 
     TerraStepEvents {
@@ -826,6 +849,7 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
     h = hash_mix_u64(h, w.beacon_trail.count())
     h = hash_mix_u64(h, w.arm_trail.count())
     h = hash_mix_u64(h, w.hud_trail.count())
+    h = hash_mix_u64(h, w.decals.count())
     h = hash_mix_u64(h, w.dust_emitter.active_count)
     h = hash_mix_u64(h, w.dust_emitter.rng_state)
     let cm = match w.cam_mode {

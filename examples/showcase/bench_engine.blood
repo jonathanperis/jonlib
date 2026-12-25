@@ -535,6 +535,93 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_rt1 = std.perf.now_ns()
 
+    // 22. M35 Direct TerrainField character capsule steps (2,000 warmed steps).
+    let tc_cfg = jonlib.CharacterConfig3D.default()
+    let tc_st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 4.0f32, 0.0f32))
+    let tc_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(2.2f32, 0.0f32, -1.6f32), jump_pressed: false, jump_held: false }
+    for _wi in 0..16u64 {
+        tc_st.step_on_terrain(tc_cfg, tc_inp, terrain, 0.016f32)
+    }
+    let tc_sink: f64 = 0.0
+    let t_tc0 = std.perf.now_ns()
+    for it in 0..2000u64 {
+        let s_in = if (it % 120u64) == 0u64 {
+            jonlib.CharacterInput3D { wish_vel: tc_inp.wish_vel, jump_pressed: true, jump_held: true }
+        } else {
+            tc_inp
+        }
+        tc_st.step_on_terrain(tc_cfg, s_in, terrain, 0.016f32)
+        if std.f32.abs(tc_st.pos.x) > 20.0f32 || std.f32.abs(tc_st.pos.z) > 20.0f32 {
+            tc_st.pos = math.Vec3.new(0.0f32, terrain.sample_height_clamped(0.0f32, 0.0f32) + 0.1f32, 0.0f32)
+        }
+        tc_sink = tc_sink + tc_st.pos.y.to_f64() + tc_st.ground_normal.y.to_f64()
+    }
+    let t_tc1 = std.perf.now_ns()
+
+    // 23. M35 Deterministic prop scatter (128 props x 500 rebuilds).
+    let sc_buf = Vec.filled(128u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE))
+    let sc_cfg = jonlib.PropScatterConfig {
+        seed: 777u64,
+        min_x: -28.0f32,
+        max_x: 28.0f32,
+        min_z: -28.0f32,
+        max_z: 28.0f32,
+        min_height: -10.0f32,
+        max_height: 10.0f32,
+        min_slope_cos: 0.5f32,
+        min_spacing: 1.5f32,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 2.0f32,
+        scale_min: 0.7f32,
+        scale_max: 1.4f32,
+        align_to_normal: 0.6f32,
+        sink_y: 0.05f32,
+        max_attempts: 512u32,
+        tint_a: jonlib.GRAY,
+        tint_b: jonlib.WHITE,
+    }
+    let _ = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+    let sc_sum: u64 = 0u64
+    let sc_sink: f64 = 0.0
+    let t_sc0 = std.perf.now_ns()
+    for it in 0..500u64 {
+        sc_cfg.seed = 777u64 + it
+        let placed = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+        sc_sum = sc_sum + placed.to_u64()
+        if placed > 0u32 {
+            let inst = sc_buf[(it % placed.to_u64())]
+            sc_sink = sc_sink + inst.model_w[0].to_f64() + inst.model_w[1].to_f64()
+        }
+    }
+    let t_sc1 = std.perf.now_ns()
+
+    // 24. M35 Terrain DecalPool3D mesh build (64 decals x 1,000 rebuilds).
+    let d_pool = jonlib.DecalPool3D.with_capacity(64u64)
+    let d_arr: Vec<jonlib.Decal3D> = Vec.with_capacity(64u64)
+    for di in 0..64u64 {
+        let a = di.to_f32() * 0.2f32
+        let wx = std.f32.cos(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
+        let wz = std.f32.sin(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
+        let hy = terrain.sample_height_clamped(wx, wz)
+        let _ = d_pool.spawn(jonlib.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: jonlib.GOLD })
+        d_arr.push(jonlib.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: jonlib.GOLD })
+    }
+    let dc_vs = Vec.filled(64u64 * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE))
+    let dc_is = Vec.filled(64u64 * 24u64, 0u32)
+    let _ = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+    let dc_vsum: u64 = 0u64
+    let dc_sink: f64 = 0.0
+    let t_dc0 = std.perf.now_ns()
+    for it in 0..1000u64 {
+        let (dnv, dni) = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+        dc_vsum = dc_vsum + dnv.to_u64()
+        if dnv > 0u32 && dni > 0u32 {
+            let v = dc_vs[(it * 19u64) % dnv.to_u64()]
+            dc_sink = dc_sink + v.pos.y.to_f64() + v.normal.y.to_f64() + dc_is[(it * 7u64) % dni.to_u64()].to_f64() * 1e-4
+        }
+    }
+    let t_dc1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -566,6 +653,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let tf_ms = (t_tf1 - t_tf0).to_f64() / 1000000.0
     let ik_ms = (t_ik1 - t_ik0).to_f64() / 1000000.0
     let rt_ms = (t_rt1 - t_rt0).to_f64() / 1000000.0
+    let tc_ms = (t_tc1 - t_tc0).to_f64() / 1000000.0
+    let sc_ms = (t_sc1 - t_sc0).to_f64() / 1000000.0
+    let dc_ms = (t_dc1 - t_dc0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -588,6 +678,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  terrain_raycast_2000=${tf_ms}ms hits=${tf_hits} sink=${tf_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  fabrik_4bone_10000=${ik_ms}ms reached=${ik_reached} sink=${ik_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  ribbon3d_128x1000=${rt_ms}ms verts=${rt_vsum} sink=${rt_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  terrain_char_2000=${tc_ms}ms sink=${tc_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  prop_scatter_128x500=${sc_ms}ms placed=${sc_sum} sink=${sc_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  decal_build_64x1000=${dc_ms}ms verts=${dc_vsum} sink=${dc_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

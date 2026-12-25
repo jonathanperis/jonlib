@@ -399,6 +399,18 @@ pub fn capsule_triangle_hit(
     capsule_tri_hit_oriented(cap, cap.center(), p0, p1, p2, tri_index)
 }
 
+/// Tests an upright `Capsule3D` against a triangle, orienting degenerate face normals toward `ref_center`.
+pub fn capsule_triangle_hit_oriented(
+    cap: Capsule3D,
+    ref_center: math.Vec3,
+    p0: math.Vec3,
+    p1: math.Vec3,
+    p2: math.Vec3,
+    tri_index: u32,
+) -> CapsuleHit3D {
+    capsule_tri_hit_oriented(cap, ref_center, p0, p1, p2, tri_index)
+}
+
 /// Scratch state kept for signature compatibility with `CharacterState3D.step` (traversal is now direct & zero-alloc).
 pub struct CharacterWorkspace3D {
     pub cand_tris: Vec<u32>
@@ -832,6 +844,183 @@ pub fn CharacterState3D.step(
         let snap_target = math.Vec3.new(st.pos.x, st.pos.y - probe_dist, st.pos.z)
         let snap_vel = st.vel
         let snap_res = depenetrate_pos(snap_target, snap_ref, safe_cfg, min_ground_ny, bvh, false, mut snap_vel)
+        let sdx = snap_res.0.x - st.pos.x
+        let sdz = snap_res.0.z - st.pos.z
+        if st.hit_count <= 0xFFFFFFFFu32 - snap_res.5 { st.hit_count += snap_res.5 }
+        if !snap_res.3 && snap_res.1 && snap_res.0.y <= st.pos.y + safe_cfg.skin_width * 0.35f32 + 1e-4f32 && snap_res.0.y >= snap_target.y && (sdx * sdx + sdz * sdz) <= r * r * 0.25f32 {
+            st.pos = snap_res.0
+            st.grounded = true
+            st.ground_normal = snap_res.4
+            st.vel.y = 0.0f32
+            if snap_res.2 { st.on_wall = true }
+        }
+    }
+    if !st.pos.is_finite() { st.pos = math.Vec3.ZERO }
+    if !st.vel.is_finite() { st.vel = math.Vec3.ZERO }
+}
+
+priv fn depenetrate_pos_terrain(
+    pos: math.Vec3,
+    cfg: CharacterConfig3D,
+    min_ground_ny: f32,
+    terrain: view TerrainField,
+    horiz_only_wall_push: bool,
+    mut vel: math.Vec3,
+) -> (math.Vec3, bool, bool, bool, math.Vec3, u32) {
+    let cur = pos
+    let grounded = false
+    let on_wall = false
+    let on_ceiling = false
+    let gnorm = math.Vec3.Y
+    let hits: u32 = 0u32
+    let skin = std.f32.clamp(cfg.skin_width, 0.0f32, 0.05f32)
+    for _iter in 0..4u32 {
+        let cap = Capsule3D.new(cur, cfg.height, cfg.radius)
+        let h = terrain.collide_capsule(cap, skin)
+        if !h.hit || h.penetration <= 1e-5f32 { break }
+        if hits < 0xFFFFFFFFu32 { hits += 1u32 }
+        let push_n = h.normal
+        if horiz_only_wall_push && h.normal.y > 0.0f32 && h.normal.y < min_ground_ny {
+            let hn = math.Vec3.new(h.normal.x, 0.0f32, h.normal.z).normalize_or_zero()
+            if hn.length_sq() > 0.25f32 {
+                push_n = hn
+            }
+        }
+        let push = push_n.scale(h.penetration + skin * 0.25f32)
+        let next_p = cur.add(push)
+        if !next_p.is_finite() { break }
+        cur = next_p
+        if h.normal.y >= min_ground_ny {
+            grounded = true
+            gnorm = h.normal
+        } else if h.normal.y <= -0.5f32 {
+            on_ceiling = true
+        } else {
+            on_wall = true
+            if horiz_only_wall_push {
+                let wh = math.Vec3.new(h.normal.x, 0.0f32, h.normal.z).normalize_or_zero()
+                if wh.length_sq() > 0.25f32 {
+                    vel = project_out_of_normal(vel, wh)
+                }
+            }
+        }
+    }
+    (cur, grounded, on_wall, on_ceiling, gnorm, hits)
+}
+
+/// Steps the capsule character controller directly against a `TerrainField` without needing a BVH.
+/// Preserves wall slide on steep slopes, coyote time, jump buffering, variable jump cut, and ground snap.
+pub fn CharacterState3D.step_on_terrain(
+    mut st: CharacterState3D,
+    config: CharacterConfig3D,
+    inp: CharacterInput3D,
+    terrain: view TerrainField,
+    raw_dt: f32,
+) {
+    if !st.pos.is_finite() { st.pos = math.Vec3.ZERO; st.vel = math.Vec3.ZERO }
+    if !st.vel.is_finite() { st.vel = math.Vec3.ZERO }
+    if !std.f32.is_finite(st.coyote_timer) || st.coyote_timer < 0.0f32 { st.coyote_timer = 0.0f32 }
+    if !std.f32.is_finite(st.jump_buffer) || st.jump_buffer < 0.0f32 { st.jump_buffer = 0.0f32 }
+    if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 || !terrain.is_valid() { return }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 { config.radius } else { 0.35f32 }
+    let h = if std.f32.is_finite(config.height) && config.height >= r * 2.0f32 { config.height } else { r * 2.0f32 }
+    let safe_cfg = CharacterConfig3D {
+        radius: r,
+        height: h,
+        max_slope_deg: if std.f32.is_finite(config.max_slope_deg) { std.f32.clamp(config.max_slope_deg, 5.0f32, 85.0f32) } else { 46.0f32 },
+        step_height: if std.f32.is_finite(config.step_height) { std.f32.clamp(config.step_height, 0.0f32, h * 0.5f32) } else { 0.35f32 },
+        skin_width: if std.f32.is_finite(config.skin_width) { std.f32.clamp(config.skin_width, 0.0f32, 0.05f32) } else { 0.005f32 },
+        gravity: if std.f32.is_finite(config.gravity) { std.f32.clamp(config.gravity, 0.0f32, 200.0f32) } else { 24.0f32 },
+        max_fall_speed: if std.f32.is_finite(config.max_fall_speed) { std.f32.clamp(config.max_fall_speed, 1.0f32, 200.0f32) } else { 40.0f32 },
+        coyote_time: if std.f32.is_finite(config.coyote_time) { std.f32.clamp(config.coyote_time, 0.0f32, 1.0f32) } else { 0.12f32 },
+        jump_buffer_time: if std.f32.is_finite(config.jump_buffer_time) { std.f32.clamp(config.jump_buffer_time, 0.0f32, 1.0f32) } else { 0.12f32 },
+        jump_speed: if std.f32.is_finite(config.jump_speed) { std.f32.clamp(config.jump_speed, 0.0f32, 100.0f32) } else { 8.5f32 },
+    }
+    let min_ground_ny = std.f32.cos(safe_cfg.max_slope_deg * DEG_TO_RAD)
+
+    let was_grounded = st.grounded
+    st.coyote_timer = if was_grounded { safe_cfg.coyote_time } else { std.f32.max(0.0f32, st.coyote_timer - dt) }
+    st.jump_buffer = if inp.jump_pressed { safe_cfg.jump_buffer_time } else { std.f32.max(0.0f32, st.jump_buffer - dt) }
+
+    let wish_x = if std.f32.is_finite(inp.wish_vel.x) { inp.wish_vel.x } else { 0.0f32 }
+    let wish_z = if std.f32.is_finite(inp.wish_vel.z) { inp.wish_vel.z } else { 0.0f32 }
+    let wish_spd2 = wish_x * wish_x + wish_z * wish_z
+    let max_wish = 200.0f32
+    if std.f32.is_finite(wish_spd2) && wish_spd2 > max_wish * max_wish {
+        let s = max_wish / std.f32.sqrt(wish_spd2)
+        wish_x = wish_x * s
+        wish_z = wish_z * s
+    } else if !std.f32.is_finite(wish_spd2) {
+        wish_x = 0.0f32
+        wish_z = 0.0f32
+    }
+    st.vel.x = wish_x
+    st.vel.z = wish_z
+
+    let jumped = false
+    let want_jump = inp.jump_pressed || st.jump_buffer > 0.0f32
+    let can_jump = was_grounded || st.coyote_timer > 0.0f32
+    if want_jump && can_jump {
+        st.vel.y = safe_cfg.jump_speed
+        st.coyote_timer = 0.0f32
+        st.jump_buffer = 0.0f32
+        jumped = true
+    } else if !was_grounded {
+        let g_mult = if !inp.jump_held && st.vel.y > 0.0f32 { 1.6f32 } else { 1.0f32 }
+        st.vel.y = std.f32.max(st.vel.y - safe_cfg.gravity * g_mult * dt, -safe_cfg.max_fall_speed)
+    } else {
+        st.vel.y = std.f32.max(st.vel.y - safe_cfg.gravity * dt * 0.25f32, -2.0f32)
+    }
+
+    st.on_wall = false
+    st.on_ceiling = false
+    st.stepped_up = false
+    st.hit_count = 0u32
+
+    let disp_len = st.vel.scale(dt).length()
+    let max_step_dist = std.f32.max(r * 0.45f32, 0.05f32)
+    let substeps: u32 = if std.f32.is_finite(disp_len) && disp_len > max_step_dist {
+        std.f32.ceil(std.f32.clamp(disp_len / max_step_dist, 1.0f32, 16.0f32)).to_u32()
+    } else {
+        1u32
+    }
+    let sub_dt = dt / substeps.to_f32()
+    let last_grounded = false
+
+    for _s in 0..substeps {
+        let prev_pos = st.pos
+        let grounded_sub = false
+        let target_h = math.Vec3.new(prev_pos.x + st.vel.x * sub_dt, prev_pos.y, prev_pos.z + st.vel.z * sub_dt)
+        let res_h = depenetrate_pos_terrain(target_h, safe_cfg, min_ground_ny, terrain, true, mut st.vel)
+        if res_h.1 { grounded_sub = true; st.ground_normal = res_h.4 }
+        if res_h.2 { st.on_wall = true }
+        if res_h.3 { st.on_ceiling = true }
+        if st.hit_count <= 0xFFFFFFFFu32 - res_h.5 { st.hit_count += res_h.5 }
+
+        let target_v = math.Vec3.new(res_h.0.x, res_h.0.y + st.vel.y * sub_dt, res_h.0.z)
+        let res_v = depenetrate_pos_terrain(target_v, safe_cfg, min_ground_ny, terrain, false, mut st.vel)
+        st.pos = res_v.0
+        if st.hit_count <= 0xFFFFFFFFu32 - res_v.5 { st.hit_count += res_v.5 }
+        if res_v.1 {
+            grounded_sub = true
+            st.ground_normal = res_v.4
+            if st.vel.y < 0.0f32 { st.vel.y = 0.0f32 }
+        }
+        if res_v.3 {
+            st.on_ceiling = true
+            if st.vel.y > 0.0f32 { st.vel.y = 0.0f32 }
+        }
+        if res_v.2 { st.on_wall = true }
+        last_grounded = grounded_sub
+    }
+
+    st.grounded = last_grounded
+    if was_grounded && !jumped && !st.grounded && st.vel.y <= 0.0f32 {
+        let probe_dist = std.num.max(safe_cfg.skin_width * 2.0f32 + 0.006f32, safe_cfg.step_height * 0.75f32)
+        let snap_target = math.Vec3.new(st.pos.x, st.pos.y - probe_dist, st.pos.z)
+        let snap_vel = st.vel
+        let snap_res = depenetrate_pos_terrain(snap_target, safe_cfg, min_ground_ny, terrain, false, mut snap_vel)
         let sdx = snap_res.0.x - st.pos.x
         let sdz = snap_res.0.z - st.pos.z
         if st.hit_count <= 0xFFFFFFFFu32 - snap_res.5 { st.hit_count += snap_res.5 }

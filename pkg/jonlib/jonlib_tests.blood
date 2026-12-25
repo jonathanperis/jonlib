@@ -5425,3 +5425,253 @@ test "M30A Review #7 regressions (T01-T08, K01-K10, R01-R07)" {
     }
     assert img.w == 64u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn step_terrain_char_zero_alloc(mut st: CharacterState3D, cfg: CharacterConfig3D, inp: CharacterInput3D, t: view TerrainField) {
+    st.step_on_terrain(cfg, inp, t, 1.0f32 / 60.0f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decal_update_and_build_zero_alloc(mut p: DecalPool3D, t: view TerrainField, mut vs: [Vertex3D], mut is: [u32]) -> (u32, u32) {
+    p.update(0.05f32)
+    let raw: [Decal3D; 1] = [Decal3D { pos: math.Vec3.ZERO, normal: math.Vec3.Y, size: 1.0f32, yaw: 0.0f32, age: 0.1f32, lifetime: 2.0f32, color: WHITE }]
+    decal_build_terrain_mesh_into(raw, 1u64, t, 0.03f32, mut vs, mut is)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scatter_zero_alloc(t: view TerrainField, config: view PropScatterConfig, mut out: [Instance3D]) -> u32 {
+    gen_prop_scatter(t, config, mut out)
+}
+
+test "M35 TerrainField sphere/capsule collision and CharacterState3D step_on_terrain" {
+    let flat = TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.5f32, -4.0f32), 0.0f32)
+    let h_sp = flat.collide_sphere(math.Vec3.new(0.0f32, 0.9f32, 0.0f32), 0.5f32)
+    assert h_sp.hit && h_sp.normal.y > 0.99f32 && std.f32.abs(h_sp.penetration - 0.1f32) < 1e-3f32
+    assert !flat.collide_sphere(math.Vec3.new(0.0f32, 1.2f32, 0.0f32), 0.5f32).hit
+    assert !flat.collide_sphere(math.Vec3.new(20.0f32, 0.5f32, 0.0f32), 0.5f32).hit
+
+    // Underground recovery pushes cleanly back up.
+    let under = flat.collide_capsule(Capsule3D.new(math.Vec3.new(0.2f32, -1.0f32, 0.3f32), 1.6f32, 0.35f32), 0.0f32)
+    assert under.hit && under.normal.y > 0.99f32 && under.penetration >= 1.49f32
+
+    // BVH parity on rolling heightfield.
+    let hs: Vec<f32> = Vec.with_capacity(49u64)
+    for rz in 0..7u64 {
+        for rx in 0..7u64 {
+            hs.push(std.f32.sin(rx.to_f32() * 0.7f32) * 0.4f32 + std.f32.cos(rz.to_f32() * 0.6f32) * 0.3f32)
+        }
+    }
+    let roll = TerrainField.new(7u32, 7u32, 1.0f32, math.Vec3.new(-3.0f32, 0.0f32, -3.0f32), hs)
+    let mesh = roll.build_full_mesh(WHITE)
+    let bvh = Bvh3D.build_mesh(mesh)
+    let sy = roll.sample_height_clamped(0.3f32, -0.4f32)
+    let cap = Capsule3D.new(math.Vec3.new(0.3f32, sy - 0.08f32, -0.4f32), 1.6f32, 0.35f32)
+    let th = roll.collide_capsule(cap, 0.0f32)
+    let bh = find_deepest_bvh_hit(cap, math.Vec3.new(0.3f32, sy + 2.0f32, -0.4f32), bvh, 0.0f32)
+    assert th.hit && bh.hit
+    assert std.f32.abs(th.penetration - bh.penetration) < 0.02f32
+    assert th.normal.dot(bh.normal) > 0.98f32
+
+    // CharacterState3D.step_on_terrain: landing, coyote/jump, zero-alloc wrapper.
+    let cfg = CharacterConfig3D.default()
+    let st = CharacterState3D.at(math.Vec3.new(0.0f32, 1.5f32, 0.0f32))
+    for _i in 0..40u64 {
+        step_terrain_char_zero_alloc(mut st, cfg, CharacterInput3D.IDLE, flat)
+    }
+    assert st.grounded && std.f32.abs(st.pos.y - 0.5f32) < 0.03f32
+    st.step_on_terrain(cfg, CharacterInput3D { wish_vel: math.Vec3.new(2.0f32, 0.0f32, 0.0f32), jump_pressed: true, jump_held: true }, flat, 1.0f32 / 60.0f32)
+    assert st.vel.y > 5.0f32 && !st.grounded
+}
+
+test "M35 gen_prop_scatter filters slope, altitude, avoid radius, spacing, and NaN" {
+    let hs: Vec<f32> = Vec.with_capacity(81u64)
+    for rz in 0..9u64 {
+        for rx in 0..9u64 {
+            let h = if rx >= 7u64 { 6.0f32 } else { (rz.to_f32() - 4.0f32) * 0.25f32 }
+            hs.push(h)
+        }
+    }
+    let t = TerrainField.new(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), hs)
+    let cfg = PropScatterConfig {
+        seed: 55u64,
+        min_x: -3.5f32,
+        max_x: 3.5f32,
+        min_z: -3.5f32,
+        max_z: 3.5f32,
+        min_height: -0.5f32,
+        max_height: 0.8f32,
+        min_slope_cos: 0.85f32,
+        min_spacing: 1.4f32,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 1.2f32,
+        scale_min: 0.8f32,
+        scale_max: 1.2f32,
+        align_to_normal: 0.5f32,
+        sink_y: 0.0f32,
+        max_attempts: 512u32,
+        tint_a: GRAY,
+        tint_b: WHITE,
+    }
+    let dummy = Instance3D.from_transform(math.Mat4.IDENTITY, WHITE)
+    let out_a = Vec.filled(12u64, dummy.clone())
+    let out_b = Vec.filled(12u64, dummy)
+    let na = scatter_zero_alloc(t, cfg, mut out_a)
+    let nb = scatter_zero_alloc(t, cfg, mut out_b)
+    assert na == nb && na >= 3u32
+    for i in 0..na.to_u64() {
+        let a = out_a[i]
+        let b = out_b[i]
+        assert a.model_w[0] == b.model_w[0] && a.model_w[1] == b.model_w[1] && a.model_w[2] == b.model_w[2]
+        assert a.model_w[0] * a.model_w[0] + a.model_w[2] * a.model_w[2] >= 1.2f32 * 1.2f32 - 1e-4f32
+        assert a.model_w[1] >= -0.51f32 && a.model_w[1] <= 0.81f32
+        assert t.sample_slope_cos(a.model_w[0], a.model_w[2]) >= 0.85f32 - 1e-4f32
+        for j in (i + 1u64)..na.to_u64() {
+            let dx = a.model_w[0] - out_a[j].model_w[0]
+            let dz = a.model_w[2] - out_a[j].model_w[2]
+            assert dx * dx + dz * dz >= 1.4f32 * 1.4f32 - 1e-3f32
+        }
+    }
+    // NaN bounds rejected cleanly.
+    let bad = PropScatterConfig {
+        seed: 55u64,
+        min_x: 0.0f32 / 0.0f32,
+        max_x: 3.5f32,
+        min_z: -3.5f32,
+        max_z: 3.5f32,
+        min_height: -0.5f32,
+        max_height: 0.8f32,
+        min_slope_cos: 0.85f32,
+        min_spacing: 1.4f32,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 1.2f32,
+        scale_min: 0.8f32,
+        scale_max: 1.2f32,
+        align_to_normal: 0.5f32,
+        sink_y: 0.0f32,
+        max_attempts: 512u32,
+        tint_a: GRAY,
+        tint_b: WHITE,
+    }
+    assert gen_prop_scatter(t, bad, mut out_a) == 0u32
+}
+
+test "M35 DecalPool3D chronological overwrite, compaction, zero-alloc mesh, and software draw" {
+    let flat = TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), 0.0f32)
+    let pool = DecalPool3D.with_capacity(3u64)
+    assert pool.spawn_on_terrain(flat, -1.0f32, 0.0f32, 0.8f32, 0.0f32, 2.0f32, GOLD)
+    assert pool.spawn_on_terrain(flat, 0.0f32, 0.0f32, 0.8f32, 0.5f32, 0.4f32, RED)
+    assert pool.spawn_on_terrain(flat, 1.0f32, 0.0f32, 0.8f32, 1.0f32, 2.0f32, SKYBLUE)
+    // Overflow drops oldest (-1.0) preserving chronological order (0.0, 1.0, 2.0).
+    assert pool.spawn_on_terrain(flat, 2.0f32, 0.0f32, 0.8f32, 0.2f32, 2.0f32, GREEN)
+    assert pool.count() == 3u64
+    let .Some(d0) = pool.at(0u64) else { assert false; return }
+    assert std.f32.abs(d0.pos.x - 0.0f32) < 1e-4f32
+    // Updating by 0.5 expires d0 (0.4 lifetime), compacts remaining 2 in place.
+    pool.update(0.5f32)
+    assert pool.count() == 2u64
+    let .Some(d_after) = pool.at(0u64) else { assert false; return }
+    assert std.f32.abs(d_after.pos.x - 1.0f32) < 1e-4f32
+    assert !pool.spawn_on_terrain(flat, 99.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, WHITE)
+
+    let vs = Vec.filled(27u64, Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE))
+    let is = Vec.filled(72u64, 0u32)
+    let (nv, ni) = decal_update_and_build_zero_alloc(mut pool, flat, mut vs, mut is)
+    assert nv == 9u32 && ni == 24u32
+
+    let img = provide { Headless.Software(64u32, 64u32) } {
+        clear_background(BLACK)
+        begin_mode_3d(Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 4.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 20.0f32 })
+        pool.draw_on_terrain(flat, TextureId.NONE, 0.04f32)
+        end_mode_3d()
+        Headless.snapshot_image()
+    }
+    assert img.w == 64u32
+}
+
+test "property: TerrainField collide_capsule and CharacterState3D step_on_terrain stay finite" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let hs: Vec<f32> = Vec.with_capacity(25u64)
+    for _i in 0..25u64 {
+        hs.push((random.pick(41u64).to_f32() - 20.0f32) * 0.08f32)
+    }
+    let t = TerrainField.new(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), hs)
+    let px = (random.pick(31u64).to_f32() - 15.0f32) * 0.12f32
+    let pz = (random.pick(31u64).to_f32() - 15.0f32) * 0.12f32
+    let py = (random.pick(31u64).to_f32() - 15.0f32) * 0.2f32
+    let c = t.collide_capsule(Capsule3D.new(math.Vec3.new(px, py, pz), 1.4f32, 0.3f32), 0.01f32)
+    if c.hit {
+        assert c.normal.is_finite() && c.point.is_finite() && std.f32.is_finite(c.penetration) && c.penetration > 0.0f32
+    }
+    let st = CharacterState3D.at(math.Vec3.new(px, py, pz))
+    let cfg = CharacterConfig3D.default()
+    let vx = (random.pick(21u64).to_f32() - 10.0f32) * 0.4f32
+    let vz = (random.pick(21u64).to_f32() - 10.0f32) * 0.4f32
+    let inp = CharacterInput3D { wish_vel: math.Vec3.new(vx, 0.0f32, vz), jump_pressed: random.pick(4u64) == 0u64, jump_held: random.pick(2u64) == 0u64 }
+    for _k in 0..8u64 {
+        st.step_on_terrain(cfg, inp, t, 1.0f32 / 60.0f32)
+    }
+    assert st.pos.is_finite() && st.vel.is_finite() && st.ground_normal.is_finite()
+}
+
+test "property: gen_prop_scatter obeys bounds, spacing, and determinism" (seed: u64, mut random: std.Tape) {
+    let hs: Vec<f32> = Vec.with_capacity(25u64)
+    for _i in 0..25u64 {
+        hs.push((random.pick(31u64).to_f32() - 15.0f32) * 0.05f32)
+    }
+    let t = TerrainField.new(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), hs)
+    let spacing = 0.5f32 + random.pick(10u64).to_f32() * 0.15f32
+    let cfg = PropScatterConfig {
+        seed: seed + random.pick(1000u64),
+        min_x: -1.9f32,
+        max_x: 1.9f32,
+        min_z: -1.9f32,
+        max_z: 1.9f32,
+        min_height: -2.0f32,
+        max_height: 2.0f32,
+        min_slope_cos: 0.2f32,
+        min_spacing: spacing,
+        avoid_center: math.Vec2.ZERO,
+        avoid_radius: 0.0f32,
+        scale_min: 0.7f32,
+        scale_max: 1.3f32,
+        align_to_normal: 0.5f32,
+        sink_y: 0.0f32,
+        max_attempts: 64u32,
+        tint_a: GRAY,
+        tint_b: WHITE,
+    }
+    let dummy = Instance3D.from_transform(math.Mat4.IDENTITY, WHITE)
+    let out = Vec.filled(8u64, dummy)
+    let n = gen_prop_scatter(t, cfg, mut out)
+    assert n <= 8u32
+    for i in 0..n.to_u64() {
+        let p = out[i]
+        assert std.f32.is_finite(p.model_w[0]) && std.f32.is_finite(p.model_w[1]) && std.f32.is_finite(p.model_w[2])
+        assert p.model_w[0] >= -1.91f32 && p.model_w[0] <= 1.91f32
+        assert p.model_w[2] >= -1.91f32 && p.model_w[2] <= 1.91f32
+        for j in (i + 1u64)..n.to_u64() {
+            let dx = p.model_w[0] - out[j].model_w[0]
+            let dz = p.model_w[2] - out[j].model_w[2]
+            assert dx * dx + dz * dz >= spacing * spacing - 1e-3f32
+        }
+    }
+}
+
+test "property: DecalPool3D stays bounded, finite, and expires cleanly" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let t = TerrainField.flat(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), 0.0f32)
+    let p = DecalPool3D.with_capacity(8u64)
+    let ops = 1u64 + random.pick(20u64)
+    for _i in 0..ops {
+        let wx = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
+        let wz = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
+        let sz = 0.2f32 + random.pick(15u64).to_f32() * 0.1f32
+        let life = 0.2f32 + random.pick(10u64).to_f32() * 0.2f32
+        let _ = p.spawn_on_terrain(t, wx, wz, sz, random.pick(6u64).to_f32(), life, WHITE)
+        assert p.count() <= 8u64
+        p.update(random.pick(5u64).to_f32() * 0.1f32)
+        assert p.count() <= 8u64
+    }
+    p.update(5.0f32)
+    assert p.count() == 0u64
+}

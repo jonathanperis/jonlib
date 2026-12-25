@@ -283,6 +283,7 @@ if (terraPath) {
   assert.ok(tv3C > 1000 && ti3C > 3000, `unexpected terra v3/i3: ${tv3C}/${ti3C}`);
   assert.equal(ttexC, 2, `expected 2 uploaded textures (terrain_tex + dust_tex), got ${ttexC}`);
   assert.ok(tsd3C >= 2 && td3xC >= 6 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
+  assert.ok(ehu[2] >= 16, `expected inst_count >= 16, got ${ehu[2]}`);
   assert.equal(ehu[6], 1, "expected has_skybox == 1");
   assert.equal(ehu[7], 1, "expected has_shadow == 1");
   assert.equal(ehu[8], 512, `expected shadow_map_size == 512, got ${ehu[8]}`);

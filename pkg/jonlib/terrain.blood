@@ -901,3 +901,339 @@ pub fn TerrainField.build_full_mesh(t: view TerrainField, color: Rgba) -> Mesh3D
     }
     t.build_chunk_mesh(meta, color)
 }
+
+/// Deepest capsule or sphere contact against a `TerrainField` (`Copy`).
+@derive(Copy, Eq)
+pub struct TerrainContact3D {
+    pub hit: bool
+    pub normal: math.Vec3
+    pub point: math.Vec3
+    pub penetration: f32
+    pub cell_x: u32
+    pub cell_z: u32
+}
+
+pub const TerrainContact3D.MISS: TerrainContact3D = TerrainContact3D {
+    hit: false,
+    normal: math.Vec3.Y,
+    point: math.Vec3.ZERO,
+    penetration: 0.0f32,
+    cell_x: 0u32,
+    cell_z: 0u32,
+}
+
+/// Zero-allocation exact capsule-vs-heightfield cell scan (`100.0%` loop-proved kernel).
+/// Matches `terrain_build_grid_into` triangle split `(a, d, b)` and `(b, d, e)`.
+pub fn terrain_collide_capsule_cells(
+    heights: [f32],
+    cols: u32,
+    rows: u32,
+    cell_size: f32,
+    origin: math.Vec3,
+    cap: Capsule3D,
+    skin: f32,
+) -> TerrainContact3D {
+    if !terrain_dims_valid(cols, rows, cell_size, origin) {
+        return TerrainContact3D.MISS
+    }
+    if !cap.base.is_finite() || !std.f32.is_finite(cap.height) || !std.f32.is_finite(cap.radius) || cap.radius <= 0.0f32 {
+        return TerrainContact3D.MISS
+    }
+    let cu = cols.to_u64()
+    let ru = rows.to_u64()
+    let h_len = heights.len()
+    if cu < 2u64 || ru < 2u64 || ru > h_len / cu {
+        return TerrainContact3D.MISS
+    }
+    let safe_skin = if std.f32.is_finite(skin) && skin > 0.0f32 { std.f32.clamp(skin, 0.0f32, 0.25f32) } else { 0.0f32 }
+    let box = cap.aabb()
+    let pad = safe_skin.to_f64()
+    let ox64 = origin.x.to_f64()
+    let oz64 = origin.z.to_f64()
+    let cs64 = cell_size.to_f64()
+    let max_cx = cols - 2u32
+    let max_cz = rows - 2u32
+    let max_x_world = ox64 + (cols - 1u32).to_f64() * cs64
+    let max_z_world = oz64 + (rows - 1u32).to_f64() * cs64
+    let min_bx = box.min.x.to_f64() - pad
+    let max_bx = box.max.x.to_f64() + pad
+    let min_bz = box.min.z.to_f64() - pad
+    let max_bz = box.max.z.to_f64() + pad
+    if max_bx < ox64 || min_bx > max_x_world || max_bz < oz64 || min_bz > max_z_world {
+        return TerrainContact3D.MISS
+    }
+    let gx0 = std.f64.clamp(std.f64.floor((min_bx - ox64) / cs64), 0.0, max_cx.to_f64())
+    let gx1 = std.f64.clamp(std.f64.floor((max_bx - ox64) / cs64), 0.0, max_cx.to_f64())
+    let gz0 = std.f64.clamp(std.f64.floor((min_bz - oz64) / cs64), 0.0, max_cz.to_f64())
+    let gz1 = std.f64.clamp(std.f64.floor((max_bz - oz64) / cs64), 0.0, max_cz.to_f64())
+    let cx0 = std.num.min(gx0.to_u32(), max_cx)
+    let cx1 = std.num.min(gx1.to_u32(), max_cx)
+    let cz0 = std.num.min(gz0.to_u32(), max_cz)
+    let cz1 = std.num.min(gz1.to_u32(), max_cz)
+    let test_cap = Capsule3D {
+        base: math.Vec3.new(cap.base.x, cap.base.y - safe_skin, cap.base.z),
+        height: cap.height + safe_skin * 2.0f32,
+        radius: cap.radius + safe_skin,
+    }
+    let best = TerrainContact3D.MISS
+    let oy = origin.y
+    let end_cz = cz1 + 1u32
+    let end_cx = cx1 + 1u32
+    for cz in cz0..end_cz {
+        if cz + 1u32 >= rows { break }
+        let z0_w = origin.z + cz.to_f32() * cell_size
+        let z1_w = origin.z + (cz + 1u32).to_f32() * cell_size
+        let czu = cz.to_u64()
+        for cx in cx0..end_cx {
+            if cx + 1u32 >= cols { break }
+            let cxu = cx.to_u64()
+            let a = czu * cu + cxu
+            let d = a + cu
+            if a + 1u64 < h_len && d + 1u64 < h_len {
+                let raw_a = heights[a]
+                let raw_b = heights[a + 1u64]
+                let raw_d = heights[d]
+                let raw_e = heights[d + 1u64]
+                let ha = if std.f32.is_finite(raw_a) { oy + raw_a } else { oy }
+                let hb = if std.f32.is_finite(raw_b) { oy + raw_b } else { oy }
+                let hd = if std.f32.is_finite(raw_d) { oy + raw_d } else { oy }
+                let he = if std.f32.is_finite(raw_e) { oy + raw_e } else { oy }
+                let x0_w = origin.x + cx.to_f32() * cell_size
+                let x1_w = origin.x + (cx + 1u32).to_f32() * cell_size
+                let pa = math.Vec3.new(x0_w, ha, z0_w)
+                let pb = math.Vec3.new(x1_w, hb, z0_w)
+                let pd = math.Vec3.new(x0_w, hd, z1_w)
+                let pe = math.Vec3.new(x1_w, he, z1_w)
+                let max_y = std.f32.max(std.f32.max(ha, hb), std.f32.max(hd, he))
+                let ref_above = math.Vec3.new(cap.base.x, max_y + 2.0f32, cap.base.z)
+                let h0 = capsule_triangle_hit_oriented(test_cap, ref_above, pa, pd, pb, 0u32)
+                if h0.hit && h0.penetration > best.penetration {
+                    best = TerrainContact3D {
+                        hit: true,
+                        normal: h0.normal,
+                        point: h0.point,
+                        penetration: h0.penetration,
+                        cell_x: cx,
+                        cell_z: cz,
+                    }
+                }
+                let h1 = capsule_triangle_hit_oriented(test_cap, ref_above, pb, pd, pe, 1u32)
+                if h1.hit && h1.penetration > best.penetration {
+                    best = TerrainContact3D {
+                        hit: true,
+                        normal: h1.normal,
+                        point: h1.point,
+                        penetration: h1.penetration,
+                        cell_x: cx,
+                        cell_z: cz,
+                    }
+                }
+            }
+        }
+    }
+    // Underground safety fallback if lower sphere center dropped below the heightfield surface.
+    let wx64 = cap.base.x.to_f64()
+    let wz64 = cap.base.z.to_f64()
+    if wx64 >= ox64 && wz64 >= oz64 && wx64 <= max_x_world && wz64 <= max_z_world {
+        let gx = std.f64.clamp((wx64 - ox64) / cs64, 0.0, (cols - 1u32).to_f64())
+        let gz = std.f64.clamp((wz64 - oz64) / cs64, 0.0, (rows - 1u32).to_f64())
+        let scx = if std.f64.floor(gx) >= (cols - 1u32).to_f64() { cols - 2u32 } else { std.f64.floor(gx).to_u32() }
+        let scz = if std.f64.floor(gz) >= (rows - 1u32).to_f64() { rows - 2u32 } else { std.f64.floor(gz).to_u32() }
+        let sa = scz.to_u64() * cu + scx.to_u64()
+        let sd = sa + cu
+        if sa + 1u64 < h_len && sd + 1u64 < h_len {
+            let fx = std.f64.clamp(gx - scx.to_f64(), 0.0, 1.0)
+            let fz = std.f64.clamp(gz - scz.to_f64(), 0.0, 1.0)
+            let ha = heights[sa].to_f64()
+            let hb = heights[sa + 1u64].to_f64()
+            let hd = heights[sd].to_f64()
+            let he = heights[sd + 1u64].to_f64()
+            let surf_y = oy.to_f64() + sample_cell_height_f64(ha, hb, hd, he, fx, fz)
+            if std.f64.is_finite(surf_y) && cap.base.y.to_f64() < surf_y + safe_skin.to_f64() {
+                let pen = (surf_y + safe_skin.to_f64() - cap.base.y.to_f64()).to_f32()
+                if std.f32.is_finite(pen) && pen > best.penetration {
+                    let n = sample_cell_normal_f64(ha, hb, hd, he, cs64, fx, fz)
+                    best = TerrainContact3D {
+                        hit: true,
+                        normal: n,
+                        point: math.Vec3.new(cap.base.x, surf_y.to_f32(), cap.base.z),
+                        penetration: pen,
+                        cell_x: scx,
+                        cell_z: scz,
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn TerrainField.collide_capsule(t: view TerrainField, cap: Capsule3D, skin: f32) -> TerrainContact3D {
+    if !t.is_valid() || !cap.base.is_finite() || !std.f32.is_finite(cap.radius) || cap.radius <= 0.0f32 {
+        return TerrainContact3D.MISS
+    }
+    let safe_skin = if std.f32.is_finite(skin) && skin > 0.0f32 { std.f32.clamp(skin, 0.0f32, 0.25f32) } else { 0.0f32 }
+    let b = t.bounds()
+    let cb = cap.aabb()
+    if cb.max.x + safe_skin < b.min.x || cb.min.x - safe_skin > b.max.x || cb.max.z + safe_skin < b.min.z || cb.min.z - safe_skin > b.max.z {
+        return TerrainContact3D.MISS
+    }
+    if cb.min.y - safe_skin > b.max.y {
+        return TerrainContact3D.MISS
+    }
+    terrain_collide_capsule_cells(t.heights, t.cols, t.rows, t.cell_size, t.origin, cap, safe_skin)
+}
+
+pub fn TerrainField.collide_sphere(t: view TerrainField, center: math.Vec3, radius: f32) -> TerrainContact3D {
+    if !center.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 {
+        return TerrainContact3D.MISS
+    }
+    let cap = Capsule3D.new(math.Vec3.new(center.x, center.y - radius, center.z), radius * 2.0f32, radius)
+    t.collide_capsule(cap, 0.0f32)
+}
+
+/// Configuration for deterministic zero-allocation instanced prop scatter over a `TerrainField`.
+pub struct PropScatterConfig {
+    pub seed: u64 = 1337u64
+    pub min_x: f32 = -12.0f32
+    pub max_x: f32 = 12.0f32
+    pub min_z: f32 = -12.0f32
+    pub max_z: f32 = 12.0f32
+    pub min_height: f32 = -100.0f32
+    pub max_height: f32 = 100.0f32
+    pub min_slope_cos: f32 = 0.65f32
+    pub min_spacing: f32 = 2.0f32
+    pub avoid_center: math.Vec2 = math.Vec2.ZERO
+    pub avoid_radius: f32 = 0.0f32
+    pub scale_min: f32 = 0.8f32
+    pub scale_max: f32 = 1.3f32
+    pub align_to_normal: f32 = 0.5f32
+    pub sink_y: f32 = 0.05f32
+    pub max_attempts: u32 = 512u32
+    pub tint_a: Rgba = Rgba { r: 210u8, g: 210u8, b: 210u8, a: 255u8 }
+    pub tint_b: Rgba = Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+}
+
+pub fn PropScatterConfig.default() -> PropScatterConfig {
+    PropScatterConfig {}
+}
+
+@overflow(wrap)
+priv fn scatter_xorshift64(state: u64) -> u64 {
+    let s = if state == 0u64 { 0x9E3779B97F4A7C15u64 } else { state }
+    s = s ^ (s << 13u64)
+    s = s ^ (s >> 7u64)
+    s = s ^ (s << 17u64)
+    s
+}
+
+priv fn scatter_unit_f32(state: u64) -> f32 {
+    ((state >> 40u64) & 0xFFFFFFu64).to_f32() / 16777216.0f32
+}
+
+priv fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let u = std.f32.clamp(t, 0.0f32, 1.0f32)
+    let r = (a.r.to_f32() + (b.r.to_f32() - a.r.to_f32()) * u + 0.5f32).to_u8()
+    let g = (a.g.to_f32() + (b.g.to_f32() - a.g.to_f32()) * u + 0.5f32).to_u8()
+    let bl = (a.b.to_f32() + (b.b.to_f32() - a.b.to_f32()) * u + 0.5f32).to_u8()
+    let al = (a.a.to_f32() + (b.a.to_f32() - a.a.to_f32()) * u + 0.5f32).to_u8()
+    Rgba.new(r, g, bl, al)
+}
+
+/// Generates deterministic, slope/altitude/spacing-filtered `Instance3D` transforms grounded on `terrain` (`100.0%` loop-proved).
+pub fn gen_prop_scatter(
+    terrain: view TerrainField,
+    config: view PropScatterConfig,
+    mut out: [Instance3D],
+) -> u32 {
+    let out_len = out.len()
+    if !terrain.is_valid() || out_len == 0u64 {
+        return 0u32
+    }
+    if !std.f32.is_finite(config.min_x) || !std.f32.is_finite(config.max_x) || !std.f32.is_finite(config.min_z) || !std.f32.is_finite(config.max_z) {
+        return 0u32
+    }
+    if config.max_x <= config.min_x || config.max_z <= config.min_z {
+        return 0u32
+    }
+    if !std.f32.is_finite(config.min_height) || !std.f32.is_finite(config.max_height) || config.max_height < config.min_height {
+        return 0u32
+    }
+    let min_sc = if std.f32.is_finite(config.scale_min) && config.scale_min > 0.01f32 { config.scale_min } else { 0.8f32 }
+    let max_sc = if std.f32.is_finite(config.scale_max) && config.scale_max >= min_sc { config.scale_max } else { min_sc }
+    let min_slope = if std.f32.is_finite(config.min_slope_cos) { std.f32.clamp(config.min_slope_cos, -1.0f32, 1.0f32) } else { 0.65f32 }
+    let spacing = if std.f32.is_finite(config.min_spacing) && config.min_spacing > 0.0f32 { config.min_spacing } else { 0.0f32 }
+    let spacing_sq = spacing * spacing
+    let avoid_r = if std.f32.is_finite(config.avoid_radius) && config.avoid_radius > 0.0f32 { config.avoid_radius } else { 0.0f32 }
+    let avoid_sq = avoid_r * avoid_r
+    let avoid_x = if std.f32.is_finite(config.avoid_center.x) { config.avoid_center.x } else { 0.0f32 }
+    let avoid_z = if std.f32.is_finite(config.avoid_center.y) { config.avoid_center.y } else { 0.0f32 }
+    let align = if std.f32.is_finite(config.align_to_normal) { std.f32.clamp(config.align_to_normal, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let sink = if std.f32.is_finite(config.sink_y) { config.sink_y } else { 0.0f32 }
+    let attempts = std.num.min(config.max_attempts, 65536u32)
+    let span_x = config.max_x - config.min_x
+    let span_z = config.max_z - config.min_z
+    let rng = if config.seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { config.seed }
+    let placed = 0u64
+    for _att in 0..attempts {
+        if placed >= out_len { break }
+        rng = scatter_xorshift64(rng)
+        let ux = scatter_unit_f32(rng)
+        rng = scatter_xorshift64(rng)
+        let uz = scatter_unit_f32(rng)
+        rng = scatter_xorshift64(rng)
+        let u_yaw = scatter_unit_f32(rng)
+        rng = scatter_xorshift64(rng)
+        let u_sc = scatter_unit_f32(rng)
+        rng = scatter_xorshift64(rng)
+        let u_tint = scatter_unit_f32(rng)
+
+        let wx = config.min_x + ux * span_x
+        let wz = config.min_z + uz * span_z
+        if !std.f32.is_finite(wx) || !std.f32.is_finite(wz) { continue }
+        if avoid_r > 0.0f32 {
+            let ax = wx - avoid_x
+            let az = wz - avoid_z
+            if ax * ax + az * az < avoid_sq { continue }
+        }
+        let .Some(hy) = terrain.sample_height(wx, wz) else { continue }
+        if hy < config.min_height || hy > config.max_height { continue }
+        if terrain.sample_slope_cos(wx, wz) < min_slope { continue }
+        if spacing > 0.0f32 {
+            let too_close = for j in 0..placed {
+                if j < out_len {
+                    let dx = wx - out[j].model_w[0]
+                    let dz = wz - out[j].model_w[2]
+                    if dx * dx + dz * dz < spacing_sq {
+                        break true
+                    }
+                }
+            } else {
+                false
+            }
+            if too_close { continue }
+        }
+        let n = terrain.sample_smooth_normal(wx, wz)
+        let yaw_q = math.Quat.from_rotation_y(u_yaw * 6.2831853f32)
+        let tilt_q = if align > 0.0f32 {
+            solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Y, n, math.Vec3.Z, 1.4f32 * align)
+        } else {
+            math.Quat.IDENTITY
+        }
+        let rot = tilt_q.mul(yaw_q).normalize_or_identity()
+        let sc = min_sc + (max_sc - min_sc) * u_sc
+        let py = hy - sink * sc
+        if !std.f32.is_finite(py) { continue }
+        let tf = math.Mat4.from_scale_rotation_translation(
+            math.Vec3.new(sc, sc, sc),
+            rot,
+            math.Vec3.new(wx, py, wz),
+        )
+        let tint = lerp_rgba(config.tint_a, config.tint_b, u_tint)
+        if placed < out_len {
+            out[placed] = Instance3D.from_transform(tf, tint)
+            placed = placed + 1u64
+        }
+    }
+    placed.to_u32()
+}
