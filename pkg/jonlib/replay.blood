@@ -262,28 +262,38 @@ pub fn InputReplay.from_bytes(bytes: [u8]) -> InputReplay fails { ReplayError } 
     InputReplay { version, seed, frames }
 }
 
+pub const REPLAY_FLAG_CLOSE: u8 = 1u8
+pub const REPLAY_FLAG_GP_CONNECTED: u8 = 2u8
+pub const REPLAY_FLAG_GP_POST_DZ: u8 = 4u8
+
 /// Captures per-frame snapshots from either an `InputState` or live `service Input`.
 pub struct InputRecorder {
     pub seed: u64
     pub frames: Vec<ReplayFrame>
+    pub dropped_frames: u64
 }
 
 pub fn InputRecorder.new(seed: u64) -> InputRecorder {
-    InputRecorder { seed, frames: [] }
+    InputRecorder { seed, frames: [], dropped_frames: 0u64 }
 }
 
 pub fn InputRecorder.record_frame(mut rec: InputRecorder, frame: ReplayFrame) {
     if rec.frames.len() < MAX_REPLAY_FRAMES.to_u64() {
         rec.frames.push(frame)
+    } else {
+        rec.dropped_frames = rec.dropped_frames + 1u64
     }
 }
 
 pub fn InputRecorder.record_state(mut rec: InputRecorder, state: view InputState, dt: f32) {
-    if rec.frames.len() >= MAX_REPLAY_FRAMES.to_u64() { return }
+    if rec.frames.len() >= MAX_REPLAY_FRAMES.to_u64() {
+        rec.dropped_frames = rec.dropped_frames + 1u64
+        return
+    }
     let frame = ReplayFrame.zero(if std.f32.is_finite(dt) && dt >= 0.0f32 { dt } else { 0.0f32 })
-    frame.mouse_x = state.mouse_pos.x
-    frame.mouse_y = state.mouse_pos.y
-    frame.wheel = state.mouse_wheel.y
+    frame.mouse_x = if state.mouse_pos.x.is_finite() { state.mouse_pos.x } else { 0.0f32 }
+    frame.mouse_y = if state.mouse_pos.y.is_finite() { state.mouse_pos.y } else { 0.0f32 }
+    frame.wheel = if state.mouse_wheel.y.is_finite() { state.mouse_wheel.y } else { 0.0f32 }
     for ki in 0..KEY_COUNT {
         if state.curr_keys[ki] {
             let word = ki / 32u64
@@ -297,27 +307,34 @@ pub fn InputRecorder.record_state(mut rec: InputRecorder, state: view InputState
         }
     }
     if state.close_requested {
-        frame.flags = frame.flags | 1u8
+        frame.flags = frame.flags | REPLAY_FLAG_CLOSE
     }
     if state.gamepads.len() > 0u64 && state.gamepads[0u64].connected {
+        frame.flags = frame.flags | REPLAY_FLAG_GP_CONNECTED
         for bi in 0..GAMEPAD_BUTTON_COUNT {
             if state.gamepads[0u64].curr_buttons[bi] {
                 frame.gp_buttons = frame.gp_buttons | (1u16 << bi.to_u16())
             }
         }
-        frame.gp_axis_x = state.gamepads[0u64].axes[0u64]
-        frame.gp_axis_y = state.gamepads[0u64].axes[1u64]
+        let ax = state.gamepads[0u64].axes[0u64]
+        let ay = state.gamepads[0u64].axes[1u64]
+        frame.gp_axis_x = if ax.is_finite() { std.f32.clamp(ax, -1.0f32, 1.0f32) } else { 0.0f32 }
+        frame.gp_axis_y = if ay.is_finite() { std.f32.clamp(ay, -1.0f32, 1.0f32) } else { 0.0f32 }
     }
     rec.frames.push(frame)
 }
 
 pub fn InputRecorder.record_current(mut rec: InputRecorder, dt: f32) needs { Input } {
-    if rec.frames.len() >= MAX_REPLAY_FRAMES.to_u64() { return }
+    if rec.frames.len() >= MAX_REPLAY_FRAMES.to_u64() {
+        rec.dropped_frames = rec.dropped_frames + 1u64
+        return
+    }
     let frame = ReplayFrame.zero(if std.f32.is_finite(dt) && dt >= 0.0f32 { dt } else { 0.0f32 })
     let mp = Input.mouse_position()
-    frame.mouse_x = mp.x
-    frame.mouse_y = mp.y
-    frame.wheel = Input.mouse_wheel_move().y
+    let wy = Input.mouse_wheel_move().y
+    frame.mouse_x = if mp.x.is_finite() { mp.x } else { 0.0f32 }
+    frame.mouse_y = if mp.y.is_finite() { mp.y } else { 0.0f32 }
+    frame.wheel = if wy.is_finite() { wy } else { 0.0f32 }
     for ki in 0..KEY_COUNT {
         if replay_key_from_index(ki) is .Some(k) {
             if Input.is_key_down(k) { frame.press_key(k) }
@@ -329,16 +346,19 @@ pub fn InputRecorder.record_current(mut rec: InputRecorder, dt: f32) needs { Inp
         }
     }
     if Input.window_should_close() {
-        frame.flags = frame.flags | 1u8
+        frame.flags = frame.flags | REPLAY_FLAG_CLOSE
     }
     if Input.is_gamepad_available(0u32) {
+        frame.flags = frame.flags | REPLAY_FLAG_GP_CONNECTED | REPLAY_FLAG_GP_POST_DZ
         for bi in 0..GAMEPAD_BUTTON_COUNT {
             if replay_gp_from_index(bi) is .Some(gb) {
                 if Input.is_gamepad_button_down(0u32, gb) { frame.press_gamepad(gb) }
             }
         }
-        frame.gp_axis_x = Input.get_gamepad_axis_movement(0u32, .LeftX)
-        frame.gp_axis_y = Input.get_gamepad_axis_movement(0u32, .LeftY)
+        let ax = Input.get_gamepad_axis_movement(0u32, .LeftX)
+        let ay = Input.get_gamepad_axis_movement(0u32, .LeftY)
+        frame.gp_axis_x = if ax.is_finite() { std.f32.clamp(ax, -1.0f32, 1.0f32) } else { 0.0f32 }
+        frame.gp_axis_y = if ay.is_finite() { std.f32.clamp(ay, -1.0f32, 1.0f32) } else { 0.0f32 }
     }
     rec.frames.push(frame)
 }
@@ -372,9 +392,19 @@ priv fn ReplayState.new(move replay: InputReplay) -> ReplayState {
 }
 
 priv fn ReplayState.advance(mut st: ReplayState) -> bool {
-    if st.cursor >= st.replay.frames.len() { return false }
+    if st.cursor >= st.replay.frames.len() {
+        st.input.begin_frame()
+        return false
+    }
+    let is_first = st.cursor == 0u64
     let f = st.replay.frames[st.cursor]
     st.cursor += 1u64
+    let had_prev_gp_btn = false
+    if st.input.gamepads.len() > 0u64 {
+        for bi in 0..GAMEPAD_BUTTON_COUNT {
+            if st.input.gamepads[0u64].curr_buttons[bi] { had_prev_gp_btn = true }
+        }
+    }
     st.input.begin_frame()
     for ki in 0..KEY_COUNT {
         let word = ki / 32u64
@@ -384,22 +414,37 @@ priv fn ReplayState.advance(mut st: ReplayState) -> bool {
     for mi in 0..MOUSE_BUTTON_COUNT {
         st.input.curr_mouse[mi] = (f.mouse_buttons & (1u8 << mi.to_u8())) != 0u8
     }
-    st.input.set_mouse_position(math.Vec2.new(f.mouse_x, f.mouse_y))
-    st.input.add_mouse_wheel(math.Vec2.new(0.0f32, f.wheel))
-    st.input.request_close((f.flags & 1u8) != 0u8)
-    let gp_active = f.gp_buttons != 0u16 || f.gp_axis_x != 0.0f32 || f.gp_axis_y != 0.0f32
+    let mx = if std.f32.is_finite(f.mouse_x) { f.mouse_x } else { 0.0f32 }
+    let my = if std.f32.is_finite(f.mouse_y) { f.mouse_y } else { 0.0f32 }
+    let mw = if std.f32.is_finite(f.wheel) { f.wheel } else { 0.0f32 }
+    st.input.set_mouse_position(math.Vec2.new(mx, my))
+    if is_first {
+        st.input.mouse_prev = st.input.mouse_pos
+    }
+    st.input.add_mouse_wheel(math.Vec2.new(0.0f32, mw))
+    st.input.request_close((f.flags & REPLAY_FLAG_CLOSE) != 0u8)
+    let ax = if std.f32.is_finite(f.gp_axis_x) { std.f32.clamp(f.gp_axis_x, -1.0f32, 1.0f32) } else { 0.0f32 }
+    let ay = if std.f32.is_finite(f.gp_axis_y) { std.f32.clamp(f.gp_axis_y, -1.0f32, 1.0f32) } else { 0.0f32 }
+    let gp_active = f.gp_buttons != 0u16 || ax != 0.0f32 || ay != 0.0f32
+    let gp_connected = ((f.flags & REPLAY_FLAG_GP_CONNECTED) != 0u8) || gp_active || had_prev_gp_btn
+    if (f.flags & REPLAY_FLAG_GP_POST_DZ) != 0u8 {
+        st.input.gamepad_deadzone = 0.0f32
+    } else {
+        st.input.gamepad_deadzone = 0.1f32
+    }
     if st.input.gamepads.len() > 0u64 {
-        st.input.gamepads[0u64].connected = gp_active
-        if gp_active {
+        st.input.gamepads[0u64].connected = gp_connected
+        if gp_connected {
             st.input.gamepads[0u64].name = "ReplayPad"
         }
         for bi in 0..GAMEPAD_BUTTON_COUNT {
             st.input.gamepads[0u64].curr_buttons[bi] = (f.gp_buttons & (1u16 << bi.to_u16())) != 0u16
         }
-        st.input.gamepads[0u64].axes[0u64] = f.gp_axis_x
-        st.input.gamepads[0u64].axes[1u64] = f.gp_axis_y
+        st.input.gamepads[0u64].axes[0u64] = ax
+        st.input.gamepads[0u64].axes[1u64] = ay
     }
-    st.clock.step(f.dt)
+    let dt = if std.f32.is_finite(f.dt) && f.dt >= 0.0f32 { f.dt } else { 0.0f32 }
+    st.clock.step(dt)
     true
 }
 

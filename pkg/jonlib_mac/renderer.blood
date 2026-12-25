@@ -308,9 +308,11 @@ priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
 
 pub fn MacContext.load_shader_wgsl(mut ctx: MacContext, id: str, source: str) -> jonlib.ShaderId needs { MacSys } fails { jonlib.ShaderError } {
     let sid = ctx.shaders.load_wgsl(id, source)?
-    let .Some(msl) = ctx.shaders.msl_source(sid) else {
-        let _ = ctx.shaders.remove(sid)
-        fail jonlib.ShaderError.CompileFailed { message: "missing emitted MSL source" }
+    let msl = try { ctx.shaders.emit_msl_source(sid)? } catch {
+        err => {
+            let _ = ctx.shaders.remove(sid)
+            fail err
+        }
     }
     let msl_bytes = str_to_bytes_vec(msl)
     let packed = MacSys.shader_create(ctx.handle, msl_bytes)

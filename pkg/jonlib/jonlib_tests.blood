@@ -3144,7 +3144,7 @@ test "M19 ui.blood widgets, focus, slider capture, textbox editing, and scroll c
         )
         scroll_y = ui_begin_scroll(mut ui, 30u32, r_scr, 140.0f32, scroll_y)
         ui_label(ui, Rect { x: 114, y: 24, w: 32, h: 12 }, "ROW")
-        ui_end_scroll()
+        ui_end_scroll(mut ui)
         assert approx_eq(scroll_y, 80.0f32, 0.001f32)
         ui.end_frame()
 
@@ -3280,7 +3280,7 @@ test "property: ui.blood widgets never trap and stay clamped" (seed: u64, mut ra
         let out_i = ui_stepper_i32(mut ui, 3u32, Rect { x: 4, y: 32, w: 50, h: 12 }, "I", step_v, 0, 10)
         assert out_i >= 0 && out_i <= 10
         let out_sc = ui_begin_scroll(mut ui, 4u32, Rect { x: 4, y: 46, w: 50, h: 14 }, 80.0f32, sy)
-        ui_end_scroll()
+        ui_end_scroll(mut ui)
         assert out_sc >= 0.0f32 && out_sc <= 66.0f32
         ui.end_frame()
         0u8
@@ -3322,4 +3322,260 @@ test "property: GridAStar paths stay contiguous, unblocked, and optimal on open 
         assert dx + dy == 1
         assert !map.is_solid(path[i].x, path[i].y)
     }
+}
+
+test "M20A tilemap swept collision, large coords, thin rects, NaN safety, and atlas bounds" {
+    let map = TileMap2D.new(16u32, 16u32, 8u32, 8u32)
+    map.set_tile(1, 1, 1u16)
+    map.set_tile(2, 1, 99u16)
+    assert map.get_tile(1, 1) == 1u16
+    assert map.get_tile(-1, 0) == 0u16
+    map.set_solid(5, 3, true)
+    assert map.is_solid_world(math.Vec2.new(42.0f32, 26.0f32))
+    assert !map.is_solid_world(math.Vec2.new(10.0f32, 10.0f32))
+
+    // Zero tunneling on multi-tile +X step across 1-tile wall at x=5 ([40, 48)).
+    let r_tun = map.move_and_slide(RectF.new(24.0f32, 24.0f32, 8.0f32, 8.0f32), math.Vec2.new(30.0f32, 0.0f32))
+    assert r_tun.hit_x && approx_eq(r_tun.rect.x, 32.0f32, 0.001f32)
+
+    // Zero wall embedding on multi-tile wall (x=1, x=2 solid -> [8, 24)).
+    map.set_solid(1, 8, true)
+    map.set_solid(2, 8, true)
+    let r_emb = map.move_and_slide(RectF.new(0.0f32, 64.0f32, 8.0f32, 8.0f32), math.Vec2.new(10.0f32, 0.0f32))
+    assert r_emb.hit_x && approx_eq(r_emb.rect.x, 0.0f32, 0.001f32)
+
+    // -X, +Y, -Y directions against solid tile (5, 3).
+    let r_nx = map.move_and_slide(RectF.new(56.0f32, 24.0f32, 8.0f32, 8.0f32), math.Vec2.new(-30.0f32, 0.0f32))
+    assert r_nx.hit_x && approx_eq(r_nx.rect.x, 48.0f32, 0.001f32)
+    let r_py = map.move_and_slide(RectF.new(40.0f32, 8.0f32, 8.0f32, 8.0f32), math.Vec2.new(0.0f32, 30.0f32))
+    assert r_py.hit_y && approx_eq(r_py.rect.y, 16.0f32, 0.001f32)
+    let r_ny = map.move_and_slide(RectF.new(40.0f32, 48.0f32, 8.0f32, 8.0f32), math.Vec2.new(0.0f32, -30.0f32))
+    assert r_ny.hit_y && approx_eq(r_ny.rect.y, 32.0f32, 0.001f32)
+
+    // Huge finite coords and NaN must never trap.
+    let nan_v = 0.0f32 / 0.0f32
+    let r_nan = map.move_and_slide(RectF.new(nan_v, 0.0f32, 8.0f32, 8.0f32), math.Vec2.new(1.0f32, 1.0f32))
+    assert r_nan.hit_x && r_nan.hit_y && r_nan.rect.x == 0.0f32
+    let r_big = map.move_and_slide(RectF.new(1e20f32, 1e20f32, 8.0f32, 8.0f32), math.Vec2.new(1.0f32, 1.0f32))
+    assert r_big.hit_x && r_big.hit_y
+
+    // Large-coordinate seam stability (> 32768px).
+    let big_map = TileMap2D.new(2100u32, 4u32, 16u32, 16u32)
+    big_map.set_solid(2050, 1, true)
+    let seam = big_map.move_and_slide(RectF.new(32784.0f32, 0.0f32, 16.0f32, 16.0f32), math.Vec2.new(16.0f32, 0.0f32))
+    assert !seam.hit_x && approx_eq(seam.rect.x, 32800.0f32, 0.01f32)
+
+    // Draw guards: empty view_rect, TextureId.NONE, and OOB tid=99.
+    let atlas = gen_image_checked(16u32, 8u32, 2u32, 1u32, SKYBLUE, GOLD)
+    let counts = provide { jonlib.Headless.Software(64u32, 64u32) } {
+        let tid = load_texture_from_image(atlas)
+        let d_empty = map.draw(tid, 2u32, math.Vec2.ZERO, RectF.new(4.0f32, 4.0f32, 0.0f32, 0.0f32), WHITE)
+        let d_none = map.draw(TextureId.NONE, 2u32, math.Vec2.ZERO, RectF.new(0.0f32, 0.0f32, 64.0f32, 64.0f32), WHITE)
+        let d_valid = map.draw(tid, 2u32, math.Vec2.ZERO, RectF.new(0.0f32, 0.0f32, 64.0f32, 64.0f32), WHITE)
+        let _ = unload_texture(tid)
+        (d_empty, d_none, d_valid)
+    }
+    assert counts.0 == 0u32 && counts.1 == 0u32 && counts.2 == 1u32
+
+    // Indexed A* edge cases: start==goal, mismatch, diagonal random walls.
+    let solver = GridAStar.new(16u32, 16u32)
+    let path: Vec<GridCell> = Vec.with_capacity(256u64)
+    assert solver.find_path(map, GridCell.new(3, 3), GridCell.new(3, 3), .Diagonal, mut path) && path.len() == 1u64
+    let wrong_solver = GridAStar.new(8u32, 8u32)
+    assert !wrong_solver.find_path(map, GridCell.new(0, 0), GridCell.new(1, 1), .Cardinal, mut path)
+}
+
+test "M20A bvh scale-invariant transformed raycast, query_aabb completeness, and NaN guard" {
+    let tiny_tri_mesh = Mesh3D {
+        vertices: [
+            Vertex3D.new(math.Vec3.new(-0.001f32, -0.001f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(0.001f32, -0.001f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(0.0f32, 0.001f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32],
+    }
+    let tbvh = Bvh3D.build_mesh(tiny_tri_mesh)
+    let xf_big = math.Mat4.from_scale(math.Vec3.splat(1000.0f32))
+    let wray = math.Ray.new(math.Vec3.new(0.0f32, 0.0f32, 5.0f32), math.Vec3.NEG_Z)
+    let thit = tbvh.raycast_transformed(wray, xf_big, 20.0f32)
+    assert thit.hit && approx_eq(thit.distance, 5.0f32, 0.01f32)
+    assert !tbvh.raycast_transformed(wray, xf_big, 4.0f32).hit
+    assert !tbvh.raycast_transformed(wray, math.Mat4.from_scale(math.Vec3.ZERO), 20.0f32).hit
+
+    // Extreme ray origin must not produce NaN phantom hit.
+    let nan_mesh = Mesh3D {
+        vertices: [
+            Vertex3D.new(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(1.0f32, 2.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(0.0f32, 1.0f32, 1.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32],
+    }
+    let nbvh = Bvh3D.build_mesh(nan_mesh)
+    assert !nbvh.raycast(math.Ray.new(math.Vec3.new(1.5e38f32, 3.0e38f32, 0.05f32), math.Vec3.new(2.0f32, 5.0f32, 0.0f32)), 100.0f32).hit
+
+    // query_aabb completeness vs brute-force triangle bounds.
+    let torus = gen_mesh_torus(1.0f32, 0.35f32, 12u32, 8u32, WHITE)
+    let bvht = Bvh3D.build_mesh(torus)
+    let q = math.Aabb.new(math.Vec3.new(0.4f32, -0.4f32, -0.4f32), math.Vec3.new(1.5f32, 0.4f32, 0.4f32))
+    let cands: Vec<u32> = []
+    let _ = bvht.query_aabb(q, mut cands)
+    let tri_n = torus.indices.len() / 3u64
+    for t in 0..tri_n {
+        let p0 = torus.vertices[torus.indices[t * 3u64].to_u64()].pos
+        let p1 = torus.vertices[torus.indices[t * 3u64 + 1u64].to_u64()].pos
+        let p2 = torus.vertices[torus.indices[t * 3u64 + 2u64].to_u64()].pos
+        let tb = math.Aabb.new(math.Vec3.min(p0, math.Vec3.min(p1, p2)), math.Vec3.max(p0, math.Vec3.max(p1, p2)))
+        if tb.intersects(q) {
+            let found = false
+            for j in 0..cands.len() {
+                if cands[j].to_u64() == t { found = true }
+            }
+            assert found
+        }
+    }
+}
+
+test "M20A top-down billboard singularity, particle NaN/drag safety, and ui begin_frame/nested scroll" {
+    // Top-down camera looking straight down -Y must still render non-black 3D billboard particles.
+    let e3 = ParticleEmitter3D.with_capacity(8u64, 7u64, Emitter3DConfig.default())
+    let _ = e3.emit_burst(4u32)
+    let top_img = provide { jonlib.Headless.Software(64u32, 64u32) } {
+        clear_background(BLACK)
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 6.0f32, 0.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32 }
+        begin_mode_3d(cam)
+        e3.draw_billboards(cam, TextureId.NONE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let lit_px = false
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let px = image_get_pixel(top_img, x, y)
+            if px.r > 10u8 || px.g > 10u8 || px.b > 10u8 { lit_px = true }
+        }
+    }
+    assert lit_px
+
+    // Negative drag and Inf size_start must stay finite / get culled cleanly.
+    let bad_cfg = Emitter2DConfig.default()
+    bad_cfg.drag = -1.0e38f32
+    bad_cfg.size_start = 1.0f32 / 0.0f32
+    let e2_bad = ParticleEmitter2D.with_capacity(4u64, 11u64, bad_cfg)
+    let _ = e2_bad.emit_burst(4u32)
+    e2_bad.update(0.016f32)
+    for i in 0..e2_bad.active_count() {
+        assert e2_bad.particles[i].pos.is_finite() && e2_bad.particles[i].vel.is_finite()
+        assert std.f32.is_finite(e2_bad.particles[i].size_start)
+    }
+
+    // UiContext.begin_frame via Input.Test, id=0 guard, stepper collision-free IDs, nested scroll clip, and UTF-8 backspace.
+    provide { jonlib.Headless.Software(128u32, 96u32), jonlib.Input.Test } {
+        let ui = UiContext.new(UiStyle.light())
+        jonlib.Input.Test.begin_frame()
+        jonlib.Input.Test.set_mouse_position(math.Vec2.new(20.0f32, 20.0f32))
+        jonlib.Input.Test.set_mouse_button(.Left, true)
+        ui.begin_frame()
+        // id == 0 must never activate or fire clicks.
+        assert !ui_button(mut ui, 0u32, Rect { x: 0, y: 0, w: 60, h: 40 }, "Z")
+        assert ui.active_id == 0u32
+        // Nested scroll clips hit-testing to intersection of outer [10,10,50,50] and inner [30,30,50,50] -> [30,30,30,30].
+        let _ = ui_begin_scroll(mut ui, 1u32, Rect { x: 10, y: 10, w: 50, h: 50 }, 100.0f32, 0.0f32)
+        let _ = ui_begin_scroll(mut ui, 2u32, Rect { x: 30, y: 30, w: 50, h: 50 }, 100.0f32, 0.0f32)
+        assert !ui_button(mut ui, 3u32, Rect { x: 15, y: 15, w: 12, h: 12 }, "X")
+        assert ui.hot_id != 3u32
+        ui_end_scroll(mut ui)
+        ui_end_scroll(mut ui)
+        // Stepper id=1 (sub 1,2) must not collide with sibling button id=3.
+        let sv = ui_stepper_i32(mut ui, 1u32, Rect { x: 0, y: 0, w: 60, h: 16 }, "N", 2, 0, 5)
+        assert sv == 2
+        assert !ui_button(mut ui, 3u32, Rect { x: 64, y: 0, w: 30, h: 16 }, "B")
+        ui.end_frame()
+
+        // UTF-8 multi-byte backspace + Escape blur + non-finite huge bounds.
+        let txt = "aé"
+        ui.begin_frame_raw(UiRawInput { mouse: math.Vec2.new(10.0f32, 46.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false }, [])
+        let _ = ui_textbox(mut ui, 40u32, Rect { x: 0, y: 40, w: 80, h: 14 }, mut txt, 8u64)
+        ui.end_frame()
+        ui.begin_frame_raw(UiRawInput { mouse: math.Vec2.new(10.0f32, 46.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false, key_backspace: true, key_enter: false, key_escape: false }, [])
+        let _ = ui_textbox(mut ui, 40u32, Rect { x: 0, y: 40, w: 80, h: 14 }, mut txt, 8u64)
+        assert txt == "a"
+        ui.end_frame()
+        let _ = ui_button(mut ui, 50u32, Rect { x: 2147483640, y: 2147483640, w: 100, h: 100 }, "H")
+    }
+}
+
+test "M20A tween L-stable spring/PingPong, replay gamepad release/EOF/single-DZ, and lazy shader diagnostics" {
+    // High-damping spring (k=100, c=200, dt=0.05) stays unconditionally stable with implicit Euler.
+    let sp = SpringF32.new(0.0f32, 100.0f32, 200.0f32)
+    sp.target = 10.0f32
+    for _i in 0..40u64 {
+        let v = sp.step(0.05f32)
+        assert v.is_finite() && sp.velocity.is_finite() && v >= -0.01f32 && v <= 10.01f32
+    }
+    assert sp.value > 5.0f32
+
+    // Large dt PingPong preserves exact phase and direction.
+    let pp = TweenF32.new(0.0f32, 1.0f32, 1.0f32, .Linear, .PingPong)
+    assert approx_eq(pp.step(20.25f32), 0.25f32, 0.001f32)
+    assert pp.forward
+    let pp2 = TweenF32.new(0.0f32, 1.0f32, 1.0f32, .Linear, .PingPong)
+    assert approx_eq(pp2.step(17.5f32), 0.5f32, 0.001f32)
+    assert !pp2.forward
+
+    // TweenRgba clamps BackIn/ElasticOut overshoot safely.
+    let tw_c = TweenRgba.new(BLACK, WHITE, 1.0f32, .BackIn, .Once)
+    let _ = tw_c.step(0.35f32)
+    assert tw_c.value().a == 255u8
+
+    // Gamepad release + single-deadzone + EOF sticky clear + Frame-0 mouse_delta == 0.
+    let rec = InputRecorder.new(7u64)
+    let s0 = InputState.new()
+    s0.set_mouse_position(math.Vec2.new(120.0f32, 80.0f32))
+    s0.set_gamepad_connected(0u32, true, "Pad")
+    s0.set_gamepad_button(0u32, .FaceDown, true)
+    rec.record_state(s0, 0.016f32)
+    let s1 = InputState.new()
+    s1.set_mouse_position(math.Vec2.new(125.0f32, 80.0f32))
+    s1.set_gamepad_connected(0u32, true, "Pad")
+    rec.record_state(s1, 0.016f32)
+    let rep = rec.finish()
+    provide { jonlib.Headless.Replay(rep) } {
+        assert jonlib.Headless.Replay.advance_frame()
+        assert approx_eq(get_mouse_delta().x, 0.0f32, 0.001f32)
+        assert is_gamepad_button_pressed(0u32, .FaceDown)
+        assert jonlib.Headless.Replay.advance_frame()
+        assert is_gamepad_available(0u32)
+        assert is_gamepad_button_released(0u32, .FaceDown)
+        // EOF clears sticky release/delta states.
+        assert !jonlib.Headless.Replay.advance_frame()
+        assert !is_gamepad_button_released(0u32, .FaceDown)
+        assert approx_eq(get_mouse_delta().x, 0.0f32, 0.001f32)
+    }
+
+    // Empty replay round-trip + trailing bytes rejection.
+    let empty_raw = InputRecorder.new(1u64).finish().to_bytes()
+    assert InputReplay.from_bytes(empty_raw)?.frames.len() == 0u64
+    let trailing = empty_raw.clone()
+    trailing.push(0u8)
+    assert (try { let _ = InputReplay.from_bytes(trailing)?; false } catch {
+        ReplayError.Truncated | ReplayError.InvalidHeader | ReplayError.UnsupportedVersion | ReplayError.CorruptFrame | ReplayError.FrameLimitExceeded => true,
+    })
+
+    // Lazy shader diagnostics propagate real type-check error instead of "missing emitted MSL source",
+    // and set_param_value rejects mismatched scalar kinds.
+    let sm = ShaderSlotMap.new()
+    let bad_wgsl = "fn shade(uv: vec2f, px: vec2f) -> vec4f { return vec4f(uv.x, uv.y, 0.0); }"
+    let bad_id = sm.load_wgsl("bad_vec3", bad_wgsl)?
+    let got_real_err = try {
+        let _ = sm.emit_msl_source(bad_id)?
+        false
+    } catch {
+        ShaderError.CompileFailed { message } => !message.contains("missing emitted") && message.len() > 0u64,
+        ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => false,
+    }
+    assert got_real_err
+    let int_wgsl = "struct Params {\n  count: u32,\n}\nfn shade(uv: vec2f, px: vec2f) -> vec4f { let k = f32(params.count) * 0.0; return vec4f(uv.x + k, uv.y, 0.5, 1.0); }"
+    let int_id = sm.load_wgsl("int_param", int_wgsl)?
+    assert !sm.set_f32(int_id, "count", 1.0f32)
 }

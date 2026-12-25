@@ -18,7 +18,7 @@ pub enum GridMove {
     Diagonal,
 }
 
-/// Result of axis-separated AABB movement against solid tilemap cells.
+/// Result of axis-separated swept AABB movement against solid tilemap cells.
 @derive(Copy, Eq)
 pub struct SlideResult {
     pub rect: RectF
@@ -80,12 +80,13 @@ pub fn TileMap2D.set_solid(mut map: TileMap2D, x: i32, y: i32, is_blocked: bool)
 
 pub fn TileMap2D.is_solid_world(map: view TileMap2D, pos: math.Vec2) -> bool {
     if !pos.x.is_finite() || !pos.y.is_finite() { return true }
-    let tx = std.f32.floor(pos.x / map.tile_w.to_f32()).to_i32()
-    let ty = std.f32.floor(pos.y / map.tile_h.to_f32()).to_i32()
-    map.is_solid(tx, ty)
+    let tx = std.f64.floor(pos.x.to_f64() / map.tile_w.to_f64()).to_i64()
+    let ty = std.f64.floor(pos.y.to_f64() / map.tile_h.to_f64()).to_i64()
+    if tx < 0i64 || ty < 0i64 || tx >= map.width.to_i64() || ty >= map.height.to_i64() { return true }
+    map.solid[ty.to_u64() * map.width.to_u64() + tx.to_u64()] != 0u8
 }
 
-/// Draws only tiles intersecting `view_rect`, returning the number of non-empty tiles emitted.
+/// Draws only tiles intersecting `view_rect` and inside `atlas` bounds, returning non-empty tiles emitted.
 /// Tile IDs are 1-based into `atlas` (`0u16` is skipped as empty).
 pub fn TileMap2D.draw(
     map: view TileMap2D,
@@ -95,13 +96,18 @@ pub fn TileMap2D.draw(
     view_rect: RectF,
     tint: Rgba,
 ) -> u32 needs { Draw } {
+    if atlas.is_none() || atlas.width < map.tile_w || atlas.height < map.tile_h { return 0u32 }
     if map.width == 0u32 || map.height == 0u32 || atlas_cols == 0u32 { return 0u32 }
+    if !origin.x.is_finite() || !origin.y.is_finite() { return 0u32 }
+    if !view_rect.x.is_finite() || !view_rect.y.is_finite() || !view_rect.w.is_finite() || !view_rect.h.is_finite() { return 0u32 }
+    if view_rect.w <= 0.0f32 || view_rect.h <= 0.0f32 { return 0u32 }
+
     let tw = map.tile_w.to_f32()
     let th = map.tile_h.to_f32()
     let vx0 = view_rect.x - origin.x
     let vy0 = view_rect.y - origin.y
-    let vx1 = vx0 + std.num.max(view_rect.w, 0.0f32)
-    let vy1 = vy0 + std.num.max(view_rect.h, 0.0f32)
+    let vx1 = vx0 + view_rect.w
+    let vy1 = vy0 + view_rect.h
     if !vx0.is_finite() || !vy0.is_finite() || !vx1.is_finite() || !vy1.is_finite() { return 0u32 }
 
     let x0 = std.num.max(0, std.f32.floor(vx0 / tw).to_i32())
@@ -110,17 +116,19 @@ pub fn TileMap2D.draw(
     let y1 = std.num.min(map.height.to_i32(), std.f32.ceil(vy1 / th).to_i32())
     if x1 <= x0 || y1 <= y0 { return 0u32 }
 
+    let max_cols = atlas.width / map.tile_w
+    let max_rows = atlas.height / map.tile_h
     let drawn: u32 = 0u32
-    let cols = atlas_cols
     for ty in y0..y1 {
         let wy = origin.y + ty.to_f32() * th
         for tx in x0..x1 {
             let tid = map.tiles[cell_index(map.width, tx, ty)]
             if tid == 0u16 { continue }
             let idx = tid.to_u32() - 1u32
-            let sx = (idx % cols).to_f32() * tw
-            let sy = (idx / cols).to_f32() * th
-            let src = RectF.new(sx, sy, tw, th)
+            let col = idx % atlas_cols
+            let row = idx / atlas_cols
+            if col >= max_cols || row >= max_rows { continue }
+            let src = RectF.new(col.to_f32() * tw, row.to_f32() * th, tw, th)
             let dst = RectF.new(origin.x + tx.to_f32() * tw, wy, tw, th)
             draw_texture_pro(atlas, src, dst, math.Vec2.ZERO, 0.0f32, tint)
             drawn = drawn + 1u32
@@ -129,93 +137,196 @@ pub fn TileMap2D.draw(
     drawn
 }
 
-priv fn rect_hits_solid(map: view TileMap2D, r: RectF) -> bool {
-    if r.w <= 0.0f32 || r.h <= 0.0f32 { return false }
-    let tw = map.tile_w.to_f32()
-    let th = map.tile_h.to_f32()
-    let eps = 0.001f32
-    let x0 = std.f32.floor(r.x / tw).to_i32()
-    let y0 = std.f32.floor(r.y / th).to_i32()
-    let x1 = std.f32.floor((r.x + r.w - eps) / tw).to_i32()
-    let y1 = std.f32.floor((r.y + r.h - eps) / th).to_i32()
-    for ty in y0..(y1 + 1) {
-        for tx in x0..(x1 + 1) {
-            if map.is_solid(tx, ty) { return true }
-        }
+priv fn cell_solid_i64(map: view TileMap2D, tx: i64, ty: i64) -> bool {
+    if tx < 0i64 || ty < 0i64 || tx >= map.width.to_i64() || ty >= map.height.to_i64() { return true }
+    map.solid[ty.to_u64() * map.width.to_u64() + tx.to_u64()] != 0u8
+}
+
+priv fn col_hits_solid(map: view TileMap2D, tx: i64, y0: i64, y1: i64) -> bool {
+    let ty = y0
+    while ty <= y1 {
+        if cell_solid_i64(map, tx, ty) { return true }
+        ty = ty + 1i64
     }
     false
 }
 
-/// Axis-separated X-then-Y AABB movement resolved cleanly against solid tilemap cells.
+priv fn row_hits_solid(map: view TileMap2D, ty: i64, x0: i64, x1: i64) -> bool {
+    let tx = x0
+    while tx <= x1 {
+        if cell_solid_i64(map, tx, ty) { return true }
+        tx = tx + 1i64
+    }
+    false
+}
+
+/// Half-open `[min, max)` solid overlap check in `f64`/`i64` (zero `f32` seam sticking or `i32` overflow).
+priv fn rect_hits_solid(map: view TileMap2D, r: RectF) -> bool {
+    if r.w <= 0.0f32 || r.h <= 0.0f32 { return false }
+    if !r.x.is_finite() || !r.y.is_finite() || !r.w.is_finite() || !r.h.is_finite() { return true }
+    let tw = map.tile_w.to_f64()
+    let th = map.tile_h.to_f64()
+    let rx0 = r.x.to_f64()
+    let ry0 = r.y.to_f64()
+    let rx1 = rx0 + r.w.to_f64()
+    let ry1 = ry0 + r.h.to_f64()
+    if rx0 < 0.0 || ry0 < 0.0 || rx1 > map.width.to_f64() * tw || ry1 > map.height.to_f64() * th {
+        return true
+    }
+    let x0 = std.f64.floor(rx0 / tw).to_i64()
+    let y0 = std.f64.floor(ry0 / th).to_i64()
+    let x1 = std.num.max(x0, std.f64.ceil(rx1 / tw).to_i64() - 1i64)
+    let y1 = std.num.max(y0, std.f64.ceil(ry1 / th).to_i64() - 1i64)
+    let ty = y0
+    while ty <= y1 {
+        if row_hits_solid(map, ty, x0, x1) { return true }
+        ty = ty + 1i64
+    }
+    false
+}
+
+/// Axis-separated swept X-then-Y AABB movement resolved cleanly against the nearest solid tile face.
+/// Guarantees zero tunneling across thin walls and zero wall embedding for large or fractional deltas.
 pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: math.Vec2) -> SlideResult {
+    if !box_rect.x.is_finite() || !box_rect.y.is_finite() || !box_rect.w.is_finite() || !box_rect.h.is_finite() {
+        return SlideResult { rect: RectF.new(0.0f32, 0.0f32, 0.0f32, 0.0f32), hit_x: true, hit_y: true }
+    }
     let dx = if delta.x.is_finite() { std.f32.clamp(delta.x, -4096.0f32, 4096.0f32) } else { 0.0f32 }
     let dy = if delta.y.is_finite() { std.f32.clamp(delta.y, -4096.0f32, 4096.0f32) } else { 0.0f32 }
-    let tw = map.tile_w.to_f32()
-    let th = map.tile_h.to_f32()
-    let rx = box_rect.x
-    let ry = box_rect.y
     let rw = std.num.max(box_rect.w, 0.0f32)
     let rh = std.num.max(box_rect.h, 0.0f32)
+    if rw == 0.0f32 || rh == 0.0f32 {
+        return SlideResult { rect: RectF.new(box_rect.x + dx, box_rect.y + dy, rw, rh), hit_x: false, hit_y: false }
+    }
+
+    if map.width == 0u32 || map.height == 0u32 || map.tile_w == 0u32 || map.tile_h == 0u32 {
+        return SlideResult { rect: RectF.new(box_rect.x, box_rect.y, rw, rh), hit_x: true, hit_y: true }
+    }
+    let tw = map.tile_w.to_f64()
+    let th = map.tile_h.to_f64()
+    let rx = box_rect.x.to_f64()
+    let ry = box_rect.y.to_f64()
+    let rw64 = rw.to_f64()
+    let rh64 = rh.to_f64()
+    let dx64 = dx.to_f64()
+    let dy64 = dy.to_f64()
+    let map_w = map.width.to_f64() * tw
+    let map_h = map.height.to_f64() * th
+    if rx < -tw || ry < -th || rx + rw64 > map_w + tw || ry + rh64 > map_h + th {
+        return SlideResult { rect: RectF.new(box_rect.x, box_rect.y, rw, rh), hit_x: true, hit_y: true }
+    }
     let hit_x = false
     let hit_y = false
 
-    let try_x = RectF.new(rx + dx, ry, rw, rh)
-    if dx != 0.0f32 && rect_hits_solid(map, try_x) {
-        hit_x = true
-        if dx > 0.0f32 {
-            let cell_x = std.f32.floor((rx + dx + rw - 0.001f32) / tw)
-            rx = std.num.max(rx, cell_x * tw - rw)
+    // Sweep X in travel order to stop at the nearest solid column.
+    if dx64 != 0.0 {
+        let y0 = std.f64.floor(ry / th).to_i64()
+        let y1 = std.num.max(y0, std.f64.ceil((ry + rh64) / th).to_i64() - 1i64)
+        if dx64 > 0.0 {
+            let start_col = std.f64.floor((rx + rw64) / tw).to_i64()
+            let end_col = std.f64.ceil((rx + dx64 + rw64) / tw).to_i64() - 1i64
+            let tx = start_col
+            while tx <= end_col {
+                if col_hits_solid(map, tx, y0, y1) {
+                    hit_x = true
+                    let snap = tx.to_f64() * tw - rw64
+                    rx = if snap > rx { snap } else { rx }
+                    break
+                }
+                tx = tx + 1i64
+            }
+            if !hit_x { rx = rx + dx64 }
         } else {
-            let cell_x = std.f32.floor((rx + dx) / tw)
-            rx = std.num.min(rx, (cell_x + 1.0f32) * tw)
+            let start_col = std.f64.ceil(rx / tw).to_i64() - 1i64
+            let end_col = std.f64.floor((rx + dx64) / tw).to_i64()
+            let tx = start_col
+            while tx >= end_col {
+                if col_hits_solid(map, tx, y0, y1) {
+                    hit_x = true
+                    let snap = (tx + 1i64).to_f64() * tw
+                    rx = if snap < rx { snap } else { rx }
+                    break
+                }
+                tx = tx - 1i64
+            }
+            if !hit_x { rx = rx + dx64 }
         }
-    } else {
-        rx = rx + dx
     }
 
-    let try_y = RectF.new(rx, ry + dy, rw, rh)
-    if dy != 0.0f32 && rect_hits_solid(map, try_y) {
-        hit_y = true
-        if dy > 0.0f32 {
-            let cell_y = std.f32.floor((ry + dy + rh - 0.001f32) / th)
-            ry = std.num.max(ry, cell_y * th - rh)
+    // Sweep Y in travel order using resolved `rx`.
+    if dy64 != 0.0 {
+        let x0 = std.f64.floor(rx / tw).to_i64()
+        let x1 = std.num.max(x0, std.f64.ceil((rx + rw64) / tw).to_i64() - 1i64)
+        if dy64 > 0.0 {
+            let start_row = std.f64.floor((ry + rh64) / th).to_i64()
+            let end_row = std.f64.ceil((ry + dy64 + rh64) / th).to_i64() - 1i64
+            let ty = start_row
+            while ty <= end_row {
+                if row_hits_solid(map, ty, x0, x1) {
+                    hit_y = true
+                    let snap = ty.to_f64() * th - rh64
+                    ry = if snap > ry { snap } else { ry }
+                    break
+                }
+                ty = ty + 1i64
+            }
+            if !hit_y { ry = ry + dy64 }
         } else {
-            let cell_y = std.f32.floor((ry + dy) / th)
-            ry = std.num.min(ry, (cell_y + 1.0f32) * th)
+            let start_row = std.f64.ceil(ry / th).to_i64() - 1i64
+            let end_row = std.f64.floor((ry + dy64) / th).to_i64()
+            let ty = start_row
+            while ty >= end_row {
+                if row_hits_solid(map, ty, x0, x1) {
+                    hit_y = true
+                    let snap = (ty + 1i64).to_f64() * th
+                    ry = if snap < ry { snap } else { ry }
+                    break
+                }
+                ty = ty - 1i64
+            }
+            if !hit_y { ry = ry + dy64 }
         }
-    } else {
-        ry = ry + dy
     }
 
-    SlideResult { rect: RectF.new(rx, ry, rw, rh), hit_x, hit_y }
+    SlideResult {
+        rect: RectF.new(rx.to_f32(), ry.to_f32(), rw, rh),
+        hit_x,
+        hit_y,
+    }
 }
 
-/// Reusable, generation-stamped zero-allocation grid A* solver workspace.
+pub const ASTAR_MAX_CELLS: u64 = 16777216u64
+priv const ASTAR_NO_HEAP_POS: u32 = 0xFFFFFFFFu32
+
+/// Reusable, generation-stamped zero-allocation indexed grid A* solver workspace.
 pub struct GridAStar {
     pub width: u32
     pub height: u32
     gen: u32
     open_gen: Vec<u32>
     closed_gen: Vec<u32>
-    g_score: Vec<u32>
+    g_score: Vec<u64>
     parent: Vec<i32>
     heap_cell: Vec<u32>
-    heap_f: Vec<u32>
+    heap_f: Vec<u64>
+    heap_pos: Vec<u32>
     heap_len: u64
 }
 
 pub fn GridAStar.new(w: u32, h: u32) -> GridAStar {
-    let total = w.to_u64() * h.to_u64()
+    let raw_total = w.to_u64() * h.to_u64()
+    let capped = if w > 65535u32 || h > 65535u32 || raw_total > ASTAR_MAX_CELLS { 0u64 } else { raw_total }
     GridAStar {
-        width: w,
-        height: h,
+        width: if capped == 0u64 { 0u32 } else { w },
+        height: if capped == 0u64 { 0u32 } else { h },
         gen: 0u32,
-        open_gen: Vec.filled(total, 0u32),
-        closed_gen: Vec.filled(total, 0u32),
-        g_score: Vec.filled(total, 0u32),
-        parent: Vec.filled(total, -1),
-        heap_cell: Vec.filled(total, 0u32),
-        heap_f: Vec.filled(total, 0u32),
+        open_gen: Vec.filled(capped, 0u32),
+        closed_gen: Vec.filled(capped, 0u32),
+        g_score: Vec.filled(capped, 0u64),
+        parent: Vec.filled(capped, -1),
+        heap_cell: Vec.filled(capped, 0u32),
+        heap_f: Vec.filled(capped, 0u64),
+        heap_pos: Vec.filled(capped, ASTAR_NO_HEAP_POS),
         heap_len: 0u64,
     }
 }
@@ -225,6 +336,7 @@ priv fn astar_reset(mut a: GridAStar) {
         for i in 0..a.open_gen.len() {
             a.open_gen[i] = 0u32
             a.closed_gen[i] = 0u32
+            a.heap_pos[i] = ASTAR_NO_HEAP_POS
         }
         a.gen = 1u32
     } else {
@@ -233,46 +345,63 @@ priv fn astar_reset(mut a: GridAStar) {
     a.heap_len = 0u64
 }
 
-priv fn astar_heuristic(x: i32, y: i32, gx: i32, gy: i32, mode: GridMove) -> u32 {
-    let dx = (x - gx).abs().to_u32()
-    let dy = (y - gy).abs().to_u32()
+priv fn astar_heuristic(x: i32, y: i32, gx: i32, gy: i32, mode: GridMove) -> u64 {
+    let dx = (x.to_i64() - gx.to_i64()).abs().to_u64()
+    let dy = (y.to_i64() - gy.to_i64()).abs().to_u64()
     match mode {
-        .Cardinal => (dx + dy) * 10u32,
+        .Cardinal => (dx + dy) * 10u64,
         .Diagonal => {
             let mn = if dx < dy { dx } else { dy }
             let mx = if dx > dy { dx } else { dy }
-            mn * 14u32 + (mx - mn) * 10u32
+            mn * 14u64 + (mx - mn) * 10u64
         }
     }
 }
 
-priv fn heap_push(mut a: GridAStar, cell: u32, f: u32) {
+priv fn heap_swap(mut a: GridAStar, i: u64, j: u64) {
+    let ci = a.heap_cell[i]
+    let cj = a.heap_cell[j]
+    let fi = a.heap_f[i]
+    let fj = a.heap_f[j]
+    a.heap_cell[i] = cj
+    a.heap_cell[j] = ci
+    a.heap_f[i] = fj
+    a.heap_f[j] = fi
+    a.heap_pos[cj.to_u64()] = i.to_u32()
+    a.heap_pos[ci.to_u64()] = j.to_u32()
+}
+
+priv fn heap_sift_up(mut a: GridAStar, start_idx: u64) {
+    let idx = start_idx
+    while idx > 0u64 {
+        let p = (idx - 1u64) / 2u64
+        if a.heap_f[p] <= a.heap_f[idx] { break }
+        heap_swap(mut a, p, idx)
+        idx = p
+    }
+}
+
+priv fn heap_push(mut a: GridAStar, cell: u32, f: u64) {
     let cap = a.heap_cell.len()
     if a.heap_len >= cap { return }
     let idx = a.heap_len
     a.heap_len = idx + 1u64
     a.heap_cell[idx] = cell
     a.heap_f[idx] = f
-    while idx > 0u64 {
-        let p = (idx - 1u64) / 2u64
-        if a.heap_f[p] <= a.heap_f[idx] { break }
-        let tc = a.heap_cell[p]
-        let tf = a.heap_f[p]
-        a.heap_cell[p] = a.heap_cell[idx]
-        a.heap_f[p] = a.heap_f[idx]
-        a.heap_cell[idx] = tc
-        a.heap_f[idx] = tf
-        idx = p
-    }
+    a.heap_pos[cell.to_u64()] = idx.to_u32()
+    heap_sift_up(mut a, idx)
 }
 
 priv fn heap_pop(mut a: GridAStar) -> u32 {
     let top = a.heap_cell[0u64]
+    a.heap_pos[top.to_u64()] = ASTAR_NO_HEAP_POS
     let last = a.heap_len - 1u64
     a.heap_len = last
     if last == 0u64 { return top }
-    a.heap_cell[0u64] = a.heap_cell[last]
+    let moved = a.heap_cell[last]
+    a.heap_cell[0u64] = moved
     a.heap_f[0u64] = a.heap_f[last]
+    a.heap_pos[moved.to_u64()] = 0u32
     let idx = 0u64
     while true {
         let l = idx * 2u64 + 1u64
@@ -280,12 +409,7 @@ priv fn heap_pop(mut a: GridAStar) -> u32 {
         let r = l + 1u64
         let best = if r < last && a.heap_f[r] < a.heap_f[l] { r } else { l }
         if a.heap_f[idx] <= a.heap_f[best] { break }
-        let tc = a.heap_cell[idx]
-        let tf = a.heap_f[idx]
-        a.heap_cell[idx] = a.heap_cell[best]
-        a.heap_f[idx] = a.heap_f[best]
-        a.heap_cell[best] = tc
-        a.heap_f[best] = tf
+        heap_swap(mut a, idx, best)
         idx = best
     }
     top
@@ -295,12 +419,12 @@ priv fn try_relax_neighbor(
     mut a: GridAStar,
     map: view TileMap2D,
     cur_idx: u64,
-    cur_g: u32,
+    cur_g: u64,
     nx: i32,
     ny: i32,
     gx: i32,
     gy: i32,
-    step_cost: u32,
+    step_cost: u64,
     mode: GridMove,
 ) {
     if !cell_in_bounds(a.width, a.height, nx, ny) { return }
@@ -309,17 +433,29 @@ priv fn try_relax_neighbor(
     let gen = a.gen
     if a.closed_gen[ni] == gen { return }
     let ng = cur_g + step_cost
-    if a.open_gen[ni] != gen || ng < a.g_score[ni] {
+    if a.open_gen[ni] != gen {
         a.open_gen[ni] = gen
         a.g_score[ni] = ng
         a.parent[ni] = cur_idx.to_i32()
         let f = ng + astar_heuristic(nx, ny, gx, gy, mode)
         heap_push(mut a, ni.to_u32(), f)
+    } else if ng < a.g_score[ni] {
+        a.g_score[ni] = ng
+        a.parent[ni] = cur_idx.to_i32()
+        let f = ng + astar_heuristic(nx, ny, gx, gy, mode)
+        let pos = a.heap_pos[ni]
+        if pos != ASTAR_NO_HEAP_POS && pos.to_u64() < a.heap_len {
+            let pu = pos.to_u64()
+            a.heap_f[pu] = f
+            heap_sift_up(mut a, pu)
+        } else {
+            heap_push(mut a, ni.to_u32(), f)
+        }
     }
 }
 
 /// Finds a shortest path between `start` and `goal`, writing cells into `out_path` (cleared first, capacity reused).
-/// Returns `true` when reachable. Zero heap allocations once `a` and `out_path` are sized for the map.
+/// Uses an indexed binary min-heap (`heap_len <= width * height` strictly), zero heap allocations once sized.
 pub fn GridAStar.find_path(
     mut a: GridAStar,
     map: view TileMap2D,
@@ -329,7 +465,7 @@ pub fn GridAStar.find_path(
     mut out_path: Vec<GridCell>,
 ) -> bool {
     out_path.clear()
-    if a.width != map.width || a.height != map.height { return false }
+    if a.width == 0u32 || a.height == 0u32 || a.width != map.width || a.height != map.height { return false }
     if !cell_in_bounds(map.width, map.height, start.x, start.y) { return false }
     if !cell_in_bounds(map.width, map.height, goal.x, goal.y) { return false }
     if map.is_solid(start.x, start.y) || map.is_solid(goal.x, goal.y) { return false }
@@ -343,19 +479,18 @@ pub fn GridAStar.find_path(
     let s_idx = cell_index(a.width, start.x, start.y)
     let g_idx = cell_index(a.width, goal.x, goal.y)
     a.open_gen[s_idx] = gen
-    a.g_score[s_idx] = 0u32
+    a.g_score[s_idx] = 0u64
     a.parent[s_idx] = -1
     heap_push(mut a, s_idx.to_u32(), astar_heuristic(start.x, start.y, goal.x, goal.y, mode))
 
     let w_i = a.width.to_i32()
     let found = false
-    let max_pops = a.open_gen.len() * 4u64
+    let max_pops = a.open_gen.len()
     let pops: u64 = 0u64
     while a.heap_len > 0u64 && pops < max_pops {
         pops = pops + 1u64
         let cur_u = heap_pop(mut a)
         let cur = cur_u.to_u64()
-        if a.closed_gen[cur] == gen { continue }
         a.closed_gen[cur] = gen
         if cur == g_idx {
             found = true
@@ -365,20 +500,20 @@ pub fn GridAStar.find_path(
         let cy = (cur.to_i32()) / w_i
         let cg = a.g_score[cur]
 
-        try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy, goal.x, goal.y, 10u32, mode)
-        try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy, goal.x, goal.y, 10u32, mode)
-        try_relax_neighbor(mut a, map, cur, cg, cx, cy + 1, goal.x, goal.y, 10u32, mode)
-        try_relax_neighbor(mut a, map, cur, cg, cx, cy - 1, goal.x, goal.y, 10u32, mode)
+        try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy, goal.x, goal.y, 10u64, mode)
+        try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy, goal.x, goal.y, 10u64, mode)
+        try_relax_neighbor(mut a, map, cur, cg, cx, cy + 1, goal.x, goal.y, 10u64, mode)
+        try_relax_neighbor(mut a, map, cur, cg, cx, cy - 1, goal.x, goal.y, 10u64, mode)
 
         if mode == .Diagonal {
             let e_ok = !map.is_solid(cx + 1, cy)
             let w_ok = !map.is_solid(cx - 1, cy)
             let s_ok = !map.is_solid(cx, cy + 1)
             let n_ok = !map.is_solid(cx, cy - 1)
-            if e_ok && s_ok { try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy + 1, goal.x, goal.y, 14u32, mode) }
-            if w_ok && s_ok { try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy + 1, goal.x, goal.y, 14u32, mode) }
-            if e_ok && n_ok { try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy - 1, goal.x, goal.y, 14u32, mode) }
-            if w_ok && n_ok { try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy - 1, goal.x, goal.y, 14u32, mode) }
+            if e_ok && s_ok { try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy + 1, goal.x, goal.y, 14u64, mode) }
+            if w_ok && s_ok { try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy + 1, goal.x, goal.y, 14u64, mode) }
+            if e_ok && n_ok { try_relax_neighbor(mut a, map, cur, cg, cx + 1, cy - 1, goal.x, goal.y, 14u64, mode) }
+            if w_ok && n_ok { try_relax_neighbor(mut a, map, cur, cg, cx - 1, cy - 1, goal.x, goal.y, 14u64, mode) }
         }
     }
 
@@ -394,7 +529,6 @@ pub fn GridAStar.find_path(
         count = count + 1u64
     }
 
-    // Reverse in place without extra allocations.
     let lo = 0u64
     let hi = out_path.len()
     if hi > 1u64 {

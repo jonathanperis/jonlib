@@ -663,9 +663,11 @@ pub fn AndroidContext.active_size(ctx: AndroidContext) -> (u32, u32) {
 pub fn AndroidContext.load_shader_wgsl(mut ctx: AndroidContext, id: str, source: str) -> jonlib.ShaderId needs { AndroidSys } fails { jonlib.ShaderError } {
     let sid = ctx.shaders.load_wgsl(id, source)?
     if ctx.vk_active {
-        let .Some(glsl) = ctx.shaders.glsl450_source(sid) else {
-            let _ = ctx.shaders.remove(sid)
-            fail jonlib.ShaderError.CompileFailed { message: "missing transpiled GLSL 450 source" }
+        let glsl = try { ctx.shaders.emit_glsl450_source(sid)? } catch {
+            err => {
+                let _ = ctx.shaders.remove(sid)
+                fail err
+            }
         }
         let packed = AndroidSys.shader_create(ctx.handle, str_to_bytes_linux(glsl))
         if packed == 0u64 {

@@ -1703,7 +1703,15 @@ pub fn draw_billboard_3d(
     tint: Rgba,
 ) needs { Draw3D } {
     let forward = cam.target.sub(cam.position).normalize_or_zero()
-    let right = forward.cross(cam.up).normalize_or_zero()
+    if forward.length_sq() < 1e-12f32 { return }
+    let up_ref = if cam.up.is_finite() && cam.up.length_sq() >= 1e-12f32 { cam.up } else { math.Vec3.Y }
+    let raw_right = forward.cross(up_ref)
+    let right = if raw_right.length_sq() < 1e-12f32 {
+        let alt_up = if std.f32.abs(forward.y) < 0.9f32 { math.Vec3.Y } else { math.Vec3.X }
+        forward.cross(alt_up).normalize_or_zero()
+    } else {
+        raw_right.normalize_or_zero()
+    }
     let up = right.cross(forward).normalize_or_zero()
     let hr = right.scale(size.x * 0.5f32)
     let hu = up.scale(size.y * 0.5f32)

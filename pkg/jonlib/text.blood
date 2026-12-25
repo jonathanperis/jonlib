@@ -184,20 +184,21 @@ pub fn Framebuffer.draw_text(mut fb: Framebuffer, text: str, x: i32, y: i32, fon
 
 pub fn Batcher.push_text(mut b: Batcher, text: str, x: i32, y: i32, font_size: i32, c: Rgba) {
     let bytes: [u8] = text
-    let scale = font_scale_for_size(font_size)
-    let cx = x
-    let cy = y
+    let scale64 = font_scale_for_size(font_size).to_i64()
+    let x64 = x.to_i64()
+    let cx = x64
+    let cy = y.to_i64()
     for i in 0..bytes.len() {
         let ch = bytes[i]
         if ch == '\n' {
-            cx = x
-            cy += FONT_LINE_STEP * scale
+            cx = x64
+            cy += FONT_LINE_STEP.to_i64() * scale64
         } else if ch != '\r' {
             let bits = font_glyph_bits(ch)
             for row in 0..8u64 {
                 let row_byte = glyph_row_byte(bits, row)
                 if row_byte != 0u64 {
-                    let py = (cy + row.to_i32() * scale).to_f32()
+                    let py = (cy + row.to_i64() * scale64).to_f32()
                     let col: u64 = 0u64
                     while col < 8u64 {
                         if glyph_bit_set(row_byte, col) {
@@ -205,16 +206,16 @@ pub fn Batcher.push_text(mut b: Batcher, text: str, x: i32, y: i32, font_size: i
                             while col < 8u64 && glyph_bit_set(row_byte, col) {
                                 col += 1u64
                             }
-                            let px = (cx + run_start.to_i32() * scale).to_f32()
-                            let rw = ((col - run_start).to_i32() * scale).to_f32()
-                            b.push_rect(RectF { x: px, y: py, w: rw, h: scale.to_f32() }, c)
+                            let px = (cx + run_start.to_i64() * scale64).to_f32()
+                            let rw = ((col - run_start).to_i64() * scale64).to_f32()
+                            b.push_rect(RectF { x: px, y: py, w: rw, h: scale64.to_f32() }, c)
                         } else {
                             col += 1u64
                         }
                     }
                 }
             }
-            cx += FONT_GLYPH_W * scale
+            cx += FONT_GLYPH_W.to_i64() * scale64
         }
     }
 }
@@ -222,20 +223,21 @@ pub fn Batcher.push_text(mut b: Batcher, text: str, x: i32, y: i32, font_size: i
 /// Renders embedded 8x8 ASCII bitmap text through the active `Draw` service using run-merged quads.
 pub fn draw_text(text: str, x: i32, y: i32, font_size: i32, c: Rgba) needs { Draw } {
     let bytes: [u8] = text
-    let scale = font_scale_for_size(font_size)
-    let cx = x
-    let cy = y
+    let scale64 = font_scale_for_size(font_size).to_i64()
+    let x64 = x.to_i64()
+    let cx = x64
+    let cy = y.to_i64()
     for i in 0..bytes.len() {
         let ch = bytes[i]
         if ch == '\n' {
-            cx = x
-            cy += FONT_LINE_STEP * scale
+            cx = x64
+            cy += FONT_LINE_STEP.to_i64() * scale64
         } else if ch != '\r' {
             let bits = font_glyph_bits(ch)
             for row in 0..8u64 {
                 let row_byte = glyph_row_byte(bits, row)
                 if row_byte != 0u64 {
-                    let py = (cy + row.to_i32() * scale).to_f32()
+                    let py = (cy + row.to_i64() * scale64).to_f32()
                     let col: u64 = 0u64
                     while col < 8u64 {
                         if glyph_bit_set(row_byte, col) {
@@ -243,16 +245,16 @@ pub fn draw_text(text: str, x: i32, y: i32, font_size: i32, c: Rgba) needs { Dra
                             while col < 8u64 && glyph_bit_set(row_byte, col) {
                                 col += 1u64
                             }
-                            let px = (cx + run_start.to_i32() * scale).to_f32()
-                            let rw = ((col - run_start).to_i32() * scale).to_f32()
-                            draw_rectangle_rec(RectF { x: px, y: py, w: rw, h: scale.to_f32() }, c)
+                            let px = (cx + run_start.to_i64() * scale64).to_f32()
+                            let rw = ((col - run_start).to_i64() * scale64).to_f32()
+                            draw_rectangle_rec(RectF { x: px, y: py, w: rw, h: scale64.to_f32() }, c)
                         } else {
                             col += 1u64
                         }
                     }
                 }
             }
-            cx += FONT_GLYPH_W * scale
+            cx += FONT_GLYPH_W.to_i64() * scale64
         }
     }
 }

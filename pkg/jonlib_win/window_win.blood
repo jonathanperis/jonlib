@@ -575,9 +575,11 @@ pub fn WinContext.active_size(ctx: WinContext) -> (u32, u32) {
 pub fn WinContext.load_shader_wgsl(mut ctx: WinContext, id: str, source: str) -> jonlib.ShaderId needs { WinSys } fails { jonlib.ShaderError } {
     let sid = ctx.shaders.load_wgsl(id, source)?
     if ctx.d3d_active {
-        let .Some(hlsl) = ctx.shaders.hlsl50_source(sid) else {
-            let _ = ctx.shaders.remove(sid)
-            fail jonlib.ShaderError.CompileFailed { message: "missing transpiled HLSL 5.0 source" }
+        let hlsl = try { ctx.shaders.emit_hlsl50_source(sid)? } catch {
+            err => {
+                let _ = ctx.shaders.remove(sid)
+                fail err
+            }
         }
         let packed = WinSys.shader_create(ctx.handle, str_to_bytes_win(hlsl))
         if packed == 0u64 {

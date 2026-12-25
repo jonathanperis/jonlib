@@ -760,60 +760,6 @@ pub fn WebGpuRecorder.draw_shader_quad_impl(
     })
 }
 
-pub fn WebGpuRecorder.export_to(
-    mut r: WebGpuRecorder,
-    mut out_v3: [WebVertex3D],
-    mut out_i3: [u32],
-    mut out_d3: [WebDraw3DItem],
-    mut out_u3: [WebUniforms3D],
-    mut out_v2: [WebVertex2D],
-    mut out_i2: [u32],
-    mut out_d2: [WebDraw2DItem],
-    mut out_tex_desc: [WebTexUpload],
-    mut out_tex_px: [u8],
-    mut out_hdr: WebSceneHeader,
-) -> u32 {
-    r.flush_3d()
-    r.flush_2d()
-    if r.v3.len() > out_v3.len() || r.i3.len() > out_i3.len() || r.d3.len() > out_d3.len() || r.u3.len() > out_u3.len() {
-        return 0u32
-    }
-    if r.v2.len() > out_v2.len() || r.i2.len() > out_i2.len() || r.d2.len() > out_d2.len() {
-        return 0u32
-    }
-    if r.tex_uploads.len() > out_tex_desc.len() || r.tex_pixels.len() > out_tex_px.len() {
-        return 0u32
-    }
-    for i in 0..r.v3.len() { out_v3[i] = r.v3[i] }
-    for i in 0..r.i3.len() { out_i3[i] = r.i3[i] }
-    for i in 0..r.d3.len() { out_d3[i] = r.d3[i] }
-    for i in 0..r.u3.len() { out_u3[i] = r.u3[i] }
-    for i in 0..r.v2.len() { out_v2[i] = r.v2[i] }
-    for i in 0..r.i2.len() { out_i2[i] = r.i2[i] }
-    for i in 0..r.d2.len() { out_d2[i] = r.d2[i] }
-    for i in 0..r.tex_uploads.len() { out_tex_desc[i] = r.tex_uploads[i] }
-    for i in 0..r.tex_pixels.len() { out_tex_px[i] = r.tex_pixels[i] }
-    out_hdr = WebSceneHeader {
-        v3_count: r.v3.len().to_u32(),
-        i3_count: r.i3.len().to_u32(),
-        d3_count: r.d3.len().to_u32(),
-        u3_count: r.u3.len().to_u32(),
-        v2_count: r.v2.len().to_u32(),
-        i2_count: r.i2.len().to_u32(),
-        d2_count: r.d2.len().to_u32(),
-        tex_count: r.tex_uploads.len().to_u32(),
-        tex_bytes: r.tex_pixels.len().to_u32(),
-        clear_rgba: pack_web_rgba(r.clear_color),
-        width: r.width,
-        height: r.height,
-        score: 0u32,
-        shield_pct: 100u32,
-        cam_mode: 0u32,
-        dsp_preset: 0u32,
-    }
-    1u32
-}
-
 pub service jonlib_web.FrameControl {
     fn enable_gpu_passes()
     fn export_frame(

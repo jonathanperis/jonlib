@@ -214,7 +214,7 @@ pub fn NebulaState.step_pure(
     (scored, hit)
 }
 
-/// Standalone entry point proved zero-alloc via `blood profile nebula_drift.step_hot_bench --prove`.
+/// Standalone entry point proved zero-alloc via `blood profile nebula_core.step_hot_bench --prove`.
 priv fn step_hot_bench() -> u64 {
     let g = NebulaState.new(42u64)
     let scored_count: u64 = 0u64
@@ -320,16 +320,14 @@ pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
         emissive: jonlib.Rgba.rgb(12u8, 42u8, 72u8),
         emissive_strength: 0.35f32,
     }
-    let brass_mat = match materials.find("brass_brushed") {
-        .Some(spec) => mat3_from_openpbr(spec, jonlib.GOLD, jonlib.Rgba.rgb(95u8, 60u8, 8u8), 0.32f32),
-        .None => jonlib.Material3D {
-            albedo: jonlib.GOLD,
-            metallic: 0.85f32,
-            roughness: 0.28f32,
-            specular: 0.8f32,
-            emissive: jonlib.Rgba.rgb(95u8, 60u8, 8u8),
-            emissive_strength: 0.32f32,
-        },
+    // Direct brushed-brass OpenPBR parameters avoid pulling all 20 `materials.find` catalog specs into Wasm32.
+    let brass_mat = jonlib.Material3D {
+        albedo: jonlib.GOLD,
+        metallic: 0.85f32,
+        roughness: 0.28f32,
+        specular: 0.8f32,
+        emissive: jonlib.Rgba.rgb(95u8, 60u8, 8u8),
+        emissive_strength: 0.32f32,
     }
     let canyon_mat = jonlib.Material3D {
         albedo: jonlib.Rgba.rgb(138u8, 114u8, 192u8),

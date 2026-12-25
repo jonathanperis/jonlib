@@ -111,3 +111,20 @@ test "M17B Nebula Drift live Input matches binary InputReplay via Headless.Repla
     assert live_res.4 == rep_res.4
     assert live_res.5 == rep_res.5
 }
+
+test "M20A Nebula Drift game_over freezes motion and Cockpit renders cleanly" {
+    let g = NebulaState.new(42u64)
+    g.shield = 0.0f32
+    g.game_over = true
+    let sx0 = g.ship_x
+    let _ = g.step_pure(1.0f32, 1.0f32, true, 0.032f32)
+    assert g.ship_x == sx0
+    g.cam_mode = .Cockpit
+    let img = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        let assets = NebulaAssets.create()
+        render_nebula_frame(g, assets, 64u32, 48u32)
+        assets.destroy()
+        jonlib.Headless.snapshot_image()
+    }
+    assert img.w == 64u32 && img.h == 48u32
+}

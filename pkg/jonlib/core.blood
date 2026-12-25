@@ -1015,7 +1015,7 @@ pub fn FrameClock.new(target_fps: u32) -> FrameClock {
 }
 
 pub fn FrameClock.step(mut c: FrameClock, dt: f32) {
-    let clamped = if dt < 0.0f32 { 0.0f32 } else { dt }
+    let clamped = if !dt.is_finite() || dt < 0.0f32 { 0.0f32 } else { dt }
     c.dt = clamped
     c.elapsed = c.elapsed + clamped.to_f64()
     c.frame = c.frame + 1u64

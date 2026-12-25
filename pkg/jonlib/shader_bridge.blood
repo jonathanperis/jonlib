@@ -14,6 +14,7 @@ priv struct ShaderSlot {
     shader_obj: Option<shader.Shader>
     schema: Option<shader.Schema>
     vals: Vec<shader.V>
+    raw_msl: Option<str>
     wgsl_source: str
     uses_texture: bool
     backend_slot: u32
@@ -72,6 +73,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].shader_obj = .Some(move sh)
         m.slots[slot_i].schema = .Some(move schema)
         m.slots[slot_i].vals = move vals
+        m.slots[slot_i].raw_msl = .None
         m.slots[slot_i].wgsl_source = move wgsl_src
         m.slots[slot_i].uses_texture = uses_texture
         m.slots[slot_i].backend_slot = 0u32
@@ -87,6 +89,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         shader_obj: .Some(move sh),
         schema: .Some(move schema),
         vals: move vals,
+        raw_msl: .None,
         wgsl_source: move wgsl_src,
         uses_texture,
         backend_slot: 0u32,
@@ -112,6 +115,7 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].shader_obj = .None
     m.slots[idx].schema = .None
     m.slots[idx].vals.clear()
+    m.slots[idx].raw_msl = .None
     m.slots[idx].wgsl_source = ""
     m.slots[idx].uses_texture = false
     m.slots[idx].backend_slot = 0u32
@@ -124,7 +128,11 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
 
 priv fn shader_raw_msl(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
     if !m.is_valid(id) { return .None }
-    match m.slots[id.id.to_u64()].shader_obj {
+    let idx = id.id.to_u64()
+    if m.slots[idx].raw_msl is .Some(cached) {
+        return .Some(cached.clone())
+    }
+    match m.slots[idx].shader_obj {
         .Some(sh) => try { .Some(sh.msl()?) } catch {
             err => {
                 let _ = err.text()
@@ -133,6 +141,44 @@ priv fn shader_raw_msl(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
         },
         .None => .None,
     }
+}
+
+priv fn shader_raw_msl_mut(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    if !m.is_valid(id) { fail ShaderError.InvalidShader }
+    let idx = id.id.to_u64()
+    if m.slots[idx].raw_msl is .Some(cached) {
+        return cached.clone()
+    }
+    let raw = match m.slots[idx].shader_obj {
+        .Some(sh) => try { sh.msl()? } catch {
+            err => fail ShaderError.CompileFailed { message: err.text() }
+        },
+        .None => fail ShaderError.InvalidShader,
+    }
+    m.slots[idx].raw_msl = .Some(raw.clone())
+    raw
+}
+
+/// Lazily type-checks and emits MSL 3.x (cached on the slot), propagating real `pkg/shader` diagnostics.
+pub fn ShaderSlotMap.emit_msl_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    if m.slots[id.id.to_u64()].uses_texture {
+        rewrite_msl_with_texture(raw)
+    } else {
+        raw
+    }
+}
+
+/// Lazily type-checks and transpiles GLSL 450 (caching raw MSL on the slot), propagating real diagnostics.
+pub fn ShaderSlotMap.emit_glsl450_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    transpile_msl_to_glsl450(raw)
+}
+
+/// Lazily type-checks and transpiles HLSL 5.0 (caching raw MSL on the slot), propagating real diagnostics.
+pub fn ShaderSlotMap.emit_hlsl50_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    transpile_msl_to_hlsl50(raw)
 }
 
 pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
@@ -182,7 +228,7 @@ priv fn set_param_value(mut m: ShaderSlotMap, id: ShaderId, name: str, val: shad
             let .Some(pi) = schema.find(name) else { return false }
             if pi >= m.slots[idx].vals.len() { return false }
             let cur = m.slots[idx].vals[pi]
-            if cur.n != val.n { return false }
+            if cur.k != val.k || cur.n != val.n { return false }
             m.slots[idx].vals[pi] = shader.V {
                 k: cur.k,
                 n: cur.n,

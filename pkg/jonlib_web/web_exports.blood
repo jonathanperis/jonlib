@@ -535,17 +535,23 @@ pub fn jonlib_web_render_demo_rgba(w: u32, h: u32, tick: u32, mut out_rgba: [u8]
     fb.checksum()
 }
 
-/// Mixes a stereo `f32` sine tone using `jonlib.Mixer` into caller-owned Wasm/JS PCM memory.
+/// Mixes a stereo `f32` sine tone directly into caller-owned Wasm/JS PCM memory (zero `Mixer` overhead).
 @export("jonlib_web_mix_sine_stereo")
 pub fn jonlib_web_mix_sine_stereo(sample_rate: u32, freq_hz: f32, mut out_pcm: [f32]) -> u64 {
     let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
     let frames = out_pcm.len() / 2u64
     if frames == 0u64 { return 0u64 }
-    let dur = (frames.to_f32() / sr.to_f32()) + 0.05f32
-    let mixer = jonlib.Mixer.new(sr)
-    let sid = mixer.load_sound(jonlib.SoundClip.sine(sr, freq_hz, dur, 0.5f32))
-    let _ = mixer.play(sid, 1.0f32, 0.0f32, 1.0f32, false)
-    mixer.render_interleaved(mut out_pcm)
+    let f = if std.f32.is_finite(freq_hz) && freq_hz > 0.0f32 { freq_hz } else { 440.0f32 }
+    // Equal-power center pan of 0.5 gain matches previous `Mixer` output (~0.354 peak).
+    let amp = 0.3535534f32
+    let step = 6.2831853f32 * f / sr.to_f32()
+    for i in 0..frames {
+        let s = std.f32.sin(i.to_f32() * step) * amp
+        let o = i * 2u64
+        out_pcm[o] = s
+        out_pcm[o + 1u64] = s
+    }
+    frames
 }
 
 /// Measures embedded 8x8 ASCII bitmap text width from raw UTF-8 bytes.
