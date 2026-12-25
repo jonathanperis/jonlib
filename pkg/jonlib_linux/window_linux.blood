@@ -29,6 +29,7 @@ pub struct LinuxContext {
     pub last_ns: u64
     pub clear_color: jonlib.Rgba
     pub frame_failed: bool = false
+    pub events_polled: bool = false
 }
 
 priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u32) -> LinuxContext needs { LinuxSys } {
@@ -70,6 +71,7 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         last_ns: LinuxSys.now_ns(),
         clear_color: jonlib.BLACK,
         frame_failed: false,
+        events_polled: false,
     }
 }
 
@@ -194,7 +196,7 @@ pub fn LinuxContext.begin_shadow_pass_3d(mut ctx: LinuxContext, config: jonlib.S
 
 pub fn LinuxContext.end_shadow_pass_3d(mut ctx: LinuxContext) needs { LinuxSys } {
     if ctx.shadow_failed {
-        ctx.batch3d.clear()
+        ctx.batch3d.clear_geometry()
         ctx.shadow_active = false
         ctx.shadow_failed = false
         return
@@ -202,7 +204,10 @@ pub fn LinuxContext.end_shadow_pass_3d(mut ctx: LinuxContext) needs { LinuxSys }
     ctx.flush_3d()
     ctx.shadow_active = false
     if ctx.vk_active {
-        let _ = LinuxSys.shadow_end(ctx.handle)
+        if LinuxSys.shadow_end(ctx.handle) == 0 {
+            ctx.shadow_cfg.enabled = false
+            LinuxSys.shadow_clear(ctx.handle)
+        }
     }
 }
 
@@ -349,6 +354,7 @@ pub fn LinuxContext.clear(mut ctx: LinuxContext, c: jonlib.Rgba) needs { LinuxSy
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle == 0u64 { return }
+    if ctx.frame_failed && (!ctx.offscreen || ctx.target_stack.len() > 0u64) { return }
     if ctx.vk_active {
         ctx.frame_failed = LinuxSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
     } else {
@@ -643,6 +649,7 @@ pub fn LinuxContext.is_render_texture_valid(ctx: LinuxContext, rt: jonlib.Render
 }
 
 pub fn LinuxContext.begin_texture_mode(mut ctx: LinuxContext, rt: jonlib.RenderTextureId) needs { LinuxSys } {
+    if ctx.frame_failed { return }
     if ctx.vk_active {
         if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
         ctx.flush()
@@ -846,6 +853,7 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
 }
 
 pub service jonlib_linux.WindowControl {
+    fn poll_events()
     fn begin_drawing()
     fn end_drawing()
     fn window_backend() -> u32
@@ -1081,6 +1089,11 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
     }
     fn present() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
+            }
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
@@ -1325,13 +1338,31 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
     fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }
     fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
-    fn begin_drawing() {
+    fn poll_events() {
         Shared.with_mutex(state) { mut ctx =>
             drain_linux_events(mut ctx)
             let now = LinuxSys.now_ns()
             let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
             ctx.last_ns = now
             ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            ctx.events_polled = true
+        }
+    }
+    fn begin_drawing() {
+        Shared.with_mutex(state) { mut ctx =>
+            if !ctx.events_polled {
+                drain_linux_events(mut ctx)
+                let now = LinuxSys.now_ns()
+                let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+                ctx.last_ns = now
+                ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            }
+            ctx.events_polled = false
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
+            }
             ctx.batch.clear()
             ctx.batch3d.clear()
             ctx.frame_failed = LinuxSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a) == 0
@@ -1339,6 +1370,12 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            ctx.events_polled = false
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
+            }
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()

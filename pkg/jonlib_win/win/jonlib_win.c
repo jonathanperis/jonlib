@@ -890,7 +890,7 @@ static LRESULT CALLBACK jonlib_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (c != NULL) {
                 uint32_t nw = (uint32_t)(lp & 0xFFFF);
                 uint32_t nh = (uint32_t)((lp >> 16) & 0xFFFF);
-                if (nw > 0u && nh > 0u && (nw != c->width || nh != c->height)) {
+                if (nw > 0u && nh > 0u && (nw != c->width || nh != c->height || c->rtv == NULL)) {
                     c->width = nw;
                     c->height = nh;
                     if (c->swap != NULL && c->d3d_ready) {
@@ -2107,6 +2107,12 @@ static int win_submit_common(
 int32_t jonlib_win_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (handle == 0u) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (c->d3d_ready && c->swap != NULL && c->rtv == NULL && c->width > 0u && c->height > 0u) {
+        if (FAILED(IDXGISwapChain_ResizeBuffers(c->swap, 0u, c->width, c->height, DXGI_FORMAT_UNKNOWN, 0u)) ||
+            !win_create_main_targets(c, c->width, c->height)) {
+            return 0;
+        }
+    }
     c->clear_rgba[0] = r; c->clear_rgba[1] = g; c->clear_rgba[2] = b; c->clear_rgba[3] = a;
     return jonlib_win_clear_active(handle, r, g, b, a);
 }
@@ -2170,13 +2176,18 @@ int32_t jonlib_win_shadow_begin(
         td.Format = DXGI_FORMAT_R32_TYPELESS; td.SampleDesc.Count = 1u;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &c->shadow_tex))) return 0;
+        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &c->shadow_tex))) {
+            c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
+            return 0;
+        }
         D3D11_DEPTH_STENCIL_VIEW_DESC dsvd;
         memset(&dsvd, 0, sizeof(dsvd));
         dsvd.Format = DXGI_FORMAT_D32_FLOAT;
         dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         if (FAILED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)c->shadow_tex, &dsvd, &c->shadow_dsv))) {
-            ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL; return 0;
+            ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL;
+            c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
+            return 0;
         }
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
         memset(&srvd, 0, sizeof(srvd));
@@ -2187,6 +2198,7 @@ int32_t jonlib_win_shadow_begin(
         if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)c->shadow_tex, &srvd, &c->shadow_srv))) {
             ID3D11DepthStencilView_Release(c->shadow_dsv); c->shadow_dsv = NULL;
             ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL;
+            c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
             return 0;
         }
         c->shadow_size = sz;
@@ -2274,6 +2286,7 @@ int32_t jonlib_win_draw_skybox_3d(
     }
 
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, env, 0u, 0u);
+    c->env_dirty = 1;
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sky, 0u, NULL, sky_u, 0u, 0u);
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
     D3D11_VIEWPORT vp;
@@ -2583,7 +2596,7 @@ uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
                     wf.Samples.wValidBitsPerSample = 32u;
                     wf.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
                     wf.SubFormat = kJonlibSubtypeIeeeFloat;
-                    if (SUCCEEDED(IAudioClient_Initialize(a->client, AUDCLNT_SHAREMODE_SHARED, 0u, 10000000 / 20, 0, &wf.Format, NULL))) {
+                    if (SUCCEEDED(IAudioClient_Initialize(a->client, AUDCLNT_SHAREMODE_SHARED, 0u, 10000000 / 10, 0, &wf.Format, NULL))) {
                         UINT32 bf = 0u;
                         if (SUCCEEDED(IAudioClient_GetBufferSize(a->client, &bf)) &&
                             SUCCEEDED(IAudioClient_GetService(a->client, &kJonlibIidIAudioRenderClient, (void **)&a->render)) &&
@@ -2667,6 +2680,13 @@ uint32_t jonlib_win_audio_pull_test(uint64_t handle, float *out_pcm, size_t samp
 uint32_t jonlib_win_audio_queued_frames(uint64_t handle) {
     if (!handle) return 0u;
     JonlibWinAudio *a = (JonlibWinAudio *)(uintptr_t)handle;
+    if (a->audio_live && a->client != NULL) {
+        UINT32 pad = 0u;
+        if (SUCCEEDED(IAudioClient_GetCurrentPadding(a->client, &pad))) {
+            return (uint32_t)pad;
+        }
+        return 0u;
+    }
     AcquireSRWLockShared(&a->mu);
     uint32_t q = a->count_frames;
     ReleaseSRWLockShared(&a->mu);

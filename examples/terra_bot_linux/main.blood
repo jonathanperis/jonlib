@@ -84,13 +84,21 @@ priv fn top_up_audio(target_q: u32) needs { jonlib_linux.AudioControl } {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.sys.Env.var_non_empty("TERRA_HEADLESS_PNG") is .Some(vk_path) {
         let .Some(max_mismatch) = parse_max_mismatch() else { return 1u8 }
-        let vk_res = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(640u32, 480u32) } {
-            let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
-            let assets = terra_core.TerraAssets.create(w)
-            let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
-            let img = jonlib_linux.OffscreenControl.snapshot_image()
-            assets.destroy()
-            (img, vc)
+        let vk_res: Option<(image.Image, u32)> = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(640u32, 480u32) } {
+            if !jonlib_linux.OffscreenControl.vulkan_is_active() {
+                .None
+            } else {
+                let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
+                let assets = terra_core.TerraAssets.create(w)
+                let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
+                let img = jonlib_linux.OffscreenControl.snapshot_image()
+                assets.destroy()
+                .Some((img, vc))
+            }
+        }
+        let .Some(vk_ok) = vk_res else {
+            std.sys.Stdio.eprintln("terra_bot_linux: Vulkan Offscreen failed to initialize")
+            return 1u8
         }
         let sw_res = provide { jonlib.Headless.Software(640u32, 480u32) } {
             let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
@@ -100,49 +108,62 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             assets.destroy()
             (img, vc)
         }
-        return write_parity_pngs("vulkan", vk_path, vk_res.0, vk_res.1, sw_res.0, sw_res.1, max_mismatch)
+        return write_parity_pngs("vulkan", vk_path, vk_ok.0, vk_ok.1, sw_res.0, sw_res.1, max_mismatch)
     }
 
     let .Some(smoke_frames) = parse_smoke_frames() else { return 1u8 }
     let result = provide {
         jonlib_linux.LinuxSys,
-        jonlib_linux.Window("Terra Bot — Jonlib M33", 960u32, 640u32),
+        jonlib_linux.Window("Terra Bot - Jonlib M34", 960u32, 640u32),
         jonlib_linux.AudioOutput(48000u32, false),
     } {
-        jonlib.set_gamepad_deadzone(0.15f32)
-        let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
-        let pulse_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
-        let w = terra_core.TerraWorld.new(42u64)
-        let assets = terra_core.TerraAssets.create(w)
-        let frames: u64 = 0u64
-        let vis_last: u32 = 0u32
+        if jonlib_linux.WindowControl.window_backend() == 0u32 || !jonlib_linux.WindowControl.has_swapchain() {
+            (false, 0u32, 0u32, 0u64, false, 0u32, 0u64)
+        } else {
+            jonlib.set_gamepad_deadzone(0.15f32)
+            let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
+            let pulse_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
+            let w = terra_core.TerraWorld.new(42u64)
+            let assets = terra_core.TerraAssets.create(w)
+            let frames: u64 = 0u64
+            let vis_last: u32 = 0u32
 
-        while !jonlib.window_should_close() {
-            jonlib_linux.WindowControl.begin_drawing()
-            if jonlib.window_should_close() { break }
-            let (should_quit, sw, sh) = terra_core.step_terra_host_frame(mut w, step_sfx, pulse_sfx, smoke_frames, frames)
-            if should_quit { break }
-            top_up_audio(4608u32)
-            vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
-            jonlib_linux.WindowControl.end_drawing()
-            frames = frames + 1u64
-            if smoke_frames > 0u64 && frames >= smoke_frames { break }
+            while !jonlib.window_should_close() {
+                jonlib_linux.WindowControl.poll_events()
+                if jonlib.window_should_close() { break }
+                let (should_quit, sw, sh) = terra_core.step_terra_host_frame(mut w, step_sfx, pulse_sfx, smoke_frames, frames)
+                if should_quit { break }
+                top_up_audio(4608u32)
+                jonlib_linux.WindowControl.begin_drawing()
+                vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
+                jonlib_linux.WindowControl.end_drawing()
+                frames = frames + 1u64
+                if smoke_frames > 0u64 && frames >= smoke_frames { break }
+            }
+            let live = jonlib_linux.AudioControl.is_audio_live()
+            let sw_f = jonlib.screen_width()
+            let sh_f = jonlib.screen_height()
+            assets.destroy()
+            let _ = jonlib.unload_sound(step_sfx)
+            let _ = jonlib.unload_sound(pulse_sfx)
+            (true, sw_f, sh_f, frames, live, vis_last, w.step_count)
         }
-        let live = jonlib_linux.AudioControl.is_audio_live()
-        let sw_f = jonlib.screen_width()
-        let sh_f = jonlib.screen_height()
-        assets.destroy()
-        let _ = jonlib.unload_sound(step_sfx)
-        let _ = jonlib.unload_sound(pulse_sfx)
-        (sw_f, sh_f, frames, live, vis_last, w.step_count)
+    }
+    if !result.0 {
+        std.sys.Stdio.eprintln("terra_bot_linux: Wayland/X11 Vulkan swapchain failed to initialize")
+        return 1u8
     }
     if smoke_frames > 0u64 {
         try {
             std.sys.Stdio.write_out(
-                "terra_bot_linux live smoke: ${result.0}x${result.1} frames=${result.2} steps=${result.5} vis=${result.4} audio_live=${result.3}\n",
+                "terra_bot_linux live smoke: ${result.1}x${result.2} frames=${result.3} steps=${result.6} vis=${result.5} audio_live=${result.4}\n",
             )?
         } catch {
             std.sys.IoError { .. } => return 1u8,
+        }
+        if result.3 < smoke_frames || result.5 == 0u32 || result.6 == 0u64 {
+            std.sys.Stdio.eprintln("terra_bot_linux: smoke check failed")
+            return 1u8
         }
     }
     0u8

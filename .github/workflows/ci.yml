@@ -55,7 +55,8 @@ jobs:
           ASAN_OPTIONS="verify_asan_link_order=0" LD_PRELOAD="${LVP_SO}" LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan examples/nebula_drift/
           blood test --asan examples/nebula_core/ -k 'deterministic'
           ASAN_OPTIONS="verify_asan_link_order=0" LD_PRELOAD="${LVP_SO}" LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan examples/terra_bot/
-          blood test --asan examples/terra_core/ -k 'M31'
+          blood test --asan examples/terra_core/ -k 'M3'
+          blood test --asan examples/terra_bot_web/
           for fn in \
             jonlib.Bvh3D.raycast \
             jonlib.ParticleEmitter2D.update \
@@ -114,7 +115,9 @@ jobs:
           trap - EXIT
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
-          blood build terra_bot_linux.main --dev && rm -f ./terra_bot_linux
+          blood build terra_bot_linux.main --dev
+          TERRA_HEADLESS_PNG=/tmp/terra_vk.png ./terra_bot_linux
+          rm -f ./terra_bot_linux /tmp/terra_vk.png /tmp/terra_vk.png.sw.png
 
       - name: Build and verify Wasm32 release ThinLTO
         run: |
@@ -175,7 +178,8 @@ jobs:
           blood test --asan examples/nebula_drift/
           blood test --asan examples/nebula_core/ -k 'deterministic'
           blood test --asan examples/terra_bot/
-          blood test --asan examples/terra_core/ -k 'M31'
+          blood test --asan examples/terra_core/ -k 'M3'
+          blood test --asan examples/terra_bot_web/
           for fn in \
             jonlib.Bvh3D.raycast \
             jonlib.ParticleEmitter2D.update \
@@ -279,7 +283,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "blood test properties failed ($LASTEXITCODE)" }
           blood build terra_bot_win.main --dev
           if ($LASTEXITCODE -ne 0) { throw "blood build terra_bot_win.main failed ($LASTEXITCODE)" }
-          Remove-Item -Force -ErrorAction SilentlyContinue terra_bot_win.exe, terra_bot_win
+          $env:TERRA_HEADLESS_PNG = "$env:TEMP\terra_d3d.png"
+          .\terra_bot_win.exe
+          if ($LASTEXITCODE -ne 0) { throw "terra_bot_win headless parity failed ($LASTEXITCODE)" }
+          Remove-Item Env:TERRA_HEADLESS_PNG -ErrorAction SilentlyContinue
+          Remove-Item -Force -ErrorAction SilentlyContinue terra_bot_win.exe, terra_bot_win, "$env:TEMP\terra_d3d.png", "$env:TEMP\terra_d3d.png.sw.png"
           $kernels = @(
             'jonlib.Bvh3D.raycast',
             'jonlib.ParticleEmitter2D.update',

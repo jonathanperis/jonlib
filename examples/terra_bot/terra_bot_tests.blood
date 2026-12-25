@@ -82,10 +82,12 @@ priv fn check_sw_delta() -> (image.Image, image.Image, u32, u32) {
 test "M31 Terra Bot Metal frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
     let mtl_f = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        assert jonlib_mac.Offscreen.is_active()
         let vc = draw_parity_terra(false)
         (jonlib_mac.Offscreen.snapshot_image(), vc)
     }
     let mtl_t = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
+        assert jonlib_mac.Offscreen.is_active()
         let vc = draw_parity_terra(true)
         (jonlib_mac.Offscreen.snapshot_image(), vc)
     }
@@ -101,10 +103,12 @@ test "M31 Terra Bot Metal frame matches Headless.Software" {
 test "M31 Terra Bot Vulkan frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
     let vk_f = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
+        assert jonlib_linux.OffscreenControl.vulkan_is_active()
         let vc = draw_parity_terra(false)
         (jonlib_linux.OffscreenControl.snapshot_image(), vc)
     }
     let vk_t = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
+        assert jonlib_linux.OffscreenControl.vulkan_is_active()
         let vc = draw_parity_terra(true)
         (jonlib_linux.OffscreenControl.snapshot_image(), vc)
     }
@@ -120,10 +124,12 @@ test "M31 Terra Bot Vulkan frame matches Headless.Software" {
 test "M31 Terra Bot D3D11 frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
     let d3d_f = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
+        assert jonlib_win.OffscreenControl.d3d_is_active()
         let vc = draw_parity_terra(false)
         (jonlib_win.OffscreenControl.snapshot_image(), vc)
     }
     let d3d_t = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
+        assert jonlib_win.OffscreenControl.d3d_is_active()
         let vc = draw_parity_terra(true)
         (jonlib_win.OffscreenControl.snapshot_image(), vc)
     }

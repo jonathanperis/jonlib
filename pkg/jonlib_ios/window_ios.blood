@@ -11,6 +11,7 @@ pub struct IosContext {
     pub postfx_cache: [jonlib.ShaderId; 7]
     pub shadow_cfg: jonlib.ShadowConfig
     pub shadow_active: bool = false
+    pub shadow_failed: bool = false
     pub skybox: jonlib.Skybox3D
     pub has_ibl: bool = false
     pub cmd_scratch: Vec<IosDrawCmd>
@@ -20,6 +21,7 @@ pub struct IosContext {
     pub clock: jonlib.FrameClock
     pub last_ns: u64
     pub frame_open: bool
+    pub frame_failed: bool = false
     pub clear_color: jonlib.Rgba
 }
 
@@ -39,7 +41,7 @@ priv fn new_gamepad_scratch() -> Vec<IosGamepad> {
 pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { IosSys } {
     let handle = IosSys.offscreen_create(width, height)
     let cmd_scratch: Vec<IosDrawCmd> = Vec.with_capacity(256u64)
-    let _ = IosSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
+    let ok = handle != 0u64 && IosSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8) != 0
     IosContext {
         handle,
         offscreen: true,
@@ -50,6 +52,7 @@ pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { I
         postfx_cache: [jonlib.ShaderId.NONE; 7],
         shadow_cfg: jonlib.ShadowConfig.default(),
         shadow_active: false,
+        shadow_failed: false,
         skybox: jonlib.Skybox3D.default(),
         has_ibl: false,
         cmd_scratch,
@@ -58,7 +61,8 @@ pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { I
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: IosSys.now_ns(),
-        frame_open: true,
+        frame_open: ok,
+        frame_failed: !ok,
         clear_color: jonlib.BLACK,
     }
 }
@@ -81,6 +85,7 @@ pub fn IosContext.new_window(title: str, width: u32, height: u32) -> IosContext 
         postfx_cache: [jonlib.ShaderId.NONE; 7],
         shadow_cfg: jonlib.ShadowConfig.default(),
         shadow_active: false,
+        shadow_failed: false,
         skybox: jonlib.Skybox3D.default(),
         has_ibl: false,
         cmd_scratch,
@@ -90,6 +95,7 @@ pub fn IosContext.new_window(title: str, width: u32, height: u32) -> IosContext 
         clock: jonlib.FrameClock.new(60u32),
         last_ns: IosSys.now_ns(),
         frame_open: false,
+        frame_failed: false,
         clear_color: jonlib.BLACK,
     }
 }
@@ -166,9 +172,11 @@ pub fn IosContext.clear(mut ctx: IosContext, c: jonlib.Rgba) needs { IosSys } {
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle != 0u64 {
+        if ctx.frame_failed && !ctx.offscreen { return }
         IosSys.clear_2d(ctx.handle)
-        let _ = IosSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
-        ctx.frame_open = true
+        let ok = IosSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        ctx.frame_open = ok
     }
 }
 
@@ -293,7 +301,7 @@ pub fn IosContext.is_render_texture_valid(ctx: IosContext, rt: jonlib.RenderText
 }
 
 pub fn IosContext.begin_texture_mode(mut ctx: IosContext, rt: jonlib.RenderTextureId) needs { IosSys } {
-    if ctx.handle == 0u64 || rt.is_none() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
     ctx.flush()
     let _ = IosSys.rt_begin(ctx.handle, rt.id, rt.gen)
 }
@@ -351,7 +359,7 @@ pub fn IosContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { IosSys } {
-    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let w = IosSys.width(ctx.handle)
@@ -375,7 +383,7 @@ pub fn IosContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { IosSys } {
-    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let w = IosSys.width(ctx.handle)
@@ -493,6 +501,12 @@ priv fn pack_metal_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, h
 
 pub fn IosContext.begin_shadow_pass_3d(mut ctx: IosContext, config: jonlib.ShadowConfig) needs { IosSys } {
     ctx.flush()
+    if ctx.handle == 0u64 || ctx.frame_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        return
+    }
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
     ctx.shadow_cfg = jonlib.ShadowConfig {
         light_vp: config.light_vp,
@@ -502,21 +516,40 @@ pub fn IosContext.begin_shadow_pass_3d(mut ctx: IosContext, config: jonlib.Shado
         enabled: true,
     }
     let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
-    ctx.shadow_active = true
-    let _ = IosSys.shadow_begin(ctx.handle, sz, env)
+    if IosSys.shadow_begin(ctx.handle, sz, env) == 0 {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        IosSys.shadow_clear(ctx.handle)
+    } else {
+        ctx.shadow_active = true
+        ctx.shadow_failed = false
+    }
 }
 
 pub fn IosContext.end_shadow_pass_3d(mut ctx: IosContext) needs { IosSys } {
+    if ctx.shadow_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        return
+    }
     ctx.flush_3d()
     ctx.shadow_active = false
-    let _ = IosSys.shadow_end(ctx.handle)
+    if ctx.handle != 0u64 && IosSys.shadow_end(ctx.handle) == 0 {
+        ctx.shadow_cfg.enabled = false
+        IosSys.shadow_clear(ctx.handle)
+    }
 }
 
 pub fn IosContext.clear_shadow_map_3d(mut ctx: IosContext) needs { IosSys } {
     ctx.flush_3d()
     ctx.shadow_active = false
+    ctx.shadow_failed = false
     ctx.shadow_cfg.enabled = false
-    IosSys.shadow_clear(ctx.handle)
+    if ctx.handle != 0u64 {
+        IosSys.shadow_clear(ctx.handle)
+    }
 }
 
 pub fn IosContext.set_ibl_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { IosSys } {
@@ -529,10 +562,14 @@ pub fn IosContext.set_ibl_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { 
 
 pub fn IosContext.draw_skybox_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { IosSys } {
     ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     let aw = IosSys.width(ctx.handle)
@@ -556,7 +593,7 @@ pub fn IosContext.draw_mesh_instanced_3d(
     instances: [jonlib.Instance3D],
     texture: jonlib.TextureId,
 ) needs { IosSys } {
-    if ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -564,7 +601,10 @@ pub fn IosContext.draw_mesh_instanced_3d(
     ctx.flush_3d()
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     let aw = IosSys.width(ctx.handle)
@@ -701,14 +741,17 @@ priv fn uniforms_from_camera(
 }
 
 pub fn IosContext.flush_3d(mut ctx: IosContext) needs { IosSys } {
-    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || ctx.batch3d.is_empty() { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     ctx.cmd_scratch.clear()
@@ -761,7 +804,7 @@ pub fn IosContext.push_mesh(
 
 pub fn IosContext.flush(mut ctx: IosContext) needs { IosSys } {
     ctx.flush_3d()
-    if ctx.handle == 0u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
     let _ = IosSys.flush_2d(ctx.handle)
 }
 
@@ -772,16 +815,33 @@ pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
     ctx.last_ns = now
     let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
     ctx.clock.step(dt)
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
+    }
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         IosSys.clear_2d(ctx.handle)
         let c = ctx.clear_color
-        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
-        ctx.frame_open = true
+        let ok = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        ctx.frame_open = ok
     }
 }
 
 pub fn IosContext.end_drawing(mut ctx: IosContext) needs { IosSys } {
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
+    }
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 { IosSys.clear_2d(ctx.handle) }
+        ctx.frame_open = false
+        return
+    }
     ctx.flush()
     if ctx.handle != 0u64 {
         let _ = IosSys.end_frame(ctx.handle)

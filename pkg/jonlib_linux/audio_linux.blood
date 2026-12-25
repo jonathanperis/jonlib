@@ -4,13 +4,15 @@ pub struct LinuxAudioState {
     pub handle: u64
     pub mixer: jonlib.Mixer
     pub scratch: Vec<f32>
+    pub pending_off: u64
+    pub pending_len: u64
 }
 
 pub fn LinuxAudioState.new(sample_rate: u32, headless: bool) -> LinuxAudioState needs { LinuxSys } {
     let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
     let handle = LinuxSys.audio_create(sr, if headless { 1 } else { 0 })
     let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
-    LinuxAudioState { handle, mixer: jonlib.Mixer.new(sr), scratch }
+    LinuxAudioState { handle, mixer: jonlib.Mixer.new(sr), scratch, pending_off: 0u64, pending_len: 0u64 }
 }
 
 pub fn LinuxAudioState.destroy(move s: LinuxAudioState) needs { LinuxSys } {
@@ -118,16 +120,34 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
     }
     fn pump_audio(frames: u64) -> u64 {
         Shared.with_mutex(state) { mut s =>
+            if s.handle == 0u64 { return 0u64 }
             let max_chunk = s.scratch.len() / 2u64
             let remaining = frames
             let total: u64 = 0u64
+            // Drain carried partial samples before mixing fresh frames so zero audio is dropped (H01).
+            if s.pending_len > s.pending_off {
+                let pend_frames = (s.pending_len - s.pending_off) / 2u64
+                let pushed = LinuxSys.audio_push(s.handle, s.scratch[s.pending_off..s.pending_len]).to_u64()
+                total = total + pushed
+                if pushed < pend_frames {
+                    s.pending_off = s.pending_off + pushed * 2u64
+                    return total
+                }
+                s.pending_off = 0u64
+                s.pending_len = 0u64
+                remaining = if remaining > pend_frames { remaining - pend_frames } else { 0u64 }
+            }
             while remaining > 0u64 && max_chunk > 0u64 {
                 let chunk = std.num.min(remaining, max_chunk)
                 let n = chunk * 2u64
                 let _ = s.mixer.render_interleaved(mut s.scratch[0..n])
                 let pushed = LinuxSys.audio_push(s.handle, s.scratch[0..n]).to_u64()
                 total = total + pushed
-                if pushed < chunk { break }
+                if pushed < chunk {
+                    s.pending_off = pushed * 2u64
+                    s.pending_len = n
+                    break
+                }
                 remaining = remaining - chunk
             }
             total

@@ -194,7 +194,7 @@ pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: jonl
 
 pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { AndroidSys } {
     if ctx.shadow_failed {
-        ctx.batch3d.clear()
+        ctx.batch3d.clear_geometry()
         ctx.shadow_active = false
         ctx.shadow_failed = false
         return
@@ -202,7 +202,10 @@ pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { Androi
     ctx.flush_3d()
     ctx.shadow_active = false
     if ctx.vk_active {
-        let _ = AndroidSys.shadow_end(ctx.handle)
+        if AndroidSys.shadow_end(ctx.handle) == 0 {
+            ctx.shadow_cfg.enabled = false
+            AndroidSys.shadow_clear(ctx.handle)
+        }
     }
 }
 
@@ -349,6 +352,7 @@ pub fn AndroidContext.clear(mut ctx: AndroidContext, c: jonlib.Rgba) needs { And
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle == 0u64 { return }
+    if ctx.frame_failed && (!ctx.offscreen || ctx.target_stack.len() > 0u64) { return }
     if ctx.vk_active {
         ctx.frame_failed = AndroidSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
     } else {
@@ -643,6 +647,7 @@ pub fn AndroidContext.is_render_texture_valid(ctx: AndroidContext, rt: jonlib.Re
 }
 
 pub fn AndroidContext.begin_texture_mode(mut ctx: AndroidContext, rt: jonlib.RenderTextureId) needs { AndroidSys } {
+    if ctx.frame_failed { return }
     if ctx.vk_active {
         if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
         ctx.flush()
@@ -1081,6 +1086,11 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
     }
     fn present() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
+            }
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
@@ -1327,6 +1337,11 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
     fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
+            }
             drain_linux_events(mut ctx)
             let now = AndroidSys.now_ns()
             let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
@@ -1339,6 +1354,11 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.shadow_active || ctx.shadow_failed {
+                ctx.shadow_active = false
+                ctx.shadow_failed = false
+                if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
+            }
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()

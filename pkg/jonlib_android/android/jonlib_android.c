@@ -1653,14 +1653,20 @@ static int vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
     if (win->vk_once_fence != VK_NULL_HANDLE && vkResetFences(win->vk_dev, 1u, &win->vk_once_fence) == VK_SUCCESS) {
         if (vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence) != VK_SUCCESS) return 0;
         if (vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-            (void)vkDeviceWaitIdle(win->vk_dev);
+            if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
+                win->vk_ready = 0;
+                return 0;
+            }
             return -1;
         }
         return 1;
     }
     if (vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE) != VK_SUCCESS) return 0;
     if (vkQueueWaitIdle(win->vk_queue) != VK_SUCCESS) {
-        (void)vkDeviceWaitIdle(win->vk_dev);
+        if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
+            win->vk_ready = 0;
+            return 0;
+        }
         return -1;
     }
     return 1;
@@ -2951,26 +2957,28 @@ static int vk_init_renderer(JonlibAndroidWindow *win, VkPhysicalDevice phys, uin
         };
         if (vkCreateFramebuffer(win->vk_dev, &dfbci, NULL, &dfb) != VK_SUCCESS) goto fail;
         VkCommandBuffer init_cb = vk_begin_once(win);
-        if (init_cb != VK_NULL_HANDLE) {
-            VkClearValue cv;
-            cv.depthStencil.depth = 1.0f;
-            cv.depthStencil.stencil = 0u;
-            VkRenderPassBeginInfo drp = {
-                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                .renderPass = win->vk_rp_shadow_clear,
-                .framebuffer = dfb,
-                .renderArea = { .offset = { 0, 0 }, .extent = { 1u, 1u } },
-                .clearValueCount = 1u,
-                .pClearValues = &cv,
-            };
-            vkCmdBeginRenderPass(init_cb, &drp, VK_SUBPASS_CONTENTS_INLINE);
-            vkCmdEndRenderPass(init_cb);
-            vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if (!vk_end_once(win, init_cb)) {
-                vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
-                goto fail;
-            }
+        if (init_cb == VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+            goto fail;
+        }
+        VkClearValue cv;
+        cv.depthStencil.depth = 1.0f;
+        cv.depthStencil.stencil = 0u;
+        VkRenderPassBeginInfo drp = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = win->vk_rp_shadow_clear,
+            .framebuffer = dfb,
+            .renderArea = { .offset = { 0, 0 }, .extent = { 1u, 1u } },
+            .clearValueCount = 1u,
+            .pClearValues = &cv,
+        };
+        vkCmdBeginRenderPass(init_cb, &drp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdEndRenderPass(init_cb);
+        vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (vk_end_once(win, init_cb) <= 0) {
+            vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+            goto fail;
         }
         vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
     }
@@ -3953,7 +3961,9 @@ int32_t jonlib_android_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t 
         mw = nw; mh = nh;
     }
     vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (!vk_end_once(win, cb)) {
+    int mip_ok = vk_end_once(win, cb);
+    if (mip_ok <= 0) {
+        if (mip_ok != 0) s->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         vkDestroyImageView(win->vk_dev, new_view, NULL);
         vkDestroyImage(win->vk_dev, new_img, NULL);
         vkFreeMemory(win->vk_dev, new_mem, NULL);
@@ -4081,8 +4091,9 @@ uint64_t jonlib_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
         return 0u;
     }
     vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (!vk_end_once(win, cb)) {
+    int rt_ok = vk_end_once(win, cb);
+    if (rt_ok != 0) ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (rt_ok <= 0) {
         ts->alive = 1u;
         (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
         return 0u;
@@ -4398,12 +4409,13 @@ int32_t jonlib_android_offscreen_readback(uint64_t handle, uint8_t *out_rgba, si
     };
     vkCmdCopyImageToBuffer(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1u, &region);
     vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (!vk_end_once(win, cb)) {
+    int rb_ok = vk_end_once(win, cb);
+    if (rb_ok != 0) win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (rb_ok <= 0) {
         vkFreeMemory(win->vk_dev, dst_mem, NULL);
         vkDestroyBuffer(win->vk_dev, dst, NULL);
         return 0;
     }
-    win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     void *ptr = NULL;
     if (vkMapMemory(win->vk_dev, dst_mem, 0u, (VkDeviceSize)need, 0u, &ptr) != VK_SUCCESS || ptr == NULL) {
@@ -4555,6 +4567,8 @@ int32_t jonlib_android_shadow_end(uint64_t handle) {
     if (win->vk_shadow_img != VK_NULL_HANDLE && win->vk_shadow_fb != VK_NULL_HANDLE) {
         VkCommandBuffer cb = vk_begin_once(win);
         if (cb == VK_NULL_HANDLE) {
+            vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+            win->vk_env3d.shadow_params[0] = 0.0f;
             win->vk_shadow_active = 0;
             return 0;
         }
@@ -4583,7 +4597,12 @@ int32_t jonlib_android_shadow_end(uint64_t handle) {
         if (sh_ok != 0) {
             if (did_clear) win->vk_shadow_pending_clear = 0;
             win->vk_shadow_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        if (sh_ok > 0) {
             vk_update_env_shadow_view(win, win->vk_shadow_view);
+        } else {
+            vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+            win->vk_env3d.shadow_params[0] = 0.0f;
         }
         win->vk_shadow_active = 0;
         if (sh_ok <= 0) return 0;
@@ -4976,12 +4995,14 @@ int32_t jonlib_android_shader_draw_tex(
     vkCmdDraw(cb, 3u, 1u, 0u, 0u);
     vkCmdEndRenderPass(cb);
     int sub_ok = vk_end_once(win, cb);
-    if (sub_ok != 0 && ts_transitioned && ts_slot != NULL) {
-        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (sub_ok != 0) {
+        if (ts_transitioned && ts_slot != NULL) {
+            ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        *pend_clear = 0;
     }
     if (sub_ok <= 0) return 0;
-    *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    *pend_clear = 0;
     return 1;
 #else
     (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;

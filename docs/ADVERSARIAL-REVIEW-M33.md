@@ -3,7 +3,7 @@
 Four-axis read-only audit covering `examples/terra_bot_web/`, `examples/terra_bot_{linux,win}/`, `examples/terra_core/host_helpers.blood`, `pkg/jonlib_web/{runtime_web,jonlib_web_tests}.blood`, `pkg/jonlib_web/web/{bridge.mjs,index.html,verify.mjs,verify_browser.mjs,audio_worklet.js}`, `examples/showcase/bench_engine.blood`, native Metal/iOS/Vulkan/Android/D3D11 shims, CI, and docs.
 
 **Summary:** `46` verified findings across 4 axes (**`1` P0**, **`29` P1**, **`16` P2** raw; overlaps `H05 ≡ N04` and `H08` / `W11`).
-**Remediation Status:** **M34A** resolves `W01`–`W12`, `B01`–`B10`, `H06`–`H08`, and `H10` (`26/46`); **M34B** resolves `H01`–`H05`, `H09`, and `N01`–`N14` (`20/46`).
+**Remediation Status:** **`46/46` resolved** — **M34A** (`5183a2d`) resolves `W01`–`W12`, `B01`–`B10`, `H06`–`H08`, and `H10` (`26/46`); **M34B** resolves `H01`–`H05`, `H09`, and `N01`–`N14` (`20/46`, plus `H08` CI execution).
 
 ---
 
@@ -28,15 +28,15 @@ Four-axis read-only audit covering `examples/terra_bot_web/`, `examples/terra_bo
 
 | ID | Sev | Area | Summary | Status |
 |---|---|---|---|---|
-| `H01` | P0 | `terra_bot_{linux,win}` / `jonlib_{linux,win}` | `top_up_audio(4608)` throttles Linux PulseAudio to 10.4 FPS and drops ~22% audio/frame on WASAPI & ALSA (`queued_frames` stays `0`) | Queued (M34B) |
-| `H02` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | Unchecked Window/display init failure spins at 100% CPU interactively and false-passes smoke mode | Queued (M34B) |
-| `H03` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | `TERRA_HEADLESS_PNG` never checks GPU `Offscreen` activation, writing blank PNGs on failure | Queued (M34B) |
-| `H04` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | Breaking out after `begin_drawing()` without `end_drawing()` on close/`Escape` leaks open frame/semaphore state | Queued (M34B) |
-| `H05` | P1 | `jonlib_linux/window_linux.blood` | `LinuxContext.clear()` resets `ctx.frame_failed = false`, defeating M32B `N06` (equiv `N04`) | Queued (M34B) |
+| `H01` | P0 | `terra_bot_{linux,win}` / `jonlib_{linux,win}` | `top_up_audio(4608)` throttles Linux PulseAudio to 10.4 FPS and drops ~22% audio/frame on WASAPI & ALSA (`queued_frames` stays `0`) | Resolved (M34B) |
+| `H02` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | Unchecked Window/display init failure spins at 100% CPU interactively and false-passes smoke mode | Resolved (M34B) |
+| `H03` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | `TERRA_HEADLESS_PNG` never checks GPU `Offscreen` activation, writing blank PNGs on failure | Resolved (M34B) |
+| `H04` | P1 | `terra_bot*` / `jonlib_{mac,linux,win}` | Breaking out after `begin_drawing()` without `end_drawing()` on close/`Escape` leaks open frame/semaphore state | Resolved (M34B) |
+| `H05` | P1 | `jonlib_linux/window_linux.blood` | `LinuxContext.clear()` resets `ctx.frame_failed = false`, defeating M32B `N06` (equiv `N04`) | Resolved (M34B) |
 | `H06` | P1 | `terra_core/host_helpers.blood` | Smoke mode uses wall-clock `get_frame_time()`, risking `steps=0` on fast/120 Hz runs | Resolved (M34A) |
 | `H07` | P2 | `showcase/bench_engine.blood` | Residual warmup/DSE flaws and 109k-iter inner XOR overhead in #21, trig/short-ray in #19, missing `.normal` sink in #4 | Resolved (M34A) |
-| `H08` | P2 | `terra_core/sim_tests.blood` / `ci.yml` | Zero test coverage for `host_helpers.blood`; CI does not execute `terra_bot_linux`/`terra_bot_win` (CI part in M34B) | Resolved (M34A; CI M34B) |
-| `H09` | P2 | `terra_bot_{linux,win}/main.blood` | UTF-8 em-dash renders as mojibake under Win32 `CreateWindowExA` and X11 `XStoreName` | Queued (M34B) |
+| `H08` | P2 | `terra_core/sim_tests.blood` / `ci.yml` | Zero test coverage for `host_helpers.blood`; CI does not execute `terra_bot_linux`/`terra_bot_win` (CI part in M34B) | Resolved (M34A + M34B) |
+| `H09` | P2 | `terra_bot_{linux,win}/main.blood` | UTF-8 em-dash renders as mojibake under Win32 `CreateWindowExA` and X11 `XStoreName` | Resolved (M34B) |
 | `H10` | P2 | `terra_bot*/package.blood` | Unused `math` direct dependency in all 3 desktop host manifests | Resolved (M34A) |
 
 ## Axis 3 — Web Bridge, AudioWorklet, HTML & Verifiers (`B01`–`B10`)
@@ -58,20 +58,20 @@ Four-axis read-only audit covering `examples/terra_bot_web/`, `examples/terra_bo
 
 | ID | Sev | Area | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_{linux,android}.c` | Four `vk_end_once` callers use `if (!vk_end_once(...))`, treating wait-fail `-1` as success; `init_cb == NULL` gap | Queued (M34B) |
-| `N02` | P1 | `jonlib_{linux,android}.c` | `shader_draw_tex` returns `0` on `sub_ok == -1` before committing `*layout`/`*pend_clear` | Queued (M34B) |
-| `N03` | P1 | `jonlib_{linux,android}` | Failed `shadow_end` leaves `vk_env_desc` sampling depth attachment; Blood ignores `shadow_end` return value | Queued (M34B) |
-| `N04` | P1 | `window_{linux,android}.blood` | `clear()` clobbers `frame_failed = false`; `begin_texture_mode` bypasses `frame_failed` (equiv `H05`) | Queued (M34B) |
-| `N05` | P1 | `window_{linux,android}.blood` | `shadow_failed` never resets across frames; `end_shadow_pass_3d` calls `batch3d.clear()` wiping camera | Queued (M34B) |
-| `N06` | P2 | `jonlib_{linux,android}.c` | `vk_end_once` ignores `vkDeviceWaitIdle` failure, risking reuse of pending `vk_once_cb`/`vk_once_fence` | Queued (M34B) |
-| `N07` | P1 | `jonlib_mac/mac/jonlib_mac.m` | `MTLStorageModeManaged`/`synchronizeResource:` break `-Werror` on macOS 27 SDK | Queued (M34B) |
-| `N08` | P1 | `jonlib_{mac,ios}.m` | `submit_batch_3d_impl` allocates `currentCmdBuf` before target check; 6 encoder sites miss `nil` guards & early-return clears | Queued (M34B) |
-| `N09` | P2 | `jonlib_{mac,ios}.m` | `end_frame` allocates empty cmdbuf after clear failure and returns `1` on nil cmdbuf with live drawable | Queued (M34B) |
-| `N10` | P1 | `jonlib_win/win/jonlib_win.c` | `draw_skybox_3d` overwrites `c->cb_env` without setting `c->env_dirty = 1` | Queued (M34B) |
-| `N11` | P1 | `jonlib_{win,mac,ios}` | Missing `shadow_failed`/`frame_failed` guards route shadow casters into main color target on failure | Queued (M34B) |
-| `N12` | P2 | `jonlib_win/win/jonlib_win.c` | `WM_SIZE` strands `c->rtv == NULL` if `ResizeBuffers`/`win_create_main_targets` fails once | Queued (M34B) |
-| `N13` | P1 | `.github/workflows/ci.yml` | CI skips `M32A` `terra_core` and `terra_bot_web` under `--asan` and never runs `terra_bot_{linux,win}` binaries | Queued (M34B) |
-| `N14` | P2 | `README.md` / `docs/BENCHMARKS.md` | 6 engine benchmark rows disagree between `README.md` and `BENCHMARKS.md`; stale `M30B` label | Queued (M34B) |
+| `N01` | P1 | `jonlib_{linux,android}.c` | Four `vk_end_once` callers use `if (!vk_end_once(...))`, treating wait-fail `-1` as success; `init_cb == NULL` gap | Resolved (M34B) |
+| `N02` | P1 | `jonlib_{linux,android}.c` | `shader_draw_tex` returns `0` on `sub_ok == -1` before committing `*layout`/`*pend_clear` | Resolved (M34B) |
+| `N03` | P1 | `jonlib_{linux,android}` | Failed `shadow_end` leaves `vk_env_desc` sampling depth attachment; Blood ignores `shadow_end` return value | Resolved (M34B) |
+| `N04` | P1 | `window_{linux,android}.blood` | `clear()` clobbers `frame_failed = false`; `begin_texture_mode` bypasses `frame_failed` (equiv `H05`) | Resolved (M34B) |
+| `N05` | P1 | `window_{linux,android}.blood` | `shadow_failed` never resets across frames; `end_shadow_pass_3d` calls `batch3d.clear()` wiping camera | Resolved (M34B) |
+| `N06` | P2 | `jonlib_{linux,android}.c` | `vk_end_once` ignores `vkDeviceWaitIdle` failure, risking reuse of pending `vk_once_cb`/`vk_once_fence` | Resolved (M34B) |
+| `N07` | P1 | `jonlib_mac/mac/jonlib_mac.m` | `MTLStorageModeManaged`/`synchronizeResource:` break `-Werror` on macOS 27 SDK | Resolved (M34B) |
+| `N08` | P1 | `jonlib_{mac,ios}.m` | `submit_batch_3d_impl` allocates `currentCmdBuf` before target check; 6 encoder sites miss `nil` guards & early-return clears | Resolved (M34B) |
+| `N09` | P2 | `jonlib_{mac,ios}.m` | `end_frame` allocates empty cmdbuf after clear failure and returns `1` on nil cmdbuf with live drawable | Resolved (M34B) |
+| `N10` | P1 | `jonlib_win/win/jonlib_win.c` | `draw_skybox_3d` overwrites `c->cb_env` without setting `c->env_dirty = 1` | Resolved (M34B) |
+| `N11` | P1 | `jonlib_{win,mac,ios}` | Missing `shadow_failed`/`frame_failed` guards route shadow casters into main color target on failure | Resolved (M34B) |
+| `N12` | P2 | `jonlib_win/win/jonlib_win.c` | `WM_SIZE` strands `c->rtv == NULL` if `ResizeBuffers`/`win_create_main_targets` fails once | Resolved (M34B) |
+| `N13` | P1 | `.github/workflows/ci.yml` | CI skips `M32A` `terra_core` and `terra_bot_web` under `--asan` and never runs `terra_bot_{linux,win}` binaries | Resolved (M34B) |
+| `N14` | P2 | `README.md` / `docs/BENCHMARKS.md` | 6 engine benchmark rows disagree between `README.md` and `BENCHMARKS.md`; stale `M30B` label | Resolved (M34B) |
 
 ---
 

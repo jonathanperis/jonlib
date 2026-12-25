@@ -11,6 +11,7 @@ pub struct MacContext {
     pub postfx_cache: [jonlib.ShaderId; 7]
     pub shadow_cfg: jonlib.ShadowConfig
     pub shadow_active: bool = false
+    pub shadow_failed: bool = false
     pub skybox: jonlib.Skybox3D
     pub has_ibl: bool = false
     pub cmd_scratch: Vec<MetalDrawCmd>
@@ -20,6 +21,8 @@ pub struct MacContext {
     pub clock: jonlib.FrameClock
     pub last_ns: u64
     pub frame_open: bool
+    pub frame_failed: bool = false
+    pub events_polled: bool = false
     pub clear_color: jonlib.Rgba
 }
 
@@ -39,7 +42,7 @@ priv fn new_gamepad_scratch() -> Vec<MacGamepad> {
 pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { MacSys } {
     let handle = MacSys.offscreen_create(width, height)
     let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
-    let _ = MacSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
+    let ok = handle != 0u64 && MacSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8) != 0
     MacContext {
         handle,
         offscreen: true,
@@ -50,6 +53,7 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         postfx_cache: [jonlib.ShaderId.NONE; 7],
         shadow_cfg: jonlib.ShadowConfig.default(),
         shadow_active: false,
+        shadow_failed: false,
         skybox: jonlib.Skybox3D.default(),
         has_ibl: false,
         cmd_scratch,
@@ -58,7 +62,9 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: MacSys.now_ns(),
-        frame_open: true,
+        frame_open: ok,
+        frame_failed: !ok,
+        events_polled: false,
         clear_color: jonlib.BLACK,
     }
 }
@@ -81,6 +87,7 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         postfx_cache: [jonlib.ShaderId.NONE; 7],
         shadow_cfg: jonlib.ShadowConfig.default(),
         shadow_active: false,
+        shadow_failed: false,
         skybox: jonlib.Skybox3D.default(),
         has_ibl: false,
         cmd_scratch,
@@ -90,6 +97,8 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         clock: jonlib.FrameClock.new(60u32),
         last_ns: MacSys.now_ns(),
         frame_open: false,
+        frame_failed: false,
+        events_polled: false,
         clear_color: jonlib.BLACK,
     }
 }
@@ -160,9 +169,11 @@ pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle != 0u64 {
+        if ctx.frame_failed && !ctx.offscreen { return }
         MacSys.clear_2d(ctx.handle)
-        let _ = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
-        ctx.frame_open = true
+        let ok = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        ctx.frame_open = ok
     }
 }
 
@@ -287,7 +298,7 @@ pub fn MacContext.is_render_texture_valid(ctx: MacContext, rt: jonlib.RenderText
 }
 
 pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: jonlib.RenderTextureId) needs { MacSys } {
-    if ctx.handle == 0u64 || rt.is_none() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
     ctx.flush()
     let _ = MacSys.rt_begin(ctx.handle, rt.id, rt.gen)
 }
@@ -345,7 +356,7 @@ pub fn MacContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { MacSys } {
-    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let w = MacSys.width(ctx.handle)
@@ -369,7 +380,7 @@ pub fn MacContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { MacSys } {
-    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let w = MacSys.width(ctx.handle)
@@ -487,6 +498,12 @@ priv fn pack_metal_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, h
 
 pub fn MacContext.begin_shadow_pass_3d(mut ctx: MacContext, config: jonlib.ShadowConfig) needs { MacSys } {
     ctx.flush()
+    if ctx.handle == 0u64 || ctx.frame_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        return
+    }
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
     ctx.shadow_cfg = jonlib.ShadowConfig {
         light_vp: config.light_vp,
@@ -496,21 +513,40 @@ pub fn MacContext.begin_shadow_pass_3d(mut ctx: MacContext, config: jonlib.Shado
         enabled: true,
     }
     let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
-    ctx.shadow_active = true
-    let _ = MacSys.shadow_begin(ctx.handle, sz, env)
+    if MacSys.shadow_begin(ctx.handle, sz, env) == 0 {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        MacSys.shadow_clear(ctx.handle)
+    } else {
+        ctx.shadow_active = true
+        ctx.shadow_failed = false
+    }
 }
 
 pub fn MacContext.end_shadow_pass_3d(mut ctx: MacContext) needs { MacSys } {
+    if ctx.shadow_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        return
+    }
     ctx.flush_3d()
     ctx.shadow_active = false
-    let _ = MacSys.shadow_end(ctx.handle)
+    if ctx.handle != 0u64 && MacSys.shadow_end(ctx.handle) == 0 {
+        ctx.shadow_cfg.enabled = false
+        MacSys.shadow_clear(ctx.handle)
+    }
 }
 
 pub fn MacContext.clear_shadow_map_3d(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
     ctx.shadow_active = false
+    ctx.shadow_failed = false
     ctx.shadow_cfg.enabled = false
-    MacSys.shadow_clear(ctx.handle)
+    if ctx.handle != 0u64 {
+        MacSys.shadow_clear(ctx.handle)
+    }
 }
 
 pub fn MacContext.set_ibl_3d(mut ctx: MacContext, sky: jonlib.Skybox3D) needs { MacSys } {
@@ -523,10 +559,14 @@ pub fn MacContext.set_ibl_3d(mut ctx: MacContext, sky: jonlib.Skybox3D) needs { 
 
 pub fn MacContext.draw_skybox_3d(mut ctx: MacContext, sky: jonlib.Skybox3D) needs { MacSys } {
     ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     let aw = MacSys.width(ctx.handle)
@@ -550,7 +590,7 @@ pub fn MacContext.draw_mesh_instanced_3d(
     instances: [jonlib.Instance3D],
     texture: jonlib.TextureId,
 ) needs { MacSys } {
-    if ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -558,7 +598,10 @@ pub fn MacContext.draw_mesh_instanced_3d(
     ctx.flush_3d()
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     let aw = MacSys.width(ctx.handle)
@@ -695,14 +738,17 @@ priv fn uniforms_from_camera(
 }
 
 pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
-    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || ctx.batch3d.is_empty() { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
     if !ctx.frame_open {
         let c = ctx.clear_color
-        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
         ctx.frame_open = true
     }
     ctx.cmd_scratch.clear()
@@ -755,27 +801,58 @@ pub fn MacContext.push_mesh(
 
 pub fn MacContext.flush(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
-    if ctx.handle == 0u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
     let _ = MacSys.flush_2d(ctx.handle)
 }
 
-pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
+pub fn MacContext.poll_events(mut ctx: MacContext) needs { MacSys } {
     drain_events(mut ctx)
     let now = MacSys.now_ns()
     let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
     ctx.last_ns = now
     let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
     ctx.clock.step(dt)
+    ctx.events_polled = true
+}
+
+pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
+    if !ctx.events_polled {
+        drain_events(mut ctx)
+        let now = MacSys.now_ns()
+        let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+        ctx.last_ns = now
+        let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+        ctx.clock.step(dt)
+    }
+    ctx.events_polled = false
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
+    }
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         MacSys.clear_2d(ctx.handle)
         let c = ctx.clear_color
-        let _ = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
-        ctx.frame_open = true
+        let ok = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        ctx.frame_open = ok
     }
 }
 
 pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
+    ctx.events_polled = false
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
+    }
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 { MacSys.clear_2d(ctx.handle) }
+        ctx.frame_open = false
+        return
+    }
     ctx.flush()
     if ctx.handle != 0u64 {
         let _ = MacSys.end_frame(ctx.handle)
@@ -849,6 +926,7 @@ pub service jonlib_mac.OffscreenControl {
     fn snapshot_image() -> image.Image
     fn checksum() -> u64
     fn present_offscreen()
+    fn is_active() -> bool
 }
 
 priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
@@ -1050,6 +1128,9 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn present_offscreen() {
         Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
     }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
+    }
 }
 
 pub fn jonlib_mac.Offscreen.snapshot_image() -> image.Image needs { jonlib_mac.OffscreenControl } {
@@ -1064,10 +1145,16 @@ pub fn jonlib_mac.Offscreen.present() needs { jonlib_mac.OffscreenControl } {
     jonlib_mac.OffscreenControl.present_offscreen()
 }
 
+pub fn jonlib_mac.Offscreen.is_active() -> bool needs { jonlib_mac.OffscreenControl } {
+    jonlib_mac.OffscreenControl.is_active()
+}
+
 /// Frame lifecycle service paired with `jonlib_mac.Window`.
 pub service jonlib_mac.WindowControl {
+    fn poll_events()
     fn begin_drawing()
     fn end_drawing()
+    fn is_active() -> bool
     fn backing_scale() -> f32
     fn hide_cursor()
     fn show_cursor()
@@ -1321,11 +1408,17 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn fps() -> u32 {
         Shared.with_mutex(state) { ctx => ctx.clock.fps() }
     }
+    fn poll_events() {
+        Shared.with_mutex(state) { mut ctx => ctx.poll_events() }
+    }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx => ctx.begin_drawing() }
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
     }
     fn backing_scale() -> f32 {
         Shared.with_mutex(state) { ctx =>
@@ -1385,12 +1478,20 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
 }
 
+pub fn poll_events() needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.poll_events()
+}
+
 pub fn begin_drawing() needs { jonlib_mac.WindowControl } {
     jonlib_mac.WindowControl.begin_drawing()
 }
 
 pub fn end_drawing() needs { jonlib_mac.WindowControl } {
     jonlib_mac.WindowControl.end_drawing()
+}
+
+pub fn window_is_active() -> bool needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.is_active()
 }
 
 pub fn backing_scale() -> f32 needs { jonlib_mac.WindowControl } {

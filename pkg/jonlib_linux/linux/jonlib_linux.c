@@ -376,6 +376,9 @@ typedef struct JonlibLinuxWindow {
 
 typedef struct JonlibLinuxAudio {
     pthread_mutex_t mu;
+    pthread_t worker;
+    int worker_started;
+    int stop_req;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
@@ -1618,14 +1621,20 @@ static int vk_end_once(JonlibLinuxWindow *win, VkCommandBuffer cb) {
     if (win->vk_once_fence != VK_NULL_HANDLE && vkResetFences(win->vk_dev, 1u, &win->vk_once_fence) == VK_SUCCESS) {
         if (vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence) != VK_SUCCESS) return 0;
         if (vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-            (void)vkDeviceWaitIdle(win->vk_dev);
+            if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
+                win->vk_ready = 0;
+                return 0;
+            }
             return -1;
         }
         return 1;
     }
     if (vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE) != VK_SUCCESS) return 0;
     if (vkQueueWaitIdle(win->vk_queue) != VK_SUCCESS) {
-        (void)vkDeviceWaitIdle(win->vk_dev);
+        if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
+            win->vk_ready = 0;
+            return 0;
+        }
         return -1;
     }
     return 1;
@@ -2915,26 +2924,28 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         };
         if (vkCreateFramebuffer(win->vk_dev, &dfbci, NULL, &dfb) != VK_SUCCESS) goto fail;
         VkCommandBuffer init_cb = vk_begin_once(win);
-        if (init_cb != VK_NULL_HANDLE) {
-            VkClearValue cv;
-            cv.depthStencil.depth = 1.0f;
-            cv.depthStencil.stencil = 0u;
-            VkRenderPassBeginInfo drp = {
-                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                .renderPass = win->vk_rp_shadow_clear,
-                .framebuffer = dfb,
-                .renderArea = { .offset = { 0, 0 }, .extent = { 1u, 1u } },
-                .clearValueCount = 1u,
-                .pClearValues = &cv,
-            };
-            vkCmdBeginRenderPass(init_cb, &drp, VK_SUBPASS_CONTENTS_INLINE);
-            vkCmdEndRenderPass(init_cb);
-            vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if (!vk_end_once(win, init_cb)) {
-                vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
-                goto fail;
-            }
+        if (init_cb == VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+            goto fail;
+        }
+        VkClearValue cv;
+        cv.depthStencil.depth = 1.0f;
+        cv.depthStencil.stencil = 0u;
+        VkRenderPassBeginInfo drp = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = win->vk_rp_shadow_clear,
+            .framebuffer = dfb,
+            .renderArea = { .offset = { 0, 0 }, .extent = { 1u, 1u } },
+            .clearValueCount = 1u,
+            .pClearValues = &cv,
+        };
+        vkCmdBeginRenderPass(init_cb, &drp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdEndRenderPass(init_cb);
+        vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (vk_end_once(win, init_cb) <= 0) {
+            vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+            goto fail;
         }
         vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
     }
@@ -3910,7 +3921,9 @@ int32_t jonlib_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t ge
         mw = nw; mh = nh;
     }
     vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (!vk_end_once(win, cb)) {
+    int mip_ok = vk_end_once(win, cb);
+    if (mip_ok <= 0) {
+        if (mip_ok != 0) s->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         vkDestroyImageView(win->vk_dev, new_view, NULL);
         vkDestroyImage(win->vk_dev, new_img, NULL);
         vkFreeMemory(win->vk_dev, new_mem, NULL);
@@ -4038,8 +4051,9 @@ uint64_t jonlib_linux_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, ui
         return 0u;
     }
     vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (!vk_end_once(win, cb)) {
+    int rt_ok = vk_end_once(win, cb);
+    if (rt_ok != 0) ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (rt_ok <= 0) {
         ts->alive = 1u;
         (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
         return 0u;
@@ -4355,12 +4369,13 @@ int32_t jonlib_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size
     };
     vkCmdCopyImageToBuffer(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1u, &region);
     vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (!vk_end_once(win, cb)) {
+    int rb_ok = vk_end_once(win, cb);
+    if (rb_ok != 0) win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (rb_ok <= 0) {
         vkFreeMemory(win->vk_dev, dst_mem, NULL);
         vkDestroyBuffer(win->vk_dev, dst, NULL);
         return 0;
     }
-    win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     void *ptr = NULL;
     if (vkMapMemory(win->vk_dev, dst_mem, 0u, (VkDeviceSize)need, 0u, &ptr) != VK_SUCCESS || ptr == NULL) {
@@ -4512,6 +4527,8 @@ int32_t jonlib_linux_shadow_end(uint64_t handle) {
     if (win->vk_shadow_img != VK_NULL_HANDLE && win->vk_shadow_fb != VK_NULL_HANDLE) {
         VkCommandBuffer cb = vk_begin_once(win);
         if (cb == VK_NULL_HANDLE) {
+            vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+            win->vk_env3d.shadow_params[0] = 0.0f;
             win->vk_shadow_active = 0;
             return 0;
         }
@@ -4540,7 +4557,12 @@ int32_t jonlib_linux_shadow_end(uint64_t handle) {
         if (sh_ok != 0) {
             if (did_clear) win->vk_shadow_pending_clear = 0;
             win->vk_shadow_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        if (sh_ok > 0) {
             vk_update_env_shadow_view(win, win->vk_shadow_view);
+        } else {
+            vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+            win->vk_env3d.shadow_params[0] = 0.0f;
         }
         win->vk_shadow_active = 0;
         if (sh_ok <= 0) return 0;
@@ -4933,12 +4955,14 @@ int32_t jonlib_linux_shader_draw_tex(
     vkCmdDraw(cb, 3u, 1u, 0u, 0u);
     vkCmdEndRenderPass(cb);
     int sub_ok = vk_end_once(win, cb);
-    if (sub_ok != 0 && ts_transitioned && ts_slot != NULL) {
-        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (sub_ok != 0) {
+        if (ts_transitioned && ts_slot != NULL) {
+            ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        *pend_clear = 0;
     }
     if (sub_ok <= 0) return 0;
-    *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    *pend_clear = 0;
     return 1;
 #else
     (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;
@@ -5078,6 +5102,64 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
     return 1;
 }
 
+#if JONLIB_HAVE_PULSE || JONLIB_HAVE_ALSA
+static void *linux_audio_worker(void *arg) {
+    JonlibLinuxAudio *ac = (JonlibLinuxAudio *)arg;
+    float buf[512];
+    struct timespec slp = { .tv_sec = 0, .tv_nsec = 2000000L };
+    for (;;) {
+        (void)pthread_mutex_lock(&ac->mu);
+        if (ac->stop_req) {
+            (void)pthread_mutex_unlock(&ac->mu);
+            break;
+        }
+        uint32_t take = ac->count_frames < 256u ? ac->count_frames : 256u;
+        for (uint32_t i = 0u; i < take; i++) {
+            uint32_t src = ac->read_pos * 2u;
+            buf[i * 2u] = ac->ring[src];
+            buf[i * 2u + 1u] = ac->ring[src + 1u];
+            ac->read_pos = (ac->read_pos + 1u) % ac->cap_frames;
+        }
+        ac->count_frames -= take;
+        (void)pthread_mutex_unlock(&ac->mu);
+        if (take == 0u) {
+            (void)nanosleep(&slp, NULL);
+            continue;
+        }
+#if JONLIB_HAVE_PULSE
+        if (ac->pa != NULL) {
+            int pa_err = 0;
+            (void)pa_simple_write(ac->pa, buf, (size_t)take * 2u * sizeof(float), &pa_err);
+            continue;
+        }
+#endif
+#if JONLIB_HAVE_ALSA
+        if (ac->alsa != NULL) {
+            uint32_t off = 0u;
+            while (off < take) {
+                (void)pthread_mutex_lock(&ac->mu);
+                int stop = ac->stop_req;
+                (void)pthread_mutex_unlock(&ac->mu);
+                if (stop) break;
+                snd_pcm_sframes_t written = snd_pcm_writei(ac->alsa, buf + (size_t)off * 2u, (snd_pcm_uframes_t)(take - off));
+                if (written == -EPIPE) {
+                    (void)snd_pcm_prepare(ac->alsa);
+                    continue;
+                }
+                if (written == -EAGAIN) {
+                    (void)nanosleep(&slp, NULL);
+                    continue;
+                }
+                if (written <= 0) break;
+                off += (uint32_t)written;
+            }
+        }
+#endif
+    }
+    return NULL;
+}
+#endif
+
 uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null) {
     uint32_t sr = (sample_rate == 0u) ? 48000u : sample_rate;
     JonlibLinuxAudio *ac = calloc(1u, sizeof(JonlibLinuxAudio));
@@ -5090,6 +5172,7 @@ uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null) 
     ac->cap_frames = sr;
     ac->ring = calloc((size_t)ac->cap_frames * 2u, sizeof(float));
     if (ac->ring == NULL) {
+        (void)pthread_mutex_destroy(&ac->mu);
         free(ac);
         return 0u;
     }
@@ -5128,6 +5211,15 @@ uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null) 
             }
         }
 #endif
+#if JONLIB_HAVE_PULSE || JONLIB_HAVE_ALSA
+        if (ac->audio_live) {
+            if (pthread_create(&ac->worker, NULL, linux_audio_worker, ac) == 0) {
+                ac->worker_started = 1;
+            } else {
+                ac->audio_live = 0;
+            }
+        }
+#endif
     }
     return (uint64_t)(uintptr_t)ac;
 }
@@ -5137,6 +5229,13 @@ void jonlib_linux_audio_destroy(uint64_t handle) {
         return;
     }
     JonlibLinuxAudio *ac = (JonlibLinuxAudio *)(uintptr_t)handle;
+    (void)pthread_mutex_lock(&ac->mu);
+    ac->stop_req = 1;
+    (void)pthread_mutex_unlock(&ac->mu);
+    if (ac->worker_started) {
+        (void)pthread_join(ac->worker, NULL);
+        ac->worker_started = 0;
+    }
 #if JONLIB_HAVE_PULSE
     if (ac->pa != NULL) {
         pa_simple_free(ac->pa);
@@ -5163,31 +5262,7 @@ uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sampl
     JonlibLinuxAudio *ac = (JonlibLinuxAudio *)(uintptr_t)handle;
     size_t req_sz = sample_count / 2u;
     uint32_t req = (req_sz > (size_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)req_sz;
-
-#if JONLIB_HAVE_PULSE
-    if (ac->audio_live && ac->pa != NULL) {
-        int pa_err = 0;
-        size_t bytes = (size_t)req * 2u * sizeof(float);
-        if (pa_simple_write(ac->pa, pcm, bytes, &pa_err) >= 0) {
-            return req;
-        }
-        return 0u;
-    }
-#endif
-#if JONLIB_HAVE_ALSA
-    if (ac->audio_live && ac->alsa != NULL) {
-        snd_pcm_sframes_t written = snd_pcm_writei(ac->alsa, pcm, (snd_pcm_uframes_t)req);
-        if (written == -EPIPE) {
-            (void)snd_pcm_prepare(ac->alsa);
-            written = snd_pcm_writei(ac->alsa, pcm, (snd_pcm_uframes_t)req);
-        }
-        if (written == -EAGAIN) {
-            return 0u;
-        }
-        return written > 0 ? (uint32_t)written : 0u;
-    }
-#endif
-
+    // Always stage into the ring buffer so queued_frames() is exact and live Pulse/ALSA never blocks render (H01).
     (void)pthread_mutex_lock(&ac->mu);
     uint32_t space = ac->cap_frames - ac->count_frames;
     uint32_t take = (req < space) ? req : space;

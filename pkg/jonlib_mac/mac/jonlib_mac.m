@@ -2517,9 +2517,26 @@ int32_t jonlib_mac_shader_draw_tex(
         id<MTLTexture> target = active_target_texture(ctx);
         id<MTLTexture> depth = ensure_depth_texture(ctx, target);
         if (target == nil || depth == nil) return 0;
+        if (params_bytes != NULL && params_len > 4096u) return 0;
+        BOOL useExtra = (has_dst != 0);
+        int32_t ex = 0, ey = 0, ew = 0, eh = 0;
+        if (useExtra) {
+            if (!isfinite(dst_x) || !isfinite(dst_y) || !isfinite(dst_w) || !isfinite(dst_h) || dst_w <= 0.0f || dst_h <= 0.0f) {
+                return 1;
+            }
+            float clx = fmaxf(-1000000.0f, fminf(1000000.0f, dst_x));
+            float cly = fmaxf(-1000000.0f, fminf(1000000.0f, dst_y));
+            float clw = fminf(1000000.0f, dst_w);
+            float clh = fminf(1000000.0f, dst_h);
+            ex = (int32_t)clx; ey = (int32_t)cly;
+            ew = (int32_t)(clw + 0.5f); eh = (int32_t)(clh + 0.5f);
+        }
+        BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
         }
+        if (ctx->currentCmdBuf == nil) return 0;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -2531,6 +2548,10 @@ int32_t jonlib_mac_shader_draw_tex(
         rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (enc == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
@@ -2538,20 +2559,6 @@ int32_t jonlib_mac_shader_draw_tex(
         [enc setRenderPipelineState:shPso];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
-        BOOL useExtra = (has_dst != 0);
-        int32_t ex = 0, ey = 0, ew = 0, eh = 0;
-        if (useExtra) {
-            if (!isfinite(dst_x) || !isfinite(dst_y) || !isfinite(dst_w) || !isfinite(dst_h) || dst_w <= 0.0f || dst_h <= 0.0f) {
-                [enc endEncoding];
-                return 1;
-            }
-            float clx = fmaxf(-1000000.0f, fminf(1000000.0f, dst_x));
-            float cly = fmaxf(-1000000.0f, fminf(1000000.0f, dst_y));
-            float clw = fminf(1000000.0f, dst_w);
-            float clh = fminf(1000000.0f, dst_h);
-            ex = (int32_t)clx; ey = (int32_t)cly;
-            ew = (int32_t)(clw + 0.5f); eh = (int32_t)(clh + 0.5f);
-        }
         BOOL drawOk = apply_scissor_rect(ctx, enc, target, useExtra, ex, ey, ew, eh);
         if (drawOk) {
             uint8_t dummyParams[16] = {0};
@@ -2560,10 +2567,6 @@ int32_t jonlib_mac_shader_draw_tex(
             if (srcTex == target || is_active_rt_tex_slot(ctx, tex_slot, tex_gen)) {
                 srcTex = ctx->whiteTex;
                 srcSamp = ctx->samplers[0];
-            }
-            if (params_bytes != NULL && params_len > 4096u) {
-                [enc endEncoding];
-                return 0;
             }
             float frameFixed[8];
             memcpy(frameFixed, frame_bytes, 32u);
@@ -3109,9 +3112,12 @@ int32_t jonlib_mac_flush_2d(uint64_t handle) {
             return 0;
         }
         uint32_t slot = ctx->ringIndex;
+        BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
         }
+        if (ctx->currentCmdBuf == nil) return 0;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3123,6 +3129,10 @@ int32_t jonlib_mac_flush_2d(uint64_t handle) {
         rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (enc == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
@@ -3217,9 +3227,12 @@ int32_t jonlib_mac_submit_batch(
         memcpy((uint8_t *)ctx->vbuf[slot].contents + voff, verts, vbytes);
         memcpy((uint8_t *)ctx->ibuf[slot].contents + ioff, indices, ibytes);
 
+        BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
         }
+        if (ctx->currentCmdBuf == nil) return 0;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3231,6 +3244,10 @@ int32_t jonlib_mac_submit_batch(
         rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (enc == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
@@ -3296,7 +3313,12 @@ int32_t jonlib_mac_shadow_begin(
             sd.storageMode = MTLStorageModePrivate;
             sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             id<MTLTexture> nt = [ctx->device newTextureWithDescriptor:sd];
-            if (nt == nil) return 0;
+            if (nt == nil) {
+                ctx->shadowActive = NO;
+                ctx->shadowPendingClear = NO;
+                ctx->env3d.shadow_params[0] = 0.0f;
+                return 0;
+            }
             ctx->shadowTex = nt;
             ctx->shadowSize = map_size;
         }
@@ -3312,8 +3334,16 @@ int32_t jonlib_mac_shadow_end(uint64_t handle) {
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
         if (ctx->shadowActive && ctx->shadowPendingClear && ctx->shadowTex != nil) {
+            BOOL createdBuf = NO;
             if (ctx->currentCmdBuf == nil) {
                 ctx->currentCmdBuf = [ctx->queue commandBuffer];
+                createdBuf = (ctx->currentCmdBuf != nil);
+            }
+            if (ctx->currentCmdBuf == nil) {
+                ctx->shadowActive = NO;
+                ctx->shadowPendingClear = NO;
+                ctx->env3d.shadow_params[0] = 0.0f;
+                return 0;
             }
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.depthAttachment.texture = ctx->shadowTex;
@@ -3321,6 +3351,13 @@ int32_t jonlib_mac_shadow_end(uint64_t handle) {
             rp.depthAttachment.storeAction = MTLStoreActionStore;
             rp.depthAttachment.clearDepth = 1.0;
             id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            if (enc == nil) {
+                if (createdBuf) ctx->currentCmdBuf = nil;
+                ctx->shadowActive = NO;
+                ctx->shadowPendingClear = NO;
+                ctx->env3d.shadow_params[0] = 0.0f;
+                return 0;
+            }
             [enc endEncoding];
             ctx->shadowPendingClear = NO;
         }
@@ -3382,9 +3419,12 @@ int32_t jonlib_mac_draw_skybox_3d(
         id<MTLTexture> target = active_target_texture(ctx);
         id<MTLTexture> depth = ensure_depth_texture(ctx, target);
         if (target == nil || depth == nil) return 0;
+        BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
         }
+        if (ctx->currentCmdBuf == nil) return 0;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3396,6 +3436,10 @@ int32_t jonlib_mac_draw_skybox_3d(
         rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (enc == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
         uint32_t fi = active_format_index(ctx);
         uint32_t msaa = active_msaa_samples(ctx);
         id<MTLRenderPipelineState> pso = (msaa > 1u && ctx->pipelineSkyboxMsaa != nil) ? ctx->pipelineSkyboxMsaa : ctx->pipelineSkybox[fi];
@@ -3455,16 +3499,23 @@ static int32_t submit_batch_3d_impl(
             instBuf = ctx->instBuf[slot];
         }
 
-        if (ctx->currentCmdBuf == nil) {
-            ctx->currentCmdBuf = [ctx->queue commandBuffer];
-        }
         if (ctx->shadowActive && ctx->shadowTex != nil) {
+            BOOL createdBuf = NO;
+            if (ctx->currentCmdBuf == nil) {
+                ctx->currentCmdBuf = [ctx->queue commandBuffer];
+                createdBuf = (ctx->currentCmdBuf != nil);
+            }
+            if (ctx->currentCmdBuf == nil) return 0;
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.depthAttachment.texture = ctx->shadowTex;
             rp.depthAttachment.loadAction = ctx->shadowPendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
             rp.depthAttachment.storeAction = MTLStoreActionStore;
             rp.depthAttachment.clearDepth = 1.0;
             id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            if (enc == nil) {
+                if (createdBuf) ctx->currentCmdBuf = nil;
+                return 0;
+            }
             [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
             [enc setDepthStencilState:ctx->depthState3d];
             [enc setCullMode:MTLCullModeNone];
@@ -3492,6 +3543,12 @@ static int32_t submit_batch_3d_impl(
         id<MTLTexture> target = active_target_texture(ctx);
         id<MTLTexture> depth = ensure_depth_texture(ctx, target);
         if (target == nil || depth == nil) return 0;
+        BOOL createdBuf = NO;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
+        }
+        if (ctx->currentCmdBuf == nil) return 0;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = target;
         rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3503,6 +3560,10 @@ static int32_t submit_batch_3d_impl(
         rp.depthAttachment.clearDepth = 1.0;
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        if (enc == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
         uint32_t msaa = active_msaa_samples(ctx);
@@ -3615,10 +3676,13 @@ int32_t jonlib_mac_end_frame(uint64_t handle) {
         if (ctx->pendingClear || !ctx->hasSubmitted) {
             clearOk = encode_empty_clear(ctx);
         }
-        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+        if (clearOk && ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
         int32_t ok = clearOk ? 1 : 0;
+        if (clearOk && !ctx->offscreen && ctx->currentDrawable != nil && ctx->currentCmdBuf == nil) {
+            ok = 0;
+        }
         if (ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
@@ -3772,6 +3836,8 @@ int32_t jonlib_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
             if (bcb.status != MTLCommandBufferStatusCompleted) return 0;
             memcpy(out_rgba, stg.contents, needed);
         } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
             if (readTex.storageMode == MTLStorageModeManaged) {
                 id<MTLCommandBuffer> bcb = [ctx->queue commandBuffer];
                 if (bcb == nil) return 0;
@@ -3783,6 +3849,7 @@ int32_t jonlib_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
                 [bcb waitUntilCompleted];
                 if (bcb.status != MTLCommandBufferStatusCompleted) return 0;
             }
+#pragma clang diagnostic pop
             [readTex getBytes:out_rgba
                   bytesPerRow:rowBytes
                    fromRegion:MTLRegionMake2D(0, 0, tw, th)
