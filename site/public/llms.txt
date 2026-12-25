@@ -6,6 +6,7 @@ Canonical site: https://jonathanperis.dev/fletch/
 Repository: https://github.com/jonathanperis/fletch
 Releases: https://github.com/jonathanperis/fletch/releases
 Author: Jonathan Peris (https://jonathanperis.dev/)
+License: MIT OR Apache-2.0
 Current release: v0.1.0-alpha.4 (Blood 0.0.22)
 Full docs (single file): https://jonathanperis.dev/fletch/llms-full.txt
 Install: `blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch && blood pkg add math && blood pkg add image`

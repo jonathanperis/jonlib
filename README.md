@@ -92,4 +92,9 @@ blood run hello_frame.main
 
 ## License
 
-See [LICENSE](LICENSE).
+Fletch is dual-licensed under either of:
+
+- [Apache License, Version 2.0](LICENSE-APACHE) (`Apache-2.0`)
+- [MIT License](LICENSE-MIT) (`MIT`)
+
+at your option (`MIT OR Apache-2.0`). See [LICENSE](LICENSE).

@@ -36,6 +36,7 @@ blood pkg fetch
 - **Tests, Benchmark & Docs:**
   - Fixed `FLETCH_BENCH_GPUMESH=1` warmup bias (both streaming and retained paths 3-slot warmed, `stream_ck == ret_ck` asserted): `256,000` static + `51,200` shadow = **`307,200` tris/frame** in `stream=1.367 ms` vs **`retained=1.176 ms` (`850 fps`, `1.16×` faster)**.
   - Added `fletch_web_build_gpumesh_frame`, `verify.mjs` (`gpumesh=ok, helpers=ok`), Chrome 159 CDP `12/12` (incl. `gpumesh-webgpu` & `gpumesh-webgl2`), stale-handle draw checks on macOS/iOS/Linux/Windows, `fletch_android` `GpuMeshId` test, and `fletch_web` `size=32` ABI + `GpuCanvas` tests.
+- **License:** Relicense Fletch under dual `MIT OR Apache-2.0` (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`), replacing the legacy Bend 2 zlib notice.
 
 ### Verified Snapshot (`v0.1.0-alpha.4`)
 
