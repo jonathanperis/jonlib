@@ -11,8 +11,8 @@
 |---|---|---:|---:|---:|---:|---|
 | Group A (`C3-01`–`C3-14`) | `collision_common.blood` & `collision3d.blood` core/broadphase/narrowphase | 14 | 9 | 4 | 1 | M49A `[Resolved]` |
 | Group B (`C3-15`–`C3-25`) | `collision3d.blood` queries, swept `trace_hull`, mover & `service Collision3D` | 11 | 0 | 9 | 2 | M49A `[Resolved]` |
-| Group C (`C2-01`–`C2-21`) | `collision2d.blood` & `PhysicsWorld2D.step_with_collision` | 21 | 8 | 10 | 3 | M49B `[Pending]` |
-| Group D (`TQ-01`–`TQ-13`) | Tests, Properties #53–#54, Benches #34–#35, CI & Astro docs/Analytics | 13 | 1 | 9 | 3 | M49B `[Pending]` |
+| Group C (`C2-01`–`C2-21`) | `collision2d.blood` & `PhysicsWorld2D.step_with_collision` | 21 | 8 | 10 | 3 | M49B `[Resolved]` |
+| Group D (`TQ-01`–`TQ-13`) | Tests, Properties #53–#54, Benches #34–#35, CI & Astro docs/Analytics | 13 | 1 | 9 | 3 | M49B `[Resolved]` |
 
 Exact totals: **`18 P0` + `32 P1` + `9 P2` = `59` findings**.
 
@@ -51,40 +51,40 @@ Exact totals: **`18 P0` + `32 P1` + `9 P2` = `59` findings**.
 
 ## Group C — `collision2d.blood` & `PhysicsWorld2D.step_with_collision` (`21`)
 
-- **`C2-01` `[P0]` `[Pending -> M49B]`**: `PhysicsWorld2D.step_with_collision` misses all `.Kinematic` and unowned `.Dynamic` colliders in `cw`.
-- **`C2-02` `[P0]` `[Pending -> M49B]`**: `PhysicsWorld2D.step_with_collision` double-collides mirrored static/kinematic `PhysicsWorld2D` bodies.
-- **`C2-03` `[P0]` `[Pending -> M49B]`**: `PhysicsWorld2D.step_with_collision` ignores `CFLAG_ONE_WAY` platforms.
-- **`C2-04` `[P0]` `[Pending -> M49B]`**: `trace_hull` tunnels through `Chain2D` and thin walls (non-Circle marching & small/fast Circles).
-- **`C2-05` `[P0]` `[Pending -> M49B]`**: Circle `trace_hull` analytical path reports bogus `start_solid` when starting tangent (`sdist == 0`).
-- **`C2-06` `[P0]` `[Pending -> M49B]`**: `closest_convex_dist_2d` crossing segment-segment branch emits diagonal garbage normal.
-- **`C2-07` `[P0]` `[Pending -> M49B]`**: `Chain2D` anti-ghost filter inverts `one_sided` seams and fails endpoint check on Capsules / rounded `ConvexPoly2D`.
-- **`C2-08` `[P0]` `[Pending -> M49B]`**: `col2d_ray_aabb_hit` misses grazing axis-aligned rays; `ray_tilegrid_2d_f64` sign mismatch returns `t = -1e30` for tiny negative `dir`.
-- **`C2-09` `[P1]` `[Pending -> M49B]`**: `MoveResponse2D.Cross` reports only the first collider instead of all crossed colliders.
-- **`C2-10` `[P1]` `[Pending -> M49B]`**: `CFLAG_ONE_WAY` fails on horizontal ramp movement, rotated platforms, 1-ULP `start_solid`, and Y-up worlds.
-- **`C2-11` `[P1]` `[Pending -> M49B]`**: Missing `unregister_{poly,chain,tilegrid}`, `clear`, accessors, `QueryFilter2D.with_*`, and `Collision2D.Control` resource registration.
-- **`C2-12` `[P1]` `[Pending -> M49B]`**: `sync_from_physics2d` leaks zombie colliders after `pw.remove_body`.
-- **`C2-13` `[P1]` `[Pending -> M49B]`**: `step_with_collision` ignores `b.layer` and linked `cw` collider `CollisionFilter`.
-- **`C2-14` `[P1]` `[Pending -> M49B]`**: `step_with_collision` / `sync_and_detect_events` can allocate mid-step or drop sensor pairs on `pair_scratch` overflow; stale `sensor_events` on `dt <= 0`.
-- **`C2-15` `[P1]` `[Pending -> M49B]`**: `collide_convex_tilegrid` drops fully-interior solid hits and retains stale `pen` on redirected normals.
-- **`C2-16` `[P1]` `[Pending -> M49B]`**: `trace_ray_all_into` truncates in slot order instead of retaining nearest `K` hits.
-- **`C2-17` `[P1]` `[Pending -> M49B]`**: `TileGrid2D` `point_project` scans all `W * H` tiles and projects interior points to internal seams.
-- **`C2-18` `[P1]` `[Pending -> M49B]`**: `move_and_slide_into` re-grounds during upward jumps, overrides `restitution == 0` to `0.8` in `.Bounce`, overflows `hit_count > hits_out.len()`, oscillates in acute corners, and silently clamps `dt` to `0.1`.
-- **`C2-19` `[P1]` `[Pending -> M49B]`**: `ConvexPoly2D.from_points` misses non-adjacent near-duplicates; `register_*` accept malformed public structs (incl. OOB-panicking `TileGrid2D`).
-- **`C2-20` `[P2]` `[Pending -> M49B]`**: Broadphase/narrowphase perf traps (brute scans in `overlap_shape_into`/`point_contents`/`point_project`/`trace_ray_all_into`, $O(N^2)$ SAP/sensor dedup, unculled `Chain2D`, duplicate sync).
-- **`C2-21` `[P2]` `[Pending -> M49B]`**: Numerical guards, deterministic slot tie-breaking, `set_transform` AABB finiteness, `TileGrid2D` rotation handling, and `step_with_collision` solver finiteness checks.
+- **`C2-01` `[P0]` `[Resolved in M49B]`**: `PhysicsWorld2D.step_with_collision` misses all `.Kinematic` and unowned `.Dynamic` colliders in `cw`.
+- **`C2-02` `[P0]` `[Resolved in M49B]`**: `PhysicsWorld2D.step_with_collision` double-collides mirrored static/kinematic `PhysicsWorld2D` bodies.
+- **`C2-03` `[P0]` `[Resolved in M49B]`**: `PhysicsWorld2D.step_with_collision` ignores `CFLAG_ONE_WAY` platforms.
+- **`C2-04` `[P0]` `[Resolved in M49B]`**: `trace_hull` tunnels through `Chain2D` and thin walls (non-Circle marching & small/fast Circles).
+- **`C2-05` `[P0]` `[Resolved in M49B]`**: Circle `trace_hull` analytical path reports bogus `start_solid` when starting tangent (`sdist == 0`).
+- **`C2-06` `[P0]` `[Resolved in M49B]`**: `closest_convex_dist_2d` crossing segment-segment branch emits diagonal garbage normal.
+- **`C2-07` `[P0]` `[Resolved in M49B]`**: `Chain2D` anti-ghost filter inverts `one_sided` seams and fails endpoint check on Capsules / rounded `ConvexPoly2D`.
+- **`C2-08` `[P0]` `[Resolved in M49B]`**: `col2d_ray_aabb_hit` misses grazing axis-aligned rays; `ray_tilegrid_2d_f64` sign mismatch returns `t = -1e30` for tiny negative `dir`.
+- **`C2-09` `[P1]` `[Resolved in M49B]`**: `MoveResponse2D.Cross` reports only the first collider instead of all crossed colliders.
+- **`C2-10` `[P1]` `[Resolved in M49B]`**: `CFLAG_ONE_WAY` fails on horizontal ramp movement, rotated platforms, 1-ULP `start_solid`, and Y-up worlds.
+- **`C2-11` `[P1]` `[Resolved in M49B]`**: Missing `unregister_{poly,chain,tilegrid}`, `clear`, accessors, `QueryFilter2D.with_*`, and `Collision2D.Control` resource registration.
+- **`C2-12` `[P1]` `[Resolved in M49B]`**: `sync_from_physics2d` leaks zombie colliders after `pw.remove_body`.
+- **`C2-13` `[P1]` `[Resolved in M49B]`**: `step_with_collision` ignores `b.layer` and linked `cw` collider `CollisionFilter`.
+- **`C2-14` `[P1]` `[Resolved in M49B]`**: `step_with_collision` / `sync_and_detect_events` can allocate mid-step or drop sensor pairs on `pair_scratch` overflow; stale `sensor_events` on `dt <= 0`.
+- **`C2-15` `[P1]` `[Resolved in M49B]`**: `collide_convex_tilegrid` drops fully-interior solid hits and retains stale `pen` on redirected normals.
+- **`C2-16` `[P1]` `[Resolved in M49B]`**: `trace_ray_all_into` truncates in slot order instead of retaining nearest `K` hits.
+- **`C2-17` `[P1]` `[Resolved in M49B]`**: `TileGrid2D` `point_project` scans all `W * H` tiles and projects interior points to internal seams.
+- **`C2-18` `[P1]` `[Resolved in M49B]`**: `move_and_slide_into` re-grounds during upward jumps, overrides `restitution == 0` to `0.8` in `.Bounce`, overflows `hit_count > hits_out.len()`, oscillates in acute corners, and silently clamps `dt` to `0.1`.
+- **`C2-19` `[P1]` `[Resolved in M49B]`**: `ConvexPoly2D.from_points` misses non-adjacent near-duplicates; `register_*` accept malformed public structs (incl. OOB-panicking `TileGrid2D`).
+- **`C2-20` `[P2]` `[Resolved in M49B]`**: Broadphase/narrowphase perf traps (brute scans in `overlap_shape_into`/`point_contents`/`point_project`/`trace_ray_all_into`, $O(N^2)$ SAP/sensor dedup, unculled `Chain2D`, duplicate sync).
+- **`C2-21` `[P2]` `[Resolved in M49B]`**: Numerical guards, deterministic slot tie-breaking, `set_transform` AABB finiteness, `TileGrid2D` rotation handling, and `step_with_collision` solver finiteness checks.
 
 ## Group D — Tests, Properties #53–#54, Benches #34–#35, CI & Astro Docs (`13`)
 
-- **`TQ-01` `[P0]` `[Pending -> M49B]`** (`site/src/components/Analytics.astro`): `<script is:inline define:vars>` wraps `function gtag()` in an IIFE without assigning `window.gtag`, silently dropping 100% of custom GA4 click events; regex also accepts `G-XXXXXXXXXX`.
-- **`TQ-02` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): `collision3d_queries_zero_alloc` ran on 4 plain boxes and missed empty-air sub-calls (hiding `subshape_vs_trimesh` heap alloc).
-- **`TQ-03` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): M48 `step_with_collision` test omits `TileGrid2D`, `.Kinematic` colliders, `.Box` bodies, and simultaneous body-vs-body + body-vs-world solving.
-- **`TQ-04` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): Missing 3D rotations, non-Circle 2D sweeps, `Chain2D.closed_loop`/two-sided/backface, `ConvexPoly2D.from_points`, `TileGrid2D` anti-snag, `collide_pair`, and `collide_mover_into` tests.
-- **`TQ-05` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): Both SAP kernels (`dyn_count >= 2`) never executed in M47/M48 sensor tests or Properties #53–#54.
-- **`TQ-06` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): Missing `CFLAG_DISABLED`, `ignore_sub_group`, `ignore_body`, successful `unregister_*`, and collider handle-reuse coverage.
-- **`TQ-07` `[P1]` `[Pending -> M49B]`** (`fletch_tests.blood`): Properties #53–#54 omit overlap parity, rotations/complex shapes, dynamic collider parity, and full ray/sweep/mover invariants.
-- **`TQ-08` `[P1]` `[Pending -> M49B]`** (`examples/showcase/bench_engine.blood`): Bench #34 & #35 repeat 100 rays / 25 hulls 20×, #35 rays miss `TileGrid2D`, #34 lacks rotations, missing parity assertions, warmups, and full sinks.
-- **`TQ-09` `[P1]` `[Pending -> M49B]`** (`site/package.json`): Astro `5.18.2` `glob-loader` incremental `Duplicate id` warning fixed by `astro build --force`.
-- **`TQ-10` `[P1]` `[Pending -> M49B]`** (`docs/BENCHMARKS.md`, `site/src/content/docs/{verification,simulation}.md`): Qualify `Time` column clearly, list `hull500=176.747 ms` (before M49A speedup!) and update to measured M49 timings + warmup notes.
-- **`TQ-11` `[P2]` `[Pending -> M49B]`** (`site/src/content/docs/simulation.md`, `site/src/data/fletch.ts`): Sync stale `2.54×` SAP speedup, `barPct: 39.1`, and `physics3d.blood:1083` -> `1115`.
-- **`TQ-12` `[P2]` `[Pending -> M49B]`** (`.github/workflows/pages.yml`): Trigger Astro site build check on `pull_request` (deploy gated on `main` push).
-- **`TQ-13` `[P2]` `[Pending -> M49B]`** (`docs/ROADMAP.md`, `fletch_tests.blood`): Remove numeric GA4 property ID from `ROADMAP.md:325`; exercise remaining `Collision3D`/`Collision2D` effect-layer methods and `trace_ray_all_into` truncation check.
+- **`TQ-01` `[P0]` `[Resolved in M49B]`** (`site/src/components/Analytics.astro`): `<script is:inline define:vars>` wraps `function gtag()` in an IIFE without assigning `window.gtag`, silently dropping 100% of custom GA4 click events; regex also accepts `G-XXXXXXXXXX`.
+- **`TQ-02` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): `collision3d_queries_zero_alloc` ran on 4 plain boxes and missed empty-air sub-calls (hiding `subshape_vs_trimesh` heap alloc).
+- **`TQ-03` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): M48 `step_with_collision` test omits `TileGrid2D`, `.Kinematic` colliders, `.Box` bodies, and simultaneous body-vs-body + body-vs-world solving.
+- **`TQ-04` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): Missing 3D rotations, non-Circle 2D sweeps, `Chain2D.closed_loop`/two-sided/backface, `ConvexPoly2D.from_points`, `TileGrid2D` anti-snag, `collide_pair`, and `collide_mover_into` tests.
+- **`TQ-05` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): Both SAP kernels (`dyn_count >= 2`) never executed in M47/M48 sensor tests or Properties #53–#54.
+- **`TQ-06` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): Missing `CFLAG_DISABLED`, `ignore_sub_group`, `ignore_body`, successful `unregister_*`, and collider handle-reuse coverage.
+- **`TQ-07` `[P1]` `[Resolved in M49B]`** (`fletch_tests.blood`): Properties #53–#54 omit overlap parity, rotations/complex shapes, dynamic collider parity, and full ray/sweep/mover invariants.
+- **`TQ-08` `[P1]` `[Resolved in M49B]`** (`examples/showcase/bench_engine.blood`): Bench #34 & #35 repeat 100 rays / 25 hulls 20×, #35 rays miss `TileGrid2D`, #34 lacks rotations, missing parity assertions, warmups, and full sinks.
+- **`TQ-09` `[P1]` `[Resolved in M49B]`** (`site/package.json`): Astro `5.18.2` `glob-loader` incremental `Duplicate id` warning fixed by `astro build --force`.
+- **`TQ-10` `[P1]` `[Resolved in M49B]`** (`docs/BENCHMARKS.md`, `site/src/content/docs/{verification,simulation}.md`): Qualify `Time` column clearly, list `hull500=176.747 ms` (before M49A speedup!) and update to measured M49 timings + warmup notes.
+- **`TQ-11` `[P2]` `[Resolved in M49B]`** (`site/src/content/docs/simulation.md`, `site/src/data/fletch.ts`): Sync stale `2.54×` SAP speedup, `barPct: 39.1`, and `physics3d.blood:1083` -> `1115`.
+- **`TQ-12` `[P2]` `[Resolved in M49B]`** (`.github/workflows/pages.yml`): Trigger Astro site build check on `pull_request` (deploy gated on `main` push).
+- **`TQ-13` `[P2]` `[Resolved in M49B]`** (`docs/ROADMAP.md`, `fletch_tests.blood`): Remove numeric GA4 property ID from `ROADMAP.md:325`; exercise remaining `Collision3D`/`Collision2D` effect-layer methods and `trace_ray_all_into` truncation check.

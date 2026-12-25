@@ -3188,10 +3188,9 @@ priv fn point_contents_slot(
     let s = w.slots[si]
     if !s.alive || s.filter.is_disabled() { return }
     let is_hf = s.shape is .Heightfield { .. }
-    if point.x < s.aabb_min.x || point.x > s.aabb_max.x || point.y > s.aabb_max.y || point.z < s.aabb_min.z || point.z > s.aabb_max.z {
+    if !is_hf && (point.x < s.aabb_min.x || point.x > s.aabb_max.x || point.y < s.aabb_min.y || point.y > s.aabb_max.y || point.z < s.aabb_min.z || point.z > s.aabb_max.z) {
         return
     }
-    if !is_hf && point.y < s.aabb_min.y { return }
     let hit_surf = s.surface
     let inside = match s.shape {
         .Sphere { radius } => point_in_subshape(w, point, .Sphere { radius }, s.pos, s.rot),
@@ -3260,17 +3259,16 @@ pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec
             let ni = stack[sp].to_u64()
             if ni >= n_len { continue }
             let node = w.static_bvh_nodes[ni]
-            if point.x < node.min.x || point.x > node.max.x || point.y > node.max.y || point.z < node.min.z || point.z > node.max.z {
+            if point.x < node.min.x || point.x > node.max.x || point.y < node.min.y || point.y > node.max.y || point.z < node.min.z || point.z > node.max.z {
                 continue
             }
-            if !has_hf && point.y < node.min.y { continue }
             if node.count > 0u32 {
                 let st = node.first_or_right.to_u64()
                 for k in 0..node.count.to_u64() {
                     let sidx = st + k
                     if sidx >= s_len { break }
                     let si = w.static_slot_ids[sidx].to_u64()
-                    if si < w.slots.len() {
+                    if si < w.slots.len() && !(w.slots[si].shape is .Heightfield { .. }) {
                         point_contents_slot(w, point, si, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
                     }
                 }
@@ -3281,6 +3279,13 @@ pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec
                     stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
                 } else if left < n_len && sp < 64u64 {
                     stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
+            }
+        }
+        if has_hf {
+            for i in 0..w.slots.len() {
+                if w.slots[i].alive && w.slots[i].motion == .Static && (w.slots[i].shape is .Heightfield { .. }) {
+                    point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
                 }
             }
         }

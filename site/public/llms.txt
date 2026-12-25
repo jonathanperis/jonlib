@@ -5,7 +5,7 @@
 Canonical site: https://jonathanperis.dev/fletch/
 Repository: https://github.com/jonathanperis/fletch
 Pinned toolchain: Blood 0.0.22 (`workspace.blood`)
-Verified snapshot: M48 (`197/197` tests, `54/54` VM `std.Tape` properties at `--seeds 0:64`, `51/51` strict `--prove` kernels, `8/8` macOS ASan suites, `0` Wasm32 imports)
+Verified snapshot: M49 (`199/199` tests, `54/54` VM `std.Tape` properties at `--seeds 0:64`, `51/51` strict `--prove` kernels, `8/8` macOS ASan suites, `0` Wasm32 imports)
 
 ## Documentation
 

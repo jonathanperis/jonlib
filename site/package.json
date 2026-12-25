@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "astro dev",
     "prebuild": "node -e \"const fs=require('fs'); for (const f of ['public/wasm/bridge.mjs','public/wasm/audio_worklet.js','public/wasm/fletch_web.wasm','public/wasm/nebula_drift_web.wasm','public/wasm/terra_bot_web.wasm']) { if (!fs.existsSync(f)) { console.error('Missing required asset: ' + f); process.exit(1); } }\"",
-    "build": "astro build",
+    "build": "astro build --force",
     "preview": "astro preview",
     "build:wasm": "../scripts/build-site-wasm.sh"
   },

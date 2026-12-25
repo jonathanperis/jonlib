@@ -99,7 +99,7 @@ export const SITE_META = {
   siteUrl: 'https://jonathanperis.dev/fletch/',
   bmcUrl: 'https://buymeacoffee.com/jonathanperis',
   pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
-  testCount: 197,
+  testCount: 199,
   propertyCount: 54,
   proofCount: 51,
   workloadCount: 39,
@@ -173,7 +173,7 @@ export const BENCH_TABS: BenchTab[] = [
         fletchVal: '73.12 ms',
         baselineVal: '141.06 ms',
         gain: '1.93× faster',
-        barPct: 39.1,
+        barPct: 51.8,
       },
       {
         label: 'PhysicsWorld3D GJK (128 × 100)',
@@ -204,19 +204,19 @@ export const BENCH_TABS: BenchTab[] = [
   {
     id: 'world',
     label: 'World & AI',
-    headlineStamp: '33.41×',
-    headlineCopy: 'CollisionWorld2D BVH trace speedup with exact 1,180/1,180 parity — plus 22.50× Bvh3D torus rays, 8.81× CollisionWorld3D traces, and 23.9 µs NavMesh3D funnel queries.',
+    headlineStamp: '28.02×',
+    headlineCopy: 'CollisionWorld2D BVH trace speedup with exact 902/902 parity — plus 22.50× Bvh3D torus rays, 11.10× CollisionWorld3D traces (hull500 58× faster), and 23.9 µs NavMesh3D funnel queries.',
     leftHead: 'workload (apple m1, --release)',
     fletchHead: 'fletch',
     baselineHead: 'baseline',
     rows: [
       {
         label: 'CollisionWorld2D (2,000 rays)',
-        sub: '256 static + Chain2D/TileGrid + 32 dyn · 1,180/1,180',
-        fletchVal: '1.00 ms',
-        baselineVal: '33.45 ms',
-        gain: '33.41× faster',
-        barPct: 3.0,
+        sub: '256 static + Chain2D/TileGrid + 32 dyn · 902/902',
+        fletchVal: '1.20 ms',
+        baselineVal: '33.65 ms',
+        gain: '28.02× faster',
+        barPct: 3.6,
       },
       {
         label: 'Bvh3D.raycast (2,000 rays)',
@@ -236,11 +236,11 @@ export const BENCH_TABS: BenchTab[] = [
       },
       {
         label: 'CollisionWorld3D (2,000 rays)',
-        sub: '256 static + 32 dynamic · 842/842 parity',
-        fletchVal: '2.25 ms',
-        baselineVal: '19.80 ms',
-        gain: '8.81× faster',
-        barPct: 11.4,
+        sub: '256 rotated static + 32 dyn · 655/655 parity',
+        fletchVal: '1.97 ms',
+        baselineVal: '21.88 ms',
+        gain: '11.10× faster',
+        barPct: 9.0,
       },
       {
         label: 'NavMesh3D (32×32 × 200)',
@@ -432,17 +432,17 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 11, category: 'Physics', note: 'build-time + query_aabb hull AABB' },
   { fn: 'fletch.epa_find_closest_face', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'EPA min-distance face scan' },
   { fn: 'fletch.epa_vis_has_edge', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'EPA horizon edge lookup' },
-  { fn: 'fletch.collision3d_bvh_ray_candidates', module: 'collision3d.blood', proved: 13, category: 'Cloth & Spatial', note: 'static BVH ray candidate scan' },
-  { fn: 'fletch.collision3d_bvh_aabb_candidates', module: 'collision3d.blood', proved: 13, category: 'Cloth & Spatial', note: 'static BVH AABB candidate scan' },
+  { fn: 'fletch.collision3d_bvh_ray_candidates', module: 'collision3d.blood', proved: 16, category: 'Cloth & Spatial', note: 'static BVH ray candidate scan' },
+  { fn: 'fletch.collision3d_bvh_aabb_candidates', module: 'collision3d.blood', proved: 16, category: 'Cloth & Spatial', note: 'static BVH AABB candidate scan' },
   { fn: 'fletch.collision3d_sap_pair_candidates', module: 'collision3d.blood', proved: 9, category: 'Cloth & Spatial', note: 'dynamic SAP overlap pair scan' },
-  { fn: 'fletch.collision2d_bvh_ray_candidates', module: 'collision2d.blood', proved: 13, category: 'Cloth & Spatial', note: '2D static BVH ray candidate scan' },
-  { fn: 'fletch.collision2d_bvh_aabb_candidates', module: 'collision2d.blood', proved: 13, category: 'Cloth & Spatial', note: '2D static BVH AABB candidate scan' },
+  { fn: 'fletch.collision2d_bvh_ray_candidates', module: 'collision2d.blood', proved: 16, category: 'Cloth & Spatial', note: '2D static BVH ray candidate scan' },
+  { fn: 'fletch.collision2d_bvh_aabb_candidates', module: 'collision2d.blood', proved: 16, category: 'Cloth & Spatial', note: '2D static BVH AABB candidate scan' },
   { fn: 'fletch.collision2d_sap_pair_candidates', module: 'collision2d.blood', proved: 9, category: 'Cloth & Spatial', note: '2D dynamic SAP overlap pair scan' },
 ];
 
 export const PROOF_SAMPLE = {
   fn: 'fletch.physics3d_sap_pairs',
-  file: 'pkg/fletch/physics3d.blood:1083',
+  file: 'pkg/fletch/physics3d.blood:1115',
   output: `$ blood profile fletch.physics3d_sap_pairs --prove
 43 proved, 0 checked (100.0% loop-proved)
 

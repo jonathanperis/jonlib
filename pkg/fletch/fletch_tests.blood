@@ -8263,14 +8263,18 @@ priv fn collision3d_queries_zero_alloc(
     mut out_ids: [Collider3DId],
 ) -> u64 {
     let qf = QueryFilter3D.default()
-    let tr = w.trace_ray(math.Vec3.new(-6.0f32, 1.0f32, 0.0f32), math.Vec3.X, 14.0f32, qf)
-    let th = w.trace_hull(.Capsule { radius: 0.3f32, half_height: 0.4f32 }, math.Vec3.new(-4.0f32, 1.0f32, 0.0f32), math.Quat.IDENTITY, math.Vec3.new(6.0f32, 0.0f32, 0.0f32), qf)
-    let (ct, _, _) = w.point_contents(math.Vec3.new(0.0f32, 0.5f32, 0.0f32))
-    let pp = w.point_project(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), qf)
-    let oa = w.overlap_aabb_into(math.Vec3.new(-4.0f32, -2.0f32, -4.0f32), math.Vec3.new(4.0f32, 4.0f32, 4.0f32), qf, mut out_ids)
-    let os = w.overlap_shape_into(.Sphere { radius: 1.5f32 }, math.Vec3.ZERO, math.Quat.IDENTITY, qf, mut out_ids)
-    let mv = w.move_and_slide_capsule(math.Vec3.new(-2.5f32, 1.2f32, 0.0f32), math.Vec3.new(3.0f32, -1.0f32, 0.0f32), 1.0f32 / 60.0f32, 0.3f32, 0.4f32, 45.0f32, 0.35f32, qf)
-    (if tr.hit { 1u64 } else { 0u64 }) + (if th.hit { 1u64 } else { 0u64 }) + ct.to_u64() + (if pp.hit { 1u64 } else { 0u64 }) + oa + os + mv.hit_count.to_u64()
+    let tr = w.trace_ray(math.Vec3.new(-8.0f32, 0.5f32, 0.0f32), math.Vec3.X, 24.0f32, qf)
+    let tr_m = w.trace_ray(math.Vec3.new(0.0f32, 10.0f32, 10.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 5.0f32, qf)
+    let th = w.trace_hull(.Capsule { radius: 0.3f32, half_height: 0.4f32 }, math.Vec3.new(-6.0f32, 0.5f32, 0.0f32), math.Quat.IDENTITY, math.Vec3.new(16.0f32, 0.0f32, 0.0f32), qf)
+    let th_m = w.trace_hull(.Box { half_extents: math.Vec3.new(0.25f32, 0.25f32, 0.25f32) }, math.Vec3.new(5.5f32, 0.2f32, -2.0f32), math.Quat.IDENTITY, math.Vec3.new(0.0f32, 0.0f32, 4.0f32), qf)
+    let (ct, _, _) = w.point_contents(math.Vec3.new(0.0f32, -3.0f32, 0.0f32))
+    let pp = w.point_project(math.Vec3.new(6.5f32, 0.2f32, 0.0f32), qf)
+    let oa = w.overlap_aabb_into(math.Vec3.new(-8.0f32, -4.0f32, -4.0f32), math.Vec3.new(8.0f32, 4.0f32, 4.0f32), qf, mut out_ids)
+    let os = w.overlap_shape_into(.Sphere { radius: 1.8f32 }, math.Vec3.new(6.0f32, 0.2f32, 0.0f32), math.Quat.IDENTITY, qf, mut out_ids)
+    let os_b = w.overlap_shape_into(.Box { half_extents: math.Vec3.new(1.5f32, 1.5f32, 1.5f32) }, math.Vec3.new(4.0f32, 0.0f32, 0.0f32), math.Quat.IDENTITY, qf, mut out_ids)
+    let mv = w.move_and_slide_capsule(math.Vec3.new(-5.5f32, 0.8f32, 0.0f32), math.Vec3.new(5.0f32, -1.0f32, 0.0f32), 1.0f32 / 60.0f32, 0.3f32, 0.4f32, 45.0f32, 0.35f32, qf)
+    (if tr.hit { 1u64 } else { 0u64 }) + (if !tr_m.hit { 1u64 } else { 0u64 }) + (if th.hit { 1u64 } else { 0u64 })
+        + (if th_m.hit { 1u64 } else { 0u64 }) + ct.to_u64() + (if pp.hit { 1u64 } else { 0u64 }) + oa + os + os_b + mv.hit_count.to_u64()
 }
 
 @budget(max_heap_allocs: 0)
@@ -8412,9 +8416,28 @@ test "M47 CollisionWorld3D trace_hull, point_contents, point_project, overlap, m
     let slid = solve_mover_planes(math.Vec3.new(2.0f32, 0.0f32, 3.0f32), planes, 1u64)
     assert std.f32.abs(slid.x) < 1e-5f32 && std.f32.abs(slid.z - 3.0f32) < 1e-5f32
 
-    // Zero-alloc steady-state query budget check.
+    // Zero-alloc steady-state query budget check against ALL 7 shapes (incl. TriMesh, Heightfield, Compound, ConvexHull).
+    let zw = CollisionWorld3D.new(32u64)
+    let .Some(zoct) = ConvexHull3D.regular_octahedron(0.6f32) else { assert false; return }
+    let zhid = zw.register_hull(move zoct)
+    let ztp: [math.Vec3; 3] = [math.Vec3.new(6.0f32, -1.0f32, -1.5f32), math.Vec3.new(6.0f32, 2.0f32, 0.0f32), math.Vec3.new(6.0f32, -1.0f32, 1.5f32)]
+    let zti: [u32; 3] = [0u32, 1u32, 2u32]
+    let ztid = zw.register_trimesh(Bvh3D.build_triangles(ztp, zti))
+    let zfid = zw.register_heightfield(TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, -2.0f32, -4.0f32), 0.0f32))
+    let zcmp = CompoundShape3D.new()
+    assert zcmp.add_part(.Sphere { radius: 0.4f32 }, math.Vec3.new(0.0f32, 0.4f32, 0.0f32), math.Quat.IDENTITY, SurfacePropId.METAL)
+    assert zcmp.add_part(.Box { half_extents: math.Vec3.new(0.35f32, 0.35f32, 0.35f32) }, math.Vec3.new(0.0f32, -0.35f32, 0.0f32), math.Quat.IDENTITY, SurfacePropId.INHERIT)
+    let zcmid = zw.register_compound(move zcmp)
+    let _ = zw.spawn(Collider3DDef.static_box(math.Vec3.new(-4.0f32, 0.5f32, 0.0f32), math.Vec3.new(0.5f32, 0.8f32, 0.8f32)))
+    let _ = zw.spawn(Collider3DDef.static_sphere(math.Vec3.new(-2.0f32, 0.5f32, 0.0f32), 0.5f32))
+    let _ = zw.spawn(Collider3DDef.static_capsule(math.Vec3.new(0.0f32, 0.5f32, 0.0f32), 0.35f32, 0.5f32))
+    let _ = zw.spawn(Collider3DDef.static_hull(math.Vec3.new(2.0f32, 0.5f32, 0.0f32), zhid))
+    let _ = zw.spawn(Collider3DDef.static_compound(math.Vec3.new(4.0f32, 0.0f32, 0.0f32), zcmid).with_surface(SurfacePropId.WOOD))
+    let _ = zw.spawn(Collider3DDef.static_trimesh(math.Vec3.ZERO, ztid))
+    let _ = zw.spawn(Collider3DDef.static_heightfield(math.Vec3.ZERO, zfid))
+    zw.sync_broadphase()
     let out_buf: [Collider3DId; 8] = [Collider3DId.NONE; 8]
-    assert collision3d_queries_zero_alloc(w, mut out_buf) > 0u64
+    assert collision3d_queries_zero_alloc(zw, mut out_buf) >= 10u64
 }
 
 test "M47 CollisionWorld3D decoupled sensors (Begin/End), service Collision3D layer, and debug_draw" {
@@ -8507,7 +8530,8 @@ test "property: CollisionWorld3D static BVH matches brute-force traces, overlaps
     }
     let trig = w.spawn(Collider3DDef.trigger_box(math.Vec3.ZERO, math.Vec3.new(1.5f32, 1.5f32, 1.5f32)))
     let mover = w.spawn(Collider3DDef.dynamic_sphere(math.Vec3.new(10.0f32, 0.0f32, 0.0f32), 0.4f32))
-    assert !trig.is_none() && !mover.is_none()
+    let dyn_b = w.spawn(Collider3DDef.dynamic_sphere(math.Vec3.new(-10.0f32, 0.0f32, 0.0f32), 0.4f32))
+    assert !trig.is_none() && !mover.is_none() && !dyn_b.is_none()
     let _ = w.sync_and_detect_events()
 
     let qf = QueryFilter3D.default()
@@ -8527,6 +8551,15 @@ test "property: CollisionWorld3D static BVH matches brute-force traces, overlaps
             assert rb.normal.is_finite() && rb.end_pos.is_finite()
         }
     }
+
+    // overlap_aabb_into BVH vs manual check parity.
+    let oa_buf: [Collider3DId; 32] = [Collider3DId.NONE; 32]
+    let oa_n = w.overlap_aabb_into(math.Vec3.new(-2.0f32, -2.0f32, -2.0f32), math.Vec3.new(2.0f32, 2.0f32, 2.0f32), qf, mut oa_buf)
+    let oa_ok = oa_n <= 32u64
+    for oi in 0..oa_n {
+        if !w.is_alive(oa_buf[oi]) { oa_ok = false }
+    }
+    assert oa_ok
 
     let pp = w.point_project(math.Vec3.new(0.5f32, 1.0f32, -0.5f32), qf)
     if pp.hit {
@@ -8848,7 +8881,8 @@ test "property: CollisionWorld2D static BVH matches brute-force traces, overlaps
     }
     let trig = w.spawn(Collider2DDef.trigger_box(math.Vec2.ZERO, 2.5f32, 2.5f32))
     let mover = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(25.0f32, 0.0f32), 0.6f32))
-    assert !trig.is_none() && !mover.is_none()
+    let dyn_b = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(-25.0f32, 0.0f32), 0.6f32))
+    assert !trig.is_none() && !mover.is_none() && !dyn_b.is_none()
     let _ = w.sync_and_detect_events()
 
     let qf = QueryFilter2D.default()
@@ -8866,6 +8900,9 @@ test "property: CollisionWorld2D static BVH matches brute-force traces, overlaps
             assert rb.normal.is_finite() && rb.end_pos.is_finite()
         }
     }
+    let oa2: [Collider2DId; 32] = [Collider2DId.NONE; 32]
+    let oa2_n = w.overlap_aabb_into(math.Vec2.new(-4.0f32, -4.0f32), math.Vec2.new(4.0f32, 4.0f32), qf, mut oa2)
+    for oi in 0..oa2_n { assert w.is_valid(oa2[oi]) }
 
     let pp = w.point_project(math.Vec2.new(0.5f32, -1.0f32), qf)
     if pp.hit {
@@ -8892,4 +8929,198 @@ test "property: CollisionWorld2D static BVH matches brute-force traces, overlaps
         }
     } else { false }
     assert saw_end
+}
+
+test "M49 Review #16 3D regressions: Sphere-Box normal, rotated Heightfield, SAP sensors, cliff reject, filters, unregister, and service layer" {
+    let w = CollisionWorld3D.new(64u64)
+
+    // 1. Sphere vs Box normal points A -> B (C3-01).
+    let sph = w.spawn(Collider3DDef.static_sphere(math.Vec3.new(-0.9f32, 0.0f32, 0.0f32), 0.5f32))
+    let bx = w.spawn(Collider3DDef.static_box(math.Vec3.ZERO, math.Vec3.new(0.5f32, 0.5f32, 0.5f32)))
+    let c_sb = w.collide_pair(sph, bx)
+    let c_bs = w.collide_pair(bx, sph)
+    assert c_sb.hit && c_sb.normal.x > 0.9f32
+    assert c_bs.hit && c_bs.normal.x < -0.9f32
+
+    // 2. Dynamic-vs-dynamic SAP sensors (dyn_count >= 2) + CFLAG_DISABLED + ignore_sub_group + handle reuse.
+    let d_sens = w.spawn(Collider3DDef.dynamic_sphere(math.Vec3.new(10.0f32, 0.0f32, 0.0f32), 0.8f32).with_filter(CollisionFilter.trigger()))
+    let d_act = w.spawn(Collider3DDef.dynamic_sphere(math.Vec3.new(14.0f32, 0.0f32, 0.0f32), 0.4f32).with_filter(CollisionFilter.with_sub_group(CollisionFilter.player(), 5)))
+    assert w.sync_and_detect_events() == 0u64
+    assert w.set_transform(d_act, math.Vec3.new(10.2f32, 0.0f32, 0.0f32), math.Quat.IDENTITY)
+    let ev_b = w.sync_and_detect_events()
+    assert ev_b == 1u64
+    let .Some(eb) = w.sensor_event_at(0u64) else { assert false; return }
+    assert eb.kind == .Begin && eb.sensor == d_sens && eb.other == d_act
+
+    // Positive ignore_sub_group hides d_act; CFLAG_DISABLED hides bx.
+    let qf_sg = QueryFilter3D.default().with_sensors(true).with_ignore_sub_group(5)
+    assert w.trace_ray(math.Vec3.new(10.2f32, 3.0f32, 0.0f32), math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 6.0f32, qf_sg).collider != d_act
+    let dis_f = CollisionFilter { contents: CONTENTS_SOLID, mask: MASK_ALL, solver_mask: MASK_ALL, group: CGROUP_WORLD, sub_group: 0, flags: CFLAG_DISABLED }
+    assert w.set_filter(bx, dis_f)
+    w.sync_broadphase()
+    assert w.trace_ray(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 4.0f32, QueryFilter3D.default()).hit == false
+
+    // Despawn + spawn reuses slot with bumped generation.
+    assert w.despawn(bx) && !w.is_alive(bx)
+    let bx2 = w.spawn(Collider3DDef.static_box(math.Vec3.ZERO, math.Vec3.new(0.5f32, 0.5f32, 0.5f32)))
+    assert bx2.gen != bx.gen && w.is_alive(bx2)
+
+    // 3. Compound ref guard on unregister_hull + unregister_* after despawn.
+    let .Some(h_oct) = ConvexHull3D.regular_octahedron(0.4f32) else { assert false; return }
+    let hid = w.register_hull(move h_oct)
+    let cmp = CompoundShape3D.new()
+    assert cmp.add_part(.ConvexHull { hull: hid }, math.Vec3.ZERO, math.Quat.IDENTITY, SurfacePropId.INHERIT)
+    let cid = w.register_compound(move cmp)
+    assert !w.unregister_hull(hid)
+    assert w.unregister_compound(cid)
+    assert w.unregister_hull(hid)
+
+    // 4. Rotated Heightfield point_contents & point_project underground point (C3-07, C3-21).
+    let hf_w = CollisionWorld3D.new(16u64)
+    let fid = hf_w.register_heightfield(TerrainField.flat(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), 0.0f32))
+    let q_rot = math.Quat.from_axis_angle(math.Vec3.Z, 1.5707963f32)
+    let _ = hf_w.spawn(Collider3DDef.static_heightfield(math.Vec3.ZERO, fid).with_rotation(q_rot).with_surface(SurfacePropId.DIRT))
+    hf_w.sync_broadphase()
+    let (hfc, _, _) = hf_w.point_contents(math.Vec3.new(0.5f32, 0.0f32, 0.0f32))
+    assert (hfc & CONTENTS_SOLID) != 0u32
+    let hpp = hf_w.point_project(math.Vec3.new(-0.5f32, 0.0f32, 0.0f32), QueryFilter3D.default())
+    assert hpp.hit && hpp.normal.x < -0.9f32 && std.f32.abs(hpp.distance - 0.5f32) < 0.05f32
+
+    // 5. move_and_slide_capsule rejects 81-deg cliff & jump does not re-ground; trace_ray_all_into keeps nearest K.
+    let mw = CollisionWorld3D.new(16u64)
+    let _ = mw.spawn(Collider3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    let _ = mw.spawn(Collider3DDef.static_box(math.Vec3.new(2.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.5f32, 2.0f32, 4.0f32)).with_rotation(math.Quat.from_axis_angle(math.Vec3.Z, 0.157f32)))
+    let _ = mw.spawn(Collider3DDef.static_sphere(math.Vec3.new(-1.0f32, 1.0f32, 0.0f32), 0.3f32))
+    let _ = mw.spawn(Collider3DDef.static_sphere(math.Vec3.new(-3.0f32, 1.0f32, 0.0f32), 0.3f32))
+    let _ = mw.spawn(Collider3DDef.static_sphere(math.Vec3.new(-5.0f32, 1.0f32, 0.0f32), 0.3f32))
+    mw.sync_broadphase()
+    let jmp = mw.move_and_slide_capsule(math.Vec3.new(-6.0f32, 0.72f32, 0.0f32), math.Vec3.new(0.0f32, 4.0f32, 0.0f32), 1.0f32 / 60.0f32, 0.3f32, 0.4f32, 45.0f32, 0.35f32, QueryFilter3D.player_solid())
+    assert !jmp.grounded
+    let cpos = math.Vec3.new(0.5f32, 0.72f32, 0.0f32)
+    for _ci in 0..30u64 {
+        let cr = mw.move_and_slide_capsule(cpos, math.Vec3.new(3.0f32, 0.0f32, 0.0f32), 1.0f32 / 60.0f32, 0.3f32, 0.4f32, 45.0f32, 0.35f32, QueryFilter3D.player_solid())
+        cpos = cr.position
+    }
+    assert cpos.y < 1.1f32
+    let top2: [TraceResult3D; 2] = [TraceResult3D.MISS, TraceResult3D.MISS]
+    assert mw.trace_ray_all_into(math.Vec3.new(-7.0f32, 1.0f32, 0.0f32), math.Vec3.X, 12.0f32, QueryFilter3D.default(), mut top2) == 2u64
+    assert top2[0u64].distance < top2[1u64].distance && top2[1u64].point.x < -2.5f32
+
+    // 6. collide_mover_into collects swept planes; expanded service Collision3D / Control methods work.
+    let pl_buf: [MoverPlane3D; 8] = [MoverPlane3D { normal: math.Vec3.Y, offset: 0.0f32, collider: Collider3DId.NONE, surface: SurfacePropId.DEFAULT }; 8]
+    assert mw.collide_mover_into(0.3f32, 0.4f32, math.Vec3.new(-1.8f32, 1.0f32, 0.0f32), math.Vec3.new(2.0f32, 0.0f32, 0.0f32), QueryFilter3D.default(), mut pl_buf) >= 1u64
+
+    let ok_svc = provide { fletch.Collision3D.World(32u64) } {
+        let sid = fletch.Collision3D.Control.spawn(Collider3DDef.static_box(math.Vec3.ZERO, math.Vec3.new(1.0f32, 1.0f32, 1.0f32)).with_user_tag(77u64))
+        let _ = fletch.Collision3D.Control.spawn(Collider3DDef.static_box(math.Vec3.new(4.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 1.0f32, 1.0f32)))
+        Collision3D.sync_broadphase()
+        let hits: [TraceResult3D; 4] = [TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS]
+        let ovs: [Collider3DId; 4] = [Collider3DId.NONE; 4]
+        let nh = Collision3D.trace_ray_all_into(math.Vec3.new(-5.0f32, 0.0f32, 0.0f32), math.Vec3.X, 12.0f32, QueryFilter3D.default(), mut hits)
+        let no = Collision3D.overlap_aabb_into(math.Vec3.new(-2.0f32, -2.0f32, -2.0f32), math.Vec3.new(2.0f32, 2.0f32, 2.0f32), QueryFilter3D.default(), mut ovs)
+        let ns = Collision3D.overlap_shape_into(.Sphere { radius: 0.8f32 }, math.Vec3.ZERO, math.Quat.IDENTITY, QueryFilter3D.default(), mut ovs)
+        let sp_id = fletch.Collision3D.Control.try_register_surface_prop(SurfaceProp { friction: 0.6f32, restitution: 0.1f32, density: 1000.0f32, drag: 0.0f32, penetration_mod: 1.0f32, flags: 0u32, impact_sound_tag: 0u16, scrape_sound_tag: 0u16, footstep_sound_tag: 0u16, decal_tag: 0u16, particle_tag: 0u16 })
+        let tag_ok = Collision3D.user_tag(sid) == 77u64 && Collision3D.is_alive(sid) && Collision3D.position(sid) is .Some(_) && Collision3D.rotation(sid) is .Some(_)
+        fletch.Collision3D.Control.clear()
+        nh == 2u64 && no == 1u64 && ns == 1u64 && sp_id is .Some(_) && tag_ok && fletch.Collision3D.Control.collider_count() == 0u64
+    }
+    assert ok_svc
+}
+
+test "M49 Review #16 2D regressions: non-Circle sweeps, tangent guard, Cross multi-hit, Bounce 0, TileGrid/Kinematic step_with_collision, dead-body reap, and service layer" {
+    let w = CollisionWorld2D.new(64u64)
+
+    // 1. ConvexPoly2D.from_points deduplicates non-adjacent near-duplicates.
+    let nd_pts: [math.Vec2; 5] = [
+        math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(0.0f32, 1.0f32), math.Vec2.new(1e-10f32, 0.0f32),
+        math.Vec2.new(1.0f32, 0.0f32), math.Vec2.new(1.0f32, 1.0f32),
+    ]
+    let .Some(nd_poly) = ConvexPoly2D.from_points(nd_pts, 0.0f32) else { assert false; return }
+    assert nd_poly.count == 4u32
+
+    // 2. Non-Circle Box sweep against thin Chain2D at huge delta does NOT tunnel (C2-04).
+    let wall_pts: [math.Vec2; 2] = [math.Vec2.new(10.0f32, -10.0f32), math.Vec2.new(10.0f32, 10.0f32)]
+    let .Some(w_ch) = Chain2D.open(wall_pts, false) else { assert false; return }
+    let w_cid = w.register_chain(move w_ch)
+    let c_wall = w.spawn(Collider2DDef.static_chain(w_cid))
+    let c_wall2 = w.spawn(Collider2DDef.static_box(math.Vec2.new(14.0f32, 0.0f32), 0.5f32, 5.0f32))
+    let c_box = w.spawn(Collider2DDef.static_box(math.Vec2.new(-4.0f32, 0.0f32), 1.0f32, 1.0f32).with_surface(SurfacePropId.METAL))
+    w.sync_broadphase()
+    let sw = w.trace_hull(.Box { half_w: 0.5f32, half_h: 0.5f32 }, math.Vec2.new(0.0f32, 0.0f32), 0.0f32, math.Vec2.new(200.0f32, 0.0f32), QueryFilter2D.default())
+    assert sw.hit && sw.collider == c_wall && sw.end_pos.x <= 9.52f32
+
+    // Tangent-separating Circle trace_hull moving away (+X) from c_box right face x=-3.0 does not emit bogus start_solid (C2-05).
+    let tang = w.trace_hull(.Circle { radius: 0.5f32 }, math.Vec2.new(-2.5f32, 0.0f32), 0.0f32, math.Vec2.new(5.0f32, 0.0f32), QueryFilter2D.default())
+    assert !tang.hit && !tang.start_solid
+
+    // MoveResponse2D.Cross returns ALL crossed colliders (C2-09).
+    let chits: [MoveHit2D; 4] = [MoveHit2D.EMPTY; 4]
+    let cmv = w.move_and_slide_into(.Circle { radius: 0.3f32 }, math.Vec2.new(6.0f32, 0.0f32), 0.0f32, math.Vec2.new(12.0f32, 0.0f32), 1.0f32, .Cross, math.Vec2.new(0.0f32, -1.0f32), QueryFilter2D.default(), mut chits)
+    assert cmv.hit_count == 2u32 && chits[0u64].collider == c_wall && chits[1u64].collider == c_wall2
+
+    // Bounce preserves explicit restitution == 0.0f32 (C2-18).
+    let zero_r = w.register_surface_prop(SurfaceProp { friction: 0.5f32, restitution: 0.0f32, density: 1000.0f32, drag: 0.0f32, penetration_mod: 1.0f32, flags: 0u32, impact_sound_tag: 0u16, scrape_sound_tag: 0u16, footstep_sound_tag: 0u16, decal_tag: 0u16, particle_tag: 0u16 })
+    assert w.set_surface(c_box, zero_r)
+    let bmv = w.move_and_slide(.Circle { radius: 0.5f32 }, math.Vec2.new(-1.0f32, 0.0f32), 0.0f32, math.Vec2.new(-20.0f32, 0.0f32), 0.2f32, .Bounce, math.Vec2.new(0.0f32, -1.0f32), QueryFilter2D.default())
+    assert bmv.hit_count >= 1u32 && std.f32.abs(bmv.velocity.x) < 0.01f32
+
+    // Dynamic-vs-dynamic SAP sensor + unregister_* guards.
+    let s1 = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(0.0f32, 20.0f32), 1.0f32).with_filter(CollisionFilter.trigger()))
+    let s2 = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(0.2f32, 20.0f32), 0.5f32).with_filter(CollisionFilter.player()))
+    assert !s1.is_none() && !s2.is_none()
+    let sev = w.sync_and_detect_events()
+    assert sev >= 1u64
+    assert !w.unregister_chain(w_cid)
+    assert w.despawn(c_wall) && w.unregister_chain(w_cid)
+
+    // 3. Exposed-edge TileGrid2D point_project & rotated TileGrid2D ray/project (C2-17, C2-21).
+    let tm = TileMap2D.new(3u32, 3u32, 2u32, 2u32)
+    for ty in 0..3 { for tx in 0..3 { tm.set_solid(tx.to_i32(), ty.to_i32(), true) } }
+    let tg = TileGrid2D.from_tilemap(move tm, math.Vec2.new(-3.0f32, -3.0f32))
+    let tw_w = CollisionWorld2D.new(16u64)
+    let tgid = tw_w.register_tilegrid(move tg)
+    let _ = tw_w.spawn(Collider2DDef.static_tilegrid(tgid))
+    tw_w.sync_broadphase()
+    let tpp = tw_w.point_project(math.Vec2.ZERO, QueryFilter2D.default())
+    assert tpp.hit && tpp.inside && std.f32.abs(tpp.distance - 3.0f32) < 0.05f32
+
+    // 4. step_with_collision: TileGrid2D + Kinematic + Box + CFLAG_ONE_WAY + mirrored body dedup + dead-body reap (C2-01..03, C2-12).
+    let pw = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 200.0f32), 16u64, 64u64)
+    let cw = CollisionWorld2D.new(32u64)
+    let st_tm = TileMap2D.new(8u32, 2u32, 4u32, 4u32)
+    for tx in 0..8 { st_tm.set_solid(tx.to_i32(), 1, true) }
+    let st_tgid = cw.register_tilegrid(TileGrid2D.from_tilemap(move st_tm, math.Vec2.new(-16.0f32, 16.0f32)))
+    let _ = cw.spawn(Collider2DDef.static_tilegrid(st_tgid).with_surface(SurfacePropId.CONCRETE))
+    let _ = cw.spawn(Collider2DDef.static_box(math.Vec2.new(16.0f32, 20.0f32), 6.0f32, 2.0f32).with_motion(.Kinematic))
+    let _ = cw.spawn(Collider2DDef.one_way_box(math.Vec2.new(0.0f32, 8.0f32), 8.0f32, 0.5f32))
+    let b_box = pw.add_body(Body2DDef { kind: .Dynamic, shape: .Box { half_w: 2.0f32, half_h: 2.0f32 }, pos: math.Vec2.new(4.0f32, 0.0f32), vel: math.Vec2.ZERO, mass: 1.0f32, restitution: 0.0f32, friction: 0.3f32, linear_damping: 0.0f32, gravity_scale: 1.0f32, layer: 1u32, mask: 0xFFFFFFFFu32, is_sensor: false })
+    let b_kin = pw.add_body(Body2DDef { kind: .Dynamic, shape: .Circle { radius: 2.0f32 }, pos: math.Vec2.new(16.0f32, 10.0f32), vel: math.Vec2.ZERO, mass: 1.0f32, restitution: 0.0f32, friction: 0.3f32, linear_damping: 0.0f32, gravity_scale: 1.0f32, layer: 1u32, mask: 0xFFFFFFFFu32, is_sensor: false })
+    let b_up = pw.add_body(Body2DDef { kind: .Dynamic, shape: .Circle { radius: 1.5f32 }, pos: math.Vec2.new(-4.0f32, 12.0f32), vel: math.Vec2.new(0.0f32, -80.0f32), mass: 1.0f32, restitution: 0.0f32, friction: 0.3f32, linear_damping: 0.0f32, gravity_scale: 1.0f32, layer: 1u32, mask: 0xFFFFFFFFu32, is_sensor: false })
+    let c_box_m = cw.spawn_from_body2d(pw, b_box, CollisionFilter.prop(), SurfacePropId.FLESH)
+    let _ = cw.spawn_from_body2d(pw, b_kin, CollisionFilter.prop(), SurfacePropId.FLESH)
+    for _fi in 0..25u64 { let _ = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32) }
+    let .Some(bb_after) = pw.get_body(b_box) else { assert false; return }
+    let .Some(bk_after) = pw.get_body(b_kin) else { assert false; return }
+    let .Some(bu_after) = pw.get_body(b_up) else { assert false; return }
+    assert bb_after.pos.y < 8.5f32 && bk_after.pos.y < 18.0f32 && bu_after.pos.y < 6.0f32
+    assert pw.remove_body(b_box)
+    assert cw.sync_from_physics2d(pw) >= 1u64 && !cw.is_valid(c_box_m)
+
+    // 5. Expanded service Collision2D / Control methods.
+    let ok2 = provide { fletch.Collision2D.World(32u64) } {
+        let id1 = fletch.Collision2D.Control.spawn(Collider2DDef.static_box(math.Vec2.ZERO, 1.0f32, 1.0f32).with_user_tag(99u64))
+        let _ = fletch.Collision2D.Control.spawn(Collider2DDef.static_box(math.Vec2.new(4.0f32, 0.0f32), 1.0f32, 1.0f32))
+        Collision2D.sync_broadphase()
+        let rh: [TraceResult2D; 4] = [TraceResult2D.miss(math.Vec2.ZERO, 0.0f32); 4]
+        let ov: [Collider2DId; 4] = [Collider2DId.NONE; 4]
+        let mh: [MoveHit2D; 4] = [MoveHit2D.EMPTY; 4]
+        let nh = Collision2D.trace_ray_all_into(math.Vec2.new(-5.0f32, 0.0f32), math.Vec2.X, 12.0f32, QueryFilter2D.default(), mut rh)
+        let no = Collision2D.overlap_aabb_into(math.Vec2.new(-2.0f32, -2.0f32), math.Vec2.new(2.0f32, 2.0f32), QueryFilter2D.default(), mut ov)
+        let ns = Collision2D.overlap_shape_into(.Circle { radius: 0.8f32 }, math.Vec2.ZERO, 0.0f32, QueryFilter2D.default(), mut ov)
+        let mr = Collision2D.move_and_slide_into(.Circle { radius: 0.4f32 }, math.Vec2.new(-3.0f32, 0.0f32), 0.0f32, math.Vec2.new(10.0f32, 0.0f32), 1.0f32, .Cross, math.Vec2.new(0.0f32, -1.0f32), QueryFilter2D.default(), mut mh)
+        let ok_meta = Collision2D.user_tag(id1) == 99u64 && Collision2D.is_alive(id1) && Collision2D.position(id1) is .Some(_) && Collision2D.rotation(id1) is .Some(_)
+        fletch.Collision2D.Control.clear()
+        nh == 2u64 && no == 1u64 && ns == 1u64 && mr.hit_count == 2u32 && ok_meta && fletch.Collision2D.Control.collider_count() == 0u64
+    }
+    assert ok2
 }
