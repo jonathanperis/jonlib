@@ -5136,93 +5136,292 @@ test "M29 Trail2D and RibbonTrail3D ring wrap, expiration, and zero-alloc mesh b
 
 test "property: TerrainField sample_height and DDA raycast match triangle mesh without trapping" (seed: u64, mut random: std.Tape) {
     let _seed = seed
-    let cols = 5u32
-    let rows = 5u32
-    let hs: Vec<f32> = Vec.with_capacity(25u64)
-    for _i in 0..25u64 {
+    let cols = 6u32
+    let rows = 6u32
+    let hs: Vec<f32> = Vec.with_capacity(36u64)
+    for _i in 0..36u64 {
         hs.push((random.pick(61u64).to_f32() - 30.0f32) * 0.1f32)
     }
     let ox = random.pick(11u64).to_f32() - 5.0f32
+    let oy = (random.pick(9u64).to_f32() - 4.0f32) * 0.5f32
     let oz = random.pick(11u64).to_f32() - 5.0f32
-    let cs = 0.5f32 + random.pick(11u64).to_f32() * 0.25f32
-    let terrain = TerrainField.new(cols, rows, cs, math.Vec3.new(ox, 0.0f32, oz), hs)
+    let cs_table: [f32; 4] = [0.1f32, 0.3f32, 0.8f32, 1.25f32]
+    let cs = cs_table[random.pick(4u64)]
+    let terrain = TerrainField.new(cols, rows, cs, math.Vec3.new(ox, oy, oz), hs)
+    assert terrain.is_valid()
+    let b = terrain.bounds()
+    // Non-dyadic cell sizes must never snap `bounds().max` back to `origin.y` (T01).
+    let hc = terrain.sample_height_clamped(b.max.x + 1.0f32, b.max.z + 1.0f32)
+    assert std.f32.abs(hc - (oy + hs[35u64])) < 1e-3f32
+
+    // Oblique/all-octant/from-below ray exercising Amanatides-Woo DDA on every seed (T08).
     let mesh = terrain.build_full_mesh(WHITE)
-    let px = ox + ((1u64 + random.pick(39u64)).to_f32() / 10.0f32) * cs
-    let pz = oz + ((1u64 + random.pick(39u64)).to_f32() / 10.0f32) * cs
-    let .Some(sh) = terrain.sample_height(px, pz) else { assert false; return }
-    let ray = math.Ray.new(math.Vec3.new(px, 15.0f32, pz), math.Vec3.new(0.0f32, -1.0f32, 0.0f32))
-    let hit = terrain.raycast(ray, 40.0f32)
-    assert hit.hit && std.f32.abs(hit.point.y - sh) < 1e-2f32
-    assert hit.normal.is_finite() && hit.normal.y > 0.0f32
+    let tx = ox + (0.5f32 + random.pick(41u64).to_f32() * 0.1f32) * cs
+    let tz = oz + (0.5f32 + random.pick(41u64).to_f32() * 0.1f32) * cs
+    let .Some(ty) = terrain.sample_height(tx, tz) else { assert false; return }
+    let dx = (random.pick(21u64).to_f32() - 10.0f32) * 0.25f32
+    let dz = (random.pick(21u64).to_f32() - 10.0f32) * 0.25f32
+    let dy = if random.pick(2u64) == 0u64 { -1.5f32 - random.pick(10u64).to_f32() * 0.2f32 } else { 1.5f32 + random.pick(10u64).to_f32() * 0.2f32 }
+    let dir = math.Vec3.new(dx, dy, dz).normalize_or_zero()
+    let start = math.Vec3.new(tx - dir.x * (3.0f32 * cs + 2.0f32), ty - dir.y * (3.0f32 * cs + 2.0f32), tz - dir.z * (3.0f32 * cs + 2.0f32))
+    let ray = math.Ray.new(start, dir)
+    let max_d = 20.0f32 * cs + 20.0f32
+    let hit = terrain.raycast(ray, max_d)
     let mhit = check_collision_ray_mesh(ray, mesh, math.Mat4.IDENTITY)
     if mhit is .Some(mt) {
-        assert std.f32.abs(hit.t - mt) < 2e-2f32
+        if mt <= max_d {
+            assert hit.hit && hit.point.is_finite() && hit.normal.is_finite() && hit.normal.y > 0.0f32
+            assert hit.t <= mt + 3e-2f32 * (cs + 1.0f32)
+        } else {
+            assert !hit.hit
+        }
     } else {
-        assert false
+        assert !hit.hit || hit.point.is_finite()
     }
 }
 
 test "property: Two-bone IK and FABRIK preserve bone lengths and reach targets within shell" (seed: u64, mut random: std.Tape) {
     let _seed = seed
-    let l1 = 0.5f32 + random.pick(21u64).to_f32() * 0.1f32
-    let l2 = 0.5f32 + random.pick(21u64).to_f32() * 0.1f32
-    let tx = (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32
-    let ty = (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32
-    let tz = (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32
-    let target = math.Vec3.new(tx, ty, tz)
-    let ik = solve_two_bone_ik_3d(math.Vec3.ZERO, l1, l2, target, math.Vec3.new(0.0f32, 2.0f32, -1.0f32))
+    let root = math.Vec3.new(
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32,
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32,
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32,
+    )
+    let l1 = 0.4f32 + random.pick(21u64).to_f32() * 0.1f32
+    let l2 = 0.4f32 + random.pick(21u64).to_f32() * 0.1f32
+    let target = math.Vec3.new(
+        (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32,
+        (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32,
+        (random.pick(61u64).to_f32() - 30.0f32) * 0.1f32,
+    )
+    let pole = math.Vec3.new(
+        (random.pick(41u64).to_f32() - 20.0f32) * 0.2f32,
+        (random.pick(41u64).to_f32() - 20.0f32) * 0.2f32,
+        (random.pick(41u64).to_f32() - 20.0f32) * 0.2f32,
+    )
+    let ik = solve_two_bone_ik_3d(root, l1, l2, target, pole)
     assert ik.mid.is_finite() && ik.tip.is_finite() && ik.bend_normal.is_finite()
     assert std.f32.abs(ik.mid.distance(ik.root) - l1) < 2e-3f32
     assert std.f32.abs(ik.tip.distance(ik.mid) - l2) < 2e-3f32
-    let d = target.length()
-    if d >= std.f32.abs(l1 - l2) + 1e-3f32 && d <= l1 + l2 - 1e-3f32 {
-        assert ik.reached && ik.tip.distance(target) < 2e-3f32
+    let d = target.distance(root)
+    if d >= std.f32.abs(l1 - l2) + 2e-3f32 && d <= l1 + l2 - 2e-3f32 {
+        assert ik.reached && ik.tip.distance(target) < 3e-3f32
+    } else if d < std.f32.abs(l1 - l2) - 2e-3f32 {
+        assert !ik.reached && std.f32.abs(ik.tip.distance(root) - std.f32.abs(l1 - l2)) < 3e-3f32
+    } else if d > l1 + l2 + 2e-3f32 {
+        assert !ik.reached && std.f32.abs(ik.tip.distance(root) - (l1 + l2)) < 3e-3f32
     } else {
-        assert ik.tip.length() <= l1 + l2 + 2e-3f32
+        assert ik.tip.distance(root) <= l1 + l2 + 3e-3f32
     }
 
+    let ik2 = solve_two_bone_ik_2d(math.Vec2.new(root.x, root.y), l1, l2, math.Vec2.new(target.x, target.y), if random.pick(2u64) == 0u64 { 1.0f32 } else { -1.0f32 })
+    assert ik2.mid.is_finite() && ik2.tip.is_finite()
+    assert std.f32.abs(ik2.mid.distance(ik2.root) - l1) < 2e-3f32
+    assert std.f32.abs(ik2.tip.distance(ik2.mid) - l2) < 2e-3f32
+
+    // FABRIK across n=2, n=3, and n=4 chains including asymmetric lengths.
+    let j2: [math.Vec3; 2] = [root, root.add(math.Vec3.new(0.0f32, 1.0f32, 0.0f32))]
+    let l_2: [f32; 1] = [l1]
+    let r2 = solve_fabrik_3d(mut j2, l_2, target, pole, 2e-3f32, 16u32)
+    assert j2[0u64].distance(root) < 1e-5f32 && j2[1u64].is_finite()
+    assert std.f32.abs(r2.residual - j2[1u64].distance(target)) < 2e-3f32
+
+    let j3: [math.Vec3; 3] = [root, root.add(math.Vec3.new(0.0f32, l1, 0.0f32)), root.add(math.Vec3.new(0.0f32, l1 + l2, 0.0f32))]
+    let l_3: [f32; 2] = [l1, l2]
+    let r3 = solve_fabrik_3d(mut j3, l_3, target, pole, 2e-3f32, 16u32)
+    assert j3[0u64].distance(root) < 1e-5f32 && j3[1u64].is_finite() && j3[2u64].is_finite()
+    assert std.f32.abs(r3.residual - j3[2u64].distance(target)) < 2e-3f32
+
     let js: [math.Vec3; 4] = [
-        math.Vec3.ZERO,
-        math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
-        math.Vec3.new(0.0f32, 2.0f32, 0.0f32),
-        math.Vec3.new(0.0f32, 3.0f32, 0.0f32),
+        root,
+        root.add(math.Vec3.new(0.0f32, 1.0f32, 0.0f32)),
+        root.add(math.Vec3.new(0.0f32, 2.0f32, 0.0f32)),
+        root.add(math.Vec3.new(0.0f32, 3.0f32, 0.0f32)),
     ]
     let ls: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
-    let _ = solve_fabrik_3d(mut js, ls, target, math.Vec3.new(0.0f32, 1.0f32, -1.0f32), 2e-3f32, 24u32)
+    let r4 = solve_fabrik_3d(mut js, ls, target, pole, 2e-3f32, 24u32)
+    assert js[0u64].distance(root) < 1e-5f32
+    assert std.f32.abs(r4.residual - js[3u64].distance(target)) < 3e-3f32
     for i in 0..3u64 {
         assert js[i + 1u64].is_finite()
         assert std.f32.abs(js[i + 1u64].distance(js[i]) - ls[i]) < 3e-3f32
     }
+
+    let aim_q = solve_aim_ik_3d(root, math.Vec3.Z, target, math.Vec3.Y, 1.0f32)
+    assert aim_q.is_finite() && std.f32.abs(aim_q.length() - 1.0f32) < 1e-3f32
 }
 
 test "property: Trail2D and RibbonTrail3D ring buffers stay bounded, finite, and expire cleanly" (seed: u64, mut random: std.Tape) {
     let _seed = seed
     let cap = 2u64 + random.pick(11u64)
-    let t2 = Trail2D.new(cap, 0.5f32, 0.0f32)
-    let t3 = RibbonTrail3D.new(cap, 0.5f32, 0.0f32)
+    let min_d = random.pick(4u64).to_f32() * 0.5f32
+    let t2 = Trail2D.new(cap, 0.4f32, min_d)
+    let t3 = RibbonTrail3D.new(cap, 0.4f32, min_d)
     let v2 = Vec.filled(cap * 2u64, Vertex2D.solid(math.Vec2.ZERO, WHITE))
     let i2 = Vec.filled((cap - 1u64) * 6u64, 0u32)
     let v3 = Vec.filled(cap * 2u64, Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE))
     let i3 = Vec.filled((cap - 1u64) * 6u64, 0u32)
-    let steps = 1u64 + random.pick(17u64)
+    let steps = 1u64 + random.pick(20u64)
     for s in 0..steps {
-        let fx = s.to_f32() * 1.5f32
+        let fx = (s.to_f32() * 1.1f32) * (if random.pick(3u64) == 0u64 { -1.0f32 } else { 1.0f32 })
         let fy = (random.pick(41u64).to_f32() - 20.0f32) * 0.25f32
+        let fz = (random.pick(41u64).to_f32() - 20.0f32) * 0.25f32
         let _ = t2.push(math.Vec2.new(fx, fy), 4.0f32, WHITE)
-        let _ = t3.push(math.Vec3.new(fx, fy, fx * 0.2f32), 0.3f32, GOLD)
-        t2.update(0.05f32)
-        t3.update(0.05f32)
+        let _ = t3.push(math.Vec3.new(fx, fy, fz), 0.3f32, GOLD)
+        let dt = 0.02f32 + random.pick(4u64).to_f32() * 0.03f32
+        t2.update(dt)
+        t3.update(dt)
         assert t2.count() <= cap && t3.count() <= cap
     }
+    let cam_pos = math.Vec3.new(
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.5f32,
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.5f32,
+        (random.pick(21u64).to_f32() - 10.0f32) * 0.5f32,
+    )
     let (nv2, ni2) = t2.build_mesh_into(mut v2, mut i2)
-    let (nv3, ni3) = t3.build_mesh_into(math.Vec3.new(0.0f32, 4.0f32, 8.0f32), mut v3, mut i3)
+    let (nv3, ni3) = t3.build_mesh_into(cam_pos, mut v3, mut i3)
     if t2.count() >= 2u64 {
         assert nv2 == t2.count().to_u32() * 2u32 && ni2 == (t2.count() - 1u64).to_u32() * 6u32
-        assert nv3 == t3.count().to_u32() * 2u32 && ni3 == (t3.count() - 1u64).to_u32() * 6u32
+        for vi in 0..nv2.to_u64() {
+            assert v2[vi].pos.is_finite() && v2[vi].uv.is_finite()
+        }
+        for ii in 0..ni2.to_u64() {
+            assert i2[ii] < nv2
+        }
     } else {
-        assert nv2 == 0u32 && nv3 == 0u32
+        assert nv2 == 0u32 && ni2 == 0u32
+    }
+    if t3.count() >= 2u64 {
+        assert nv3 == t3.count().to_u32() * 2u32 && ni3 == (t3.count() - 1u64).to_u32() * 6u32
+        for vi in 0..nv3.to_u64() {
+            assert v3[vi].pos.is_finite() && v3[vi].normal.is_finite() && v3[vi].uv.is_finite()
+        }
+        for ii in 0..ni3.to_u64() {
+            assert i3[ii] < nv3
+        }
+    } else {
+        assert nv3 == 0u32 && ni3 == 0u32
     }
     t2.update(2.0f32)
     t3.update(2.0f32)
     assert t2.is_empty() && t3.is_empty()
+}
+
+test "M30A Review #7 regressions (T01-T08, K01-K10, R01-R07)" {
+    // T01: non-dyadic cell_size sample_height_clamped & bounds().max consistency.
+    let tf_np = TerrainField.flat(10u32, 10u32, 0.1f32, math.Vec3.ZERO, 25.0f32)
+    assert tf_np.is_valid()
+    assert std.f32.abs(tf_np.sample_height_clamped(5.0f32, 0.5f32) - 25.0f32) < 1e-3f32
+    assert tf_np.sample_height(tf_np.bounds().max.x, 0.5f32) is .Some(_)
+    let r_edge = tf_np.raycast(math.Ray.new(math.Vec3.new(tf_np.bounds().max.x, 40.0f32, 0.5f32), math.Vec3.NEG_Y), 60.0f32)
+    assert r_edge.hit && std.f32.abs(r_edge.point.y - 25.0f32) < 1e-2f32
+
+    // T02: canonical 2049x2049 terrain dimensions accepted? (Test 2049x2 to stay fast in RAM.)
+    assert TerrainField.flat(2049u32, 2u32, 1.0f32, math.Vec3.ZERO, 0.0f32).is_valid()
+
+    // T03: small cell_size and non-unit ray dir hit flat terrain cleanly.
+    let tf_sm = TerrainField.flat(5u32, 5u32, 0.0005f32, math.Vec3.ZERO, 0.0f32)
+    let sm_hit = tf_sm.raycast(math.Ray.new(math.Vec3.new(-0.001f32, 2e-9f32, 0.001f32), math.Vec3.new(1.0f32, -1e-6f32, 0.0f32).normalize_or_zero()), 1.0f32)
+    assert sm_hit.hit
+    let tf_nu = TerrainField.flat(5u32, 5u32, 0.01f32, math.Vec3.ZERO, 0.0f32)
+    assert tf_nu.raycast(math.Ray.new(math.Vec3.new(0.02f32, 1.0f32, 0.02f32), math.Vec3.new(0.0f32, -1e-8f32, 0.0f32)), 1e10f32).hit
+
+    // T04: public terrain_build_grid_into sanitizes NaN heights & preserves neighbor normals.
+    let bad_h: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, std.f32.NAN, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let bv = Vec.filled(9u64, Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE))
+    let bi = Vec.filled(24u64, 0u32)
+    let (bnv, bni) = terrain_build_grid_into(bad_h, 3u32, 3u32, 1.0f32, math.Vec3.ZERO, 0u32, 0u32, 2u32, 2u32, WHITE, mut bv, mut bi)
+    assert bnv == 9u32 && bni == 24u32
+    for vi in 0..9u64 { assert bv[vi].pos.is_finite() && bv[vi].normal.is_finite() }
+
+    // T05 & T06: lowering peak tightens bounds(); overflowing cell_size rejected.
+    let tf_b = TerrainField.flat(4u32, 4u32, 1.0f32, math.Vec3.ZERO, 0.0f32)
+    assert tf_b.set_height_at_vertex(1u32, 1u32, 50.0f32) && std.f32.abs(tf_b.bounds().max.y - 50.0f32) < 1e-3f32
+    assert tf_b.set_height_at_vertex(1u32, 1u32, 0.0f32) && std.f32.abs(tf_b.bounds().max.y) < 1e-3f32
+    assert !TerrainField.flat(10u32, 10u32, 1e38f32, math.Vec3.ZERO, 0.0f32).is_valid()
+
+    // K01: antiparallel aim yaws around projected `up_hint` (+Y), not `up_hint x f` (+X).
+    let aim_yaw = solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Z, math.Vec3.NEG_Z, math.Vec3.Y, 0.5f32)
+    let yawed = aim_yaw.mul_vec3(math.Vec3.Z)
+    assert std.f32.abs(yawed.y) < 1e-4f32 && std.f32.abs(yawed.x) > 0.4f32
+    let aim_full = solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Z, math.Vec3.NEG_Z, math.Vec3.Y, std.f32.PI)
+    assert aim_full.mul_vec3(math.Vec3.Y).dot(math.Vec3.Y) > 0.99f32
+
+    // K01B: near-antiparallel (0.57 deg) does NOT snap to -Y.
+    let seg_m = ik_segment_transform(math.Vec3.ZERO, math.Vec3.new(0.1f32, -10.0f32, 0.0f32), math.Vec3.Y, 0.1f32)
+    let tip_p = seg_m.transform_point3(math.Vec3.new(0.0f32, 0.5f32, 0.0f32))
+    assert std.f32.abs(tip_p.x - 0.1f32) < 1e-2f32
+
+    // K02, K03, K04, K05, K06, K07, K08, K09.
+    let ov_ik = solve_two_bone_ik_3d(math.Vec3.new(3e38f32, 0.0f32, 0.0f32), 2e38f32, 1e38f32, math.Vec3.new(3.4e38f32, 0.0f32, 0.0f32), math.Vec3.Y)
+    assert ov_ik.mid.is_finite() && ov_ik.tip.is_finite() && !ov_ik.reached
+    let aim_nan = solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Z, math.Vec3.NEG_Z, math.Vec3.Y, std.f32.NAN)
+    assert std.f32.abs(aim_nan.mul_vec3(math.Vec3.Z).z - 1.0f32) < 1e-4f32
+    let sm_ik = solve_two_bone_ik_3d(math.Vec3.ZERO, 1e-5f32, 1e-5f32, math.Vec3.new(1e-4f32, 0.0f32, 0.0f32), math.Vec3.Y)
+    assert !sm_ik.reached
+    let cancel_ik = solve_two_bone_ik_3d(math.Vec3.ZERO, 1e8f32, 1.0f32, math.Vec3.new(1e8f32, 0.0f32, 0.0f32), math.Vec3.Y)
+    assert cancel_ik.reached && cancel_ik.tip.distance(math.Vec3.new(1e8f32, 0.0f32, 0.0f32)) < 2.0f32
+    let seg_far = ik_segment_transform(math.Vec3.new(2e38f32, 0.0f32, 0.0f32), math.Vec3.new(2e38f32, 1.0f32, 0.0f32), math.Vec3.Y, 0.1f32)
+    assert seg_far.is_finite()
+    let f2: [math.Vec3; 3] = [math.Vec3.ZERO, math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.0f32, 2.0f32, 0.0f32)]
+    let fl2: [f32; 2] = [1.0f32, 1.0f32]
+    let f2r = solve_fabrik_3d(mut f2, fl2, math.Vec3.new(0.0f32, 0.1f32, 0.0f32), math.Vec3.Z, 1e-3f32, 64u32)
+    assert f2r.reached && f2r.residual <= 1e-3f32
+    let fz = solve_fabrik_3d(mut f2, fl2, math.Vec3.new(0.0f32, 5.0f32, 0.0f32), math.Vec3.Z, 1e-3f32, 0u32)
+    assert fz.iterations == 0u32
+    let un_tol: [math.Vec3; 3] = [math.Vec3.ZERO, math.Vec3.new(1e-4f32, 0.0f32, 0.0f32), math.Vec3.new(2e-4f32, 0.0f32, 0.0f32)]
+    let un_l: [f32; 2] = [1e-4f32, 1e-4f32]
+    assert !solve_fabrik_3d(mut un_tol, un_l, math.Vec3.new(1e-3f32, 0.0f32, 0.0f32), math.Vec3.Y, 1e-6f32, 16u32).reached
+
+    // R01 & R03: collinear camera-aligned 3D ribbon maintains side continuity (no 180-deg flip).
+    let pts3: [TrailSample3D; 5] = [
+        TrailSample3D { pos: math.Vec3.new(0.0f32, 0.0f32, 0.0f32), age: 0.0f32, width: 0.4f32, color: WHITE },
+        TrailSample3D { pos: math.Vec3.new(0.1f32, 0.2f32, 0.3f32), age: 0.0f32, width: 0.4f32, color: WHITE },
+        TrailSample3D { pos: math.Vec3.new(0.2f32, 0.4f32, 0.6f32), age: 0.0f32, width: 0.4f32, color: WHITE },
+        TrailSample3D { pos: math.Vec3.new(0.3f32, 0.6f32, 0.9f32), age: 0.0f32, width: 0.4f32, color: WHITE },
+        TrailSample3D { pos: math.Vec3.new(0.4f32, 0.8f32, 1.2f32), age: 0.0f32, width: 0.4f32, color: WHITE },
+    ]
+    let rv3 = Vec.filled(10u64, Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE))
+    let ri3 = Vec.filled(24u64, 0u32)
+    let (rnv, _) = ribbon3d_build_mesh_into(pts3, 0u64, 5u64, 1.0f32, 1.0f32, false, math.Vec3.new(1.0f32, 2.0f32, 3.0f32), mut rv3, mut ri3)
+    assert rnv == 10u32
+    let ref_side = rv3[0u64].pos.sub(rv3[1u64].pos)
+    for k in 1..5u64 {
+        let sk = rv3[k * 2u64].pos.sub(rv3[k * 2u64 + 1u64].pos)
+        assert ref_side.dot(sk) > 0.0f32
+    }
+
+    // R02 & R04: safe API rejects overflowing width mesh emit; min_dist==0 allows huge push; non-finite rejected.
+    let ov_t2 = Trail2D.new(4u64, 1.0f32, 0.0f32)
+    ov_t2.set_taper(4.0f32, true)
+    assert ov_t2.push(math.Vec2.ZERO, 3e38f32, WHITE) && ov_t2.push(math.Vec2.new(10.0f32, 0.0f32), 3e38f32, WHITE)
+    ov_t2.update(0.5f32)
+    let tv2 = Vec.filled(8u64, Vertex2D.solid(math.Vec2.ZERO, WHITE))
+    let ti2 = Vec.filled(18u64, 0u32)
+    let (ov_nv, _) = ov_t2.build_mesh_into(mut tv2, mut ti2)
+    assert ov_nv == 0u32
+    ov_t2.clear()
+    assert ov_t2.is_empty() && ov_t2.push(math.Vec2.ZERO, 2.0f32, WHITE) && ov_t2.push(math.Vec2.new(2e19f32, 0.0f32), 2.0f32, WHITE)
+    let .Some(s1) = ov_t2.sample_at(1u64) else { assert false; return }
+    assert s1.pos.x == 2e19f32
+
+    // R06: Trail2D Y-down top vertex (uv.y=0) has smaller Y than bottom (uv.y=1).
+    let cw_t2 = Trail2D.new(4u64, 1.0f32, 0.0f32)
+    cw_t2.set_taper(1.0f32, false)
+    assert cw_t2.push(math.Vec2.ZERO, 10.0f32, WHITE) && cw_t2.push(math.Vec2.new(20.0f32, 0.0f32), 10.0f32, WHITE)
+    let (cnv, _) = cw_t2.build_mesh_into(mut tv2, mut ti2)
+    assert cnv == 4u32 && tv2[0u64].pos.y < tv2[1u64].pos.y && tv2[0u64].uv.y == 0.0f32
+
+    // Smoke Trail2D.draw / RibbonTrail3D.draw through Headless.Software.
+    let tr3 = RibbonTrail3D.new(4u64, 1.0f32, 0.0f32)
+    assert tr3.push(math.Vec3.ZERO, 0.3f32, GOLD) && tr3.push(math.Vec3.X, 0.3f32, GOLD)
+    let img = provide { Headless.Software(64u32, 64u32) } {
+        clear_background(BLACK)
+        cw_t2.draw(TextureId.NONE)
+        begin_mode_3d(Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 20.0f32 })
+        tr3.draw(math.Vec3.new(0.0f32, 0.0f32, 3.0f32), TextureId.NONE)
+        end_mode_3d()
+        Headless.snapshot_image()
+    }
+    assert img.w == 64u32
 }

@@ -56,6 +56,26 @@ priv fn TerrainField.empty() -> TerrainField {
     }
 }
 
+priv fn terrain_dims_valid(cols: u32, rows: u32, cell_size: f32, origin: math.Vec3) -> bool {
+    if cols < 2u32 || rows < 2u32 || cols > MAX_TERRAIN_DIM || rows > MAX_TERRAIN_DIM {
+        return false
+    }
+    if !std.f32.is_finite(cell_size) || cell_size <= 1e-4f32 || !origin.is_finite() {
+        return false
+    }
+    let cells_x = (cols - 1u32).to_u64()
+    let cells_z = (rows - 1u32).to_u64()
+    if cells_z > MAX_TERRAIN_CELLS / cells_x {
+        return false
+    }
+    let ww = (cols - 1u32).to_f32() * cell_size
+    let wd = (rows - 1u32).to_f32() * cell_size
+    if !std.f32.is_finite(ww) || !std.f32.is_finite(wd) {
+        return false
+    }
+    std.f32.is_finite(origin.x + ww) && std.f32.is_finite(origin.z + wd)
+}
+
 pub fn TerrainField.new(
     cols: u32,
     rows: u32,
@@ -63,18 +83,10 @@ pub fn TerrainField.new(
     origin: math.Vec3,
     heights: [f32],
 ) -> TerrainField {
-    if cols < 2u32 || rows < 2u32 || cols > MAX_TERRAIN_DIM || rows > MAX_TERRAIN_DIM {
+    if !terrain_dims_valid(cols, rows, cell_size, origin) {
         return TerrainField.empty()
     }
-    if !std.f32.is_finite(cell_size) || cell_size <= 1e-4f32 || !origin.is_finite() {
-        return TerrainField.empty()
-    }
-    let cu = cols.to_u64()
-    let ru = rows.to_u64()
-    if ru > MAX_TERRAIN_CELLS / cu {
-        return TerrainField.empty()
-    }
-    let total = cu * ru
+    let total = cols.to_u64() * rows.to_u64()
     if heights.len() != total {
         return TerrainField.empty()
     }
@@ -87,6 +99,9 @@ pub fn TerrainField.new(
         copied.push(h)
         if h < mn { mn = h }
         if h > mx { mx = h }
+    }
+    if !std.f32.is_finite(origin.y + mn) || !std.f32.is_finite(origin.y + mx) {
+        return TerrainField.empty()
     }
     TerrainField {
         cols,
@@ -106,19 +121,14 @@ pub fn TerrainField.flat(
     origin: math.Vec3,
     height: f32,
 ) -> TerrainField {
-    if cols < 2u32 || rows < 2u32 || cols > MAX_TERRAIN_DIM || rows > MAX_TERRAIN_DIM {
-        return TerrainField.empty()
-    }
-    if !std.f32.is_finite(cell_size) || cell_size <= 1e-4f32 || !origin.is_finite() {
-        return TerrainField.empty()
-    }
-    let cu = cols.to_u64()
-    let ru = rows.to_u64()
-    if ru > MAX_TERRAIN_CELLS / cu {
+    if !terrain_dims_valid(cols, rows, cell_size, origin) {
         return TerrainField.empty()
     }
     let h = if std.f32.is_finite(height) { height } else { 0.0f32 }
-    let heights = Vec.filled(cu * ru, h)
+    if !std.f32.is_finite(origin.y + h) {
+        return TerrainField.empty()
+    }
+    let heights = Vec.filled(cols.to_u64() * rows.to_u64(), h)
     TerrainField {
         cols,
         rows,
@@ -138,18 +148,13 @@ pub fn TerrainField.from_image(
 ) -> TerrainField {
     let w = img.w
     let h = img.h
-    if w < 2u32 || h < 2u32 || w > MAX_TERRAIN_DIM || h > MAX_TERRAIN_DIM {
+    if !terrain_dims_valid(w, h, cell_size, origin) || !std.f32.is_finite(height_scale) {
         return TerrainField.empty()
     }
-    if !std.f32.is_finite(cell_size) || cell_size <= 1e-4f32 || !std.f32.is_finite(height_scale) || !origin.is_finite() {
+    if !std.f32.is_finite(origin.y + height_scale) {
         return TerrainField.empty()
     }
-    let cu = w.to_u64()
-    let ru = h.to_u64()
-    if ru > MAX_TERRAIN_CELLS / cu {
-        return TerrainField.empty()
-    }
-    let heights: Vec<f32> = Vec.with_capacity(cu * ru)
+    let heights: Vec<f32> = Vec.with_capacity(w.to_u64() * h.to_u64())
     for y in 0..h {
         for x in 0..w {
             let px = image_get_pixel(img, x, y)
@@ -199,13 +204,17 @@ pub fn TerrainField.height_at_vertex(t: view TerrainField, x: u32, z: u32) -> f3
 }
 
 pub fn TerrainField.set_height_at_vertex(mut t: TerrainField, x: u32, z: u32, height: f32) -> bool {
-    if !t.is_valid() || x >= t.cols || z >= t.rows || !std.f32.is_finite(height) {
+    if !t.is_valid() || x >= t.cols || z >= t.rows || !std.f32.is_finite(height) || !std.f32.is_finite(t.origin.y + height) {
         return false
     }
     let idx = z.to_u64() * t.cols.to_u64() + x.to_u64()
+    let old = t.heights[idx]
     t.heights[idx] = height
     if height < t.min_h { t.min_h = height }
     if height > t.max_h { t.max_h = height }
+    if (old == t.min_h && height > old) || (old == t.max_h && height < old) {
+        t.recompute_bounds()
+    }
     true
 }
 
@@ -226,22 +235,35 @@ pub fn TerrainField.recompute_bounds(mut t: TerrainField) {
     t.max_h = mx
 }
 
+priv fn vertex_normal_f64(hl: f64, hr: f64, hd: f64, hu: f64, dx: f64, dz: f64) -> math.Vec3 {
+    let inv_dx = if dx > 1e-12 { 1.0 / dx } else { 1.0 }
+    let inv_dz = if dz > 1e-12 { 1.0 / dz } else { 1.0 }
+    let nx = (hl - hr) * inv_dx
+    let nz = (hd - hu) * inv_dz
+    let len = std.f64.sqrt(nx * nx + 1.0 + nz * nz)
+    if !std.f64.is_finite(len) || len <= 1e-12 {
+        return math.Vec3.Y
+    }
+    let inv = 1.0 / len
+    let n = math.Vec3.new((nx * inv).to_f32(), inv.to_f32(), (nz * inv).to_f32())
+    if n.is_finite() { n } else { math.Vec3.Y }
+}
+
 priv fn vertex_normal_raw(heights: [f32], cols: u64, rows: u64, x: u64, z: u64, cs: f32) -> math.Vec3 {
     let xl = if x > 0u64 { x - 1u64 } else { 0u64 }
     let xr = if x + 1u64 < cols { x + 1u64 } else { cols - 1u64 }
     let zd = if z > 0u64 { z - 1u64 } else { 0u64 }
     let zu = if z + 1u64 < rows { z + 1u64 } else { rows - 1u64 }
     let row_off = z * cols
-    let hl = heights[row_off + xl]
-    let hr = heights[row_off + xr]
-    let hd = heights[zd * cols + x]
-    let hu = heights[zu * cols + x]
-    let dx = (xr - xl).to_f32() * cs
-    let dz = (zu - zd).to_f32() * cs
-    let inv_dx = if dx > 1e-4f32 { 1.0f32 / dx } else { 1.0f32 }
-    let inv_dz = if dz > 1e-4f32 { 1.0f32 / dz } else { 1.0f32 }
-    let n = math.Vec3.new((hl - hr) * inv_dx, 1.0f32, (hd - hu) * inv_dz).normalize_or_zero()
-    if n.is_finite() && n.length_sq() > 1e-6f32 { n } else { math.Vec3.Y }
+    let cs64 = cs.to_f64()
+    vertex_normal_f64(
+        heights[row_off + xl].to_f64(),
+        heights[row_off + xr].to_f64(),
+        heights[zd * cols + x].to_f64(),
+        heights[zu * cols + x].to_f64(),
+        (xr - xl).to_f64() * cs64,
+        (zu - zd).to_f64() * cs64,
+    )
 }
 
 priv fn sample_cell_height_f64(ha: f64, hb: f64, hd: f64, he: f64, fx: f64, fz: f64) -> f64 {
@@ -253,38 +275,22 @@ priv fn sample_cell_height_f64(ha: f64, hb: f64, hd: f64, he: f64, fx: f64, fz: 
 }
 
 priv fn sample_cell_normal_f64(ha: f64, hb: f64, hd: f64, he: f64, cs: f64, fx: f64, fz: f64) -> math.Vec3 {
-    let nx: f64 = 0.0
-    let nz: f64 = 0.0
-    if fx + fz <= 1.0 {
-        // (d - a) x (b - a) = (-cs*(hb - ha), cs*cs, -cs*(hd - ha))
-        nx = ha - hb
-        nz = ha - hd
-    } else {
-        // (d - b) x (e - b) = (cs*(hd - he), cs*cs, cs*(hb - he))
-        nx = hd - he
-        nz = hb - he
-    }
-    let ny = cs
-    let len = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
-    if !std.f64.is_finite(len) || len <= 1e-12 {
+    let nx = if fx + fz <= 1.0 { ha - hb } else { hd - he }
+    let nz = if fx + fz <= 1.0 { ha - hd } else { hb - he }
+    let len = std.f64.sqrt(nx * nx + cs * cs + nz * nz)
+    if !std.f64.is_finite(len) || len <= 1e-18 {
         return math.Vec3.Y
     }
     let inv = 1.0 / len
-    math.Vec3.new((nx * inv).to_f32(), (ny * inv).to_f32(), (nz * inv).to_f32())
+    let n = math.Vec3.new((nx * inv).to_f32(), (cs * inv).to_f32(), (nz * inv).to_f32())
+    if n.is_finite() { n } else { math.Vec3.Y }
 }
 
-pub fn TerrainField.sample_height(t: view TerrainField, wx: f32, wz: f32) -> Option<f32> {
-    if !t.is_valid() || !std.f32.is_finite(wx) || !std.f32.is_finite(wz) {
-        return .None
-    }
-    let cs = t.cell_size.to_f64()
-    let gx = (wx.to_f64() - t.origin.x.to_f64()) / cs
-    let gz = (wz.to_f64() - t.origin.z.to_f64()) / cs
+priv fn eval_clamped_height(t: view TerrainField, gx_raw: f64, gz_raw: f64) -> Option<f32> {
     let max_x = (t.cols - 1u32).to_f64()
     let max_z = (t.rows - 1u32).to_f64()
-    if !std.f64.is_finite(gx) || !std.f64.is_finite(gz) || gx < 0.0 || gz < 0.0 || gx > max_x || gz > max_z {
-        return .None
-    }
+    let gx = std.f64.clamp(gx_raw, 0.0, max_x)
+    let gz = std.f64.clamp(gz_raw, 0.0, max_z)
     let ix_f = std.f64.floor(gx)
     let iz_f = std.f64.floor(gz)
     let cx = if ix_f >= max_x { t.cols - 2u32 } else { ix_f.to_u32() }
@@ -303,15 +309,41 @@ pub fn TerrainField.sample_height(t: view TerrainField, wx: f32, wz: f32) -> Opt
     if std.f32.is_finite(hf) { .Some(hf) } else { .None }
 }
 
+pub fn TerrainField.sample_height(t: view TerrainField, wx: f32, wz: f32) -> Option<f32> {
+    if !t.is_valid() || !std.f32.is_finite(wx) || !std.f32.is_finite(wz) {
+        return .None
+    }
+    let ox64 = t.origin.x.to_f64()
+    let oz64 = t.origin.z.to_f64()
+    let f32_max_x = (t.origin.x + (t.cols - 1u32).to_f32() * t.cell_size).to_f64()
+    let f32_max_z = (t.origin.z + (t.rows - 1u32).to_f32() * t.cell_size).to_f64()
+    let exact_max_x = ox64 + (t.cols - 1u32).to_f64() * t.cell_size.to_f64()
+    let exact_max_z = oz64 + (t.rows - 1u32).to_f64() * t.cell_size.to_f64()
+    let hi_x = if f32_max_x > exact_max_x { f32_max_x } else { exact_max_x }
+    let hi_z = if f32_max_z > exact_max_z { f32_max_z } else { exact_max_z }
+    let wx64 = wx.to_f64()
+    let wz64 = wz.to_f64()
+    if wx64 < ox64 || wz64 < oz64 || wx64 > hi_x || wz64 > hi_z {
+        return .None
+    }
+    let cs = t.cell_size.to_f64()
+    let gx = (wx64 - ox64) / cs
+    let gz = (wz64 - oz64) / cs
+    if !std.f64.is_finite(gx) || !std.f64.is_finite(gz) { return .None }
+    eval_clamped_height(t, gx, gz)
+}
+
 pub fn TerrainField.sample_height_clamped(t: view TerrainField, wx: f32, wz: f32) -> f32 {
     if !t.is_valid() || !std.f32.is_finite(wx) || !std.f32.is_finite(wz) {
         return t.origin.y
     }
-    let max_x = t.origin.x + (t.cols - 1u32).to_f32() * t.cell_size
-    let max_z = t.origin.z + (t.rows - 1u32).to_f32() * t.cell_size
-    let cx = std.f32.clamp(wx, t.origin.x, max_x)
-    let cz = std.f32.clamp(wz, t.origin.z, max_z)
-    match t.sample_height(cx, cz) {
+    let cs = t.cell_size.to_f64()
+    let gx = (wx.to_f64() - t.origin.x.to_f64()) / cs
+    let gz = (wz.to_f64() - t.origin.z.to_f64()) / cs
+    if !std.f64.is_finite(gx) || !std.f64.is_finite(gz) {
+        return t.origin.y
+    }
+    match eval_clamped_height(t, gx, gz) {
         .Some(h) => h,
         .None => t.origin.y,
     }
@@ -384,13 +416,15 @@ pub fn TerrainField.sample_slope_cos(t: view TerrainField, wx: f32, wz: f32) -> 
     std.f32.clamp(t.sample_normal(wx, wz).y, 0.0f32, 1.0f32)
 }
 
-priv fn ray_tri_f64(
+priv fn ray_tri_f64_rel(
     ox: f64, oy: f64, oz: f64,
-    dx: f64, dy: f64, dz: f64,
+    udx: f64, udy: f64, udz: f64,
     p0x: f64, p0y: f64, p0z: f64,
     p1x: f64, p1y: f64, p1z: f64,
     p2x: f64, p2y: f64, p2z: f64,
-    t_max: f64,
+    s_min: f64,
+    s_max: f64,
+    eps_a: f64,
 ) -> Option<f64> {
     let e1x = p1x - p0x
     let e1y = p1y - p0y
@@ -398,25 +432,25 @@ priv fn ray_tri_f64(
     let e2x = p2x - p0x
     let e2y = p2y - p0y
     let e2z = p2z - p0z
-    let hx = dy * e2z - dz * e2y
-    let hy = dz * e2x - dx * e2z
-    let hz = dx * e2y - dy * e2x
+    let hx = udy * e2z - udz * e2y
+    let hy = udz * e2x - udx * e2z
+    let hz = udx * e2y - udy * e2x
     let a = e1x * hx + e1y * hy + e1z * hz
-    if !std.f64.is_finite(a) || std.f64.abs(a) < 1e-12 { return .None }
+    if !std.f64.is_finite(a) || std.f64.abs(a) < eps_a { return .None }
     let inv_a = 1.0 / a
     let sx = ox - p0x
     let sy = oy - p0y
     let sz = oz - p0z
     let u = inv_a * (sx * hx + sy * hy + sz * hz)
-    if u < -1e-9 || u > 1.0 + 1e-9 { return .None }
+    if u < -1e-12 || u > 1.0 + 1e-12 { return .None }
     let qx = sy * e1z - sz * e1y
     let qy = sz * e1x - sx * e1z
     let qz = sx * e1y - sy * e1x
-    let v = inv_a * (dx * qx + dy * qy + dz * qz)
-    if v < -1e-9 || u + v > 1.0 + 1e-9 { return .None }
-    let t = inv_a * (e2x * qx + e2y * qy + e2z * qz)
-    if std.f64.is_finite(t) && t >= 1e-6 && t <= t_max {
-        .Some(t)
+    let v = inv_a * (udx * qx + udy * qy + udz * qz)
+    if v < -1e-12 || u + v > 1.0 + 1e-12 { return .None }
+    let s = inv_a * (e2x * qx + e2y * qy + e2z * qz)
+    if std.f64.is_finite(s) && s >= s_min && s <= s_max {
+        .Some(s)
     } else {
         .None
     }
@@ -424,62 +458,61 @@ priv fn ray_tri_f64(
 
 priv fn ray_aabb_clip_f64(
     ox: f64, oy: f64, oz: f64,
-    dx: f64, dy: f64, dz: f64,
+    udx: f64, udy: f64, udz: f64,
     mnx: f64, mny: f64, mnz: f64,
     mxx: f64, mxy: f64, mxz: f64,
-    max_dist: f64,
+    max_s: f64,
 ) -> Option<(f64, f64)> {
-    let tmin = 0.0
-    let tmax = max_dist
-    // X slab
-    if std.f64.abs(dx) < 1e-12 {
+    let smin = 0.0
+    let smax = max_s
+    if std.f64.abs(udx) < 1e-15 {
         if ox < mnx || ox > mxx { return .None }
     } else {
-        let inv = 1.0 / dx
+        let inv = 1.0 / udx
         let t1 = (mnx - ox) * inv
         let t2 = (mxx - ox) * inv
         let lo = if t1 < t2 { t1 } else { t2 }
         let hi = if t1 < t2 { t2 } else { t1 }
-        if lo > tmin { tmin = lo }
-        if hi < tmax { tmax = hi }
-        if tmin > tmax { return .None }
+        if lo > smin { smin = lo }
+        if hi < smax { smax = hi }
+        if smin > smax { return .None }
     }
-    // Y slab
-    if std.f64.abs(dy) < 1e-12 {
+    if std.f64.abs(udy) < 1e-15 {
         if oy < mny || oy > mxy { return .None }
     } else {
-        let inv = 1.0 / dy
+        let inv = 1.0 / udy
         let t1 = (mny - oy) * inv
         let t2 = (mxy - oy) * inv
         let lo = if t1 < t2 { t1 } else { t2 }
         let hi = if t1 < t2 { t2 } else { t1 }
-        if lo > tmin { tmin = lo }
-        if hi < tmax { tmax = hi }
-        if tmin > tmax { return .None }
+        if lo > smin { smin = lo }
+        if hi < smax { smax = hi }
+        if smin > smax { return .None }
     }
-    // Z slab
-    if std.f64.abs(dz) < 1e-12 {
+    if std.f64.abs(udz) < 1e-15 {
         if oz < mnz || oz > mxz { return .None }
     } else {
-        let inv = 1.0 / dz
+        let inv = 1.0 / udz
         let t1 = (mnz - oz) * inv
         let t2 = (mxz - oz) * inv
         let lo = if t1 < t2 { t1 } else { t2 }
         let hi = if t1 < t2 { t2 } else { t1 }
-        if lo > tmin { tmin = lo }
-        if hi < tmax { tmax = hi }
-        if tmin > tmax { return .None }
+        if lo > smin { smin = lo }
+        if hi < smax { smax = hi }
+        if smin > smax { return .None }
     }
-    .Some((tmin, tmax))
+    .Some((smin, smax))
 }
 
-priv fn test_terrain_cell(
+priv fn test_terrain_cell_rel(
     t: view TerrainField,
     cx: u32,
     cz: u32,
-    ox: f64, oy: f64, oz: f64,
-    dx: f64, dy: f64, dz: f64,
-    t_limit: f64,
+    rx: f64, ry: f64, rz: f64,
+    udx: f64, udy: f64, udz: f64,
+    s_min: f64,
+    s_max: f64,
+    eps_a: f64,
 ) -> Option<(f64, math.Vec3)> {
     let cs = t.cell_size.to_f64()
     let cu = t.cols.to_u64()
@@ -498,25 +531,51 @@ priv fn test_terrain_cell(
     let yb = oy0 + hb
     let yd = oy0 + hd
     let ye = oy0 + he
-    let best_t = t_limit + 1.0
+    let best_s = s_max + 1.0
     let hit_any = false
     let best_n = math.Vec3.Y
 
-    if ray_tri_f64(ox, oy, oz, dx, dy, dz, x0, ya, z0, x0, yd, z1, x1, yb, z0, t_limit) is .Some(t0) {
-        best_t = t0
+    // Match `sample_normal` diagonal tie-breaking: Tri 0 `(a, d, b)` wins exact ties.
+    if ray_tri_f64_rel(rx, ry, rz, udx, udy, udz, x0, ya, z0, x0, yd, z1, x1, yb, z0, s_min, s_max, eps_a) is .Some(s0) {
+        best_s = s0
         best_n = sample_cell_normal_f64(ha, hb, hd, he, cs, 0.2, 0.2)
         hit_any = true
     }
-    let lim1 = if hit_any { best_t } else { t_limit }
-    if ray_tri_f64(ox, oy, oz, dx, dy, dz, x1, yb, z0, x0, yd, z1, x1, ye, z1, lim1) is .Some(t1) {
-        best_t = t1
-        best_n = sample_cell_normal_f64(ha, hb, hd, he, cs, 0.8, 0.8)
-        hit_any = true
+    let lim1 = if hit_any { best_s } else { s_max }
+    if ray_tri_f64_rel(rx, ry, rz, udx, udy, udz, x1, yb, z0, x0, yd, z1, x1, ye, z1, s_min, lim1, eps_a) is .Some(s1) {
+        if !hit_any || s1 < best_s - 1e-12 {
+            best_s = s1
+            best_n = sample_cell_normal_f64(ha, hb, hd, he, cs, 0.8, 0.8)
+            hit_any = true
+        }
     }
-    if hit_any { .Some((best_t, best_n)) } else { .None }
+    if hit_any { .Some((best_s, best_n)) } else { .None }
+}
+
+priv fn make_terrain_hit(
+    ox: f64, oy: f64, oz: f64,
+    udx: f64, udy: f64, udz: f64,
+    s_total: f64,
+    dlen: f64,
+    normal: math.Vec3,
+    cx: u32,
+    cz: u32,
+) -> TerrainHit {
+    let t_f32 = (s_total / dlen).to_f32()
+    let pt = math.Vec3.new(
+        (ox + udx * s_total).to_f32(),
+        (oy + udy * s_total).to_f32(),
+        (oz + udz * s_total).to_f32(),
+    )
+    if !std.f32.is_finite(t_f32) || !pt.is_finite() {
+        return TerrainHit.MISS
+    }
+    TerrainHit { hit: true, t: t_f32, point: pt, normal, cell_x: cx, cell_z: cz }
 }
 
 /// Exact `f64` Amanatides-Woo DDA heightfield raycast matching `gen_mesh_heightmap` triangles.
+/// Hits double-sided (both above and below) and returns the upward `+Y` geometric face normal.
+/// `max_dist` is expressed in ray parameter `t` units (matching `check_collision_ray_mesh`).
 pub fn TerrainField.raycast(t: view TerrainField, ray: math.Ray, max_dist: f32) -> TerrainHit {
     if !t.is_valid() || !ray.is_finite() || !std.f32.is_finite(max_dist) || max_dist < 0.0f32 {
         return TerrainHit.MISS
@@ -524,10 +583,14 @@ pub fn TerrainField.raycast(t: view TerrainField, ray: math.Ray, max_dist: f32) 
     let dx = ray.dir.x.to_f64()
     let dy = ray.dir.y.to_f64()
     let dz = ray.dir.z.to_f64()
-    let dlen_sq = dx * dx + dy * dy + dz * dz
-    if !std.f64.is_finite(dlen_sq) || dlen_sq <= 1e-18 {
+    let dlen = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    if !std.f64.is_finite(dlen) || dlen <= 1e-18 {
         return TerrainHit.MISS
     }
+    let inv_d = 1.0 / dlen
+    let udx = dx * inv_d
+    let udy = dy * inv_d
+    let udz = dz * inv_d
     let ox = ray.origin.x.to_f64()
     let oy = ray.origin.y.to_f64()
     let oz = ray.origin.z.to_f64()
@@ -536,70 +599,79 @@ pub fn TerrainField.raycast(t: view TerrainField, ray: math.Ray, max_dist: f32) 
     let cells_z = (t.rows - 1u32).to_i64()
     let mnx = t.origin.x.to_f64()
     let mnz = t.origin.z.to_f64()
-    let mxx = mnx + cells_x.to_f64() * cs
-    let mxz = mnz + cells_z.to_f64() * cs
-    let mny = t.origin.y.to_f64() + t.min_h.to_f64() - 1e-4
-    let mxy = t.origin.y.to_f64() + t.max_h.to_f64() + 1e-4
-    let md = max_dist.to_f64()
-    let .Some((t_enter, t_exit)) = ray_aabb_clip_f64(ox, oy, oz, dx, dy, dz, mnx, mny, mnz, mxx, mxy, mxz, md) else {
+    let exact_mxx = mnx + cells_x.to_f64() * cs
+    let exact_mxz = mnz + cells_z.to_f64() * cs
+    let f32_mxx = (t.origin.x + (t.cols - 1u32).to_f32() * t.cell_size).to_f64()
+    let f32_mxz = (t.origin.z + (t.rows - 1u32).to_f32() * t.cell_size).to_f64()
+    let mxx = if f32_mxx > exact_mxx { f32_mxx } else { exact_mxx }
+    let mxz = if f32_mxz > exact_mxz { f32_mxz } else { exact_mxz }
+    let y_pad = cs * 1e-9
+    let mny = t.origin.y.to_f64() + t.min_h.to_f64() - y_pad
+    let mxy = t.origin.y.to_f64() + t.max_h.to_f64() + y_pad
+    let max_s = max_dist.to_f64() * dlen
+    if !std.f64.is_finite(max_s) {
+        return TerrainHit.MISS
+    }
+    let .Some((s_enter, s_exit)) = ray_aabb_clip_f64(ox, oy, oz, udx, udy, udz, mnx, mny, mnz, mxx, mxy, mxz, max_s) else {
         return TerrainHit.MISS
     }
 
-    let px = ox + dx * t_enter
-    let pz = oz + dz * t_enter
-    let raw_cx = std.f64.floor((px - mnx) / cs).to_i64()
-    let raw_cz = std.f64.floor((pz - mnz) / cs).to_i64()
+    // Shift origin to `s_enter` so DDA runs in relative arc-length `[0, s_span]`.
+    let rx = ox + udx * s_enter
+    let ry = oy + udy * s_enter
+    let rz = oz + udz * s_enter
+    let s_span = s_exit - s_enter
+    let min_total_s = 1e-6 * dlen
+    let s_rel_min = if min_total_s > s_enter { min_total_s - s_enter } else { 0.0 }
+    let eps_a = 1e-12 * cs * cs
+    let exit_pad = 1e-6 * cs
+
+    let raw_cx = std.f64.floor((rx - mnx) / cs).to_i64()
+    let raw_cz = std.f64.floor((rz - mnz) / cs).to_i64()
     let cx = std.num.clamp(raw_cx, 0i64, cells_x - 1i64)
     let cz = std.num.clamp(raw_cz, 0i64, cells_z - 1i64)
 
-    if std.f64.abs(dx) < 1e-12 && std.f64.abs(dz) < 1e-12 {
-        if test_terrain_cell(t, cx.to_u32(), cz.to_u32(), ox, oy, oz, dx, dy, dz, md) is .Some((ht, hn)) {
-            let pt = math.Vec3.new((ox + dx * ht).to_f32(), (oy + dy * ht).to_f32(), (oz + dz * ht).to_f32())
-            return TerrainHit { hit: true, t: ht.to_f32(), point: pt, normal: hn, cell_x: cx.to_u32(), cell_z: cz.to_u32() }
+    if std.f64.abs(udx) < 1e-15 && std.f64.abs(udz) < 1e-15 {
+        let crx = std.f64.clamp(rx, mnx, exact_mxx)
+        let crz = std.f64.clamp(rz, mnz, exact_mxz)
+        if test_terrain_cell_rel(t, cx.to_u32(), cz.to_u32(), crx, ry, crz, udx, udy, udz, s_rel_min, s_span, eps_a) is .Some((hs, hn)) {
+            return make_terrain_hit(ox, oy, oz, udx, udy, udz, s_enter + hs, dlen, hn, cx.to_u32(), cz.to_u32())
         }
         return TerrainHit.MISS
     }
 
-    let step_x: i64 = if dx > 1e-12 { 1i64 } else if dx < -1e-12 { -1i64 } else { 0i64 }
-    let step_z: i64 = if dz > 1e-12 { 1i64 } else if dz < -1e-12 { -1i64 } else { 0i64 }
-    let t_delta_x = if step_x != 0i64 { cs / std.f64.abs(dx) } else { 1e300 }
-    let t_delta_z = if step_z != 0i64 { cs / std.f64.abs(dz) } else { 1e300 }
-    let next_x = if step_x > 0i64 {
-        mnx + (cx + 1i64).to_f64() * cs
-    } else {
-        mnx + cx.to_f64() * cs
-    }
-    let next_z = if step_z > 0i64 {
-        mnz + (cz + 1i64).to_f64() * cs
-    } else {
-        mnz + cz.to_f64() * cs
-    }
-    let t_max_x = if step_x != 0i64 { (next_x - ox) / dx } else { 1e300 }
-    let t_max_z = if step_z != 0i64 { (next_z - oz) / dz } else { 1e300 }
-    if t_max_x < t_enter { t_max_x = t_enter }
-    if t_max_z < t_enter { t_max_z = t_enter }
-
-    let limit = t_exit + 1e-5
-    if limit > md { limit = md }
+    let step_x: i64 = if udx > 1e-15 { 1i64 } else if udx < -1e-15 { -1i64 } else { 0i64 }
+    let step_z: i64 = if udz > 1e-15 { 1i64 } else if udz < -1e-15 { -1i64 } else { 0i64 }
+    let limit = s_span + exit_pad
     let steps = 0u32
     while steps < MAX_TERRAIN_RAY_STEPS && cx >= 0i64 && cx < cells_x && cz >= 0i64 && cz < cells_z {
+        // Recompute boundary arc-lengths directly from integer cell indices to avoid iterative drift.
+        let t_max_x = if step_x > 0i64 {
+            (mnx + (cx + 1i64).to_f64() * cs - rx) / udx
+        } else if step_x < 0i64 {
+            (mnx + cx.to_f64() * cs - rx) / udx
+        } else {
+            1e300
+        }
+        let t_max_z = if step_z > 0i64 {
+            (mnz + (cz + 1i64).to_f64() * cs - rz) / udz
+        } else if step_z < 0i64 {
+            (mnz + cz.to_f64() * cs - rz) / udz
+        } else {
+            1e300
+        }
         let cell_exit = if t_max_x < t_max_z { t_max_x } else { t_max_z }
-        let test_lim = if cell_exit + 1e-5 < md { cell_exit + 1e-5 } else { md }
-        if test_terrain_cell(t, cx.to_u32(), cz.to_u32(), ox, oy, oz, dx, dy, dz, md) is .Some((ht, hn)) {
-            if ht <= test_lim || cell_exit > md {
-                let pt = math.Vec3.new((ox + dx * ht).to_f32(), (oy + dy * ht).to_f32(), (oz + dz * ht).to_f32())
-                return TerrainHit { hit: true, t: ht.to_f32(), point: pt, normal: hn, cell_x: cx.to_u32(), cell_z: cz.to_u32() }
-            }
+        let test_lim = if cell_exit + exit_pad < s_span { cell_exit + exit_pad } else { s_span }
+        if test_terrain_cell_rel(t, cx.to_u32(), cz.to_u32(), rx, ry, rz, udx, udy, udz, s_rel_min, test_lim, eps_a) is .Some((hs, hn)) {
+            return make_terrain_hit(ox, oy, oz, udx, udy, udz, s_enter + hs, dlen, hn, cx.to_u32(), cz.to_u32())
         }
         if cell_exit > limit {
             break
         }
         if t_max_x < t_max_z {
             cx = cx + step_x
-            t_max_x = t_max_x + t_delta_x
         } else {
             cz = cz + step_z
-            t_max_z = t_max_z + t_delta_z
         }
         steps = steps + 1u32
     }
@@ -681,6 +753,11 @@ pub fn terrain_build_grid_into(
     if !std.f32.is_finite(cell_size) || cell_size <= 1e-4f32 || !origin.is_finite() {
         return (0u32, 0u32)
     }
+    let ww = (cols - 1u32).to_f32() * cell_size
+    let wd = (rows - 1u32).to_f32() * cell_size
+    if !std.f32.is_finite(ww) || !std.f32.is_finite(wd) || !std.f32.is_finite(origin.x + ww) || !std.f32.is_finite(origin.z + wd) {
+        return (0u32, 0u32)
+    }
     let cu = cols.to_u64()
     let ru = rows.to_u64()
     let h_len = heights.len()
@@ -709,6 +786,7 @@ pub fn terrain_build_grid_into(
 
     let inv_w = 1.0f32 / (cols - 1u32).to_f32()
     let inv_h = 1.0f32 / (rows - 1u32).to_f32()
+    let cs64 = cell_size.to_f64()
     let vi = 0u64
     for lz in 0..vh {
         let gz = z0u + lz
@@ -719,8 +797,7 @@ pub fn terrain_build_grid_into(
         let row_d = zd * cu
         let row_u = zu * cu
         let dz_u = if zu >= zd { zu - zd } else { 0u64 }
-        let dz = dz_u.to_f32() * cell_size
-        let inv_dz = if dz > 1e-4f32 { 1.0f32 / dz } else { 1.0f32 }
+        let dz64 = dz_u.to_f64() * cs64
         let pz = origin.z + gz.to_f32() * cell_size
         let uv_v = gz.to_f32() * inv_h
         for lx in 0..vw {
@@ -728,17 +805,21 @@ pub fn terrain_build_grid_into(
             if gx >= cu { break }
             let xl = if gx > 0u64 { gx - 1u64 } else { 0u64 }
             let xr = if gx + 1u64 < cu { gx + 1u64 } else { cu - 1u64 }
-            let h_c = if row_c + gx < h_len { heights[row_c + gx] } else { 0.0f32 }
-            let h_l = if row_c + xl < h_len { heights[row_c + xl] } else { h_c }
-            let h_r = if row_c + xr < h_len { heights[row_c + xr] } else { h_c }
-            let h_d = if row_d + gx < h_len { heights[row_d + gx] } else { h_c }
-            let h_u = if row_u + gx < h_len { heights[row_u + gx] } else { h_c }
+            let raw_c = if row_c + gx < h_len { heights[row_c + gx] } else { 0.0f32 }
+            let h_c = if std.f32.is_finite(raw_c) { raw_c } else { 0.0f32 }
+            let raw_l = if row_c + xl < h_len { heights[row_c + xl] } else { h_c }
+            let h_l = if std.f32.is_finite(raw_l) { raw_l } else { 0.0f32 }
+            let raw_r = if row_c + xr < h_len { heights[row_c + xr] } else { h_c }
+            let h_r = if std.f32.is_finite(raw_r) { raw_r } else { 0.0f32 }
+            let raw_d = if row_d + gx < h_len { heights[row_d + gx] } else { h_c }
+            let h_d = if std.f32.is_finite(raw_d) { raw_d } else { 0.0f32 }
+            let raw_u = if row_u + gx < h_len { heights[row_u + gx] } else { h_c }
+            let h_u = if std.f32.is_finite(raw_u) { raw_u } else { 0.0f32 }
             let dx_u = if xr >= xl { xr - xl } else { 0u64 }
-            let dx = dx_u.to_f32() * cell_size
-            let inv_dx = if dx > 1e-4f32 { 1.0f32 / dx } else { 1.0f32 }
-            let n = math.Vec3.new((h_l - h_r) * inv_dx, 1.0f32, (h_d - h_u) * inv_dz).normalize_or_zero()
-            let safe_n = if n.is_finite() && n.length_sq() > 1e-6f32 { n } else { math.Vec3.Y }
-            let pos = math.Vec3.new(origin.x + gx.to_f32() * cell_size, origin.y + h_c, pz)
+            let dx64 = dx_u.to_f64() * cs64
+            let safe_n = vertex_normal_f64(h_l.to_f64(), h_r.to_f64(), h_d.to_f64(), h_u.to_f64(), dx64, dz64)
+            let py = if std.f32.is_finite(origin.y + h_c) { origin.y + h_c } else { origin.y }
+            let pos = math.Vec3.new(origin.x + gx.to_f32() * cell_size, py, pz)
             let uv = math.Vec2.new(gx.to_f32() * inv_w, uv_v)
             if vi < v_len {
                 out_verts[vi] = Vertex3D.new(pos, safe_n, uv, color)
