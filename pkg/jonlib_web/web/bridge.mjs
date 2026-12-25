@@ -616,7 +616,7 @@ function createCanvas2dBackend(canvas, width, height, e) {
   };
 }
 
-function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
+function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn, onAudioStop = null) {
   let node = null;
   let loadedCtx = null;
   let loadingCtx = null;
@@ -651,6 +651,8 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       loadedCtx = null;
       loadingCtx = null;
       loadPromise = null;
+    } else if (typeof onAudioStop === "function") {
+      try { onAudioStop(); } catch {}
     }
   }
   function triggerFallback(rateHint) {
@@ -663,21 +665,25 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
   }
 
   function pushChunk(sampleRate) {
-    if (!node || !active || disposed) return;
+    if (!node || !active || disposed) return false;
     let interleaved = null;
     try {
       interleaved = renderInterleavedFn(chunkFrames, sampleRate);
     } catch {
       consecutiveErrors += 1;
-      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return; }
-      try { node.port.postMessage({ type: "nack" }); } catch {}
-      return;
+      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return false; }
+      try { node.port.postMessage({ type: "nack" }); } catch {
+        const r = activeRate; stop(false); triggerFallback(r); return false;
+      }
+      return false;
     }
     if (!interleaved || interleaved.length < chunkFrames * 2) {
       consecutiveErrors += 1;
-      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return; }
-      try { node.port.postMessage({ type: "nack" }); } catch {}
-      return;
+      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); return false; }
+      try { node.port.postMessage({ type: "nack" }); } catch {
+        const r = activeRate; stop(false); triggerFallback(r); return false;
+      }
+      return false;
     }
     consecutiveErrors = 0;
     const left = new Float32Array(chunkFrames);
@@ -688,9 +694,13 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
     }
     try {
       node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
+      return true;
     } catch {
-      consecutiveErrors += 1;
-      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); }
+      // Clear worklet needPending latch immediately via stop+fallback so audio never stalls silent (B01).
+      const r = activeRate;
+      stop(false);
+      triggerFallback(r);
+      return false;
     }
   }
 
@@ -700,7 +710,7 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
     loadingCtx = ctx;
     const p = ctx.audioWorklet
       .addModule(new URL("./audio_worklet.js", import.meta.url).href)
-      .then(() => { loadedCtx = ctx; })
+      .then(() => { if (!disposed) loadedCtx = ctx; })
       .finally(() => {
         if (loadPromise === p) {
           loadPromise = null;
@@ -778,8 +788,10 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
           };
           try {
             node.connect(ctx.destination);
-            pushChunk(activeRate);
-            pushChunk(activeRate);
+            if (!pushChunk(activeRate) || !pushChunk(activeRate) || !active) {
+              if (active) { const r = activeRate; stop(false); triggerFallback(r); }
+              return false;
+            }
           } catch {
             const r = activeRate;
             stop(false);
@@ -804,8 +816,10 @@ export async function mountJonlibWeb({
   width = 320,
   height = 240,
   preferredBackend = "auto",
+  onAudioStop = null,
 }) {
   const res = await fetch(wasmUrl);
+  if (!res.ok) throw new Error(`fetch ${wasmUrl} failed (${res.status})`);
   const bytes = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const e = instance.exports;
@@ -912,30 +926,38 @@ export async function mountJonlibWeb({
     },
     (frames, sr) => mixTestToneInterleaved(frames, sr, 440, true),
     (sr) => playTestTone(440, sr, 4800),
+    onAudioStop,
   );
 
-  renderFrame();
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    cancelAnimationFrame(rafId);
+    audioStreamer.stop(true);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", onBlur);
+    canvas.removeEventListener("mousemove", onMouseMove);
+    canvas.removeEventListener("mousedown", onMouseDown);
+    window.removeEventListener("mouseup", onMouseUp);
+    backend.dispose();
+    freeScratch(e, scratch);
+    if (audioCtx) { try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch {} audioCtx = null; }
+  };
+  try {
+    renderFrame();
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   return {
     backend: backend.name,
     input: inputState,
     playTestTone,
     startAudioStream: (sr = 48000) => audioStreamer.start(sr),
     stopAudioStream: () => { tonePhase = 0; audioStreamer.stop(); },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      audioStreamer.stop(true);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
-      canvas.removeEventListener("mousemove", onMouseMove);
-      canvas.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("mouseup", onMouseUp);
-      backend.dispose();
-      freeScratch(e, scratch);
-      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
-    },
+    isAudioStreaming: () => audioStreamer.isStreaming(),
+    dispose,
   };
 }
 
@@ -949,10 +971,7 @@ function allocNebulaScratch(e) {
   const allocated = [];
   const must = (bytes) => {
     const p = e.blood_alloc(bytes, 16) >>> 0;
-    if (!p) {
-      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
-      throw new Error(`blood_alloc(${bytes}) failed`);
-    }
+    if (!p) throw new Error(`blood_alloc(${bytes}) failed`);
     allocated.push({ p, bytes });
     return { p, bytes };
   };
@@ -1004,8 +1023,10 @@ export async function mountNebulaWeb({
   height = 480,
   preferredBackend = "auto",
   onFrame = null,
+  onAudioStop = null,
 }) {
   const res = await fetch(wasmUrl);
+  if (!res.ok) throw new Error(`fetch ${wasmUrl} failed (${res.status})`);
   const bytes = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const e = instance.exports;
@@ -1014,10 +1035,9 @@ export async function mountNebulaWeb({
   canvas.width = width;
   canvas.height = height;
   const s = allocNebulaScratch(e);
-  e.nebula_web_init(42, s.state.p);
-
   let backend = null;
   try {
+    e.nebula_web_init(42, s.state.p);
     if (preferredBackend === "auto" || preferredBackend === "webgpu") {
       backend = await createM15WebGpuBackend(canvas, width, height);
       if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for nebula_drift_web");
@@ -1048,6 +1068,7 @@ export async function mountNebulaWeb({
     }
   };
   const onKeyDown = (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const b = keyBit(ev.code);
     if (b) {
       if ((keyMask & b) === 0) pressedMask |= b;
@@ -1141,26 +1162,34 @@ export async function mountNebulaWeb({
     },
     (frames, sr) => mixMusicInterleaved(frames, sr),
     (sr) => playMusicSlice(24000, sr),
+    onAudioStop,
   );
 
-  stepFrame(lastTs);
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    cancelAnimationFrame(rafId);
+    audioStreamer.stop(true);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", onBlur);
+    backend.dispose();
+    freeNebulaScratch(e, s);
+    if (audioCtx) { try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch {} audioCtx = null; }
+  };
+  try {
+    stepFrame(lastTs);
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   return {
     backend: backend.name,
     playMusicSlice,
     startAudioStream: (sr = 48000) => audioStreamer.start(sr),
     stopAudioStream: () => audioStreamer.stop(),
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      audioStreamer.stop(true);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
-      backend.dispose();
-      freeNebulaScratch(e, s);
-      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
-    },
+    isAudioStreaming: () => audioStreamer.isStreaming(),
+    dispose,
   };
 }
 
@@ -1168,10 +1197,7 @@ function allocTerraScratch(e) {
   const allocated = [];
   const must = (bytes) => {
     const p = e.blood_alloc(bytes, 16) >>> 0;
-    if (!p) {
-      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
-      throw new Error(`blood_alloc(${bytes}) failed`);
-    }
+    if (!p) throw new Error(`blood_alloc(${bytes}) failed`);
     allocated.push({ p, bytes });
     return { p, bytes };
   };
@@ -1206,8 +1232,10 @@ export async function mountTerraWeb({
   height = 480,
   preferredBackend = "auto",
   onFrame = null,
+  onAudioStop = null,
 }) {
   const res = await fetch(wasmUrl);
+  if (!res.ok) throw new Error(`fetch ${wasmUrl} failed (${res.status})`);
   const bytes = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const e = instance.exports;
@@ -1216,10 +1244,9 @@ export async function mountTerraWeb({
   canvas.width = width;
   canvas.height = height;
   const s = allocTerraScratch(e);
-  e.terra_web_init(42, s.state.p);
-
   let backend = null;
   try {
+    e.terra_web_init(42, s.state.p);
     if (preferredBackend === "auto" || preferredBackend === "webgpu") {
       backend = await createM15WebGpuBackend(canvas, width, height);
       if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for terra_bot_web");
@@ -1236,6 +1263,8 @@ export async function mountTerraWeb({
 
   let keyMask = 0;
   let pressedMask = 0;
+  let prevGpCam = false;
+  let prevGpShd = false;
   const keyBit = (code) => {
     switch (code) {
       case "KeyA": case "ArrowLeft": return 1;
@@ -1251,11 +1280,12 @@ export async function mountTerraWeb({
     }
   };
   const onKeyDown = (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const b = keyBit(ev.code);
     if (b) {
       if ((keyMask & b) === 0) pressedMask |= b;
       keyMask |= b;
-      if (ev.code.startsWith("Arrow") || ev.code === "Space") ev.preventDefault();
+      if (ev.code.startsWith("Arrow")) ev.preventDefault();
     }
   };
   const onKeyUp = (ev) => {
@@ -1281,20 +1311,33 @@ export async function mountTerraWeb({
     const dt = Math.min(Math.max((ts - lastTs) / 1000, 0.004), 0.05);
     lastTs = ts;
     let gpX = 0, gpY = 0, gpBtns = 0;
+    let frameKeyMask = keyMask;
+    let framePressedMask = pressedMask;
     if (typeof navigator.getGamepads === "function") {
       const pads = navigator.getGamepads();
       const pad = pads ? Array.from(pads).find((p) => p && p.connected !== false) : null;
       if (pad) {
         gpX = Math.abs(pad.axes[0] || 0) > 0.15 ? pad.axes[0] : 0;
         gpY = Math.abs(pad.axes[1] || 0) > 0.15 ? pad.axes[1] : 0;
-        if (pad.buttons[0] && pad.buttons[0].pressed) gpBtns |= 1;
+        const rx = pad.axes[2] || 0;
+        if (rx < -0.15) frameKeyMask |= 16;
+        else if (rx > 0.15) frameKeyMask |= 32;
+        const camDown = Boolean(pad.buttons[3] && pad.buttons[3].pressed);
+        const shdDown = Boolean(pad.buttons[1] && pad.buttons[1].pressed);
+        if (camDown && !prevGpCam) framePressedMask |= 64;
+        if (shdDown && !prevGpShd) framePressedMask |= 128;
+        prevGpCam = camDown;
+        prevGpShd = shdDown;
+      } else {
+        prevGpCam = false;
+        prevGpShd = false;
       }
     }
     if (!getInputViews) getInputViews = makeMemViews(e.memory);
     const mv = getInputViews();
     const io = s.input.p >>> 2;
-    mv.u32[io + 0] = keyMask;
-    mv.u32[io + 1] = pressedMask;
+    mv.u32[io + 0] = frameKeyMask;
+    mv.u32[io + 1] = framePressedMask;
     mv.f32[io + 2] = 0; mv.f32[io + 3] = 0;
     mv.u32[io + 4] = 0;
     mv.f32[io + 5] = gpX; mv.f32[io + 6] = gpY;
@@ -1344,26 +1387,34 @@ export async function mountTerraWeb({
     },
     (frames, sr) => mixTerraInterleaved(frames, sr),
     (sr) => playTerraSlice(24000, sr),
+    onAudioStop,
   );
 
-  stepFrame(lastTs);
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    cancelAnimationFrame(rafId);
+    audioStreamer.stop(true);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", onBlur);
+    backend.dispose();
+    freeNebulaScratch(e, s);
+    if (audioCtx) { try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch {} audioCtx = null; }
+  };
+  try {
+    stepFrame(lastTs);
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   return {
     backend: backend.name,
     playMusicSlice: playTerraSlice,
     startAudioStream: (sr = 48000) => audioStreamer.start(sr),
     stopAudioStream: () => audioStreamer.stop(),
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      audioStreamer.stop(true);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
-      backend.dispose();
-      freeNebulaScratch(e, s);
-      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
-    },
+    isAudioStreaming: () => audioStreamer.isStreaming(),
+    dispose,
   };
 }
 
@@ -3568,6 +3619,7 @@ export async function mountM15Web({
   onFrame = null,
 }) {
   const res = await fetch(wasmUrl);
+  if (!res.ok) throw new Error(`fetch ${wasmUrl} failed (${res.status})`);
   const bytes = await res.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const e = instance.exports;
@@ -3604,16 +3656,22 @@ export async function mountM15Web({
     tick = (tick + 1) >>> 0;
     rafId = requestAnimationFrame(stepFrame);
   }
-  stepFrame();
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    cancelAnimationFrame(rafId);
+    backend.dispose();
+    freeM15Scratch(e, s);
+  };
+  try {
+    stepFrame();
+  } catch (err) {
+    dispose();
+    throw err;
+  }
 
   return {
     backend: backend.name,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      cancelAnimationFrame(rafId);
-      backend.dispose();
-      freeM15Scratch(e, s);
-    },
+    dispose,
   };
 }

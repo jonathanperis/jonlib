@@ -1,20 +1,31 @@
 namespace terra_bot_web
 
-test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
-    assert terra_web_state_bytes() == 464u32
-    let st = WebTerraState {
-        sim_time: 0.0f32, pulse_timer: 0.0f32, step_count: 0u32, seed: 42u32,
+priv fn blank_state() -> WebTerraState {
+    WebTerraState {
+        sim_time_lo: 0u32, sim_time_hi: 0u32, pulse_timer: 0.0f32, step_count: 0u32, seed: 42u32,
         walker_x: 0.0f32, walker_z: 0.0f32, walker_vx: 0.0f32, walker_vz: 0.0f32,
         walker_yaw: 0.0f32, body_y: 0.0f32, beacon_angle: 0.0f32, last_pulse_idx: 0u32,
-        cam_mode: 0u32, shadows_enabled: 1u32, audio_phase: 0u32, pad0: 0u32,
+        cam_mode: 0u32, shadows_enabled: 1u32,
+        audio_phase_l: 0.0f32, audio_phase_r: 0.0f32, audio_phase_lfo: 0.0f32, pad0: 0u32, pad1: 0u32,
         body_rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
         turret_rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
         foot_curr: [0.0f32; 12], foot_start: [0.0f32; 12], foot_goal: [0.0f32; 12],
         foot_swing_t: [0.0f32; 4], foot_swinging: [0u32; 4],
         boid_x: [0.0f32; 12], boid_z: [0.0f32; 12], boid_vx: [0.0f32; 12], boid_vz: [0.0f32; 12],
     }
+}
+
+test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
+    assert std.mem.size_of<WebTerraState>() == 480u64
+    assert terra_web_state_bytes() == 480u32
+    let decl = abi.Wgsl.wgsl_decl(Option<WebTerraState>.None)
+    assert decl.contains("// abi: size=480 align=4")
+
+    let st = blank_state()
     terra_web_init(42u32, mut st)
     assert st.step_count == 36u32 && st.shadows_enabled == 1u32
+    let init_bits = st.sim_time_lo.to_u64() | (st.sim_time_hi.to_u64() << 32u64)
+    assert std.f64.abs(std.f64.from_bits(init_bits) - 0.6) < 1e-6
 
     let inp = jonlib_web.WebInputPacket {
         key_mask: 4u32, key_pressed_mask: 64u32,
@@ -51,12 +62,82 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert st.cam_mode == 1u32 && st.step_count == 37u32
     assert hdr.tex_count == 2u32 && ehdr.has_skybox == 1u32 && ehdr.has_shadow == 1u32 && ehdr.shadow_map_size == 512u32
     assert hdr.v3_count > 1000u32 && hdr.i3_count > 3000u32
-    let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
-    assert terra_web_mix_audio(mut st, 48000u32, mut pcm) == 256u32
-    let peak = 0.0f32
-    for s in pcm {
-        let a = std.f32.abs(s)
-        if a > peak { peak = a }
+
+    // dt == 0.0 pauses simulation cleanly (W04).
+    let paused_inp = jonlib_web.WebInputPacket {
+        key_mask: 4u32, key_pressed_mask: 0u32,
+        mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
+        gp_axes_x: 0.0f32, gp_axes_y: 0.0f32, gp_buttons: 0u32,
     }
-    assert peak > 0.05f32
+    assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert st.step_count == 37u32
+
+    // Undersized export buffer returns 0 and MUST NOT mutate state (W09).
+    let tiny_v3: Vec<jonlib_web.WebVertex3D> = Vec.filled(4u64, jonlib_web.WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+    assert terra_web_frame(mut st, inp, 0.016f32, 320u32, 240u32, mut tiny_v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 0u32
+    assert st.step_count == 37u32 && st.cam_mode == 1u32
+
+    // Simultaneous R+C+H resets first then toggles camera & shadows (W09).
+    let rch_inp = jonlib_web.WebInputPacket {
+        key_mask: 0u32, key_pressed_mask: 256u32 | 64u32 | 128u32,
+        mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
+        gp_axes_x: 0.0f32, gp_axes_y: 0.0f32, gp_buttons: 0u32,
+    }
+    assert terra_web_frame(mut st, rch_inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert st.step_count == 1u32 && st.cam_mode == 1u32 && st.shadows_enabled == 0u32
+
+    // NaN/Inf poisoned WebTerraState & WebInputPacket must sanitize cleanly (W02).
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    st.seed = 0u32
+    st.walker_x = nan
+    st.walker_z = inf
+    st.body_y = nan
+    st.beacon_angle = inf
+    st.foot_curr[0u64] = nan
+    st.foot_swing_t[0u64] = nan
+    st.foot_swinging[0u64] = 1u32
+    let bad_inp = jonlib_web.WebInputPacket {
+        key_mask: 4u32, key_pressed_mask: 0u32,
+        mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
+        gp_axes_x: nan, gp_axes_y: inf, gp_buttons: 0u32,
+    }
+    // Check NaN/Inf unpack sanitization with dt=0.0 before stepping (step_fixed can legitimately start a new trot swing).
+    assert terra_web_frame(mut st, bad_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert st.seed == 42u32 && std.f32.is_finite(st.walker_x) && std.f32.is_finite(st.walker_z)
+    assert std.f32.is_finite(st.body_y) && st.foot_swinging[0u64] == 0u32 && std.f32.is_finite(st.foot_curr[0u64])
+    // Keyboard W must still drive forward (negative Z) despite poisoned gamepad axes.
+    assert terra_web_frame(mut st, bad_inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert st.walker_z < 0.0f32 && std.f32.is_finite(st.body_y)
+
+    // Audio continuity across 1.0s boundary and mid-stream shadows_enabled toggle (W01).
+    let ast = blank_state()
+    ast.shadows_enabled = 1u32
+    let pcm: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let prev_l = 0.0f32
+    let prev_r = 0.0f32
+    let max_jump = 0.0f32
+    let peak = 0.0f32
+    let has_prev = false
+    for bi in 0..102u64 {
+        if bi == 94u64 { ast.shadows_enabled = 0u32 }
+        assert terra_web_mix_audio(mut ast, 48000u32, mut pcm) == 512u32
+        for fi in 0..512u64 {
+            let l = pcm[fi * 2u64]
+            let r = pcm[fi * 2u64 + 1u64]
+            assert std.f32.is_finite(l) && std.f32.is_finite(r)
+            let a = std.f32.max(std.f32.abs(l), std.f32.abs(r))
+            if a > peak { peak = a }
+            if has_prev {
+                let jl = std.f32.abs(l - prev_l)
+                let jr = std.f32.abs(r - prev_r)
+                if jl > max_jump { max_jump = jl }
+                if jr > max_jump { max_jump = jr }
+            }
+            prev_l = l
+            prev_r = r
+            has_prev = true
+        }
+    }
+    assert peak > 0.05f32 && max_jump < 0.02f32
 }

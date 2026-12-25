@@ -1,10 +1,13 @@
 namespace terra_bot_web
 
-/// Caller-allocated flat simulation + audio state for freestanding zero-import Wasm32 (464 bytes).
+priv const TAU_F32: f32 = 6.2831853f32
+
+/// Caller-allocated flat simulation + continuous audio state for freestanding zero-import Wasm32 (480 bytes).
 @repr(C)
 @derive(abi.C, abi.Wgsl)
 pub struct WebTerraState {
-    pub sim_time: f32
+    pub sim_time_lo: u32
+    pub sim_time_hi: u32
     pub pulse_timer: f32
     pub step_count: u32
     pub seed: u32
@@ -18,8 +21,11 @@ pub struct WebTerraState {
     pub last_pulse_idx: u32
     pub cam_mode: u32
     pub shadows_enabled: u32
-    pub audio_phase: u32
+    pub audio_phase_l: f32
+    pub audio_phase_r: f32
+    pub audio_phase_lfo: f32
     pub pad0: u32
+    pub pad1: u32
     pub body_rot: [f32; 4]
     pub turret_rot: [f32; 4]
     pub foot_curr: [f32; 12]
@@ -33,7 +39,31 @@ pub struct WebTerraState {
     pub boid_vz: [f32; 12]
 }
 
-priv fn pack_state(w: view terra_core.TerraWorld, seed: u32, audio_phase: u32) -> WebTerraState {
+priv fn clamp_finite(v: f32, lo: f32, hi: f32, def: f32) -> f32 {
+    if std.f32.is_finite(v) { std.f32.clamp(v, lo, hi) } else { def }
+}
+
+priv fn wrap_rad(a: f32) -> f32 {
+    if !std.f32.is_finite(a) { return 0.0f32 }
+    let r = a - (a / TAU_F32).to_i32_sat().to_f32() * TAU_F32
+    if !std.f32.is_finite(r) { return 0.0f32 }
+    if r < 0.0f32 { r + TAU_F32 } else if r >= TAU_F32 { r - TAU_F32 } else { r }
+}
+
+priv fn sanitize_phase(p: f32) -> f32 {
+    wrap_rad(p)
+}
+
+priv fn pack_state(
+    w: view terra_core.TerraWorld,
+    seed: u32,
+    audio_phase_l: f32,
+    audio_phase_r: f32,
+    audio_phase_lfo: f32,
+) -> WebTerraState {
+    let bits = w.sim_time_f64.to_bits()
+    let sim_time_lo = (bits & 0xFFFFFFFFu64).to_u32()
+    let sim_time_hi = ((bits >> 32u64) & 0xFFFFFFFFu64).to_u32()
     let fc: [f32; 12] = [0.0f32; 12]
     let fs: [f32; 12] = [0.0f32; 12]
     let fg: [f32; 12] = [0.0f32; 12]
@@ -66,10 +96,11 @@ priv fn pack_state(w: view terra_core.TerraWorld, seed: u32, audio_phase: u32) -
     }
     let cm: u32 = match w.cam_mode { .Follow => 0u32, .Orbital => 1u32, .Overview => 2u32 }
     WebTerraState {
-        sim_time: w.sim_time,
-        pulse_timer: w.pulse_timer.to_f32(),
+        sim_time_lo,
+        sim_time_hi,
+        pulse_timer: clamp_finite(w.pulse_timer.to_f32(), 0.0f32, 2.0f32, 0.0f32),
         step_count: (w.step_count & 0xFFFFFFFFu64).to_u32(),
-        seed,
+        seed: if seed == 0u32 { 42u32 } else { seed },
         walker_x: w.walker_pos.x,
         walker_z: w.walker_pos.y,
         walker_vx: w.walker_vel.x,
@@ -80,8 +111,11 @@ priv fn pack_state(w: view terra_core.TerraWorld, seed: u32, audio_phase: u32) -
         last_pulse_idx: (w.last_pulse_idx & 0xFFFFFFFFu64).to_u32(),
         cam_mode: cm,
         shadows_enabled: if w.shadows_enabled { 1u32 } else { 0u32 },
-        audio_phase,
+        audio_phase_l: sanitize_phase(audio_phase_l),
+        audio_phase_r: sanitize_phase(audio_phase_r),
+        audio_phase_lfo: sanitize_phase(audio_phase_lfo),
         pad0: 0u32,
+        pad1: 0u32,
         body_rot: [w.body_rot.x, w.body_rot.y, w.body_rot.z, w.body_rot.w],
         turret_rot: [w.turret_rot.x, w.turret_rot.y, w.turret_rot.z, w.turret_rot.w],
         foot_curr: fc,
@@ -96,37 +130,8 @@ priv fn pack_state(w: view terra_core.TerraWorld, seed: u32, audio_phase: u32) -
     }
 }
 
-priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
-    let seed_u64 = if s.seed == 0u32 { 42u64 } else { s.seed.to_u64() }
-    let w = terra_core.TerraWorld.new(seed_u64)
-    w.sim_time = s.sim_time
-    w.sim_time_f64 = s.sim_time.to_f64()
-    w.pulse_timer = s.pulse_timer.to_f64()
-    w.step_count = s.step_count.to_u64()
-    w.walker_pos = math.Vec2.new(s.walker_x, s.walker_z)
-    w.walker_vel = math.Vec2.new(s.walker_vx, s.walker_vz)
-    w.walker_yaw = s.walker_yaw
-    w.body_y = s.body_y
-    w.beacon_angle = s.beacon_angle
-    w.last_pulse_idx = s.last_pulse_idx.to_u64()
-    w.cam_mode = match s.cam_mode { 1u32 => .Orbital, 2u32 => .Overview, _ => .Follow }
-    w.shadows_enabled = s.shadows_enabled != 0u32
-    w.body_rot = math.Quat.from_xyzw(s.body_rot[0u64], s.body_rot[1u64], s.body_rot[2u64], s.body_rot[3u64]).normalize_or_identity()
-    w.turret_rot = math.Quat.from_xyzw(s.turret_rot[0u64], s.turret_rot[1u64], s.turret_rot[2u64], s.turret_rot[3u64]).normalize_or_identity()
-    for i in 0..4u64 {
-        let b = i * 3u64
-        w.foot_curr[i] = math.Vec3.new(s.foot_curr[b], s.foot_curr[b + 1u64], s.foot_curr[b + 2u64])
-        w.foot_start[i] = math.Vec3.new(s.foot_start[b], s.foot_start[b + 1u64], s.foot_start[b + 2u64])
-        w.foot_goal[i] = math.Vec3.new(s.foot_goal[b], s.foot_goal[b + 1u64], s.foot_goal[b + 2u64])
-        w.foot_swing_t[i] = s.foot_swing_t[i]
-        w.foot_swinging[i] = s.foot_swinging[i] != 0u32
-    }
-    let nb = std.num.min(w.boids.len(), 12u64)
-    for bi in 0..nb {
-        w.boids[bi].pos = math.Vec2.new(s.boid_x[bi], s.boid_z[bi])
-        w.boids[bi].vel = math.Vec2.new(s.boid_vx[bi], s.boid_vz[bi])
-    }
-    // Rebuild deterministic short beacon trail arc matching current beacon_angle for crisp stateless visual continuity.
+priv fn rebuild_trails(mut w: terra_core.TerraWorld) {
+    // Deterministic short beacon & arm ribbon arcs for crisp stateless web visual continuity (W04).
     w.beacon_trail.clear()
     for ti in 0..24u64 {
         let back = (23u64 - ti).to_f32() * 0.06f32
@@ -138,12 +143,142 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
         let _ = w.beacon_trail.push(p, 0.22f32, jonlib.GOLD)
         w.beacon_trail.update(0.03f32)
     }
+    w.arm_trail.clear()
+    for ai in 0..8u64 {
+        let back = (7u64 - ai).to_f32() * 0.045f32
+        let ang = w.beacon_angle - back
+        let ax = std.f32.clamp(w.walker_pos.x + std.f32.cos(ang) * 1.98f32, -10.5f32, 10.5f32)
+        let az = std.f32.clamp(w.walker_pos.y + std.f32.sin(ang) * 1.98f32, -10.5f32, 10.5f32)
+        let ty = w.terrain.sample_height_clamped(ax, az)
+        let p = math.Vec3.new(ax, ty + 1.72f32 + std.f32.sin(ang * 2.1f32) * 0.30f32, az)
+        let _ = w.arm_trail.push(p, 0.14f32, jonlib.ORANGE)
+        w.arm_trail.update(0.03f32)
+    }
+}
+
+priv fn push_web_hud_trail(mut w: terra_core.TerraWorld, screen_w: u32, screen_h: u32) {
+    if screen_w < 16u32 || screen_h < 16u32 { return }
+    let cam = w.active_camera()
+    let fw = screen_w.to_f32()
+    let fh = screen_h.to_f32()
+    if cam.world_to_screen(w.beacon_pos, screen_w, screen_h) is .Some(sp) {
+        if sp.is_finite() {
+            let sx = std.f32.clamp(sp.x, 8.0f32, fw - 8.0f32)
+            let sy = std.f32.clamp(sp.y, 8.0f32, fh - 8.0f32)
+            let prev_x = std.f32.clamp(sx - 12.0f32, 8.0f32, fw - 8.0f32)
+            let prev_y = std.f32.clamp(sy + 4.0f32, 8.0f32, fh - 8.0f32)
+            w.hud_trail.clear()
+            let _ = w.hud_trail.push(math.Vec2.new(prev_x, prev_y), 4.0f32, jonlib.Rgba.new(255u8, 203u8, 0u8, 120u8))
+            let _ = w.hud_trail.push(math.Vec2.new(sx, sy), 6.0f32, jonlib.Rgba.new(255u8, 214u8, 70u8, 200u8))
+        }
+    }
+}
+
+priv fn sanitize_foot(raw_x: f32, raw_y: f32, raw_z: f32, def_v: math.Vec3) -> (math.Vec3, bool) {
+    if std.f32.is_finite(raw_x) && std.f32.is_finite(raw_y) && std.f32.is_finite(raw_z) {
+        let x = std.f32.clamp(raw_x, -11.5f32, 11.5f32)
+        let y = std.f32.clamp(raw_y, -8.0f32, 12.0f32)
+        let z = std.f32.clamp(raw_z, -11.5f32, 11.5f32)
+        (math.Vec3.new(x, y, z), true)
+    } else {
+        (def_v, false)
+    }
+}
+
+priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
+    let seed_u64 = if s.seed == 0u32 { 42u64 } else { s.seed.to_u64() }
+    let wx = clamp_finite(s.walker_x, -terra_core.WALKER_LIMIT_XZ, terra_core.WALKER_LIMIT_XZ, 0.0f32)
+    let wz = clamp_finite(s.walker_z, -terra_core.WALKER_LIMIT_XZ, terra_core.WALKER_LIMIT_XZ, 0.0f32)
+    let w = terra_core.TerraWorld.new_for_unpack(seed_u64, math.Vec2.new(wx, wz))
+
+    let t_bits = s.sim_time_lo.to_u64() | (s.sim_time_hi.to_u64() << 32u64)
+    let sim_t64 = std.f64.from_bits(t_bits)
+    let safe_t64 = if std.f64.is_finite(sim_t64) && sim_t64 >= 0.0 { sim_t64 } else { 0.0 }
+    w.sim_time_f64 = safe_t64
+    w.sim_time = safe_t64.to_f32()
+    w.pulse_timer = clamp_finite(s.pulse_timer, 0.0f32, 2.0f32, 0.0f32).to_f64()
+    w.step_count = s.step_count.to_u64()
+    w.walker_pos = math.Vec2.new(wx, wz)
+    w.walker_vel = math.Vec2.new(
+        clamp_finite(s.walker_vx, -12.0f32, 12.0f32, 0.0f32),
+        clamp_finite(s.walker_vz, -12.0f32, 12.0f32, 0.0f32),
+    )
+    w.walker_yaw = wrap_rad(s.walker_yaw)
+    w.beacon_angle = wrap_rad(s.beacon_angle)
+    w.last_pulse_idx = s.last_pulse_idx.to_u64()
+    w.cam_mode = match s.cam_mode { 1u32 => .Orbital, 2u32 => .Overview, _ => .Follow }
+    w.shadows_enabled = s.shadows_enabled != 0u32
+
+    let raw_br = math.Quat.from_xyzw(
+        clamp_finite(s.body_rot[0u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.body_rot[1u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.body_rot[2u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.body_rot[3u64], -1.0f32, 1.0f32, 1.0f32),
+    )
+    w.body_rot = raw_br.normalize_or_identity()
+    let raw_tr = math.Quat.from_xyzw(
+        clamp_finite(s.turret_rot[0u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.turret_rot[1u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.turret_rot[2u64], -1.0f32, 1.0f32, 0.0f32),
+        clamp_finite(s.turret_rot[3u64], -1.0f32, 1.0f32, 1.0f32),
+    )
+    w.turret_rot = raw_tr.normalize_or_identity()
+
+    let avg_foot_y: f32 = 0.0f32
+    for i in 0..4u64 {
+        let b = i * 3u64
+        let def_off_x = if (i & 1u64) == 0u64 { -0.92f32 } else { 0.92f32 }
+        let def_off_z = if i < 2u64 { -0.88f32 } else { 0.88f32 }
+        let fx_d = std.f32.clamp(wx + def_off_x, -11.5f32, 11.5f32)
+        let fz_d = std.f32.clamp(wz + def_off_z, -11.5f32, 11.5f32)
+        let def_foot = math.Vec3.new(fx_d, w.terrain.sample_height_clamped(fx_d, fz_d), fz_d)
+
+        let (fc, ok_c) = sanitize_foot(s.foot_curr[b], s.foot_curr[b + 1u64], s.foot_curr[b + 2u64], def_foot)
+        let (fs, ok_s) = sanitize_foot(s.foot_start[b], s.foot_start[b + 1u64], s.foot_start[b + 2u64], fc)
+        let (fg, ok_g) = sanitize_foot(s.foot_goal[b], s.foot_goal[b + 1u64], s.foot_goal[b + 2u64], fc)
+        let raw_t = s.foot_swing_t[i]
+        let ok_t = std.f32.is_finite(raw_t) && raw_t >= 0.0f32 && raw_t <= 1.0f32
+        w.foot_curr[i] = fc
+        w.foot_start[i] = fs
+        w.foot_goal[i] = fg
+        w.foot_swing_t[i] = if ok_t { raw_t } else { 0.0f32 }
+        w.foot_swinging[i] = s.foot_swinging[i] != 0u32 && ok_c && ok_s && ok_g && ok_t
+        avg_foot_y = avg_foot_y + fc.y
+    }
+    avg_foot_y = avg_foot_y * 0.25f32
+    let raw_by = s.body_y
+    w.body_y = if std.f32.is_finite(raw_by) && raw_by >= avg_foot_y - 2.0f32 && raw_by <= avg_foot_y + 4.0f32 {
+        raw_by
+    } else {
+        avg_foot_y + 0.86f32
+    }
+
+    // Re-seed FABRIK chain above current walker body so pole nudge stays local when away from origin (W04).
+    let arm_base = math.Vec3.new(wx, w.body_y + 0.52f32, wz)
+    w.arm_joints[0u64] = arm_base
+    w.arm_joints[1u64] = arm_base.add(math.Vec3.new(0.0f32, 0.72f32, 0.0f32))
+    w.arm_joints[2u64] = arm_base.add(math.Vec3.new(0.0f32, 1.38f32, 0.0f32))
+    w.arm_joints[3u64] = arm_base.add(math.Vec3.new(0.0f32, 2.00f32, 0.0f32))
+    w.arm_joints[4u64] = arm_base.add(math.Vec3.new(0.0f32, 2.52f32, 0.0f32))
+
+    let nb = std.num.min(w.boids.len(), 12u64)
+    for bi in 0..nb {
+        w.boids[bi].pos = math.Vec2.new(
+            clamp_finite(s.boid_x[bi], -11.5f32, 11.5f32, w.boids[bi].pos.x),
+            clamp_finite(s.boid_z[bi], -11.5f32, 11.5f32, w.boids[bi].pos.y),
+        )
+        w.boids[bi].vel = math.Vec2.new(
+            clamp_finite(s.boid_vx[bi], -10.0f32, 10.0f32, 0.0f32),
+            clamp_finite(s.boid_vz[bi], -10.0f32, 10.0f32, 0.0f32),
+        )
+    }
+    rebuild_trails(mut w)
     w
 }
 
 @export("terra_web_state_bytes")
 pub fn terra_web_state_bytes() -> u32 {
-    464u32
+    std.mem.size_of<WebTerraState>().to_u32()
 }
 
 @export("terra_web_init")
@@ -153,7 +288,7 @@ pub fn terra_web_init(seed: u32, mut out_state: WebTerraState) {
     for _i in 0..36u64 {
         let _ = w.step_fixed(0.28f32, -0.76f32, 0.24f32, 1.0f32 / 60.0f32)
     }
-    out_state = pack_state(w, s, 0u32)
+    out_state = pack_state(w, s, 0.0f32, 0.0f32, 0.0f32)
 }
 
 // Key bits: 0=A/Left, 1=D/Right, 2=W/Up, 3=S/Down, 4=Q, 5=E, 6=C/Cam, 7=H/Shadows, 8=R/Reset.
@@ -185,9 +320,10 @@ pub fn terra_web_frame(
     mut out_ext_hdr: jonlib_web.WebM15ExtHeader,
 ) -> u32 {
     if w == 0u32 || h == 0u32 { return 0u32 }
+    let norm_seed = if state.seed == 0u32 { 42u32 } else { state.seed }
     let world = unpack_state(state)
-    let mx: f32 = input.gp_axes_x
-    let mz: f32 = input.gp_axes_y
+    let mx: f32 = clamp_finite(input.gp_axes_x, -1.0f32, 1.0f32, 0.0f32)
+    let mz: f32 = clamp_finite(input.gp_axes_y, -1.0f32, 1.0f32, 0.0f32)
     let turn: f32 = 0.0f32
     if (input.key_mask & 1u32) != 0u32 { mx = mx - 1.0f32 }
     if (input.key_mask & 2u32) != 0u32 { mx = mx + 1.0f32 }
@@ -195,17 +331,19 @@ pub fn terra_web_frame(
     if (input.key_mask & 8u32) != 0u32 { mz = mz + 1.0f32 }
     if (input.key_mask & 16u32) != 0u32 { turn = turn + 1.0f32 }
     if (input.key_mask & 32u32) != 0u32 { turn = turn - 1.0f32 }
+    // Apply R reset before C/H so simultaneous toggles compose identically to host_helpers (W09).
+    if (input.key_pressed_mask & 256u32) != 0u32 {
+        world = terra_core.TerraWorld.new(norm_seed.to_u64())
+        rebuild_trails(mut world)
+    }
     if (input.key_pressed_mask & 64u32) != 0u32 { world.cycle_camera() }
     if (input.key_pressed_mask & 128u32) != 0u32 { world.toggle_shadows() }
-    if (input.key_pressed_mask & 256u32) != 0u32 {
-        world = terra_core.TerraWorld.new(if state.seed == 0u32 { 42u64 } else { state.seed.to_u64() })
+    let paused = std.f32.is_finite(dt) && dt == 0.0f32
+    if !paused {
+        let safe_dt = if std.f32.is_finite(dt) && dt > 0.0f32 { std.f32.clamp(dt, 0.0f32, 0.05f32) } else { 1.0f32 / 60.0f32 }
+        let _ = world.step_fixed(mx, mz, turn, safe_dt)
     }
-    let safe_dt = if std.f32.is_finite(dt) && dt > 0.0f32 { std.f32.clamp(dt, 0.0f32, 0.05f32) } else { 1.0f32 / 60.0f32 }
-    let _ = world.step_fixed(mx, mz, turn, safe_dt)
-    if w >= 16u32 && h >= 16u32 {
-        world.push_hud_trail_for_screen(w, h, safe_dt)
-    }
-    state = pack_state(world, state.seed, state.audio_phase)
+    push_web_hud_trail(mut world, w, h)
 
     let (ok, vis_chunks) = provide { jonlib_web.GpuPassCanvas(w, h) } {
         let assets = terra_core.TerraAssets.create(world)
@@ -226,6 +364,7 @@ pub fn terra_web_frame(
         (if ok_base != 0u32 && ok_ext != 0u32 { 1u32 } else { 0u32 }, vc)
     }
     if ok != 0u32 {
+        state = pack_state(world, norm_seed, state.audio_phase_l, state.audio_phase_r, state.audio_phase_lfo)
         out_hdr.score = vis_chunks
         out_hdr.shield_pct = if world.arm_result.reached { 100u32 } else { 50u32 }
         out_hdr.cam_mode = state.cam_mode
@@ -234,7 +373,7 @@ pub fn terra_web_frame(
     ok
 }
 
-/// Mixes gentle stereo `f32` ambient horizon drone + beacon pulse synced to `WebTerraState`.
+/// Mixes phase-continuous stereo `f32` ambient horizon drone + beacon pulse synced to `WebTerraState`.
 @export("terra_web_mix_audio")
 pub fn terra_web_mix_audio(
     mut state: WebTerraState,
@@ -244,21 +383,29 @@ pub fn terra_web_mix_audio(
     let sr = if sample_rate == 0u32 { 48000u32 } else { std.num.clamp(sample_rate, 8000u32, 192000u32) }
     let frames = out_pcm.len() / 2u64
     if frames == 0u64 { return 0u32 }
-    let cycle = sr * 4u32
-    let phase = state.audio_phase % cycle
+    let sr_f = sr.to_f32()
     let pulse_freq = if state.shadows_enabled != 0u32 { 220.0f32 } else { 196.0f32 }
+    let dl = TAU_F32 * pulse_freq / sr_f
+    let dr = TAU_F32 * (pulse_freq * 1.498f32) / sr_f
+    let dlfo = TAU_F32 * 0.5f32 / sr_f
+    let pl = sanitize_phase(state.audio_phase_l)
+    let pr = sanitize_phase(state.audio_phase_r)
+    let plfo = sanitize_phase(state.audio_phase_lfo)
     for fi in 0..frames {
-        let p = phase
-        phase = phase + 1u32
-        if phase >= cycle { phase = 0u32 }
-        let t = (p % sr).to_f32() / sr.to_f32()
-        let lfo = 0.5f32 + 0.5f32 * std.f32.sin(6.2831853f32 * 0.5f32 * t)
-        let l = (0.12f32 + 0.05f32 * lfo) * std.f32.sin(6.2831853f32 * pulse_freq * t)
-        let r = (0.12f32 + 0.05f32 * lfo) * std.f32.sin(6.2831853f32 * (pulse_freq * 1.498f32) * t)
-        out_pcm[fi * 2u64] = l
-        out_pcm[fi * 2u64 + 1u64] = r
+        let lfo = 0.5f32 + 0.5f32 * std.f32.sin(plfo)
+        let amp = 0.12f32 + 0.05f32 * lfo
+        out_pcm[fi * 2u64] = amp * std.f32.sin(pl)
+        out_pcm[fi * 2u64 + 1u64] = amp * std.f32.sin(pr)
+        pl = pl + dl
+        if pl >= TAU_F32 { pl = pl - TAU_F32 }
+        pr = pr + dr
+        if pr >= TAU_F32 { pr = pr - TAU_F32 }
+        plfo = plfo + dlfo
+        if plfo >= TAU_F32 { plfo = plfo - TAU_F32 }
     }
-    state.audio_phase = phase
+    state.audio_phase_l = pl
+    state.audio_phase_r = pr
+    state.audio_phase_lfo = plfo
     frames.to_u32()
 }
 

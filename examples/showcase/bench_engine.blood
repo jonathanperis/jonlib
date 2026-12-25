@@ -18,7 +18,11 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
 
     let bvh_hits: u64 = 0u64
-    for i in 0..64u64 { let _ = bvh.raycast(rays[i], 20.0f32) }
+    let bvh_warm_sink: f64 = 0.0
+    for i in 0..64u64 {
+        let wh = bvh.raycast(rays[i], 20.0f32)
+        if wh.hit { bvh_warm_sink = bvh_warm_sink + wh.distance.to_f64() }
+    }
     let t_bvh0 = std.perf.now_ns()
     for i in 0..rays.len() {
         let h = bvh.raycast(rays[i], 20.0f32)
@@ -127,7 +131,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_sk0 = std.perf.now_ns()
     for it in 0..200u64 {
         jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
-        skin_sink = skin_sink + dverts[it % 1024u64].pos.x
+        let dv = dverts[(it * 13u64) % 1024u64]
+        skin_sink = skin_sink + dv.pos.x + dv.normal.z
     }
     let t_sk1 = std.perf.now_ns()
 
@@ -141,7 +146,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_mo0 = std.perf.now_ns()
     for it in 0..200u64 {
         jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
-        morph_sink = morph_sink + dverts[it % 1024u64].pos.y
+        let dv = dverts[(it * 13u64) % 1024u64]
+        morph_sink = morph_sink + dv.pos.y + dv.normal.z
     }
     let t_mo1 = std.perf.now_ns()
 
@@ -430,7 +436,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     for _it in 0..200u64 { pj_sum = pj_sum + pjw.step(0.016f32).active_count.to_u64() }
     let t_pj1 = std.perf.now_ns()
 
-    // 19. M29 TerrainField 64x64 DDA raycast x 2,000 rays (warmed + value sink).
+    // 19. M29 TerrainField 64x64 DDA raycast x 2,000 pre-built grazing rays (warmed + value sink).
     let tf_hs: Vec<f32> = Vec.with_capacity(4096u64)
     for rz in 0..64u64 {
         for rx in 0..64u64 {
@@ -438,24 +444,27 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         }
     }
     let terrain = jonlib.TerrainField.new(64u32, 64u32, 1.0f32, math.Vec3.new(-31.5f32, 0.0f32, -31.5f32), tf_hs)
+    let tf_rays: Vec<math.Ray> = Vec.with_capacity(2000u64)
+    for ri in 0..2000u64 {
+        let ang = ri.to_f32() * 0.017f32
+        let ox = std.f32.cos(ang) * 28.0f32
+        let oz = std.f32.sin(ang) * 28.0f32
+        let oy = 4.5f32 + (ri % 8u64).to_f32() * 0.6f32
+        let tx = -std.f32.cos(ang) * 6.0f32
+        let tz = -std.f32.sin(ang) * 6.0f32
+        let dir = math.Vec3.new(tx - ox, -oy - 1.5f32, tz - oz).normalize_or_zero()
+        tf_rays.push(math.Ray.new(math.Vec3.new(ox, oy, oz), dir))
+    }
     let tf_warm: f64 = 0.0
     for wi in 0..32u64 {
-        let ang = wi.to_f32() * 0.1f32
-        let ox = std.f32.cos(ang) * 16.0f32
-        let oz = std.f32.sin(ang) * 16.0f32
-        let dir = math.Vec3.new(-ox, -15.0f32, -oz).normalize_or_zero()
-        let wh = terrain.raycast(math.Ray.new(math.Vec3.new(ox, 16.0f32, oz), dir), 80.0f32)
+        let wh = terrain.raycast(tf_rays[wi], 80.0f32)
         if wh.hit { tf_warm = tf_warm + wh.t.to_f64() }
     }
     let tf_hits: u64 = 0u64
     let tf_sink: f64 = tf_warm * 1e-9
     let t_tf0 = std.perf.now_ns()
-    for ri in 0..2000u64 {
-        let ang = ri.to_f32() * 0.017f32
-        let ox = std.f32.cos(ang) * 20.0f32
-        let oz = std.f32.sin(ang) * 20.0f32
-        let dir = math.Vec3.new(-ox, -18.0f32, -oz).normalize_or_zero()
-        let h = terrain.raycast(math.Ray.new(math.Vec3.new(ox, 16.0f32, oz), dir), 80.0f32)
+    for ri in 0..tf_rays.len() {
+        let h = terrain.raycast(tf_rays[ri], 80.0f32)
         if h.hit {
             tf_hits = tf_hits + 1u64
             tf_sink = tf_sink + h.t.to_f64() + h.normal.y.to_f64()
@@ -488,41 +497,40 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_ik1 = std.perf.now_ns()
 
-    // 21. M29 RibbonTrail3D 128-point mesh rebuild x 1,000 (warmed + moving camera + buffer readback sink).
+    // 21. M29 RibbonTrail3D 128-point mesh rebuild x 1,000 (aged taper, warmed, O(1) strided sink).
     let rt3 = jonlib.RibbonTrail3D.new(128u64, 5.0f32, 0.01f32)
+    rt3.set_taper(0.2f32, true)
     for pi in 0..128u64 {
         let a = pi.to_f32() * 0.1f32
         let _ = rt3.push(math.Vec3.new(std.f32.cos(a) * 3.0f32, pi.to_f32() * 0.03f32, std.f32.sin(a) * 3.0f32), 0.3f32, jonlib.GOLD)
+        rt3.update(0.03f32)
     }
     let rt_vs = Vec.filled(256u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE))
     let rt_is = Vec.filled(768u64, 0u32)
+    let rt_warm: f64 = 0.0
     for _wi in 0..16u64 {
-        let _ = rt3.build_mesh_into(math.Vec3.new(0.0f32, 4.0f32, 10.0f32), mut rt_vs, mut rt_is)
+        let (wnv, wni) = rt3.build_mesh_into(math.Vec3.new(0.0f32, 4.0f32, 10.0f32), mut rt_vs, mut rt_is)
+        if wnv > 0u32 && wni > 0u32 { rt_warm = rt_warm + rt_vs[0u64].pos.x.to_f64() + rt_is[0u64].to_f64() * 1e-4 }
     }
     let rt_vsum: u64 = 0u64
-    let rt_sink: f64 = 0.0
+    let rt_sink: f64 = rt_warm * 1e-9
     let t_rt0 = std.perf.now_ns()
     for it in 0..1000u64 {
         let cam_p = math.Vec3.new((it % 16u64).to_f32() * 0.25f32, 4.0f32, 10.0f32)
         let (nv, ni) = rt3.build_mesh_into(cam_p, mut rt_vs, mut rt_is)
         rt_vsum = rt_vsum + nv.to_u64()
         if nv > 0u32 && ni > 0u32 {
-            let nvu = nv.to_u64()
-            let niu = ni.to_u64()
-            let idx_fold: u64 = 0u64
-            let k = 0u64
-            while k < niu {
-                idx_fold = idx_fold ^ rt_is[k].to_u64()
-                k = k + 7u64
-            }
-            let mid_v = rt_vs[nvu / 2u64]
+            let v = rt_vs[(it * 31u64) % nv.to_u64()]
+            let ix = rt_is[(it * 13u64) % ni.to_u64()]
             rt_sink = rt_sink
-                + rt_vs[0u64].pos.x.to_f64()
-                + rt_vs[nvu - 1u64].pos.y.to_f64()
-                + mid_v.normal.z.to_f64()
-                + mid_v.uv.x.to_f64()
-                + mid_v.color.a.to_f64() * 1e-3
-                + (idx_fold + rt_is[niu - 1u64].to_u64()).to_f64() * 1e-3
+                + v.pos.x.to_f64()
+                + v.pos.y.to_f64()
+                + v.pos.z.to_f64()
+                + v.normal.z.to_f64()
+                + v.uv.x.to_f64()
+                + v.uv.y.to_f64()
+                + v.color.a.to_f64() * 1e-3
+                + ix.to_f64() * 1e-4
         }
     }
     let t_rt1 = std.perf.now_ns()
@@ -561,7 +569,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
-        std.sys.Stdio.write_out("  bvh_raycast_2000=${bvh_ms}ms brute=${brute_ms}ms speedup=${speedup}x hits=${bvh_hits}/${brute_hits}\n")?
+        std.sys.Stdio.write_out("  bvh_raycast_2000=${bvh_ms}ms brute=${brute_ms}ms speedup=${speedup}x hits=${bvh_hits}/${brute_hits} warm=${(bvh_warm_sink * 10.0).to_i32()}\n")?
         std.sys.Stdio.write_out("  frustum_cull_10kx100=${fr_ms}ms per_pass_ms=${fr_ms / 100.0} visible_sum=${culled_vis} sink=${vis_sink}\n")?
         std.sys.Stdio.write_out("  particles_2d_4096x100=${p2_ms}ms active=${e2.active_count()} particles_3d_4096x100=${p3_ms}ms active=${e3.active_count()}\n")?
         std.sys.Stdio.write_out("  skin_1024x200=${sk_ms}ms morph_1024x200=${mo_ms}ms sink=${(skin_sink + morph_sink).to_i32()}\n")?

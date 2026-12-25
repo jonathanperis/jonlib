@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
-  console.error("usage: node verify.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>]");
+  console.error("usage: node verify.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>] [--terra <terra_bot_web.wasm>]");
   process.exit(2);
 }
 
@@ -187,9 +187,10 @@ if (nebulaPath) {
   assert.equal(okN, 1, `nebula_web_frame failed: ${okN}`);
   const hu = new Uint32Array(ne.memory.buffer, nhdr.p, 16);
   const ehu = new Uint32Array(ne.memory.buffer, nehdr.p, 16);
-  assert.ok(hu[0] > 0 && hu[2] >= 3 && hu[3] >= 3 && hu[4] > 0 && hu[6] >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
-  assert.equal(hu[7], 2, `expected exactly 2 CPU texture uploads (bg_tex + canyon_tex, no CPU pip_rt), got ${hu[7]}`);
-  assert.equal(hu[8], 53248, `expected exactly 53248 uploaded texture bytes (128x96x4 + 32x32x4), got ${hu[8]}`);
+  const [nv3C, , nd3C, nu3C, nv2C, , nd2C, ntexC, ntexBytesC] = hu;
+  assert.ok(nv3C > 0 && nd3C >= 3 && nu3C >= 3 && nv2C > 0 && nd2C >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
+  assert.equal(ntexC, 2, `expected exactly 2 CPU texture uploads (bg_tex + canyon_tex, no CPU pip_rt), got ${ntexC}`);
+  assert.equal(ntexBytesC, 53248, `expected exactly 53248 uploaded texture bytes (128x96x4 + 32x32x4), got ${ntexBytesC}`);
   const [, d3xCount, , d2xCount, rtCount] = ehu;
   assert.equal(rtCount, 1, `expected 1 GPU RenderTexture (pip_rt), got ${rtCount}`);
   assert.ok(d3xCount >= 4 && d2xCount >= 3, `expected d3x >= 4 && d2x >= 3, got ${d3xCount}/${d2xCount}`);
@@ -242,7 +243,7 @@ if (nebulaPath) {
   const memBytesAfter31 = ne.memory.buffer.byteLength;
   assert.equal(memBytesAfter31, memBytesAfter1, `Wasm memory grew across 30 frames: ${memBytesAfter1} -> ${memBytesAfter31}`);
   for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, nsd3, nd3x, ninstb, nd2x, nrtd, npfx, nenv, nsky, nehdr, apcm]) ne.blood_free(b.p, b.n);
-  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)}, stable30=ok)`);
+  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${nv3C}v3/${nd3C}d3/${nu3C}u3/${nv2C}v2/${nd2C}d2/${ntexC}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)}, stable30=ok)`);
 }
 
 if (terraPath) {
@@ -259,13 +260,14 @@ if (terraPath) {
     return { p, n };
   };
   const stBytes = te.terra_web_state_bytes() >>> 0;
-  assert.equal(stBytes, 464, `expected terra_web_state_bytes == 464, got ${stBytes}`);
+  assert.equal(stBytes, 480, `expected terra_web_state_bytes == 480, got ${stBytes}`);
   const st = tm(stBytes), inp = tm(32);
   te.terra_web_init(42, st.p);
   const tv3 = tm(16384 * 36), ti3 = tm(49152 * 4), td3 = tm(64 * 16), tu3 = tm(64 * 400);
   const tv2 = tm(8192 * 20), ti2 = tm(24576 * 4), td2 = tm(128 * 16), ttd = tm(32 * 16), ttp = tm(262144), thdr = tm(64);
   const tsd3 = tm(32 * 32), td3x = tm(64 * 32), tinstb = tm(64 * 80), td2x = tm(128 * 32);
   const trtd = tm(8 * 32), tpfx = tm(16 * 64), tenv = tm(144), tsky = tm(80), tehdr = tm(64);
+  const apcm = tm(512 * 2 * 4);
   const runTerra = () => te.terra_web_frame(
     st.p, inp.p, 0.016, 640, 480,
     tv3.p, 16384, ti3.p, 49152, td3.p, 64, tu3.p, 64,
@@ -284,17 +286,50 @@ if (terraPath) {
   assert.equal(ehu[6], 1, "expected has_skybox == 1");
   assert.equal(ehu[7], 1, "expected has_shadow == 1");
   assert.equal(ehu[8], 512, `expected shadow_map_size == 512, got ${ehu[8]}`);
-  const apcm = tm(256 * 2 * 4);
-  const amixed = te.terra_web_mix_audio(st.p, 48000, apcm.p, 256 * 2) >>> 0;
-  assert.equal(amixed, 256, `expected 256 terra audio frames, got ${amixed}`);
-  const af = new Float32Array(te.memory.buffer, apcm.p, 256 * 2);
-  let apeak = 0;
-  for (let i = 0; i < af.length; i++) apeak = Math.max(apeak, Math.abs(af[i]));
+  // Test KeyC (0 -> 1 -> 2 Overview peak v3/i3), KeyH (has_shadow 1 -> 0 -> 1), and KeyR reset (B10).
+  const writePressed = (mask) => { new Uint32Array(te.memory.buffer, inp.p, 8)[1] = mask; };
+  writePressed(64);
+  assert.equal(runTerra(), 1);
+  assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 1, "expected cam_mode == 1 (Orbital)");
+  writePressed(64);
+  assert.equal(runTerra(), 1);
+  assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 2, "expected cam_mode == 2 (Overview)");
+  writePressed(128);
+  assert.equal(runTerra(), 1);
+  assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 0, "expected has_shadow == 0 after KeyH");
+  writePressed(128);
+  assert.equal(runTerra(), 1);
+  assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 1, "expected has_shadow == 1 after second KeyH");
+  writePressed(256);
+  assert.equal(runTerra(), 1);
+  assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 0, "expected cam_mode == 0 after KeyR");
+  assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 1, "expected has_shadow == 1 after KeyR");
+  writePressed(0);
+  // Test audio continuity across 1.0s boundary and mid-stream shadows_enabled toggle (W01/B10).
+  let apeak = 0, amaxJump = 0, aprevL = 0, aprevR = 0, ahasPrev = false;
+  for (let bi = 0; bi < 102; bi++) {
+    if (bi === 94) new Uint32Array(te.memory.buffer, st.p, 20)[14] = 0;
+    const mixed = te.terra_web_mix_audio(st.p, 48000, apcm.p, 512 * 2) >>> 0;
+    assert.equal(mixed, 512, `expected 512 terra audio frames, got ${mixed}`);
+    const af = new Float32Array(te.memory.buffer, apcm.p, 512 * 2);
+    for (let i = 0; i < 512; i++) {
+      const l = af[i * 2], r = af[i * 2 + 1];
+      assert.ok(Number.isFinite(l) && Number.isFinite(r), `non-finite terra audio at ${bi}:${i}`);
+      apeak = Math.max(apeak, Math.abs(l), Math.abs(r));
+      if (ahasPrev) amaxJump = Math.max(amaxJump, Math.abs(l - aprevL), Math.abs(r - aprevR));
+      aprevL = l; aprevR = r; ahasPrev = true;
+    }
+  }
   assert.ok(apeak > 0.05, `terra audio peak too low: ${apeak}`);
-  new Uint32Array(te.memory.buffer, st.p, 16)[14] = 0xFFFFFFFF;
+  assert.ok(amaxJump < 0.02, `terra audio discontinuity detected: maxJump=${amaxJump}`);
+  // NaN audio phases must recover cleanly into [0, TAU).
+  const sf = new Float32Array(te.memory.buffer, st.p, 20);
+  sf[15] = Number.NaN; sf[16] = Number.POSITIVE_INFINITY; sf[17] = -999;
   assert.equal(te.terra_web_mix_audio(st.p, 1, apcm.p, 256 * 2) >>> 0, 256);
-  const afEdge = new Float32Array(te.memory.buffer, apcm.p, 256 * 2);
-  for (let i = 0; i < afEdge.length; i++) assert.ok(Number.isFinite(afEdge[i]), `non-finite terra audio at ${i}`);
+  const sfAfter = new Float32Array(te.memory.buffer, st.p, 20);
+  for (let pi = 15; pi <= 17; pi++) {
+    assert.ok(Number.isFinite(sfAfter[pi]) && sfAfter[pi] >= 0 && sfAfter[pi] < 6.29, `bad recovered audio phase[${pi}]=${sfAfter[pi]}`);
+  }
   assert.equal(runTerra(), 1, "terra_web_frame warmup iter failed");
   const memBytesAfter1 = te.memory.buffer.byteLength;
   for (let fi = 0; fi < 30; fi++) {
@@ -304,5 +339,5 @@ if (terraPath) {
   }
   assert.equal(te.memory.buffer.byteLength, memBytesAfter1, `terra Wasm memory grew across 30 frames`);
   for (const b of [st, inp, tv3, ti3, td3, tu3, tv2, ti2, td2, ttd, ttp, thdr, tsd3, td3x, tinstb, td2x, trtd, tpfx, tenv, tsky, tehdr, apcm]) te.blood_free(b.p, b.n);
-  console.log(`ok: ${terraPath} (${tb.length} bytes, 0 imports, st=${stBytes}B, gpu=${tv3C}v3/${ti3C}i3/${tsd3C}sd3/${td3xC}d3x/${td2xC}d2x/${ttexC}tex, audio_peak=${apeak.toFixed(3)}, stable30=ok)`);
+  console.log(`ok: ${terraPath} (${tb.length} bytes, 0 imports, st=${stBytes}B, gpu=${tv3C}v3/${ti3C}i3/${tsd3C}sd3/${td3xC}d3x/${td2xC}d2x/${ttexC}tex, audio_peak=${apeak.toFixed(3)}, max_jump=${amaxJump.toFixed(4)}, stable30=ok)`);
 }

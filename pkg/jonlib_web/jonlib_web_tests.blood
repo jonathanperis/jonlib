@@ -6,11 +6,11 @@ test "abi.Wgsl generates valid storage-buffer declarations for WebGPU and WebGL2
     let cmd = abi.Wgsl.wgsl_decl(Option<WebDrawCmd>.None)
     let uni = abi.Wgsl.wgsl_decl(Option<WebUniforms3D>.None)
     let desc = abi.Wgsl.wgsl_decl(Option<WebGpuFrameDesc>.None)
-    assert v2.contains("struct WebVertex2D") && v2.contains("20")
-    assert v3.contains("struct WebVertex3D") && v3.contains("36")
-    assert cmd.contains("struct WebDrawCmd") && cmd.contains("16")
-    assert uni.contains("struct WebUniforms3D") && uni.contains("400")
-    assert desc.contains("struct WebGpuFrameDesc") && desc.contains("48")
+    assert v2.contains("struct WebVertex2D") && v2.contains("// abi: size=20 align=")
+    assert v3.contains("struct WebVertex3D") && v3.contains("// abi: size=36 align=")
+    assert cmd.contains("struct WebDrawCmd") && cmd.contains("// abi: size=16 align=")
+    assert uni.contains("struct WebUniforms3D") && uni.contains("// abi: size=400 align=")
+    assert desc.contains("struct WebGpuFrameDesc") && desc.contains("// abi: size=48 align=")
     assert jonlib_web_pack_uniforms_3d_size() == 400u32
 }
 
@@ -66,14 +66,14 @@ test "Web exports produce deterministic RGBA8 frames, stereo PCM, and ASCII widt
 }
 
 test "M15 extended GPU protocol ABI layouts and scene export" {
-    assert abi.Wgsl.wgsl_decl(Option<WebEnvShadowUniforms>.None).contains("144")
-    assert abi.Wgsl.wgsl_decl(Option<WebSkyboxUniforms>.None).contains("80")
-    assert abi.Wgsl.wgsl_decl(Option<WebInstance3D>.None).contains("80")
-    assert abi.Wgsl.wgsl_decl(Option<WebDraw3DExItem>.None).contains("32")
-    assert abi.Wgsl.wgsl_decl(Option<WebDraw2DExItem>.None).contains("32")
-    assert abi.Wgsl.wgsl_decl(Option<WebPostFxCmd>.None).contains("64")
-    assert abi.Wgsl.wgsl_decl(Option<WebRtDesc>.None).contains("32")
-    assert abi.Wgsl.wgsl_decl(Option<WebM15ExtHeader>.None).contains("64")
+    assert abi.Wgsl.wgsl_decl(Option<WebEnvShadowUniforms>.None).contains("// abi: size=144 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebSkyboxUniforms>.None).contains("// abi: size=80 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebInstance3D>.None).contains("// abi: size=80 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebDraw3DExItem>.None).contains("// abi: size=32 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebDraw2DExItem>.None).contains("// abi: size=32 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebPostFxCmd>.None).contains("// abi: size=64 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebRtDesc>.None).contains("// abi: size=32 align=")
+    assert abi.Wgsl.wgsl_decl(Option<WebM15ExtHeader>.None).contains("// abi: size=64 align=")
 
     let v3: Vec<WebVertex3D> = Vec.filled(8192u64, WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
     let i3: Vec<u32> = Vec.filled(24576u64, 0u32)
@@ -432,11 +432,12 @@ test "M28B WebGpuRecorder defers mid-frame RT slot recycling and orders interlea
         assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
         assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
         assert ehdr.d2_ex_count == 2u32 && ehdr.postfx_count == 1u32
+        assert ehdr.rt_count == 1u32
         let s0 = d2x[0u64].flags >> 16u32
         let sp = pfx[0u64].flags >> 16u32
         let s1 = d2x[1u64].flags >> 16u32
         assert s0 < sp && sp < s1
-        // Reset frame drains pending_free_tex_slots so the next RT reuses slot 1 (X01).
+        // Reset frame drains pending_retire_rt_slots and pending_free_tex_slots so the next RT reuses slot 1 (W07/X01).
         FrameControl.reset_frame()
         let rt2 = jonlib.load_render_texture(16u32, 16u32)
         assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
@@ -460,10 +461,24 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
     assert rec.free_rt_slots.len() == 1u64
     rec.retire_rt_slot(p_slot)
     assert rec.free_rt_slots.len() == 1u64
-    // Retired handle mapping must be cleared so subsequent allocation reuses p_slot cleanly (N09).
+    // Retired handle mapping and tex_slot alias must be cleared so subsequent allocation reuses both cleanly (W08/N09).
     assert rec.map_rt_slot(producer) == 0u32
     let reused = rec.load_rt_gpu(32u32, 32u32, 1u32)
     assert rec.map_rt_slot(reused) == p_slot && rec.free_rt_slots.len() == 0u64
+    assert rec.rt_descs[1u64].tex_slot == 2u32
+    // Verify stamp_rt_pass renormalization near 0x7FFFFFFE (W12).
+    rec.rt_pass_seq = 0x7FFFFFFEu32
+    rec.stamp_rt_pass(consumer)
+    rec.stamp_rt_pass(reused)
+    assert rec.rt_pass_seq <= 2u32 && rec.rt_descs[0u64].pad0 < rec.rt_descs[1u64].pad0
+    // Verify sync_draw_seq_after_clear compaction & saturation (W05/W12).
+    rec.d2_ex.push(WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: (0xFF10u32 << 16u32), sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+    rec.d2_ex.push(WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: (0xFF20u32 << 16u32), sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+    rec.sync_draw_seq_after_clear()
+    assert rec.draw_seq == 2u32 && (rec.d2_ex[0u64].flags >> 16u32) == 0u32 && (rec.d2_ex[1u64].flags >> 16u32) == 1u32
+    rec.draw_seq = 0x10000u32
+    assert (rec.pack_d2_flags(0u32, 0u32, 0u32) >> 16u32) == 0xFFFFu32
+    rec.d2_ex.clear()
     // Active target_stack slot must refuse retire.
     rec.target_stack.push(reused)
     rec.retire_rt_slot(p_slot)
@@ -520,7 +535,7 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
         assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
         assert rtd[1u64].pad0 == 1u32 && rtd[0u64].pad0 == 2u32
         assert (d2x[1u64].flags >> 16u32) > (d2x[0u64].flags >> 16u32)
-        // Nested RT pass re-stamps parent consumer on inner end_texture_mode (N02).
+        // Nested RT pass re-stamps parent consumer ONLY when parent emits draws after inner end (W06/N02).
         FrameControl.reset_frame()
         jonlib.begin_texture_mode(rt_c)
         jonlib.begin_texture_mode(rt_p)
@@ -531,6 +546,26 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
         assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
         assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
         assert rtd[1u64].pad0 < rtd[0u64].pad0
+        // Inner samples outer with zero subsequent outer draws: outer MUST execute before inner (W06).
+        FrameControl.reset_frame()
+        jonlib.begin_texture_mode(rt_p)
+        jonlib.clear_background(jonlib.GREEN)
+        jonlib.begin_texture_mode(rt_c)
+        jonlib.draw_texture(jonlib.render_texture_color(rt_p), 0, 0, jonlib.WHITE)
+        jonlib.end_texture_mode()
+        jonlib.end_texture_mode()
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert rtd[1u64].pad0 < rtd[0u64].pad0
+        // Main-canvas clear inside begin_mode_2d MUST preserve active Camera2D (W10).
+        FrameControl.reset_frame()
+        let cam2d = jonlib.Camera2D { offset: math.Vec2.new(50.0f32, 30.0f32), target: math.Vec2.ZERO, rotation: 0.0f32, zoom: 1.0f32 }
+        jonlib.begin_mode_2d(cam2d)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_rectangle(0, 0, 10, 10, jonlib.WHITE)
+        jonlib.end_mode_2d()
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert v2[0u64].px == 50.0f32 && v2[0u64].py == 30.0f32
         assert jonlib.unload_render_texture(rt_c)
         assert jonlib.unload_render_texture(rt_p)
     }

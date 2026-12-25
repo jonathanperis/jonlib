@@ -52,7 +52,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
-function countCenterColorBuckets(pngBuf) {
+function decodePngRgba(pngBuf) {
   let off = 8, w = 0, h = 0, idat = [];
   while (off + 8 <= pngBuf.length) {
     const len = pngBuf.readUInt32BE(off);
@@ -79,6 +79,11 @@ function countCenterColorBuckets(pngBuf) {
       recon[row + x] = (f === 0 ? s : f === 1 ? s + a : f === 2 ? s + b : f === 3 ? s + ((a + b) >> 1) : s + paeth(a, b, c)) & 255;
     }
   }
+  return { w, h, stride, bpp, recon };
+}
+
+function countCenterColorBuckets(pngBuf) {
+  const { w, h, stride, bpp, recon } = decodePngRgba(pngBuf);
   const buckets = new Set();
   for (let y = Math.floor(h * 0.25); y < Math.floor(h * 0.75); y += 2) {
     for (let x = Math.floor(w * 0.25); x < Math.floor(w * 0.75); x += 2) {
@@ -87,6 +92,19 @@ function countCenterColorBuckets(pngBuf) {
     }
   }
   return { w, h, buckets: buckets.size };
+}
+
+function countPngDiffPx(pngA, pngB, tol = 2) {
+  const a = decodePngRgba(pngA);
+  const b = decodePngRgba(pngB);
+  const n = Math.min(a.recon.length, b.recon.length);
+  let diff = 0;
+  for (let i = 0; i + 3 < n; i += 4) {
+    if (Math.abs(a.recon[i] - b.recon[i]) > tol ||
+        Math.abs(a.recon[i + 1] - b.recon[i + 1]) > tol ||
+        Math.abs(a.recon[i + 2] - b.recon[i + 2]) > tol) diff += 1;
+  }
+  return diff;
 }
 
 async function waitForPort(url) {
@@ -101,6 +119,7 @@ function makeCdp(wsUrl) {
   const ws = new WebSocket(wsUrl);
   let seq = 0;
   const pending = new Map();
+  const eventWaiters = new Map();
   const issues = [];
   ws.addEventListener("message", (ev) => {
     const msg = JSON.parse(String(ev.data));
@@ -109,7 +128,12 @@ function makeCdp(wsUrl) {
       pending.delete(msg.id);
       if (msg.error) reject(new Error(msg.error.message));
       else resolve(msg.result);
-    } else if (msg.method === "Runtime.exceptionThrown") {
+    } else if (msg.method && eventWaiters.has(msg.method)) {
+      const waiters = eventWaiters.get(msg.method);
+      eventWaiters.delete(msg.method);
+      for (const w of waiters) w(msg.params);
+    }
+    if (msg.method === "Runtime.exceptionThrown") {
       issues.push(`exception: ${msg.params.exceptionDetails.text}`);
     } else if (msg.method === "Runtime.consoleAPICalled" && (msg.params.type === "error" || msg.params.type === "warning")) {
       issues.push(`console.${msg.params.type}: ${msg.params.args.map((a) => a.value ?? a.description).join(" ")}`);
@@ -123,7 +147,13 @@ function makeCdp(wsUrl) {
     pending.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params }));
   });
-  return { open, send, issues, close: () => ws.close() };
+  const onceEvent = (method, timeoutMs = 10000) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for CDP event ${method}`)), timeoutMs);
+    const list = eventWaiters.get(method) || [];
+    list.push((params) => { clearTimeout(timer); resolve(params); });
+    eventWaiters.set(method, list);
+  });
+  return { open, send, onceEvent, issues, close: () => ws.close() };
 }
 
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jonlib-chrome-"));
@@ -152,7 +182,7 @@ await new Promise((resolve, reject) => {
   chrome.stdout.on("data", onData);
 });
 
-async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) {
+async function runCase(label, query, outName, sendKeys = false, minBuckets = 4, terraFlow = false) {
   const targets = await waitForPort(`http://127.0.0.1:${dbgPort}/json/list`);
   const page = targets.find((t) => t.type === "page");
   const cdp = makeCdp(page.webSocketDebuggerUrl);
@@ -161,25 +191,28 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
   await cdp.send("Runtime.enable");
   await cdp.send("Log.enable");
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+  const qp = new URLSearchParams(query);
+  const expectedMode = qp.get("mode") || "demo";
+  const expectedBackend = qp.get("backend") || "auto";
+  const loaded = cdp.onceEvent("Page.loadEventFired");
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?${query}` });
+  await loaded;
 
   let st = null;
   for (let i = 0; i < 60; i++) {
     const r = await cdp.send("Runtime.evaluate", { expression: "window.__jonlibStatus", returnByValue: true });
     st = r.result.value;
     if (st && st.error) throw new Error(`${label}: ${st.error}`);
-    if (st && st.ready && st.frames >= 4) break;
+    if (st && st.ready && st.mode === expectedMode && st.preferredBackend === expectedBackend && st.frames >= 4) break;
     await new Promise((r) => setTimeout(r, 150));
   }
-  if (!st || !st.ready) throw new Error(`${label}: timed out waiting for ready status`);
-  const expectedBackend = new URLSearchParams(query).get("backend");
-  if (expectedBackend && expectedBackend !== "auto" && st.backend !== expectedBackend) {
+  if (!st || !st.ready || st.mode !== expectedMode || st.preferredBackend !== expectedBackend) {
+    throw new Error(`${label}: timed out waiting for ready status matching ${expectedMode}/${expectedBackend}`);
+  }
+  if (expectedBackend !== "auto" && st.backend !== expectedBackend) {
     throw new Error(`${label}: expected backend=${expectedBackend}, got actual=${st.backend}`);
   }
-  if (sendKeys) {
-    const beforeCam = st.camMode;
-    const beforeDsp = st.dspPreset;
-    const keys = Array.isArray(sendKeys) ? sendKeys : ["KeyD", "KeyC", "KeyF"];
+  const dispatchKeys = async (keys) => {
     for (const code of keys) {
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", code, key: code.slice(3).toLowerCase(), windowsVirtualKeyCode: code.charCodeAt(3) });
       await new Promise((r) => setTimeout(r, 80));
@@ -192,12 +225,41 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
       if (st.frames >= targetFrames) break;
       await new Promise((r) => setTimeout(r, 100));
     }
+  };
+  let pngBuf = null;
+  let extraNote = "";
+  if (terraFlow) {
+    // Capture shadows-ON screenshot BEFORE sending KeyH so PCF shadows are visually verified (B06).
+    if (st.camMode !== 0 || st.dspPreset !== 1) {
+      throw new Error(`${label}: expected initial cam=0 dsp=1 (shadows ON), got cam=${st.camMode} dsp=${st.dspPreset}`);
+    }
+    const shotOn = await cdp.send("Page.captureScreenshot", { format: "png" });
+    pngBuf = Buffer.from(shotOn.data, "base64");
+    await dispatchKeys(["KeyW", "KeyC", "KeyH"]);
+    if (st.camMode !== 1 || st.dspPreset !== 0) {
+      throw new Error(`${label}: KeyC/KeyH did not advance cam/shd (${st.camMode}/${st.dspPreset})`);
+    }
+    const shotOff = await cdp.send("Page.captureScreenshot", { format: "png" });
+    const diffPx = countPngDiffPx(pngBuf, Buffer.from(shotOff.data, "base64"), 3);
+    if (diffPx < 1000) throw new Error(`${label}: expected visual diff after KeyW/KeyC/KeyH, got ${diffPx} px`);
+    await dispatchKeys(["KeyR"]);
+    if (st.camMode !== 0 || st.dspPreset !== 1) {
+      throw new Error(`${label}: KeyR did not reset cam=0 dsp=1 (got ${st.camMode}/${st.dspPreset})`);
+    }
+    extraNote = ` toggleDiff=${diffPx} reset=ok`;
+  } else if (sendKeys) {
+    const beforeCam = st.camMode;
+    const beforeDsp = st.dspPreset;
+    const keys = Array.isArray(sendKeys) ? sendKeys : ["KeyD", "KeyC", "KeyF"];
+    await dispatchKeys(keys);
     if (st.camMode === beforeCam || st.dspPreset === beforeDsp) {
       throw new Error(`${label}: CDP key input did not advance cam/dsp (${beforeCam}->${st.camMode}, ${beforeDsp}->${st.dspPreset})`);
     }
   }
-  const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
-  const pngBuf = Buffer.from(shot.data, "base64");
+  if (!pngBuf) {
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+    pngBuf = Buffer.from(shot.data, "base64");
+  }
   const outPng = path.join(outDir, outName);
   fs.writeFileSync(outPng, pngBuf);
   const stats = countCenterColorBuckets(pngBuf);
@@ -205,7 +267,7 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
   cdp.close();
   if (filteredIssues.length > 0) throw new Error(`${label}: browser issues: ${filteredIssues.join(" | ")}`);
   if (stats.buckets < minBuckets) throw new Error(`${label}: center canvas looks flat (${stats.buckets} color buckets)`);
-  console.log(`OK ${label}: actual=${st.backend} frames=${st.frames} cam=${st.camMode} dsp=${st.dspPreset} size=${stats.w}x${stats.h} centerColorBuckets=${stats.buckets} png=${outPng}`);
+  console.log(`OK ${label}: actual=${st.backend} frames=${st.frames} cam=${st.camMode} dsp=${st.dspPreset} size=${stats.w}x${stats.h} centerColorBuckets=${stats.buckets}${extraNote} png=${outPng}`);
 }
 
 async function runAudioWorkletCase() {
@@ -216,24 +278,34 @@ async function runAudioWorkletCase() {
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Log.enable");
+  const loaded = cdp.onceEvent("Page.loadEventFired");
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?mode=demo&backend=canvas2d` });
+  await loaded;
   let readySt = null;
   for (let i = 0; i < 60; i++) {
     const rs = await cdp.send("Runtime.evaluate", { expression: "window.__jonlibStatus", returnByValue: true });
     readySt = rs.result.value;
     if (readySt && readySt.error) throw new Error(`audio-worklet page error: ${readySt.error}`);
-    if (readySt && readySt.ready) break;
+    if (readySt && readySt.ready && readySt.mode === "demo" && readySt.preferredBackend === "canvas2d") break;
     await new Promise((r) => setTimeout(r, 100));
   }
-  if (!readySt || !readySt.ready) throw new Error("audio-worklet: timed out waiting for page ready");
+  if (!readySt || !readySt.ready || readySt.mode !== "demo") throw new Error("audio-worklet: timed out waiting for demo page ready");
+  const hasNebula = Boolean(nebulaPath);
+  const hasTerra = Boolean(terraPath);
   const expr = `(async () => {
-    const res = await fetch("./nebula_drift_web.wasm");
+    const hasNebula = ${hasNebula};
+    const hasTerra = ${hasTerra};
+    const wasmFile = hasNebula ? "./nebula_drift_web.wasm" : "./terra_bot_web.wasm";
+    const stateFn = hasNebula ? "nebula_web_state_bytes" : "terra_web_state_bytes";
+    const initFn = hasNebula ? "nebula_web_init" : "terra_web_init";
+    const mixFn = hasNebula ? "nebula_web_mix_audio" : "terra_web_mix_audio";
+    const res = await fetch(wasmFile);
     const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     const e = instance.exports;
     if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
-    const stateBytes = e.nebula_web_state_bytes() >>> 0;
+    const stateBytes = e[stateFn]() >>> 0;
     const statePtr = e.blood_alloc(stateBytes, 16) >>> 0;
-    if (!statePtr) throw new Error("blood_alloc failed for nebula state");
+    if (!statePtr) throw new Error("blood_alloc failed for state");
     const frames = 4096;
     const floats = frames * 2;
     const pcmBytes = floats * 4;
@@ -241,8 +313,8 @@ async function runAudioWorkletCase() {
     if (!pcmPtr) { e.blood_free(statePtr, stateBytes); throw new Error("blood_alloc failed for pcm"); }
     let left, right, srcPeak = 0;
     try {
-      e.nebula_web_init(42, statePtr);
-      e.nebula_web_mix_audio(statePtr, 48000, pcmPtr, floats);
+      e[initFn](42, statePtr);
+      e[mixFn](statePtr, 48000, pcmPtr, floats);
       const pcm = new Float32Array(e.memory.buffer, pcmPtr, floats);
       left = new Float32Array(frames);
       right = new Float32Array(frames);
@@ -289,17 +361,32 @@ async function runAudioWorkletCase() {
       const a = Math.max(Math.abs(ol[i]), Math.abs(or[i]));
       if (a > peak) peak = a;
     }
-    const { mountNebulaWeb } = await import("./bridge.mjs");
-    const offCanvas = document.createElement("canvas");
-    offCanvas.width = 160; offCanvas.height = 120;
-    const nm = await mountNebulaWeb({ wasmUrl: "./nebula_drift_web.wasm", canvas: offCanvas, width: 160, height: 120, preferredBackend: "webgl2" });
-    const started = await Promise.race([
-      nm.startAudioStream(48000),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("mountNebulaWeb.startAudioStream timeout")), 5000)),
-    ]);
-    nm.stopAudioStream();
-    nm.dispose();
-    return { frames: rendered.length, channels: rendered.numberOfChannels, queued, needCount, srcPeak, peak, nebulaStarted: started };
+    const { mountNebulaWeb, mountTerraWeb } = await import("./bridge.mjs");
+    let nebulaStarted = true;
+    let terraStarted = true;
+    if (hasNebula) {
+      const offCanvas = document.createElement("canvas");
+      offCanvas.width = 160; offCanvas.height = 120;
+      const nm = await mountNebulaWeb({ wasmUrl: "./nebula_drift_web.wasm", canvas: offCanvas, width: 160, height: 120, preferredBackend: "webgl2" });
+      nebulaStarted = await Promise.race([
+        nm.startAudioStream(48000),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("mountNebulaWeb.startAudioStream timeout")), 5000)),
+      ]);
+      nm.stopAudioStream();
+      nm.dispose();
+    }
+    if (hasTerra) {
+      const offCanvasT = document.createElement("canvas");
+      offCanvasT.width = 160; offCanvasT.height = 120;
+      const tm = await mountTerraWeb({ wasmUrl: "./terra_bot_web.wasm", canvas: offCanvasT, width: 160, height: 120, preferredBackend: "webgl2" });
+      terraStarted = await Promise.race([
+        tm.startAudioStream(48000),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("mountTerraWeb.startAudioStream timeout")), 5000)),
+      ]);
+      tm.stopAudioStream();
+      tm.dispose();
+    }
+    return { frames: rendered.length, channels: rendered.numberOfChannels, queued, needCount, srcPeak, peak, nebulaStarted, terraStarted };
   })()`;
   const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
   const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
@@ -309,10 +396,10 @@ async function runAudioWorkletCase() {
   }
   const v = r.result.value;
   if (filteredIssues.length > 0) throw new Error(`audio-worklet issues: ${filteredIssues.join(" | ")}`);
-  if (!v || v.frames !== 4096 || v.channels !== 2 || !(v.peak > 0.05) || v.needCount < 1 || typeof v.nebulaStarted !== "boolean") {
+  if (!v || v.frames !== 4096 || v.channels !== 2 || !(v.peak > 0.05) || v.needCount < 1 || v.nebulaStarted !== true || v.terraStarted !== true) {
     throw new Error(`audio-worklet unexpected output: ${JSON.stringify(v)}`);
   }
-  console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} need=${v.needCount} nebulaStarted=${v.nebulaStarted} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
+  console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} need=${v.needCount} nebulaStarted=${v.nebulaStarted} terraStarted=${v.terraStarted} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
 }
 
 try {
@@ -324,11 +411,13 @@ try {
   if (nebulaPath) {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);
-    await runAudioWorkletCase();
   }
   if (terraPath) {
-    await runCase("terra-webgpu", "mode=terra&backend=webgpu", "terra-web-webgpu.png", ["KeyW", "KeyC", "KeyH"], 40);
-    await runCase("terra-webgl2", "mode=terra&backend=webgl2", "terra-web-webgl2.png", ["KeyW", "KeyC", "KeyH"], 40);
+    await runCase("terra-webgpu", "mode=terra&backend=webgpu", "terra-web-webgpu.png", false, 40, true);
+    await runCase("terra-webgl2", "mode=terra&backend=webgl2", "terra-web-webgl2.png", false, 40, true);
+  }
+  if (nebulaPath || terraPath) {
+    await runAudioWorkletCase();
   }
 } finally {
   chrome.kill("SIGKILL");

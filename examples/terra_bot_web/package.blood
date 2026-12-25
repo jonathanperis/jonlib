@@ -9,8 +9,7 @@ Package {
         Dep { name: "jonlib_web" },
         Dep { name: "terra_core" },
         Dep { name: "math", source: .Blood },
-        Dep { name: "image", source: .Blood },
-        Dep { name: "materials", source: .Blood },
+        Dep { name: "abi", source: .Blood },
     ]
     ffi: Ffi { symbols: ["terra_web_*"] }
 }

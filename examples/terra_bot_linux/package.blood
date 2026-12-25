@@ -6,7 +6,6 @@ Package {
         Dep { name: "jonlib" },
         Dep { name: "terra_core" },
         Dep { name: "jonlib_linux", allow_ffi: true },
-        Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },
     ]
 }

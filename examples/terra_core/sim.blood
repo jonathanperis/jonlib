@@ -283,11 +283,15 @@ priv fn solve_all_legs(mut w: TerraWorld) {
 }
 
 pub fn TerraWorld.new(seed: u64) -> TerraWorld {
+    TerraWorld.new_for_unpack(seed, math.Vec2.ZERO)
+}
+
+pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld {
     let terrain = build_terrain()
     let chunk_metas = terrain.build_chunk_metas(TERRAIN_CHUNK_CELLS)
     let nav_map = build_nav_map(terrain)
     let flow = jonlib.FlowField2D.with_origin(NAV_DIM, NAV_DIM, math.Vec2.new(TERRAIN_ORIGIN_XZ, TERRAIN_ORIGIN_XZ))
-    let init_goal = world_to_nav_cell(math.Vec2.ZERO)
+    let init_goal = world_to_nav_cell(start_pos)
     let _ = flow.build(nav_map, init_goal)
     let boids = init_drones(seed)
     let flock_ws = jonlib.FlockWorkspace2D.new(

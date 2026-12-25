@@ -245,3 +245,48 @@ test "property: TerraWorld step_fixed keeps walker, 4-leg IK, FABRIK, drones, tr
         assert w.graph.world_matrix(w.turret_node) is .Some(_)
     }
 }
+
+test "M34A terra_core host_helpers parse_u64_ascii, make_demo_world, and step_terra_host_frame" {
+    assert parse_u64_ascii("") is .None
+    assert parse_u64_ascii("0") is .Some(0u64)
+    assert parse_u64_ascii("42") is .Some(42u64)
+    assert parse_u64_ascii("18446744073709551615") is .Some(0xFFFFFFFFFFFFFFFFu64)
+    assert parse_u64_ascii("18446744073709551616") is .None
+    assert parse_u64_ascii("-1") is .None
+    assert parse_u64_ascii("12x") is .None
+
+    let dw = make_demo_world(42u64, 320u32, 240u32)
+    assert dw.step_count == 56u64
+    assert dw.hud_trail.count() >= 2u64
+
+    // Smoke mode must step deterministically using fixed_dt even when wall dt is tiny (H06).
+    let (quit_s, sw_s, sh_s) = provide {
+        jonlib.Headless.Software(320u32, 240u32),
+        jonlib.Headless.Audio(48000u32),
+        jonlib.Input.Test,
+        jonlib.Time.Test(60u32),
+    } {
+        let sfx_a = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
+        let sfx_b = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
+        let w = TerraWorld.new(42u64)
+        jonlib.Input.Test.begin_frame()
+        jonlib.Time.Test.step(0.001f32)
+        let r0 = step_terra_host_frame(mut w, sfx_a, sfx_b, 10u64, 0u64)
+        assert w.step_count == 1u64
+        // Escape quits immediately.
+        jonlib.Input.Test.begin_frame()
+        jonlib.Input.Test.set_key(.Escape, true)
+        let r_esc = step_terra_host_frame(mut w, sfx_a, sfx_b, 0u64, 1u64)
+        assert r_esc.0 && r_esc.1 == 0u32 && r_esc.2 == 0u32
+        // R at u64::MAX must not overflow (W11), and same-frame C/H must apply cleanly.
+        jonlib.Input.Test.begin_frame()
+        jonlib.Input.Test.set_key(.R, true)
+        jonlib.Input.Test.set_key(.C, true)
+        jonlib.Input.Test.set_key(.H, true)
+        jonlib.Time.Test.step(1.0f32 / 60.0f32)
+        let r_rch = step_terra_host_frame(mut w, sfx_a, sfx_b, 0u64, 0xFFFFFFFFFFFFFFFFu64)
+        assert !r_rch.0 && w.cam_mode == .Orbital && !w.shadows_enabled && w.step_count == 1u64
+        r0
+    }
+    assert !quit_s && sw_s == 320u32 && sh_s == 240u32
+}

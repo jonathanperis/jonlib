@@ -34,7 +34,9 @@ pub fn step_terra_host_frame(
     frames: u64,
 ) -> (bool, u32, u32) needs { jonlib.Draw, jonlib.Input, jonlib.Time, jonlib.Audio } {
     let dt = jonlib.get_frame_time()
-    let step_dt = if std.f32.is_finite(dt) && dt > 0.0f32 {
+    let step_dt = if smoke_frames > 0u64 {
+        w.loop_state.fixed_dt
+    } else if std.f32.is_finite(dt) && dt > 0.0f32 {
         std.f32.clamp(dt, 0.0f32, 0.25f32)
     } else {
         1.0f32 / 60.0f32
@@ -48,7 +50,7 @@ pub fn step_terra_host_frame(
         if frames == 10u64 { w.cycle_camera() }
     } else {
         if jonlib.is_key_pressed(.Escape) { return (true, 0u32, 0u32) }
-        if jonlib.is_key_pressed(.R) { w = TerraWorld.new(42u64 + frames) }
+        if jonlib.is_key_pressed(.R) { w = TerraWorld.new(42u64 + (frames % 360u64)) }
         if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { mx = mx - 1.0f32 }
         if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { mx = mx + 1.0f32 }
         if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { mz = mz - 1.0f32 }
