@@ -767,6 +767,7 @@ pub service jonlib_win.WindowControl {
     fn hide_cursor()
     fn show_cursor()
     fn d3d_is_active() -> bool
+    fn last_frame_failed() -> bool
 }
 
 priv fn new_win_offscreen_state(width: u32, height: u32) -> Shared<Mutex<WinContext>> needs { WinSys } {
@@ -969,6 +970,8 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.d3d_active { WinSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {
@@ -1219,6 +1222,8 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.d3d_active { WinSys.shadow_clear(ctx.handle) }
             }
             ctx.batch.clear()
@@ -1232,6 +1237,8 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.d3d_active { WinSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {
@@ -1265,4 +1272,5 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
         }
     }
     fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => ctx.d3d_active } }
+    fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
 }

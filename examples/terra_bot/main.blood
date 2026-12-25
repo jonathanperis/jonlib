@@ -118,7 +118,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         jonlib_mac.CoreAudio(48000u32, false),
     } {
         if !jonlib_mac.window_is_active() {
-            (false, 0u32, 0u32, 0u64, false, 0u32, 0u64)
+            (false, 0u32, 0u32, 0u64, false, 0u32, 0u64, true)
         } else {
             jonlib.set_gamepad_deadzone(0.15f32)
             let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
@@ -127,6 +127,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let assets = terra_core.TerraAssets.create(w)
             let frames: u64 = 0u64
             let vis_last: u32 = 0u32
+            let any_frame_failed = false
 
             while !jonlib.window_should_close() {
                 jonlib_mac.poll_events()
@@ -137,6 +138,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 jonlib_mac.begin_drawing()
                 vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
                 jonlib_mac.end_drawing()
+                if jonlib_mac.last_frame_failed() { any_frame_failed = true }
                 frames = frames + 1u64
                 if smoke_frames > 0u64 && frames >= smoke_frames { break }
             }
@@ -146,7 +148,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             assets.destroy()
             let _ = jonlib.unload_sound(step_sfx)
             let _ = jonlib.unload_sound(pulse_sfx)
-            (true, sw_f, sh_f, frames, live, vis_last, w.step_count)
+            (true, sw_f, sh_f, frames, live, vis_last, w.step_count, any_frame_failed)
         }
     }
     if !result.0 {
@@ -161,7 +163,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         } catch {
             std.sys.IoError { .. } => return 1u8,
         }
-        if result.3 < smoke_frames || result.5 == 0u32 || result.6 == 0u64 {
+        if result.3 < smoke_frames || result.5 == 0u32 || result.6 == 0u64 || result.7 {
             std.sys.Stdio.eprintln("terra_bot: smoke check failed")
             return 1u8
         }

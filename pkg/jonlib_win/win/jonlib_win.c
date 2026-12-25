@@ -2610,6 +2610,12 @@ uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
             }
             IMMDeviceEnumerator_Release(en);
         }
+        if (!a->audio_live) {
+            if (a->render != NULL) { IAudioRenderClient_Release(a->render); a->render = NULL; }
+            if (a->client != NULL) { IAudioClient_Release(a->client); a->client = NULL; }
+            if (a->mm_dev != NULL) { IMMDevice_Release(a->mm_dev); a->mm_dev = NULL; }
+            if (a->co_init) { CoUninitialize(); a->co_init = 0; }
+        }
     }
     return (uint64_t)(uintptr_t)a;
 }
@@ -2633,16 +2639,24 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
     uint32_t req = (req_sz > (size_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)req_sz;
     if (a->audio_live && a->client != NULL && a->render != NULL) {
         UINT32 pad = 0u;
-        if (FAILED(IAudioClient_GetCurrentPadding(a->client, &pad)) || pad >= a->buf_frames) return 0u;
+        if (FAILED(IAudioClient_GetCurrentPadding(a->client, &pad))) {
+            a->audio_live = 0;
+            return 0u;
+        }
+        if (pad >= a->buf_frames) return 0u;
         uint32_t avail = a->buf_frames - pad;
         uint32_t take = req < avail ? req : avail;
         if (take == 0u) return 0u;
         BYTE *dst = NULL;
         if (SUCCEEDED(IAudioRenderClient_GetBuffer(a->render, take, &dst)) && dst != NULL) {
             memcpy(dst, pcm, (size_t)take * 2u * sizeof(float));
-            (void)IAudioRenderClient_ReleaseBuffer(a->render, take, 0u);
+            if (FAILED(IAudioRenderClient_ReleaseBuffer(a->render, take, 0u))) {
+                a->audio_live = 0;
+                return 0u;
+            }
             return take;
         }
+        a->audio_live = 0;
         return 0u;
     }
     AcquireSRWLockExclusive(&a->mu);
@@ -2685,6 +2699,7 @@ uint32_t jonlib_win_audio_queued_frames(uint64_t handle) {
         if (SUCCEEDED(IAudioClient_GetCurrentPadding(a->client, &pad))) {
             return (uint32_t)pad;
         }
+        a->audio_live = 0;
         return 0u;
     }
     AcquireSRWLockShared(&a->mu);

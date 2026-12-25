@@ -126,16 +126,22 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
             let total: u64 = 0u64
             // Drain carried partial samples before mixing fresh frames so zero audio is dropped (H01).
             if s.pending_len > s.pending_off {
+                if remaining == 0u64 { return 0u64 }
                 let pend_frames = (s.pending_len - s.pending_off) / 2u64
-                let pushed = LinuxSys.audio_push(s.handle, s.scratch[s.pending_off..s.pending_len]).to_u64()
+                let send_frames = std.num.min(pend_frames, remaining)
+                let end_off = s.pending_off + send_frames * 2u64
+                let pushed = LinuxSys.audio_push(s.handle, s.scratch[s.pending_off..end_off]).to_u64()
                 total = total + pushed
-                if pushed < pend_frames {
-                    s.pending_off = s.pending_off + pushed * 2u64
+                s.pending_off = s.pending_off + pushed * 2u64
+                if s.pending_off >= s.pending_len {
+                    s.pending_off = 0u64
+                    s.pending_len = 0u64
+                }
+                if pushed < send_frames {
                     return total
                 }
-                s.pending_off = 0u64
-                s.pending_len = 0u64
-                remaining = if remaining > pend_frames { remaining - pend_frames } else { 0u64 }
+                remaining = remaining - send_frames
+                if remaining == 0u64 { return total }
             }
             while remaining > 0u64 && max_chunk > 0u64 {
                 let chunk = std.num.min(remaining, max_chunk)

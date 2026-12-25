@@ -23,6 +23,7 @@ pub struct MacContext {
     pub frame_open: bool
     pub frame_failed: bool = false
     pub events_polled: bool = false
+    pub rt_depth: u32 = 0u32
     pub clear_color: jonlib.Rgba
 }
 
@@ -65,6 +66,7 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         frame_open: ok,
         frame_failed: !ok,
         events_polled: false,
+        rt_depth: 0u32,
         clear_color: jonlib.BLACK,
     }
 }
@@ -99,6 +101,7 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         frame_open: false,
         frame_failed: false,
         events_polled: false,
+        rt_depth: 0u32,
         clear_color: jonlib.BLACK,
     }
 }
@@ -169,7 +172,7 @@ pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle != 0u64 {
-        if ctx.frame_failed && !ctx.offscreen { return }
+        if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
         MacSys.clear_2d(ctx.handle)
         let ok = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
         ctx.frame_failed = !ok
@@ -300,13 +303,17 @@ pub fn MacContext.is_render_texture_valid(ctx: MacContext, rt: jonlib.RenderText
 pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: jonlib.RenderTextureId) needs { MacSys } {
     if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
     ctx.flush()
-    let _ = MacSys.rt_begin(ctx.handle, rt.id, rt.gen)
+    if MacSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
+        ctx.rt_depth = ctx.rt_depth + 1u32
+    }
 }
 
 pub fn MacContext.end_texture_mode(mut ctx: MacContext) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
-    let _ = MacSys.rt_end(ctx.handle)
+    if MacSys.rt_end(ctx.handle) != 0 && ctx.rt_depth > 0u32 {
+        ctx.rt_depth = ctx.rt_depth - 1u32
+    }
 }
 
 priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
@@ -828,8 +835,11 @@ pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
     if ctx.shadow_active || ctx.shadow_failed {
         ctx.shadow_active = false
         ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
     }
+    ctx.rt_depth = 0u32
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         MacSys.clear_2d(ctx.handle)
@@ -845,17 +855,21 @@ pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
     if ctx.shadow_active || ctx.shadow_failed {
         ctx.shadow_active = false
         ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
     }
     if ctx.frame_failed {
         ctx.batch3d.clear()
         if ctx.handle != 0u64 { MacSys.clear_2d(ctx.handle) }
+        ctx.rt_depth = 0u32
         ctx.frame_open = false
         return
     }
     ctx.flush()
     if ctx.handle != 0u64 {
         let _ = MacSys.end_frame(ctx.handle)
+        ctx.rt_depth = 0u32
         ctx.frame_open = false
     }
 }
@@ -886,6 +900,10 @@ pub fn MacContext.is_texture_valid(ctx: MacContext, id: jonlib.TextureId) -> boo
 }
 
 pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { MacSys } {
+    if ctx.frame_failed {
+        let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+    }
     ctx.flush()
     if ctx.handle != 0u64 && !ctx.offscreen {
         let s = MacSys.scale(ctx.handle)
@@ -1129,7 +1147,7 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
     }
     fn is_active() -> bool {
-        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && !ctx.frame_failed }
     }
 }
 
@@ -1155,6 +1173,7 @@ pub service jonlib_mac.WindowControl {
     fn begin_drawing()
     fn end_drawing()
     fn is_active() -> bool
+    fn last_frame_failed() -> bool
     fn backing_scale() -> f32
     fn hide_cursor()
     fn show_cursor()
@@ -1420,6 +1439,9 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn is_active() -> bool {
         Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
     }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
     fn backing_scale() -> f32 {
         Shared.with_mutex(state) { ctx =>
             if ctx.handle != 0u64 { MacSys.scale(ctx.handle) } else { 1.0f32 }
@@ -1492,6 +1514,10 @@ pub fn end_drawing() needs { jonlib_mac.WindowControl } {
 
 pub fn window_is_active() -> bool needs { jonlib_mac.WindowControl } {
     jonlib_mac.WindowControl.is_active()
+}
+
+pub fn last_frame_failed() -> bool needs { jonlib_mac.WindowControl } {
+    jonlib_mac.WindowControl.last_frame_failed()
 }
 
 pub fn backing_scale() -> f32 needs { jonlib_mac.WindowControl } {

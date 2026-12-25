@@ -52,17 +52,17 @@ Four-axis read-only audit covering `pkg/jonlib/{terrain,character3d,decal}.blood
 
 | ID | Sev | Location | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_linux.c:5131-5134,5188,5232-5238` | PulseAudio `pa_simple_new(..., NULL)` blocks teardown indefinitely and ignores write errors | Queued (M36B) |
-| `N02` | P1 | `jonlib_linux.c:5107-5160,5188,5265-5276` | Linux PA `queued_frames()` ignores PA server latency, over-mixing ~6x | Queued (M36B) |
-| `N03` | P1 | `jonlib_linux.c:5140-5156` | ALSA worker busy-spins on failed `snd_pcm_prepare`, misses `-ESTRPIPE`, drops audio on fatal error | Queued (M36B) |
-| `N04` | P1 | All 5 native `window_*/renderer.blood` | Unclosed/failed shadow pass flushes shadow geometry to main pass & leaves `shadow_cfg.enabled = true` | Queued (M36B) |
-| `N05` | P1 | `jonlib_{linux,android}.c` `shadow_end` | Calls `vkUpdateDescriptorSets` after `vk_end_once` sets `win->vk_ready = 0` | Queued (M36B) |
-| `N06` | P2 | `jonlib_{linux,android}.c` `begin_frame`/`submit_batch*`/`end_frame` | Device loss (`vk_ready = 0`) falls through to fake-success `1` | Queued (M36B) |
-| `N07` | P2 | `jonlib_linux.c:5169,5215-5221`; `jonlib_win.c:2599-2607` | Unchecked `pthread_mutex_init`; failed `pthread_create`/WASAPI init leaves OS handles open | Queued (M36B) |
-| `N08` | P2 | `jonlib_win.c:2683-2689` | WASAPI `GetCurrentPadding` failure returns `0u`, stalling `pending_off..pending_len` forever | Queued (M36B) |
-| `N09` | P2 | `jonlib_mac/renderer.blood`; `jonlib_ios/window_ios.blood` | `snapshot_image()` & `Offscreen.is_active()` ignore `frame_failed`; `clear()`/`poll_events` parity | Queued (M36B) |
-| `N10` | P2 | `.github/workflows/ci.yml:227-228`; desktop hosts | macOS CI skips `TERRA_HEADLESS_PNG`; smoke ignores `frame_failed`; missing partial-push tests | Queued (M36B) |
-| `N11` | P2 | `audio_{linux,win}.blood` | `pump_audio(frames)` ignores `frames` cap while draining carried pending samples | Queued (M36B) |
+| `N01` | P1 | `jonlib_linux.c:5131-5134,5188,5232-5238` | PulseAudio `pa_simple_new(..., NULL)` blocks teardown indefinitely and ignores write errors | Resolved (M36B) |
+| `N02` | P1 | `jonlib_linux.c:5107-5160,5188,5265-5276` | Linux PA `queued_frames()` ignores PA server latency, over-mixing ~6x | Resolved (M36B) |
+| `N03` | P1 | `jonlib_linux.c:5140-5156` | ALSA worker busy-spins on failed `snd_pcm_prepare`, misses `-ESTRPIPE`, drops audio on fatal error | Resolved (M36B) |
+| `N04` | P1 | All 5 native `window_*/renderer.blood` | Unclosed/failed shadow pass flushes shadow geometry to main pass & leaves `shadow_cfg.enabled = true` | Resolved (M36B) |
+| `N05` | P1 | `jonlib_{linux,android}.c` `shadow_end` | Calls `vkUpdateDescriptorSets` after `vk_end_once` sets `win->vk_ready = 0` | Resolved (M36B) |
+| `N06` | P2 | `jonlib_{linux,android}.c` `begin_frame`/`submit_batch*`/`end_frame` | Device loss (`vk_ready = 0`) falls through to fake-success `1` | Resolved (M36B) |
+| `N07` | P2 | `jonlib_linux.c:5169,5215-5221`; `jonlib_win.c:2599-2607` | Unchecked `pthread_mutex_init`; failed `pthread_create`/WASAPI init leaves OS handles open | Resolved (M36B) |
+| `N08` | P2 | `jonlib_win.c:2683-2689` | WASAPI `GetCurrentPadding` failure returns `0u`, stalling `pending_off..pending_len` forever | Resolved (M36B) |
+| `N09` | P2 | `jonlib_mac/renderer.blood`; `jonlib_ios/window_ios.blood` | `snapshot_image()` & `Offscreen.is_active()` ignore `frame_failed`; `clear()`/`poll_events` parity | Resolved (M36B) |
+| `N10` | P2 | `.github/workflows/ci.yml:227-228`; desktop hosts | macOS CI skips `TERRA_HEADLESS_PNG`; smoke ignores `frame_failed`; missing partial-push tests | Resolved (M36B) |
+| `N11` | P2 | `audio_{linux,win}.blood` | `pump_audio(frames)` ignores `frames` cap while draining carried pending samples | Resolved (M36B) |
 
 ---
 

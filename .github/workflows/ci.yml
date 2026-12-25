@@ -225,6 +225,9 @@ jobs:
           blood build showcase.main --dev
           blood build nebula_drift.main --dev
           blood build terra_bot.main --dev
+          TERRA_HEADLESS_PNG=/tmp/terra_mtl.png ./terra_bot
+          test -s /tmp/terra_mtl.png && test -s /tmp/terra_mtl.png.sw.png
+          rm -f /tmp/terra_mtl.png /tmp/terra_mtl.png.sw.png
           rm -f ./terra_bot ./hello_mac ./star_runner ./showcase ./nebula_drift
 
       - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib

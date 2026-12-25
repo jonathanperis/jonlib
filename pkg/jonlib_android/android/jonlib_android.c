@@ -226,6 +226,7 @@ typedef struct JonlibAndroidWindow {
 #endif
 #if JONLIB_HAVE_VK_RENDER
     int32_t vk_ready;
+    int32_t vk_lost;
     VkPhysicalDevice vk_phys;
     VkDevice vk_dev;
     VkQueue vk_queue;
@@ -1655,6 +1656,7 @@ static int vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
         if (vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
             if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
                 win->vk_ready = 0;
+                win->vk_lost = 1;
                 return 0;
             }
             return -1;
@@ -1665,6 +1667,7 @@ static int vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
     if (vkQueueWaitIdle(win->vk_queue) != VK_SUCCESS) {
         if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
             win->vk_ready = 0;
+            win->vk_lost = 1;
             return 0;
         }
         return -1;
@@ -2093,7 +2096,7 @@ static VkPipeline vk_create_pipeline(JonlibAndroidWindow *win, VkShaderModule vs
 }
 
 static void vk_update_env_shadow_view(JonlibAndroidWindow *win, VkImageView view) {
-    if (win->vk_env_desc == VK_NULL_HANDLE || view == VK_NULL_HANDLE) return;
+    if (!win->vk_ready || win->vk_dev == VK_NULL_HANDLE || win->vk_env_desc == VK_NULL_HANDLE || view == VK_NULL_HANDLE) return;
     VkDescriptorImageInfo sii = {
         .sampler = win->vk_shadow_sampler,
         .imageView = view,
@@ -2259,6 +2262,7 @@ static void vk_reclaim_rt_slot(JonlibAndroidWindow *win, uint32_t slot) {
 }
 
 static int vk_flush_main_clear(JonlibAndroidWindow *win) {
+    if (win->vk_lost) return 0;
     if (!win->vk_ready || !win->pending_clear || win->vk_fb == VK_NULL_HANDLE) return 1;
     uint32_t aw = win->vk_color_w > 0u ? win->vk_color_w : win->width;
     uint32_t ah = win->vk_color_h > 0u ? win->vk_color_h : win->height;
@@ -4438,6 +4442,7 @@ int32_t jonlib_android_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_
     if (handle == 0u) return 0;
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
 #if JONLIB_HAVE_VK_RENDER
+    if (win->vk_lost) return 0;
     if (win->vk_ready && win->vk_rt_depth == 0 && win->width > 0u && win->height > 0u &&
         (win->vk_color_w != win->width || win->vk_color_h != win->height)) {
         if (!vk_resize_main_target(win, win->width, win->height)) return 0;
@@ -4467,6 +4472,7 @@ int32_t jonlib_android_submit_batch(
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex2D)) return 0;
         return vk_submit_common(win, 0, verts, vert_count * sizeof(JonlibAndroidVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
@@ -4491,6 +4497,7 @@ int32_t jonlib_android_submit_batch_3d(
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
@@ -4755,6 +4762,7 @@ int32_t jonlib_android_submit_batch_3d_inst(
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
@@ -5037,6 +5045,7 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
     win->frame_open = 0;
 #if JONLIB_HAVE_VK_RENDER
+    if (win->vk_lost) return 0;
     if (!vk_flush_main_clear(win)) return 0;
     if (win->vk_ready && win->vk_sc_enabled && win->vk_color_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
         (win->vk_swapchain != VK_NULL_HANDLE || (win->vk_surface != VK_NULL_HANDLE && win->vk_sc_dirty))) {

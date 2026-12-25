@@ -701,3 +701,34 @@ test "M20B Linux Vulkan PBR samplers, use_mr_ao=false, stale PBR, and 256-instan
     let cpx = jonlib.image_get_pixel(clr_img, 32u32, 24u32)
     assert cpx.r == 42u8 && cpx.g == 128u8 && cpx.b == 210u8 && cpx.a == 255u8
 }
+
+@target(os: "linux")
+test "M36B Linux audio partial-push carry respects frames cap" {
+    provide { LinuxSys, jonlib_linux.AudioOutput(4800u32, true) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(4800u32, 220.0f32, 2.0f32, 0.35f32))
+        assert jonlib.play_sound_ex(sid, 1.0f32, 0.0f32, 1.0f32, true) >= 0
+        assert jonlib_linux.AudioControl.pump_audio(4600u64) == 4600u64
+        assert jonlib_linux.AudioControl.queued_frames() == 4600u32
+        // Overflow ring by 800 frames: 200 pushed immediately, 800 held in pending carry.
+        assert jonlib_linux.AudioControl.pump_audio(1000u64) == 200u64
+        assert jonlib_linux.AudioControl.queued_frames() == 4800u32
+        let _ = jonlib_linux.AudioControl.pull_test_frames(150u64)
+        assert jonlib_linux.AudioControl.queued_frames() == 4650u32
+        // Requesting 100 frames must push only 100 frames from the 800-frame carry (N11).
+        assert jonlib_linux.AudioControl.pump_audio(100u64) == 100u64
+        assert jonlib_linux.AudioControl.queued_frames() == 4750u32
+        let _ = jonlib_linux.AudioControl.pull_test_frames(1000u64)
+        assert jonlib_linux.AudioControl.pump_audio(700u64) == 700u64
+        assert jonlib_linux.AudioControl.queued_frames() == 4450u32
+        let pcm = jonlib_linux.AudioControl.pull_test_frames(4450u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            assert std.f32.is_finite(pcm[i])
+            let a = if pcm[i] < 0.0f32 { -pcm[i] } else { pcm[i] }
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+        assert jonlib_linux.AudioControl.queued_frames() == 0u32
+        assert jonlib.unload_sound(sid)
+    }
+}

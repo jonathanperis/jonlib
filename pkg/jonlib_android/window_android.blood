@@ -1089,6 +1089,8 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {
@@ -1340,6 +1342,8 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
             }
             drain_linux_events(mut ctx)
@@ -1357,6 +1361,8 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {

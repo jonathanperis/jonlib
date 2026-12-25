@@ -22,6 +22,8 @@ pub struct IosContext {
     pub last_ns: u64
     pub frame_open: bool
     pub frame_failed: bool = false
+    pub events_polled: bool = false
+    pub rt_depth: u32 = 0u32
     pub clear_color: jonlib.Rgba
 }
 
@@ -63,6 +65,8 @@ pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { I
         last_ns: IosSys.now_ns(),
         frame_open: ok,
         frame_failed: !ok,
+        events_polled: false,
+        rt_depth: 0u32,
         clear_color: jonlib.BLACK,
     }
 }
@@ -96,6 +100,8 @@ pub fn IosContext.new_window(title: str, width: u32, height: u32) -> IosContext 
         last_ns: IosSys.now_ns(),
         frame_open: false,
         frame_failed: false,
+        events_polled: false,
+        rt_depth: 0u32,
         clear_color: jonlib.BLACK,
     }
 }
@@ -172,7 +178,7 @@ pub fn IosContext.clear(mut ctx: IosContext, c: jonlib.Rgba) needs { IosSys } {
     ctx.batch3d.clear()
     ctx.clear_color = c
     if ctx.handle != 0u64 {
-        if ctx.frame_failed && !ctx.offscreen { return }
+        if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
         IosSys.clear_2d(ctx.handle)
         let ok = IosSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
         ctx.frame_failed = !ok
@@ -303,13 +309,17 @@ pub fn IosContext.is_render_texture_valid(ctx: IosContext, rt: jonlib.RenderText
 pub fn IosContext.begin_texture_mode(mut ctx: IosContext, rt: jonlib.RenderTextureId) needs { IosSys } {
     if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
     ctx.flush()
-    let _ = IosSys.rt_begin(ctx.handle, rt.id, rt.gen)
+    if IosSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
+        ctx.rt_depth = ctx.rt_depth + 1u32
+    }
 }
 
 pub fn IosContext.end_texture_mode(mut ctx: IosContext) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
-    let _ = IosSys.rt_end(ctx.handle)
+    if IosSys.rt_end(ctx.handle) != 0 && ctx.rt_depth > 0u32 {
+        ctx.rt_depth = ctx.rt_depth - 1u32
+    }
 }
 
 priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
@@ -808,18 +818,34 @@ pub fn IosContext.flush(mut ctx: IosContext) needs { IosSys } {
     let _ = IosSys.flush_2d(ctx.handle)
 }
 
-pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
+pub fn IosContext.poll_events(mut ctx: IosContext) needs { IosSys } {
     drain_events(mut ctx)
     let now = IosSys.now_ns()
     let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
     ctx.last_ns = now
     let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
     ctx.clock.step(dt)
+    ctx.events_polled = true
+}
+
+pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
+    if !ctx.events_polled {
+        drain_events(mut ctx)
+        let now = IosSys.now_ns()
+        let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+        ctx.last_ns = now
+        let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+        ctx.clock.step(dt)
+    }
+    ctx.events_polled = false
     if ctx.shadow_active || ctx.shadow_failed {
         ctx.shadow_active = false
         ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
     }
+    ctx.rt_depth = 0u32
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         IosSys.clear_2d(ctx.handle)
@@ -831,20 +857,25 @@ pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
 }
 
 pub fn IosContext.end_drawing(mut ctx: IosContext) needs { IosSys } {
+    ctx.events_polled = false
     if ctx.shadow_active || ctx.shadow_failed {
         ctx.shadow_active = false
         ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
     }
     if ctx.frame_failed {
         ctx.batch3d.clear()
         if ctx.handle != 0u64 { IosSys.clear_2d(ctx.handle) }
+        ctx.rt_depth = 0u32
         ctx.frame_open = false
         return
     }
     ctx.flush()
     if ctx.handle != 0u64 {
         let _ = IosSys.end_frame(ctx.handle)
+        ctx.rt_depth = 0u32
         ctx.frame_open = false
     }
 }
@@ -875,6 +906,10 @@ pub fn IosContext.is_texture_valid(ctx: IosContext, id: jonlib.TextureId) -> boo
 }
 
 pub fn IosContext.snapshot_image(mut ctx: IosContext) -> image.Image needs { IosSys } {
+    if ctx.frame_failed {
+        let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+    }
     ctx.flush()
     if ctx.handle != 0u64 && !ctx.offscreen {
         let s = IosSys.scale(ctx.handle)
@@ -915,6 +950,7 @@ pub service jonlib_ios.OffscreenControl {
     fn snapshot_image() -> image.Image
     fn checksum() -> u64
     fn present_offscreen()
+    fn is_active() -> bool
 }
 
 priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<IosContext>> needs { IosSys } {
@@ -1116,6 +1152,9 @@ pub layer jonlib_ios.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn present_offscreen() {
         Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
     }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && !ctx.frame_failed }
+    }
 }
 
 pub fn jonlib_ios.Offscreen.snapshot_image() -> image.Image needs { jonlib_ios.OffscreenControl } {
@@ -1130,8 +1169,13 @@ pub fn jonlib_ios.Offscreen.present() needs { jonlib_ios.OffscreenControl } {
     jonlib_ios.OffscreenControl.present_offscreen()
 }
 
+pub fn jonlib_ios.Offscreen.is_active() -> bool needs { jonlib_ios.OffscreenControl } {
+    jonlib_ios.OffscreenControl.is_active()
+}
+
 /// Frame lifecycle service paired with `jonlib_ios.Window`.
 pub service jonlib_ios.AppControl {
+    fn poll_events()
     fn begin_drawing()
     fn end_drawing()
     fn backing_scale() -> f32
@@ -1387,6 +1431,9 @@ pub layer jonlib_ios.App(title: str, width: u32, height: u32): jonlib.Draw, jonl
     fn fps() -> u32 {
         Shared.with_mutex(state) { ctx => ctx.clock.fps() }
     }
+    fn poll_events() {
+        Shared.with_mutex(state) { mut ctx => ctx.poll_events() }
+    }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx => ctx.begin_drawing() }
     }
@@ -1449,6 +1496,10 @@ pub layer jonlib_ios.App(title: str, width: u32, height: u32): jonlib.Draw, jonl
     fn take_screenshot_image() -> image.Image {
         Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
+}
+
+pub fn poll_events() needs { jonlib_ios.AppControl } {
+    jonlib_ios.AppControl.poll_events()
 }
 
 pub fn begin_drawing() needs { jonlib_ios.AppControl } {

@@ -859,6 +859,7 @@ pub service jonlib_linux.WindowControl {
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
     fn has_swapchain() -> bool
+    fn last_frame_failed() -> bool
 }
 
 pub service jonlib_linux.OffscreenControl {
@@ -1092,6 +1093,8 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {
@@ -1361,6 +1364,8 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
             }
             ctx.batch.clear()
@@ -1374,6 +1379,8 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
+                ctx.shadow_cfg.enabled = false
+                ctx.batch3d.clear_geometry()
                 if ctx.vk_active { LinuxSys.shadow_clear(ctx.handle) }
             }
             if ctx.frame_failed {
@@ -1399,5 +1406,8 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
         Shared.with_mutex(state) { ctx =>
             ctx.handle != 0u64 && LinuxSys.has_swapchain(ctx.handle) != 0
         }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
     }
 }

@@ -621,3 +621,32 @@ test "M20B Windows D3D11 PBR samplers, use_mr_ao=false, and stale PBR fallback" 
     let rpx = jonlib.image_get_pixel(reuse_img, 32u32, 24u32)
     assert rpx.g > 180u8 && rpx.r < 40u8
 }
+
+@target(os: "windows")
+test "M36B Windows audio partial-push carry respects frames cap" {
+    provide { WinSys, jonlib_win.WasapiAudio(4800u32, true) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(4800u32, 220.0f32, 2.0f32, 0.35f32))
+        assert jonlib.play_sound_ex(sid, 1.0f32, 0.0f32, 1.0f32, true) >= 0
+        assert jonlib_win.AudioControl.pump_audio(4600u64) == 4600u64
+        assert jonlib_win.AudioControl.queued_frames() == 4600u32
+        assert jonlib_win.AudioControl.pump_audio(1000u64) == 200u64
+        assert jonlib_win.AudioControl.queued_frames() == 4800u32
+        let _ = jonlib_win.AudioControl.pull_test_frames(150u64)
+        assert jonlib_win.AudioControl.queued_frames() == 4650u32
+        assert jonlib_win.AudioControl.pump_audio(100u64) == 100u64
+        assert jonlib_win.AudioControl.queued_frames() == 4750u32
+        let _ = jonlib_win.AudioControl.pull_test_frames(1000u64)
+        assert jonlib_win.AudioControl.pump_audio(700u64) == 700u64
+        assert jonlib_win.AudioControl.queued_frames() == 4450u32
+        let pcm = jonlib_win.AudioControl.pull_test_frames(4450u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            assert std.f32.is_finite(pcm[i])
+            let a = if pcm[i] < 0.0f32 { -pcm[i] } else { pcm[i] }
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+        assert jonlib_win.AudioControl.queued_frames() == 0u32
+        assert jonlib.unload_sound(sid)
+    }
+}
