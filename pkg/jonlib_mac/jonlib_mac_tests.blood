@@ -1432,7 +1432,8 @@ priv fn draw_m29_scene(
     }
     let fr = jonlib.Frustum3D.from_camera(cam, 256.0f32 / 192.0f32)
     let vis = Vec.filled(metas.len(), 0u8)
-    let _ = jonlib.cull_terrain_chunks(metas, fr, mut vis)
+    let vis_count = jonlib.cull_terrain_chunks(metas, fr, mut vis)
+    assert vis_count >= 1u32
 
     jonlib.begin_mode_3d(cam)
     jonlib.set_light_3d(jonlib.DirLight {
@@ -1527,7 +1528,7 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
     }
 
     let t2 = jonlib.Trail2D.new(18u64, 2.0f32, 1.0f32)
-    t2.set_taper(0.2f32, false)
+    t2.set_taper(0.2f32, true)
     for i in 0..16u64 {
         let fi = i.to_f32()
         let _ = t2.push(math.Vec2.new(16.0f32 + fi * 13.0f32, 22.0f32 + std.f32.sin(fi * 0.45f32) * 10.0f32), 8.0f32, jonlib.SKYBLUE)
@@ -1542,6 +1543,16 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
         draw_m29_scene(terrain, metas, t3, t2, beacon)
         jonlib_mac.Offscreen.snapshot_image()
     }
+    let non_bg = 0u64
+    let pi = 0u64
+    while pi + 3u64 < sw.pixels.len() {
+        let r = sw.pixels[pi]
+        let g = sw.pixels[pi + 1u64]
+        let b = sw.pixels[pi + 2u64]
+        if r != 18u8 || g != 28u8 || b != 46u8 { non_bg = non_bg + 1u64 }
+        pi = pi + 4u64
+    }
+    assert non_bg > 5000u64
     let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
     assert rep.mismatched <= 64u64
 }

@@ -2,7 +2,7 @@
 
 Four-axis adversarial audit performed at `f0f21eb` (**M29**) covering `terrain.blood`, `ik.blood`, `trails.blood`, and M28B native/web/CI changes (`05a3278`).
 
-**Totals:** `36` findings (`3` P0, `23` P1, `10` P2; `25` pure-Blood fixed in M30A, `11` native/web/CI pending M30B).
+**Totals:** `36/36` findings resolved (`3` P0, `23` P1, `10` P2; `25` pure-Blood fixed in M30A, `11` native/web/CI fixed in M30B).
 
 | ID | Sev | Area | Location | Summary | Status |
 |---|---|---|---|---|---|
@@ -31,14 +31,14 @@ Four-axis adversarial audit performed at `f0f21eb` (**M29**) covering `terrain.b
 | R05 | P1 | Tests | `pkg/jonlib/jonlib_tests.blood:5103-5135,5198-5228` | Trail property test never checks vertex/normal finiteness; misses `draw`, `sample_at`, `clear`, direct kernels, and wrapped `min_dist` | Fixed in M30A |
 | R06 | P2 | Trails | `pkg/jonlib/trails.blood:213-258,312-327,528-529,601-602` | Inverted 2D triangle winding and flipped `uv.y` in `Trail2D`, plus flipped `uv.y` in `RibbonTrail3D` | Fixed in M30A |
 | R07 | P2 | Trails | `pkg/jonlib/trails.blood:180-217,283-316` | Hardcoded initial `(0, 1)` twist on coincident leading vertical points and bowtie flip on 180° hairpins | Fixed in M30A |
-| W01 | P0 | CI | `.github/workflows/ci.yml:246-291` | Windows PowerShell lacks `$PSNativeCommandUseErrorActionPreference = $true` / `$LASTEXITCODE` checks, silently masking `blood test` failures | Pending M30B |
-| W02 | P1 | Web | `pkg/jonlib_web/web/bridge.mjs:2510,2554,2781-2809,3032,3313-3358` | Post-pass RT `texMap.set` breaks cross-RT sampling permanently when consumer RT precedes producer RT in `rt_descs` | Pending M30B |
-| W03 | P1 | Web | `pkg/jonlib_web/runtime_web.blood:914-923,1384-1439,2143-2218` | `draw_seq` saturates at `0xFFFF` and is not reset by `clear()`/`clear_gpu()`, reintroducing X04 draw-order bug | Pending M30B |
-| W04 | P1 | Vulkan | `jonlib_linux.c:1800-1801,4882`; `jonlib_android.c:1835-1836,4925` | `shader_draw_tex` and `vk_upload_tex_region` mutate `layout = SHADER_READ_ONLY_OPTIMAL` before `vk_end_once` succeeds | Pending M30B |
-| W05 | P1 | Vulkan | `jonlib_linux.c:4372-4482`; `window_linux.blood:84,175,331,1308` (+ Android) | Blood callers discard `begin_frame`/`shadow_begin` `0` returns, rendering uncleared ghost frames or shadow casters into main color | Pending M30B |
-| W06 | P1 | Metal | `jonlib_mac.m:2307,2321-2331,3587-3634,3698-3708` (+ iOS) | `encode_empty_clear` return ignored in `end_frame`/`rt_end`; MSAA `window_readback` leaves `currentCmdBuf` uncommitted on `renc == nil` | Pending M30B |
-| W07 | P1 | Bench | `examples/showcase/bench_engine.blood:433-486` | M29 benchmark #21 dead-store DCE risk on unread `rt_vs`/`rt_is`, boolean-only sinks in #19/#20, and missing warmups | Pending M30B |
-| W08 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:2733-2739,3247-3253` | `emit2dAndPfx`/`emit2dAndPfxGl` drop PostFX if `overlayMode === null`; unused `emit2dList`/`emit2d` dead functions | Pending M30B |
-| W09 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:650-655,730-735` | `createAudioStreamer` lacks `try/catch` around `new AudioWorkletNode(...)` and `fallbackFn(...)` | Pending M30B |
-| W10 | P2 | Web | `pkg/jonlib_web/runtime_web.blood:850-891`; `jonlib_web_tests.blood:299` | `retire_rt_slot` pushes `free_rt_slots` without existence/dedup guard; unmasked `flags >> 8u32` assertion | Pending M30B |
-| W11 | P2 | CI/Tests | `.github/workflows/ci.yml:56-79,162-185,256-282`; `jonlib_mac_tests.blood:1416-1547` | Missing `TerrainField.raycast`/`cull_terrain_chunks` in CI `--prove` gate; M29 Metal test disables `fade_alpha` and discards cull count | Pending M30B |
+| W01 | P0 | CI | `.github/workflows/ci.yml:246-291` | Windows PowerShell lacks `$PSNativeCommandUseErrorActionPreference = $true` / `$LASTEXITCODE` checks, silently masking `blood test` failures | Fixed in M30B |
+| W02 | P1 | Web | `pkg/jonlib_web/web/bridge.mjs:2510,2554,2781-2809,3032,3313-3358` | Post-pass RT `texMap.set` breaks cross-RT sampling permanently when consumer RT precedes producer RT in `rt_descs` | Fixed in M30B |
+| W03 | P1 | Web | `pkg/jonlib_web/runtime_web.blood:914-923,1384-1439,2143-2218` | `draw_seq` saturates at `0xFFFF` and is not reset by `clear()`/`clear_gpu()`, reintroducing X04 draw-order bug | Fixed in M30B |
+| W04 | P1 | Vulkan | `jonlib_linux.c:1800-1801,4882`; `jonlib_android.c:1835-1836,4925` | `shader_draw_tex` and `vk_upload_tex_region` mutate `layout = SHADER_READ_ONLY_OPTIMAL` before `vk_end_once` succeeds | Fixed in M30B |
+| W05 | P1 | Vulkan | `jonlib_linux.c:4372-4482`; `window_linux.blood:84,175,331,1308` (+ Android) | Blood callers discard `begin_frame`/`shadow_begin` `0` returns, rendering uncleared ghost frames or shadow casters into main color | Fixed in M30B |
+| W06 | P1 | Metal | `jonlib_mac.m:2307,2321-2331,3587-3634,3698-3708` (+ iOS) | `encode_empty_clear` return ignored in `end_frame`/`rt_end`; MSAA `window_readback` leaves `currentCmdBuf` uncommitted on `renc == nil` | Fixed in M30B |
+| W07 | P1 | Bench | `examples/showcase/bench_engine.blood:433-486` | M29 benchmark #21 dead-store DCE risk on unread `rt_vs`/`rt_is`, boolean-only sinks in #19/#20, and missing warmups | Fixed in M30B |
+| W08 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:2733-2739,3247-3253` | `emit2dAndPfx`/`emit2dAndPfxGl` drop PostFX if `overlayMode === null`; unused `emit2dList`/`emit2d` dead functions | Fixed in M30B |
+| W09 | P2 | Web | `pkg/jonlib_web/web/bridge.mjs:650-655,730-735` | `createAudioStreamer` lacks `try/catch` around `new AudioWorkletNode(...)` and `fallbackFn(...)` | Fixed in M30B |
+| W10 | P2 | Web | `pkg/jonlib_web/runtime_web.blood:850-891`; `jonlib_web_tests.blood:299` | `retire_rt_slot` pushes `free_rt_slots` without existence/dedup guard; unmasked `flags >> 8u32` assertion | Fixed in M30B |
+| W11 | P2 | CI/Tests | `.github/workflows/ci.yml:56-79,162-185,256-282`; `jonlib_mac_tests.blood:1416-1547` | Missing `TerrainField.raycast`/`cull_terrain_chunks` in CI `--prove` gate; M29 Metal test disables `fade_alpha` and discards cull count | Fixed in M30B |

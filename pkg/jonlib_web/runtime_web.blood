@@ -358,6 +358,7 @@ pub struct WebGpuRecorder {
     pub free_tex_slots: Vec<u32>
     pub pending_free_tex_slots: Vec<u32>
     pub draw_seq: u32
+    pub rt_pass_seq: u32
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -413,6 +414,7 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         free_tex_slots: [],
         pending_free_tex_slots: [],
         draw_seq: 0u32,
+        rt_pass_seq: 0u32,
     }
 }
 
@@ -449,6 +451,41 @@ pub fn WebGpuRecorder.active_rt_id(r: WebGpuRecorder) -> u32 {
     if r.target_stack.len() == 0u64 { return 0u32 }
     let rt = r.target_stack[r.target_stack.len() - 1u64]
     r.map_rt_slot(rt)
+}
+
+priv fn WebGpuRecorder.stamp_rt_pass(mut r: WebGpuRecorder, rt: jonlib.RenderTextureId) {
+    let rt_slot = r.map_rt_slot(rt)
+    if rt_slot == 0u32 { return }
+    if r.rt_pass_seq < 0x7FFFFFFFu32 {
+        r.rt_pass_seq = r.rt_pass_seq + 1u32
+    }
+    for i in 0..r.rt_descs.len() {
+        if r.rt_descs[i].rt_slot == rt_slot {
+            r.rt_descs[i].pad0 = r.rt_pass_seq
+            break
+        }
+    }
+}
+
+priv fn WebGpuRecorder.sync_draw_seq_after_clear(mut r: WebGpuRecorder) {
+    r.rt_pass_seq = 0u32
+    for d in mut r.rt_descs {
+        d.pad0 = 0u32
+    }
+    if r.d2_ex.len() == 0u64 && r.postfx_cmds.len() == 0u64 {
+        r.draw_seq = 0u32
+        return
+    }
+    let max_seq: u32 = 0u32
+    for i in 0..r.d2_ex.len() {
+        let s = r.d2_ex[i].flags >> 16u32
+        if s > max_seq { max_seq = s }
+    }
+    for i in 0..r.postfx_cmds.len() {
+        let s = r.postfx_cmds[i].flags >> 16u32
+        if s > max_seq { max_seq = s }
+    }
+    r.draw_seq = if max_seq < 0xFFFFu32 { max_seq + 1u32 } else { 0xFFFFu32 }
 }
 
 priv fn WebGpuRecorder.mark_3d_drawn(mut r: WebGpuRecorder, target_rt: u32) {
@@ -844,18 +881,24 @@ pub fn WebGpuRecorder.reset_frame(mut r: WebGpuRecorder) {
     r.blend_mode = .Alpha
     r.scissor = .None
     r.draw_seq = 0u32
+    r.rt_pass_seq = 0u32
+    for d in mut r.rt_descs {
+        d.pad0 = 0u32
+    }
     r.prune_unused_textures()
 }
 
 pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     if rt_slot == 0u32 { return }
     let retired_tex_slot: u32 = 0u32
+    let found = false
     let keep_rt: Vec<WebRtDesc> = []
     for i in 0..r.rt_descs.len() {
         if r.rt_descs[i].rt_slot != rt_slot {
             keep_rt.push(r.rt_descs[i])
         } else {
             retired_tex_slot = r.rt_descs[i].tex_slot
+            found = true
         }
     }
     r.rt_descs = keep_rt
@@ -886,7 +929,14 @@ pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
             r.recycle_tex_slot(retired_tex_slot)
         }
     }
-    r.free_rt_slots.push(rt_slot)
+    if found {
+        let already_free = for s in r.free_rt_slots {
+            if s == rt_slot { break true }
+        } else { false }
+        if !already_free {
+            r.free_rt_slots.push(rt_slot)
+        }
+    }
 }
 
 priv fn WebGpuRecorder.stage_instances(mut r: WebGpuRecorder, instances: [jonlib.Instance3D]) -> u32 {
@@ -1422,6 +1472,7 @@ priv fn WebGpuRecorder.clear_gpu(mut r: WebGpuRecorder, c: jonlib.Rgba) {
     r.postfx_cmds = keep_pfx
     r.compact_v2_after_clear()
     r.compact_v3_after_clear()
+    r.sync_draw_seq_after_clear()
     r.prune_unused_textures()
 }
 
@@ -1875,7 +1926,10 @@ pub layer jonlib_web.GpuPassCanvas(width: u32, height: u32): jonlib.Draw, jonlib
         Shared.with_mutex(state) { mut r =>
             r.flush_3d_gpu()
             r.flush_2d_gpu()
-            if r.render_targets.is_valid(rt) { r.target_stack.push(rt) }
+            if r.render_targets.is_valid(rt) {
+                r.target_stack.push(rt)
+                r.stamp_rt_pass(rt)
+            }
         }
     }
     fn end_texture_mode() {
@@ -2132,6 +2186,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 r.postfx_cmds = keep_pfx
                 r.compact_v2_after_clear()
                 r.compact_v3_after_clear()
+                r.sync_draw_seq_after_clear()
                 r.prune_unused_textures()
             } else {
                 r.v2.clear()
@@ -2143,6 +2198,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 r.d2_ex.clear()
                 r.d3_ex.clear()
                 r.postfx_cmds.clear()
+                r.sync_draw_seq_after_clear()
                 r.prune_unused_textures()
             }
         }
@@ -2493,7 +2549,10 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut r =>
             r.flush_3d()
             r.flush_2d()
-            if r.render_targets.is_valid(rt) { r.target_stack.push(rt) }
+            if r.render_targets.is_valid(rt) {
+                r.target_stack.push(rt)
+                r.stamp_rt_pass(rt)
+            }
         }
     }
     fn end_texture_mode() {

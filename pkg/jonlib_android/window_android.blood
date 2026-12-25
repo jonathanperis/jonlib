@@ -27,6 +27,7 @@ pub struct AndroidContext {
     pub clock: jonlib.FrameClock
     pub last_ns: u64
     pub clear_color: jonlib.Rgba
+    pub frame_failed: bool = false
 }
 
 priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
@@ -66,6 +67,7 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         clock: jonlib.FrameClock.new(60u32),
         last_ns: AndroidSys.now_ns(),
         clear_color: jonlib.BLACK,
+        frame_failed: false,
     }
 }
 
@@ -81,7 +83,7 @@ pub fn AndroidContext.new_offscreen(width: u32, height: u32) -> AndroidContext n
     let handle = AndroidSys.offscreen_create(width, height)
     let ctx = build_linux_context(handle, true, width, height)
     if handle != 0u64 {
-        let _ = AndroidSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
+        ctx.frame_failed = AndroidSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8) == 0
     }
     ctx
 }
@@ -172,7 +174,10 @@ pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: jonl
     ctx.shadow_active = true
     if ctx.vk_active {
         let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
-        let _ = AndroidSys.shadow_begin(ctx.handle, sz, env)
+        if AndroidSys.shadow_begin(ctx.handle, sz, env) == 0 {
+            ctx.shadow_active = false
+            ctx.shadow_cfg.enabled = false
+        }
     }
 }
 
@@ -328,12 +333,12 @@ pub fn AndroidContext.clear(mut ctx: AndroidContext, c: jonlib.Rgba) needs { And
     if ctx.vk_active {
         let _ = AndroidSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
     } else {
-        let _ = AndroidSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_failed = AndroidSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0
     }
 }
 
 pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
-    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.batch3d.is_empty() { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -416,7 +421,7 @@ pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
 
 pub fn AndroidContext.flush(mut ctx: AndroidContext) needs { AndroidSys } {
     ctx.flush_3d()
-    if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.batch.is_empty() { return }
     ctx.v2_scratch.clear()
     for i in 0..ctx.batch.vertices.len() {
         let v = ctx.batch.vertices[i]
@@ -762,7 +767,7 @@ pub fn AndroidContext.snapshot_image(mut ctx: AndroidContext) -> image.Image nee
     ctx.flush()
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
-    if ctx.handle != 0u64 && ctx.vk_active {
+    if ctx.handle != 0u64 && ctx.vk_active && !ctx.frame_failed {
         let _ = AndroidSys.offscreen_readback(ctx.handle, mut pixels)
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
@@ -1057,6 +1062,7 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
     }
     fn present() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.frame_failed { return }
             ctx.flush()
             let _ = AndroidSys.end_frame(ctx.handle)
         }
@@ -1305,11 +1311,12 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
             ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
             ctx.batch.clear()
             ctx.batch3d.clear()
-            let _ = AndroidSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a)
+            ctx.frame_failed = AndroidSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a) == 0
         }
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            if ctx.frame_failed { return }
             ctx.flush()
             let _ = AndroidSys.end_frame(ctx.handle)
         }

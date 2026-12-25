@@ -1832,8 +1832,9 @@ static int vk_upload_tex_region(
     } else {
         vk_transition_image(cb, slot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
+    if (!vk_end_once(win, cb)) return 0;
     slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return vk_end_once(win, cb);
+    return 1;
 }
 
 static VkShaderModule vk_compile_glsl(JonlibAndroidWindow *win, shaderc_compiler_t comp, const char *src, shaderc_shader_kind kind) {
@@ -4495,6 +4496,8 @@ int32_t jonlib_android_shadow_begin(
         if (!vk_create_image(win, map_size, map_size, VK_FORMAT_D32_SFLOAT,
                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                 VK_IMAGE_ASPECT_DEPTH_BIT, &win->vk_shadow_img, &win->vk_shadow_mem, &win->vk_shadow_view)) {
+            win->vk_shadow_size = 0u;
+            win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
             return 0;
         }
         VkFramebufferCreateInfo fbci = {
@@ -4920,9 +4923,10 @@ int32_t jonlib_android_shader_draw_tex(
 
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
+    int ts_transitioned = 0;
     if (ts_slot != NULL && ts_slot->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         vk_transition_image(cb, ts_slot->image, ts_slot->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ts_transitioned = 1;
     }
     int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
     if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -4953,6 +4957,9 @@ int32_t jonlib_android_shader_draw_tex(
     vkCmdDraw(cb, 3u, 1u, 0u, 0u);
     vkCmdEndRenderPass(cb);
     if (!vk_end_once(win, cb)) return 0;
+    if (ts_transitioned && ts_slot != NULL) {
+        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
     return 1;

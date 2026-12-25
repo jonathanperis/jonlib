@@ -2303,13 +2303,19 @@ int32_t jonlib_mac_rt_end(uint64_t handle) {
     if (ctx->rtDepth <= 0) return 0;
     // Flush an empty clear if the RT was opened and cleared without emitting geometry.
     if (active_pending_clear(ctx)) {
+        BOOL okClear = NO;
         @autoreleasepool {
-            encode_empty_clear(ctx);
+            okClear = encode_empty_clear(ctx);
+        }
+        if (!okClear) {
+            ctx->rtDepth -= 1;
+            return 0;
         }
     }
     int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
     if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive &&
         ctx->rtSlots[rti].msaaSamples > 1u && ctx->rtSlots[rti].msaaColorTex != nil) {
+        BOOL okResolve = YES;
         @autoreleasepool {
             JonlibRtSlot *rt = &ctx->rtSlots[rti];
             id<MTLTexture> resolveTex = ((size_t)rt->tex_slot < ctx->texLen &&
@@ -2321,14 +2327,26 @@ int32_t jonlib_mac_rt_end(uint64_t handle) {
                 if (ctx->currentCmdBuf == nil) {
                     ctx->currentCmdBuf = [ctx->queue commandBuffer];
                 }
-                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                rp.colorAttachments[0].texture = rt->msaaColorTex;
-                rp.colorAttachments[0].resolveTexture = resolveTex;
-                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-                rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
-                id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
-                [enc endEncoding];
+                if (ctx->currentCmdBuf == nil) {
+                    okResolve = NO;
+                } else {
+                    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                    rp.colorAttachments[0].texture = rt->msaaColorTex;
+                    rp.colorAttachments[0].resolveTexture = resolveTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                    id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+                    if (enc == nil) {
+                        okResolve = NO;
+                    } else {
+                        [enc endEncoding];
+                    }
+                }
             }
+        }
+        if (!okResolve) {
+            ctx->rtDepth -= 1;
+            return 0;
         }
     }
     ctx->rtDepth -= 1;
@@ -3583,13 +3601,14 @@ int32_t jonlib_mac_end_frame(uint64_t handle) {
     (void)jonlib_mac_flush_2d(handle);
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        BOOL clearOk = YES;
         if (ctx->pendingClear || !ctx->hasSubmitted) {
-            encode_empty_clear(ctx);
+            clearOk = encode_empty_clear(ctx);
         }
         if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
-        int32_t ok = 1;
+        int32_t ok = clearOk ? 1 : 0;
         if (ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
@@ -3703,7 +3722,13 @@ int32_t jonlib_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
             rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
             rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
             id<MTLRenderCommandEncoder> renc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
-            if (renc == nil) return 0;
+            if (renc == nil) {
+                id<MTLCommandBuffer> stale = ctx->currentCmdBuf;
+                ctx->currentCmdBuf = nil;
+                [stale commit];
+                [stale waitUntilCompleted];
+                return 0;
+            }
             [renc endEncoding];
         }
         if (ctx->currentCmdBuf != nil) {

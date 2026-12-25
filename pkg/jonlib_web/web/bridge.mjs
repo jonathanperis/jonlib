@@ -651,7 +651,9 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
     if (fellBack || disposed) return;
     if (activeCtxRef && activeCtxRef.state === "closed") return;
     fellBack = true;
-    fallbackFn(Math.round(rateHint || activeFallbackRate || 48000));
+    try {
+      fallbackFn(Math.round(rateHint || activeFallbackRate || 48000));
+    } catch {}
   }
 
   function pushChunk(sampleRate) {
@@ -730,11 +732,19 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
             return false;
           }
           if (myEpoch !== epoch || disposed || ctx.state === "closed") return false;
-          const created = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
-            numberOfInputs: 0,
-            numberOfOutputs: 1,
-            outputChannelCount: [2],
-          });
+          let created = null;
+          try {
+            created = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
+              numberOfInputs: 0,
+              numberOfOutputs: 1,
+              outputChannelCount: [2],
+            });
+          } catch {
+            if (myEpoch === epoch && !disposed && ctx.state !== "closed") {
+              triggerFallback(ctx.sampleRate || sampleRate);
+            }
+            return false;
+          }
           if (myEpoch !== epoch || disposed || ctx.state === "closed") {
             try { created.port.postMessage({ type: "stop" }); } catch {}
             try { created.disconnect(); } catch {}
@@ -2219,7 +2229,7 @@ function readM15RtDescs(memory, ptr, count) {
   const out = [];
   for (let i = 0; i < count; i++) {
     const b = i * 8;
-    out.push({ rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3], clearRgba: u[b + 4], samples: u[b + 5] });
+    out.push({ rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3], clearRgba: u[b + 4], samples: u[b + 5], passOrder: u[b + 6] });
   }
   return out;
 }
@@ -2624,36 +2634,6 @@ async function createM15WebGpuBackend(canvas, width, height) {
         sp.end();
       }
 
-      const emit2dList = (pass, pipes, rtSlot, vpW, vpH, overlayMode) => {
-        const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
-        pass.setVertexBuffer(0, vb2);
-        pass.setIndexBuffer(ib2, "uint32");
-        const vpOff = rtSlot * M15_VP_STRIDE;
-        for (const item of d2x) {
-          if (((item.flags >>> 8) & 255) !== rtSlot) continue;
-          if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i2Count)) continue;
-          const isOverlay = (item.flags & 1) !== 0;
-          if (overlayMode !== null && isOverlay !== overlayMode) continue;
-          const blendIdx = (item.flags >>> 3) & 3;
-          if ((item.flags & 32) !== 0) {
-            const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
-            if (sc.w <= 0 || sc.h <= 0) continue;
-            pass.setScissorRect(sc.x, sc.y, sc.w, sc.h);
-          } else {
-            pass.setScissorRect(0, 0, vpW, vpH);
-          }
-          const safeSlot = (selfTex !== 0 && item.texSlot === selfTex) ? 0 : item.texSlot;
-          const ent = texMap.get(safeSlot) || whiteEnt;
-          const lin = (item.flags & 2) !== 0;
-          const rep = (item.flags & 4) !== 0;
-          const bg = rep ? (lin ? ent.bg2LinRep : ent.bg2NearRep) : (lin ? ent.bg2Lin : ent.bg2Near);
-          pass.setPipeline(pipes.p2[blendIdx]);
-          pass.setBindGroup(0, bg, [vpOff]);
-          pass.drawIndexed(item.indexCount, 1, item.firstIndex, 0, 0);
-        }
-        pass.setScissorRect(0, 0, vpW, vpH);
-      };
-
       const emit3dList = (pass, pipes, rtSlot, drawSky) => {
         const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
         pass.setVertexBuffer(0, vb3);
@@ -2735,7 +2715,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
           }
           while (pi < pfxs.length) {
             const pf = pfxs[pi];
-            if (pf.targetRt === rtSlot && (((pf.flags & 1) !== 0) === overlayMode)) break;
+            if (pf.targetRt === rtSlot && (overlayMode === null || ((pf.flags & 1) !== 0) === overlayMode)) break;
             pi += 1;
           }
           if (di >= d2x.length && pi >= pfxs.length) break;
@@ -2777,9 +2757,10 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes (pre-3D -> depth-attached 3D -> overlay); register texMap after each pass.
+      // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` so producers always populate texMap before consumers (W02).
       const rtPipes = getPipesForFormat("rgba8unorm");
-      for (const rt of rtds) {
+      const orderedRts = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      for (const rt of orderedRts) {
         const entry = rtMap.get(rt.rtSlot);
         if (!entry) continue;
         const rp2 = enc.beginRenderPass({
@@ -3108,44 +3089,6 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
 
-      const emit2d = (rtSlot, vpW, vpH, flipY, overlayMode) => {
-        const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
-        gl.disable(gl.DEPTH_TEST);
-        gl.enable(gl.BLEND);
-        gl.useProgram(prog2);
-        gl.uniform2f(locs.p2Vp, vpW, vpH);
-        gl.uniform1f(locs.p2Flip, flipY);
-        gl.uniform1i(locs.p2Tex, 0);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindVertexArray(vao2);
-        for (const item of d2x) {
-          if (((item.flags >>> 8) & 255) !== rtSlot) continue;
-          if (item.indexCount === 0 || !inRange(item.firstIndex, item.indexCount, d.i2Count)) continue;
-          const isOverlay = (item.flags & 1) !== 0;
-          if (overlayMode !== null && isOverlay !== overlayMode) continue;
-          setGlBlend((item.flags >>> 3) & 3);
-          if ((item.flags & 32) !== 0) {
-            const sc = clampScissor(item.scX, item.scY, item.scW, item.scH, vpW, vpH);
-            if (sc.w <= 0 || sc.h <= 0) continue;
-            gl.enable(gl.SCISSOR_TEST);
-            gl.scissor(sc.x, flipY < 0 ? sc.y : (vpH - sc.y - sc.h), sc.w, sc.h);
-          } else {
-            gl.disable(gl.SCISSOR_TEST);
-          }
-          const safeSlot = (selfTex !== 0 && item.texSlot === selfTex) ? 0 : item.texSlot;
-          const t = texMap.get(safeSlot) || whiteTex;
-          const f = (item.flags & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
-          const wm = (item.flags & 4) !== 0 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
-          gl.bindTexture(gl.TEXTURE_2D, t);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wm);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wm);
-          gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
-        }
-        gl.disable(gl.SCISSOR_TEST);
-      };
-
       const emit3d = (rtSlot, flipY, drawSky) => {
         const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
         gl.enable(gl.DEPTH_TEST);
@@ -3249,7 +3192,7 @@ function createM15WebGl2Backend(canvas, width, height) {
           }
           while (pi < pfxs.length) {
             const pf = pfxs[pi];
-            if (pf.targetRt === rtSlot && (((pf.flags & 1) !== 0) === overlayMode)) break;
+            if (pf.targetRt === rtSlot && (overlayMode === null || ((pf.flags & 1) !== 0) === overlayMode)) break;
             pi += 1;
           }
           if (di >= d2x.length && pi >= pfxs.length) break;
@@ -3338,8 +3281,9 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       }
 
-      // 2b. Offscreen GPU RenderTexture2D FBO passes (flipped Y so row 0 = screen y=0).
-      for (const rt of rtds) {
+      // 2b. Offscreen GPU RenderTexture2D FBO passes ordered by `passOrder` (flipped Y so row 0 = screen y=0).
+      const orderedRtsGl = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      for (const rt of orderedRtsGl) {
         if (!seenRtSlots.has(rt.rtSlot)) continue;
         const cached = rtCache.get(rt.rtSlot);
         if (!cached) continue;

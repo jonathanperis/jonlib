@@ -76,6 +76,7 @@ jobs:
             jonlib.step_flock_2d \
             jonlib.physics2d_solve_joints \
             jonlib.terrain_build_grid_into \
+            jonlib.cull_terrain_chunks \
             jonlib.solve_fabrik_3d \
             jonlib.trail2d_build_mesh_into \
             jonlib.ribbon3d_build_mesh_into; do
@@ -186,6 +187,7 @@ jobs:
             jonlib.step_flock_2d \
             jonlib.physics2d_solve_joints \
             jonlib.terrain_build_grid_into \
+            jonlib.cull_terrain_chunks \
             jonlib.solve_fabrik_3d \
             jonlib.trail2d_build_mesh_into \
             jonlib.ribbon3d_build_mesh_into; do
@@ -247,12 +249,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw "blood pkg fetch failed ($LASTEXITCODE)" }
           blood check
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed ($LASTEXITCODE)" }
           blood lint pkg/ examples/
+          if ($LASTEXITCODE -ne 0) { throw "blood lint failed ($LASTEXITCODE)" }
           blood test
+          if ($LASTEXITCODE -ne 0) { throw "blood test failed ($LASTEXITCODE)" }
           blood run hello_frame.main
+          if ($LASTEXITCODE -ne 0) { throw "blood run hello_frame.main failed ($LASTEXITCODE)" }
           blood test --seeds 0:64 -k property:
+          if ($LASTEXITCODE -ne 0) { throw "blood test properties failed ($LASTEXITCODE)" }
           $kernels = @(
             'jonlib.Bvh3D.raycast',
             'jonlib.ParticleEmitter2D.update',
@@ -276,6 +285,7 @@ jobs:
             'jonlib.step_flock_2d',
             'jonlib.physics2d_solve_joints',
             'jonlib.terrain_build_grid_into',
+            'jonlib.cull_terrain_chunks',
             'jonlib.solve_fabrik_3d',
             'jonlib.trail2d_build_mesh_into',
             'jonlib.ribbon3d_build_mesh_into'
