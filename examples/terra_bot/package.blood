@@ -1,0 +1,14 @@
+Package {
+    name: "terra_bot"
+    version: "0.1.0"
+    entry: "terra_bot.main"
+    deps: [
+        Dep { name: "jonlib" },
+        Dep { name: "terra_core" },
+        Dep { name: "jonlib_mac", caps: [.Fs], allow_ffi: true },
+        Dep { name: "jonlib_linux", allow_ffi: true },
+        Dep { name: "jonlib_win", allow_ffi: true },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+}

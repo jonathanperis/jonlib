@@ -53,6 +53,8 @@ jobs:
           ASAN_OPTIONS="verify_asan_link_order=0" LD_PRELOAD="${LVP_SO}" LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_android/
           ASAN_OPTIONS="verify_asan_link_order=0" LD_PRELOAD="${LVP_SO}" LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan examples/nebula_drift/
           blood test --asan examples/nebula_core/ -k 'deterministic'
+          ASAN_OPTIONS="verify_asan_link_order=0" LD_PRELOAD="${LVP_SO}" LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan examples/terra_bot/
+          blood test --asan examples/terra_core/ -k 'M31'
           for fn in \
             jonlib.Bvh3D.raycast \
             jonlib.ParticleEmitter2D.update \
@@ -164,6 +166,8 @@ jobs:
           blood test --asan examples/showcase/
           blood test --asan examples/nebula_drift/
           blood test --asan examples/nebula_core/ -k 'deterministic'
+          blood test --asan examples/terra_bot/
+          blood test --asan examples/terra_core/ -k 'M31'
           for fn in \
             jonlib.Bvh3D.raycast \
             jonlib.ParticleEmitter2D.update \
@@ -202,6 +206,7 @@ jobs:
           blood build star_runner.main --dev
           blood build showcase.main --dev
           blood build nebula_drift.main --dev
+          blood build terra_bot.main --dev
 
       - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib
         run: |

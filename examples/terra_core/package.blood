@@ -1,0 +1,11 @@
+Package {
+    name: "terra_core"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "jonlib" },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "materials", source: .Blood },
+    ]
+}
