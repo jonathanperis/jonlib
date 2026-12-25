@@ -766,6 +766,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       const unionBox = (a: ReturnType<typeof shapeAabb>, b: ReturnType<typeof shapeAabb>) => ({
         x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1),
       });
+      const padBox = (b: ReturnType<typeof shapeAabb>, p: number) => ({
+        x0: b.x0 - p, y0: b.y0 - p, x1: b.x1 + p, y1: b.y1 + p,
+      });
       const leafBoxes = shapes.map(shapeAabb);
       const bvhL = unionBox(leafBoxes[0], leafBoxes[2]);
       const bvhR = unionBox(leafBoxes[1], leafBoxes[3]);
@@ -877,27 +880,69 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         const baseDx = (aim.x - origin.x) / dlen;
         const baseDy = (aim.y - origin.y) / dlen;
 
-        // BVH node traversal count
+        // Trace ray / swept hull / slide mover first so highlights and BVH pruning reflect actual hits
+        const traceOnce = (ox: number, oy: number, dx: number, dy: number, maxT: number): Hit | null => {
+          let best: Hit | null = null;
+          shapes.forEach((s, idx) => {
+            const h = hitShape(ox, oy, dx, dy, s, idx, best ? best.t : maxT, pad);
+            if (h) best = h;
+          });
+          return best;
+        };
+
+        const segments: { rx: number; ry: number; ex: number; ey: number; bounce: number; hit: Hit | null }[] = [];
+        const hitShapes = new Set<number>();
+        let rx = origin.x, ry = origin.y, dx = baseDx, dy = baseDy;
+        let firstHit: Hit | null = null;
+        const maxBounces = modeIdx === 0 ? 3 : 2;
+        for (let b = 0; b < maxBounces; b++) {
+          const h = traceOnce(rx, ry, dx, dy, 520);
+          if (b === 0) firstHit = h;
+          const ex = h ? h.x : rx + dx * 520;
+          const ey = h ? h.y : ry + dy * 520;
+          segments.push({ rx, ry, ex, ey, bounce: b, hit: h });
+          if (!h) break;
+          hitShapes.add(h.shapeIdx);
+          rx = h.x + h.nx * 1.2;
+          ry = h.y + h.ny * 1.2;
+          if (modeIdx === 2) {
+            // Slide along tangent
+            const dot = dx * h.nx + dy * h.ny;
+            dx -= dot * h.nx; dy -= dot * h.ny;
+            const l = Math.hypot(dx, dy);
+            if (l < 1e-4) break;
+            dx /= l; dy /= l;
+          } else {
+            // Reflect
+            const dot = dx * h.nx + dy * h.ny;
+            dx -= 2 * dot * h.nx; dy -= 2 * dot * h.ny;
+          }
+        }
+
+        // BVH node traversal count clipped to the primary hit distance
+        const primaryMaxT = (firstHit ? firstHit.t : 520) + 1e-3;
         let visited = 1;
-        const hitL = rayAabb(origin.x, origin.y, baseDx, baseDy, bvhL, 620);
-        const hitR = rayAabb(origin.x, origin.y, baseDx, baseDy, bvhR, 620);
+        const hitL = rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(bvhL, pad), primaryMaxT);
+        const hitR = rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(bvhR, pad), primaryMaxT);
         if (hitL) visited += 1;
         if (hitR) visited += 1;
         drawBox(bvhRoot, '#2d2d2a', [4, 4]);
         drawBox(bvhL, hitL ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitL ? 'rgba(220,31,58,0.045)' : undefined);
         drawBox(bvhR, hitR ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitR ? 'rgba(220,31,58,0.045)' : undefined);
 
-        // Shapes
+        // Shapes (only highlight white on actual narrowphase hit across primary/bounce/slide segments)
         shapes.forEach((s, si) => {
           const lb = leafBoxes[si];
-          const near = rayAabb(origin.x, origin.y, baseDx, baseDy, lb, 620);
-          if (near) visited += 1;
-          drawBox(lb, near ? 'rgba(242,54,82,0.3)' : '#22221f', [2, 3]);
+          const branchHit = (si === 0 || si === 2) ? hitL : hitR;
+          const tested = branchHit && rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(lb, pad), primaryMaxT);
+          if (tested) visited += 1;
+          const isHit = hitShapes.has(si);
+          drawBox(lb, (tested || isHit) ? 'rgba(242,54,82,0.34)' : '#22221f', [2, 3]);
           ctx.save();
           ctx.translate(s.cx, s.cy);
-          ctx.fillStyle = '#151513';
-          ctx.strokeStyle = near ? '#f4f3ef' : '#706e68';
-          ctx.lineWidth = near ? 1.6 : 1.2;
+          ctx.fillStyle = isHit ? '#1d1d1a' : '#151513';
+          ctx.strokeStyle = isHit ? '#f4f3ef' : '#706e68';
+          ctx.lineWidth = isHit ? 1.8 : 1.2;
           if (s.kind === 'circle') {
             ctx.beginPath(); ctx.arc(0, 0, s.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           } else if (s.kind === 'obb') {
@@ -911,39 +956,22 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             ctx.fill(); ctx.stroke();
           }
           ctx.restore();
-          ctx.fillStyle = near ? '#d8d6d0' : '#6e6c66';
+          ctx.fillStyle = isHit ? '#f4f3ef' : '#6e6c66';
           ctx.font = '500 9px "IBM Plex Mono", monospace';
           ctx.textAlign = 'center';
           ctx.fillText(s.surf, s.cx, s.cy + 3);
         });
 
-        // Trace ray / swept hull / slide mover
-        const traceOnce = (ox: number, oy: number, dx: number, dy: number, maxT: number): Hit | null => {
-          let best: Hit | null = null;
-          shapes.forEach((s, idx) => {
-            const h = hitShape(ox, oy, dx, dy, s, idx, best ? best.t : maxT, pad);
-            if (h) best = h;
-          });
-          return best;
-        };
-
-        let rx = origin.x, ry = origin.y, dx = baseDx, dy = baseDy;
-        let firstHit: Hit | null = null;
-        const maxBounces = modeIdx === 0 ? 3 : 2;
-        for (let b = 0; b < maxBounces; b++) {
-          const h = traceOnce(rx, ry, dx, dy, 520);
-          if (b === 0) firstHit = h;
-          const ex = h ? h.x : rx + dx * 520;
-          const ey = h ? h.y : ry + dy * 520;
+        // Draw recorded ray segments, contact rings, and surface normals
+        for (const seg of segments) {
           ctx.save();
-          ctx.strokeStyle = b === 0 ? '#f23652' : `rgba(242,54,82,${Math.max(0.35, 0.85 - b * 0.25)})`;
-          ctx.lineWidth = b === 0 ? 2.1 : 1.5;
-          if (b >= 2) ctx.setLineDash([5, 4]);
-          ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(ex, ey); ctx.stroke();
+          ctx.strokeStyle = seg.bounce === 0 ? '#f23652' : `rgba(242,54,82,${Math.max(0.35, 0.85 - seg.bounce * 0.25)})`;
+          ctx.lineWidth = seg.bounce === 0 ? 2.1 : 1.5;
+          if (seg.bounce >= 2) ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(seg.rx, seg.ry); ctx.lineTo(seg.ex, seg.ey); ctx.stroke();
           ctx.restore();
-          if (!h) break;
-
-          // Contact ring & surface normal
+          const h = seg.hit;
+          if (!h) continue;
           ctx.save();
           ctx.strokeStyle = '#7ee787';
           ctx.lineWidth = 1.5;
@@ -959,21 +987,6 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             ctx.beginPath(); ctx.arc(h.x, h.y, pad, 0, Math.PI * 2); ctx.stroke();
           }
           ctx.restore();
-
-          rx = h.x + h.nx * 1.2;
-          ry = h.y + h.ny * 1.2;
-          if (modeIdx === 2) {
-            // Slide along tangent
-            const dot = dx * h.nx + dy * h.ny;
-            dx -= dot * h.nx; dy -= dot * h.ny;
-            const l = Math.hypot(dx, dy);
-            if (l < 1e-4) break;
-            dx /= l; dy /= l;
-          } else {
-            // Reflect
-            const dot = dx * h.nx + dy * h.ny;
-            dx -= 2 * dot * h.nx; dy -= 2 * dot * h.ny;
-          }
         }
 
         // Origin marker
