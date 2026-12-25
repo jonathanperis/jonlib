@@ -1,13 +1,13 @@
 ---
 title: Verification & Benchmarks
-description: Canonical M50 verification snapshot — 52/52 loop-proved kernels, 203 tests, 55 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical M51 (v0.1.0-alpha1) verification snapshot — 52/52 loop-proved kernels, 203 tests, 55 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-25` (M50)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page is the canonical reference kept in sync with `docs/BENCHMARKS.md` and `.github/workflows/ci.yml`.
+Measured on **`2026-12-25` (M51 / `v0.1.0-alpha1`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page is the canonical reference kept in sync with `docs/BENCHMARKS.md` and `.github/workflows/ci.yml`.
 
-## Verification Summary (M50)
+## Verification Summary (M51 · `v0.1.0-alpha1`)
 
 | Gate | Result |
 |---|---|
@@ -18,8 +18,8 @@ Measured on **`2026-12-25` (M50)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood
 | macOS ASan suites | **`8/8` passed** (`fletch_mac` `25`, `fletch_ios` `6`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
 | Bare C23 / ObjC-ARC `-Wall -Wextra -Werror` | `7/7` syntax/object checks clean (incl. `iphoneos` & `iphonesimulator`) |
 | Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
-| Wasm32 `--release --opt z` | `fletch_web` `197,778 B`, `nebula_drift_web` `177,418 B`, `terra_bot_web` `398,171 B` — all **`0` imports**, `stable30=ok` |
-| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, M15, Nebula, Terra, AudioWorklet) |
+| Wasm32 `--release --opt z` | `fletch_web` `197,778 B`, `nebula_drift_web` `177,418 B`, `terra_bot_web` `398,222 B` — all **`0` imports**, `stable30=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, M15, Nebula `527`/`504`, Terra `583`/`608`, AudioWorklet `4096`) |
 
 ## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed, M20B)
 
@@ -29,7 +29,7 @@ Measured on **`2026-12-25` (M50)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood
 | 100,000 | 400,000 | 0.299 ms | 4.664 ms | 4.048 ms | 247 | 7.64 ms (131 fps) |
 | 250,000 | 1,000,000 | 0.832 ms | **10.702 ms** | **9.933 ms** | **100** | 16.86 ms (59 fps) |
 
-## Pure-Blood Engine Subsystems (`FLETCH_BENCH_ENGINE=1`, M44A–M50 — 40 measured workloads across 36 sections)
+## Pure-Blood Engine Subsystems (`FLETCH_BENCH_ENGINE=1`, M44A–M51 — 40 measured workloads across 36 sections)
 
 All timed loops are warmed and include printed checksum sinks so LLVM cannot dead-code-eliminate work. The `Time` column reports the headline accelerated/primary phase; sub-phase timings (`hull500`, `mover`) appear in `Note`.
 
@@ -74,7 +74,7 @@ All timed loops are warmed and include printed checksum sinks so LLVM cannot dea
 | `Cloth3D` (XPBD + mesh) | 16×16 (`256` p, `1,378` c) × 100 | **47.925 ms** | `0.479 ms`/frame |
 | `CollisionWorld3D` (mixed traces) | 256 rotated static + 32 dynamic (2k distinct rays, 500 distinct GJK-cast hulls, 200 movers) | **1.971 ms** | **11.10× speedup** (`655/655` parity, `hull500=3.043 ms` — **`58×` faster**, `7.60 µs`/mover) |
 | `CollisionWorld2D` (mixed traces) | 256 static (incl. `Chain2D`/`TileGrid2D`) + 32 dyn (2k distinct rays, 500 distinct CA hulls, 500 movers) | **1.201 ms** | **28.02× speedup** (`902/902` parity, `hull500=0.615 ms`, `1.42 µs`/mover) |
-| `world_synergy_3d_64x100` (M50 unified world) | 64 mixed dynamic bodies + 4 joints + mover + 3D particles × 100 (20-step warmup) | **28.818 ms** | **`0.288 ms`/frame** (`body_c=40`, `world_c=10,057`, `sink=1,008`) |
+| `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints + mover + 3D particles + cloth + decals × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms`/frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`) |
 
 ## All 52 Statically Proved Kernels (`0 checked`)
 

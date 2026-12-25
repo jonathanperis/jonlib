@@ -1,9 +1,9 @@
 Package {
     name: "fletch_ios"
-    version: "0.1.0"
+    version: "0.1.0-alpha1"
     entry: "fletch_ios.root"
     caps: []
-    test_caps: [.Stdio]
+    test_caps: []
     deps: [
         Dep { name: "fletch" },
         Dep { name: "math", source: .Blood },
@@ -15,7 +15,7 @@ Package {
         macos: Link {
             c_sources: ["ios/fletch_ios.m"]
             include_dirs: ["ios"]
-            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "Metal", "Foundation", "QuartzCore", "AudioToolbox", "GameController"]
         }
     }

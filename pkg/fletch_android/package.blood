@@ -1,9 +1,9 @@
 Package {
     name: "fletch_android"
-    version: "0.1.0"
+    version: "0.1.0-alpha1"
     entry: "fletch_android.root"
     caps: []
-    test_caps: [.Stdio]
+    test_caps: []
     deps: [
         Dep { name: "fletch" },
         Dep { name: "math", source: .Blood },
@@ -15,7 +15,7 @@ Package {
         linux: Link {
             c_sources: ["android/fletch_android.c"]
             include_dirs: ["android"]
-            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
             libs: [
                 "m",
                 "optional=vulkan",

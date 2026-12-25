@@ -183,6 +183,42 @@ pub fn NavMesh3D.set_poly_area(mut nav: NavMesh3D, poly_idx: u32, area: u8) -> b
     true
 }
 
+/// Translates all vertices, polygon bounds/centers, and mesh bounds by `offset` (overflow-safe).
+pub fn NavMesh3D.translate(mut nav: NavMesh3D, offset: math.Vec3) -> bool {
+    if !offset.is_finite() { return false }
+    if offset.x == 0.0f32 && offset.y == 0.0f32 && offset.z == 0.0f32 { return true }
+    let v_len = nav.vertices.len()
+    for i in 0..v_len {
+        let nv = nav.vertices[i].add(offset)
+        if !nv.is_finite() { return false }
+    }
+    for i in 0..v_len {
+        nav.vertices[i] = nav.vertices[i].add(offset)
+    }
+    let _ = nav3d_compute_poly_bounds(nav.vertices, mut nav.polys)
+    let p_len = nav.polys.len()
+    if p_len == 0u64 {
+        nav.bounds_min = math.Vec3.ZERO
+        nav.bounds_max = math.Vec3.ZERO
+    } else {
+        let mn = nav.polys[0u64].aabb_min
+        let mx = nav.polys[0u64].aabb_max
+        for i in 1..p_len {
+            let pmn = nav.polys[i].aabb_min
+            let pmx = nav.polys[i].aabb_max
+            if pmn.x < mn.x { mn.x = pmn.x }
+            if pmn.y < mn.y { mn.y = pmn.y }
+            if pmn.z < mn.z { mn.z = pmn.z }
+            if pmx.x > mx.x { mx.x = pmx.x }
+            if pmx.y > mx.y { mx.y = pmx.y }
+            if pmx.z > mx.z { mx.z = pmx.z }
+        }
+        nav.bounds_min = mn
+        nav.bounds_max = mx
+    }
+    true
+}
+
 /// Computes polygon centers and tight AABBs in place (`100.0%` loop-proved kernel, `0 checked`).
 pub fn nav3d_compute_poly_bounds(vertices: [math.Vec3], mut polys: [NavPoly3D]) -> u64 {
     let v_len = vertices.len()

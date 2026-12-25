@@ -1,6 +1,6 @@
 Package {
     name: "fletch_web"
-    version: "0.1.0"
+    version: "0.1.0-alpha1"
     entry: "fletch_web.root"
     caps: []
     test_caps: []

@@ -5,7 +5,27 @@ section: Platform & Proof
 order: 7
 ---
 
-All OS, GPU, and audio FFI lives strictly in thin backend packages. `pkg/fletch` and `pkg/fletch_web` stay `caps: []`. Every native C/Obj-C shim compiles clean under `-std=c23 -Wall -Wextra -Werror` and runs under ASan where supported.
+All OS, GPU, and audio FFI lives strictly in thin backend packages. Every one of the 7 packages declares `version: "0.1.0-alpha1"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency. Native C/Obj-C shims build cleanly across desktop/mobile targets (with `-Wall -Wextra`, dropping `-Werror` from shipped `package.blood` manifests for consumer compiler-version tolerance) and run under ASan where supported.
+
+## Adding a Backend (`v0.1.0-alpha1`)
+
+```sh
+# macOS (Metal + CoreAudio)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_mac --allow-ffi
+# Linux (Vulkan 1.0 + shaderc + Wayland/X11 + Pulse/ALSA)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_linux --allow-ffi
+# Windows (D3D11 + WASAPI + XInput)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_win --allow-ffi
+# iOS (staticlib linked by Xcode host)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_ios --allow-ffi
+# Android (NDK Vulkan host)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_android --allow-ffi
+# Wasm32 (zero JS host imports; no --allow-ffi needed)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch_web
+```
+
+- **iOS & Android host linking:** `pkg/fletch_ios` emits a staticlib (`--emit staticlib --emit-header`); compile and link `ios/fletch_ios.m` inside your Xcode project against `Metal`, `UIKit`, `QuartzCore`, `GameController`, `AudioToolbox`, and `Foundation`. Likewise, compile `android/fletch_android.c` in your Android NDK Gradle/CMake build (`aarch64-linux-android28+`) with Vulkan and `shaderc`.
+- **Wasm32 JS runtime:** Vendor `pkg/fletch_web/web/bridge.mjs` and `pkg/fletch_web/web/audio_worklet.js` alongside your `.wasm` artifact. (Splitting the M15 demo export out of `pkg/fletch_web` into its own standalone example package is planned post-`0.1.0-alpha1`.)
 
 ## Target Matrix
 

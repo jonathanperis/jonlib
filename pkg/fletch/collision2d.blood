@@ -1013,7 +1013,7 @@ priv struct WorldContact2D {
 
 /// Standalone zero-dynamics Source-inspired 2D collision world (`caps: []`).
 pub struct CollisionWorld2D {
-    pub surfaces: SurfacePropTable
+    surfaces: SurfacePropTable
     slots: Vec<ColSlot2D>
     free_list: Vec<u32>
     live_count: u64
@@ -1098,10 +1098,12 @@ pub fn CollisionWorld2D.clear(mut w: CollisionWorld2D) {
 }
 
 pub fn CollisionWorld2D.collider_count(w: view CollisionWorld2D) -> u64 { w.live_count }
+pub fn CollisionWorld2D.surface_table(w: view CollisionWorld2D) -> view SurfacePropTable { w.surfaces }
 pub fn CollisionWorld2D.surface_prop(w: view CollisionWorld2D, id: SurfacePropId) -> SurfaceProp { w.surfaces.get(id) }
 pub fn CollisionWorld2D.register_surface_prop(mut w: CollisionWorld2D, prop: SurfaceProp) -> SurfacePropId { w.surfaces.register(prop) }
 pub fn CollisionWorld2D.try_register_surface_prop(mut w: CollisionWorld2D, prop: SurfaceProp) -> Option<SurfacePropId> { w.surfaces.try_register(prop) }
 pub fn CollisionWorld2D.sensor_event_count(w: view CollisionWorld2D) -> u64 { w.sensor_events.len() }
+pub fn CollisionWorld2D.is_sensor_truncated(w: view CollisionWorld2D) -> bool { w.sensor_truncated }
 pub fn CollisionWorld2D.world_contact_count(w: view CollisionWorld2D) -> u64 { w.world_contacts_scratch.len() }
 
 pub fn CollisionWorld2D.world_contact_at(w: view CollisionWorld2D, idx: u64) -> Option<(Body2DId, Collider2DId, math.Vec2, math.Vec2, f32)> {
@@ -1161,6 +1163,22 @@ pub fn CollisionWorld2D.user_tag(w: view CollisionWorld2D, id: Collider2DId) -> 
 
 pub fn CollisionWorld2D.owner_body(w: view CollisionWorld2D, id: Collider2DId) -> Body2DId {
     if w.is_valid(id) { w.slots[id.id.to_u64()].owner_body } else { Body2DId.NONE }
+}
+
+pub fn CollisionWorld2D.shape(w: view CollisionWorld2D, id: Collider2DId) -> Option<ColliderShape2D> {
+    if w.is_valid(id) { .Some(w.slots[id.id.to_u64()].shape) } else { .None }
+}
+
+pub fn CollisionWorld2D.is_poly_valid(w: view CollisionWorld2D, id: ConvexPoly2DId) -> bool {
+    match get_poly_slot(w, id) { .Some(_) => true, .None => false }
+}
+
+pub fn CollisionWorld2D.is_chain_valid(w: view CollisionWorld2D, id: Chain2DId) -> bool {
+    match get_chain_slot(w, id) { .Some(_) => true, .None => false }
+}
+
+pub fn CollisionWorld2D.is_tilegrid_valid(w: view CollisionWorld2D, id: TileGrid2DId) -> bool {
+    match get_tilegrid_slot(w, id) { .Some(_) => true, .None => false }
 }
 
 pub fn CollisionWorld2D.world_aabb(w: view CollisionWorld2D, id: Collider2DId) -> Option<(math.Vec2, math.Vec2)> {
@@ -4273,6 +4291,24 @@ pub fn CollisionWorld2D.sync_from_physics2d(mut cw: CollisionWorld2D, pw: view P
     updated
 }
 
+/// Pushes `.Kinematic` mirrored 2D collider positions back into `PhysicsWorld2D` (zeroing stale velocity).
+pub fn CollisionWorld2D.sync_to_physics2d(cw: view CollisionWorld2D, mut pw: PhysicsWorld2D) -> u64 {
+    let updated = 0u64
+    for i in 0..cw.slots.len() {
+        let s = cw.slots[i]
+        if !s.alive || s.motion != .Kinematic || s.owner_body.is_none() { continue }
+        let bi = s.owner_body.id.to_u64()
+        if bi >= pw.bodies.len() || !pw.bodies[bi].alive || pw.bodies[bi].gen != s.owner_body.gen { continue }
+        if !s.pos.is_finite() { continue }
+        let old = pw.bodies[bi].pos
+        let changed = old.x != s.pos.x || old.y != s.pos.y
+        pw.bodies[bi].pos = s.pos
+        pw.bodies[bi].vel = math.Vec2.ZERO
+        if changed { updated = updated + 1u64 }
+    }
+    updated
+}
+
 priv fn try_push_world_contact_2d(
     mut cw: CollisionWorld2D,
     pw: view PhysicsWorld2D,
@@ -4669,6 +4705,7 @@ pub service fletch.Collision2D.Control {
     fn sync_and_detect_events() -> u64
     fn sensor_event_count() -> u64
     fn sensor_event_at(idx: u64) -> Option<SensorEvent2D>
+    fn is_sensor_truncated() -> bool
     fn collider_count() -> u64
 }
 
@@ -4886,6 +4923,9 @@ pub layer fletch.Collision2D.World(max_colliders: u64): Collision2D, fletch.Coll
     }
     fn sensor_event_at(idx: u64) -> Option<SensorEvent2D> {
         Shared.with_mutex(state) { w => w.sensor_event_at(idx) }
+    }
+    fn is_sensor_truncated() -> bool {
+        Shared.with_mutex(state) { w => w.is_sensor_truncated() }
     }
     fn collider_count() -> u64 {
         Shared.with_mutex(state) { w => w.collider_count() }

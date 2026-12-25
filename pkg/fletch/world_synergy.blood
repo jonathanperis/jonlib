@@ -15,6 +15,7 @@ pub struct Physics3DWorldStats {
     pub body_contact_count: u32
     pub world_contact_count: u32
     pub sensor_event_count: u32
+    pub world_contacts_truncated: bool
 }
 
 /// Extra surface and environment context returned by `CharacterState3D.step_in_world`.
@@ -57,13 +58,15 @@ pub fn world3d_count_body_contacts(
         if ci >= b_lim0 { break }
         let c = body_contacts[ci]
         if c.is_sensor { continue }
-        let ib = c.body_b.id.to_u64()
-        if c.body_b.gen != 0u32 && ib < bc_len && body_counts[ib] < 0xFFFFFFFFu32 {
-            body_counts[ib] = body_counts[ib].wrapping_add(1u32)
-        }
         let ia = c.body_a.id.to_u64()
-        if c.body_a.gen != 0u32 && ia < bc_len && ia != ib && body_counts[ia] < 0xFFFFFFFFu32 {
-            body_counts[ia] = body_counts[ia].wrapping_add(1u32)
+        let ib = c.body_b.id.to_u64()
+        if c.body_a.gen != 0u32 && c.body_b.gen != 0u32 && ia != ib {
+            if ia < bc_len && body_counts[ia] < 0xFFFFFFFFu32 {
+                body_counts[ia] = body_counts[ia].wrapping_add(1u32)
+            }
+            if ib < bc_len && body_counts[ib] < 0xFFFFFFFFu32 {
+                body_counts[ib] = body_counts[ib].wrapping_add(1u32)
+            }
         }
     }
     let w_lim0 = world_contacts.len()
@@ -95,12 +98,30 @@ priv fn motion_from_body3d_kind(k: Body3DKind) -> ColliderMotion {
 }
 
 priv fn derive_filter_from_body3d(b: view Body3D) -> CollisionFilter {
-    let contents = if b.layer != 0u32 { b.layer } else { CONTENTS_MOVEABLE }
-    let flags = if b.is_sensor { CFLAG_SENSOR | CFLAG_SENSOR_EVENTS } else { 0u32 }
-    let smask = if b.is_sensor { 0u32 } else { b.mask }
+    let disabled = b.layer == 0u32
+    let contents = if disabled {
+        0u32
+    } else if b.kind == .Dynamic && b.layer == 1u32 {
+        CONTENTS_MOVEABLE
+    } else {
+        b.layer
+    }
+    let qmask = if b.mask == 0xFFFFFFFFu32 && b.kind == .Dynamic && b.layer == 1u32 {
+        MASK_SOLID
+    } else {
+        b.mask
+    }
+    let flags = if b.is_sensor {
+        CFLAG_SENSOR | CFLAG_SENSOR_EVENTS
+    } else if disabled {
+        CFLAG_DISABLED
+    } else {
+        0u32
+    }
+    let smask = if b.is_sensor || disabled { 0u32 } else { qmask }
     CollisionFilter {
         contents,
-        mask: b.mask,
+        mask: qmask,
         solver_mask: smask,
         group: CGROUP_PROP,
         sub_group: 0,
@@ -168,13 +189,17 @@ priv fn push_world_contact_3d(
     rest: f32,
     surf: SurfacePropId,
     max_wc: u64,
+    mut truncated: bool,
 ) {
-    if out_wc.len() >= max_wc { return }
-    if !normal_w2b.is_finite() || !point.is_finite() || !std.f32.is_finite(pen) || pen <= 0.0f32 { return }
+    if !normal_w2b.is_finite() || !point.is_finite() || !std.f32.is_finite(pen) || pen < 0.0f32 { return }
     let nls = normal_w2b.length_sq()
     if !std.f32.is_finite(nls) || nls <= 1e-8f32 { return }
     let un = normal_w2b.scale(1.0f32 / std.f32.sqrt(nls))
     if !un.is_finite() { return }
+    if out_wc.len() >= max_wc {
+        truncated = true
+        return
+    }
     out_wc.push(WorldContact3D {
         body_idx: bi.to_u32(),
         body_gen: b_gen,
@@ -203,15 +228,72 @@ priv fn col_hf_valid(cw_hfs: [ColHeightfieldSlot], id: Heightfield3DId) -> bool 
     !id.is_none() && i < cw_hfs.len() && cw_hfs[i].alive && cw_hfs[i].gen == id.gen
 }
 
-priv fn find_body_mirror_slot(cw: view CollisionWorld3D, bi: u64, b_gen: u32) -> Option<u64> {
-    let bid_u32 = bi.to_u32()
-    for si in 0..cw.slots.len() {
-        let s = cw.slots[si]
-        if s.alive && !s.owner_body.is_none() && s.owner_body.id == bid_u32 && s.owner_body.gen == b_gen {
-            return .Some(si)
+priv fn populate_body_mirror_scratch(mut cw: CollisionWorld3D, pw: view PhysicsWorld3D) {
+    let b_len = pw.bodies.len()
+    let cur_len = cw.body_mirror_scratch.len()
+    if cur_len < b_len {
+        cw.body_mirror_scratch.reserve(b_len - cur_len)
+        for _i in cur_len..b_len {
+            cw.body_mirror_scratch.push(0xFFFFFFFFu32)
         }
     }
-    .None
+    for i in 0..b_len {
+        cw.body_mirror_scratch[i] = 0xFFFFFFFFu32
+    }
+    let s_len = cw.slots.len()
+    for si in 0..s_len {
+        let s = cw.slots[si]
+        if !s.alive || s.owner_body.is_none() { continue }
+        let bi = s.owner_body.id.to_u64()
+        if bi >= b_len || !pw.bodies[bi].alive || pw.bodies[bi].gen != s.owner_body.gen { continue }
+        let cur = cw.body_mirror_scratch[bi]
+        if cur == 0xFFFFFFFFu32 {
+            cw.body_mirror_scratch[bi] = si.to_u32()
+        } else {
+            let cur_s = cw.slots[cur.to_u64()]
+            let cur_solid = !cur_s.filter.is_sensor() && !cur_s.filter.is_disabled()
+            let new_solid = !s.filter.is_sensor() && !s.filter.is_disabled()
+            if new_solid && !cur_solid {
+                cw.body_mirror_scratch[bi] = si.to_u32()
+            }
+        }
+    }
+}
+
+priv fn effective_body_props(
+    pw_bodies: [Body3D],
+    bi: u64,
+    mirror_map: [u32],
+    cw_slots: [ColSlot3D],
+    surfaces: view SurfacePropTable,
+) -> (f32, f32) {
+    let b = pw_bodies[bi]
+    if bi < mirror_map.len() {
+        let ms = mirror_map[bi]
+        if ms != 0xFFFFFFFFu32 && ms.to_u64() < cw_slots.len() {
+            let sp = surfaces.get(cw_slots[ms.to_u64()].surface)
+            let fr = if std.f32.is_finite(sp.friction) && sp.friction >= 0.0f32 { std.f32.clamp(sp.friction, 0.0f32, 4.0f32) } else { 0.0f32 }
+            let rs = if std.f32.is_finite(sp.restitution) { std.f32.clamp(sp.restitution, 0.0f32, 1.0f32) } else { 0.0f32 }
+            return (fr, rs)
+        }
+    }
+    let fr = if std.f32.is_finite(b.friction) && b.friction >= 0.0f32 { std.f32.clamp(b.friction, 0.0f32, 4.0f32) } else { 0.0f32 }
+    let rs = if std.f32.is_finite(b.restitution) { std.f32.clamp(b.restitution, 0.0f32, 1.0f32) } else { 0.0f32 }
+    (fr, rs)
+}
+
+priv fn combine_fric_pair(fa: f32, fb: f32) -> f32 {
+    if fa <= 0.0f32 || fb <= 0.0f32 { return 0.0f32 }
+    let p = fa.to_f64() * fb.to_f64()
+    if std.f64.is_finite(p) && p > 0.0 {
+        std.f32.clamp(std.f64.sqrt(p).to_f32(), 0.0f32, 4.0f32)
+    } else {
+        0.0f32
+    }
+}
+
+priv fn combine_rest_pair(ra: f32, rb: f32) -> f32 {
+    std.f32.max(ra, rb)
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +337,12 @@ pub fn CollisionWorld3D.spawn_from_body3d(
         owner_node: NodeId.NONE,
         user_tag: body.id.to_u64(),
     })
-    if cid.is_none() && !owned_hull.is_none() {
-        let _ = cw.unregister_hull(owned_hull)
+    if cid.is_none() {
+        if !owned_hull.is_none() {
+            let _ = cw.unregister_hull(owned_hull)
+        }
+    } else if !owned_hull.is_none() {
+        cw.slots[cid.id.to_u64()].owned_hull = true
     }
     cid
 }
@@ -298,14 +384,29 @@ pub fn CollisionWorld3D.sync_from_physics3d(mut cw: CollisionWorld3D, pw: view P
         if !s.alive || s.owner_body.is_none() { continue }
         let bi = s.owner_body.id.to_u64()
         if bi >= pw.bodies.len() || !pw.bodies[bi].alive || pw.bodies[bi].gen != s.owner_body.gen {
+            let was_owned = s.owned_hull
+            let old_shape = s.shape
             cw.slots[i].alive = false
+            cw.slots[i].owned_hull = false
             cw.slots[i].owner_body = Body3DId.NONE
             cw.slots[i].gen = next_col3d_gen_wrap(cw.slots[i].gen)
             cw.free_list.push(i.to_u32())
             if cw.live_count > 0u64 { cw.live_count = cw.live_count - 1u64 }
+            if was_owned {
+                if old_shape is .ConvexHull { hull } {
+                    let _ = cw.unregister_hull(hull)
+                }
+            }
             if s.motion == .Static { cw.static_dirty = true } else { cw.dyn_dirty = true }
             updated = updated + 1u64
             continue
+        }
+        let target_motion = motion_from_body3d_kind(pw.bodies[bi].kind)
+        let motion_changed = s.motion != target_motion
+        if motion_changed {
+            cw.slots[i].motion = target_motion
+            cw.static_dirty = true
+            cw.dyn_dirty = true
         }
         let bp = pw.bodies[bi].pos
         let br = if pw.bodies[bi].rot.is_finite() { pw.bodies[bi].rot.normalize_or_identity() } else { math.Quat.IDENTITY }
@@ -318,15 +419,18 @@ pub fn CollisionWorld3D.sync_from_physics3d(mut cw: CollisionWorld3D, pw: view P
                 cw.slots[i].rot = br
                 cw.slots[i].aabb_min = mn
                 cw.slots[i].aabb_max = mx
-                if s.motion == .Static { cw.static_dirty = true } else { cw.dyn_dirty = true }
+                if target_motion == .Static { cw.static_dirty = true } else { cw.dyn_dirty = true }
                 updated = updated + 1u64
             }
+        } else if motion_changed {
+            updated = updated + 1u64
         }
     }
     updated
 }
 
-/// Pushes transforms of live `.Kinematic` colliders back into matching `.Kinematic` `PhysicsWorld3D` bodies.
+/// Pushes transforms of live `.Kinematic` colliders back into matching `.Kinematic` `PhysicsWorld3D` bodies
+/// (zeroing stale linear/angular velocity; increments `updated` only when transform changed).
 pub fn CollisionWorld3D.sync_to_physics3d(cw: view CollisionWorld3D, mut pw: PhysicsWorld3D) -> u64 {
     let updated = 0u64
     for i in 0..cw.slots.len() {
@@ -335,9 +439,49 @@ pub fn CollisionWorld3D.sync_to_physics3d(cw: view CollisionWorld3D, mut pw: Phy
         if !pw.is_alive(s.owner_body) { continue }
         let bi = s.owner_body.id.to_u64()
         if pw.bodies[bi].kind != .Kinematic { continue }
+        let old_p = pw.bodies[bi].pos
+        let old_r = pw.bodies[bi].rot
+        let changed = old_p.x != s.pos.x || old_p.y != s.pos.y || old_p.z != s.pos.z
+            || old_r.x != s.rot.x || old_r.y != s.rot.y || old_r.z != s.rot.z || old_r.w != s.rot.w
         pw.bodies[bi].pos = s.pos
         pw.bodies[bi].rot = s.rot
-        updated = updated + 1u64
+        pw.bodies[bi].vel = math.Vec3.ZERO
+        pw.bodies[bi].ang_vel = math.Vec3.ZERO
+        if changed { updated = updated + 1u64 }
+    }
+    updated
+}
+
+/// Pushes transforms of live `.Kinematic` colliders back into matching `.Kinematic` `PhysicsWorld3D` bodies
+/// and derives linear/angular velocity from `(new - old) / dt`.
+pub fn CollisionWorld3D.sync_to_physics3d_with_dt(cw: view CollisionWorld3D, mut pw: PhysicsWorld3D, dt: f32) -> u64 {
+    if !std.f32.is_finite(dt) || dt <= 1e-6f32 {
+        return cw.sync_to_physics3d(mut pw)
+    }
+    let inv_dt = 1.0f32 / dt
+    let updated = 0u64
+    for i in 0..cw.slots.len() {
+        let s = cw.slots[i]
+        if !s.alive || s.motion != .Kinematic || s.owner_body.is_none() { continue }
+        if !pw.is_alive(s.owner_body) { continue }
+        let bi = s.owner_body.id.to_u64()
+        if pw.bodies[bi].kind != .Kinematic { continue }
+        let old_p = pw.bodies[bi].pos
+        let old_r = pw.bodies[bi].rot
+        let changed = old_p.x != s.pos.x || old_p.y != s.pos.y || old_p.z != s.pos.z
+            || old_r.x != s.rot.x || old_r.y != s.rot.y || old_r.z != s.rot.z || old_r.w != s.rot.w
+        if changed && s.pos.is_finite() && s.rot.is_finite() {
+            let lv = s.pos.sub(old_p).scale(inv_dt)
+            let av = quat_delta_omega(old_r, s.rot, dt)
+            pw.bodies[bi].pos = s.pos
+            pw.bodies[bi].rot = s.rot
+            pw.bodies[bi].vel = if lv.is_finite() { lv } else { math.Vec3.ZERO }
+            pw.bodies[bi].ang_vel = if av.is_finite() { av } else { math.Vec3.ZERO }
+            updated = updated + 1u64
+        } else {
+            pw.bodies[bi].vel = math.Vec3.ZERO
+            pw.bodies[bi].ang_vel = math.Vec3.ZERO
+        }
     }
     updated
 }
@@ -378,6 +522,7 @@ priv fn emit_body_vs_world_prim_3d(
     surf: SurfacePropId,
     max_wc: u64,
     mut out_wc: Vec<WorldContact3D>,
+    mut truncated: bool,
 ) {
     let b = pw_bodies[bi]
     let b_id = Body3DId { id: bi.to_u32(), gen: b.gen }
@@ -390,38 +535,38 @@ priv fn emit_body_vs_world_prim_3d(
     match (b.shape, cs_shape) {
         (.Sphere { radius: rb }, .Sphere { radius: rw }) => {
             if collide_sphere_sphere_3d(wp, rw, bp, rb) is .Some((n, pt, pen)) {
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n, pt, pen, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n, pt, pen, mu, rest, surf, max_wc, mut truncated)
             }
         },
         (.Sphere { radius: rb }, .Box { half_extents: hew }) => {
             if collide_sphere_obb_3d(bp, rb, wp, wq, hew) is .Some((n_b2w, pt, pen)) {
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n_b2w.neg(), pt, pen, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n_b2w.neg(), pt, pen, mu, rest, surf, max_wc, mut truncated)
             }
         },
         (.Sphere { radius: rb }, .Capsule { radius: rw, half_height: hhw }) => {
             let c = gjk_collide_capsule_sphere(wp, wq, rw, hhw, bp, rb)
             if c.hit {
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
             }
         },
         (.Sphere { radius: rb }, .ConvexHull { hull: hw }) => {
             if col_hull_valid(cw_hulls, hw) {
                 let c = gjk_collide_sphere_hull(bp, rb, cw_hulls[hw.id.to_u64()].hull, wp, wq)
                 if c.hit {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
         (.Box { half_extents: heb }, .Sphere { radius: rw }) => {
             if collide_sphere_obb_3d(wp, rw, bp, bq, heb) is .Some((n, pt, pen)) {
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n, pt, pen, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, n, pt, pen, mu, rest, surf, max_wc, mut truncated)
             }
         },
         (.Box { half_extents: heb }, .Box { half_extents: hew }) => {
             let _ = collide_obb_obb_into(Body3DId.NONE, wp, wq, hew, b_id, bp, bq, heb, false, mut tmp, mut tmp_n)
             for k in 0..tmp_n {
                 if k < 4u64 {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -431,7 +576,7 @@ priv fn emit_body_vs_world_prim_3d(
                 emit_capsule_box_manifold_into(wp, wq, rw, hhw, bp, bq, heb, c, Body3DId.NONE, b_id, false, false, mut tmp, mut tmp_n)
                 for k in 0..tmp_n {
                     if k < 4u64 {
-                        push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                        push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                     }
                 }
             }
@@ -444,7 +589,7 @@ priv fn emit_body_vs_world_prim_3d(
                     emit_hull_box_manifold_into(cw_hulls[hw.id.to_u64()].hull, wp, wq, bp, bq, heb, ch, Body3DId.NONE, b_id, false, false, mut tmp, mut tmp_n)
                     for k in 0..tmp_n {
                         if k < 4u64 {
-                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                         }
                     }
                 }
@@ -453,7 +598,7 @@ priv fn emit_body_vs_world_prim_3d(
         (.Capsule { radius: rb, half_height: hhb }, .Sphere { radius: rw }) => {
             let c = gjk_collide_capsule_sphere(bp, bq, rb, hhb, wp, rw)
             if c.hit {
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
             }
         },
         (.Capsule { radius: rb, half_height: hhb }, .Box { half_extents: hew }) => {
@@ -462,7 +607,7 @@ priv fn emit_body_vs_world_prim_3d(
                 emit_capsule_box_manifold_into(bp, bq, rb, hhb, wp, wq, hew, c, Body3DId.NONE, b_id, true, false, mut tmp, mut tmp_n)
                 for k in 0..tmp_n {
                     if k < 4u64 {
-                        push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                        push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                     }
                 }
             }
@@ -472,7 +617,7 @@ priv fn emit_body_vs_world_prim_3d(
             let cn = gjk_collide_capsule_capsule_into(wp, wq, rw, hhw, bp, bq, rb, hhb, mut buf)
             for k in 0..cn {
                 if k < 2u64 {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, buf[k].normal, buf[k].point, buf[k].penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, buf[k].normal, buf[k].point, buf[k].penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -480,7 +625,7 @@ priv fn emit_body_vs_world_prim_3d(
             if col_hull_valid(cw_hulls, hw) {
                 let c = gjk_collide_capsule_hull(bp, bq, rb, hhb, cw_hulls[hw.id.to_u64()].hull, wp, wq)
                 if c.hit {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal.neg(), c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -489,7 +634,7 @@ priv fn emit_body_vs_world_prim_3d(
             if hbi < pw_hulls.len() {
                 let c = gjk_collide_sphere_hull(wp, rw, pw_hulls[hbi].hull, bp, bq)
                 if c.hit {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -502,7 +647,7 @@ priv fn emit_body_vs_world_prim_3d(
                     emit_hull_box_manifold_into(pw_hulls[hbi].hull, bp, bq, wp, wq, hew, ch, Body3DId.NONE, b_id, true, false, mut tmp, mut tmp_n)
                     for k in 0..tmp_n {
                         if k < 4u64 {
-                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                         }
                     }
                 }
@@ -513,7 +658,7 @@ priv fn emit_body_vs_world_prim_3d(
             if hbi < pw_hulls.len() {
                 let c = gjk_collide_capsule_hull(wp, wq, rw, hhw, pw_hulls[hbi].hull, bp, bq)
                 if c.hit {
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, c.normal, c.point, c.penetration, mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -525,7 +670,7 @@ priv fn emit_body_vs_world_prim_3d(
                     emit_hull_hull_manifold_into(cw_hulls[hw.id.to_u64()].hull, wp, wq, pw_hulls[hbi].hull, bp, bq, c, Body3DId.NONE, b_id, false, mut tmp, mut tmp_n)
                     for k in 0..tmp_n {
                         if k < 4u64 {
-                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc)
+                            push_world_contact_3d(mut out_wc, bi, b.gen, cid, tmp[k].normal, tmp[k].point, tmp[k].penetration, mu, rest, surf, max_wc, mut truncated)
                         }
                     }
                 }
@@ -552,6 +697,7 @@ priv fn emit_body_vs_mesh_or_hf_3d(
     surf: SurfacePropId,
     max_wc: u64,
     mut out_wc: Vec<WorldContact3D>,
+    mut truncated: bool,
 ) {
     let b = pw_bodies[bi]
     let bp = b.pos
@@ -568,29 +714,36 @@ priv fn emit_body_vs_mesh_or_hf_3d(
     let w_p64 = dv_from_v3(wp)
     let lp = dv_to_v3(dv_to_local(w_ax, dv_sub(dv_from_v3(bp), w_p64)))
     let lq = wq.conjugate().mul(bq).normalize_or_identity()
-    let prim_l = match b.shape {
-        .Sphere { radius } => make_prim_sphere_f64(dv_from_v3(lp), radius.to_f64()),
-        .Box { half_extents } => make_prim_box_f64(dv_from_v3(lp), lq, dv_from_v3(half_extents)),
-        .Capsule { radius, half_height } => make_prim_capsule_f64(dv_from_v3(lp), lq, radius.to_f64(), half_height.to_f64()),
-        .ConvexHull { .. } => make_prim_hull_f64(dv_from_v3(lp), lq),
-    }
-    let (mn_l, mx_l) = match b.shape {
-        .ConvexHull { hull: hb } => {
-            let hbi = lookup_hull_idx(pw_hulls, hb)
-            if hbi < pw_hulls.len() { convex_hull_world_aabb(pw_hulls[hbi].hull.vertices, lp, lq) } else { return }
-        },
-        _ => body_world_aabb(lp, lq, b.shape, b.bound_center_local, b.bound_half_extents),
-    }
-    let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
 
     if is_trimesh {
         if !col_trimesh_valid(cw_trimeshes, tm_id) { return }
         let bvh: view Bvh3D = cw_trimeshes[tm_id.id.to_u64()].bvh
         if bvh.nodes.len() == 0u64 || bvh.indices.len() < 3u64 { return }
+        let prim_l = match b.shape {
+            .Sphere { radius } => make_prim_sphere_f64(dv_from_v3(lp), radius.to_f64()),
+            .Box { half_extents } => make_prim_box_f64(dv_from_v3(lp), lq, dv_from_v3(half_extents)),
+            .Capsule { radius, half_height } => make_prim_capsule_f64(dv_from_v3(lp), lq, radius.to_f64(), half_height.to_f64()),
+            .ConvexHull { .. } => make_prim_hull_f64(dv_from_v3(lp), lq),
+        }
+        let (mn_l, mx_l) = match b.shape {
+            .ConvexHull { hull: hb } => {
+                let hbi = lookup_hull_idx(pw_hulls, hb)
+                if hbi < pw_hulls.len() { convex_hull_world_aabb(pw_hulls[hbi].hull.vertices, lp, lq) } else { return }
+            },
+            _ => body_world_aabb(lp, lq, b.shape, b.bound_center_local, b.bound_half_extents),
+        }
+        let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
         let stack: [u32; 64] = [0u32; 64]
         let sp = 1u64
         let n_len = bvh.nodes.len()
-        let best = GjkContact3D.MISS
+        let c0_pt: [P3DVec; 16] = [dv(0.0, 0.0, 0.0); 16]
+        let c0_pen: [f64; 16] = [0.0; 16]
+        let c0_n: [P3DVec; 16] = [dv(0.0, 1.0, 0.0); 16]
+        let c0_len = 0u64
+        let c1_pt: [P3DVec; 16] = [dv(0.0, 0.0, 0.0); 16]
+        let c1_pen: [f64; 16] = [0.0; 16]
+        let c1_n: [P3DVec; 16] = [dv(0.0, 1.0, 0.0); 16]
+        let c1_len = 0u64
         while sp > 0u64 && sp <= 64u64 {
             sp = sp - 1u64
             let ni = stack[sp].to_u64()
@@ -614,10 +767,61 @@ priv fn emit_body_vs_mesh_or_hf_3d(
                     let i1 = bvh.indices[base + 1u64].to_u64()
                     let i2 = bvh.indices[base + 2u64].to_u64()
                     if i0 >= bvh.positions.len() || i1 >= bvh.positions.len() || i2 >= bvh.positions.len() { continue }
-                    let tri_v: [math.Vec3; 3] = [bvh.positions[i0], bvh.positions[i1], bvh.positions[i2]]
-                    let c = gjk_epa_prims(prim_l, body_verts, tri_prim, tri_v)
-                    if c.hit && (!best.hit || c.penetration > best.penetration) {
-                        best = c
+                    let v0 = bvh.positions[i0]
+                    let v1 = bvh.positions[i1]
+                    let v2 = bvh.positions[i2]
+                    let tn = v1.sub(v0).cross(v2.sub(v0)).normalize_or_zero()
+                    let hit_ok = false
+                    let n_t2b = math.Vec3.Y
+                    let pt_l = math.Vec3.ZERO
+                    let pen_l = 0.0f32
+                    match b.shape {
+                        .Sphere { radius } => {
+                            let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - radius, lp.z), height: radius * 2.0f32, radius }
+                            let ch = capsule_triangle_hit_oriented(cap, lp, v0, v1, v2, tri_i.to_u32())
+                            if ch.hit {
+                                hit_ok = true
+                                n_t2b = ch.normal
+                                pt_l = ch.point
+                                pen_l = ch.penetration
+                            }
+                        },
+                        _ => {
+                            let tri_v: [math.Vec3; 3] = [v0, v1, v2]
+                            let c = gjk_epa_prims(prim_l, body_verts, tri_prim, tri_v)
+                            if c.hit {
+                                let cn = c.normal.neg()
+                                // Prevent single-sided reverse EPA ejection when body approaches front face (WS1-02).
+                                if tn.length_sq() > 0.25f32 && tn.dot(lp.sub(v0)) >= -0.02f32 && cn.dot(tn) < 0.0f32 {
+                                    cn = tn
+                                }
+                                hit_ok = true
+                                n_t2b = cn
+                                pt_l = c.point
+                                pen_l = c.penetration
+                            }
+                        },
+                    }
+                    if !hit_ok || !n_t2b.is_finite() || !pt_l.is_finite() || !std.f32.is_finite(pen_l) || pen_l < 0.0f32 { continue }
+                    let n64 = dv_from_v3(n_t2b)
+                    let pt64 = dv_from_v3(pt_l)
+                    let pen64 = pen_l.to_f64()
+                    if c0_len == 0u64 || dv_dot(n64, c0_n[0u64]) >= 0.85 {
+                        if c0_len < 16u64 {
+                            c0_pt[c0_len] = pt64; c0_pen[c0_len] = pen64; c0_n[c0_len] = n64; c0_len = c0_len + 1u64
+                        } else {
+                            let min_i = 0u64
+                            for kk in 1..16u64 { if c0_pen[kk] < c0_pen[min_i] { min_i = kk } }
+                            if pen64 > c0_pen[min_i] { c0_pt[min_i] = pt64; c0_pen[min_i] = pen64; c0_n[min_i] = n64 }
+                        }
+                    } else if c1_len == 0u64 || dv_dot(n64, c1_n[0u64]) >= 0.85 {
+                        if c1_len < 16u64 {
+                            c1_pt[c1_len] = pt64; c1_pen[c1_len] = pen64; c1_n[c1_len] = n64; c1_len = c1_len + 1u64
+                        } else {
+                            let min_i = 0u64
+                            for kk in 1..16u64 { if c1_pen[kk] < c1_pen[min_i] { min_i = kk } }
+                            if pen64 > c1_pen[min_i] { c1_pt[min_i] = pt64; c1_pen[min_i] = pen64; c1_n[min_i] = n64 }
+                        }
                     }
                 }
             } else {
@@ -631,15 +835,29 @@ priv fn emit_body_vs_mesh_or_hf_3d(
                 }
             }
         }
-        if best.hit {
-            let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), dv_from_v3(best.normal))).neg()
-            let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, dv_from_v3(best.point)))
-            push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, best.penetration, mu, rest, surf, max_wc)
+        let e_pt: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+        let e_pen: [f64; 4] = [0.0; 4]
+        let e_n: [P3DVec; 4] = [dv(0.0, 1.0, 0.0); 4]
+        if c0_len > 0u64 {
+            let em0 = reduce_spread_candidates_4(c0_pt, c0_pen, c0_n, c0_len, mut e_pt, mut e_pen, mut e_n)
+            for k in 0..em0 {
+                let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), e_n[k]))
+                let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, e_pt[k]))
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc, mut truncated)
+            }
+        }
+        if c1_len > 0u64 {
+            let em1 = reduce_spread_candidates_4(c1_pt, c1_pen, c1_n, c1_len, mut e_pt, mut e_pen, mut e_n)
+            for k in 0..em1 {
+                let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), e_n[k]))
+                let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, e_pt[k]))
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc, mut truncated)
+            }
         }
         return
     }
 
-    // Heightfield terrain: emit spread 4-point contacts for Box/Capsule/ConvexHull so crates settle cleanly.
+    // Heightfield terrain aligned with `physics3d.blood:emit_terrain_contacts` (WS1-07).
     if !col_hf_valid(cw_hfs, hf_id) { return }
     let field: view TerrainField = cw_hfs[hf_id.id.to_u64()].field
     let ox64 = field.origin().x.to_f64()
@@ -654,7 +872,7 @@ priv fn emit_body_vs_mesh_or_hf_3d(
             if tc.hit {
                 let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), dv_from_v3(tc.normal)))
                 let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, dv_from_v3(tc.point)))
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, tc.penetration, mu, rest, surf, max_wc)
+                push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, tc.penetration, mu, rest, surf, max_wc, mut truncated)
             }
         },
         .Box { half_extents } => {
@@ -668,94 +886,40 @@ priv fn emit_body_vs_mesh_or_hf_3d(
                 let sy = if (k & 2u64) == 0u64 { -he.y } else { he.y }
                 let sz = if (k & 4u64) == 0u64 { -he.z } else { he.z }
                 let vw = dv_to_world(b_ax, lp64, dv(sx, sy, sz))
-                if vw.x < ox64 || vw.x > max_x64 || vw.z < oz64 || vw.z > max_z64 { continue }
+                if !dv_is_finite(vw) || vw.x < ox64 || vw.x > max_x64 || vw.z < oz64 || vw.z > max_z64 { continue }
                 let gy = field.sample_height_clamped(vw.x.to_f32(), vw.z.to_f32()).to_f64()
                 if vw.y < gy {
                     let gn = field.sample_normal(vw.x.to_f32(), vw.z.to_f32())
-                    let ny = std.f32.clamp(gn.y, 0.05f32, 1.0f32).to_f64()
+                    if !gn.is_finite() { continue }
+                    let ny = std.f32.clamp(gn.y, 0.0f32, 1.0f32).to_f64()
+                    if ny <= 1e-4 { continue }
                     let pen = (gy - vw.y) * ny
-                    if pen > 0.0 && gn.is_finite() && found < 16u64 {
-                        cand_pt[found] = dv(vw.x, gy, vw.z)
+                    if pen > 0.0 && std.f64.is_finite(pen) && found < 16u64 {
+                        let gn64 = dv_from_v3(gn)
+                        cand_pt[found] = dv_add(vw, dv_scale(gn64, pen))
                         cand_pen[found] = pen
-                        cand_n[found] = dv_from_v3(gn)
+                        cand_n[found] = gn64
                         found = found + 1u64
                     }
                 }
             }
-            if found > 0u64 {
-                let e_pt: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
-                let e_pen: [f64; 4] = [0.0; 4]
-                let e_n: [P3DVec; 4] = [dv(0.0, 1.0, 0.0); 4]
-                let em = reduce_spread_candidates_4(cand_pt, cand_pen, cand_n, found, mut e_pt, mut e_pen, mut e_n)
-                for k in 0..em {
-                    let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), e_n[k]))
-                    let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, e_pt[k]))
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc)
-                }
-            }
-        },
-        .Capsule { radius, half_height } => {
-            let r64 = radius.to_f64()
-            let hh64 = half_height.to_f64()
-            let ay = b_ax[1u64]
-            let p0 = dv_sub(lp64, dv_scale(ay, hh64))
-            let p1 = dv_add(lp64, dv_scale(ay, hh64))
-            let cand_pt: [P3DVec; 16] = [dv(0.0, 0.0, 0.0); 16]
-            let cand_pen: [f64; 16] = [0.0; 16]
-            let cand_n: [P3DVec; 16] = [dv(0.0, 1.0, 0.0); 16]
-            let found = 0u64
-            let ends: [P3DVec; 2] = [p0, p1]
-            for ei in 0..2u64 {
-                let tc = field.collide_sphere(dv_to_v3(ends[ei]), radius)
-                if tc.hit && found < 16u64 {
-                    cand_pt[found] = dv_from_v3(tc.point)
-                    cand_pen[found] = tc.penetration.to_f64()
-                    cand_n[found] = dv_from_v3(tc.normal)
-                    found = found + 1u64
-                }
-            }
-            if found == 0u64 && lp.x.to_f64() >= ox64 && lp.x.to_f64() <= max_x64 && lp.z.to_f64() >= oz64 && lp.z.to_f64() <= max_z64 {
+            // Oriented bottom-center probe prevents wide crates from slicing over ridges (WS1-07).
+            if dv_is_finite(lp64) && lp64.x >= ox64 && lp64.x <= max_x64 && lp64.z >= oz64 && lp64.z <= max_z64 {
+                let vert_ext = std.f64.abs(b_ax[0u64].y) * he.x + std.f64.abs(b_ax[1u64].y) * he.y + std.f64.abs(b_ax[2u64].y) * he.z
+                let c_bot = dv(lp64.x, lp64.y - vert_ext, lp64.z)
                 let gy = field.sample_height_clamped(lp.x, lp.z).to_f64()
-                if lp64.y - r64 < gy {
+                if c_bot.y < gy {
                     let gn = field.sample_normal(lp.x, lp.z)
-                    cand_pt[0u64] = dv(lp64.x, gy, lp64.z)
-                    cand_pen[0u64] = (gy - (lp64.y - r64)) * std.f32.clamp(gn.y, 0.05f32, 1.0f32).to_f64()
-                    cand_n[0u64] = dv_from_v3(gn)
-                    found = 1u64
-                }
-            }
-            for k in 0..found {
-                let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), cand_n[k]))
-                let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, cand_pt[k]))
-                push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, cand_pen[k].to_f32(), mu, rest, surf, max_wc)
-            }
-        },
-        .ConvexHull { .. } => {
-            let cand_pt: [P3DVec; 16] = [dv(0.0, 0.0, 0.0); 16]
-            let cand_pen: [f64; 16] = [0.0; 16]
-            let cand_n: [P3DVec; 16] = [dv(0.0, 1.0, 0.0); 16]
-            let found = 0u64
-            for vi in 0..body_verts.len() {
-                let vw = dv_to_world(b_ax, lp64, dv_from_v3(body_verts[vi]))
-                if vw.x < ox64 || vw.x > max_x64 || vw.z < oz64 || vw.z > max_z64 { continue }
-                let gy = field.sample_height_clamped(vw.x.to_f32(), vw.z.to_f32()).to_f64()
-                if vw.y < gy {
-                    let gn = field.sample_normal(vw.x.to_f32(), vw.z.to_f32())
-                    let ny = std.f32.clamp(gn.y, 0.05f32, 1.0f32).to_f64()
-                    let pen = (gy - vw.y) * ny
-                    if pen > 0.0 && gn.is_finite() {
-                        if found < 16u64 {
-                            cand_pt[found] = dv(vw.x, gy, vw.z)
-                            cand_pen[found] = pen
-                            cand_n[found] = dv_from_v3(gn)
-                            found = found + 1u64
-                        } else {
-                            let min_i = 0u64
-                            for kk in 1..16u64 { if cand_pen[kk] < cand_pen[min_i] { min_i = kk } }
-                            if pen > cand_pen[min_i] {
-                                cand_pt[min_i] = dv(vw.x, gy, vw.z)
-                                cand_pen[min_i] = pen
-                                cand_n[min_i] = dv_from_v3(gn)
+                    if gn.is_finite() {
+                        let ny = std.f32.clamp(gn.y, 0.0f32, 1.0f32).to_f64()
+                        if ny > 1e-4 {
+                            let pen = (gy - c_bot.y) * ny
+                            if pen > 0.0 && std.f64.is_finite(pen) && found < 16u64 {
+                                let gn64 = dv_from_v3(gn)
+                                cand_pt[found] = dv_add(c_bot, dv_scale(gn64, pen))
+                                cand_pen[found] = pen
+                                cand_n[found] = gn64
+                                found = found + 1u64
                             }
                         }
                     }
@@ -769,7 +933,139 @@ priv fn emit_body_vs_mesh_or_hf_3d(
                 for k in 0..em {
                     let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), e_n[k]))
                     let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, e_pt[k]))
-                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc)
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc, mut truncated)
+                }
+            }
+        },
+        .Capsule { radius, half_height } => {
+            let hh = half_height.to_f64()
+            if hh <= 1e-4 {
+                let tc = field.collide_sphere(lp, radius)
+                if tc.hit && tc.penetration > 0.0f32 && tc.normal.is_finite() && tc.point.is_finite() {
+                    let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), dv_from_v3(tc.normal)))
+                    let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, dv_from_v3(tc.point)))
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, tc.penetration, mu, rest, surf, max_wc, mut truncated)
+                }
+            } else {
+                let ay = b_ax[1u64]
+                let step_len = std.f64.max(radius.to_f64(), 0.05)
+                let segs = std.num.clamp(((hh * 2.0) / step_len).to_u64() + 1u64, 2u64, 7u64)
+                let probe_u: [f64; 8] = [0.0; 8]
+                probe_u[0u64] = -1.0
+                probe_u[1u64] = 1.0
+                let pn = 2u64
+                for si in 1..segs {
+                    if pn >= 8u64 { break }
+                    probe_u[pn] = -1.0 + (2.0 * si.to_f64()) / segs.to_f64()
+                    pn = pn + 1u64
+                }
+                let best_pen: [f32; 2] = [0.0f32; 2]
+                let best_pt: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+                let best_n: [math.Vec3; 2] = [math.Vec3.Y; 2]
+                let found = 0u64
+                for pi in 0..pn {
+                    let sample_p = dv_to_v3(dv_add(lp64, dv_scale(ay, hh * probe_u[pi])))
+                    let tc = field.collide_sphere(sample_p, radius)
+                    if tc.hit && tc.penetration > 0.0f32 && tc.normal.is_finite() && tc.point.is_finite() {
+                        let dup = for di in 0..found {
+                            if tc.point.sub(best_pt[di]).length_sq() < 1e-6f32 { break true }
+                        } else { false }
+                        if dup { continue }
+                        if found < 2u64 {
+                            best_pen[found] = tc.penetration
+                            best_pt[found] = tc.point
+                            best_n[found] = tc.normal
+                            found = found + 1u64
+                        } else {
+                            let min_idx = if best_pen[1u64] < best_pen[0u64] { 1u64 } else { 0u64 }
+                            if tc.penetration > best_pen[min_idx] {
+                                best_pen[min_idx] = tc.penetration
+                                best_pt[min_idx] = tc.point
+                                best_n[min_idx] = tc.normal
+                            }
+                        }
+                    }
+                }
+                for k in 0..found {
+                    let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), dv_from_v3(best_n[k])))
+                    let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, dv_from_v3(best_pt[k])))
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, best_pen[k], mu, rest, surf, max_wc, mut truncated)
+                }
+            }
+        },
+        .ConvexHull { hull: hb } => {
+            let hbi = lookup_hull_idx(pw_hulls, hb)
+            if hbi >= pw_hulls.len() { return }
+            let h: view ConvexHull3D = pw_hulls[hbi].hull
+            let cand_pt: [P3DVec; 16] = [dv(0.0, 0.0, 0.0); 16]
+            let cand_pen: [f64; 16] = [0.0; 16]
+            let cand_n: [P3DVec; 16] = [dv(0.0, 1.0, 0.0); 16]
+            let found = 0u64
+            for vi in 0..h.vertices.len() {
+                let vw = dv_to_world(b_ax, lp64, dv_from_v3(h.vertices[vi]))
+                if !dv_is_finite(vw) || vw.x < ox64 || vw.x > max_x64 || vw.z < oz64 || vw.z > max_z64 { continue }
+                let gy = field.sample_height_clamped(vw.x.to_f32(), vw.z.to_f32()).to_f64()
+                if vw.y < gy {
+                    let gn = field.sample_normal(vw.x.to_f32(), vw.z.to_f32())
+                    if !gn.is_finite() { continue }
+                    let ny = std.f32.clamp(gn.y, 0.0f32, 1.0f32).to_f64()
+                    if ny <= 1e-4 { continue }
+                    let pen = (gy - vw.y) * ny
+                    if pen > 0.0 && std.f64.is_finite(pen) {
+                        let gn64 = dv_from_v3(gn)
+                        let pt = dv_add(vw, dv_scale(gn64, pen))
+                        if found < 16u64 {
+                            cand_pt[found] = pt; cand_pen[found] = pen; cand_n[found] = gn64; found = found + 1u64
+                        } else {
+                            let min_i = 0u64
+                            for kk in 1..16u64 { if cand_pen[kk] < cand_pen[min_i] { min_i = kk } }
+                            if pen > cand_pen[min_i] { cand_pt[min_i] = pt; cand_pen[min_i] = pen; cand_n[min_i] = gn64 }
+                        }
+                    }
+                }
+            }
+            let vn = h.vertices.len()
+            for fi in 0..h.face_normals.len() {
+                let wn_f = dv_to_world(b_ax, dv(0.0, 0.0, 0.0), dv_from_v3(h.face_normals[fi]))
+                if wn_f.y > -0.1 { continue }
+                let fb = fi * 3u64
+                if fb + 2u64 >= h.face_tris.len() { break }
+                let ia = h.face_tris[fb].to_u64()
+                let ib = h.face_tris[fb + 1u64].to_u64()
+                let ic = h.face_tris[fb + 2u64].to_u64()
+                if ia >= vn || ib >= vn || ic >= vn { continue }
+                let fc_l = dv_scale(dv_add(dv_add(dv_from_v3(h.vertices[ia]), dv_from_v3(h.vertices[ib])), dv_from_v3(h.vertices[ic])), 1.0 / 3.0)
+                let vw = dv_to_world(b_ax, lp64, fc_l)
+                if !dv_is_finite(vw) || vw.x < ox64 || vw.x > max_x64 || vw.z < oz64 || vw.z > max_z64 { continue }
+                let gy = field.sample_height_clamped(vw.x.to_f32(), vw.z.to_f32()).to_f64()
+                if vw.y < gy {
+                    let gn = field.sample_normal(vw.x.to_f32(), vw.z.to_f32())
+                    if !gn.is_finite() { continue }
+                    let ny = std.f32.clamp(gn.y, 0.0f32, 1.0f32).to_f64()
+                    if ny <= 1e-4 { continue }
+                    let pen = (gy - vw.y) * ny
+                    if pen > 0.0 && std.f64.is_finite(pen) {
+                        let gn64 = dv_from_v3(gn)
+                        let pt = dv_add(vw, dv_scale(gn64, pen))
+                        if found < 16u64 {
+                            cand_pt[found] = pt; cand_pen[found] = pen; cand_n[found] = gn64; found = found + 1u64
+                        } else {
+                            let min_i = 0u64
+                            for kk in 1..16u64 { if cand_pen[kk] < cand_pen[min_i] { min_i = kk } }
+                            if pen > cand_pen[min_i] { cand_pt[min_i] = pt; cand_pen[min_i] = pen; cand_n[min_i] = gn64 }
+                        }
+                    }
+                }
+            }
+            if found > 0u64 {
+                let e_pt: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+                let e_pen: [f64; 4] = [0.0; 4]
+                let e_n: [P3DVec; 4] = [dv(0.0, 1.0, 0.0); 4]
+                let em = reduce_spread_candidates_4(cand_pt, cand_pen, cand_n, found, mut e_pt, mut e_pen, mut e_n)
+                for k in 0..em {
+                    let wn = dv_to_v3(dv_to_world(w_ax, dv(0.0, 0.0, 0.0), e_n[k]))
+                    let wpt = dv_to_v3(dv_to_world(w_ax, w_p64, e_pt[k]))
+                    push_world_contact_3d(mut out_wc, bi, b.gen, cid, wn, wpt, e_pen[k].to_f32(), mu, rest, surf, max_wc, mut truncated)
                 }
             }
         },
@@ -787,8 +1083,9 @@ priv fn try_push_world_slot_3d(
     body_surface: SurfacePropId,
     max_wc: u64,
     mut cw: CollisionWorld3D,
+    mut truncated: bool,
 ) {
-    if cw.world_contacts_scratch.len() >= max_wc || si >= cw.slots.len() || bi >= pw.bodies.len() { return }
+    if si >= cw.slots.len() || bi >= pw.bodies.len() { return }
     let cs = cw.slots[si]
     if !cs.alive || cs.filter.is_disabled() || cs.filter.is_sensor() { return }
     // Never double-collide against a collider owned by a live PhysicsWorld3D body.
@@ -803,25 +1100,28 @@ priv fn try_push_world_slot_3d(
     let cid = Collider3DId { id: si.to_u32(), gen: cs.gen }
     let (mu, rest) = combine_body_world_props(pw.bodies[bi], has_mirror, body_surface, cs.surface, cw.surfaces)
     match cs.shape {
-        .Sphere { radius } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Sphere { radius }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
-        .Box { half_extents } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Box { half_extents }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
-        .Capsule { radius, half_height } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Capsule { radius, half_height }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
-        .ConvexHull { hull } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .ConvexHull { hull }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
-        .TriMesh { mesh } => emit_body_vs_mesh_or_hf_3d(pw.bodies, pw.hulls, bi, cw.trimeshes, cw.heightfields, cw.empty_verts, cid, true, mesh, Heightfield3DId.NONE, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
-        .Heightfield { field } => emit_body_vs_mesh_or_hf_3d(pw.bodies, pw.hulls, bi, cw.trimeshes, cw.heightfields, cw.empty_verts, cid, false, TriMesh3DId.NONE, field, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch),
+        .Sphere { radius } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Sphere { radius }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
+        .Box { half_extents } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Box { half_extents }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
+        .Capsule { radius, half_height } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .Capsule { radius, half_height }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
+        .ConvexHull { hull } => emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, .ConvexHull { hull }, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
+        .TriMesh { mesh } => emit_body_vs_mesh_or_hf_3d(pw.bodies, pw.hulls, bi, cw.trimeshes, cw.heightfields, cw.empty_verts, cid, true, mesh, Heightfield3DId.NONE, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
+        .Heightfield { field } => emit_body_vs_mesh_or_hf_3d(pw.bodies, pw.hulls, bi, cw.trimeshes, cw.heightfields, cw.empty_verts, cid, false, TriMesh3DId.NONE, field, cs.pos, cs.rot, mu, rest, cs.surface, max_wc, mut cw.world_contacts_scratch, mut truncated),
         .Compound { compound } => {
             if cw.is_compound_valid(compound) {
                 let parts = cw.compounds[compound.id.to_u64()].compound.parts
                 let ax = dquat_axes(cs.rot)
                 let p_w = dv_from_v3(cs.pos)
                 for pi in 0..parts.len() {
-                    if cw.world_contacts_scratch.len() >= max_wc { break }
                     let pt = parts[pi]
                     let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
                     let wr = cs.rot.mul(pt.local_rot).normalize_or_identity()
+                    let (pmn, pmx) = subshape_world_aabb(cw, pt.shape, wp, wr)
+                    if pmx.x < bmin.x || pmn.x > bmax.x || pmx.y < bmin.y || pmn.y > bmax.y || pmx.z < bmin.z || pmn.z > bmax.z {
+                        continue
+                    }
                     let psurf = resolve_part_surface(pt.surface, cs.surface)
                     let (pmu, prest) = combine_body_world_props(pw.bodies[bi], has_mirror, body_surface, psurf, cw.surfaces)
-                    emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, pt.shape, wp, wr, pmu, prest, psurf, max_wc, mut cw.world_contacts_scratch)
+                    emit_body_vs_world_prim_3d(pw.bodies, pw.hulls, bi, cw.hulls, cid, pt.shape, wp, wr, pmu, prest, psurf, max_wc, mut cw.world_contacts_scratch, mut truncated)
                 }
             }
         },
@@ -864,7 +1164,9 @@ priv fn physics3d_solve_unified(
         let rb = c.point.sub(pw.bodies[ib].pos)
         let vn0 = pw.bodies[ib].vel.add(pw.bodies[ib].ang_vel.cross(rb)).sub(pw.bodies[ia].vel.add(pw.bodies[ia].ang_vel.cross(ra))).dot(unit_n)
         if std.f32.is_finite(vn0) && vn0 < -1.0f32 {
-            pw.solver_states[ci].rest_bias = -std.f32.min(pw.bodies[ia].restitution, pw.bodies[ib].restitution) * vn0
+            let (_fa, ra_eff) = effective_body_props(pw.bodies, ia, cw.body_mirror_scratch, cw.slots, cw.surfaces)
+            let (_fb, rb_eff) = effective_body_props(pw.bodies, ib, cw.body_mirror_scratch, cw.slots, cw.surfaces)
+            pw.solver_states[ci].rest_bias = -combine_rest_pair(ra_eff, rb_eff) * vn0
         }
     }
     for wi in 0..n_w {
@@ -892,7 +1194,7 @@ priv fn physics3d_solve_unified(
             if !pw.bodies[ia].alive || pw.bodies[ia].gen != c.body_a.gen || !pw.bodies[ib].alive || pw.bodies[ib].gen != c.body_b.gen { continue }
             let inv_ma = pw.bodies[ia].inv_mass
             let inv_mb = pw.bodies[ib].inv_mass
-            if inv_ma + inv_mb <= 0.0f32 { continue }
+            if !std.f32.is_finite(inv_ma) || !std.f32.is_finite(inv_mb) || inv_ma + inv_mb <= 0.0f32 { continue }
             let pa = pw.bodies[ia].pos; let qa = pw.bodies[ia].rot; let va = pw.bodies[ia].vel; let wa = pw.bodies[ia].ang_vel; let inv_ia = pw.bodies[ia].inv_inertia_local
             let pb = pw.bodies[ib].pos; let qb = pw.bodies[ib].rot; let vb = pw.bodies[ib].vel; let wb = pw.bodies[ib].ang_vel; let inv_ib = pw.bodies[ib].inv_inertia_local
             let ra = c.point.sub(pa); let rb = c.point.sub(pb)
@@ -909,22 +1211,28 @@ priv fn physics3d_solve_unified(
             let nwb = wb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(imp)))
             let new_jt1 = pw.solver_states[ci].jt1_acc
             let new_jt2 = pw.solver_states[ci].jt2_acc
-            if new_jn > 0.0f32 {
-                let mu = std.f32.sqrt(std.f32.max(pw.bodies[ia].friction * pw.bodies[ib].friction, 0.0f32))
-                let max_jt = new_jn * mu
+            if new_jn > 0.0f32 || new_jt1 != 0.0f32 || new_jt2 != 0.0f32 {
                 let (t1, t2) = tangent_basis(unit_n)
-                let d1 = inv_ma + inv_mb + world_inv_inertia_mul(qa, inv_ia, ra.cross(t1)).cross(ra).dot(t1) + world_inv_inertia_mul(qb, inv_ib, rb.cross(t1)).cross(rb).dot(t1)
-                let djt1 = if d1 > 1e-8f32 { -nvb.add(nwb.cross(rb)).sub(nva.add(nwa.cross(ra))).dot(t1) / d1 } else { 0.0f32 }
-                let f1 = t1.scale(djt1)
-                let d2 = inv_ma + inv_mb + world_inv_inertia_mul(qa, inv_ia, ra.cross(t2)).cross(ra).dot(t2) + world_inv_inertia_mul(qb, inv_ib, rb.cross(t2)).cross(rb).dot(t2)
-                let tva = nva.sub(f1.scale(inv_ma)); let twa = nwa.sub(world_inv_inertia_mul(qa, inv_ia, ra.cross(f1)))
-                let tvb = nvb.add(f1.scale(inv_mb)); let twb = nwb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(f1)))
-                let djt2 = if d2 > 1e-8f32 { -tvb.add(twb.cross(rb)).sub(tva.add(twa.cross(ra))).dot(t2) / d2 } else { 0.0f32 }
-                let cand1 = new_jt1 + djt1; let cand2 = new_jt2 + djt2
-                let cl2 = cand1 * cand1 + cand2 * cand2
-                if cl2 > max_jt * max_jt && cl2 > 1e-12f32 {
-                    let sc = max_jt / std.f32.sqrt(cl2)
-                    cand1 = cand1 * sc; cand2 = cand2 * sc
+                let cand1 = 0.0f32
+                let cand2 = 0.0f32
+                if new_jn > 0.0f32 {
+                    let (fa_eff, _ra_e) = effective_body_props(pw.bodies, ia, cw.body_mirror_scratch, cw.slots, cw.surfaces)
+                    let (fb_eff, _rb_e) = effective_body_props(pw.bodies, ib, cw.body_mirror_scratch, cw.slots, cw.surfaces)
+                    let mu = combine_fric_pair(fa_eff, fb_eff)
+                    let max_jt = new_jn * mu
+                    let d1 = inv_ma + inv_mb + world_inv_inertia_mul(qa, inv_ia, ra.cross(t1)).cross(ra).dot(t1) + world_inv_inertia_mul(qb, inv_ib, rb.cross(t1)).cross(rb).dot(t1)
+                    let djt1 = if d1 > 1e-8f32 { -nvb.add(nwb.cross(rb)).sub(nva.add(nwa.cross(ra))).dot(t1) / d1 } else { 0.0f32 }
+                    let f1 = t1.scale(djt1)
+                    let d2 = inv_ma + inv_mb + world_inv_inertia_mul(qa, inv_ia, ra.cross(t2)).cross(ra).dot(t2) + world_inv_inertia_mul(qb, inv_ib, rb.cross(t2)).cross(rb).dot(t2)
+                    let tva = nva.sub(f1.scale(inv_ma)); let twa = nwa.sub(world_inv_inertia_mul(qa, inv_ia, ra.cross(f1)))
+                    let tvb = nvb.add(f1.scale(inv_mb)); let twb = nwb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(f1)))
+                    let djt2 = if d2 > 1e-8f32 { -tvb.add(twb.cross(rb)).sub(tva.add(twa.cross(ra))).dot(t2) / d2 } else { 0.0f32 }
+                    cand1 = new_jt1 + djt1; cand2 = new_jt2 + djt2
+                    let cl2 = cand1 * cand1 + cand2 * cand2
+                    if cl2 > max_jt * max_jt && cl2 > 1e-12f32 {
+                        let sc = max_jt / std.f32.sqrt(cl2)
+                        cand1 = cand1 * sc; cand2 = cand2 * sc
+                    }
                 }
                 let f_imp = t1.scale(cand1 - new_jt1).add(t2.scale(cand2 - new_jt2))
                 if f_imp.is_finite() {
@@ -946,7 +1254,7 @@ priv fn physics3d_solve_unified(
             let ib = wc.body_idx.to_u64()
             if wc.body_gen == 0u32 || ib >= pw.bodies.len() || !pw.bodies[ib].alive || pw.bodies[ib].gen != wc.body_gen { continue }
             let inv_mb = pw.bodies[ib].inv_mass
-            if inv_mb <= 0.0f32 { continue }
+            if !std.f32.is_finite(inv_mb) || inv_mb <= 0.0f32 { continue }
             let pb = pw.bodies[ib].pos; let qb = pw.bodies[ib].rot; let vb = pw.bodies[ib].vel; let wb = pw.bodies[ib].ang_vel; let inv_ib = pw.bodies[ib].inv_inertia_local
             let rb = wc.point.sub(pb)
             let unit_n = wc.normal
@@ -961,20 +1269,24 @@ priv fn physics3d_solve_unified(
             let nwb = wb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(imp)))
             let new_jt1 = cw.world_solver_scratch[wi].jt1_acc
             let new_jt2 = cw.world_solver_scratch[wi].jt2_acc
-            if new_jn > 0.0f32 {
-                let max_jt = new_jn * wc.combined_friction
+            if new_jn > 0.0f32 || new_jt1 != 0.0f32 || new_jt2 != 0.0f32 {
                 let (t1, t2) = tangent_basis(unit_n)
-                let d1 = inv_mb + world_inv_inertia_mul(qb, inv_ib, rb.cross(t1)).cross(rb).dot(t1)
-                let djt1 = if d1 > 1e-8f32 { -nvb.add(nwb.cross(rb)).dot(t1) / d1 } else { 0.0f32 }
-                let f1 = t1.scale(djt1)
-                let tvb = nvb.add(f1.scale(inv_mb)); let twb = nwb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(f1)))
-                let d2 = inv_mb + world_inv_inertia_mul(qb, inv_ib, rb.cross(t2)).cross(rb).dot(t2)
-                let djt2 = if d2 > 1e-8f32 { -tvb.add(twb.cross(rb)).dot(t2) / d2 } else { 0.0f32 }
-                let cand1 = new_jt1 + djt1; let cand2 = new_jt2 + djt2
-                let cl2 = cand1 * cand1 + cand2 * cand2
-                if cl2 > max_jt * max_jt && cl2 > 1e-12f32 {
-                    let sc = max_jt / std.f32.sqrt(cl2)
-                    cand1 = cand1 * sc; cand2 = cand2 * sc
+                let cand1 = 0.0f32
+                let cand2 = 0.0f32
+                if new_jn > 0.0f32 {
+                    let max_jt = new_jn * wc.combined_friction
+                    let d1 = inv_mb + world_inv_inertia_mul(qb, inv_ib, rb.cross(t1)).cross(rb).dot(t1)
+                    let djt1 = if d1 > 1e-8f32 { -nvb.add(nwb.cross(rb)).dot(t1) / d1 } else { 0.0f32 }
+                    let f1 = t1.scale(djt1)
+                    let tvb = nvb.add(f1.scale(inv_mb)); let twb = nwb.add(world_inv_inertia_mul(qb, inv_ib, rb.cross(f1)))
+                    let d2 = inv_mb + world_inv_inertia_mul(qb, inv_ib, rb.cross(t2)).cross(rb).dot(t2)
+                    let djt2 = if d2 > 1e-8f32 { -tvb.add(twb.cross(rb)).dot(t2) / d2 } else { 0.0f32 }
+                    cand1 = new_jt1 + djt1; cand2 = new_jt2 + djt2
+                    let cl2 = cand1 * cand1 + cand2 * cand2
+                    if cl2 > max_jt * max_jt && cl2 > 1e-12f32 {
+                        let sc = max_jt / std.f32.sqrt(cl2)
+                        cand1 = cand1 * sc; cand2 = cand2 * sc
+                    }
                 }
                 let f_imp = t1.scale(cand1 - new_jt1).add(t2.scale(cand2 - new_jt2))
                 if f_imp.is_finite() {
@@ -1011,11 +1323,20 @@ priv fn physics3d_solve_unified(
         if c.body_a.is_none() || c.body_b.is_none() || ia >= pw.bodies.len() || ib >= pw.bodies.len() || ia == ib { continue }
         if !pw.bodies[ia].alive || pw.bodies[ia].gen != c.body_a.gen || !pw.bodies[ib].alive || pw.bodies[ib].gen != c.body_b.gen { continue }
         let inv_ma = pw.bodies[ia].inv_mass; let inv_mb = pw.bodies[ib].inv_mass
+        if !std.f32.is_finite(inv_ma) || !std.f32.is_finite(inv_mb) { continue }
         let inv_sum = inv_ma + inv_mb
         if inv_sum <= 0.0f32 { continue }
         let cnt_a = if ia < pw.body_counts.len() && pw.body_counts[ia] > 0u32 { pw.body_counts[ia] } else { 1u32 }
         let cnt_b = if ib < pw.body_counts.len() && pw.body_counts[ib] > 0u32 { pw.body_counts[ib] } else { 1u32 }
-        let corr = unit_n.scale((std.f32.min(depth * 0.45f32, 0.25f32) / std.num.max(cnt_a, cnt_b).to_f32()) / inv_sum)
+        // Exclude static/kinematic bodies so floor contact count never crushes dynamic push-out (WS1-09).
+        let denom_cnt = if inv_ma > 0.0f32 && inv_mb > 0.0f32 {
+            std.num.max(cnt_a, cnt_b)
+        } else if inv_ma > 0.0f32 {
+            cnt_a
+        } else {
+            cnt_b
+        }
+        let corr = unit_n.scale((std.f32.min(depth * 0.45f32, 0.25f32) / denom_cnt.to_f32()) / inv_sum)
         if !corr.is_finite() { continue }
         let npa = pw.bodies[ia].pos.sub(corr.scale(inv_ma))
         let npb = pw.bodies[ib].pos.add(corr.scale(inv_mb))
@@ -1030,7 +1351,7 @@ priv fn physics3d_solve_unified(
         let ib = wc.body_idx.to_u64()
         if wc.body_gen == 0u32 || ib >= pw.bodies.len() || !pw.bodies[ib].alive || pw.bodies[ib].gen != wc.body_gen { continue }
         let inv_mb = pw.bodies[ib].inv_mass
-        if inv_mb <= 0.0f32 { continue }
+        if !std.f32.is_finite(inv_mb) || inv_mb <= 0.0f32 { continue }
         let cnt_b = if ib < pw.body_counts.len() && pw.body_counts[ib] > 0u32 { pw.body_counts[ib] } else { 1u32 }
         let corr = wc.normal.scale(std.f32.min(depth * 0.50f32, 0.25f32) / cnt_b.to_f32())
         if corr.is_finite() {
@@ -1064,18 +1385,21 @@ pub fn PhysicsWorld3D.step_with_collision(
             body_contact_count: 0u32,
             world_contact_count: 0u32,
             sensor_event_count: 0u32,
+            world_contacts_truncated: false,
         }
     }
     let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
     let active = physics3d_integrate(mut pw.bodies, pw.gravity_v, dt)
     let _ = cw.sync_from_physics3d(pw)
     cw.sync_broadphase()
+    populate_body_mirror_scratch(mut cw, pw)
 
     // 1. Body-body contacts via SAP (with inline brute fallback on pair scratch saturation).
     let out_n = 0u64
-    let sensor_n = 0u32
+    let unused_sensor_n = 0u32
     let pair_n = physics3d_sap_pairs(pw.bodies, mut pw.sap_entries, mut pw.sap_pairs)
     let need_brute = pair_n >= pw.sap_pairs.len()
+    let m_len = cw.body_mirror_scratch.len()
     if !need_brute {
         for pi in 0..pair_n {
             if out_n >= pw.contacts_buf.len() { break }
@@ -1083,20 +1407,17 @@ pub fn PhysicsWorld3D.step_with_collision(
             let ia = key >> 32u64
             let ib = key & 0xFFFFFFFFu64
             if pair_blocked_by_joint(pw, ia, ib) { continue }
-            let sa_opt = find_body_mirror_slot(cw, ia, pw.bodies[ia].gen)
-            let sb_opt = find_body_mirror_slot(cw, ib, pw.bodies[ib].gen)
+            let sa = if ia < m_len { cw.body_mirror_scratch[ia] } else { 0xFFFFFFFFu32 }
+            let sb = if ib < m_len { cw.body_mirror_scratch[ib] } else { 0xFFFFFFFFu32 }
             let force_sensor = false
-            match (sa_opt, sb_opt) {
-                (.Some(sa), .Some(sb)) => {
-                    let fa = cw.slots[sa].filter
-                    let fb = cw.slots[sb].filter
-                    if !fa.can_detect(fb) { continue }
-                    if !fa.can_solve(fb) { force_sensor = true }
-                },
-                _ => {},
+            if sa != 0xFFFFFFFFu32 || sb != 0xFFFFFFFFu32 {
+                let fa = if sa != 0xFFFFFFFFu32 { cw.slots[sa.to_u64()].filter } else { derive_filter_from_body3d(pw.bodies[ia]) }
+                let fb = if sb != 0xFFFFFFFFu32 { cw.slots[sb.to_u64()].filter } else { derive_filter_from_body3d(pw.bodies[ib]) }
+                if !fa.can_detect(fb) { continue }
+                if !fa.can_solve(fb) { force_sensor = true }
             }
             let prev_n = out_n
-            emit_pair_contacts(pw.bodies, pw.hulls, ia, ib, mut pw.contacts_buf, mut out_n, mut sensor_n)
+            emit_pair_contacts(pw.bodies, pw.hulls, ia, ib, mut pw.contacts_buf, mut out_n, mut unused_sensor_n)
             if force_sensor {
                 for k in prev_n..out_n {
                     pw.contacts_buf[k].is_sensor = true
@@ -1114,20 +1435,17 @@ pub fn PhysicsWorld3D.step_with_collision(
                 let dyn_ok = body_is_dynamic(pw.bodies[ia].kind) || body_is_dynamic(pw.bodies[ib].kind)
                 let filt_ok = (pw.bodies[ia].layer & pw.bodies[ib].mask) != 0u32 && (pw.bodies[ib].layer & pw.bodies[ia].mask) != 0u32
                 if !dyn_ok || !filt_ok || pair_blocked_by_joint(pw, ia, ib) { continue }
-                let sa_opt = find_body_mirror_slot(cw, ia, pw.bodies[ia].gen)
-                let sb_opt = find_body_mirror_slot(cw, ib, pw.bodies[ib].gen)
+                let sa = if ia < m_len { cw.body_mirror_scratch[ia] } else { 0xFFFFFFFFu32 }
+                let sb = if ib < m_len { cw.body_mirror_scratch[ib] } else { 0xFFFFFFFFu32 }
                 let force_sensor = false
-                match (sa_opt, sb_opt) {
-                    (.Some(sa), .Some(sb)) => {
-                        let fa = cw.slots[sa].filter
-                        let fb = cw.slots[sb].filter
-                        if !fa.can_detect(fb) { continue }
-                        if !fa.can_solve(fb) { force_sensor = true }
-                    },
-                    _ => {},
+                if sa != 0xFFFFFFFFu32 || sb != 0xFFFFFFFFu32 {
+                    let fa = if sa != 0xFFFFFFFFu32 { cw.slots[sa.to_u64()].filter } else { derive_filter_from_body3d(pw.bodies[ia]) }
+                    let fb = if sb != 0xFFFFFFFFu32 { cw.slots[sb.to_u64()].filter } else { derive_filter_from_body3d(pw.bodies[ib]) }
+                    if !fa.can_detect(fb) { continue }
+                    if !fa.can_solve(fb) { force_sensor = true }
                 }
                 let prev_n = out_n
-                emit_pair_contacts(pw.bodies, pw.hulls, ia, ib, mut pw.contacts_buf, mut out_n, mut sensor_n)
+                emit_pair_contacts(pw.bodies, pw.hulls, ia, ib, mut pw.contacts_buf, mut out_n, mut unused_sensor_n)
                 if force_sensor {
                     for k in prev_n..out_n {
                         pw.contacts_buf[k].is_sensor = true
@@ -1138,10 +1456,13 @@ pub fn PhysicsWorld3D.step_with_collision(
     }
     pw.active_contacts = out_n
 
-    // 2. Body-vs-world contacts (static BVH + unowned dyn_entries).
-    let max_wc = std.num.min(cw.max_colliders * 4u64, 1024u64)
+    // 2. Body-vs-world contacts (static BVH + unowned dyn_entries), sized up to pw.contacts_buf (WS1-03).
+    let max_wc = std.num.clamp(std.num.max(cw.max_colliders * 4u64, pw.contacts_buf.len()), 64u64, 32768u64)
+    while cw.world_solver_scratch.len() < max_wc {
+        cw.world_solver_scratch.push(empty_solver_state_3d())
+    }
+    let wc_truncated = false
     for bi in 0..pw.bodies.len() {
-        if cw.world_contacts_scratch.len() >= max_wc { break }
         let b = pw.bodies[bi]
         if !b.alive || b.kind != .Dynamic || b.is_sensor { continue }
         let (bmin, bmax) = match b.shape {
@@ -1158,26 +1479,29 @@ pub fn PhysicsWorld3D.step_with_collision(
         let has_mirror = false
         let body_surface = SurfacePropId.DEFAULT
         let body_filter = derive_filter_from_body3d(b)
-        if find_body_mirror_slot(cw, bi, b.gen) is .Some(ms) {
-            has_mirror = true
-            body_filter = cw.slots[ms].filter
-            body_surface = cw.slots[ms].surface
+        if bi < m_len {
+            let ms = cw.body_mirror_scratch[bi]
+            if ms != 0xFFFFFFFFu32 && ms.to_u64() < cw.slots.len() {
+                has_mirror = true
+                body_filter = cw.slots[ms.to_u64()].filter
+                body_surface = cw.slots[ms.to_u64()].surface
+            }
         }
         if body_filter.is_disabled() || body_filter.is_sensor() { continue }
         if cw.static_bvh_nodes.len() > 0u64 {
             let nc = collision3d_bvh_aabb_candidates(cw.static_bvh_nodes, cw.static_slot_ids, bmin, bmax, mut cw.cand_scratch)
             for ci in 0..nc {
-                if cw.world_contacts_scratch.len() >= max_wc { break }
-                try_push_world_slot_3d(pw, bi, cw.cand_scratch[ci].to_u64(), bmin, bmax, body_filter, has_mirror, body_surface, max_wc, mut cw)
+                try_push_world_slot_3d(pw, bi, cw.cand_scratch[ci].to_u64(), bmin, bmax, body_filter, has_mirror, body_surface, max_wc, mut cw, mut wc_truncated)
             }
         }
         for ei in 0..cw.dyn_count {
-            if ei >= cw.dyn_entries.len() || cw.world_contacts_scratch.len() >= max_wc { break }
+            if ei >= cw.dyn_entries.len() { break }
             let e = cw.dyn_entries[ei]
-            if e.max_x < bmin.x || e.min_x > bmax.x || e.max_y < bmin.y || e.min_y > bmax.y || e.max_z < bmin.z || e.min_z > bmax.z {
+            if e.min_x > bmax.x { break }
+            if e.max_x < bmin.x || e.max_y < bmin.y || e.min_y > bmax.y || e.max_z < bmin.z || e.min_z > bmax.z {
                 continue
             }
-            try_push_world_slot_3d(pw, bi, e.slot.to_u64(), bmin, bmax, body_filter, has_mirror, body_surface, max_wc, mut cw)
+            try_push_world_slot_3d(pw, bi, e.slot.to_u64(), bmin, bmax, body_filter, has_mirror, body_surface, max_wc, mut cw, mut wc_truncated)
         }
     }
 
@@ -1193,6 +1517,7 @@ pub fn PhysicsWorld3D.step_with_collision(
         body_contact_count: out_n.to_u32(),
         world_contact_count: world_n.to_u32(),
         sensor_event_count: ev_n.to_u32(),
+        world_contacts_truncated: wc_truncated,
     }
 }
 
@@ -1200,25 +1525,39 @@ pub fn PhysicsWorld3D.step_with_collision(
 // TransformGraph3D <-> CollisionWorld3D
 // ---------------------------------------------------------------------------
 
-/// Syncs `(world_position, world_rotation)` from `TransformGraph3D` into colliders with `owner_node`,
-/// and reaps zombie colliders whose node was despawned.
-pub fn CollisionWorld3D.sync_from_graph3d(mut cw: CollisionWorld3D, graph: view TransformGraph3D) -> u64 {
+/// Syncs `(world_position, world_rotation)` from `TransformGraph3D` into colliders with `owner_node`
+/// (calling `update_world_transforms()`, skipping physics-driven colliders with live `owner_body`,
+/// rejecting negative-determinant reflections, and reclaiming owned hulls on reap).
+pub fn CollisionWorld3D.sync_from_graph3d(mut cw: CollisionWorld3D, mut graph: TransformGraph3D) -> u64 {
+    let _ = graph.update_world_transforms()
     let updated = 0u64
     for i in 0..cw.slots.len() {
         let s = cw.slots[i]
         if !s.alive || s.owner_node.is_none() { continue }
         if !graph.is_valid(s.owner_node) {
+            let was_owned = s.owned_hull
+            let old_shape = s.shape
             cw.slots[i].alive = false
+            cw.slots[i].owned_hull = false
             cw.slots[i].owner_node = NodeId.NONE
+            cw.slots[i].owner_body = Body3DId.NONE
             cw.slots[i].gen = next_col3d_gen_wrap(cw.slots[i].gen)
             cw.free_list.push(i.to_u32())
             if cw.live_count > 0u64 { cw.live_count = cw.live_count - 1u64 }
+            if was_owned {
+                if old_shape is .ConvexHull { hull } {
+                    let _ = cw.unregister_hull(hull)
+                }
+            }
             if s.motion == .Static { cw.static_dirty = true } else { cw.dyn_dirty = true }
             updated = updated + 1u64
             continue
         }
+        // Physics owns transforms for colliders bound to a live physics body.
+        if !s.owner_body.is_none() { continue }
         if graph.world_matrix(s.owner_node) is .Some(wm) {
-            let (wp, wr, _ws) = mat4_decompose_trs(wm)
+            let (wp, wr, ws) = mat4_decompose_trs(wm)
+            if !ws.is_finite() || ws.x < 0.0f32 || ws.y < 0.0f32 || ws.z < 0.0f32 { continue }
             let moved = wp.x != s.pos.x || wp.y != s.pos.y || wp.z != s.pos.z
                 || wr.x != s.rot.x || wr.y != s.rot.y || wr.z != s.rot.z || wr.w != s.rot.w
             if moved && wp.is_finite() && wr.is_finite() {
@@ -1237,18 +1576,34 @@ pub fn CollisionWorld3D.sync_from_graph3d(mut cw: CollisionWorld3D, graph: view 
     updated
 }
 
-/// Pushes `(pos, rot)` from colliders back into valid root `TransformGraph3D` nodes (preserving local scale).
+/// Pushes `(pos, rot)` from colliders back into valid `TransformGraph3D` nodes (both roots and
+/// child nodes via parent world-transform inverse, preserving local scale and skipping unchanged nodes).
 pub fn CollisionWorld3D.sync_to_graph3d(cw: view CollisionWorld3D, mut graph: TransformGraph3D) -> u64 {
     let updated = 0u64
     for i in 0..cw.slots.len() {
         let s = cw.slots[i]
         if !s.alive || s.owner_node.is_none() || !graph.is_valid(s.owner_node) { continue }
-        if !graph.parent_of(s.owner_node).is_none() { continue }
-        let sc = match graph.local_transform(s.owner_node) {
-            .Some(lt) => lt.scale,
-            .None => math.Vec3.ONE,
+        let cur_lt = match graph.local_transform(s.owner_node) {
+            .Some(lt) => lt,
+            .None => continue,
         }
-        if graph.set_local(s.owner_node, Transform3D.from_trs(s.pos, s.rot, sc)) {
+        let sc = cur_lt.scale
+        let parent = graph.parent_of(s.owner_node)
+        let target_p = s.pos
+        let target_r = s.rot
+        if !parent.is_none() {
+            let .Some(pwm) = graph.world_matrix(parent) else { continue }
+            let (pwp, pwr, pws) = mat4_decompose_trs(pwm)
+            if !pws.is_finite() || pws.x <= 1e-6f32 || pws.y <= 1e-6f32 || pws.z <= 1e-6f32 { continue }
+            let inv_pr = pwr.conjugate()
+            let lp_unscaled = inv_pr.mul_vec3(s.pos.sub(pwp))
+            target_p = math.Vec3.new(lp_unscaled.x / pws.x, lp_unscaled.y / pws.y, lp_unscaled.z / pws.z)
+            target_r = inv_pr.mul(s.rot).normalize_or_identity()
+        }
+        if !target_p.is_finite() || !target_r.is_finite() { continue }
+        let changed = target_p.x != cur_lt.pos.x || target_p.y != cur_lt.pos.y || target_p.z != cur_lt.pos.z
+            || target_r.x != cur_lt.rot.x || target_r.y != cur_lt.rot.y || target_r.z != cur_lt.rot.z || target_r.w != cur_lt.rot.w
+        if changed && graph.set_local(s.owner_node, Transform3D.from_trs(target_p, target_r, sc)) {
             updated = updated + 1u64
         }
     }
@@ -1293,9 +1648,9 @@ pub fn CharacterState3D.step_in_world(
     if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return empty_res }
 
     let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
-    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 && config.radius <= 1.0e38f32 { config.radius } else { 0.35f32 }
+    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 && config.radius <= 1.0e4f32 { config.radius } else { 0.35f32 }
     let min_h = r * 2.0f32
-    let h = if std.f32.is_finite(config.height) && config.height >= min_h && config.height <= 2.5e38f32 { config.height } else { min_h }
+    let h = if std.f32.is_finite(config.height) && config.height >= min_h && config.height <= 2.0e4f32 { config.height } else { min_h }
     let half_h = std.f32.max(0.0f32, h * 0.5f32 - r)
     let max_slope = if std.f32.is_finite(config.max_slope_deg) { std.f32.clamp(config.max_slope_deg, 5.0f32, 85.0f32) } else { 46.0f32 }
     let step_h = if std.f32.is_finite(config.step_height) { std.f32.clamp(config.step_height, 0.0f32, h * 0.5f32) } else { 0.35f32 }
@@ -1305,22 +1660,27 @@ pub fn CharacterState3D.step_in_world(
     let jbuf_max = if std.f32.is_finite(config.jump_buffer_time) { std.f32.clamp(config.jump_buffer_time, 0.0f32, 1.0f32) } else { 0.12f32 }
     let jump_spd = if std.f32.is_finite(config.jump_speed) { std.f32.clamp(config.jump_speed, 0.0f32, 100.0f32) } else { 8.5f32 }
 
-    let (feet_c, feet_s, _fc) = cw.point_contents(math.Vec3.new(st.pos.x, st.pos.y + r * 0.5f32, st.pos.z))
-    let (eye_c, _eye_s, _ec) = cw.point_contents(math.Vec3.new(st.pos.x, st.pos.y + h - r * 0.5f32, st.pos.z))
+    let (feet_c, feet_s, _fc) = cw.point_contents_filtered(math.Vec3.new(st.pos.x, st.pos.y + r * 0.5f32, st.pos.z), qf)
+    let (eye_c, _eye_s, _ec) = cw.point_contents_filtered(math.Vec3.new(st.pos.x, st.pos.y + h - r * 0.5f32, st.pos.z), qf)
     let sp_feet = cw.surface_prop(feet_s)
     let in_water = (feet_c & CONTENTS_WATER) != 0u32 || (sp_feet.flags & SURF_LIQUID) != 0u32
     let on_climbable = (feet_c & CONTENTS_LADDER) != 0u32 || (sp_feet.flags & SURF_CLIMBABLE) != 0u32
 
-    // Probe surface beneath feet to detect slippery ice before blending horizontal velocity.
+    // Probe ground beneath capsule (solid only) to detect slippery ice before blending horizontal velocity.
+    let center_offset = half_h + r
     let pre_ground_s = SurfacePropId.DEFAULT
     if st.grounded {
-        let probe = cw.trace_ray(
-            math.Vec3.new(st.pos.x, st.pos.y + r + 0.05f32, st.pos.z),
-            math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
-            r + 0.25f32,
-            qf,
-        )
-        if probe.hit { pre_ground_s = probe.surface }
+        let pre_c = math.Vec3.new(st.pos.x, st.pos.y + center_offset, st.pos.z)
+        if pre_c.is_finite() {
+            let probe = cw.trace_hull(
+                .Capsule { radius: r, half_height: half_h },
+                pre_c,
+                math.Quat.IDENTITY,
+                math.Vec3.new(0.0f32, -0.20f32, 0.0f32),
+                qf.with_sensors(false),
+            )
+            if probe.hit && !probe.start_solid { pre_ground_s = probe.surface }
+        }
     }
     let sp_g = cw.surface_prop(pre_ground_s)
     let on_slippery = st.grounded && (sp_g.flags & SURF_SLIPPERY) != 0u32
@@ -1329,13 +1689,25 @@ pub fn CharacterState3D.step_in_world(
     st.coyote_timer = if was_grounded { coyote_max } else { std.f32.max(0.0f32, st.coyote_timer - dt) }
     st.jump_buffer = if inp.jump_pressed { jbuf_max } else { std.f32.max(0.0f32, st.jump_buffer - dt) }
 
-    let wish_x = if std.f32.is_finite(inp.wish_vel.x) { inp.wish_vel.x } else { 0.0f32 }
-    let wish_z = if std.f32.is_finite(inp.wish_vel.z) { inp.wish_vel.z } else { 0.0f32 }
+    // Overflow-safe horizontal wish_vel clamp (max_wish = 200.0 m/s, WS2-07).
+    let max_wish = 200.0f32
+    let wx0 = if std.f32.is_finite(inp.wish_vel.x) { std.f32.clamp(inp.wish_vel.x, -max_wish, max_wish) } else { 0.0f32 }
+    let wz0 = if std.f32.is_finite(inp.wish_vel.z) { std.f32.clamp(inp.wish_vel.z, -max_wish, max_wish) } else { 0.0f32 }
+    let wh_len_sq = wx0 * wx0 + wz0 * wz0
+    let wish_x = wx0
+    let wish_z = wz0
+    if wh_len_sq > max_wish * max_wish && wh_len_sq > 1e-8f32 {
+        let sc = max_wish / std.f32.sqrt(wh_len_sq)
+        wish_x = wx0 * sc
+        wish_z = wz0 * sc
+    }
     if in_water {
-        let drag_mul = std.f32.clamp(1.0f32 - std.f32.max(sp_feet.drag, 2.0f32) * dt, 0.0f32, 1.0f32)
-        let accel = 1.0f32 - drag_mul
+        let drag_v = std.f32.max(sp_feet.drag, 0.0f32)
+        let drag_mul = std.f32.clamp(1.0f32 - std.f32.max(drag_v, 2.0f32) * dt, 0.0f32, 1.0f32)
+        let accel = std.f32.clamp(4.0f32 * dt / (1.0f32 + drag_v), 0.0f32, 1.0f32)
         st.vel.x = st.vel.x * drag_mul + wish_x * 0.7f32 * accel
         st.vel.z = st.vel.z * drag_mul + wish_z * 0.7f32 * accel
+        st.jump_buffer = 0.0f32
         if inp.jump_held {
             st.vel.y = std.f32.min(st.vel.y + grav * 0.8f32 * dt, jump_spd * 0.6f32)
         } else {
@@ -1367,22 +1739,27 @@ pub fn CharacterState3D.step_in_world(
         }
     }
 
-    let center_offset = half_h + r
     let start_c = math.Vec3.new(st.pos.x, st.pos.y + center_offset, st.pos.z)
+    if !start_c.is_finite() || !st.vel.is_finite() {
+        return empty_res
+    }
     let mv = cw.move_and_slide_capsule(start_c, st.vel, dt, r, half_h, max_slope, step_h, qf)
     let end_base = math.Vec3.new(mv.position.x, mv.position.y - center_offset, mv.position.z)
-    let stepped_up = was_grounded && !jumped && mv.grounded && (end_base.y - st.pos.y) > 0.02f32 && st.vel.y <= 0.01f32
-    let hit_ceil = !mv.grounded && st.vel.y > 0.2f32 && mv.velocity.y <= 0.0f32
-    st.pos = end_base
-    st.vel = mv.velocity
+    if end_base.is_finite() {
+        st.pos = end_base
+    }
+    st.vel = if mv.velocity.is_finite() { mv.velocity } else { math.Vec3.ZERO }
     st.grounded = mv.grounded
     st.ground_normal = mv.ground_normal
-    st.on_wall = mv.hit_count > 0u32 && !mv.grounded && !hit_ceil
-    st.on_ceiling = hit_ceil
-    st.stepped_up = stepped_up
+    st.on_wall = mv.on_wall
+    st.on_ceiling = mv.on_ceiling
+    st.stepped_up = mv.stepped_up
     st.hit_count = mv.hit_count
+    if mv.on_wall && (cw.surface_prop(mv.wall_surface).flags & SURF_CLIMBABLE) != 0u32 {
+        on_climbable = true
+    }
 
-    let g_surf = if mv.grounded { mv.ground_surface } else { pre_ground_s }
+    let g_surf = if mv.grounded { mv.ground_surface } else { SurfacePropId.DEFAULT }
     let sp_final = cw.surface_prop(g_surf)
     CharacterWorldStep3D {
         ground_collider: mv.ground_collider,
@@ -1394,7 +1771,7 @@ pub fn CharacterState3D.step_in_world(
         on_slippery: mv.grounded && (sp_final.flags & SURF_SLIPPERY) != 0u32,
         on_climbable,
         jumped,
-        stepped_up,
+        stepped_up: mv.stepped_up,
         hit_count: mv.hit_count,
     }
 }
@@ -1428,7 +1805,9 @@ pub fn spawn_decal_from_trace3d(
     lifetime: f32,
     color_override: Option<Rgba>,
 ) -> bool {
-    if !tr.hit || !tr.point.is_finite() || !tr.normal.is_finite() { return false }
+    if !tr.hit || tr.start_solid || !tr.point.is_finite() || !tr.normal.is_finite() || tr.normal.length_sq() <= 1e-6f32 {
+        return false
+    }
     let sp = cw.surface_prop(tr.surface)
     if (sp.flags & SURF_NO_DECALS) != 0u32 { return false }
     let col = match color_override {
@@ -1487,22 +1866,27 @@ pub fn ParticleEmitter3D.update_in_world(
             continue
         }
         let dlen = disp.length()
-        if dlen > 1e-5f32 {
+        if std.f32.is_finite(dlen) && dlen > 1e-5f32 {
             let dir = disp.scale(1.0f32 / dlen)
             let tr = cw.trace_ray(p.pos, dir, dlen, qf)
-            if tr.hit && !tr.start_solid && tr.normal.is_finite() {
+            if tr.hit && tr.normal.is_finite() {
                 let n = tr.normal.normalize_or_zero()
                 if n.length_sq() > 0.25f32 {
                     let sp = cw.surface_prop(tr.surface)
                     let e_rest = std.f32.clamp(sp.restitution * b_mul, 0.0f32, 1.0f32)
                     let vn = next_vel.dot(n)
+                    let skin = std.f32.min(0.002f32, dlen * 0.5f32)
                     if vn < 0.0f32 {
                         let vt = next_vel.sub(n.scale(vn))
                         let fric_keep = std.f32.clamp(1.0f32 - sp.friction * 0.5f32, 0.0f32, 1.0f32)
                         next_vel = vt.scale(fric_keep).add(n.scale(-vn * e_rest))
+                        if -vn > 0.15f32 { bounces = bounces + 1u32 }
                     }
-                    next_pos = tr.point.add(n.scale(0.005f32))
-                    bounces = bounces + 1u32
+                    next_pos = if tr.start_solid {
+                        p.pos.add(n.scale(std.f32.max(skin, 0.005f32)))
+                    } else {
+                        tr.point.add(n.scale(skin))
+                    }
                 }
             }
         }
@@ -1562,24 +1946,35 @@ pub fn ParticleEmitter2D.update_in_world(
             continue
         }
         let dlen = disp.length()
-        if dlen > 1e-5f32 {
+        if std.f32.is_finite(dlen) && dlen > 1e-5f32 {
             let dir = disp.scale(1.0f32 / dlen)
             let tr = cw.trace_ray(p.pos, dir, dlen, qf)
-            if tr.hit && !tr.start_solid && tr.normal.is_finite() {
+            if tr.hit && tr.normal.is_finite() {
                 let n = tr.normal.normalize_or_zero()
                 if n.length_sq() > 0.25f32 {
                     let sp = cw.surface_prop(tr.surface)
                     let e_rest = std.f32.clamp(sp.restitution * b_mul, 0.0f32, 1.0f32)
                     let vn = next_vel.dot(n)
+                    let skin = std.f32.min(0.02f32, dlen * 0.5f32)
                     if vn < 0.0f32 {
                         let vt = next_vel.sub(n.scale(vn))
                         let fric_keep = std.f32.clamp(1.0f32 - sp.friction * 0.5f32, 0.0f32, 1.0f32)
                         next_vel = vt.scale(fric_keep).add(n.scale(-vn * e_rest))
+                        if -vn > 0.5f32 { bounces = bounces + 1u32 }
                     }
-                    next_pos = tr.point.add(n.scale(0.05f32))
-                    bounces = bounces + 1u32
+                    next_pos = if tr.start_solid {
+                        p.pos.add(n.scale(std.f32.max(skin, 0.05f32)))
+                    } else {
+                        tr.point.add(n.scale(skin))
+                    }
                 }
             }
+        }
+        let raw_rot = p.rot + p.rot_vel * step
+        let safe_rot = if std.f32.is_finite(raw_rot) {
+            raw_rot - std.f32.floor(raw_rot / 6.2831853f32) * 6.2831853f32
+        } else {
+            0.0f32
         }
         e.particles[i] = Particle2D {
             pos: next_pos,
@@ -1590,7 +1985,7 @@ pub fn ParticleEmitter2D.update_in_world(
             size_end: p.size_end,
             color_start: p.color_start,
             color_end: p.color_end,
-            rot: p.rot + p.rot_vel * step,
+            rot: safe_rot,
             rot_vel: p.rot_vel,
         }
         i += 1u64
@@ -1605,10 +2000,10 @@ pub fn ParticleEmitter2D.update_in_world(
 
 priv fn quat_is_near_identity(q: math.Quat) -> bool {
     let nq = q.normalize_or_identity()
-    std.f32.abs(nq.w) > 0.9995f32
+    (nq.x * nq.x + nq.y * nq.y + nq.z * nq.z) < 1e-8f32
 }
 
-/// Extracts overlapping primitive colliders from `CollisionWorld3D` into `out` (zero heap alloc).
+/// Extracts overlapping solid primitive colliders from `CollisionWorld3D` into `out` (zero heap alloc).
 /// Returns `(primitive_count, first_unrotated_heightfield_id, has_complex_or_rotated)`.
 pub fn CollisionWorld3D.extract_cloth_colliders_into(
     cw: view CollisionWorld3D,
@@ -1617,16 +2012,18 @@ pub fn CollisionWorld3D.extract_cloth_colliders_into(
     qf: QueryFilter3D,
     mut out: [ClothCollider3D],
 ) -> (u64, Heightfield3DId, bool) {
+    let solid_qf = qf.with_sensors(false)
     let ids: [Collider3DId; 64] = [Collider3DId.NONE; 64]
-    let n = cw.overlap_aabb_into(q_min, q_max, qf, mut ids)
+    let n = cw.overlap_aabb_into(q_min, q_max, solid_qf, mut ids)
     let out_n = 0u64
     let hf_id = Heightfield3DId.NONE
-    let has_complex = false
+    let has_complex = n >= 64u64
     for i in 0..n {
         if i >= 64u64 { break }
         let cid = ids[i]
         if !cw.is_alive(cid) { continue }
         let s = cw.slots[cid.id.to_u64()]
+        if s.filter.is_sensor() || s.filter.is_disabled() { continue }
         match s.shape {
             .Sphere { radius } => {
                 if out_n < out.len() {
@@ -1638,7 +2035,7 @@ pub fn CollisionWorld3D.extract_cloth_colliders_into(
             },
             .Capsule { radius, half_height } => {
                 let ay = s.rot.normalize_or_identity().mul_vec3(math.Vec3.Y)
-                if ay.y > 0.999f32 && out_n < out.len() {
+                if std.f32.abs(ay.y) > 0.9999f32 && radius > 0.001f32 && out_n < out.len() {
                     let base = math.Vec3.new(s.pos.x, s.pos.y - (half_height + radius), s.pos.z)
                     out[out_n] = .Capsule { capsule: Capsule3D.new(base, (half_height + radius) * 2.0f32, radius) }
                     out_n = out_n + 1u64
@@ -1670,6 +2067,7 @@ pub fn CollisionWorld3D.extract_cloth_colliders_into(
 }
 
 /// Steps XPBD cloth directly against overlapping `CollisionWorld3D` colliders (zero heap alloc).
+/// Complex/rotated colliders are solved inside each XPBD substep with Coulomb friction and reprojection.
 pub fn Cloth3D.step_in_world(
     mut c: Cloth3D,
     dt: f32,
@@ -1677,19 +2075,33 @@ pub fn Cloth3D.step_in_world(
     cw: view CollisionWorld3D,
     qf: QueryFilter3D,
 ) {
+    if !std.f32.is_finite(dt) || dt < 1e-6f32 { return }
     let .Some(bb) = c.aabb() else { return }
-    let pad = std.f32.clamp(config.particle_radius + 0.5f32, 0.25f32, 4.0f32)
+    let safe_dt = std.f32.min(dt, 0.05f32)
+    let p_rad = if std.f32.is_finite(config.particle_radius) && config.particle_radius >= 0.0f32 {
+        std.f32.min(config.particle_radius, 10.0f32)
+    } else {
+        0.02f32
+    }
+    let max_v2 = 0.0f32
+    for i in 0..c.vel.len() {
+        let v = c.vel[i]
+        if v.is_finite() {
+            let v2 = v.length_sq()
+            if std.f32.is_finite(v2) && v2 > max_v2 { max_v2 = v2 }
+        }
+    }
+    let speed_margin = std.f32.min(std.f32.sqrt(max_v2), 60.0f32) * safe_dt + 0.5f32 * 25.0f32 * safe_dt * safe_dt
+    let pad = std.f32.clamp(std.f32.max(p_rad, 0.05f32) + 0.5f32 + speed_margin, 0.5f32, 8.0f32)
     let q_min = math.Vec3.new(bb.min.x - pad, bb.min.y - pad, bb.min.z - pad)
     let q_max = math.Vec3.new(bb.max.x + pad, bb.max.y + pad, bb.max.z + pad)
+    let solid_qf = qf.with_sensors(false)
     let col_buf: [ClothCollider3D; 32] = [.Sphere { center: math.Vec3.ZERO, radius: 0.0f32 }; 32]
-    let (col_n, hf_id, has_complex) = cw.extract_cloth_colliders_into(q_min, q_max, qf, mut col_buf)
+    let (col_n, hf_id, has_complex) = cw.extract_cloth_colliders_into(q_min, q_max, solid_qf, mut col_buf)
     if !hf_id.is_none() && cw.is_heightfield_valid(hf_id) {
-        c.step_with_terrain(dt, config, col_buf[0..col_n], cw.heightfields[hf_id.id.to_u64()].field)
+        cloth_step_world_inner(mut c, dt, config, col_buf[0..col_n], .Some(cw.heightfields[hf_id.id.to_u64()].field), cw, solid_qf, has_complex)
     } else {
-        c.step(dt, config, col_buf[0..col_n])
-    }
-    if has_complex {
-        c.project_world_contacts(cw, qf, config.particle_radius, config.friction)
+        cloth_step_world_inner(mut c, dt, config, col_buf[0..col_n], .None, cw, solid_qf, has_complex)
     }
 }
 
@@ -1698,7 +2110,9 @@ pub fn Cloth3D.step_in_world(
 // ---------------------------------------------------------------------------
 
 /// Mirrors all limbs of a `Ragdoll3D` into `CollisionWorld3D` with a forced negative `sub_group`
-/// so adjacent limbs never self-collide in `cw`.
+/// so adjacent limbs never self-collide in `cw`. Always pass a unique `sub_group` per ragdoll so
+/// distinct ragdolls still collide with each other. Strips `CFLAG_SENSOR` for solid world solving.
+/// Spawns all limbs atomically (rolling back on failure) and writes up to `out_ids.len()` IDs.
 pub fn Ragdoll3D.bind_to_collision_world(
     r: view Ragdoll3D,
     pw: view PhysicsWorld3D,
@@ -1709,19 +2123,44 @@ pub fn Ragdoll3D.bind_to_collision_world(
     mut out_ids: [Collider3DId],
 ) -> u64 {
     let neg_sg = if sub_group == 2147483647 { -2147483647 } else if sub_group >= 0 { -(sub_group + 1) } else { sub_group }
-    let limb_filter = filter.with_sub_group(neg_sg)
-    let n = 0u64
-    let lim = std.num.min(r.limbs.len(), out_ids.len())
-    for i in 0..lim {
-        let cid = cw.spawn_from_body3d(pw, r.limbs[i], limb_filter, surface)
-        out_ids[i] = cid
-        if !cid.is_none() { n = n + 1u64 }
+    let solid_flags = filter.flags & (4294967295u32 ^ CFLAG_SENSOR)
+    let is_sens = filter.is_sensor()
+    let eff_contents = if is_sens && filter.contents == CONTENTS_HITBOX { filter.contents | CONTENTS_MOVEABLE } else { filter.contents }
+    let eff_smask = if is_sens && filter.solver_mask == 0u32 { filter.mask } else { filter.solver_mask }
+    let limb_filter = CollisionFilter {
+        contents: eff_contents,
+        mask: filter.mask,
+        solver_mask: eff_smask,
+        group: filter.group,
+        sub_group: neg_sg,
+        flags: solid_flags,
     }
-    n
+    let spawned_ids: Vec<Collider3DId> = Vec.with_capacity(r.limbs.len())
+    let all_ok = for i in 0..r.limbs.len() {
+        let cid = cw.spawn_from_body3d(pw, r.limbs[i], limb_filter, surface)
+        if cid.is_none() { break false }
+        spawned_ids.push(cid)
+    } else {
+        true
+    }
+    if !all_ok {
+        for i in 0..spawned_ids.len() {
+            let _ = cw.despawn(spawned_ids[i])
+        }
+        for elem in mut out_ids {
+            elem = Collider3DId.NONE
+        }
+        return 0u64
+    }
+    let copy_n = std.num.min(spawned_ids.len(), out_ids.len())
+    for i in 0..copy_n {
+        out_ids[i] = spawned_ids[i]
+    }
+    spawned_ids.len()
 }
 
-/// Routes a `TraceResult3D` hit straight onto the matching ragdoll limb, optionally waking
-/// a kinematic ragdoll into dynamic simulation before applying the impulse at `tr.point`.
+/// Routes a `TraceResult3D` hit straight onto the matching ragdoll limb, validating direction,
+/// hit point, liveness, and finite non-zero impulse BEFORE waking a kinematic ragdoll.
 pub fn Ragdoll3D.apply_trace_impulse(
     mut r: Ragdoll3D,
     mut pw: PhysicsWorld3D,
@@ -1730,9 +2169,13 @@ pub fn Ragdoll3D.apply_trace_impulse(
     impulse_mag: f32,
     activate_if_kinematic: bool,
 ) -> bool {
-    if !tr.hit || tr.body.is_none() || !dir.is_finite() || !std.f32.is_finite(impulse_mag) {
+    if !tr.hit || tr.body.is_none() || !tr.point.is_finite() || !dir.is_finite() || !std.f32.is_finite(impulse_mag) || !pw.is_alive(tr.body) {
         return false
     }
+    let un = dir.normalize_or_zero()
+    if un.length_sq() <= 0.25f32 { return false }
+    let imp = un.scale(impulse_mag)
+    if !imp.is_finite() || imp.length_sq() <= 1e-12f32 { return false }
     let matched = for i in 0..r.limbs.len() {
         if r.limbs[i] == tr.body { break true }
     } else {
@@ -1743,9 +2186,7 @@ pub fn Ragdoll3D.apply_trace_impulse(
         if !activate_if_kinematic { return false }
         if !r.activate_dynamic(mut pw, true) { return false }
     }
-    let un = dir.normalize_or_zero()
-    if un.length_sq() <= 0.25f32 { return false }
-    pw.apply_impulse_at_point(tr.body, un.scale(impulse_mag), tr.point)
+    pw.apply_impulse_at_point(tr.body, imp, tr.point)
     true
 }
 
@@ -1753,8 +2194,9 @@ pub fn Ragdoll3D.apply_trace_impulse(
 // NavMesh3D Built Directly From CollisionWorld3D
 // ---------------------------------------------------------------------------
 
-/// Builds a `NavMesh3D` from an unrotated `Heightfield` collider inside `cw`, automatically
-/// carving around overlapping solid obstacles in `cw` (zero desync between navmesh & collision).
+/// Builds a `NavMesh3D` from an unrotated `Heightfield` collider inside `cw`, scanning all
+/// static solid obstacles overlapping the terrain (no 128-collider cap) and translating the
+/// resulting mesh by `hf_pos` into world space.
 pub fn NavMesh3D.from_collision_terrain(
     cw: view CollisionWorld3D,
     hf_collider: Collider3DId,
@@ -1774,32 +2216,45 @@ pub fn NavMesh3D.from_collision_terrain(
     if !cw.is_heightfield_valid(hf_id) { return NavMesh3D.empty() }
     let field: view TerrainField = cw.heightfields[hf_id.id.to_u64()].field
     let hf_pos = s.pos
-    let ids: [Collider3DId; 128] = [Collider3DId.NONE; 128]
-    let q_min = s.aabb_min.sub(math.Vec3.splat(1.0f32))
-    let q_max = s.aabb_max.add(math.Vec3.splat(1.0f32))
-    let n = cw.overlap_aabb_into(q_min, q_max, obstacle_qf, mut ids)
-    let pad = if std.f32.is_finite(margin) && margin > 0.0f32 { margin } else { 0.0f32 }
-    let boxes: Vec<math.Aabb> = Vec.with_capacity(n)
-    for i in 0..n {
-        if i >= 128u64 { break }
-        let cid = ids[i]
-        if cid == hf_collider || !cw.is_alive(cid) { continue }
-        let os = cw.slots[cid.id.to_u64()]
-        if os.filter.is_sensor() || os.filter.is_disabled() || os.motion != .Static { continue }
+    let pad = if std.f32.is_finite(margin) && margin > 0.0f32 {
+        std.f32.clamp(margin, 0.0f32, 1000.0f32)
+    } else {
+        0.0f32
+    }
+    let q_pad = std.f32.max(1.0f32, pad)
+    let q_min = s.aabb_min.sub(math.Vec3.splat(q_pad))
+    let q_max = s.aabb_max.add(math.Vec3.splat(q_pad))
+    let boxes: Vec<math.Aabb> = Vec.with_capacity(16u64)
+    for i in 0..cw.slots.len() {
+        let os = cw.slots[i]
+        if !os.alive || os.motion != .Static || os.filter.is_sensor() || os.filter.is_disabled() { continue }
+        let cid = Collider3DId { id: i.to_u32(), gen: os.gen }
+        if cid == hf_collider || !slot_matches_qfilter(os, i, obstacle_qf) { continue }
+        if os.aabb_max.x < q_min.x || os.aabb_min.x > q_max.x
+            || os.aabb_max.y < q_min.y || os.aabb_min.y > q_max.y
+            || os.aabb_max.z < q_min.z || os.aabb_min.z > q_max.z
+        {
+            continue
+        }
         let lmin = os.aabb_min.sub(hf_pos).sub(math.Vec3.splat(pad))
         let lmax = os.aabb_max.sub(hf_pos).add(math.Vec3.splat(pad))
         if lmin.is_finite() && lmax.is_finite() {
             boxes.push(math.Aabb.new(lmin, lmax))
         }
     }
-    NavMesh3D.from_terrain_with_obstacles(field, max_slope_deg, step_cells, boxes)
+    let nav = NavMesh3D.from_terrain_with_obstacles(field, max_slope_deg, step_cells, boxes)
+    if !nav.translate(hf_pos) {
+        return NavMesh3D.empty()
+    }
+    nav
 }
 
 // ---------------------------------------------------------------------------
 // TileMap2D -> CollisionWorld2D Direct Spawn
 // ---------------------------------------------------------------------------
 
-/// Converts a `TileMap2D` directly into an anti-internal-edge `TileGrid2D` collider in `cw`.
+/// Converts a `TileMap2D` directly into an anti-internal-edge `TileGrid2D` collider in `cw`,
+/// placing `origin` on the collider transform so `position`/`set_transform` stay consistent.
 /// Cleans up the registered grid if spawning fails.
 pub fn CollisionWorld2D.spawn_tilemap(
     mut cw: CollisionWorld2D,
@@ -1808,12 +2263,13 @@ pub fn CollisionWorld2D.spawn_tilemap(
     filter: CollisionFilter,
     surface: SurfacePropId,
 ) -> (TileGrid2DId, Collider2DId) {
-    let grid = TileGrid2D.from_tilemap(move map, origin)
+    if !origin.is_finite() { return (TileGrid2DId.NONE, Collider2DId.NONE) }
+    let grid = TileGrid2D.from_tilemap(move map, math.Vec2.ZERO)
     let gid = cw.register_tilegrid(move grid)
     if gid.is_none() { return (TileGrid2DId.NONE, Collider2DId.NONE) }
     let cid = cw.spawn(Collider2DDef {
         shape: .TileGrid { grid: gid },
-        pos: math.Vec2.ZERO,
+        pos: origin,
         rot: 0.0f32,
         motion: .Static,
         filter,

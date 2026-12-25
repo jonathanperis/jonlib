@@ -259,13 +259,56 @@ test "TrueType atlas text matches between Headless.Software and Metal offscreen"
     assert image.diff(sw, mtl, image.DiffOptions.within(1u8))?.passed()
 }
 
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255u16).to_u8())
+    out.push(((v >> 8u16) & 255u16).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255u32).to_u8())
+    out.push(((v >> 8u32) & 255u32).to_u8())
+    out.push(((v >> 16u32) & 255u32).to_u8())
+    out.push(((v >> 24u32) & 255u32).to_u8())
+}
+
+priv fn encode_pcm16_wav_test(clip: view fletch.SoundClip) -> Vec<u8> {
+    let ch: u16 = if clip.channels == 0u32 { 2u16 } else { clip.channels.to_u16() }
+    let sr: u32 = clip.sample_rate
+    let data_bytes: u32 = (clip.samples.len() * 2u64).to_u32()
+    let byte_rate: u32 = sr * ch.to_u32() * 2u32
+    let block_align: u16 = ch * 2u16
+    let out: Vec<u8> = Vec.with_capacity(44u64 + data_bytes.to_u64())
+    // "RIFF"
+    out.push(82u8); out.push(73u8); out.push(70u8); out.push(70u8)
+    push_u32_le(mut out, 36u32 + data_bytes)
+    // "WAVEfmt "
+    out.push(87u8); out.push(65u8); out.push(86u8); out.push(69u8)
+    out.push(102u8); out.push(109u8); out.push(116u8); out.push(32u8)
+    push_u32_le(mut out, 16u32)
+    push_u16_le(mut out, 1u16)
+    push_u16_le(mut out, ch)
+    push_u32_le(mut out, sr)
+    push_u32_le(mut out, byte_rate)
+    push_u16_le(mut out, block_align)
+    push_u16_le(mut out, 16u16)
+    // "data"
+    out.push(100u8); out.push(97u8); out.push(116u8); out.push(97u8)
+    push_u32_le(mut out, data_bytes)
+    for i in 0..clip.samples.len() {
+        let s = std.f32.clamp(clip.samples[i], -1.0f32, 1.0f32)
+        let q = (s * 32767.0f32).to_i32()
+        let q16 = if q < 0 { (65536 + q).to_u16() } else { q.to_u16() }
+        push_u16_le(mut out, q16)
+    }
+    out
+}
+
 @target(os: "macos")
-test "CoreAudio bridge composes with pkg/audio WAV codec and passes ring pull cleanly under ASan" {
-    // Build a 48kHz stereo sine via fletch.SoundClip, wrap as audio.Buffer, encode via pkg/audio.
+test "CoreAudio bridge decodes WAV via SoundClip.from_wav_bytes and passes ring pull cleanly under ASan" {
+    // Build a 48kHz stereo sine via fletch.SoundClip, encode to PCM16 WAV, and decode back via fletch.
     let sine = fletch.SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.5f32)
-    let abuf = audio.Buffer { sample_rate: sine.sample_rate, samples: sine.samples }
-    let wav = audio.encode_wav_i16(abuf)?
-    let decoded = decode_wav_via_blood_audio(wav)?
+    let wav = encode_pcm16_wav_test(sine)
+    let decoded = fletch.SoundClip.from_wav_bytes(wav)?
     assert decoded.frames() == 960u64
 
     provide { fletch_mac.MacSys, fletch_mac.CoreAudio(48000u32, true) } {

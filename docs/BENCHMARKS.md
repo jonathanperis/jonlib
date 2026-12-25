@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A–M50** — #36 `world_synergy_3d_64x100`, Wasm32 re-check, and **`52/52`** proofs measured at **M50**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A–M51** — #36 `world_synergy_3d_64x100`, Wasm32 re-check, Chrome 159 CDP, and **`52/52`** proofs re-verified at **M51**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -64,21 +64,21 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `Cloth3D` (XPBD step + double-sided mesh) | 16×16 cloth patch (`256` particles, `1,378` constraints, wind + sphere collider + friction snapshot) × 100 frames + `build_mesh_into` | **47.925 ms** | **`0.479 ms` / frame** (`512` double-sided verts, `900` tris, `sink=526`; `cloth_xpbd_predict` `10/0` + `cloth_xpbd_solve_constraints` `5/0` + `cloth_solve_one_constraint` `6/0` proved) |
 | `CollisionWorld3D` (`trace_ray`/`trace_hull`/mover) | 256 rotated static + 32 dynamic colliders (`2,000` distinct multi-angle rays BVH vs brute + `500` distinct capsule `trace_hull` + `200` `move_and_slide_capsule`, warmed, parity asserted) | **1.971 ms** | **11.10× speedup** vs. brute `21.879 ms` (`655/655` exact hit parity; `hull500=3.043 ms (372/500)` — **`58.08×` faster** than M47 `176.747 ms` via exact `f64` GJK-Raycast, `mover200=1.519 ms` = `7.60 µs`/step, `sink=4,013`; `collision3d_bvh_ray_candidates` `16/0`, `collision3d_bvh_aabb_candidates` `16/0`, `collision3d_sap_pair_candidates` `9/0` proved) |
 | `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` distinct multi-angle rays hitting `TileGrid2D` BVH vs brute + `500` distinct `trace_hull` + `500` `move_and_slide`, warmed, parity asserted) | **1.201 ms** | **28.02× speedup** vs. brute `33.653 ms` (`902/902` exact hit parity; `hull500=0.615 ms (482/500)`, `mover500=0.711 ms` = `1.42 µs`/step, `sink=6,377`; `collision2d_bvh_ray_candidates` `16/0`, `collision2d_bvh_aabb_candidates` `16/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
-| `world_synergy_3d_64x100` (M50 unified world) | 64 mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/pillars/ramp/heightfield/trigger) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` × 100 (20-step warmup) | **28.818 ms** | **`0.288 ms` / frame** (`body_c=40`, `world_c=10,057`, `sensor_ev=0`, `sink=1,008`; `world3d_count_body_contacts` `15/0` proved) |
+| `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/close wood & ice pillars/ramp/adjacent ridged heightfield/live trigger crossings) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` + `Cloth3D.step_in_world` + `spawn_decal_from_trace3d` × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms` / frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`; `world3d_count_body_contacts` `15/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **197,778 B** *(M48: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M48): WebGPU `259`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `505` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M48: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M48): WebGPU `476`, WebGL2 `497`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **398,171 B** *(M48: `+0 B` vs M46, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M48): WebGPU `609` (`toggleDiff=109752 reset=ok`), WebGL2 `611` (`toggleDiff=112271 reset=ok`) |
+| `fletch_web-optz.wasm` | **197,778 B** *(M51: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M51): WebGPU `259`, WebGL2 `256`, Canvas2D `205`, M15 WebGPU `484`, M15 WebGL2 `486` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M51: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M51): WebGPU `527`, WebGL2 `504`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **398,222 B** *(M51: `+51 B` vs M50 from `WS2-09` decal tangent fallback, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M51): WebGPU `583` (`toggleDiff=112912 reset=ok`), WebGL2 `608` (`toggleDiff=112687 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M50 (**`52/52` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M51 (**`52/52` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 

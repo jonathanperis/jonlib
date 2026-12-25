@@ -730,12 +730,65 @@ priv fn cloth_apply_aero_wind(mut c: Cloth3D, wind: math.Vec3, drag: f32, sub_dt
     }
 }
 
-priv fn cloth_step_inner(
+priv fn cloth_resolve_world_complex(
+    mut c: Cloth3D,
+    cw: view CollisionWorld3D,
+    solid_qf: QueryFilter3D,
+    p_rad: f32,
+    fric: f32,
+    apply_friction: bool,
+) {
+    let pn = c.pos.len()
+    let tri_reach = std.f32.max(p_rad * 4.0f32, 0.25f32)
+    for i in 0..pn {
+        if c.inv_mass[i] <= 0.0f32 || !c.pos[i].is_finite() { continue }
+        let pr = cw.point_project(c.pos[i], solid_qf)
+        if !pr.hit || !pr.point.is_finite() || !pr.normal.is_finite() { continue }
+        let nls = pr.normal.length_sq()
+        if !std.f32.is_finite(nls) || nls <= 1e-8f32 { continue }
+        let n = pr.normal.scale(1.0f32 / std.f32.sqrt(nls))
+        let is_trimesh = match cw.shape(pr.collider) {
+            .Some(sh) => sh is .TriMesh { .. },
+            .None => false,
+        }
+        // Double-sided thin TriMesh normal orientation toward previous particle position (WS2-02).
+        let prev_ok = c.prev_pos[i].is_finite()
+        if !pr.inside && is_trimesh && prev_ok {
+            if c.prev_pos[i].sub(pr.point).dot(n) < 0.0f32 {
+                n = n.neg()
+            }
+        }
+        let dvec = c.pos[i].sub(pr.point)
+        let cur_side = dvec.dot(n)
+        let need_push = if pr.inside {
+            true
+        } else if is_trimesh && prev_ok {
+            let prev_side = c.prev_pos[i].sub(pr.point).dot(n)
+            cur_side < p_rad && prev_side >= -1e-4f32 && pr.distance < tri_reach
+        } else {
+            pr.distance < p_rad && cur_side >= -1e-4f32
+        }
+        if !need_push { continue }
+        let target = pr.point.add(n.scale(p_rad))
+        if !target.is_finite() { continue }
+        let eff_pen = target.sub(c.pos[i]).dot(n)
+        if eff_pen <= 0.0f32 { continue }
+        c.pos[i] = target
+        if apply_friction {
+            cloth_apply_friction(mut c.pos, c.col_scratch, c.prev_pos, i, n, eff_pen, fric)
+        }
+    }
+}
+
+priv fn cloth_step_inner_ex(
     mut c: Cloth3D,
     dt: f32,
     cfg: ClothConfig3D,
     colliders: [ClothCollider3D],
     terrain_opt: Option<view TerrainField>,
+    cw_opt: Option<view CollisionWorld3D>,
+    solid_qf: QueryFilter3D,
+    run_complex: bool,
 ) {
     let pn = c.pos.len()
     if pn == 0u64 || !std.f32.is_finite(dt) || dt < 1e-6f32 { return }
@@ -766,7 +819,8 @@ priv fn cloth_step_inner(
         .Some(t) => t.is_valid(),
         .None => false,
     }
-    let need_reproject = colliders.len() > 1u64 || (colliders.len() > 0u64 && has_terrain)
+    let use_cw = run_complex && (cw_opt is .Some(_))
+    let need_reproject = use_cw || colliders.len() > 1u64 || (colliders.len() > 0u64 && has_terrain)
     let eff_tr = std.f32.max(p_rad, 0.002f32)
     let tr_bias = eff_tr - p_rad
     let tau10 = 62.83185307179586
@@ -793,7 +847,7 @@ priv fn cloth_step_inner(
             }
         }
 
-        if colliders.len() > 0u64 || has_terrain {
+        if colliders.len() > 0u64 || has_terrain || use_cw {
             for i in 0..pn { c.col_scratch[i] = c.pos[i] }
             if colliders.len() > 0u64 {
                 cloth_resolve_colliders(mut c, colliders, p_rad, fric, true)
@@ -811,7 +865,12 @@ priv fn cloth_step_inner(
                     }
                 }
             }
-            // Final projection-only pass so friction never pushes back into earlier colliders (C06).
+            if use_cw {
+                if cw_opt is .Some(cw) {
+                    cloth_resolve_world_complex(mut c, cw, solid_qf, p_rad, fric, true)
+                }
+            }
+            // Final projection-only pass so friction never pushes back into earlier colliders (C06, WS2-03).
             if need_reproject {
                 if colliders.len() > 0u64 {
                     cloth_resolve_colliders(mut c, colliders, p_rad, fric, false)
@@ -826,6 +885,11 @@ priv fn cloth_step_inner(
                                 c.pos[i] = c.pos[i].add(tc.normal.scale(pen))
                             }
                         }
+                    }
+                }
+                if use_cw {
+                    if cw_opt is .Some(cw) {
+                        cloth_resolve_world_complex(mut c, cw, solid_qf, p_rad, fric, false)
                     }
                 }
             }
@@ -854,6 +918,29 @@ priv fn cloth_step_inner(
             }
         }
     }
+}
+
+priv fn cloth_step_inner(
+    mut c: Cloth3D,
+    dt: f32,
+    cfg: ClothConfig3D,
+    colliders: [ClothCollider3D],
+    terrain_opt: Option<view TerrainField>,
+) {
+    cloth_step_inner_ex(mut c, dt, cfg, colliders, terrain_opt, .None, QueryFilter3D.default(), false)
+}
+
+priv fn cloth_step_world_inner(
+    mut c: Cloth3D,
+    dt: f32,
+    cfg: ClothConfig3D,
+    colliders: [ClothCollider3D],
+    terrain_opt: Option<view TerrainField>,
+    cw: view CollisionWorld3D,
+    solid_qf: QueryFilter3D,
+    run_complex: bool,
+) {
+    cloth_step_inner_ex(mut c, dt, cfg, colliders, terrain_opt, .Some(cw), solid_qf, run_complex)
 }
 
 /// Steps the XPBD cloth simulation with primitive colliders (zero heap allocations).
@@ -915,19 +1002,35 @@ pub fn Cloth3D.project_world_contacts(
         0.02f32
     }
     let fric = if std.f32.is_finite(friction) { std.f32.clamp(friction, 0.0f32, 1.0f32) } else { 0.35f32 }
+    let solid_qf = qf.with_sensors(false)
     let keep_t = 1.0f32 - fric
+    let tri_reach = std.f32.max(p_rad * 4.0f32, 0.25f32)
     for i in 0..pn {
         if c.inv_mass[i] <= 0.0f32 || !c.pos[i].is_finite() { continue }
-        let pr = cw.point_project(c.pos[i], qf)
+        let pr = cw.point_project(c.pos[i], solid_qf)
         if !pr.hit || !pr.point.is_finite() || !pr.normal.is_finite() { continue }
         let nls = pr.normal.length_sq()
         if !std.f32.is_finite(nls) || nls <= 1e-8f32 { continue }
         let n = pr.normal.scale(1.0f32 / std.f32.sqrt(nls))
+        let is_trimesh = match cw.shape(pr.collider) {
+            .Some(sh) => sh is .TriMesh { .. },
+            .None => false,
+        }
+        let prev_ok = c.prev_pos[i].is_finite()
+        if !pr.inside && is_trimesh && prev_ok {
+            if c.prev_pos[i].sub(pr.point).dot(n) < 0.0f32 {
+                n = n.neg()
+            }
+        }
+        let dvec = c.pos[i].sub(pr.point)
+        let cur_side = dvec.dot(n)
         let need_push = if pr.inside {
             true
+        } else if is_trimesh && prev_ok {
+            let prev_side = c.prev_pos[i].sub(pr.point).dot(n)
+            cur_side < p_rad && prev_side >= -1e-4f32 && pr.distance < tri_reach
         } else {
-            let dvec = c.pos[i].sub(pr.point)
-            pr.distance < p_rad && dvec.dot(n) >= -1e-4f32
+            pr.distance < p_rad && cur_side >= -1e-4f32
         }
         if !need_push { continue }
         let target = pr.point.add(n.scale(p_rad))

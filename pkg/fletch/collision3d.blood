@@ -660,15 +660,18 @@ pub const MoverPlane3D.ZERO: MoverPlane3D = MoverPlane3D {
     surface: SurfacePropId.DEFAULT,
 }
 
-@derive(Copy)
 pub struct MoverResult3D {
     pub position: math.Vec3
     pub velocity: math.Vec3
     pub grounded: bool
+    pub on_wall: bool
+    pub on_ceiling: bool
+    pub stepped_up: bool
     pub ground_normal: math.Vec3
     pub ground_collider: Collider3DId
     pub ground_body: Body3DId
     pub ground_surface: SurfacePropId
+    pub wall_surface: SurfacePropId
     pub contents: u32
     pub hit_count: u32
 }
@@ -693,6 +696,10 @@ pub struct WorldContact3D {
     pub combined_friction: f32
     pub combined_restitution: f32
     pub surface: SurfacePropId
+}
+
+pub fn WorldContact3D.body_id(c: WorldContact3D) -> Body3DId {
+    Body3DId { id: c.body_idx, gen: c.body_gen }
 }
 
 // ---------------------------------------------------------------------------
@@ -727,6 +734,7 @@ priv struct ColSlot3D {
     alive: bool
     gen: u32
     shape: ColliderShape3D
+    owned_hull: bool
     pos: math.Vec3
     rot: math.Quat
     motion: ColliderMotion
@@ -750,6 +758,7 @@ priv fn make_dead_col_slot() -> ColSlot3D {
         alive: false,
         gen: 1u32,
         shape: .Sphere { radius: 0.5f32 },
+        owned_hull: false,
         pos: math.Vec3.ZERO,
         rot: math.Quat.IDENTITY,
         motion: .Static,
@@ -789,6 +798,7 @@ pub struct CollisionWorld3D {
     sensor_truncated: bool
     world_contacts_scratch: Vec<WorldContact3D>
     world_solver_scratch: Vec<ContactSolverState3D>
+    body_mirror_scratch: Vec<u32>
     empty_verts: Vec<math.Vec3>
 }
 
@@ -830,6 +840,7 @@ pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
         sensor_truncated: false,
         world_contacts_scratch: Vec.with_capacity(wc_cap),
         world_solver_scratch: Vec.filled(wc_cap, empty_solver_state_3d()),
+        body_mirror_scratch: Vec.with_capacity(64u64),
         empty_verts: [],
     }
 }
@@ -839,10 +850,17 @@ pub fn CollisionWorld3D.clear(mut w: CollisionWorld3D) {
     let i = w.slots.len()
     while i > 0u64 {
         i = i - 1u64
+        let old_owned = w.slots[i].alive && w.slots[i].owned_hull
+        let old_shape = w.slots[i].shape
         let ng = if w.slots[i].gen == 0u32 || w.slots[i].gen == 4294967295u32 { 1u32 } else { w.slots[i].gen + 1u32 }
         w.slots[i] = make_dead_col_slot()
         w.slots[i].gen = ng
         w.free_list.push(i.to_u32())
+        if old_owned {
+            if old_shape is .ConvexHull { hull } {
+                let _ = w.unregister_hull(hull)
+            }
+        }
     }
     w.live_count = 0u64
     w.static_dirty = true
@@ -856,6 +874,7 @@ pub fn CollisionWorld3D.clear(mut w: CollisionWorld3D) {
     w.sensor_events.clear()
     w.sensor_truncated = false
     w.world_contacts_scratch.clear()
+    w.body_mirror_scratch.clear()
 }
 
 pub fn CollisionWorld3D.world_contact_count(w: view CollisionWorld3D) -> u64 {
@@ -1238,6 +1257,7 @@ pub fn CollisionWorld3D.spawn(mut w: CollisionWorld3D, def: Collider3DDef) -> Co
         alive: true,
         gen: ng,
         shape: def.shape,
+        owned_hull: false,
         pos: def.pos,
         rot: nrot,
         motion: def.motion,
@@ -1258,10 +1278,18 @@ pub fn CollisionWorld3D.despawn(mut w: CollisionWorld3D, id: Collider3DId) -> bo
     if !w.is_alive(id) { return false }
     let si = id.id.to_u64()
     let was_static = w.slots[si].motion == .Static
+    let was_owned = w.slots[si].owned_hull
+    let old_shape = w.slots[si].shape
     w.slots[si].alive = false
+    w.slots[si].owned_hull = false
     w.slots[si].gen = if w.slots[si].gen == 4294967295u32 { 1u32 } else { w.slots[si].gen + 1u32 }
     w.free_list.push(id.id)
     w.live_count = w.live_count - 1u64
+    if was_owned {
+        if old_shape is .ConvexHull { hull } {
+            let _ = w.unregister_hull(hull)
+        }
+    }
     if was_static { w.static_dirty = true } else { w.dyn_dirty = true }
     true
 }
@@ -1329,6 +1357,14 @@ pub fn CollisionWorld3D.world_aabb(w: view CollisionWorld3D, id: Collider3DId) -
     } else {
         .None
     }
+}
+
+pub fn CollisionWorld3D.shape(w: view CollisionWorld3D, id: Collider3DId) -> Option<ColliderShape3D> {
+    if w.is_alive(id) { .Some(w.slots[id.id.to_u64()].shape) } else { .None }
+}
+
+pub fn CollisionWorld3D.is_sensor_truncated(w: view CollisionWorld3D) -> bool {
+    w.sensor_truncated
 }
 
 pub fn CollisionWorld3D.sensor_event_count(w: view CollisionWorld3D) -> u64 {
@@ -1668,10 +1704,11 @@ priv fn subshape_vs_heightfield(
         while cx <= cx1 {
             let x0 = (org.x.to_f64() + cx.to_f64() * cs).to_f32()
             let x1 = (org.x.to_f64() + (cx + 1u32).to_f64() * cs).to_f32()
-            let h00 = field.height_at_vertex(cx, cz)
-            let h10 = field.height_at_vertex(cx + 1u32, cz)
-            let h01 = field.height_at_vertex(cx, cz + 1u32)
-            let h11 = field.height_at_vertex(cx + 1u32, cz + 1u32)
+            let oy = org.y.to_f64()
+            let h00 = (oy + field.height_at_vertex(cx, cz).to_f64()).to_f32()
+            let h10 = (oy + field.height_at_vertex(cx + 1u32, cz).to_f64()).to_f32()
+            let h01 = (oy + field.height_at_vertex(cx, cz + 1u32).to_f64()).to_f32()
+            let h11 = (oy + field.height_at_vertex(cx + 1u32, cz + 1u32).to_f64()).to_f32()
             let mn_y = std.f32.min(std.f32.min(h00, h10), std.f32.min(h01, h11))
             if mx_l.y >= mn_y - 1e-4f32 {
                 let va = math.Vec3.new(x0, h00, z0)
@@ -3209,6 +3246,8 @@ priv fn point_contents_slot(
     w: view CollisionWorld3D,
     point: math.Vec3,
     si: u64,
+    use_qf: bool,
+    qf: QueryFilter3D,
     mut mask: u32,
     mut primary_surf: SurfacePropId,
     mut primary_id: Collider3DId,
@@ -3216,6 +3255,12 @@ priv fn point_contents_slot(
 ) {
     let s = w.slots[si]
     if !s.alive || s.filter.is_disabled() { return }
+    if use_qf {
+        let cid_q = Collider3DId { id: si.to_u32(), gen: s.gen }
+        if !qf.ignore_collider.is_none() && cid_q == qf.ignore_collider { return }
+        if !qf.ignore_body.is_none() && s.owner_body == qf.ignore_body { return }
+        if qf.ignore_sub_group != 0 && s.filter.sub_group == qf.ignore_sub_group { return }
+    }
     let is_hf = s.shape is .Heightfield { .. }
     if !is_hf && (point.x < s.aabb_min.x || point.x > s.aabb_max.x || point.y < s.aabb_min.y || point.y > s.aabb_max.y || point.z < s.aabb_min.z || point.z > s.aabb_max.z) {
         return
@@ -3268,9 +3313,12 @@ priv fn point_contents_slot(
     }
 }
 
-/// Source-style `point_contents`: unions `CONTENTS_*` flags across all colliders enclosing `point`,
-/// returning `(contents_mask, primary_surface, primary_collider)`. Prioritizes `CONTENTS_SOLID`.
-pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec3) -> (u32, SurfacePropId, Collider3DId) {
+priv fn point_contents_inner(
+    w: view CollisionWorld3D,
+    point: math.Vec3,
+    use_qf: bool,
+    qf: QueryFilter3D,
+) -> (u32, SurfacePropId, Collider3DId) {
     if !point.is_finite() { return (CONTENTS_EMPTY, SurfacePropId.DEFAULT, Collider3DId.NONE) }
     let mask = CONTENTS_EMPTY
     let primary_surf = SurfacePropId.DEFAULT
@@ -3298,7 +3346,7 @@ pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec
                     if sidx >= s_len { break }
                     let si = w.static_slot_ids[sidx].to_u64()
                     if si < w.slots.len() && !(w.slots[si].shape is .Heightfield { .. }) {
-                        point_contents_slot(w, point, si, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                        point_contents_slot(w, point, si, use_qf, qf, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
                     }
                 }
             } else {
@@ -3314,14 +3362,14 @@ pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec
         if has_hf {
             for i in 0..w.slots.len() {
                 if w.slots[i].alive && w.slots[i].motion == .Static && (w.slots[i].shape is .Heightfield { .. }) {
-                    point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                    point_contents_slot(w, point, i, use_qf, qf, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
                 }
             }
         }
     } else if w.static_dirty {
         for i in 0..w.slots.len() {
             if w.slots[i].motion == .Static {
-                point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                point_contents_slot(w, point, i, use_qf, qf, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
             }
         }
     }
@@ -3331,17 +3379,28 @@ pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec
             if i >= w.dyn_entries.len() { break }
             let si = w.dyn_entries[i].slot.to_u64()
             if si < w.slots.len() {
-                point_contents_slot(w, point, si, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                point_contents_slot(w, point, si, use_qf, qf, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
             }
         }
     } else {
         for i in 0..w.slots.len() {
             if w.slots[i].motion != .Static {
-                point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                point_contents_slot(w, point, i, use_qf, qf, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
             }
         }
     }
     (mask, primary_surf, primary_id)
+}
+
+/// Source-style `point_contents`: unions `CONTENTS_*` flags across all colliders enclosing `point`,
+/// returning `(contents_mask, primary_surface, primary_collider)`. Prioritizes `CONTENTS_SOLID`.
+pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec3) -> (u32, SurfacePropId, Collider3DId) {
+    point_contents_inner(w, point, false, QueryFilter3D.default())
+}
+
+/// Filtered `point_contents` honoring `qf.ignore_collider`, `qf.ignore_body`, and `qf.ignore_sub_group`.
+pub fn CollisionWorld3D.point_contents_filtered(w: view CollisionWorld3D, point: math.Vec3, qf: QueryFilter3D) -> (u32, SurfacePropId, Collider3DId) {
+    point_contents_inner(w, point, true, qf)
 }
 
 priv fn point_project_slot(
@@ -3397,10 +3456,11 @@ priv fn point_project_slot(
                 while cx <= cx1 {
                     let x0 = org.x.to_f64() + cx.to_f64() * cs
                     let x1 = org.x.to_f64() + (cx + 1u32).to_f64() * cs
-                    let va = dv(x0, tf.height_at_vertex(cx, cz).to_f64(), z0)
-                    let vb = dv(x1, tf.height_at_vertex(cx + 1u32, cz).to_f64(), z0)
-                    let vd = dv(x0, tf.height_at_vertex(cx, cz + 1u32).to_f64(), z1)
-                    let ve = dv(x1, tf.height_at_vertex(cx + 1u32, cz + 1u32).to_f64(), z1)
+                    let oy = org.y.to_f64()
+                    let va = dv(x0, oy + tf.height_at_vertex(cx, cz).to_f64(), z0)
+                    let vb = dv(x1, oy + tf.height_at_vertex(cx + 1u32, cz).to_f64(), z0)
+                    let vd = dv(x0, oy + tf.height_at_vertex(cx, cz + 1u32).to_f64(), z1)
+                    let ve = dv(x1, oy + tf.height_at_vertex(cx + 1u32, cz + 1u32).to_f64(), z1)
                     let (cp0, n0) = closest_point_on_tri_f64(lp, va, vd, vb)
                     let d2_0 = dv_len_sq(dv_sub(lp, cp0))
                     if d2_0 < loc_d2 { loc_d2 = d2_0; loc_cp = cp0; loc_n = if n0.y < 0.0 { dv_neg(n0) } else { n0 } }
@@ -3501,7 +3561,17 @@ priv fn point_project_slot(
     }
     if !valid { return }
     let d2_cur = dist.to_f64() * dist.to_f64()
-    if !best.hit || d2_cur < best_d2 || (d2_cur == best_d2 && si < best.collider.id.to_u64()) {
+    // Prioritize inside (penetrating) hits over outside hits so floors cannot mask embedded boxes/hulls (WS2-02).
+    let take = if !best.hit {
+        true
+    } else if inside && !best.inside {
+        true
+    } else if !inside && best.inside {
+        false
+    } else {
+        d2_cur < best_d2 || (d2_cur == best_d2 && si < best.collider.id.to_u64())
+    }
+    if take {
         best_d2 = d2_cur
         best = PointProject3D { hit: true, inside, point: wp, normal: wn, distance: dist, collider: cid, surface: surf, contents: s.filter.contents }
     }
@@ -3999,8 +4069,9 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
         || step_height < 0.0f32
     {
         return MoverResult3D {
-            position: pos, velocity: vel, grounded: false, ground_normal: math.Vec3.Y,
-            ground_collider: Collider3DId.NONE, ground_body: Body3DId.NONE, ground_surface: SurfacePropId.DEFAULT,
+            position: pos, velocity: vel, grounded: false, on_wall: false, on_ceiling: false, stepped_up: false,
+            ground_normal: math.Vec3.Y, ground_collider: Collider3DId.NONE, ground_body: Body3DId.NONE,
+            ground_surface: SurfacePropId.DEFAULT, wall_surface: SurfacePropId.DEFAULT,
             contents: CONTENTS_EMPTY, hit_count: 0u32,
         }
     }
@@ -4011,10 +4082,14 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
     let rem_delta = vel.scale(std.f32.clamp(dt, 0.0f32, 0.1f32))
     let hit_count = 0u32
     let grounded = false
+    let on_wall = false
+    let on_ceiling = false
+    let stepped_up = false
     let ground_n = math.Vec3.Y
     let ground_id = Collider3DId.NONE
     let ground_body = Body3DId.NONE
     let ground_surf = SurfacePropId.DEFAULT
+    let wall_surf = SurfacePropId.DEFAULT
     let planes: [math.Vec3; 5] = [math.Vec3.ZERO; 5]
     let plane_count = 0u64
 
@@ -4054,6 +4129,7 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
                             ground_body = dn_tr.body
                             ground_surf = dn_tr.surface
                             plane_count = 0u64
+                            stepped_up = true
                             moved = true
                         } else if dn_tr.hit && !dn_tr.start_solid && dn_tr.normal.y > 0.15f32 && dn_tr.end_pos.y > cur_pos.y + 0.005f32 {
                             // Verify a real walkable tread lies just inside the step lip so steep cliffs cannot be climbed.
@@ -4069,6 +4145,7 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
                             if tread_ray.hit && !tread_ray.start_solid && tread_ray.normal.y >= min_slope_cos {
                                 cur_pos = dn_tr.end_pos.add(dn_tr.normal.scale(0.002f32))
                                 rem_delta = rem_delta.scale(1.0f32 - fwd_tr.fraction)
+                                stepped_up = true
                                 moved = true
                             }
                         }
@@ -4159,6 +4236,11 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
             ground_id = tr.collider
             ground_body = tr.body
             ground_surf = tr.surface
+        } else if push_n.y <= -0.5f32 {
+            on_ceiling = true
+        } else {
+            on_wall = true
+            wall_surf = tr.surface
         }
     }
 
@@ -4173,15 +4255,19 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
             ground_surf = gp.surface
         }
     }
-    let (contents, _, _) = w.point_contents(cur_pos)
+    let (contents, _, _) = w.point_contents_filtered(cur_pos, qf)
     MoverResult3D {
         position: cur_pos,
         velocity: cur_vel,
         grounded,
+        on_wall,
+        on_ceiling,
+        stepped_up,
         ground_normal: ground_n,
         ground_collider: ground_id,
         ground_body,
         ground_surface: ground_surf,
+        wall_surface: wall_surf,
         contents,
         hit_count,
     }
@@ -4410,6 +4496,7 @@ pub service fletch.Collision3D.Control {
     fn sync_and_detect_events() -> u64
     fn sensor_event_count() -> u64
     fn sensor_event_at(idx: u64) -> Option<SensorEvent3D>
+    fn is_sensor_truncated() -> bool
     fn collider_count() -> u64
 }
 
@@ -4602,6 +4689,9 @@ pub layer fletch.Collision3D.World(max_colliders: u64): Collision3D, fletch.Coll
     }
     fn sensor_event_at(idx: u64) -> Option<SensorEvent3D> {
         Shared.with_mutex(state) { w => w.sensor_event_at(idx) }
+    }
+    fn is_sensor_truncated() -> bool {
+        Shared.with_mutex(state) { w => w.is_sensor_truncated() }
     }
     fn collider_count() -> u64 {
         Shared.with_mutex(state) { w => w.collider_count() }

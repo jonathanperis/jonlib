@@ -20,8 +20,7 @@ Rather than reimplementing math, decoders, or DSP, `pkg/fletch` composes directl
 | `noise` | Deterministic Perlin, Simplex, and Cellular generators |
 | `materials` | Calibrated OpenPBR 1.0 `MatSpec` catalog |
 | `flac` | RFC 9639 lossless FLAC decoding |
-| `audio` | Zero-alloc DSP primitives, WAV codec, polyphase resampling, FFT, ring buffers |
-| `objc` / `abi` | `@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)` layout verification |
+| `abi` | Backend-only `@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)` layout verification |
 
 ## Effects Replace Mutable Globals
 

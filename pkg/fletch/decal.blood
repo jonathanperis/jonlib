@@ -218,14 +218,19 @@ pub fn decal_build_terrain_mesh_into(
         let cy = std.f32.cos(yaw)
         let sy = std.f32.sin(yaw)
         let lift = base_bias + di.to_f32() * lift_step
-        // Build orthonormal tangent basis from decal normal so slopes avoid XZ shear (D05).
+        // Build orthonormal tangent basis from decal normal so slopes and walls avoid shear/degeneracy (D05, WS2-09).
         let dn = if d.normal.is_finite() && d.normal.length_sq() > 1e-6f32 { d.normal.normalize_or_zero() } else { math.Vec3.Y }
         let raw_rx = math.Vec3.new(cy, 0.0f32, -sy)
         let proj_r = raw_rx.sub(dn.scale(raw_rx.dot(dn)))
         let r_axis = if proj_r.length_sq() > 1e-5f32 {
             proj_r.normalize_or_zero()
         } else {
-            math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+            let fallback = if std.f32.abs(dn.x) > 0.9f32 {
+                math.Vec3.new(0.0f32, 0.0f32, 1.0f32)
+            } else {
+                math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+            }
+            fallback.sub(dn.scale(fallback.dot(dn))).normalize_or_zero()
         }
         let f_axis = r_axis.cross(dn).normalize_or_zero()
         let patch: [Vertex3D; 9] = [Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, col); 9]
@@ -361,4 +366,67 @@ pub fn DecalPool3D.draw_on_terrain(
     y_bias: f32,
 ) needs { Draw3D } {
     emit_decals_into_draw3d(p.items, p.count, terrain, texture, y_bias, mut p.v_scratch, mut p.i_scratch)
+}
+
+/// Streams all live decals as surface-aligned oriented quads lifted along `d.normal`
+/// (supports walls, ceilings, boxes, and arbitrary trace hits with zero heap allocation).
+pub fn DecalPool3D.draw_oriented(
+    p: view DecalPool3D,
+    texture: TextureId,
+    bias: f32,
+) needs { Draw3D } {
+    let n = std.num.min(p.count, p.items.len())
+    if n == 0u64 { return }
+    let base_bias = if std.f32.is_finite(bias) && bias > 0.0f32 {
+        std.f32.clamp(bias, 0.001f32, 0.5f32)
+    } else {
+        0.005f32
+    }
+    let lift_step = if n > 1u64 {
+        std.f32.min(0.0002f32, 0.008f32 / (n - 1u64).to_f32())
+    } else {
+        0.0f32
+    }
+    for di in 0..n {
+        let d = p.items[di]
+        if !d.pos.is_finite() || !std.f32.is_finite(d.size) || d.size <= 1e-4f32 || !std.f32.is_finite(d.lifetime) || d.lifetime <= 1e-4f32 {
+            continue
+        }
+        let safe_life = std.f32.clamp(d.lifetime, 1e-3f32, 3600.0f32)
+        let age = if std.f32.is_finite(d.age) && d.age >= 0.0f32 { d.age } else { 0.0f32 }
+        if age >= safe_life { continue }
+        let fade = std.f32.clamp(1.0f32 - age / safe_life, 0.0f32, 1.0f32)
+        let alpha = (d.color.a.to_f32() * fade + 0.5f32).to_u8()
+        if alpha == 0u8 { continue }
+        let col = Rgba.new(d.color.r, d.color.g, d.color.b, alpha)
+        let half = std.f32.clamp(d.size, 1e-3f32, 64.0f32) * 0.5f32
+        let dn = if d.normal.is_finite() && d.normal.length_sq() > 1e-6f32 { d.normal.normalize_or_zero() } else { math.Vec3.Y }
+        let ref_up = if std.f32.abs(dn.y) > 0.9f32 {
+            math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+        } else {
+            math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+        }
+        let t0 = ref_up.cross(dn).normalize_or_zero()
+        let b0 = dn.cross(t0).normalize_or_zero()
+        let yaw = if std.f32.is_finite(d.yaw) { d.yaw } else { 0.0f32 }
+        let cy = std.f32.cos(yaw)
+        let sy = std.f32.sin(yaw)
+        let r_axis = t0.scale(cy).add(b0.scale(sy))
+        let f_axis = t0.scale(-sy).add(b0.scale(cy))
+        let lift = base_bias + di.to_f32() * lift_step
+        let center = d.pos.add(dn.scale(lift))
+        let hr = r_axis.scale(half)
+        let hf = f_axis.scale(half)
+        let p0 = center.sub(hr).sub(hf)
+        let p1 = center.add(hr).sub(hf)
+        let p2 = center.add(hr).add(hf)
+        let p3 = center.sub(hr).add(hf)
+        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() || !p3.is_finite() { continue }
+        let v0 = Vertex3D.new(p0, dn, math.Vec2.new(0.0f32, 0.0f32), col)
+        let v1 = Vertex3D.new(p1, dn, math.Vec2.new(1.0f32, 0.0f32), col)
+        let v2 = Vertex3D.new(p2, dn, math.Vec2.new(1.0f32, 1.0f32), col)
+        let v3 = Vertex3D.new(p3, dn, math.Vec2.new(0.0f32, 1.0f32), col)
+        Draw3D.push_triangle_3d(v0, v1, v2, texture)
+        Draw3D.push_triangle_3d(v0, v2, v3, texture)
+    }
 }

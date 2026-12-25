@@ -632,12 +632,6 @@ pub fn load_texture_bytes(bytes: [u8]) -> TextureId needs { Draw } fails { image
     Draw.load_texture_from_image(img)
 }
 
-pub fn load_texture_from_file(path: str) -> TextureId needs { Draw, std.sys.Fs } fails { std.sys.IoError, image.Error } {
-    let bytes = std.sys.Fs.read(path)?
-    let img = image_decode_bytes(bytes)?
-    Draw.load_texture_from_image(img)
-}
-
 pub fn unload_texture(id: TextureId) -> bool needs { Draw } {
     Draw.unload_texture(id)
 }

@@ -14,16 +14,16 @@ Fletch provides complete spatial indexing, terrain authoring, and 2D/3D AI navig
 - **Chunked Meshing:** `build_chunk_metas`, `cull_terrain_chunks` (`5/0` proved), and zero-alloc `terrain_build_grid_into` (`70/0` proved).
 - **Direct Collision:** `collide_sphere` and `terrain_collide_capsule_cells` (`43/0` proved) drive BVH-free `CharacterState3D.step_on_terrain` (**`1.72 µs`/step**).
 - **Prop Scatter:** Deterministic `gen_prop_scatter` (`8/0` proved) filters by slope, altitude, avoid-radius, and minimum spacing into `Instance3D` buffers (`51.2 µs` for 128 props).
-- **Dynamic Decals (`decal.blood`):** Chronological zero-alloc `DecalPool3D` conforms 3×3 decals to terrain triangles (`decal_build_terrain_mesh_into` `76/0` proved, `45.4 µs` for 64 decals).
+- **Dynamic Decals (`decal.blood`):** Chronological zero-alloc `DecalPool3D` conforms 3×3 decals to terrain triangles (`decal_build_terrain_mesh_into` `76/0` proved, `45.4 µs` for 64 decals), plus oriented wall/surface decals via `DecalPool3D.draw_oriented` and `spawn_decal_from_trace3d`.
 
 ## 3D Character Controller & BVH (`character3d.blood`, `bvh.blood`)
 
 - **`Bvh3D`:** Flat iterative `[u32; 64]` stack traversal (zero recursion, cycle-guarded) with `raycast` (`36/0` proved, **`22.50×` speedup** vs brute force on 2,304-tri torus), `raycast_transformed`, `query_aabb`, and `query_aabb_capped`.
-- **`CharacterState3D`:** `Capsule3D` controller supporting wall slide, slope limit, 8-iteration vertical-bisection stair step-up, coyote time, jump buffer, variable jump cut, and downhill ground snapping across either `Bvh3D` or direct `TerrainField`.
+- **`CharacterState3D`:** `Capsule3D` controller supporting wall slide, slope limit, 8-iteration vertical-bisection stair step-up, coyote time, jump buffer, variable jump cut, and downhill ground snapping across `Bvh3D`, direct `TerrainField`, or unified `CollisionWorld3D` (`CharacterState3D.step_in_world` with water drag/buoyancy, `SURF_SLIPPERY`, and `SURF_CLIMBABLE`).
 
 ## 2D Tilemaps, A*, Flow-Fields & Boids (`tilemap.blood`, `nav.blood`)
 
-- **`TileMap2D`:** Camera-culled drawing and swept axis-separated `move_and_slide` (**`17.7 ns`/move**).
+- **`TileMap2D`:** Camera-culled drawing, swept axis-separated `move_and_slide` (**`17.7 ns`/move**), and one-call `CollisionWorld2D.spawn_tilemap` registration into the unified 2D collision world.
 - **`GridAStar`:** Reusable generation-stamped indexed binary min-heap (`find_path` `36/0` proved, diagonal corner-cutting blocked, **`0.163 ms`/search** on a 64×64 double-wall maze).
 - **`FlowField2D`:** Multi-goal BFS cost field + corner-safe 8-direction vector field (`build_from_goals` `122/0` proved, **`60.5 µs`/64×64 rebuild**, `2.7×` faster than single A*).
 - **Steering & Flocking:** Pure `seek_2d`, `flee_2d`, `arrive_2d`, `pursue_2d`, `evade_2d`, and `SpatialGrid2D`-accelerated `step_flock_2d` (`22/0` proved, `187.9 µs` for 512 boids).

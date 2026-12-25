@@ -14,9 +14,9 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`noise`** (`caps: []`, deterministic Perlin, Simplex, and Cellular noise).
 - **`materials`** (`caps: []`, calibrated OpenPBR 1.0 `MatSpec` material catalog).
 - **`flac`** (`caps: []`, RFC 9639 lossless FLAC encoder/decoder).
-- **`audio`** (zero-alloc DSP, WAV codec, polyphase resampler, FFT, ring buffers — no OS output device yet).
-- **`gpu`** (typestate `service Gpu`, linear handles, `Gpu.Sim` — no hardware driver yet).
-- **`objc` & `abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, Darwin Obj-C ARC interop).
+- **`abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, backend-only layout verification).
+
+*(Note: `pkg/fletch` and all 6 platform packages keep `caps: []` and `test_caps: []` with zero `pkg/audio`, `pkg/gpu`, or `pkg/objc` dependencies as of `v0.1.0-alpha1` / M51.)*
 
 `fletch` fills the actual missing layer in Blood's ecosystem:
 1. Immediate-mode 2D (+ focused 3D) drawing batcher & API.
@@ -42,7 +42,7 @@ pkg/
     batch.blood    # zero-alloc @repr(C) 20-byte Vertex2D & index/DrawCmd batcher
     shapes.blood   # Immediate-mode 2D primitives, gradients, ellipses & collision helpers
     text.blood     # embedded 8x8 ASCII bitmap font
-    textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
+    textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators
     shader_bridge.blood # pkg/shader WGSL -> CPU interpreter, MSL 3.x & GLSL 450/HLSL 5.0 uniform packing bridge
     shader_cpu.blood # bounded WGSL sample_tex(uv) CPU evaluator matching WGSL_ENTRY UV semantics
     shader_transpile.blood # pure-Blood WGSL/MSL -> GLSL 450 & HLSL SM 5.0 transpiler (caps: [])
@@ -65,9 +65,20 @@ pkg/
     replay.blood     # binary FRPL InputReplay, InputRecorder, and Headless.Replay deterministic layer
     ui.blood         # zero-global immediate-mode UI (panel, button, checkbox, slider, stepper, textbox, scroll)
     tween.blood      # 27 easing curves, typed tweens, sub-stepped springs, Bezier & Catmull-Rom splines
+    spatial.blood    # flat counting-sort CSR SpatialGrid2D broadphase and queries (zero-alloc)
+    sprite_anim.blood # SpriteSheet, SpriteClip, SpriteAnimator, state machine, batch ticker
+    scene.blood      # FixedStepLoop and generational TransformGraph3D hierarchy
     tilemap.blood    # camera-culled TileMap2D, swept move_and_slide, and zero-alloc generation-stamped GridAStar
+    nav.blood        # FlowField2D multi-goal BFS, steering behaviors, and SpatialGrid2D boids
+    terrain.blood    # TerrainField heightfields, f64 DDA raycast, chunk meshing, capsule collision, prop scatter
+    character3d.blood # Capsule3D CharacterState3D controller over Bvh3D, TerrainField, or CollisionWorld3D
+    ik.blood         # Two-bone analytic IK, pole-stabilized FABRIK 3D, and Aim IK
+    trails.blood     # ring-buffered Trail2D and camera-facing RibbonTrail3D
+    decal.blood      # chronological DecalPool3D with terrain-conforming and oriented wall decals
+    lod.blood        # Garland-Heckbert QEM mesh simplification (simplify_mesh_3d)
     physics2d.blood  # zero-alloc fixed-capacity 2D rigid-body impulse physics (Circle/Box, sensors, layers, raycast, debug_draw)
     physics3d.blood  # zero-alloc 3D rigid-body physics (Sphere/OBB/Capsule/ConvexHull, SAP, joints, heightfield tumbling)
+    ragdoll.blood    # articulated Ragdoll3D over PhysicsWorld3D + Skeleton/SkeletonPose
     gjk3d.blood      # ConvexHull3D Quickhull, exact f64 GJK+EPA, GJK-Raycast, and analytical capsule contacts
     collision_common.blood # Source-inspired SurfacePropTable, SURF_*, CONTENTS_*/MASK_*, CGROUP_*, CollisionFilter
     collision3d.blood # unified 7-shape 3D collision world (BVH+SAP, sensors, traces, mover, service Collision3D)
@@ -83,7 +94,7 @@ pkg/
     mac/fletch_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
     renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
-    audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
+    audio_mac.blood # CoreAudio AudioQueue layer (zero pkg/audio dep; pure-Blood decoder path)
     fletch_mac_tests.blood
   fletch_web/      # freestanding zero-import Wasm32 cdylib + GpuCanvas/GpuPassCanvas + lazy ShaderSlotMap + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
     web_exports.blood
@@ -126,9 +137,18 @@ examples/
   nebula_core/     # shared pure-Blood Nebula Drift sim/renderer (caps: [], 100% --prove loop-proved)
   nebula_drift/    # M9 flagship native 3D game
   nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
+  terra_core/      # shared pure-Blood Terra Bot 3D sandbox core (caps: [], terrain/IK/physics/decals)
+  terra_bot/       # native macOS Metal Terra Bot
+  terra_bot_linux/ # native Linux Vulkan Terra Bot
+  terra_bot_win/   # native Windows D3D11 Terra Bot
+  terra_bot_web/   # playable zero-import Wasm32 web build of Terra Bot
+site/              # canonical Astro docs, benchmarks, and live Wasm32 demos (jonathanperis.dev/fletch/)
+CHANGELOG.md       # SemVer release notes starting at v0.1.0-alpha1 (M51)
 docs/
-  BENCHMARKS.md    # M20B/M23 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, 7/7 100% kernel --prove)
+  BENCHMARKS.md    # M20B/M44A–M51 release benchmarks (Metal BunnyMark, 40 engine workloads, Wasm32 opt-z, 52/52 kernel --prove)
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
+  ADVERSARIAL-REVIEW-M48.md # Review #16 (M46–M48) findings and M49A/M49B remediation log
+  ADVERSARIAL-REVIEW-M50.md # Review #17 (M49–M50 + packaging) findings and M51 remediation log
 ```
 
 **Rule:** `pkg/fletch` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/fletch_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
@@ -141,5 +161,5 @@ docs/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `184,253` B raw for `fletch_web` and `166,504` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
-- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs ASan for macOS/iOS/showcase/nebula_drift; `ubuntu-24.04` runs ASan for Linux/Android/nebula_drift under Lavapipe; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan in `.github/workflows/ci.yml`).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `197,778` B raw for `fletch_web`, `177,418` B raw for playable `nebula_drift_web`, and `398,222` B raw for playable `terra_bot_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs 8 ASan suites — `fletch_mac`, `showcase`, `nebula_drift`, `nebula_core`, `terra_bot`, `terra_core`, `terra_bot_web`, and `fletch_ios`; `ubuntu-24.04` runs Lavapipe/Weston/X11 ASan for `fletch_linux`, `fletch_android`, `nebula_drift`, `nebula_core`, `terra_bot`, `terra_core`, and `terra_bot_web`, plus Android NDK C23 compile; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan; all three OS jobs enforce `52/52` strict `--prove` kernels in `.github/workflows/ci.yml`).

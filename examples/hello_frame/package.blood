@@ -2,5 +2,9 @@ Package {
     name: "hello_frame"
     version: "0.1.0"
     entry: "hello_frame.main"
-    deps: [Dep { name: "fletch" }]
+    deps: [
+        Dep { name: "fletch" },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
 }

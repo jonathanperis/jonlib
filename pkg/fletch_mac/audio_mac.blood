@@ -1,20 +1,5 @@
 namespace fletch_mac
 
-/// Converts a Blood `pkg/audio` stereo `audio.Buffer` into a `fletch.SoundClip`.
-pub fn clip_from_audio_buffer(buf: audio.Buffer) -> fletch.SoundClip {
-    fletch.SoundClip {
-        sample_rate: buf.sample_rate,
-        channels: 2u32,
-        samples: buf.samples.clone(),
-    }
-}
-
-/// Decodes RIFF/WAVE bytes via Blood's `pkg/audio` decoder into a `fletch.SoundClip`.
-pub fn decode_wav_via_blood_audio(bytes: [u8]) -> fletch.SoundClip fails { audio.Error } {
-    let buf = audio.decode_wav(bytes)?
-    clip_from_audio_buffer(buf)
-}
-
 pub struct MacAudioState {
     pub handle: u64
     pub mixer: fletch.Mixer

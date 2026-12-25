@@ -1,7 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
-// Linux backend shim (Wayland/X11 + Vulkan probe + PulseAudio/ALSA).
-// Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
-// so headless CI builds stay clean while full desktop environments get live backends.
+// Android backend shim (NativeActivity/ANativeWindow + Vulkan + AAudio).
+// Non-Android ELF desktop builds probe optional Vulkan headers for headless CI verification.
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>

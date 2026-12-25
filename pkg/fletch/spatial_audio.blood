@@ -121,7 +121,7 @@ pub fn compute_spatial_params(listener: AudioListener3D, source: AudioSource3D) 
 }
 
 /// Hot-loop proof kernel for 3D spatial parameter evaluation (`--prove` target).
-pub fn spatial_mix_hot_bench(n: u64) -> f32 {
+priv fn spatial_mix_hot_bench(n: u64) -> f32 {
     let listener = AudioListener3D.default()
     let acc = 0.0f32
     let i: u64 = 0u64

@@ -1,8 +1,8 @@
 Package {
     name: "fletch_linux"
-    version: "0.1.0"
+    version: "0.1.0-alpha1"
     caps: []
-    test_caps: [.Stdio]
+    test_caps: []
     deps: [
         Dep { name: "fletch" },
         Dep { name: "math", source: .Blood },
@@ -14,7 +14,7 @@ Package {
         linux: Link {
             c_sources: ["linux/fletch_linux.c"]
             include_dirs: ["linux"]
-            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
             libs: [
                 "m",
                 "optional=wayland-client",

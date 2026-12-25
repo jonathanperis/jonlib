@@ -15,8 +15,8 @@ import {
 import { withBase } from '../lib/url';
 
 const proofCategories = ['All', 'Physics', 'Rendering & Anim', 'World & Nav', 'Cloth & Spatial'] as const;
-const terminalCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood pkg fetch && blood test --skip-tag display';
-const agentPrompt = 'Set up Fletch from https://github.com/jonathanperis/fletch and read AGENTS.md.';
+const terminalCmd = 'blood pkg add github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch && blood pkg add math image';
+const agentPrompt = 'Add Fletch v0.1.0-alpha1 (github:jonathanperis/fletch@v0.1.0-alpha1 --path pkg/fletch) to this Blood 0.0.22 project.';
 
 const effModes = [
   {
@@ -104,7 +104,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         </p>
 
         <p class="hero-note">
-          <strong>blood {SITE_META.bloodVersion} · {SITE_META.milestone.toLowerCase()} verified.</strong>
+          <strong>{SITE_META.version} ({SITE_META.milestone.toLowerCase()}) · blood {SITE_META.bloodVersion}.</strong>
           {' '}pure simulation core (<code>caps: []</code>, {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties). originally inspired by raylib.
         </p>
 

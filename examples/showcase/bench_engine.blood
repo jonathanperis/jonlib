@@ -1,16 +1,25 @@
 namespace showcase
 
 priv fn bench_synergy_section() -> (bool, f64, u64, u64, u64, f64) {
-    // 36. M50 Full Source-Engine synergy: 64 mixed dynamic bodies + joints via step_with_collision
-    // against static floor/pillars/ramp/heightfield/trigger + CharacterState3D + ParticleEmitter3D.
-    let pw = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 80u64, 1024u64)
+    // 36. M51 Full Source-Engine synergy: 64 staggered mixed dynamic bodies + joints via step_with_collision
+    // against floor, close wood/ice pillars, ramp, adjacent ridged heightfield, live trigger crossings,
+    // CharacterState3D, ParticleEmitter3D, Cloth3D.step_in_world, and surface-aware trace decals.
+    let pw = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 80u64, 2048u64)
     let cw = fletch.CollisionWorld3D.new(128u64)
-    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(16.0f32, 0.5f32, 16.0f32)).with_surface(fletch.SurfacePropId.CONCRETE))
-    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(0.0f32, 0.2f32, 6.0f32), math.Vec3.new(6.0f32, 0.25f32, 2.5f32)).with_rotation(math.Quat.from_rotation_x(0.22f32)).with_surface(fletch.SurfacePropId.METAL))
-    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(-6.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.8f32, 1.5f32, 4.0f32)).with_surface(fletch.SurfacePropId.WOOD))
-    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(6.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.8f32, 1.5f32, 4.0f32)).with_surface(fletch.SurfacePropId.ICE))
-    let _ = cw.spawn(fletch.Collider3DDef.trigger_box(math.Vec3.new(0.0f32, 1.2f32, 0.0f32), math.Vec3.new(3.0f32, 2.0f32, 3.0f32)))
-    let hf = fletch.TerrainField.flat(9u32, 9u32, 2.0f32, math.Vec3.new(-8.0f32, -0.2f32, -8.0f32), 0.0f32)
+    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(-6.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 16.0f32)).with_surface(fletch.SurfacePropId.CONCRETE))
+    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(0.0f32, 0.25f32, 5.5f32), math.Vec3.new(4.0f32, 0.25f32, 2.5f32)).with_rotation(math.Quat.from_rotation_x(0.22f32)).with_surface(fletch.SurfacePropId.METAL))
+    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(-2.4f32, 1.0f32, 0.0f32), math.Vec3.new(0.45f32, 1.5f32, 3.0f32)).with_surface(fletch.SurfacePropId.WOOD))
+    let _ = cw.spawn(fletch.Collider3DDef.static_box(math.Vec3.new(2.4f32, 1.0f32, 0.0f32), math.Vec3.new(0.45f32, 1.5f32, 3.0f32)).with_surface(fletch.SurfacePropId.ICE))
+    let _ = cw.spawn(fletch.Collider3DDef.trigger_box(math.Vec3.new(0.0f32, 1.0f32, 2.8f32), math.Vec3.new(2.0f32, 1.8f32, 1.8f32)))
+    let _ = cw.spawn(fletch.Collider3DDef.static_sphere(math.Vec3.new(0.0f32, 0.9f32, -5.5f32), 0.7f32).with_surface(fletch.SurfacePropId.METAL))
+    let hf_h: Vec<f32> = Vec.with_capacity(9u64 * 9u64)
+    for hz in 0..9u64 {
+        for hx in 0..9u64 {
+            let ridge = std.f32.sin(hx.to_f32() * 0.8f32) * 0.25f32 + std.f32.cos(hz.to_f32() * 0.7f32) * 0.2f32
+            hf_h.push(ridge + 0.1f32)
+        }
+    }
+    let hf = fletch.TerrainField.new(9u32, 9u32, 2.0f32, math.Vec3.new(4.0f32, 0.0f32, -8.0f32), hf_h)
     let hfid = cw.register_heightfield(move hf)
     let _ = cw.spawn(fletch.Collider3DDef.static_heightfield(math.Vec3.ZERO, hfid).with_surface(fletch.SurfacePropId.DIRT))
 
@@ -18,24 +27,32 @@ priv fn bench_synergy_section() -> (bool, f64, u64, u64, u64, f64) {
     let pw_hid = pw.register_convex_hull(move oct)
     let bids: Vec<fletch.Body3DId> = Vec.with_capacity(64u64)
     for bi in 0..64u64 {
-        let bx = ((bi % 8u64).to_f32() - 3.5f32) * 1.15f32
-        let bz = ((bi / 8u64).to_f32() - 3.5f32) * 1.15f32
-        let by = 0.9f32 + (bi % 3u64).to_f32() * 0.65f32
+        let layer = bi / 16u64
+        let rem = bi % 16u64
+        let stag = if (layer & 1u64) != 0u64 { 0.22f32 } else { -0.22f32 }
+        let bx = ((rem % 4u64).to_f32() - 1.5f32) * 0.78f32 + stag
+        let bz = ((rem / 4u64).to_f32() - 1.5f32) * 0.78f32
+        let by = 0.45f32 + layer.to_f32() * 0.72f32
+        let tilt = math.Quat.from_rotation_y((bi % 5u64).to_f32() * 0.18f32)
         let def = match bi % 4u64 {
             0u64 => fletch.Body3DDef.sphere(math.Vec3.new(bx, by, bz), 0.34f32, 1.0f32),
             1u64 => fletch.Body3DDef.box_dyn(math.Vec3.new(bx, by, bz), math.Vec3.new(0.32f32, 0.32f32, 0.32f32), 1.2f32),
-            2u64 => fletch.Body3DDef.capsule(math.Vec3.new(bx, by, bz), 0.25f32, 0.30f32, 1.1f32),
+            2u64 => fletch.Body3DDef.capsule(math.Vec3.new(bx, by, bz), 0.25f32, 0.26f32, 1.1f32),
             _ => fletch.Body3DDef.convex_hull(math.Vec3.new(bx, by, bz), pw_hid, 1.3f32),
         }
         let bid = pw.spawn(def)
+        pw.set_rotation(bid, tilt)
+        let vx = if (bi % 3u64) == 0u64 { 1.4f32 } else if (bi % 3u64) == 1u64 { -1.2f32 } else { 0.0f32 }
+        let vz = if bi >= 48u64 { 1.6f32 } else { 0.2f32 }
+        pw.set_velocity(bid, math.Vec3.new(vx, 0.0f32, vz))
         let _ = cw.spawn_from_body3d(pw, bid, fletch.CollisionFilter.prop(), fletch.SurfacePropId.WOOD)
         bids.push(bid)
     }
     for j in 0..4u64 {
-        let _ = pw.add_distance_joint(bids[j * 2u64], bids[j * 2u64 + 1u64], math.Vec3.ZERO, math.Vec3.ZERO, 1.25f32)
+        let _ = pw.add_distance_joint(bids[j * 2u64], bids[j * 2u64 + 1u64], math.Vec3.ZERO, math.Vec3.ZERO, 0.95f32)
     }
 
-    let ch = fletch.CharacterState3D.at(math.Vec3.new(-3.0f32, 0.05f32, 3.0f32))
+    let ch = fletch.CharacterState3D.at(math.Vec3.new(0.0f32, 0.05f32, 3.2f32))
     let ch_cfg = fletch.CharacterConfig3D.default()
     let em = fletch.ParticleEmitter3D.with_capacity(64u64, 50u64, fletch.Emitter3DConfig {
         origin: math.Vec3.new(0.0f32, 2.5f32, 0.0f32), gravity: math.Vec3.new(0.0f32, -9.81f32, 0.0f32),
@@ -44,38 +61,58 @@ priv fn bench_synergy_section() -> (bool, f64, u64, u64, u64, f64) {
         color_start: fletch.WHITE, color_end: fletch.WHITE, drag: 0.2f32,
     })
     let _ = em.emit_burst(32u32)
+    let cloth = fletch.Cloth3D.grid(6u32, 6u32, 0.35f32, math.Vec3.new(-0.85f32, 1.9f32, -6.35f32), math.Vec3.X, math.Vec3.Z, 0.001f32, 0.002f32, 0.02f32)
+    let cloth_cfg = fletch.ClothConfig3D.default()
+    let decals = fletch.DecalPool3D.without_scratch(32u64)
     let qf_p = fletch.QueryFilter3D.player_solid()
     let qf_d = fletch.QueryFilter3D.default()
 
-    // Warmup into grounded steady state before timing.
-    for _wi in 0..20u64 {
+    // Warmup into grounded colliding state before timing.
+    for _wi in 0..10u64 {
         let _ = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32, 4u32)
-        let _ = ch.step_in_world(ch_cfg, fletch.CharacterInput3D { wish_vel: math.Vec3.new(2.0f32, 0.0f32, 0.0f32), jump_pressed: false, jump_held: false }, cw, qf_p, 1.0f32 / 60.0f32)
+        let _ = ch.step_in_world(ch_cfg, fletch.CharacterInput3D { wish_vel: math.Vec3.new(0.0f32, 0.0f32, -1.5f32), jump_pressed: false, jump_held: false }, cw, qf_p, 1.0f32 / 60.0f32)
         let _ = em.update_in_world(1.0f32 / 60.0f32, cw, qf_d, 0.75f32)
+        cloth.step_in_world(1.0f32 / 60.0f32, cloth_cfg, cw, qf_d)
     }
 
     let bc: u64 = 0u64
     let wc: u64 = 0u64
     let ev: u64 = 0u64
     let pbounces: u64 = 0u64
+    let decal_ok: u64 = 0u64
+    let ch_flags: u64 = 0u64
     let t0 = std.perf.now_ns()
     for si in 0..100u64 {
         let st = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32, 4u32)
         bc = bc + st.body_contact_count.to_u64()
         wc = wc + st.world_contact_count.to_u64()
         ev = ev + st.sensor_event_count.to_u64()
-        let dir_x = if (si % 40u64) < 20u64 { 2.5f32 } else { -2.5f32 }
-        let _ = ch.step_in_world(ch_cfg, fletch.CharacterInput3D { wish_vel: math.Vec3.new(dir_x, 0.0f32, -0.5f32), jump_pressed: false, jump_held: false }, cw, qf_p, 1.0f32 / 60.0f32)
+        let dir_z = if (si % 20u64) < 10u64 { 3.5f32 } else { -3.5f32 }
+        let cst = ch.step_in_world(ch_cfg, fletch.CharacterInput3D { wish_vel: math.Vec3.new(0.5f32, 0.0f32, dir_z), jump_pressed: false, jump_held: false }, cw, qf_p, 1.0f32 / 60.0f32)
+        ch_flags = ch_flags + cst.hit_count.to_u64() + (if cst.on_slippery { 1u64 } else { 0u64 }) + (if cst.in_water { 2u64 } else { 0u64 })
         if em.active_count() < 16u64 { let _ = em.emit_burst(16u32) }
         pbounces = pbounces + em.update_in_world(1.0f32 / 60.0f32, cw, qf_d, 0.75f32).to_u64()
+        cloth.step_in_world(1.0f32 / 60.0f32, cloth_cfg, cw, qf_d)
+        let tr_d = cw.trace_ray(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.NEG_X, 5.0f32, qf_d)
+        if fletch.spawn_decal_from_trace3d(mut decals, tr_d, cw, 0.4f32, 0.0f32, 4.0f32, .None) {
+            decal_ok = decal_ok + 1u64
+        }
     }
     let t1 = std.perf.now_ns()
     let ms = (t1 - t0).to_f64() / 1000000.0
-    let sink: f64 = ch.pos.x.to_f64() + ch.pos.y.to_f64() + ch.pos.z.to_f64() + pbounces.to_f64()
+    let sink: f64 = std.f64.abs(ch.pos.x.to_f64()) + std.f64.abs(ch.pos.y.to_f64()) + std.f64.abs(ch.pos.z.to_f64())
+        + std.f64.abs(ch.vel.x.to_f64()) + std.f64.abs(ch.vel.y.to_f64()) + std.f64.abs(ch.vel.z.to_f64())
+        + ch_flags.to_f64() + pbounces.to_f64() + decal_ok.to_f64() + decals.count().to_f64()
     for bi in 0..bids.len() {
         if pw.position(bids[bi]) is .Some(bp) {
             sink = sink + std.f64.abs(bp.x.to_f64()) + std.f64.abs(bp.y.to_f64()) + std.f64.abs(bp.z.to_f64())
         }
+        if pw.rotation(bids[bi]) is .Some(br) {
+            sink = sink + std.f64.abs(br.x.to_f64()) + std.f64.abs(br.y.to_f64()) + std.f64.abs(br.z.to_f64()) + std.f64.abs(br.w.to_f64())
+        }
+    }
+    if cloth.position(15u64) is .Some(cp) {
+        sink = sink + std.f64.abs(cp.x.to_f64()) + std.f64.abs(cp.y.to_f64()) + std.f64.abs(cp.z.to_f64())
     }
     (true, ms, bc, wc, ev, sink)
 }
