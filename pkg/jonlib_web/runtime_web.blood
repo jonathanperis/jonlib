@@ -355,6 +355,7 @@ pub struct WebGpuRecorder {
     pub rt_id_to_slot: Vec<(u32, u32)>
     pub next_rt_slot: u32
     pub free_rt_slots: Vec<u32>
+    pub free_tex_slots: Vec<u32>
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -407,6 +408,7 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         rt_id_to_slot: Vec.with_capacity(8u64),
         next_rt_slot: 1u32,
         free_rt_slots: [],
+        free_tex_slots: [],
     }
 }
 
@@ -523,18 +525,53 @@ priv fn WebGpuRecorder.is_tex_slot_referenced(r: WebGpuRecorder, slot: u32) -> b
     false
 }
 
+priv fn WebGpuRecorder.is_tex_slot_live(r: view WebGpuRecorder, slot: u32) -> bool {
+    if slot == 0u32 { return true }
+    for i in 0..r.tex_id_to_slot.len() {
+        let ent = r.tex_id_to_slot[i]
+        if ent.0 != 0u32 && ent.1 == slot { return true }
+    }
+    false
+}
+
+priv fn WebGpuRecorder.alloc_tex_slot(mut r: WebGpuRecorder) -> u32 {
+    if r.free_tex_slots.len() > 0u64 {
+        let s = r.free_tex_slots.try_pop() ?? 0u32
+        if s != 0u32 { return s }
+    }
+    let s = r.next_tex_slot
+    if r.next_tex_slot < 0xFFFFFFFFu32 {
+        r.next_tex_slot = r.next_tex_slot + 1u32
+    }
+    s
+}
+
+priv fn WebGpuRecorder.recycle_tex_slot(mut r: WebGpuRecorder, slot: u32) {
+    if slot == 0u32 || r.is_tex_slot_live(slot) || r.is_tex_slot_referenced(slot) { return }
+    for i in 0..r.free_tex_slots.len() {
+        if r.free_tex_slots[i] == slot { return }
+    }
+    r.free_tex_slots.push(slot)
+}
+
 priv fn WebGpuRecorder.prune_unused_textures(mut r: WebGpuRecorder) {
     if r.tex_uploads.len() == 0u64 { return }
     let kept: Vec<WebTexUpload> = Vec.with_capacity(r.tex_uploads.len())
+    let dropped: Vec<u32> = []
     for i in 0..r.tex_uploads.len() {
         let u = r.tex_uploads[i]
         if r.is_tex_slot_referenced(u.slot) {
             kept.push(u)
+        } else {
+            dropped.push(u.slot)
         }
     }
     if kept.len() != r.tex_uploads.len() {
         r.tex_uploads = kept
         r.compact_tex_pixels()
+        for i in 0..dropped.len() {
+            r.recycle_tex_slot(dropped[i])
+        }
     }
 }
 
@@ -794,9 +831,14 @@ pub fn WebGpuRecorder.reset_frame(mut r: WebGpuRecorder) {
 
 pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     if rt_slot == 0u32 { return }
+    let retired_tex_slot: u32 = 0u32
     let keep_rt: Vec<WebRtDesc> = []
     for i in 0..r.rt_descs.len() {
-        if r.rt_descs[i].rt_slot != rt_slot { keep_rt.push(r.rt_descs[i]) }
+        if r.rt_descs[i].rt_slot != rt_slot {
+            keep_rt.push(r.rt_descs[i])
+        } else {
+            retired_tex_slot = r.rt_descs[i].tex_slot
+        }
     }
     r.rt_descs = keep_rt
     let keep_d2: Vec<WebDraw2DExItem> = []
@@ -818,6 +860,9 @@ pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     r.compact_v2_after_clear()
     r.compact_v3_after_clear()
     r.prune_unused_textures()
+    if retired_tex_slot != 0u32 {
+        r.recycle_tex_slot(retired_tex_slot)
+    }
     r.free_rt_slots.push(rt_slot)
 }
 
@@ -888,9 +933,7 @@ pub fn WebGpuRecorder.stage_texture_at(mut r: WebGpuRecorder, img: image.Image, 
     let slot = if existing_slot != 0u32 {
         existing_slot
     } else {
-        let s = r.next_tex_slot
-        r.next_tex_slot = r.next_tex_slot + 1u32
-        s
+        r.alloc_tex_slot()
     }
     // Reuse an existing upload descriptor & pixel slice in-place when dimensions match so dynamic updates never leak `tex_pixels`.
     for ui in 0..r.tex_uploads.len() {
@@ -1372,8 +1415,7 @@ pub fn WebGpuRecorder.load_rt_gpu(mut r: WebGpuRecorder, rt_w: u32, rt_h: u32, s
     let tex = r.textures.insert_placeholder(rt_w, rt_h)
     let sc: u32 = if samples >= 4u32 { 4u32 } else { 1u32 }
     let rt = r.render_targets.insert_gpu_only(rt_w, rt_h, tex, sc)
-    let tex_slot = r.next_tex_slot
-    r.next_tex_slot = r.next_tex_slot + 1u32
+    let tex_slot = r.alloc_tex_slot()
     r.record_tex_id(tex, tex_slot)
     r.record_rt_id(rt, rt_slot)
     r.rt_descs.push(WebRtDesc {
@@ -1727,14 +1769,19 @@ pub layer jonlib_web.GpuPassCanvas(width: u32, height: u32): jonlib.Draw, jonlib
     }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
+            if r.textures.is_placeholder(id) { return false }
             r.flush_3d_gpu()
             r.flush_2d_gpu()
             let idx = id.id.to_u64()
+            let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
             }
-            if ok { r.prune_unused_textures() }
+            if ok {
+                r.prune_unused_textures()
+                if old_slot != 0u32 { r.recycle_tex_slot(old_slot) }
+            }
             ok
         }
     }
@@ -2320,14 +2367,19 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
+            if r.textures.is_placeholder(id) { return false }
             r.flush_3d()
             r.flush_2d()
             let idx = id.id.to_u64()
+            let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
             }
-            if ok { r.prune_unused_textures() }
+            if ok {
+                r.prune_unused_textures()
+                if old_slot != 0u32 { r.recycle_tex_slot(old_slot) }
+            }
             ok
         }
     }
@@ -2387,6 +2439,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             match r.render_targets.remove(rt) {
                 .Some(tex) => {
                     let idx = tex.id.to_u64()
+                    let old_tex_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == tex.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
                     let _ = r.textures.remove(tex)
                     if idx < r.tex_id_to_slot.len() {
                         r.tex_id_to_slot[idx] = (0u32, 0u32)
@@ -2394,7 +2447,12 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                     if rt_idx < r.rt_id_to_slot.len() {
                         r.rt_id_to_slot[rt_idx] = (0u32, 0u32)
                     }
-                    if r.gpu_rt_mode && rt_slot > 0u32 { r.retire_rt_slot(rt_slot) }
+                    if r.gpu_rt_mode && rt_slot > 0u32 {
+                        r.retire_rt_slot(rt_slot)
+                    } else {
+                        r.prune_unused_textures()
+                        if old_tex_slot != 0u32 { r.recycle_tex_slot(old_tex_slot) }
+                    }
                     true
                 }
                 .None => false,

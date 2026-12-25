@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M25**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M26B**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -26,52 +26,59 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 | Subsystem | Workload | Time | Throughput / Note |
 |---|---|---:|---|
 | `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 0.729 ms | Flat iterative stack, zero recursion |
-| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **2.156 ms** | **26.04× speedup** vs. brute-force `56.136 ms` (`2000/2000` hits match; `36/0` proved) |
-| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.475 ms** | `0.065 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
-| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.150 ms** | `11.50 µs` / tick (`active=4096`, zero alloc) |
-| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.467 ms** | `14.67 µs` / tick (`active=4096`, zero alloc) |
-| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **5.216 ms** | `26.08 µs` / mesh (`sink=327` incl. morph) |
-| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.569 ms** | `12.85 µs` / mesh |
-| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **2.137 ms** | **469.1× realtime** (`(48128/48)/2.137`, `qoa_bytes=46,568`) |
+| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **3.970 ms** | **18.79× speedup** vs. brute-force `74.577 ms` (`2000/2000` hits match; `36/0` proved; M22 peaked at `26.04×` / `2.156 ms`) |
+| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.854 ms** | `0.069 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
+| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.210 ms** | `12.10 µs` / tick (`active=4096`, zero alloc) |
+| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.508 ms** | `15.08 µs` / tick (`active=4096`, zero alloc) |
+| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **16.106 ms** | `80.53 µs` / mesh (M26A adds per-joint cofactor `det < 0` + `normalize_or_zero` for mirrored bones; `30/0` proved) |
+| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.600 ms** | `13.00 µs` / mesh (`12/0` proved) |
+| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **1.934 ms** | **518.5× realtime** (`(48128/48)/1.934`, `qoa_bytes=46,568`) |
 | `InputReplay.to_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.012 ms** | Little-endian `"JRPL"` v1 (`enc_sum=8,804,000`) |
-| `InputReplay.from_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.014 ms** | Full bounds/NaN/version validation (`dec_sum=200,000`) |
-| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **32.125 ms** | `0.161 ms` / search (`path_sum=15,800`, indexed binary heap; `35/0` proved) |
-| `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.666 ms** | `86.7 µs` / 4,096 springs (`acc=11,857,648`) |
-| `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.730 ms** | `17.3 ns` / move (`hits=2,082`, `sink=43,415,280`) |
-| `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps (M23) | **7.475 ms** | `37.4 µs` / step (`26,760` contacts, zero alloc; `30/0` proved) |
-| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames (M23) | **2.656 ms** | **377.5× realtime** (zero alloc once armed; M25 run `3.957 ms` / `253.4×` under background load) |
-| `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps (M25) | **2.411 ms** | **12.51× speedup** vs. `O(N²)` `30.173 ms` (`24.1 µs` / step; `contacts=3529/3522` over 100 steps due to impulse order drift; `rebuild` `58/0`, `query_pairs` `36/0` proved) |
-| `step_sprite_animators` | 4,096 animators × 200 ticks (M25) | **10.647 ms** | `53.2 µs` / 4,096 (`13.0 ns` / animator, zero alloc; `5/0` proved) |
-| `CharacterState3D.step` | 2,000 BVH-queried capsule steps (M25) | **2.615 ms** | `1.31 µs` / step (zero alloc, `sink=121,018`) |
+| `InputReplay.from_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.013 ms** | Full bounds/NaN/version validation (`dec_sum=200,000`) |
+| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **32.730 ms** | `0.164 ms` / search (`path_sum=15,800`, indexed binary heap; `36/0` proved) |
+| `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.844 ms** | `88.4 µs` / 4,096 springs (`acc=11,857,648`) |
+| `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.776 ms** | `17.8 ns` / move (`hits=2,082`, `sink=43,415,280`) |
+| `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps | **7.416 ms** | `37.1 µs` / step (`28,528` contacts, zero alloc; `3/0` + factored helpers proved) |
+| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames | **4.001 ms** | **250.6× realtime** (zero alloc once armed; M23 peaked at `377.5×` / `2.656 ms`) |
+| `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps | **2.832 ms** | **9.45× speedup** vs. `O(N²)` `26.769 ms` (`28.3 µs` / step; **`contacts=3529/3529` bit-for-bit parity** via `sort_contacts_within_body_a`; `13/0` proved) |
+| `step_sprite_animators` | 4,096 animators × 200 ticks | **6.465 ms** | `32.3 µs` / 4,096 (`7.9 ns` / animator, **`1.65×` faster** than M25 via intra-frame fast path; `5/0` proved) |
+| `CharacterState3D.step` | 2,000 BVH-queried capsule steps | **3.125 ms** | `1.56 µs` / step (zero alloc direct `[u32; 64]` BVH traversal, `sink=77,244`) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **194,328 B** *(M24B: includes `reset_frame`/compaction/prune + `mix_sine_stereo_phase`; down from M20B `199,073 B`)* | **0** | Strict backend: WebGPU `235`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **172,222 B** *(M24B: **`-76.0%`** from M18 `718,244 B`; includes prebaked backdrop + compaction + wrapped audio)* | **0** | Strict backend: WebGPU `576`, WebGL2 `528`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **195,067 B** *(M26B: `+739 B` vs. M24B for `free_tex_slots` recycling & RT placeholder protection)* | **0** | Strict backend: WebGPU `235`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **173,111 B** *(M26B: **`-75.9%`** from M18 `718,244 B`; `stable30=ok` 30-frame memory/slot stability)* | **0** | Strict backend: WebGPU `488`, WebGL2 `528`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
 - **M24B Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):** `1.142 ms/frame` (`2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 - **Unified M15 GPU-Pass Web Host (`pkg/jonlib_web/web/bridge.mjs`):** Dropped `-498` lines of duplicated `createNebulaWebGpuBackend` / `createNebulaWebGl2Backend` / `WGSL_NEB_3D` code; `nebula_drift_web` now runs on `GpuPassCanvas` + `export_m15_ext` with zero CPU `Framebuffer` radar PIP and working `Point`/`Repeat` Perlin canyon sampling on both WebGPU and WebGL2.
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M25 (**`10/10` heavy kernels at `100.0%` loop-proved with `0 checked`**).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M26B (**`17/17` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced in CI via `grep -q '0 checked'`).
 
 ### True Engine Kernels
 
 | Kernel Function | Result | Checks |
 |---|---|---:|
 | `jonlib.ParticleEmitter2D.update` | **`100.0%` loop-proved** | `9 proved, 0 checked` |
-| `jonlib.skin_mesh_into` | **`100.0%` loop-proved** | `26 proved, 0 checked` |
+| `jonlib.skin_mesh_into` | **`100.0%` loop-proved** | `30 proved, 0 checked` |
 | `jonlib.cull_boxes` | **`100.0%` loop-proved** | `5 proved, 0 checked` |
 | `jonlib.blend_morph_targets_into` | **`100.0%` loop-proved** | `12 proved, 0 checked` |
 | `jonlib.Bvh3D.raycast` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
-| `jonlib.GridAStar.find_path` | **`100.0%` loop-proved** | `35 proved, 0 checked` |
-| `jonlib.PhysicsWorld2D.step` | **`100.0%` loop-proved** *(M23)* | `9 proved, 0 checked` *(after M25 helper extraction)* |
-| `jonlib.SpatialGrid2D.rebuild` | **`100.0%` loop-proved** *(M25)* | `58 proved, 0 checked` |
-| `jonlib.SpatialGrid2D.query_pairs` | **`100.0%` loop-proved** *(M25)* | `36 proved, 0 checked` |
-| `jonlib.step_sprite_animators` | **`100.0%` loop-proved** *(M25)* | `5 proved, 0 checked` |
+| `jonlib.GridAStar.find_path` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
+| `jonlib.PhysicsWorld2D.step` | **`100.0%` loop-proved** | `3 proved, 0 checked` |
+| `jonlib.PhysicsWorld2D.step_broadphase` | **`100.0%` loop-proved** | `13 proved, 0 checked` |
+| `jonlib.physics2d_integrate` | **`100.0%` loop-proved** | `11 proved, 0 checked` |
+| `jonlib.physics2d_solve_and_correct` | **`100.0%` loop-proved** | `13 proved, 0 checked` |
+| `jonlib.physics2d_narrowphase_brute` | **`100.0%` loop-proved** | `6 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.rebuild` | **`100.0%` loop-proved** | `58 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_pairs` | **`100.0%` loop-proved** | `36 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_active_pairs` | **`100.0%` loop-proved** | `40 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_aabb` | **`100.0%` loop-proved** | `18 proved, 0 checked` |
+| `jonlib.SpatialGrid2D.query_radius` | **`100.0%` loop-proved** | `18 proved, 0 checked` |
+| `jonlib.step_sprite_animators` | **`100.0%` loop-proved** | `5 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -112,7 +119,14 @@ blood profile jonlib.blend_morph_targets_into --prove
 blood profile jonlib.cull_boxes --prove
 blood profile jonlib.GridAStar.find_path --prove
 blood profile jonlib.PhysicsWorld2D.step --prove
+blood profile jonlib.PhysicsWorld2D.step_broadphase --prove
+blood profile jonlib.physics2d_integrate --prove
+blood profile jonlib.physics2d_solve_and_correct --prove
+blood profile jonlib.physics2d_narrowphase_brute --prove
 blood profile jonlib.SpatialGrid2D.rebuild --prove
 blood profile jonlib.SpatialGrid2D.query_pairs --prove
+blood profile jonlib.SpatialGrid2D.query_active_pairs --prove
+blood profile jonlib.SpatialGrid2D.query_aabb --prove
+blood profile jonlib.SpatialGrid2D.query_radius --prove
 blood profile jonlib.step_sprite_animators --prove
 ```

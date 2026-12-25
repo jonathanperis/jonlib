@@ -3835,11 +3835,14 @@ int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
         id<MTLTexture> target = active_target_texture(ctx);
         if (target == nil) return 0;
         id<MTLTexture> readTex = target;
+        id<MTLTexture> msaaResolveSrc = nil;
         if (ctx->rtDepth > 0) {
             int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
             if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
                 JonlibRtSlot *rt = &ctx->rtSlots[rti];
-                if (rt->msaaSamples > 1u && (size_t)rt->tex_slot < ctx->texLen && ctx->texSlots[rt->tex_slot].alive) {
+                if (rt->msaaSamples > 1u && rt->msaaColorTex != nil &&
+                    (size_t)rt->tex_slot < ctx->texLen && ctx->texSlots[rt->tex_slot].alive) {
+                    msaaResolveSrc = rt->msaaColorTex;
                     readTex = ctx->texSlots[rt->tex_slot].tex;
                 }
             }
@@ -3847,14 +3850,28 @@ int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
         if (readTex == nil || readTex.sampleCount > 1u) return 0;
         NSUInteger tw = readTex.width;
         NSUInteger th = readTex.height;
+        if (tw == 0u || th == 0u || (size_t)tw > SIZE_MAX / 4u || (size_t)th > SIZE_MAX / 4u / (size_t)tw) return 0;
         size_t rowBytes = (size_t)tw * 4u;
         size_t needed = rowBytes * (size_t)th;
         if (out_len < needed) return 0;
-        if (ctx->pendingClear || !ctx->hasSubmitted) {
+        if (active_pending_clear(ctx) || (ctx->rtDepth == 0 && !ctx->hasSubmitted)) {
             encode_empty_clear(ctx);
         }
-        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+        if (ctx->currentCmdBuf == nil && (msaaResolveSrc != nil || (!ctx->offscreen && ctx->currentDrawable != nil))) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (msaaResolveSrc != nil && ctx->currentCmdBuf == nil) {
+            return 0;
+        }
+        if (msaaResolveSrc != nil && ctx->currentCmdBuf != nil) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = msaaResolveSrc;
+            rp.colorAttachments[0].resolveTexture = readTex;
+            rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+            id<MTLRenderCommandEncoder> renc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            if (renc == nil) return 0;
+            [renc endEncoding];
         }
         if (ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;

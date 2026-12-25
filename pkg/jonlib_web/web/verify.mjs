@@ -220,6 +220,24 @@ if (nebulaPath) {
   for (let i = 0; i < afEdge.length; i++) assert.ok(Number.isFinite(afEdge[i]), `non-finite nebula audio at ${i}`);
   const wrappedPhase = new Uint32Array(ne.memory.buffer, st.p, 16)[15];
   assert.ok(wrappedPhase < 32000, `expected wrapped audio_phase < 32000, got ${wrappedPhase}`);
+  // Multi-frame stability check (30 frames): Wasm memory & slot counts must stay bounded (A50).
+  const memBytesAfter1 = ne.memory.buffer.byteLength;
+  for (let fi = 0; fi < 30; fi++) {
+    const okF = ne.nebula_web_frame(
+      st.p, inp.p, 0.016, 320, 240,
+      nv3.p, 8192, ni3.p, 24576, nd3.p, 64, nu3.p, 64,
+      nv2.p, 8192, ni2.p, 24576, nd2.p, 128, ntd.p, 32, ntp.p, 262144, nhdr.p,
+      nsd3.p, 32, nd3x.p, 64, ninstb.p, 64, nd2x.p, 128, nrtd.p, 8, npfx.p, 16,
+      nenv.p, nsky.p, nehdr.p,
+    ) >>> 0;
+    assert.equal(okF, 1, `nebula_web_frame stability iter ${fi} failed`);
+    const fh = new Uint32Array(ne.memory.buffer, nhdr.p, 16);
+    const feh = new Uint32Array(ne.memory.buffer, nehdr.p, 16);
+    assert.equal(fh[7], 2, `iter ${fi}: expected 2 uploaded textures, got ${fh[7]}`);
+    assert.equal(feh[4], 1, `iter ${fi}: expected 1 RT, got ${feh[4]}`);
+  }
+  const memBytesAfter31 = ne.memory.buffer.byteLength;
+  assert.equal(memBytesAfter31, memBytesAfter1, `Wasm memory grew across 30 frames: ${memBytesAfter1} -> ${memBytesAfter31}`);
   for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, nsd3, nd3x, ninstb, nd2x, nrtd, npfx, nenv, nsky, nehdr, apcm]) ne.blood_free(b.p, b.n);
-  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)})`);
+  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex/${rtCount}rt/${d3xCount}d3x/${d2xCount}d2x, audio_peak=${apeak.toFixed(3)}, stable30=ok)`);
 }

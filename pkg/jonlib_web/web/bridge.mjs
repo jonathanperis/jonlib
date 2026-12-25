@@ -473,6 +473,7 @@ async function createWebGpuBackend(canvas, width, height) {
       vb3.destroy(); ib3.destroy(); ub3.destroy();
       vb2.destroy(); ib2.destroy(); ub2.destroy();
       depthTex.destroy(); whiteTex.destroy(); checkerTex.destroy();
+      device.destroy();
     },
   };
 }
@@ -708,7 +709,14 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
             fallbackFn(Math.round(ctx.sampleRate || sampleRate));
             return false;
           }
-          await ensureModule(ctx);
+          try {
+            await ensureModule(ctx);
+          } catch {
+            if (myEpoch === epoch && !disposed && ctx.state !== "closed") {
+              fallbackFn(Math.round(ctx.sampleRate || sampleRate));
+            }
+            return false;
+          }
           if (myEpoch !== epoch || disposed || ctx.state === "closed") return false;
           const created = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
             numberOfInputs: 0,
@@ -720,6 +728,7 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
             try { created.disconnect(); } catch {}
             return false;
           }
+          created.onprocessorerror = () => stop(false);
           node = created;
           activeRate = Math.round(ctx.sampleRate || sampleRate);
           active = true;
@@ -2695,12 +2704,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      const emitPfxList = (pass, pipes, rtSlot) => {
+      const emitPfxList = (pass, pipes, rtSlot, overlayMode) => {
         const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
         pass.setVertexBuffer(0, vbPfx);
         for (let pi = 0; pi < pfxs.length; pi++) {
           const pf = pfxs[pi];
           if (pf.targetRt !== rtSlot) continue;
+          if (((pf.flags & 1) !== 0) !== overlayMode) continue;
           const blendIdx = (pf.flags >>> 3) & 3;
           const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
           const ent = texMap.get(safeSrc) || whiteEnt;
@@ -2711,7 +2721,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes (pre-3D 2D -> depth-attached 3D -> PostFX + overlay 2D).
+      // 2. Offscreen GPU RenderTexture2D passes (pre-3D 2D+PostFX -> depth-attached 3D -> overlay PostFX+2D).
       const rtPipes = getPipesForFormat("rgba8unorm");
       for (const rt of rtds) {
         const entry = rtMap.get(rt.rtSlot);
@@ -2720,6 +2730,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
           colorAttachments: [{ view: entry.colorView, clearValue: unpackClear(rt.clearRgba), loadOp: "clear", storeOp: "store" }],
         });
         emit2dList(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
+        emitPfxList(rp2, rtPipes, rt.rtSlot, false);
         rp2.end();
         if (d3x.some((item) => item.targetRt === rt.rtSlot)) {
           const rp3 = enc.beginRenderPass({
@@ -2729,25 +2740,26 @@ async function createM15WebGpuBackend(canvas, width, height) {
           emit3dList(rp3, rtPipes, rt.rtSlot, false);
           rp3.end();
         }
-        const hasRtPfx = pfxs.some((pf) => pf.targetRt === rt.rtSlot);
+        const hasRtPfx = pfxs.some((pf) => pf.targetRt === rt.rtSlot && (pf.flags & 1) !== 0);
         const hasRtOverlay2d = d2x.some((item) => ((item.flags >>> 8) & 255) === rt.rtSlot && (item.flags & 1) !== 0);
         if (hasRtPfx || hasRtOverlay2d) {
           const rpp = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
           });
-          if (hasRtPfx) emitPfxList(rpp, rtPipes, rt.rtSlot);
+          if (hasRtPfx) emitPfxList(rpp, rtPipes, rt.rtSlot, true);
           if (hasRtOverlay2d) emit2dList(rpp, rtPipes, rt.rtSlot, rt.width, rt.height, true);
           rpp.end();
         }
       }
 
-      // 3. Main canvas pass (clear + bg 2D -> depth-attached 3D + skybox -> PostFX + overlay 2D HUD).
+      // 3. Main canvas pass (clear + bg 2D+PostFX -> depth-attached 3D + skybox -> overlay PostFX+2D HUD).
       const mainPipes = getPipesForFormat(format);
       const targetView = ctx.getCurrentTexture().createView();
       const passMainBg = enc.beginRenderPass({
         colorAttachments: [{ view: targetView, clearValue: unpackClear(d.clearRgba), loadOp: "clear", storeOp: "store" }],
       });
       emit2dList(passMainBg, mainPipes, 0, width, height, false);
+      emitPfxList(passMainBg, mainPipes, 0, false);
       passMainBg.end();
 
       const passMain3d = enc.beginRenderPass({
@@ -2760,7 +2772,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
       const passMainHud = enc.beginRenderPass({
         colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }],
       });
-      emitPfxList(passMainHud, mainPipes, 0);
+      emitPfxList(passMainHud, mainPipes, 0, true);
       emit2dList(passMainHud, mainPipes, 0, width, height, true);
       passMainHud.end();
 
@@ -3169,7 +3181,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindSampler(4, null);
       };
 
-      const emitPfx = (rtSlot, vpW, vpH, flipY) => {
+      const emitPfx = (rtSlot, vpW, vpH, flipY, overlayMode) => {
         const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
         gl.disable(gl.DEPTH_TEST);
         gl.enable(gl.BLEND);
@@ -3181,6 +3193,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         for (let pi = 0; pi < pfxs.length; pi++) {
           const pf = pfxs[pi];
           if (pf.targetRt !== rtSlot) continue;
+          if (((pf.flags & 1) !== 0) !== overlayMode) continue;
           setGlBlend((pf.flags >>> 3) & 3);
           const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
           const t = texMap.get(safeSrc) || whiteTex;
@@ -3197,7 +3210,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D FBO passes (flipped Y so row 0 = screen y=0).
+      // 2. Pre-populate all RT FBOs & texMap entries before rendering (matching WebGPU for cross-RT sampling).
       const seenRtSlots = new Set();
       for (const rt of rtds) {
         if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
@@ -3217,17 +3230,6 @@ function createM15WebGl2Backend(canvas, width, height) {
           rtCache.set(rt.rtSlot, cached);
         }
         if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.colorTex);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
-        const rc = unpackClear(rt.clearRgba);
-        gl.viewport(0, 0, rt.width, rt.height);
-        gl.disable(gl.SCISSOR_TEST);
-        gl.clearColor(rc.r, rc.g, rc.b, rc.a);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, false);
-        emit3d(rt.rtSlot, -1.0, false);
-        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0);
-        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, true);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
       for (const [rtSlot, cached] of rtCache.entries()) {
         if (!seenRtSlots.has(rtSlot)) {
@@ -3238,6 +3240,25 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       }
 
+      // 2b. Offscreen GPU RenderTexture2D FBO passes (flipped Y so row 0 = screen y=0).
+      for (const rt of rtds) {
+        if (!seenRtSlots.has(rt.rtSlot)) continue;
+        const cached = rtCache.get(rt.rtSlot);
+        if (!cached) continue;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
+        const rc = unpackClear(rt.clearRgba);
+        gl.viewport(0, 0, rt.width, rt.height);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(rc.r, rc.g, rc.b, rc.a);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, false);
+        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0, false);
+        emit3d(rt.rtSlot, -1.0, false);
+        emitPfx(rt.rtSlot, rt.width, rt.height, -1.0, true);
+        emit2d(rt.rtSlot, rt.width, rt.height, -1.0, true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+
       // 3. Main canvas pass.
       const mc = unpackClear(d.clearRgba);
       gl.viewport(0, 0, width, height);
@@ -3245,8 +3266,9 @@ function createM15WebGl2Backend(canvas, width, height) {
       gl.clearColor(mc.r, mc.g, mc.b, mc.a);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       emit2d(0, width, height, 1.0, false);
+      emitPfx(0, width, height, 1.0, false);
       emit3d(0, 1.0, ex.hasSkybox === 1);
-      emitPfx(0, width, height, 1.0);
+      emitPfx(0, width, height, 1.0, true);
       emit2d(0, width, height, 1.0, true);
       gl.bindVertexArray(null);
       return { d, ex };

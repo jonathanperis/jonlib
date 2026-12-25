@@ -2,7 +2,7 @@
 
 Four-axis adversarial audit performed at `157893a` (**M25**) covering `SpatialGrid2D` & `PhysicsWorld2D`, `CharacterController3D` & `Bvh3D`, `SpriteAnim` & M24A core hardening, and M24B–M24D native/web shims & CI.
 
-**Totals:** `50` findings (`12` P0, `23` P1, `15` P2).
+**Totals:** `50` findings (`12` P0, `23` P1, `15` P2) — **`50/50` resolved** (`A01`–`A35` in M26A, `A36`–`A50` in M26B).
 
 | ID | Sev | Area | Location | Summary | Status |
 |---|---|---|---|---|---|
@@ -41,18 +41,18 @@ Four-axis adversarial audit performed at `157893a` (**M25**) covering `SpatialGr
 | A33 | P1 | Audio DSP | `pkg/jonlib/audio.blood:1106-1122` | Per-voice 3D spatial LPF & voice/music mix lack `dsp_flush` `NaN` protection | Fixed in M26A |
 | A34 | P1 | TileMap2D | `pkg/jonlib/tilemap.blood:254,271,295,312` | Post-sweep `f32` rounding can embed into solid wall and lock perpendicular slide | Fixed in M26A |
 | A35 | P1 | Skinning | `pkg/jonlib/anim.blood:276-294` | Cofactor normal flips inside-out on `det < 0` mirrored bones and biases by `scale^2` | Fixed in M26A |
-| A36 | P0 | Vulkan | `jonlib_linux.c:2256,4851`; `jonlib_android.c:2339,4948` | Swapchain recreation permanently stops after transient failure (e.g. `0×0` minimize) | Pending M26B |
-| A37 | P0 | Metal | `jonlib_mac.m:3663`; `jonlib_ios.m:3837` | `window_readback` wipes active RT on main `pendingClear` & omits MSAA RT resolve | Pending M26B |
-| A38 | P0 | Vulkan | `jonlib_linux.c:1608+`; `jonlib_android.c:1646+` | `vk_end_once` failure lacks `vkDeviceWaitIdle`; layouts updated before submit ok | Pending M26B |
-| A39 | P1 | Linux Vk | `jonlib_linux.c:708,3602,4293` | Missing `vk_resize_main_target` on resize and Wayland `vk_sc_dirty = 1` | Pending M26B |
-| A40 | P1 | WebGPU | `pkg/jonlib_web/runtime_web.blood:208,891` | Monotonic `next_tex_slot` exhausts 10-bit PBR (`1024`) & 16-bit albedo (`65536`) | Pending M26B |
-| A41 | P1 | Web Host | `pkg/jonlib_web/web/bridge.mjs:2700,3172` | `emitPfxList`/`emitPfx` ignore `WebPostFxCmd.flags` bit 0 (`overlay_bit`) | Pending M26B |
-| A42 | P1 | Vulkan | `jonlib_linux.c:4132,4401`; `jonlib_android.c:4223,4499` | `rt_end` and `shadow_end` return `1` when `vk_begin_once` returns `VK_NULL_HANDLE` | Pending M26B |
-| A43 | P1 | CI | `.github/workflows/ci.yml:52,145` | Bare `blood profile --prove` exits `0` even when proof regresses below `100.0%` | Pending M26B |
-| A44 | P2 | Native | `jonlib_linux.c`, `jonlib_android.c`, `jonlib_win.c` | `rt_create_msaa` leaks slot when free list capacity is `0` | Pending M26B |
-| A45 | P2 | Web | `pkg/jonlib_web/runtime_web.blood:1728,2321` | `unload_texture` permits unloading RT-owned placeholder textures | Pending M26B |
-| A46 | P2 | WebGL2 | `pkg/jonlib_web/web/bridge.mjs:3201-3231` | WebGL2 registers RT `colorTex` in `texMap` inside render loop instead of pre-pass | Pending M26B |
-| A47 | P2 | Native | `jonlib_mac.m`, `jonlib_ios.m`, `jonlib_linux.c`, `jonlib_android.c` | Missing zero-dim/overflow guards in Metal `window_readback` & null-FB in Vk `clear_active` | Pending M26B |
-| A48 | P2 | Web Host | `pkg/jonlib_web/web/bridge.mjs:486,707` | `createWebGpuBackend.dispose` omits `device.destroy()`; `createAudioStreamer` lacks catch/error recovery | Pending M26B |
-| A49 | P2 | Vulkan | `jonlib_linux.c:4857,4921`; `jonlib_android.c:4954,5018` | Asymmetric `acquire` non-`OUT_OF_DATE` / `present` `OUT_OF_DATE` handling | Pending M26B |
-| A50 | P2 | CI/Web | `.github/workflows/ci.yml`, `verify.mjs` | Multi-frame Wasm32 churn check, Weston socket failure dump, Windows property seeds | Pending M26B |
+| A36 | P0 | Vulkan | `jonlib_linux.c:2256,4851`; `jonlib_android.c:2339,4948` | Swapchain recreation permanently stops after transient failure (e.g. `0×0` minimize) | Fixed in M26B |
+| A37 | P0 | Metal | `jonlib_mac.m:3663`; `jonlib_ios.m:3837` | `window_readback` wipes active RT on main `pendingClear` & omits MSAA RT resolve | Fixed in M26B |
+| A38 | P0 | Vulkan | `jonlib_linux.c:1608+`; `jonlib_android.c:1646+` | `vk_end_once` failure lacks `vkDeviceWaitIdle`; layouts updated before submit ok | Fixed in M26B |
+| A39 | P1 | Linux Vk | `jonlib_linux.c:708,3602,4293` | Missing `vk_resize_main_target` on resize and Wayland `vk_sc_dirty = 1` | Fixed in M26B |
+| A40 | P1 | WebGPU | `pkg/jonlib_web/runtime_web.blood:208,891` | Monotonic `next_tex_slot` exhausts 10-bit PBR (`1024`) & 16-bit albedo (`65536`) | Fixed in M26B |
+| A41 | P1 | Web Host | `pkg/jonlib_web/web/bridge.mjs:2700,3172` | `emitPfxList`/`emitPfx` ignore `WebPostFxCmd.flags` bit 0 (`overlay_bit`) | Fixed in M26B |
+| A42 | P1 | Vulkan | `jonlib_linux.c:4132,4401`; `jonlib_android.c:4223,4499` | `rt_end` and `shadow_end` return `1` when `vk_begin_once` returns `VK_NULL_HANDLE` | Fixed in M26B |
+| A43 | P1 | CI | `.github/workflows/ci.yml:52,145` | Bare `blood profile --prove` exits `0` even when proof regresses below `100.0%` | Fixed in M26B |
+| A44 | P2 | Native | `jonlib_linux.c`, `jonlib_android.c`, `jonlib_win.c` | `rt_create_msaa` leaks slot when free list capacity is `0` | Fixed in M26B |
+| A45 | P2 | Web | `pkg/jonlib_web/runtime_web.blood:1728,2321` | `unload_texture` permits unloading RT-owned placeholder textures | Fixed in M26B |
+| A46 | P2 | WebGL2 | `pkg/jonlib_web/web/bridge.mjs:3201-3231` | WebGL2 registers RT `colorTex` in `texMap` inside render loop instead of pre-pass | Fixed in M26B |
+| A47 | P2 | Native | `jonlib_mac.m`, `jonlib_ios.m`, `jonlib_linux.c`, `jonlib_android.c` | Missing zero-dim/overflow guards in Metal `window_readback` & null-FB in Vk `clear_active` | Fixed in M26B |
+| A48 | P2 | Web Host | `pkg/jonlib_web/web/bridge.mjs:486,707` | `createWebGpuBackend.dispose` omits `device.destroy()`; `createAudioStreamer` lacks catch/error recovery | Fixed in M26B |
+| A49 | P2 | Vulkan | `jonlib_linux.c:4857,4921`; `jonlib_android.c:4954,5018` | Asymmetric `acquire` non-`OUT_OF_DATE` / `present` `OUT_OF_DATE` handling | Fixed in M26B |
+| A50 | P2 | CI/Web | `.github/workflows/ci.yml`, `verify.mjs` | Multi-frame Wasm32 churn check, Weston socket failure dump, Windows property seeds | Fixed in M26B |

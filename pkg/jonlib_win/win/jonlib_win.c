@@ -1203,6 +1203,17 @@ static void win_reclaim_tex_slot(JonlibWinCtx *c, uint32_t slot) {
     if (c->tex_free_len < c->tex_free_cap) c->tex_free[c->tex_free_len++] = slot;
 }
 
+static void win_reclaim_rt_slot(JonlibWinCtx *c, uint32_t slot) {
+    if (slot >= c->rt_len) return;
+    c->rt[slot].alive = 0u;
+    if (c->rt_free_len == c->rt_free_cap) {
+        size_t nc = c->rt_free_cap == 0u ? 8u : c->rt_free_cap * 2u;
+        uint32_t *nf = (uint32_t *)realloc(c->rt_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { c->rt_free = nf; c->rt_free_cap = nc; }
+    }
+    if (c->rt_free_len < c->rt_free_cap) c->rt_free[c->rt_free_len++] = slot;
+}
+
 uint64_t jonlib_win_offscreen_create(uint32_t w, uint32_t h) {
     if (w == 0u || h == 0u) return 0u;
     JonlibWinCtx *c = (JonlibWinCtx *)calloc(1u, sizeof(JonlibWinCtx));
@@ -1590,12 +1601,12 @@ uint64_t jonlib_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &ts->tex))) {
-        if (c->tex_free_len < c->tex_free_cap) c->tex_free[c->tex_free_len++] = tslot;
+        win_reclaim_tex_slot(c, tslot);
         return 0u;
     }
     if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)ts->tex, NULL, &ts->srv))) {
         ID3D11Texture2D_Release(ts->tex); ts->tex = NULL;
-        if (c->tex_free_len < c->tex_free_cap) c->tex_free[c->tex_free_len++] = tslot;
+        win_reclaim_tex_slot(c, tslot);
         return 0u;
     }
     ts->width = w; ts->height = h; ts->filter = 0u; ts->wrap = 0u; ts->mip_levels = 1u; ts->rt_owned = 1u; ts->alive = 1u;
@@ -1619,13 +1630,13 @@ uint64_t jonlib_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
     rt->msaa_samples = 1u;
     if (FAILED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)ts->tex, NULL, &rt->rtv))) {
         (void)win_tex_destroy_internal(handle, tslot, ts->gen, 1);
-        if (c->rt_free_len < c->rt_free_cap) c->rt_free[c->rt_free_len++] = rslot;
+        win_reclaim_rt_slot(c, rslot);
         return 0u;
     }
     if (!win_create_depth_pair(c, w, h, &rt->depth_tex, &rt->dsv)) {
         ID3D11RenderTargetView_Release(rt->rtv); rt->rtv = NULL;
         (void)win_tex_destroy_internal(handle, tslot, ts->gen, 1);
-        if (c->rt_free_len < c->rt_free_cap) c->rt_free[c->rt_free_len++] = rslot;
+        win_reclaim_rt_slot(c, rslot);
         return 0u;
     }
     if (msaa > 1u) {
