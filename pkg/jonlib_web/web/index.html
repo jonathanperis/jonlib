@@ -28,15 +28,43 @@
     const canvas = document.getElementById("screen");
     const badge = document.getElementById("backend");
     const picker = document.getElementById("picker");
+    const params = new URLSearchParams(location.search);
+    const initialMode = params.get("backend") || "auto";
+    picker.value = ["auto", "webgpu", "webgl2", "canvas2d"].includes(initialMode) ? initialMode : "auto";
+    window.__jonlibStatus = { ready: false, backend: null, frames: 0, width: 0, height: 0, error: null };
     let app = null;
+    let rafToken = 0;
+    function tickFrames(myToken) {
+      if (myToken !== rafToken || !app) return;
+      window.__jonlibStatus.frames += 1;
+      requestAnimationFrame(() => tickFrames(myToken));
+    }
     async function boot(mode) {
-      if (app) app.dispose();
-      app = await mountJonlibWeb({ wasmUrl: "./jonlib_web.wasm", canvas, preferredBackend: mode });
-      badge.textContent = app.backend;
+      rafToken += 1;
+      const myToken = rafToken;
+      window.__jonlibStatus = { ready: false, backend: null, frames: 0, width: 0, height: 0, error: null };
+      if (app) { app.dispose(); app = null; }
+      try {
+        app = await mountJonlibWeb({ wasmUrl: "./jonlib_web.wasm", canvas, preferredBackend: mode });
+        badge.textContent = app.backend;
+        window.__jonlibStatus = {
+          ready: true,
+          backend: app.backend,
+          frames: 0,
+          width: canvas.width,
+          height: canvas.height,
+          error: null,
+        };
+        requestAnimationFrame(() => tickFrames(myToken));
+      } catch (err) {
+        const msg = String(err && err.stack ? err.stack : err);
+        badge.textContent = "error";
+        window.__jonlibStatus.error = msg;
+      }
     }
     picker.addEventListener("change", () => boot(picker.value));
     document.getElementById("tone").addEventListener("click", () => app && app.playTestTone(440));
-    await boot("auto");
+    await boot(picker.value);
   </script>
 </body>
 </html>

@@ -43,7 +43,8 @@ pkg/
     shapes.blood   # Raylib-feel 2D primitives, gradients, ellipses & collision helpers
     text.blood     # embedded 8x8 ASCII bitmap font
     textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
-    shader_bridge.blood # pkg/shader WGSL -> CPU interpreter & MSL 3.x uniform packing bridge
+    shader_bridge.blood # pkg/shader WGSL -> CPU interpreter, MSL 3.x & GLSL 450/HLSL 5.0 uniform packing bridge
+    shader_transpile.blood # pure-Blood WGSL/MSL -> GLSL 450 & HLSL SM 5.0 transpiler (caps: [])
     camera.blood   # rcamera-style CameraMode (Free/Orbital/FirstPerson/ThirdPerson) with gimbal clamp
     ttf.blood      # pure-Blood TTF parser (head/maxp/hhea/hmtx/cmap 4+12/loca/glyf/kern) + shelf atlas
     qoa.blood      # pure-Blood QOA encoder & zero-alloc streaming frame decoder
@@ -60,25 +61,28 @@ pkg/
     jonlib_mac_tests.blood
   jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebGPU/WebGL2/Canvas2D + WebAudio bridge (caps: [], abi.Wgsl)
     web_exports.blood
-    web/{bridge.mjs,index.html,verify.mjs}
+    web/{bridge.mjs,index.html,verify.mjs,verify_browser.mjs}
     jonlib_web_tests.blood
-  jonlib_linux/    # Wayland/X11 + live Vulkan 1.0/shaderc 2D/3D + Pulse/ALSA + evdev joystick backend (caps: [], abi.C/abi.Wgsl)
+  jonlib_linux/    # Wayland/X11 + live Vulkan 1.0/shaderc 2D/3D + custom WGSL + swapchain blit + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
     linux/jonlib_linux.{h,c}
     linux_ffi.blood
     window_linux.blood
     audio_linux.blood
     jonlib_linux_tests.blood
-  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + WASAPI + XInput backend (caps: [], abi.C/abi.Hlsl)
+  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + custom WGSL + WASAPI + XInput (caps: [], abi.C/abi.Hlsl)
     win/jonlib_win.{h,c}
     win_ffi.blood
     window_win.blood
     audio_win.blood
     jonlib_win_tests.blood
+ci/
+  lsan_lavapipe.supp # targeted Mesa Lavapipe init leak suppression for Linux --asan CI
 examples/
   hello_frame/     # M0/M1 headless software demo
   hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
   star_runner/     # M4 playable 3D+2D+audio mini-game proof
   showcase/        # 21-scene stress suite including studio_m7 (GLB/OBJ/OpenPBR/WGSL/QOA/DSP/Gamepad)
+  nebula_drift/    # M9 flagship 3D game (OBJ, heightmap canyon, 4-light PBR, WGSL nebula, PIP RT, QOA/DSP, gamepad)
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
@@ -86,7 +90,7 @@ examples/
 ## 4. Dual Rendering Architecture
 
 - **Headless Software (`Headless.Software`):** Pure-Blood RGBA8 `Framebuffer` (compatible with `pkg/image` `png_encode` and SIMD `image.diff`). Runs everywhere in `blood test` without a window or GPU driver.
-- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web`):** All four hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive`, 4× `Light3D` structs), 20-byte `Vertex2D`, 36-byte `Vertex3D`, and 16-byte `DrawCmd`. `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI), `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits a zero-import Wasm32 GPU command stream rendered by WebGPU, WebGL2, or Canvas2D in the browser.
+- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web`):** All four hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive`, 4× `Light3D` structs), 20-byte `Vertex2D`, 36-byte `Vertex3D`, and 16-byte `DrawCmd`. `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI) with Wayland/X11 `VkSurfaceKHR`/`VkSwapchainKHR` blit presentation, `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits a zero-import Wasm32 GPU command stream rendered by WebGPU, WebGL2, or Canvas2D in the browser (verified in live Chrome 159 via `verify_browser.mjs`). Custom `pkg/shader` WGSL fragment shaders run across CPU (`Headless.Software`), Metal (MSL 3.x), Vulkan (`shader_transpile.blood` -> GLSL 450 + `shaderc`), and D3D11 (`shader_transpile.blood` -> HLSL 5.0 + `D3DCompile`).
 
 ## 5. Toolchain & Pre-Alpha Risk Policy
 

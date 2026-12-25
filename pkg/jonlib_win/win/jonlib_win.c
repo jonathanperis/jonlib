@@ -206,6 +206,13 @@ typedef struct JonlibWinRtSlot {
     uint32_t alive;
 } JonlibWinRtSlot;
 
+typedef struct JonlibWinShaderSlot {
+    ID3D11VertexShader *vs;
+    ID3D11PixelShader *ps;
+    uint32_t gen;
+    uint32_t alive;
+} JonlibWinShaderSlot;
+
 typedef struct JonlibWinCtx {
     HWND hwnd;
     int32_t offscreen;
@@ -247,6 +254,8 @@ typedef struct JonlibWinCtx {
     ID3D11PixelShader *ps;
     ID3D11Buffer *cb2d;
     ID3D11Buffer *cb3d;
+    ID3D11Buffer *cb_sh_frame;
+    ID3D11Buffer *cb_sh_params;
     ID3D11RasterizerState *rs;
     ID3D11DepthStencilState *ds2d;
     ID3D11DepthStencilState *ds3d;
@@ -258,6 +267,12 @@ typedef struct JonlibWinCtx {
     JonlibWinTexSlot *tex;
     size_t tex_len;
     size_t tex_cap;
+    JonlibWinShaderSlot *shaders;
+    size_t sh_len;
+    size_t sh_cap;
+    uint32_t *sh_free;
+    size_t sh_free_len;
+    size_t sh_free_cap;
     uint32_t *tex_free;
     size_t tex_free_len;
     size_t tex_free_cap;
@@ -514,6 +529,10 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb2d))) return 0;
     cbd.ByteWidth = (UINT)sizeof(JonlibWinUniforms3D);
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb3d))) return 0;
+    cbd.ByteWidth = 32u;
+    if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_sh_frame))) return 0;
+    cbd.ByteWidth = 4096u;
+    if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_sh_params))) return 0;
 
     D3D11_RASTERIZER_DESC rd;
     memset(&rd, 0, sizeof(rd));
@@ -728,6 +747,16 @@ void jonlib_win_destroy(uint64_t handle) {
     if (c->ds3d != NULL) ID3D11DepthStencilState_Release(c->ds3d);
     if (c->ds2d != NULL) ID3D11DepthStencilState_Release(c->ds2d);
     if (c->rs != NULL) ID3D11RasterizerState_Release(c->rs);
+    if (c->shaders != NULL) {
+        for (size_t i = 0u; i < c->sh_len; i++) {
+            if (c->shaders[i].ps != NULL) ID3D11PixelShader_Release(c->shaders[i].ps);
+            if (c->shaders[i].vs != NULL) ID3D11VertexShader_Release(c->shaders[i].vs);
+        }
+        free(c->shaders);
+    }
+    free(c->sh_free);
+    if (c->cb_sh_params != NULL) ID3D11Buffer_Release(c->cb_sh_params);
+    if (c->cb_sh_frame != NULL) ID3D11Buffer_Release(c->cb_sh_frame);
     if (c->cb3d != NULL) ID3D11Buffer_Release(c->cb3d);
     if (c->cb2d != NULL) ID3D11Buffer_Release(c->cb2d);
     if (c->ps != NULL) ID3D11PixelShader_Release(c->ps);
@@ -1281,6 +1310,155 @@ int32_t jonlib_win_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t
     return 1;
 }
 
+uint64_t jonlib_win_shader_create(uint64_t handle, const uint8_t *hlsl_src, size_t hlsl_len) {
+    if (handle == 0u || hlsl_src == NULL || hlsl_len == 0u) return 0u;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0u;
+    char *zsrc = (char *)malloc(hlsl_len + 1u);
+    if (zsrc == NULL) return 0u;
+    memcpy(zsrc, hlsl_src, hlsl_len);
+    zsrc[hlsl_len] = '\0';
+    ID3DBlob *vsb = NULL, *psb = NULL;
+    int compiled = win_compile_hlsl(zsrc, "vs_main", "vs_5_0", &vsb) &&
+                   win_compile_hlsl(zsrc, "ps_main", "ps_5_0", &psb);
+    free(zsrc);
+    if (!compiled) {
+        if (vsb != NULL) ID3D10Blob_Release(vsb);
+        if (psb != NULL) ID3D10Blob_Release(psb);
+        return 0u;
+    }
+    ID3D11VertexShader *vs = NULL;
+    ID3D11PixelShader *ps = NULL;
+    HRESULT hrv = ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vsb), ID3D10Blob_GetBufferSize(vsb), NULL, &vs);
+    HRESULT hrp = ID3D11Device_CreatePixelShader(c->dev, ID3D10Blob_GetBufferPointer(psb), ID3D10Blob_GetBufferSize(psb), NULL, &ps);
+    ID3D10Blob_Release(vsb);
+    ID3D10Blob_Release(psb);
+    if (FAILED(hrv) || FAILED(hrp) || vs == NULL || ps == NULL) {
+        if (vs != NULL) ID3D11VertexShader_Release(vs);
+        if (ps != NULL) ID3D11PixelShader_Release(ps);
+        return 0u;
+    }
+    uint32_t slot = 0u;
+    if (c->sh_free_len > 0u) {
+        slot = c->sh_free[--c->sh_free_len];
+    } else {
+        if (c->sh_len == c->sh_cap) {
+            size_t nc = c->sh_cap == 0u ? 8u : c->sh_cap * 2u;
+            JonlibWinShaderSlot *ns = (JonlibWinShaderSlot *)realloc(c->shaders, nc * sizeof(JonlibWinShaderSlot));
+            if (ns == NULL) {
+                ID3D11VertexShader_Release(vs);
+                ID3D11PixelShader_Release(ps);
+                return 0u;
+            }
+            memset(ns + c->sh_cap, 0, (nc - c->sh_cap) * sizeof(JonlibWinShaderSlot));
+            c->shaders = ns; c->sh_cap = nc;
+        }
+        slot = (uint32_t)c->sh_len++;
+        c->shaders[slot].gen = 1u;
+    }
+    c->shaders[slot].vs = vs;
+    c->shaders[slot].ps = ps;
+    c->shaders[slot].alive = 1u;
+    return (uint64_t)slot | ((uint64_t)c->shaders[slot].gen << 32u);
+}
+
+int32_t jonlib_win_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || slot >= c->sh_len) return 0;
+    JonlibWinShaderSlot *ss = &c->shaders[slot];
+    if (!ss->alive || ss->gen != gen) return 0;
+    if (ss->ps != NULL) { ID3D11PixelShader_Release(ss->ps); ss->ps = NULL; }
+    if (ss->vs != NULL) { ID3D11VertexShader_Release(ss->vs); ss->vs = NULL; }
+    ss->alive = 0u;
+    ss->gen = (ss->gen == 0xFFFFFFFFu) ? 1u : ss->gen + 1u;
+    if (c->sh_free_len == c->sh_free_cap) {
+        size_t nc = c->sh_free_cap == 0u ? 8u : c->sh_free_cap * 2u;
+        uint32_t *nf = (uint32_t *)realloc(c->sh_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { c->sh_free = nf; c->sh_free_cap = nc; }
+    }
+    if (c->sh_free_len < c->sh_free_cap) c->sh_free[c->sh_free_len++] = slot;
+    return 1;
+}
+
+int32_t jonlib_win_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+    if (handle == 0u || gen == 0u || frame_bytes == NULL || frame_len < 32u) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || slot >= c->sh_len) return 0;
+    JonlibWinShaderSlot *ss = &c->shaders[slot];
+    if (!ss->alive || ss->gen != gen) return 0;
+    ID3D11RenderTargetView *rtv = NULL;
+    ID3D11DepthStencilView *dsv = NULL;
+    uint32_t aw = 0u, ah = 0u;
+    win_active_target(c, &rtv, &dsv, &aw, &ah);
+    if (rtv == NULL || aw == 0u || ah == 0u) return 0;
+
+    int32_t x0 = 0, y0 = 0, x1 = (int32_t)aw, y1 = (int32_t)ah;
+    if (c->scissor_enabled) {
+        if (c->scissor_x > x0) x0 = c->scissor_x;
+        if (c->scissor_y > y0) y0 = c->scissor_y;
+        if (c->scissor_x + c->scissor_w < x1) x1 = c->scissor_x + c->scissor_w;
+        if (c->scissor_y + c->scissor_h < y1) y1 = c->scissor_y + c->scissor_h;
+    }
+    if (has_dst) {
+        int32_t dx0 = (int32_t)dst_x;
+        int32_t dy0 = (int32_t)dst_y;
+        int32_t dx1 = (int32_t)(dst_x + dst_w + 0.5f);
+        int32_t dy1 = (int32_t)(dst_y + dst_h + 0.5f);
+        if (dx0 > x0) x0 = dx0;
+        if (dy0 > y0) y0 = dy0;
+        if (dx1 < x1) x1 = dx1;
+        if (dy1 < y1) y1 = dy1;
+    }
+    if (x1 <= x0 || y1 <= y0) return 1;
+    D3D11_RECT sc;
+    sc.left = x0; sc.top = y0; sc.right = x1; sc.bottom = y1;
+
+    uint8_t params_buf[4096];
+    memset(params_buf, 0, sizeof(params_buf));
+    if (params_bytes != NULL && params_len > 0u) {
+        size_t copy_n = params_len < sizeof(params_buf) ? params_len : sizeof(params_buf);
+        memcpy(params_buf, params_bytes, copy_n);
+    }
+    ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sh_frame, 0u, NULL, frame_bytes, 0u, 0u);
+    ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sh_params, 0u, NULL, params_buf, 0u, 0u);
+
+    ID3D11ShaderResourceView *null_srv = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
+    ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
+    D3D11_VIEWPORT vp;
+    vp.TopLeftX = 0.0f; vp.TopLeftY = 0.0f; vp.Width = (float)aw; vp.Height = (float)ah;
+    vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(c->ic, 1u, &vp);
+    ID3D11DeviceContext_RSSetScissorRects(c->ic, 1u, &sc);
+    ID3D11DeviceContext_RSSetState(c->ic, c->rs);
+    float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t bm = c->blend_mode < 4u ? c->blend_mode : 0u;
+    ID3D11DeviceContext_OMSetBlendState(c->ic, c->blend[bm], bf, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(c->ic, c->ds2d, 0u);
+    ID3D11DeviceContext_IASetInputLayout(c->ic, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c->ic, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(c->ic, ss->vs, NULL, 0u);
+    ID3D11DeviceContext_PSSetShader(c->ic, ss->ps, NULL, 0u);
+    ID3D11Buffer *cbs[2] = { c->cb_sh_frame, c->cb_sh_params };
+    ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 2u, cbs);
+    ID3D11DeviceContext_Draw(c->ic, 3u, 0u);
+    return 1;
+}
+
 uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
     uint32_t sr = sample_rate == 0u ? 48000u : sample_rate;
     JonlibWinAudio *a = (JonlibWinAudio *)calloc(1u, sizeof(JonlibWinAudio));
@@ -1422,6 +1600,9 @@ void jonlib_win_set_title(uint64_t h, const char *t) { (void)h; (void)t; }
 void jonlib_win_toggle_fullscreen(uint64_t h) { (void)h; }
 int32_t jonlib_win_clear_active(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
 int32_t jonlib_win_offscreen_readback(uint64_t h, uint8_t *o, size_t l) { (void)h; (void)o; (void)l; return 0; }
+uint64_t jonlib_win_shader_create(uint64_t h, const uint8_t *s, size_t l) { (void)h; (void)s; (void)l; return 0u; }
+int32_t jonlib_win_shader_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
+int32_t jonlib_win_shader_draw(uint64_t h, uint32_t s, uint32_t g, const uint8_t *f, size_t fl, const uint8_t *p, size_t pl, int32_t hd, float x, float y, float w, float ht) { (void)h; (void)s; (void)g; (void)f; (void)fl; (void)p; (void)pl; (void)hd; (void)x; (void)y; (void)w; (void)ht; return 0; }
 int32_t jonlib_win_begin_frame(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
 int32_t jonlib_win_submit_batch(uint64_t h, const JonlibWinVertex2D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; return 0; }
 int32_t jonlib_win_submit_batch_3d(uint64_t h, const JonlibWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc, const JonlibWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)u; return 0; }

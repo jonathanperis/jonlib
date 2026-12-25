@@ -15,6 +15,8 @@ priv struct ShaderSlot {
     schema: Option<shader.Schema>
     vals: Vec<shader.V>
     msl_source: str
+    glsl_source: str
+    hlsl_source: str
     backend_slot: u32
     backend_gen: u32
 }
@@ -57,6 +59,8 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     let vals = shader.default_values(schema)
+    let glsl = transpile_msl_to_glsl450(msl)
+    let hlsl = transpile_msl_to_hlsl50(msl)
     if m.free_list.len() > 0u64 {
         let idx = m.free_list.try_pop() ?? 0u32
         let slot_i = idx.to_u64()
@@ -66,6 +70,8 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].schema = .Some(move schema)
         m.slots[slot_i].vals = move vals
         m.slots[slot_i].msl_source = move msl
+        m.slots[slot_i].glsl_source = move glsl
+        m.slots[slot_i].hlsl_source = move hlsl
         m.slots[slot_i].backend_slot = 0u32
         m.slots[slot_i].backend_gen = 0u32
         m.live_count = m.live_count + 1u64
@@ -80,6 +86,8 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         schema: .Some(move schema),
         vals: move vals,
         msl_source: move msl,
+        glsl_source: move glsl,
+        hlsl_source: move hlsl,
         backend_slot: 0u32,
         backend_gen: 0u32,
     })
@@ -104,6 +112,8 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].schema = .None
     m.slots[idx].vals.clear()
     m.slots[idx].msl_source = ""
+    m.slots[idx].glsl_source = ""
+    m.slots[idx].hlsl_source = ""
     m.slots[idx].backend_slot = 0u32
     m.slots[idx].backend_gen = 0u32
     m.slots[idx].gen = next_shader_gen(m.slots[idx].gen)
@@ -115,6 +125,16 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
 pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
     if !m.is_valid(id) { return .None }
     .Some(m.slots[id.id.to_u64()].msl_source.clone())
+}
+
+pub fn ShaderSlotMap.glsl450_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    if !m.is_valid(id) { return .None }
+    .Some(m.slots[id.id.to_u64()].glsl_source.clone())
+}
+
+pub fn ShaderSlotMap.hlsl50_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    if !m.is_valid(id) { return .None }
+    .Some(m.slots[id.id.to_u64()].hlsl_source.clone())
 }
 
 pub fn ShaderSlotMap.set_backend_handle(mut m: ShaderSlotMap, id: ShaderId, slot: u32, gen: u32) -> bool {

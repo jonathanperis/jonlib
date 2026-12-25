@@ -1,0 +1,547 @@
+namespace nebula_drift
+
+/// Custom WGSL space-nebula + starfield horizon shader compiled on CPU, Metal, Vulkan, and D3D11.
+pub const NEBULA_BG_WGSL: str = "struct Params {\n  tint: vec3f,\n  warp: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let horizon = clamp(1.0 - uv.y * 1.35, 0.0, 1.0);\n  let band = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 3.1 + frame.time * params.warp);\n  let glow = pow(clamp(1.0 - abs(uv.y - 0.36 + 0.07 * sin(uv.x * 4.2 + frame.time * 0.25)) * 3.2, 0.0, 1.0), 2.0);\n  let glow2 = pow(clamp(1.0 - abs(uv.y - 0.24 - 0.06 * sin(uv.x * 6.5 - frame.time * 0.18)) * 4.2, 0.0, 1.0), 2.2);\n  let base = mix(vec3f(0.03, 0.04, 0.11), vec3f(0.10, 0.06, 0.24), horizon);\n  let neb = params.tint * (0.34 * glow + 0.14 * band * horizon) + vec3f(0.12, 0.32, 0.48) * (0.22 * glow2);\n  let sx = floor(uv.x * 32.0);\n  let sy = floor(uv.y * 24.0);\n  let gx = fract(sx * 0.1031);\n  let gy = fract(sy * 0.1030);\n  let h = fract((gx * gy + 0.17) * (gx + gy + 1.31));\n  let lx = fract(uv.x * 32.0) - 0.5;\n  let ly = fract(uv.y * 24.0) - 0.5;\n  let d = sqrt(lx * lx + ly * ly);\n  let star = select(0.0, clamp(1.0 - d * 5.5, 0.0, 1.0) * 0.92, h > 0.91 && uv.y < 0.72);\n  let tint_s = vec3f(0.88, 0.94, 1.0) * star;\n  let keep_px = px.x * 0.0;\n  return vec4f(clamp(base + neb + tint_s + vec3f(keep_px), vec3f(0.0), vec3f(1.0)), 1.0);\n}\n"
+
+/// Procedural swept-wing starfighter Wavefront OBJ mesh (nose pointing -Z, wings along +/-X).
+pub const STARFIGHTER_OBJ: str = "v 0.0 0.05 -1.15\nv -0.32 0.14 0.38\nv 0.32 0.14 0.38\nv 0.0 0.34 0.10\nv -0.34 -0.10 0.40\nv 0.34 -0.10 0.40\nv -1.18 -0.04 0.58\nv 1.18 -0.04 0.58\nv -0.26 0.02 -0.35\nv 0.26 0.02 -0.35\nv 0.0 -0.10 0.52\nf 1 4 2\nf 1 3 4\nf 1 2 9\nf 1 10 3\nf 2 4 3\nf 9 2 7\nf 3 10 8\nf 7 5 9\nf 10 6 8\nf 1 9 5\nf 1 6 10\nf 1 5 11\nf 1 11 6\nf 2 3 6 5\nf 5 11 6\n"
+
+pub const RING_COUNT: u64 = 5u64
+pub const HAZARD_COUNT: u64 = 5u64
+
+@derive(Copy, Eq, Show)
+pub enum DriftCamMode {
+    Chase,
+    Orbital,
+    Cockpit,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DspPreset {
+    Off,
+    LowPass,
+    Delay,
+}
+
+@derive(Copy)
+pub struct GateRing {
+    pub active: bool
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub radius: f32
+    pub spin: f32
+}
+
+@derive(Copy)
+pub struct PlasmaOrb {
+    pub active: bool
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub radius: f32
+}
+
+/// Pure simulation state for Nebula Drift (zero FFI handles, deterministic stepping).
+pub struct NebulaState {
+    pub ship_x: f32
+    pub ship_y: f32
+    pub ship_vx: f32
+    pub ship_vy: f32
+    pub ship_roll: f32
+    pub speed: f32
+    pub score: u32
+    pub combo: u32
+    pub shield: f32
+    pub time: f32
+    pub rng: u64
+    pub game_over: bool
+    pub cam_mode: DriftCamMode
+    pub dsp_preset: DspPreset
+    pub rings: [GateRing; 5]
+    pub hazards: [PlasmaOrb; 5]
+}
+
+@overflow(wrap)
+priv fn xorshift64(s: u64) -> u64 {
+    let x = if s == 0u64 { 0x9E3779B97F4A7C15u64 } else { s }
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    x
+}
+
+priv fn rand_unit(mut rng: u64) -> f32 {
+    rng = xorshift64(rng)
+    ((rng & 0xFFFFu64).to_f32() / 65535.0f32) * 2.0f32 - 1.0f32
+}
+
+pub fn NebulaState.new(seed: u64) -> NebulaState {
+    let r = if seed == 0u64 { 1337u64 } else { seed }
+    let rings: [GateRing; 5] = [
+        GateRing { active: true, x: 0.0f32, y: 0.25f32, z: -7.5f32, radius: 1.55f32, spin: 0.0f32 },
+        GateRing { active: true, x: -2.0f32, y: 0.55f32, z: -15.0f32, radius: 1.55f32, spin: 0.8f32 },
+        GateRing { active: true, x: 2.2f32, y: 0.15f32, z: -22.5f32, radius: 1.55f32, spin: 1.6f32 },
+        GateRing { active: true, x: -0.9f32, y: 0.70f32, z: -30.0f32, radius: 1.55f32, spin: 2.4f32 },
+        GateRing { active: true, x: 1.4f32, y: 0.35f32, z: -37.5f32, radius: 1.55f32, spin: 3.2f32 },
+    ]
+    let hazards: [PlasmaOrb; 5] = [
+        PlasmaOrb { active: true, x: -1.8f32, y: 0.3f32, z: -11.0f32, radius: 0.52f32 },
+        PlasmaOrb { active: true, x: 1.9f32, y: 0.1f32, z: -18.5f32, radius: 0.52f32 },
+        PlasmaOrb { active: true, x: -0.2f32, y: 0.65f32, z: -26.0f32, radius: 0.52f32 },
+        PlasmaOrb { active: true, x: 2.5f32, y: -0.1f32, z: -33.5f32, radius: 0.52f32 },
+        PlasmaOrb { active: true, x: -2.3f32, y: 0.5f32, z: -41.0f32, radius: 0.52f32 },
+    ]
+    NebulaState {
+        ship_x: 0.0f32,
+        ship_y: 0.25f32,
+        ship_vx: 0.0f32,
+        ship_vy: 0.0f32,
+        ship_roll: 0.0f32,
+        speed: 10.5f32,
+        score: 0u32,
+        combo: 0u32,
+        shield: 100.0f32,
+        time: 0.0f32,
+        rng: r,
+        game_over: false,
+        cam_mode: .Chase,
+        dsp_preset: .Off,
+        rings,
+        hazards,
+    }
+}
+
+pub fn NebulaState.cycle_camera(mut g: NebulaState) {
+    g.cam_mode = match g.cam_mode {
+        .Chase => .Orbital,
+        .Orbital => .Cockpit,
+        .Cockpit => .Chase,
+    }
+}
+
+pub fn NebulaState.cycle_dsp(mut g: NebulaState) {
+    g.dsp_preset = match g.dsp_preset {
+        .Off => .LowPass,
+        .LowPass => .Delay,
+        .Delay => .Off,
+    }
+}
+
+/// Pure, zero-allocation deterministic simulation tick. Returns `(scored_ring, hit_hazard)`.
+pub fn NebulaState.step_pure(
+    mut g: NebulaState,
+    steer_x: f32,
+    steer_y: f32,
+    boost: bool,
+    dt_raw: f32,
+) -> (bool, bool) {
+    let dt = std.num.clamp(if dt_raw.is_finite() { dt_raw } else { 0.016f32 }, 0.0f32, 0.05f32)
+    let sx = std.num.clamp(if steer_x.is_finite() { steer_x } else { 0.0f32 }, -1.0f32, 1.0f32)
+    let sy = std.num.clamp(if steer_y.is_finite() { steer_y } else { 0.0f32 }, -1.0f32, 1.0f32)
+    g.time = g.time + dt
+    if g.game_over {
+        return (false, false)
+    }
+
+    let target_speed = if boost { 16.5f32 } else { 10.5f32 }
+    g.speed = g.speed + (target_speed - g.speed) * std.num.clamp(dt * 4.0f32, 0.0f32, 1.0f32)
+
+    g.ship_vx = g.ship_vx + (sx * 6.8f32 - g.ship_vx) * std.num.clamp(dt * 7.5f32, 0.0f32, 1.0f32)
+    g.ship_vy = g.ship_vy + (sy * 4.5f32 - g.ship_vy) * std.num.clamp(dt * 7.5f32, 0.0f32, 1.0f32)
+    g.ship_x = std.num.clamp(g.ship_x + g.ship_vx * dt, -3.4f32, 3.4f32)
+    g.ship_y = std.num.clamp(g.ship_y + g.ship_vy * dt, -0.55f32, 1.55f32)
+    let target_roll = -sx * 0.52f32
+    g.ship_roll = g.ship_roll + (target_roll - g.ship_roll) * std.num.clamp(dt * 8.0f32, 0.0f32, 1.0f32)
+
+    let dz = g.speed * dt
+    let scored = false
+    let hit = false
+
+    for i in 0..RING_COUNT {
+        let ring = g.rings[i]
+        if !ring.active { continue }
+        ring.z = ring.z + dz
+        ring.spin = ring.spin + dt * 1.4f32
+        if ring.z >= -0.4f32 && ring.z <= 0.65f32 {
+            let dx = ring.x - g.ship_x
+            let dy = ring.y - g.ship_y
+            if dx * dx + dy * dy <= ring.radius * ring.radius {
+                g.combo = g.combo + 1u32
+                g.score = g.score + 100u32 * std.num.min(g.combo, 8u32)
+                g.shield = std.num.min(100.0f32, g.shield + 4.0f32)
+                scored = true
+                ring.z = -37.5f32
+                ring.x = rand_unit(mut g.rng) * 2.5f32
+                ring.y = 0.05f32 + (rand_unit(mut g.rng) * 0.5f32 + 0.5f32) * 0.9f32
+            }
+        } else if ring.z > 2.2f32 {
+            g.combo = 0u32
+            ring.z = -37.5f32
+            ring.x = rand_unit(mut g.rng) * 2.5f32
+            ring.y = 0.05f32 + (rand_unit(mut g.rng) * 0.5f32 + 0.5f32) * 0.9f32
+        }
+        g.rings[i] = ring
+    }
+
+    for i in 0..HAZARD_COUNT {
+        let orb = g.hazards[i]
+        if !orb.active { continue }
+        orb.z = orb.z + dz
+        if orb.z >= -0.55f32 && orb.z <= 0.55f32 {
+            let dx = orb.x - g.ship_x
+            let dy = orb.y - g.ship_y
+            let rsum = orb.radius + 0.55f32
+            if dx * dx + dy * dy <= rsum * rsum {
+                g.shield = std.num.max(0.0f32, g.shield - 28.0f32)
+                g.combo = 0u32
+                hit = true
+                orb.z = -41.0f32
+                orb.x = rand_unit(mut g.rng) * 2.7f32
+                orb.y = -0.15f32 + (rand_unit(mut g.rng) * 0.5f32 + 0.5f32) * 1.15f32
+                if g.shield <= 0.0f32 {
+                    g.game_over = true
+                }
+            }
+        } else if orb.z > 2.0f32 {
+            orb.z = -41.0f32
+            orb.x = rand_unit(mut g.rng) * 2.7f32
+            orb.y = -0.15f32 + (rand_unit(mut g.rng) * 0.5f32 + 0.5f32) * 1.15f32
+        }
+        g.hazards[i] = orb
+    }
+
+    (scored, hit)
+}
+
+/// Standalone entry point proved zero-alloc via `blood profile nebula_drift.step_hot_bench --prove`.
+priv fn step_hot_bench() -> u64 {
+    let g = NebulaState.new(42u64)
+    let scored_count: u64 = 0u64
+    for i in 0..600u64 {
+        let steer = if (i % 60u64) < 30u64 { 0.45f32 } else { -0.45f32 }
+        let (sc, _) = g.step_pure(steer, 0.1f32, (i & 1u64) == 0u64, 0.016f32)
+        if sc { scored_count = scored_count + 1u64 }
+    }
+    g.score.to_u64() + scored_count
+}
+
+pub fn build_nebula_qoa_loop() -> Vec<u8> {
+    let sr: u32 = 48000u32
+    let frames: u64 = 10240u64 // 2 QOA frames (~213 ms synthwave bass/lead pulse)
+    let pcm: Vec<f32> = Vec.with_capacity(frames * 2u64)
+    for i in 0..frames {
+        let t = i.to_f32() / sr.to_f32()
+        let f_bass = if i < 5120u64 { 110.0f32 } else { 130.81f32 }
+        let bass = 0.16f32 * std.f32.sin(std.f32.TAU * f_bass * t)
+        let arp = 0.09f32 * std.f32.sin(std.f32.TAU * (f_bass * 3.0f32) * t)
+        pcm.push(bass + arp * 0.7f32)
+        pcm.push(bass + arp * 1.1f32)
+    }
+    jonlib.qoa_encode_stereo_f32(sr, pcm)
+}
+
+pub fn apply_dsp_preset(preset: DspPreset) needs { jonlib.Audio } {
+    jonlib.clear_master_effects()
+    match preset {
+        .Off => {}
+        .LowPass => {
+            jonlib.set_master_effect(0u32, jonlib.AudioEffect.LowPass { cutoff_hz: 1100.0f32 })
+        }
+        .Delay => {
+            jonlib.set_master_effect(0u32, jonlib.AudioEffect.Delay { delay_ms: 100.0f32, feedback: 0.35f32, mix: 0.32f32 })
+        }
+    }
+}
+
+priv fn mat3_from_openpbr(spec: materials.MatSpec, fallback: jonlib.Rgba, emissive: jonlib.Rgba, emissive_strength: f32) -> jonlib.Material3D {
+    let base = jonlib.Material3D.from_blood_material(spec)
+    jonlib.Material3D {
+        albedo: if base.albedo.a == 0u8 { fallback } else { base.albedo },
+        metallic: base.metallic,
+        roughness: base.roughness,
+        specular: std.num.max(base.specular, 0.55f32),
+        emissive,
+        emissive_strength,
+    }
+}
+
+/// Renders one complete frame of Nebula Drift using M6-M9 features on any `Draw + Draw3D` layer.
+pub struct NebulaAssets {
+    pub ship_model: jonlib.Model3D
+    pub canyon_mesh: jonlib.Mesh3D
+    pub ring_mesh: jonlib.Mesh3D
+    pub orb_mesh: jonlib.Mesh3D
+    pub canyon_tex: jonlib.TextureId
+    pub hull_mat: jonlib.Material3D
+    pub brass_mat: jonlib.Material3D
+    pub canyon_mat: jonlib.Material3D
+    pub hazard_mat: jonlib.Material3D
+    pub bg_shader: jonlib.ShaderId
+    pub has_shader: bool
+    pub pip_rt: jonlib.RenderTextureId
+}
+
+pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
+    let obj_bytes: Vec<u8> = Vec.with_capacity(STARFIGHTER_OBJ.len())
+    for i in 0..STARFIGHTER_OBJ.len() { obj_bytes.push(STARFIGHTER_OBJ.byte(i)) }
+    let ship_model = try {
+        jonlib.load_obj_bytes(obj_bytes)?
+    } catch {
+        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => jonlib.Model3D {
+            parts: [jonlib.ModelPart {
+                mesh: jonlib.gen_mesh_cone(0.55f32, 1.4f32, 6u32, jonlib.RAYWHITE),
+                texture: jonlib.TextureId.NONE,
+                material: jonlib.Material3D.default(),
+                transform: math.Mat4.IDENTITY,
+            }],
+            owned_textures: [],
+        }
+    }
+
+    let hmap_img = jonlib.gen_image_simplex_noise(24u32, 24u32, 0.24f32, 0.0f32, 0.0f32, 77u32)
+    let canyon_mesh = jonlib.gen_mesh_heightmap(hmap_img, math.Vec3.new(34.0f32, 2.2f32, 58.0f32), jonlib.Rgba.rgb(190u8, 160u8, 232u8))
+    let canyon_tex = jonlib.load_texture_from_image(jonlib.gen_image_perlin_noise(32u32, 32u32, 0.22f32, 3.0f32, 1.0f32, 19u32))
+    jonlib.set_texture_wrap(canyon_tex, .Repeat)
+    jonlib.set_texture_filter(canyon_tex, .Point)
+
+    let ring_mesh = jonlib.gen_mesh_torus(1.42f32, 0.14f32, 18u32, 10u32, jonlib.WHITE)
+    let orb_mesh = jonlib.gen_mesh_sphere(0.52f32, 10u32, 12u32, jonlib.WHITE)
+
+    let hull_mat = jonlib.Material3D {
+        albedo: jonlib.Rgba.rgb(218u8, 232u8, 248u8),
+        metallic: 0.72f32,
+        roughness: 0.28f32,
+        specular: 0.90f32,
+        emissive: jonlib.Rgba.rgb(12u8, 42u8, 72u8),
+        emissive_strength: 0.35f32,
+    }
+    let brass_mat = match materials.find("brass_brushed") {
+        .Some(spec) => mat3_from_openpbr(spec, jonlib.GOLD, jonlib.Rgba.rgb(95u8, 60u8, 8u8), 0.32f32),
+        .None => jonlib.Material3D {
+            albedo: jonlib.GOLD,
+            metallic: 0.85f32,
+            roughness: 0.28f32,
+            specular: 0.8f32,
+            emissive: jonlib.Rgba.rgb(95u8, 60u8, 8u8),
+            emissive_strength: 0.32f32,
+        },
+    }
+    let canyon_mat = jonlib.Material3D {
+        albedo: jonlib.Rgba.rgb(138u8, 114u8, 192u8),
+        metallic: 0.12f32,
+        roughness: 0.78f32,
+        specular: 0.35f32,
+        emissive: jonlib.Rgba.rgb(28u8, 18u8, 52u8),
+        emissive_strength: 0.38f32,
+    }
+    let hazard_mat = jonlib.Material3D {
+        albedo: jonlib.Rgba.rgb(255u8, 72u8, 92u8),
+        metallic: 0.15f32,
+        roughness: 0.25f32,
+        specular: 0.95f32,
+        emissive: jonlib.Rgba.rgb(255u8, 52u8, 78u8),
+        emissive_strength: 0.72f32,
+    }
+
+    let has_shader = false
+    let bg_shader = try {
+        let s = jonlib.load_shader_wgsl("nebula_bg", NEBULA_BG_WGSL)?
+        let _ = jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
+        let _ = jonlib.set_shader_f32(s, "warp", 0.9f32)
+        has_shader = true
+        s
+    } catch {
+        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+    }
+    let pip_rt = jonlib.load_render_texture(48u32, 36u32)
+
+    NebulaAssets {
+        ship_model,
+        canyon_mesh,
+        ring_mesh,
+        orb_mesh,
+        canyon_tex,
+        hull_mat,
+        brass_mat,
+        canyon_mat,
+        hazard_mat,
+        bg_shader,
+        has_shader,
+        pip_rt,
+    }
+}
+
+pub fn NebulaAssets.destroy(move a: NebulaAssets) needs { jonlib.Draw } {
+    if a.has_shader {
+        let _ = jonlib.unload_shader(a.bg_shader)
+    }
+    let _ = jonlib.unload_render_texture(a.pip_rt)
+    let _ = jonlib.unload_texture(a.canyon_tex)
+}
+
+priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
+    match g.cam_mode {
+        .Chase => jonlib.Camera3D {
+            position: math.Vec3.new(g.ship_x * 0.55f32, g.ship_y + 1.85f32, 5.4f32),
+            target: math.Vec3.new(g.ship_x * 0.35f32, g.ship_y + 0.15f32, -10.5f32),
+            up: math.Vec3.Y,
+            fovy: 56.0f32,
+            projection: .Perspective,
+            z_near: 0.15f32,
+            z_far: 90.0f32,
+        },
+        .Orbital => {
+            let ang = g.time * 0.65f32 + 0.7f32
+            jonlib.Camera3D {
+                position: math.Vec3.new(g.ship_x + std.f32.sin(ang) * 6.5f32, g.ship_y + 2.8f32, std.f32.cos(ang) * 6.5f32),
+                target: math.Vec3.new(g.ship_x, g.ship_y, -2.5f32),
+                up: math.Vec3.Y,
+                fovy: 52.0f32,
+                projection: .Perspective,
+                z_near: 0.15f32,
+                z_far: 90.0f32,
+            }
+        }
+        .Cockpit => jonlib.Camera3D {
+            position: math.Vec3.new(g.ship_x, g.ship_y + 0.35f32, -0.6f32),
+            target: math.Vec3.new(g.ship_x * 0.8f32, g.ship_y + 0.25f32, -18.0f32),
+            up: math.Vec3.Y,
+            fovy: 64.0f32,
+            projection: .Perspective,
+            z_near: 0.15f32,
+            z_far: 90.0f32,
+        },
+    }
+}
+
+pub fn render_nebula_frame(
+    g: NebulaState,
+    a: NebulaAssets,
+    screen_w: u32,
+    screen_h: u32,
+) needs { jonlib.Draw, jonlib.Draw3D } {
+    // 1. Tactical radar PIP rendered into offscreen RenderTexture2D before main pass.
+    if !a.pip_rt.is_none() {
+        jonlib.begin_texture_mode(a.pip_rt)
+        jonlib.clear_background(jonlib.Rgba.new(10u8, 16u8, 30u8, 255u8))
+        jonlib.draw_rectangle_lines(0, 0, 48, 36, jonlib.SKYBLUE)
+        // Ship marker at bottom center of radar
+        let sx_px = 24 + (g.ship_x * 4.5f32).to_i32()
+        jonlib.draw_rectangle(sx_px - 2, 29, 4, 4, jonlib.RAYWHITE)
+        for i in 0..RING_COUNT {
+            let ring = g.rings[i]
+            let rx = 24 + (ring.x * 4.5f32).to_i32()
+            let ry = 31 + (ring.z * 0.72f32).to_i32()
+            if ry >= 2 && ry <= 32 {
+                jonlib.draw_rectangle(rx - 2, ry - 1, 4, 2, jonlib.GOLD)
+            }
+        }
+        for i in 0..HAZARD_COUNT {
+            let orb = g.hazards[i]
+            let ox = 24 + (orb.x * 4.5f32).to_i32()
+            let oy = 31 + (orb.z * 0.72f32).to_i32()
+            if oy >= 2 && oy <= 32 {
+                jonlib.draw_rectangle(ox - 1, oy - 1, 3, 3, jonlib.RED)
+            }
+        }
+        jonlib.end_texture_mode()
+    }
+
+    // 2. Main viewport background via custom WGSL nebula shader.
+    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    if a.has_shader {
+        jonlib.draw_shader(a.bg_shader, g.time, 1.0f32)
+    }
+
+    // 3. 3D scene with 4-light LightRig + OpenPBR materials.
+    let cam = active_camera(g)
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.45f32, 0.80f32, 0.42f32), jonlib.Rgba.rgb(225u8, 235u8, 255u8), 0.78f32),
+            jonlib.Light3D.point(math.Vec3.new(g.ship_x, g.ship_y + 0.25f32, 1.4f32), jonlib.Rgba.rgb(80u8, 210u8, 255u8), 1.6f32, 10.0f32),
+            jonlib.Light3D.spot(
+                math.Vec3.new(g.ship_x, g.ship_y + 0.2f32, -0.4f32),
+                math.Vec3.new(0.0f32, -0.1f32, -1.0f32),
+                jonlib.Rgba.rgb(175u8, 225u8, 255u8),
+                1.4f32,
+                24.0f32,
+                16.0f32,
+                36.0f32,
+            ),
+            jonlib.Light3D.point(math.Vec3.new(g.rings[0u64].x, g.rings[0u64].y + 1.0f32, g.rings[0u64].z), jonlib.GOLD, 1.35f32, 14.0f32),
+        ],
+        ambient_color: jonlib.Rgba.rgb(95u8, 100u8, 155u8),
+        ambient_strength: 0.34f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_rig_3d(rig)
+
+    // Heightmap canyon floor centered under the flight corridor.
+    jonlib.set_material_3d(a.canyon_mat)
+    let canyon_tf = math.Mat4.from_translation(math.Vec3.new(0.0f32, -3.1f32, -24.0f32))
+    jonlib.draw_mesh_3d(a.canyon_mesh, canyon_tf, a.canyon_tex, jonlib.WHITE)
+
+    // Brass slalom rings.
+    jonlib.set_material_3d(a.brass_mat)
+    for i in 0..RING_COUNT {
+        let ring = g.rings[i]
+        if !ring.active { continue }
+        let r_tf = math.Mat4.from_translation(math.Vec3.new(ring.x, ring.y, ring.z))
+            .mul(math.Mat4.from_rotation_x(1.5707963f32))
+            .mul(math.Mat4.from_rotation_y(ring.spin))
+        jonlib.draw_mesh_3d(a.ring_mesh, r_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+    }
+
+    // Crimson plasma hazard orbs.
+    jonlib.set_material_3d(a.hazard_mat)
+    for i in 0..HAZARD_COUNT {
+        let orb = g.hazards[i]
+        if !orb.active { continue }
+        let o_tf = math.Mat4.from_translation(math.Vec3.new(orb.x, orb.y, orb.z))
+        jonlib.draw_mesh_3d(a.orb_mesh, o_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+    }
+
+    // Player `.obj` starfighter (hidden in cockpit camera mode).
+    if g.cam_mode != .Cockpit {
+        jonlib.set_material_3d(a.hull_mat)
+        let s_tf = math.Mat4.from_translation(math.Vec3.new(g.ship_x, g.ship_y, 0.0f32))
+            .mul(math.Mat4.from_rotation_z(g.ship_roll))
+        if a.ship_model.parts.len() > 0u64 {
+            let p = a.ship_model.parts[0u64]
+            jonlib.draw_mesh_3d(p.mesh, s_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+        }
+    }
+    jonlib.end_mode_3d()
+
+    // 4. Crisp 2D HUD + tactical PIP radar overlay.
+    let wf = screen_w.to_f32()
+    let hf = screen_h.to_f32()
+    let scale: i32 = if screen_w >= 400u32 { 16 } else { 8 }
+    let pad: i32 = if screen_w >= 400u32 { 12 } else { 4 }
+
+    jonlib.draw_text("NEBULA DRIFT", pad, pad, scale, jonlib.RAYWHITE)
+    jonlib.draw_text("SCORE ${g.score}", pad, pad + scale + 4, scale, jonlib.GOLD)
+
+    // Shield bar
+    let bar_w = if screen_w >= 400u32 { 140 } else { 48 }
+    let bar_h = if screen_w >= 400u32 { 10 } else { 5 }
+    let bar_y = (hf - pad.to_f32() - bar_h.to_f32()).to_i32()
+    jonlib.draw_rectangle(pad, bar_y, bar_w, bar_h, jonlib.Rgba.new(25u8, 30u8, 45u8, 220u8))
+    let fill_w = (bar_w.to_f32() * std.num.clamp(g.shield / 100.0f32, 0.0f32, 1.0f32)).to_i32()
+    let sh_col = if g.shield > 40.0f32 { jonlib.SKYBLUE } else { jonlib.RED }
+    jonlib.draw_rectangle(pad, bar_y, fill_w, bar_h, sh_col)
+
+    if !a.pip_rt.is_none() {
+        let pip_w = if screen_w >= 400u32 { 144.0f32 } else { 36.0f32 }
+        let pip_h = if screen_w >= 400u32 { 108.0f32 } else { 27.0f32 }
+        let dst = jonlib.RectF.new(wf - pip_w - pad.to_f32(), pad.to_f32(), pip_w, pip_h)
+        let src = jonlib.RectF.new(0.0f32, 0.0f32, 48.0f32, 36.0f32)
+        jonlib.draw_texture_pro(jonlib.render_texture_color(a.pip_rt), src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+    }
+
+    if g.game_over {
+        let gw = if screen_w >= 400u32 { 220 } else { 88 }
+        jonlib.draw_text("SHIELD LOST", (screen_w.to_i32() - gw) / 2, screen_h.to_i32() / 2 - scale, scale, jonlib.RED)
+    }
+}

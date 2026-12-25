@@ -199,6 +199,20 @@ extern service WinSys {
     fn toggle_fullscreen(handle: u64) = "jonlib_win_toggle_fullscreen"
     fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_win_clear_active"
     fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_win_offscreen_readback"
+    fn shader_create(handle: u64, hlsl_src: [u8]) -> u64 = "jonlib_win_shader_create"
+    fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_shader_destroy"
+    fn shader_draw(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "jonlib_win_shader_draw"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_win_begin_frame"
     fn submit_batch(
         handle: u64,

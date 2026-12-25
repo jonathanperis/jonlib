@@ -1,0 +1,114 @@
+namespace nebula_drift
+
+@budget(max_heap_allocs: 0)
+priv fn step_zero_alloc_wrapper(mut g: NebulaState) -> bool {
+    let (sc, hit) = g.step_pure(0.25f32, 0.1f32, true, 0.016f32)
+    sc || hit
+}
+
+test "Nebula Drift deterministic simulation, QOA music, DSP toggle, and zero-alloc step" {
+    let g = NebulaState.new(42u64)
+    // Force first ring directly onto ship flight line and confirm scoring.
+    g.rings[0u64] = GateRing { active: true, x: 0.0f32, y: 0.25f32, z: -0.2f32, radius: 1.5f32, spin: 0.0f32 }
+    let (sc, hit) = g.step_pure(0.0f32, 0.0f32, false, 0.016f32)
+    assert sc && !hit && g.score == 100u32 && g.combo == 1u32
+
+    // Force hazard orb directly onto ship and confirm shield drain.
+    g.hazards[0u64] = PlasmaOrb { active: true, x: 0.0f32, y: 0.25f32, z: -0.1f32, radius: 0.5f32 }
+    let (_, hit2) = g.step_pure(0.0f32, 0.0f32, false, 0.016f32)
+    assert hit2 && g.shield < 100.0f32 && g.combo == 0u32
+
+    g.cycle_camera()
+    assert g.cam_mode == .Orbital
+    g.cycle_camera()
+    assert g.cam_mode == .Cockpit
+    g.cycle_camera()
+    assert g.cam_mode == .Chase
+
+    let _ = step_zero_alloc_wrapper(mut g)
+    assert step_hot_bench() > 0u64
+
+    // QOA music stream + LowPass/Delay DSP toggle under Headless.Audio.
+    let qoa = build_nebula_qoa_loop()
+    provide { jonlib.Headless.Audio(48000u32) } {
+        let mid = jonlib.load_music_qoa(qoa)?
+        jonlib.set_music_looping(mid, true)
+        jonlib.play_music(mid)
+        assert jonlib.is_music_playing(mid)
+        g.cycle_dsp()
+        apply_dsp_preset(g.dsp_preset)
+        jonlib.update_music_stream(mid)
+        let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
+        assert jonlib.Headless.audio_render_frames(mut pcm) == 256u64
+        g.cycle_dsp()
+        apply_dsp_preset(g.dsp_preset)
+        let pcm2: Vec<f32> = Vec.filled(512u64, 0.0f32)
+        assert jonlib.Headless.audio_render_frames(mut pcm2) == 256u64
+        assert jonlib.unload_music(mid)
+    }
+}
+
+test "property: Nebula Drift step_pure never produces NaN or escapes corridor" (seed: u64, mut random: std.Tape) {
+    let g = NebulaState.new(seed)
+    let steps = random.pick(30u64) + 1u64
+    for _i in 0..steps {
+        let sx = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
+        let sy = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
+        let boost = random.pick(2u64) == 1u64
+        let dt = (random.pick(60u64).to_f32() + 1.0f32) / 1000.0f32
+        let _ = g.step_pure(sx, sy, boost, dt)
+        assert g.ship_x.is_finite() && g.ship_y.is_finite() && g.shield.is_finite()
+        assert g.ship_x >= -3.4f32 && g.ship_x <= 3.4f32
+        assert g.ship_y >= -0.55f32 && g.ship_y <= 1.55f32
+    }
+}
+
+priv fn draw_parity_nebula() needs { jonlib.Draw, jonlib.Draw3D } {
+    let g = NebulaState.new(42u64)
+    for _i in 0..10u64 { let _ = g.step_pure(0.2f32, 0.05f32, false, 0.016f32) }
+    let assets = NebulaAssets.create()
+    render_nebula_frame(g, assets, 160u32, 120u32)
+    assets.destroy()
+}
+
+@target(os: "macos")
+test "Nebula Drift Metal frame matches Headless.Software" {
+    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, mtl, image.DiffOptions.within(3u8))?
+    assert rep.mismatched <= 128u64
+}
+
+@target(os: "linux")
+test "Nebula Drift Vulkan frame matches Headless.Software" {
+    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib.Headless.snapshot_image()
+    }
+    let vk = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib_linux.OffscreenControl.snapshot_image()
+    }
+    let rep = image.diff(sw, vk, image.DiffOptions.within(3u8))?
+    assert rep.mismatched <= 128u64
+}
+
+@target(os: "windows")
+test "Nebula Drift D3D11 frame matches Headless.Software" {
+    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib.Headless.snapshot_image()
+    }
+    let d3d = provide { jonlib_win.WinSys, jonlib_win.Offscreen(160u32, 120u32) } {
+        draw_parity_nebula()
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    let rep = image.diff(sw, d3d, image.DiffOptions.within(3u8))?
+    assert rep.mismatched <= 128u64
+}

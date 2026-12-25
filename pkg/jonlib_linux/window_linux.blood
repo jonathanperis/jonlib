@@ -419,9 +419,11 @@ pub fn LinuxContext.is_render_texture_valid(ctx: LinuxContext, rt: jonlib.Render
 
 pub fn LinuxContext.begin_texture_mode(mut ctx: LinuxContext, rt: jonlib.RenderTextureId) needs { LinuxSys } {
     if ctx.vk_active {
-        if rt.is_none() { return }
+        if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
         ctx.flush()
-        let _ = LinuxSys.rt_begin(ctx.handle, rt.id, rt.gen)
+        if LinuxSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
+            ctx.target_stack.push(rt)
+        }
     } else if ctx.render_targets.is_valid(rt) && ctx.target_stack.len() < 4u64 {
         ctx.flush()
         ctx.target_stack.push(rt)
@@ -430,11 +432,82 @@ pub fn LinuxContext.begin_texture_mode(mut ctx: LinuxContext, rt: jonlib.RenderT
 
 pub fn LinuxContext.end_texture_mode(mut ctx: LinuxContext) needs { LinuxSys } {
     if ctx.vk_active {
-        ctx.flush()
-        let _ = LinuxSys.rt_end(ctx.handle)
+        if ctx.target_stack.len() > 0u64 {
+            ctx.flush()
+            let _ = LinuxSys.rt_end(ctx.handle)
+            let _ = ctx.target_stack.try_pop()
+        }
     } else if ctx.target_stack.len() > 0u64 {
         ctx.flush()
         let _ = ctx.target_stack.try_pop()
+    }
+}
+
+priv fn str_to_bytes_linux(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+pub fn LinuxContext.active_size(ctx: LinuxContext) -> (u32, u32) {
+    let n = ctx.target_stack.len()
+    if n > 0u64 {
+        let rt = ctx.target_stack[n - 1u64]
+        (rt.width, rt.height)
+    } else {
+        (ctx.width, ctx.height)
+    }
+}
+
+pub fn LinuxContext.load_shader_wgsl(mut ctx: LinuxContext, id: str, source: str) -> jonlib.ShaderId needs { LinuxSys } fails { jonlib.ShaderError } {
+    let sid = ctx.shaders.load_wgsl(id, source)?
+    if ctx.vk_active {
+        let .Some(glsl) = ctx.shaders.glsl450_source(sid) else {
+            let _ = ctx.shaders.remove(sid)
+            fail jonlib.ShaderError.CompileFailed { message: "missing transpiled GLSL 450 source" }
+        }
+        let packed = LinuxSys.shader_create(ctx.handle, str_to_bytes_linux(glsl))
+        if packed == 0u64 {
+            let _ = ctx.shaders.remove(sid)
+            fail jonlib.ShaderError.CompileFailed { message: "Vulkan/shaderc failed to compile transpiled GLSL 450" }
+        }
+        let _ = ctx.shaders.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+    }
+    sid
+}
+
+pub fn LinuxContext.unload_shader(mut ctx: LinuxContext, id: jonlib.ShaderId) -> bool needs { LinuxSys } {
+    if ctx.vk_active && !id.is_none() {
+        ctx.flush()
+        match ctx.shaders.backend_handle(id) {
+            .Some((bslot, bgen)) => {
+                let _ = LinuxSys.shader_destroy(ctx.handle, bslot, bgen)
+            }
+            .None => {}
+        }
+    }
+    ctx.shaders.remove(id)
+}
+
+pub fn LinuxContext.draw_shader_impl(
+    mut ctx: LinuxContext,
+    id: jonlib.ShaderId,
+    dst: Option<jonlib.RectF>,
+    time: f32,
+    seed: f32,
+) needs { LinuxSys } {
+    if !ctx.vk_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let sz = ctx.active_size()
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    match dst {
+        .Some(r) => {
+            let _ = LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h)
+        }
+        .None => {
+            let _ = LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        }
     }
 }
 
@@ -498,6 +571,7 @@ pub service jonlib_linux.WindowControl {
     fn end_drawing()
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
+    fn has_swapchain() -> bool
 }
 
 pub service jonlib_linux.OffscreenControl {
@@ -637,10 +711,10 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
         Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
     }
     fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
-        Shared.with_mutex(state) { mut ctx => ctx.shaders.load_wgsl(id, source)? }
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
     }
     fn unload_shader(id: jonlib.ShaderId) -> bool {
-        Shared.with_mutex(state) { mut ctx => ctx.shaders.remove(id) }
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
     }
     fn is_shader_valid(id: jonlib.ShaderId) -> bool {
         Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
@@ -660,8 +734,12 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
     fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
     }
-    fn draw_shader(_id: jonlib.ShaderId, _time: f32, _seed: f32) {}
-    fn draw_shader_quad(_id: jonlib.ShaderId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
     fn snapshot_image() -> image.Image {
         Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
@@ -798,10 +876,10 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
         Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
     }
     fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
-        Shared.with_mutex(state) { mut ctx => ctx.shaders.load_wgsl(id, source)? }
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
     }
     fn unload_shader(id: jonlib.ShaderId) -> bool {
-        Shared.with_mutex(state) { mut ctx => ctx.shaders.remove(id) }
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
     }
     fn is_shader_valid(id: jonlib.ShaderId) -> bool {
         Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
@@ -821,8 +899,12 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
     }
-    fn draw_shader(_id: jonlib.ShaderId, _time: f32, _seed: f32) {}
-    fn draw_shader_quad(_id: jonlib.ShaderId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
     fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
     fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }
     fn is_key_pressed_repeat(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) } }
@@ -876,6 +958,11 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
     fn vulkan_devices() -> u32 {
         Shared.with_mutex(state) { ctx =>
             if ctx.handle != 0u64 { LinuxSys.vulkan_devices(ctx.handle) } else { 0u32 }
+        }
+    }
+    fn has_swapchain() -> bool {
+        Shared.with_mutex(state) { ctx =>
+            ctx.handle != 0u64 && LinuxSys.has_swapchain(ctx.handle) != 0
         }
     }
 }

@@ -186,3 +186,71 @@ test "M8 Vulkan 3D depth occlusion and multi-light PBR match Headless.Software" 
     let report = image.diff(sw, vk, image.DiffOptions.within(3u8))?
     assert report.mismatched <= 32u64
 }
+
+priv const M9_VK_WAVE_WGSL: str = "struct Params {\n  // @color default(#ff6b4a)\n  tint: vec3f,\n  // @range(0, 4) default(1.5)\n  gain: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let wave = 0.5 + 0.5 * sin(uv.x * 6.283185 + frame.time);\n  let col = mix(params.tint * 0.25, vec3f(uv.x, uv.y, wave), clamp(params.gain * 0.5, 0.0, 1.0));\n  return vec4f(col, 1.0);\n}\n"
+
+priv const M9_VK_NOISE_WGSL: str = "struct Params {\n  scale: f32,\n  tint: vec3f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let p = rot2(uv - vec2f(0.5, 0.5), frame.time * 0.25) * max(params.scale, 1.0);\n  let n = vnoise(p);\n  let c = select(vec3f(0.1, 0.2, 0.4), params.tint, n > 0.5);\n  return vec4f(c, 1.0);\n}\n"
+
+@target(os: "linux")
+test "M9 Vulkan WGSL custom shaders match Headless.Software" {
+    let sw1 = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m9_wave", M9_VK_WAVE_WGSL)?
+        assert jonlib.set_shader_f32(sh, "gain", 1.2f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.2f32, 0.8f32, 0.9f32))
+        jonlib.draw_shader(sh, 0.75f32, 0.0f32)
+        assert jonlib.unload_shader(sh)
+        jonlib.Headless.snapshot_image()
+    }
+    let vk1 = provide { LinuxSys, jonlib_linux.Offscreen(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m9_wave", M9_VK_WAVE_WGSL)?
+        assert jonlib.set_shader_f32(sh, "gain", 1.2f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.2f32, 0.8f32, 0.9f32))
+        jonlib.draw_shader(sh, 0.75f32, 0.0f32)
+        assert jonlib.unload_shader(sh)
+        jonlib_linux.OffscreenControl.snapshot_image()
+    }
+    assert image.diff(sw1, vk1, image.DiffOptions.within(1u8))?.passed()
+
+    let sw2 = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m9_noise", M9_VK_NOISE_WGSL)?
+        assert jonlib.set_shader_f32(sh, "scale", 4.0f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.95f32, 0.55f32, 0.15f32))
+        jonlib.draw_shader(sh, 0.5f32, 1.0f32)
+        assert jonlib.unload_shader(sh)
+        jonlib.Headless.snapshot_image()
+    }
+    let vk2 = provide { LinuxSys, jonlib_linux.Offscreen(64u32, 48u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        let sh = jonlib.load_shader_wgsl("m9_noise", M9_VK_NOISE_WGSL)?
+        assert jonlib.set_shader_f32(sh, "scale", 4.0f32)
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.95f32, 0.55f32, 0.15f32))
+        jonlib.draw_shader(sh, 0.5f32, 1.0f32)
+        assert jonlib.unload_shader(sh)
+        jonlib_linux.OffscreenControl.snapshot_image()
+    }
+    assert image.diff(sw2, vk2, image.DiffOptions.within(1u8))?.passed()
+}
+
+@target(os: "linux")
+test "M9 Linux X11 Vulkan swapchain presentation smoke check" {
+    provide { LinuxSys, jonlib_linux.Window("Jonlib X11", 96u32, 64u32) } {
+        let backend = jonlib_linux.WindowControl.window_backend()
+        let sc = jonlib_linux.WindowControl.has_swapchain()
+        assert backend <= 2u32
+        if backend != 0u32 && jonlib_linux.WindowControl.vulkan_devices() > 0u32 {
+            assert sc
+        }
+        let sh = jonlib.load_shader_wgsl("m9_win_wave", M9_VK_WAVE_WGSL)?
+        for _f in 0..2 {
+            jonlib_linux.WindowControl.begin_drawing()
+            jonlib.clear_background(jonlib.SLATE)
+            jonlib.draw_shader_quad(sh, jonlib.RectF.new(4.0f32, 4.0f32, 40.0f32, 32.0f32), 0.25f32, 0.0f32)
+            jonlib.draw_rectangle(52, 8, 28, 24, jonlib.GOLD)
+            jonlib_linux.WindowControl.end_drawing()
+        }
+        assert jonlib.unload_shader(sh)
+    }
+}

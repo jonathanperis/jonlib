@@ -130,6 +130,22 @@ void jonlib_win_set_title(uint64_t handle, const char *title);
 void jonlib_win_toggle_fullscreen(uint64_t handle);
 int32_t jonlib_win_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_win_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
+uint64_t jonlib_win_shader_create(uint64_t handle, const uint8_t *hlsl_src, size_t hlsl_len);
+int32_t jonlib_win_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t jonlib_win_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+);
 int32_t jonlib_win_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_win_submit_batch(
     uint64_t handle,

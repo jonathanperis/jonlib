@@ -1476,3 +1476,26 @@ test "property: 3D ray collisions never trap on arbitrary rays" (seed: u64, mut 
     let _hs = check_collision_ray_sphere(ray, math.Vec3.ZERO, r)
     let _ht = check_collision_ray_triangle(ray, math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32))
 }
+
+test "M9 WGSL transpiler emits valid GLSL 450 and HLSL 5.0 for params and prelude shaders" {
+    let wave_src = "struct Params {\n  // @color default(#ff6b4a)\n  tint: vec3f,\n  // @range(0, 4) default(1.5)\n  gain: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let wave = 0.5 + 0.5 * sin(uv.x * 6.283185 + frame.time);\n  let col = mix(params.tint * 0.25, vec3f(uv.x, uv.y, wave), clamp(params.gain * 0.5, 0.0, 1.0));\n  return vec4f(col, 1.0);\n}\n"
+    let noise_src = "struct Params {\n  scale: f32,\n  tint: vec3f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let p = rot2(uv - vec2f(0.5, 0.5), frame.time * 0.25) * max(params.scale, 1.0);\n  let n = vnoise(p);\n  let c = select(vec3f(0.1, 0.2, 0.4), params.tint, n > 0.5);\n  return vec4f(c, 1.0);\n}\n"
+    let sm = ShaderSlotMap.new()
+    let s1 = sm.load_wgsl("m9_wave", wave_src)?
+    let g1 = sm.glsl450_source(s1) ?? ""
+    let h1 = sm.hlsl50_source(s1) ?? ""
+    assert g1.contains("#version 450") && g1.contains("uniform UParams") && g1.contains("vec3 f_0;") && g1.contains("float f_1;")
+    assert g1.contains("void main()") && !g1.contains("static_assert") && !g1.contains("constant Frame") && !g1.contains("(void)")
+    assert h1.contains("cbuffer CBParams : register(b1)") && h1.contains("float3 f_0;") && h1.contains("float f_1;")
+    assert h1.contains("ps_main(") && h1.contains("vs_main(") && h1.contains("lerp(") && !h1.contains("static_assert")
+
+    let s2 = sm.load_wgsl("m9_noise", noise_src)?
+    let g2 = sm.glsl450_source(s2) ?? ""
+    let h2 = sm.hlsl50_source(s2) ?? ""
+    assert g2.contains("_s_select(") && g2.contains("ivec2") && g2.contains("uvec3") && !g2.contains("as_type<")
+    // Verify explicit padding before `tint: vec3f` (offset 16) after `scale: f32` (offset 0) in HLSL cbuffer!
+    assert h2.contains("float f_0;") && h2.contains("float _pad0;") && h2.contains("float3 f_1;")
+    assert h2.contains("_s_select(") && h2.contains("asuint(") && h2.contains("((uint3)(")
+    assert h2.contains("((float)(") && !h2.contains(" float(")
+    assert sm.remove(s1) && sm.remove(s2)
+}

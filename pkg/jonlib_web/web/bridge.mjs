@@ -13,30 +13,7 @@ const TEX_BYTES = TEX_W * TEX_H * 4;
 const UNIFORMS_3D_BYTES = 400;
 const FRAME_DESC_BYTES = 48;
 
-const WGSL_SCENE = `
-struct U3D {
-  mvp: mat4x4f,
-  camera_pos: vec4f,
-  ambient: vec4f,
-  mat_albedo: vec4f,
-  mat_pbr: vec4f,
-  mat_emissive: vec4f,
-  l0_pos_kind: vec4f, l0_dir_range: vec4f, l0_color_int: vec4f, l0_cone: vec4f,
-  l1_pos_kind: vec4f, l1_dir_range: vec4f, l1_color_int: vec4f, l1_cone: vec4f,
-  l2_pos_kind: vec4f, l2_dir_range: vec4f, l2_color_int: vec4f, l2_cone: vec4f,
-  l3_pos_kind: vec4f, l3_dir_range: vec4f, l3_color_int: vec4f, l3_cone: vec4f,
-};
-
-struct U2D {
-  viewport: vec4f,
-};
-
-@group(0) @binding(0) var<uniform> u3: U3D;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var tex: texture_2d<f32>;
-
-@group(0) @binding(0) var<uniform> u2: U2D;
-
+const WGSL_COMMON = `
 struct Vary {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
@@ -51,6 +28,25 @@ fn unpack_rgba(c: u32) -> vec4f {
     f32((c >> 24u) & 255u),
   ) * (1.0 / 255.0);
 }
+`;
+
+const WGSL_3D = WGSL_COMMON + `
+struct U3D {
+  mvp: mat4x4f,
+  camera_pos: vec4f,
+  ambient: vec4f,
+  mat_albedo: vec4f,
+  mat_pbr: vec4f,
+  mat_emissive: vec4f,
+  l0_pos_kind: vec4f, l0_dir_range: vec4f, l0_color_int: vec4f, l0_cone: vec4f,
+  l1_pos_kind: vec4f, l1_dir_range: vec4f, l1_color_int: vec4f, l1_cone: vec4f,
+  l2_pos_kind: vec4f, l2_dir_range: vec4f, l2_color_int: vec4f, l2_cone: vec4f,
+  l3_pos_kind: vec4f, l3_dir_range: vec4f, l3_color_int: vec4f, l3_cone: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> u3: U3D;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var tex: texture_2d<f32>;
 
 fn eval_light(
   wpos: vec3f, nn: vec3f, vdir: vec3f, base_rgb: vec3f,
@@ -113,8 +109,8 @@ fn eval_light(
   let vlen = length(vd);
   let vdir = select(vec3f(0.0), vd / vlen, vlen > 1e-8);
   let metal = clamp(u3.mat_pbr.x, 0.0, 1.0);
-  let smooth = clamp(1.0 - u3.mat_pbr.y, 0.0, 1.0);
-  let shininess = 4.0 + 124.0 * smooth * smooth;
+  let smoothness = clamp(1.0 - u3.mat_pbr.y, 0.0, 1.0);
+  let shininess = 4.0 + 124.0 * smoothness * smoothness;
   let diff_factor = 1.0 - 0.5 * metal;
   let spec_tint = vec3f(1.0) + (base_rgb - vec3f(1.0)) * metal;
   var lit = base_rgb * (u3.ambient.rgb * u3.ambient.w);
@@ -126,6 +122,20 @@ fn eval_light(
   out.col = vec4f(clamp(lit, vec3f(0.0), vec3f(1.0)), clamp(base_a, 0.0, 1.0));
   return out;
 }
+
+@fragment fn fs_main(in: Vary) -> @location(0) vec4f {
+  return textureSample(tex, samp, in.uv) * in.col;
+}
+`;
+
+const WGSL_2D = WGSL_COMMON + `
+struct U2D {
+  viewport: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> u2: U2D;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var tex: texture_2d<f32>;
 
 @vertex fn vs_2d(
   @location(0) p: vec2f,
@@ -305,7 +315,8 @@ async function createWebGpuBackend(canvas, width, height) {
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: "opaque" });
 
-  const module = device.createShaderModule({ code: WGSL_SCENE });
+  const mod3 = device.createShaderModule({ code: WGSL_3D });
+  const mod2 = device.createShaderModule({ code: WGSL_2D });
   const bgl3 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
@@ -328,7 +339,7 @@ async function createWebGpuBackend(canvas, width, height) {
   const pipe3d = device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl3] }),
     vertex: {
-      module,
+      module: mod3,
       entryPoint: "vs_3d",
       buffers: [{
         arrayStride: 36,
@@ -340,14 +351,14 @@ async function createWebGpuBackend(canvas, width, height) {
         ],
       }],
     },
-    fragment: { module, entryPoint: "fs_main", targets: [{ format, blend: blendAlpha }] },
+    fragment: { module: mod3, entryPoint: "fs_main", targets: [{ format, blend: blendAlpha }] },
     primitive: { topology: "triangle-list", cullMode: "none" },
     depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
   });
   const pipe2d = device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl2] }),
     vertex: {
-      module,
+      module: mod2,
       entryPoint: "vs_2d",
       buffers: [{
         arrayStride: 20,
@@ -358,7 +369,7 @@ async function createWebGpuBackend(canvas, width, height) {
         ],
       }],
     },
-    fragment: { module, entryPoint: "fs_main", targets: [{ format, blend: blendAlpha }] },
+    fragment: { module: mod2, entryPoint: "fs_main", targets: [{ format, blend: blendAlpha }] },
     primitive: { topology: "triangle-list", cullMode: "none" },
   });
 

@@ -18,6 +18,7 @@ jobs:
             libwayland-dev libx11-dev libxkbcommon-dev \
             libvulkan-dev libshaderc-dev mesa-vulkan-drivers \
             libpulse-dev libasound2-dev \
+            xvfb \
             clang lld
 
       - name: Install Blood 0.0.22
@@ -46,7 +47,8 @@ jobs:
           blood check
           blood lint pkg/ examples/
           blood test
-          ASAN_OPTIONS=detect_leaks=0 blood test --asan pkg/jonlib_linux/
+          LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_linux/
+          xvfb-run -a blood test 'jonlib_linux.M9 Linux X11 Vulkan swapchain'
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
 
@@ -92,10 +94,12 @@ jobs:
           blood test
           blood test --asan pkg/jonlib_mac/
           blood test --asan examples/showcase/
+          blood test --asan examples/nebula_drift/ -k 'Metal' -k 'deterministic'
           blood run hello_frame.main
           blood build hello_mac.main --dev
           blood build star_runner.main --dev
           blood build showcase.main --dev
+          blood build nebula_drift.main --dev
 
   windows:
     runs-on: windows-2022

@@ -112,6 +112,23 @@ void jonlib_linux_set_blend_mode(uint64_t handle, uint32_t mode);
 void jonlib_linux_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
 int32_t jonlib_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
+int32_t jonlib_linux_has_swapchain(uint64_t handle);
+uint64_t jonlib_linux_shader_create(uint64_t handle, const uint8_t *glsl_src, size_t glsl_len);
+int32_t jonlib_linux_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t jonlib_linux_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+);
 int32_t jonlib_linux_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_linux_submit_batch(
     uint64_t handle,
