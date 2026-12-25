@@ -665,6 +665,7 @@ priv fn render_m11_scene() needs { jonlib.Draw, jonlib.Draw3D } {
     let _ = jonlib.unload_texture(ftex)
 }
 
+@target(os: "macos")
 test "M11.2 Metal vs Software parity for shadows, skybox IBL, instancing, mipmaps, and 4x MSAA" {
     let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
         render_m11_scene()
