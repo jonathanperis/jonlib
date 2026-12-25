@@ -213,6 +213,20 @@ extern service WinSys {
         dst_w: f32,
         dst_h: f32,
     ) -> i32 = "jonlib_win_shader_draw"
+    fn shader_draw_tex(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "jonlib_win_shader_draw_tex"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_win_begin_frame"
     fn submit_batch(
         handle: u64,

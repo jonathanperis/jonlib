@@ -4,11 +4,11 @@ Package {
     entry: "nebula_drift.main"
     deps: [
         Dep { name: "jonlib" },
+        Dep { name: "nebula_core" },
         Dep { name: "jonlib_mac", caps: [.Fs], allow_ffi: true },
         Dep { name: "jonlib_linux", allow_ffi: true },
         Dep { name: "jonlib_win", allow_ffi: true },
         Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },
-        Dep { name: "materials", source: .Blood },
     ]
 }

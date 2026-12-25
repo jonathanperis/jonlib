@@ -58,8 +58,12 @@ jobs:
             blood build jonlib_web.root \
               --target wasm32-unknown-unknown --emit cdylib --release --opt z \
               -o /tmp/jonlib_web-optz.wasm
-          node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm
-          rm -f /tmp/jonlib_web-optz.wasm
+          BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
+            blood build nebula_drift_web.root \
+              --target wasm32-unknown-unknown --emit cdylib --release --opt z \
+              -o /tmp/nebula_drift_web-optz.wasm
+          node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm
+          rm -f /tmp/jonlib_web-optz.wasm /tmp/nebula_drift_web-optz.wasm
 
   macos:
     runs-on: macos-15
@@ -94,7 +98,8 @@ jobs:
           blood test
           blood test --asan pkg/jonlib_mac/
           blood test --asan examples/showcase/
-          blood test --asan examples/nebula_drift/ -k 'Metal' -k 'deterministic'
+          blood test --asan examples/nebula_drift/
+          blood test --asan examples/nebula_core/ -k 'deterministic'
           blood run hello_frame.main
           blood build hello_mac.main --dev
           blood build star_runner.main --dev

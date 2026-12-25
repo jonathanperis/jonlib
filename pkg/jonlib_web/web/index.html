@@ -2,69 +2,72 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Jonlib Web (WebGPU / WebGL2 / Wasm32)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jonlib WebGPU / WebGL2</title>
   <style>
-    body { background: #181c24; color: #f5f5f5; font-family: monospace; display: grid; place-items: center; min-height: 100vh; margin: 0; gap: 12px; }
-    canvas { border: 1px solid #66bfff; image-rendering: pixelated; width: 640px; height: 480px; }
-    .bar { display: flex; align-items: center; gap: 12px; }
-    button, select { background: #0079f1; color: #f5f5f5; border: 0; padding: 8px 14px; font: inherit; cursor: pointer; }
-    .badge { border: 1px solid #66bfff; padding: 6px 10px; color: #9ad4ff; }
+    html, body { margin: 0; height: 100%; background: #0d1321; color: #eef2ff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: grid; place-items: center; }
+    main { display: grid; gap: 12px; justify-items: center; }
+    canvas { width: 640px; height: 480px; border: 1px solid #38bdf8; border-radius: 6px; background: #000; }
+    button { background: #0284c7; color: white; border: 0; border-radius: 4px; padding: 6px 12px; cursor: pointer; font: inherit; }
   </style>
 </head>
 <body>
-  <canvas id="screen"></canvas>
-  <div class="bar">
-    <span class="badge">Backend: <strong id="backend">loading...</strong></span>
-    <select id="picker">
-      <option value="auto">auto (WebGPU -&gt; WebGL2 -&gt; Canvas2D)</option>
-      <option value="webgpu">webgpu</option>
-      <option value="webgl2">webgl2</option>
-      <option value="canvas2d">canvas2d</option>
-    </select>
-    <button id="tone">Play 440Hz Tone (WebAudio)</button>
-  </div>
+  <main>
+    <canvas id="screen" width="640" height="480"></canvas>
+    <div>
+      <span id="status">Loading Wasm32...</span>
+      <button id="audio" type="button">Play Audio</button>
+    </div>
+  </main>
   <script type="module">
-    import { mountJonlibWeb } from "./bridge.mjs";
-    const canvas = document.getElementById("screen");
-    const badge = document.getElementById("backend");
-    const picker = document.getElementById("picker");
+    import { mountJonlibWeb, mountNebulaWeb } from "./bridge.mjs";
     const params = new URLSearchParams(location.search);
-    const initialMode = params.get("backend") || "auto";
-    picker.value = ["auto", "webgpu", "webgl2", "canvas2d"].includes(initialMode) ? initialMode : "auto";
-    window.__jonlibStatus = { ready: false, backend: null, frames: 0, width: 0, height: 0, error: null };
-    let app = null;
-    let rafToken = 0;
-    function tickFrames(myToken) {
-      if (myToken !== rafToken || !app) return;
-      window.__jonlibStatus.frames += 1;
-      requestAnimationFrame(() => tickFrames(myToken));
-    }
-    async function boot(mode) {
-      rafToken += 1;
-      const myToken = rafToken;
-      window.__jonlibStatus = { ready: false, backend: null, frames: 0, width: 0, height: 0, error: null };
-      if (app) { app.dispose(); app = null; }
-      try {
-        app = await mountJonlibWeb({ wasmUrl: "./jonlib_web.wasm", canvas, preferredBackend: mode });
-        badge.textContent = app.backend;
-        window.__jonlibStatus = {
-          ready: true,
-          backend: app.backend,
-          frames: 0,
-          width: canvas.width,
-          height: canvas.height,
-          error: null,
-        };
-        requestAnimationFrame(() => tickFrames(myToken));
-      } catch (err) {
-        const msg = String(err && err.stack ? err.stack : err);
-        badge.textContent = "error";
-        window.__jonlibStatus.error = msg;
+    const mode = params.get("mode") || "demo";
+    const wasmUrl = params.get("wasm") || (mode === "nebula" ? "./nebula_drift_web.wasm" : "./jonlib_web.wasm");
+    const preferredBackend = params.get("backend") || "auto";
+    const status = document.getElementById("status");
+    const state = { ready: false, mode, backend: null, preferredBackend, frames: 0, camMode: 0, dspPreset: 0, score: 0, error: null };
+    window.__jonlibStatus = state;
+    try {
+      const mount = mode === "nebula"
+        ? await mountNebulaWeb({
+            wasmUrl,
+            canvas: document.getElementById("screen"),
+            width: 640,
+            height: 480,
+            preferredBackend,
+            onFrame(hdr) {
+              state.frames += 1;
+              state.camMode = hdr.camMode;
+              state.dspPreset = hdr.dspPreset;
+              state.score = hdr.score;
+            },
+          })
+        : await mountJonlibWeb({
+            wasmUrl,
+            canvas: document.getElementById("screen"),
+            width: 320,
+            height: 240,
+            preferredBackend,
+          });
+      state.ready = true;
+      state.backend = mount.backend;
+      state.frames = Math.max(state.frames, 1);
+      if (mode !== "nebula") {
+        const countFrames = () => { state.frames += 1; if (state.frames < 120) requestAnimationFrame(countFrames); };
+        requestAnimationFrame(countFrames);
       }
+      status.textContent = mode === "nebula"
+        ? `Nebula Drift (${mount.backend}) — WASD/Arrows steer, Space boost, C camera, F DSP`
+        : `Backend: ${mount.backend} (0-import Wasm32)`;
+      document.getElementById("audio").addEventListener("click", () => {
+        if (mode === "nebula") mount.playMusicSlice();
+        else mount.playTestTone(440);
+      });
+    } catch (err) {
+      state.error = String(err);
+      status.textContent = `Error: ${err}`;
     }
-    picker.addEventListener("change", () => boot(picker.value));
-    document.getElementById("tone").addEventListener("click", () => app && app.playTestTone(440));
-    await boot(picker.value);
   </script>
 </body>
 </html>

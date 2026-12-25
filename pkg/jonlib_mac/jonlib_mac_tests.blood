@@ -552,3 +552,59 @@ test "M7 GameController polling and 108-byte MacGamepad ABI run cleanly under AS
         assert n <= 4u32
     }
 }
+
+priv const M10_CUSTOM_TEX_WGSL: str = "struct Params {\n  tint: vec3f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let c = sample_tex(uv);\n  return vec4f(clamp(c.rgb * params.tint + vec3f(k), vec3f(0.0), vec3f(1.0)), c.a);\n}\n"
+
+priv fn render_postfx_scene(pass: jonlib.PostFxPass, time: f32) needs { jonlib.Draw } {
+    let rt = jonlib.load_render_texture(64u32, 48u32)
+    jonlib.begin_texture_mode(rt)
+    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
+    jonlib.draw_rectangle(8, 8, 24, 24, jonlib.Rgba.rgb(240u8, 120u8, 60u8))
+    jonlib.draw_rectangle(30, 14, 26, 26, jonlib.Rgba.rgb(80u8, 220u8, 255u8))
+    jonlib.draw_rectangle(22, 20, 14, 14, jonlib.WHITE)
+    jonlib.end_texture_mode()
+    jonlib.clear_background(jonlib.BLACK)
+    jonlib.draw_postfx(pass, jonlib.render_texture_color(rt), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), time)
+    assert jonlib.unload_render_texture(rt)
+}
+
+@target(os: "macos")
+test "M10 PostFX presets and custom sample_tex WGSL shader match Headless.Software on Metal" {
+    let passes: [jonlib.PostFxPass; 6] = [
+        jonlib.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32),
+        jonlib.PostFxPass.crt(0.35f32, 0.12f32, 0.35f32),
+        jonlib.PostFxPass.chromatic_aberration(2.0f32),
+        jonlib.PostFxPass.vignette_grade(1.1f32, 1.15f32, 1.05f32, 0.4f32, jonlib.WHITE),
+        jonlib.PostFxPass.water_ripple(2.0f32, 12.0f32, 1.5f32),
+        jonlib.PostFxPass.edge_detect(1.6f32, jonlib.SKYBLUE),
+    ]
+    for i in 0..6u64 {
+        let p = passes[i]
+        let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
+            render_postfx_scene(p, 0.5f32)
+            jonlib.Headless.snapshot_image()
+        }
+        let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
+            render_postfx_scene(p, 0.5f32)
+            jonlib_mac.Offscreen.snapshot_image()
+        }
+        let rep = image.diff(sw, mtl, image.DiffOptions.within(3u8))?
+        assert rep.mismatched <= 16u64
+    }
+
+    // Custom user sample_tex(uv) WGSL shader multiplying texture by tint on Metal.
+    let mtl_custom = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 24u32) } {
+        let tex = jonlib.load_texture_from_image(jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(200u8, 100u8, 50u8)))
+        let sh = jonlib.load_shader_wgsl("m10_custom_tex", M10_CUSTOM_TEX_WGSL)?
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.5f32, 1.0f32, 0.0f32))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, tex, jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 24.0f32), 0.0f32, 0.0f32)
+        assert jonlib.unload_shader(sh)
+        assert jonlib.unload_texture(tex)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let px = jonlib.image_get_pixel(mtl_custom, 16u32, 12u32)
+    assert px.r >= 98u8 && px.r <= 102u8
+    assert px.g >= 98u8 && px.g <= 102u8
+    assert px.b <= 2u8
+}

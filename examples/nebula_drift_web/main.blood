@@ -1,0 +1,221 @@
+namespace nebula_drift_web
+
+/// Caller-allocated flat simulation + audio state for freestanding zero-import Wasm32.
+@repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct WebNebulaState {
+    pub ship_x: f32
+    pub ship_y: f32
+    pub ship_vx: f32
+    pub ship_vy: f32
+    pub ship_roll: f32
+    pub speed: f32
+    pub score: u32
+    pub combo: u32
+    pub shield: f32
+    pub time: f32
+    pub rng_lo: u32
+    pub rng_hi: u32
+    pub game_over: u32
+    pub cam_mode: u32
+    pub dsp_preset: u32
+    pub audio_phase: u32
+    pub ring_x: [f32; 5]
+    pub ring_y: [f32; 5]
+    pub ring_z: [f32; 5]
+    pub ring_spin: [f32; 5]
+    pub orb_x: [f32; 5]
+    pub orb_y: [f32; 5]
+    pub orb_z: [f32; 5]
+    pub lp_l: f32
+    pub lp_r: f32
+    pub pad0: u32
+}
+
+priv fn pack_state(g: nebula_core.NebulaState, audio_phase: u32, lp_l: f32, lp_r: f32) -> WebNebulaState {
+    let rx: [f32; 5] = [0.0f32; 5]
+    let ry: [f32; 5] = [0.0f32; 5]
+    let rz: [f32; 5] = [0.0f32; 5]
+    let rs: [f32; 5] = [0.0f32; 5]
+    let ox: [f32; 5] = [0.0f32; 5]
+    let oy: [f32; 5] = [0.0f32; 5]
+    let oz: [f32; 5] = [0.0f32; 5]
+    for i in 0..5u64 {
+        rx[i] = g.rings[i].x
+        ry[i] = g.rings[i].y
+        rz[i] = g.rings[i].z
+        rs[i] = g.rings[i].spin
+        ox[i] = g.hazards[i].x
+        oy[i] = g.hazards[i].y
+        oz[i] = g.hazards[i].z
+    }
+    let cm: u32 = match g.cam_mode { .Chase => 0u32, .Orbital => 1u32, .Cockpit => 2u32 }
+    let dm: u32 = match g.dsp_preset { .Off => 0u32, .LowPass => 1u32, .Delay => 2u32 }
+    WebNebulaState {
+        ship_x: g.ship_x,
+        ship_y: g.ship_y,
+        ship_vx: g.ship_vx,
+        ship_vy: g.ship_vy,
+        ship_roll: g.ship_roll,
+        speed: g.speed,
+        score: g.score,
+        combo: g.combo,
+        shield: g.shield,
+        time: g.time,
+        rng_lo: (g.rng & 0xFFFFFFFFu64).to_u32(),
+        rng_hi: (g.rng >> 32u64).to_u32(),
+        game_over: if g.game_over { 1u32 } else { 0u32 },
+        cam_mode: cm,
+        dsp_preset: dm,
+        audio_phase,
+        ring_x: rx,
+        ring_y: ry,
+        ring_z: rz,
+        ring_spin: rs,
+        orb_x: ox,
+        orb_y: oy,
+        orb_z: oz,
+        lp_l,
+        lp_r,
+        pad0: 0u32,
+    }
+}
+
+priv fn unpack_state(s: WebNebulaState) -> nebula_core.NebulaState {
+    let g = nebula_core.NebulaState.new(42u64)
+    g.ship_x = s.ship_x
+    g.ship_y = s.ship_y
+    g.ship_vx = s.ship_vx
+    g.ship_vy = s.ship_vy
+    g.ship_roll = s.ship_roll
+    g.speed = s.speed
+    g.score = s.score
+    g.combo = s.combo
+    g.shield = s.shield
+    g.time = s.time
+    g.rng = s.rng_lo.to_u64() | (s.rng_hi.to_u64() << 32u64)
+    g.game_over = s.game_over != 0u32
+    g.cam_mode = match s.cam_mode { 1u32 => .Orbital, 2u32 => .Cockpit, _ => .Chase }
+    g.dsp_preset = match s.dsp_preset { 1u32 => .LowPass, 2u32 => .Delay, _ => .Off }
+    for i in 0..5u64 {
+        g.rings[i].x = s.ring_x[i]
+        g.rings[i].y = s.ring_y[i]
+        g.rings[i].z = s.ring_z[i]
+        g.rings[i].spin = s.ring_spin[i]
+        g.hazards[i].x = s.orb_x[i]
+        g.hazards[i].y = s.orb_y[i]
+        g.hazards[i].z = s.orb_z[i]
+    }
+    g
+}
+
+// Key mask bits: 0=A/Left, 1=D/Right, 2=W/Up, 3=S/Down, 4=Space/Boost, 5=C/Cam, 6=F/DSP, 7=R/Reset.
+@export("nebula_web_state_bytes")
+pub fn nebula_web_state_bytes() -> u32 {
+    216u32
+}
+
+@export("nebula_web_init")
+pub fn nebula_web_init(seed: u32, mut out_state: WebNebulaState) {
+    let g = nebula_core.NebulaState.new(if seed == 0u32 { 42u64 } else { seed.to_u64() })
+    out_state = pack_state(g, 0u32, 0.0f32, 0.0f32)
+}
+
+@export("nebula_web_frame")
+pub fn nebula_web_frame(
+    mut state: WebNebulaState,
+    input: jonlib_web.WebInputPacket,
+    dt: f32,
+    w: u32,
+    h: u32,
+    mut out_v3: [jonlib_web.WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [jonlib_web.WebDraw3DItem],
+    mut out_u3: [jonlib_web.WebUniforms3D],
+    mut out_v2: [jonlib_web.WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [jonlib_web.WebDraw2DItem],
+    mut out_tex_desc: [jonlib_web.WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: jonlib_web.WebSceneHeader,
+) -> u32 {
+    if w == 0u32 || h == 0u32 { return 0u32 }
+    let g = unpack_state(state)
+    let sx: f32 = input.gp_axes_x
+    let sy: f32 = -input.gp_axes_y
+    if (input.key_mask & 1u32) != 0u32 { sx = sx - 1.0f32 }
+    if (input.key_mask & 2u32) != 0u32 { sx = sx + 1.0f32 }
+    if (input.key_mask & 4u32) != 0u32 { sy = sy + 1.0f32 }
+    if (input.key_mask & 8u32) != 0u32 { sy = sy - 1.0f32 }
+    let boost = (input.key_mask & 16u32) != 0u32 || (input.gp_buttons & 1u32) != 0u32
+    if (input.key_pressed_mask & 32u32) != 0u32 { g.cycle_camera() }
+    if (input.key_pressed_mask & 64u32) != 0u32 { g.cycle_dsp() }
+    if (input.key_pressed_mask & 128u32) != 0u32 && g.game_over {
+        g = nebula_core.NebulaState.new(42u64 + state.audio_phase.to_u64())
+    }
+    let _ = g.step_pure(sx, sy, boost, dt)
+    state = pack_state(g, state.audio_phase, state.lp_l, state.lp_r)
+
+    let ok = provide { jonlib_web.GpuCanvas(w, h) } {
+        let assets = nebula_core.NebulaAssets.create()
+        nebula_core.render_nebula_frame(g, assets, w, h)
+        assets.destroy()
+        jonlib_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+    }
+    if ok != 0u32 {
+        out_hdr.score = g.score
+        out_hdr.shield_pct = std.f32.clamp(g.shield, 0.0f32, 100.0f32).to_u32()
+        out_hdr.cam_mode = state.cam_mode
+        out_hdr.dsp_preset = state.dsp_preset
+    }
+    ok
+}
+
+/// Mixes continuous stereo `f32` synthwave loop with live `LowPass`/`Delay` DSP preset from `state`.
+@export("nebula_web_mix_audio")
+pub fn nebula_web_mix_audio(
+    mut state: WebNebulaState,
+    sample_rate: u32,
+    mut out_pcm: [f32],
+) -> u32 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let frames = out_pcm.len() / 2u64
+    if frames == 0u64 { return 0u32 }
+    let phase = state.audio_phase
+    let lp_l = state.lp_l
+    let lp_r = state.lp_r
+    let dsp = state.dsp_preset
+    let alpha = std.f32.clamp(6.2831853f32 * 1100.0f32 / sr.to_f32(), 0.02f32, 0.95f32)
+    for fi in 0..frames {
+        let p = phase
+        phase = phase + 1u32
+        let t = (p % sr).to_f32() / sr.to_f32()
+        let bar = (p / (sr / 4u32)) % 4u32
+        let f_bass = match bar { 1u32 => 130.81f32, 2u32 => 146.83f32, 3u32 => 98.0f32, _ => 110.0f32 }
+        let l0 = 0.14f32 * std.f32.sin(6.2831853f32 * f_bass * t) + 0.07f32 * std.f32.sin(6.2831853f32 * (f_bass * 3.0f32) * t)
+        let r0 = 0.14f32 * std.f32.sin(6.2831853f32 * f_bass * t) + 0.07f32 * std.f32.sin(6.2831853f32 * (f_bass * 4.0f32) * t)
+        let sl = l0
+        let sr_v = r0
+        if dsp == 1u32 {
+            lp_l = lp_l + alpha * (sl - lp_l)
+            lp_r = lp_r + alpha * (sr_v - lp_r)
+            sl = lp_l
+            sr_v = lp_r
+        } else if dsp == 2u32 {
+            let echo = 0.35f32 * std.f32.sin(6.2831853f32 * f_bass * (t - 0.09f32))
+            sl = sl * 0.78f32 + echo * 0.22f32
+            sr_v = sr_v * 0.78f32 + echo * 0.22f32
+        }
+        out_pcm[fi * 2u64] = sl
+        out_pcm[fi * 2u64 + 1u64] = sr_v
+    }
+    state.audio_phase = phase
+    state.lp_l = lp_l
+    state.lp_r = lp_r
+    frames.to_u32()
+}
+
+pub fn root() {}

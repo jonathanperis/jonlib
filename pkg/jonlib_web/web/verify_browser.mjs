@@ -1,226 +1,213 @@
-// Zero-dependency headless Chrome verifier for pkg/jonlib_web (WebGPU, WebGL2, Canvas2D).
-// Usage: node pkg/jonlib_web/web/verify_browser.mjs <path-to-jonlib_web.wasm> [out-dir]
-import { spawn } from "node:child_process";
+// Zero-dependency Node v26 CDP browser verifier for jonlib_web & nebula_drift_web in headless Chrome.
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import { spawn } from "node:child_process";
 
-const wasmPath = process.argv[2];
-const outDir = process.argv[3] || "/tmp";
-if (!wasmPath || !fs.existsSync(wasmPath)) {
-  console.error("usage: node verify_browser.mjs <jonlib_web.wasm> [out-dir]");
+const args = process.argv.slice(2);
+if (args.length < 1) {
+  console.error("usage: node verify_browser.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>] [out-dir]");
   process.exit(2);
 }
 
+const wasmPath = path.resolve(args[0]);
+let nebulaPath = null;
+let outDir = "/tmp";
+for (let i = 1; i < args.length; i++) {
+  if (args[i] === "--nebula" && args[i + 1]) nebulaPath = path.resolve(args[++i]);
+  else outDir = path.resolve(args[i]);
+}
+
+const webDir = path.dirname(new URL(import.meta.url).pathname);
 const chromeCandidates = [
-  process.env.CHROME_BIN,
+  process.env.CHROME_PATH,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome",
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
 ].filter(Boolean);
-const chromeBin = chromeCandidates.find((p) => fs.existsSync(p));
-if (!chromeBin) {
-  console.error("Chrome/Chromium binary not found; set CHROME_BIN");
-  process.exit(2);
+const chromePath = chromeCandidates.find((p) => fs.existsSync(p));
+if (!chromePath) {
+  console.error("Chrome/Chromium binary not found");
+  process.exit(1);
 }
 
-const webDir = path.dirname(new URL(import.meta.url).pathname);
-const mime = {
-  ".html": "text/html; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".png": "image/png",
-};
-
+const mime = { ".html": "text/html", ".mjs": "text/javascript", ".wasm": "application/wasm", ".js": "text/javascript" };
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
   if (urlPath === "/favicon.ico") { res.writeHead(204); res.end(); return; }
-  const filePath = urlPath === "/jonlib_web.wasm"
-    ? wasmPath
-    : path.join(webDir, urlPath === "/" ? "index.html" : urlPath);
-  if (!fs.existsSync(filePath)) {
-    res.writeHead(404);
-    res.end("not found");
-    return;
-  }
-  const ext = path.extname(filePath);
-  res.writeHead(200, { "Content-Type": mime[ext] || "application/octet-stream" });
+  let filePath = null;
+  if (urlPath === "/jonlib_web.wasm") filePath = wasmPath;
+  else if (urlPath === "/nebula_drift_web.wasm" && nebulaPath) filePath = nebulaPath;
+  else filePath = path.join(webDir, urlPath === "/" ? "index.html" : urlPath.slice(1));
+  if (!filePath || !fs.existsSync(filePath)) { res.writeHead(404); res.end("not found"); return; }
+  res.writeHead(200, { "content-type": mime[path.extname(filePath)] || "application/octet-stream" });
   fs.createReadStream(filePath).pipe(res);
 });
-
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
-function pngColorStats(pngBuf) {
-  // Minimal PNG IDAT decoder for 8-bit RGB/RGBA non-interlaced screenshots.
-  let off = 8, w = 0, h = 0, ct = 6;
-  const idats = [];
+function countCenterColorBuckets(pngBuf) {
+  let off = 8, w = 0, h = 0, idat = [];
   while (off + 8 <= pngBuf.length) {
     const len = pngBuf.readUInt32BE(off);
     const type = pngBuf.toString("ascii", off + 4, off + 8);
-    const data = pngBuf.subarray(off + 8, off + 8 + len);
-    if (type === "IHDR") { w = data.readUInt32BE(0); h = data.readUInt32BE(4); ct = data[9]; }
-    else if (type === "IDAT") idats.push(data);
+    if (type === "IHDR") { w = pngBuf.readUInt32BE(off + 8); h = pngBuf.readUInt32BE(off + 12); }
+    else if (type === "IDAT") idat.push(pngBuf.subarray(off + 8, off + 8 + len));
     else if (type === "IEND") break;
     off += 12 + len;
   }
-  const raw = zlib.inflateSync(Buffer.concat(idats));
-  const bpp = ct === 6 ? 4 : 3;
-  const stride = w * bpp;
-  const colors = new Set();
-  const prev = new Uint8Array(stride);
-  const cur = new Uint8Array(stride);
-  let pos = 0;
-  for (let y = 0; y < h; y++) {
-    const filt = raw[pos++];
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? cur[x - bpp] : 0;
-      const b = prev[x];
-      const c = x >= bpp ? prev[x - bpp] : 0;
-      const v = raw[pos++];
-      if (filt === 0) cur[x] = v;
-      else if (filt === 1) cur[x] = (v + a) & 255;
-      else if (filt === 2) cur[x] = (v + b) & 255;
-      else if (filt === 3) cur[x] = (v + ((a + b) >> 1)) & 255;
-      else {
-        const p = a + b - c;
-        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-        cur[x] = (v + pr) & 255;
-      }
-    }
-    prev.set(cur);
-    if (y >= 80 && y < h - 120 && (y & 3) === 0) {
-      for (let x = 140; x < w - 140; x += 4) {
-        const i = x * bpp;
-        const key = ((cur[i] >> 2) << 12) | ((cur[i + 1] >> 2) << 6) | (cur[i + 2] >> 2);
-        colors.add(key);
-      }
-    }
-  }
-  return { w, h, centerColorBuckets: colors.size };
-}
-
-class Cdp {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.onEvent = null;
-    this.ws.onmessage = (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      } else if (msg.method && this.onEvent) {
-        this.onEvent(msg.method, msg.params);
-      }
-    };
-  }
-  async ready() {
-    if (this.ws.readyState === WebSocket.OPEN) return;
-    await new Promise((resolve, reject) => {
-      this.ws.onopen = resolve;
-      this.ws.onerror = reject;
-    });
-  }
-  send(method, params = {}, sessionId = undefined) {
-    const id = this.nextId++;
-    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify(payload));
-    });
-  }
-  close() { this.ws.close(); }
-}
-
-const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), "jonlib-chrome-"));
-const chromeArgs = [
-  "--headless=new",
-  "--window-size=800,640",
-  "--enable-unsafe-webgpu",
-  "--ignore-gpu-blocklist",
-  "--no-sandbox",
-  "--disable-dev-shm-usage",
-  "--remote-debugging-port=0",
-  `--user-data-dir=${tmpProf}`,
-  ...(process.platform === "darwin" ? ["--use-angle=metal"] : []),
-  "about:blank",
-];
-const proc = spawn(chromeBin, chromeArgs, { stdio: ["ignore", "pipe", "pipe"] });
-let wsUrl = "";
-try {
-  wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Chrome DevTools URL timeout")), 15000);
-    let buf = "";
-    proc.stderr.on("data", (d) => {
-      buf += String(d);
-      const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
-    });
-    proc.once("exit", (code) => { clearTimeout(timer); reject(new Error(`Chrome exited ${code}: ${buf}`)); });
-  });
-
-  const cdp = new Cdp(wsUrl);
-  cdp.onEvent = (method, params) => {
-    if (method === "Runtime.consoleAPICalled" && (params.type === "error" || params.type === "warning")) {
-      console.error(`[browser ${params.type}]`, params.args.map((a) => a.value ?? a.description).join(" "));
-    } else if (method === "Runtime.exceptionThrown") {
-      console.error("[browser exception]", params.exceptionDetails.text);
-    } else if (method === "Log.entryAdded") {
-      console.error(`[browser log ${params.entry.level}]`, params.entry.text);
-    }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const bpp = 4, stride = w * bpp, recon = Buffer.alloc(w * h * bpp);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+    return (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
   };
-  await cdp.ready();
-  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  await cdp.send("Page.enable", {}, sessionId);
-  await cdp.send("Runtime.enable", {}, sessionId);
-  await cdp.send("Log.enable", {}, sessionId);
-
-  const modes = ["webgpu", "webgl2", "canvas2d"];
-  const results = [];
-  for (const mode of modes) {
-    const url = `http://127.0.0.1:${port}/index.html?backend=${mode}`;
-    await cdp.send("Page.navigate", { url }, sessionId);
-    let status = null;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      await new Promise((r) => setTimeout(r, 100));
-      const ev = await cdp.send("Runtime.evaluate", {
-        expression: "window.__jonlibStatus || null",
-        returnByValue: true,
-      }, sessionId);
-      status = ev.result && ev.result.value;
-      if (status && (status.error || status.frames >= 4)) break;
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)], row = y * stride, prev = (y - 1) * stride;
+    for (let x = 0; x < stride; x++) {
+      const s = raw[y * (stride + 1) + 1 + x];
+      const a = x >= bpp ? recon[row + x - bpp] : 0;
+      const b = y > 0 ? recon[prev + x] : 0;
+      const c = (x >= bpp && y > 0) ? recon[prev + x - bpp] : 0;
+      recon[row + x] = (f === 0 ? s : f === 1 ? s + a : f === 2 ? s + b : f === 3 ? s + ((a + b) >> 1) : s + paeth(a, b, c)) & 255;
     }
-    if (!status) throw new Error(`${mode}: no __jonlibStatus`);
-    if (status.error) {
-      results.push({ mode, ok: false, error: status.error });
-      console.error(`FAIL ${mode}: ${status.error}`);
-      continue;
-    }
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png" }, sessionId);
-    const pngBuf = Buffer.from(shot.data, "base64");
-    const pngFile = path.join(outDir, `jonlib-web-${mode}.png`);
-    fs.writeFileSync(pngFile, pngBuf);
-    const stats = pngColorStats(pngBuf);
-    const minBuckets = mode === "canvas2d" ? 3 : 20;
-    const ok = status.ready && status.backend === mode && stats.centerColorBuckets >= minBuckets;
-    results.push({ mode, ok, actual: status.backend, frames: status.frames, png: pngFile, ...stats });
-    console.log(`${ok ? "OK" : "FAIL"} ${mode}: actual=${status.backend} frames=${status.frames} size=${stats.w}x${stats.h} centerColorBuckets=${stats.centerColorBuckets} png=${pngFile}`);
   }
+  const buckets = new Set();
+  for (let y = Math.floor(h * 0.25); y < Math.floor(h * 0.75); y += 2) {
+    for (let x = Math.floor(w * 0.25); x < Math.floor(w * 0.75); x += 2) {
+      const i = y * stride + x * bpp;
+      buckets.add(`${recon[i] >> 4},${recon[i + 1] >> 4},${recon[i + 2] >> 4}`);
+    }
+  }
+  return { w, h, buckets: buckets.size };
+}
+
+async function waitForPort(url) {
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch(url); if (r.ok) return await r.json(); } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("Chrome DevTools endpoint timeout");
+}
+
+function makeCdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let seq = 0;
+  const pending = new Map();
+  const issues = [];
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    } else if (msg.method === "Runtime.exceptionThrown") {
+      issues.push(`exception: ${msg.params.exceptionDetails.text}`);
+    } else if (msg.method === "Runtime.consoleAPICalled" && (msg.params.type === "error" || msg.params.type === "warning")) {
+      issues.push(`console.${msg.params.type}: ${msg.params.args.map((a) => a.value ?? a.description).join(" ")}`);
+    } else if (msg.method === "Log.entryAdded" && (msg.params.entry.level === "error" || msg.params.entry.level === "warning")) {
+      issues.push(`log.${msg.params.entry.level}: ${msg.params.entry.text}`);
+    }
+  });
+  const open = new Promise((res, rej) => { ws.addEventListener("open", res); ws.addEventListener("error", rej); });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  return { open, send, issues, close: () => ws.close() };
+}
+
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jonlib-chrome-"));
+const chrome = spawn(chromePath, [
+  "--headless=new",
+  "--no-sandbox",
+  "--disable-gpu-sandbox",
+  "--enable-unsafe-webgpu",
+  "--use-angle=metal",
+  "--ignore-gpu-blocklist",
+  "--remote-debugging-port=0",
+  `--user-data-dir=${userDataDir}`,
+  "about:blank",
+], { stdio: ["ignore", "pipe", "pipe"] });
+
+let dbgPort = 0;
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error("timed out reading Chrome debug port")), 10000);
+  const onData = (buf) => {
+    const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(String(buf));
+    if (m) { dbgPort = Number(m[1]); clearTimeout(timer); resolve(); }
+  };
+  chrome.stderr.on("data", onData);
+  chrome.stdout.on("data", onData);
+});
+
+async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) {
+  const targets = await waitForPort(`http://127.0.0.1:${dbgPort}/json/list`);
+  const page = targets.find((t) => t.type === "page");
+  const cdp = makeCdp(page.webSocketDebuggerUrl);
+  await cdp.open;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?${query}` });
+
+  let st = null;
+  for (let i = 0; i < 60; i++) {
+    const r = await cdp.send("Runtime.evaluate", { expression: "window.__jonlibStatus", returnByValue: true });
+    st = r.result.value;
+    if (st && st.error) throw new Error(`${label}: ${st.error}`);
+    if (st && st.ready && st.frames >= 4) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (!st || !st.ready) throw new Error(`${label}: timed out waiting for ready status`);
+  if (sendKeys) {
+    const beforeCam = st.camMode;
+    const beforeDsp = st.dspPreset;
+    for (const code of ["KeyD", "KeyC", "KeyF"]) {
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", code, key: code.slice(3).toLowerCase(), windowsVirtualKeyCode: code.charCodeAt(3) });
+      await new Promise((r) => setTimeout(r, 80));
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", code, key: code.slice(3).toLowerCase(), windowsVirtualKeyCode: code.charCodeAt(3) });
+    }
+    const targetFrames = st.frames + 3;
+    for (let i = 0; i < 40; i++) {
+      const r = await cdp.send("Runtime.evaluate", { expression: "window.__jonlibStatus", returnByValue: true });
+      st = r.result.value;
+      if (st.frames >= targetFrames) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (st.camMode === beforeCam || st.dspPreset === beforeDsp) {
+      throw new Error(`${label}: CDP key input did not advance cam/dsp (${beforeCam}->${st.camMode}, ${beforeDsp}->${st.dspPreset})`);
+    }
+  }
+  const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+  const pngBuf = Buffer.from(shot.data, "base64");
+  const outPng = path.join(outDir, outName);
+  fs.writeFileSync(outPng, pngBuf);
+  const stats = countCenterColorBuckets(pngBuf);
+  const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
   cdp.close();
-  const failed = results.filter((r) => !r.ok);
-  if (failed.length > 0) process.exitCode = 1;
+  if (filteredIssues.length > 0) throw new Error(`${label}: browser issues: ${filteredIssues.join(" | ")}`);
+  if (stats.buckets < minBuckets) throw new Error(`${label}: center canvas looks flat (${stats.buckets} color buckets)`);
+  console.log(`OK ${label}: actual=${st.backend} frames=${st.frames} cam=${st.camMode} dsp=${st.dspPreset} size=${stats.w}x${stats.h} centerColorBuckets=${stats.buckets} png=${outPng}`);
+}
+
+try {
+  await runCase("webgpu", "mode=demo&backend=webgpu", "jonlib-web-webgpu.png", false, 40);
+  await runCase("webgl2", "mode=demo&backend=webgl2", "jonlib-web-webgl2.png", false, 40);
+  await runCase("canvas2d", "mode=demo&backend=canvas2d", "jonlib-web-canvas2d.png", false, 4);
+  if (nebulaPath) {
+    await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
+    await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);
+  }
 } finally {
-  proc.kill("SIGKILL");
+  chrome.kill("SIGKILL");
   server.close();
-  fs.rmSync(tmpProf, { recursive: true, force: true });
+  fs.rmSync(userDataDir, { recursive: true, force: true });
 }

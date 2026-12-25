@@ -167,6 +167,22 @@ extern service MacSys {
         time_sec: f32,
         seed: f32,
     ) -> i32 = "jonlib_mac_shader_draw"
+    fn shader_draw_tex(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+        time_sec: f32,
+        seed: f32,
+    ) -> i32 = "jonlib_mac_shader_draw_tex"
     fn set_blend_mode(handle: u64, mode: u32) = "jonlib_mac_set_blend_mode"
     fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "jonlib_mac_set_scissor"
     fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_mac_clear_active"

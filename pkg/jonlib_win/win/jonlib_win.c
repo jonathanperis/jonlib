@@ -1381,10 +1381,12 @@ int32_t jonlib_win_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) 
     return 1;
 }
 
-int32_t jonlib_win_shader_draw(
+int32_t jonlib_win_shader_draw_tex(
     uint64_t handle,
     uint32_t slot,
     uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,
@@ -1436,6 +1438,16 @@ int32_t jonlib_win_shader_draw(
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sh_frame, 0u, NULL, frame_bytes, 0u, 0u);
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sh_params, 0u, NULL, params_buf, 0u, 0u);
 
+    ID3D11ShaderResourceView *src_srv = c->white_srv;
+    ID3D11SamplerState *src_samp = c->samplers[0];
+    if (tex_gen != 0u && tex_slot < c->tex_len) {
+        JonlibWinTexSlot *ts = &c->tex[tex_slot];
+        if (ts->alive && ts->gen == tex_gen && ts->srv != NULL) {
+            src_srv = ts->srv;
+            uint32_t sidx = (uint32_t)(ts->filter & 1u) * 2u + (uint32_t)(ts->wrap & 1u);
+            src_samp = c->samplers[sidx];
+        }
+    }
     ID3D11ShaderResourceView *null_srv = NULL;
     ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
@@ -1455,8 +1467,31 @@ int32_t jonlib_win_shader_draw(
     ID3D11DeviceContext_PSSetShader(c->ic, ss->ps, NULL, 0u);
     ID3D11Buffer *cbs[2] = { c->cb_sh_frame, c->cb_sh_params };
     ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 2u, cbs);
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &src_srv);
+    ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 1u, &src_samp);
     ID3D11DeviceContext_Draw(c->ic, 3u, 0u);
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
     return 1;
+}
+
+int32_t jonlib_win_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+    return jonlib_win_shader_draw_tex(
+        handle, slot, gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h
+    );
 }
 
 uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
@@ -1603,6 +1638,7 @@ int32_t jonlib_win_offscreen_readback(uint64_t h, uint8_t *o, size_t l) { (void)
 uint64_t jonlib_win_shader_create(uint64_t h, const uint8_t *s, size_t l) { (void)h; (void)s; (void)l; return 0u; }
 int32_t jonlib_win_shader_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_shader_draw(uint64_t h, uint32_t s, uint32_t g, const uint8_t *f, size_t fl, const uint8_t *p, size_t pl, int32_t hd, float x, float y, float w, float ht) { (void)h; (void)s; (void)g; (void)f; (void)fl; (void)p; (void)pl; (void)hd; (void)x; (void)y; (void)w; (void)ht; return 0; }
+int32_t jonlib_win_shader_draw_tex(uint64_t h, uint32_t s, uint32_t g, uint32_t ts, uint32_t tg, const uint8_t *f, size_t fl, const uint8_t *p, size_t pl, int32_t hd, float x, float y, float w, float ht) { (void)h; (void)s; (void)g; (void)ts; (void)tg; (void)f; (void)fl; (void)p; (void)pl; (void)hd; (void)x; (void)y; (void)w; (void)ht; return 0; }
 int32_t jonlib_win_begin_frame(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
 int32_t jonlib_win_submit_batch(uint64_t h, const JonlibWinVertex2D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; return 0; }
 int32_t jonlib_win_submit_batch_3d(uint64_t h, const JonlibWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc, const JonlibWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)u; return 0; }

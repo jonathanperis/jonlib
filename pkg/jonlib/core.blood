@@ -1026,6 +1026,8 @@ pub service Draw {
     fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool
     fn draw_shader(id: ShaderId, time: f32, seed: f32)
     fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32)
+    fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32)
+    fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32)
 }
 
 pub fn screen_width() -> u32 needs { Draw } { Draw.width() }
@@ -1058,5 +1060,7 @@ pub fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool needs { Dr
 pub fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool needs { Draw } { Draw.set_shader_color(id, name, c) }
 pub fn draw_shader(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
 pub fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_quad(id, dst, time, seed) }
+pub fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_texture(id, tex, dst, time, seed) }
+pub fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx(pass, tex, dst, time) }
 pub fn begin_shader_mode(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
 pub fn end_shader_mode() needs { Draw } { Draw.flush() }

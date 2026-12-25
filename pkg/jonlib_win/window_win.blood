@@ -11,6 +11,7 @@ pub struct WinContext {
     pub batch3d: jonlib.Batcher3D
     pub target_stack: Vec<jonlib.RenderTextureId>
     pub shaders: jonlib.ShaderSlotMap
+    pub postfx_cache: [jonlib.ShaderId; 7]
     pub v2_scratch: Vec<WinVertex2D>
     pub v3_scratch: Vec<WinVertex3D>
     pub cmd_scratch: Vec<WinDrawCmd>
@@ -42,6 +43,7 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         batch3d: jonlib.Batcher3D.new(),
         target_stack: Vec.with_capacity(4u64),
         shaders: jonlib.ShaderSlotMap.new(),
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
         v2_scratch,
         v3_scratch,
         cmd_scratch,
@@ -413,6 +415,47 @@ pub fn WinContext.draw_shader_impl(
     }
 }
 
+pub fn WinContext.draw_shader_texture_impl(
+    mut ctx: WinContext,
+    id: jonlib.ShaderId,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+    seed: f32,
+) needs { WinSys } {
+    if !ctx.d3d_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let sz = ctx.active_size()
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    let _ = WinSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h)
+}
+
+pub fn WinContext.draw_postfx_impl(
+    mut ctx: WinContext,
+    pass: jonlib.PostFxPass,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+) needs { WinSys } {
+    if !ctx.d3d_active || ctx.handle == 0u64 { return }
+    let idx = pass.kind.code().to_u64()
+    if idx >= jonlib.POSTFX_KIND_COUNT { return }
+    let sid = ctx.postfx_cache[idx]
+    if sid.is_none() || !ctx.shaders.is_valid(sid) {
+        let src = jonlib.postfx_wgsl_source(pass.kind)
+        sid = try {
+            ctx.load_shader_wgsl("postfx_$idx", src)?
+        } catch {
+            jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        }
+        ctx.postfx_cache[idx] = sid
+    }
+    if sid.is_none() { return }
+    let _ = jonlib.bind_postfx_params(mut ctx.shaders, sid, pass)
+    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
+}
+
 pub fn WinContext.snapshot_image(mut ctx: WinContext) -> image.Image needs { WinSys } {
     ctx.flush()
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
@@ -633,6 +676,12 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
     }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
     fn snapshot_image() -> image.Image { Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() } }
     fn checksum() -> u64 {
         let img = Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
@@ -786,6 +835,12 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
     fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
     }
     fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
     fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }

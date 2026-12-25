@@ -1744,10 +1744,12 @@ int32_t jonlib_mac_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) 
     }
 }
 
-int32_t jonlib_mac_shader_draw(
+int32_t jonlib_mac_shader_draw_tex(
     uint64_t handle,
     uint32_t slot,
     uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,
@@ -1802,18 +1804,48 @@ int32_t jonlib_mac_shader_draw(
         );
         if (drawOk) {
             uint8_t dummyParams[16] = {0};
+            id<MTLSamplerState> srcSamp = nil;
+            id<MTLTexture> srcTex = lookup_texture_and_sampler(ctx, tex_slot, tex_gen, &srcSamp);
+            if (srcTex == target) {
+                srcTex = ctx->whiteTex;
+                srcSamp = ctx->samplers[0];
+            }
             [enc setFragmentBytes:frame_bytes length:32u atIndex:0];
             if (params_bytes != NULL && params_len >= 16u) {
                 [enc setFragmentBytes:params_bytes length:params_len atIndex:1];
             } else {
                 [enc setFragmentBytes:dummyParams length:16u atIndex:1];
             }
+            [enc setFragmentTexture:srcTex atIndex:0];
+            [enc setFragmentSamplerState:srcSamp atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
         [enc endEncoding];
         mark_active_cleared(ctx);
         return 1;
     }
+}
+
+int32_t jonlib_mac_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+) {
+    return jonlib_mac_shader_draw_tex(
+        handle, slot, gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h, time_sec, seed
+    );
 }
 
 void jonlib_mac_set_blend_mode(uint64_t handle, uint32_t mode) {

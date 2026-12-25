@@ -17,6 +17,7 @@ priv struct ShaderSlot {
     msl_source: str
     glsl_source: str
     hlsl_source: str
+    uses_texture: bool
     backend_slot: u32
     backend_gen: u32
 }
@@ -42,25 +43,34 @@ priv fn next_shader_gen(gen: u32) -> u32 {
     if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
 }
 
-/// Parses and validates a WGSL fragment shader, eagerly emitting MSL 3.x so backend errors surface upfront.
+/// Parses and validates a WGSL fragment shader, eagerly emitting MSL 3.x, GLSL 450, and HLSL 5.0.
+/// Supports `sample_tex(uv: vec2f) -> vec4f` for textured post-FX passes across GPU backends.
 pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> ShaderId fails { ShaderError } {
-    let sh = try { shader.load_source(id, source)? } catch {
+    let uses_texture = source.contains("sample_tex(")
+    let effective_src = if uses_texture {
+        "fn sample_tex(uv: vec2f) -> vec4f { return vec4f(clamp(uv.x, 0.0, 1.0), 0.0009765625, 0.0, 1.0); }\n${source}"
+    } else {
+        source.clone()
+    }
+    let sh = try { shader.load_source(id, effective_src)? } catch {
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
-    let msl = try { sh.msl()? } catch {
+    let raw_msl = try { sh.msl()? } catch {
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     // Derive the public Schema + default param values directly because `Shader.schema` is sealed in v0.0.22.
-    let head = shader.line_count(shader.WGSL_HOST) + shader.line_count(shader.WGSL_PRELUDE)
-    let prog = try { shader.parse(shader.assemble(source))? } catch {
+    let extra_head: u64 = if uses_texture { 1u64 } else { 0u64 }
+    let head = shader.line_count(shader.WGSL_HOST) + shader.line_count(shader.WGSL_PRELUDE) + extra_head
+    let prog = try { shader.parse(shader.assemble(effective_src))? } catch {
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     let schema = try { shader.derive_schema(source, prog, head)? } catch {
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     let vals = shader.default_values(schema)
-    let glsl = transpile_msl_to_glsl450(msl)
-    let hlsl = transpile_msl_to_hlsl50(msl)
+    let msl = if uses_texture { rewrite_msl_with_texture(raw_msl) } else { raw_msl.clone() }
+    let glsl = transpile_msl_to_glsl450(raw_msl)
+    let hlsl = transpile_msl_to_hlsl50(raw_msl)
     if m.free_list.len() > 0u64 {
         let idx = m.free_list.try_pop() ?? 0u32
         let slot_i = idx.to_u64()
@@ -72,6 +82,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].msl_source = move msl
         m.slots[slot_i].glsl_source = move glsl
         m.slots[slot_i].hlsl_source = move hlsl
+        m.slots[slot_i].uses_texture = uses_texture
         m.slots[slot_i].backend_slot = 0u32
         m.slots[slot_i].backend_gen = 0u32
         m.live_count = m.live_count + 1u64
@@ -88,6 +99,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         msl_source: move msl,
         glsl_source: move glsl,
         hlsl_source: move hlsl,
+        uses_texture,
         backend_slot: 0u32,
         backend_gen: 0u32,
     })
@@ -114,6 +126,7 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].msl_source = ""
     m.slots[idx].glsl_source = ""
     m.slots[idx].hlsl_source = ""
+    m.slots[idx].uses_texture = false
     m.slots[idx].backend_slot = 0u32
     m.slots[idx].backend_gen = 0u32
     m.slots[idx].gen = next_shader_gen(m.slots[idx].gen)
@@ -135,6 +148,11 @@ pub fn ShaderSlotMap.glsl450_source(m: ShaderSlotMap, id: ShaderId) -> Option<st
 pub fn ShaderSlotMap.hlsl50_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
     if !m.is_valid(id) { return .None }
     .Some(m.slots[id.id.to_u64()].hlsl_source.clone())
+}
+
+pub fn ShaderSlotMap.uses_texture(m: ShaderSlotMap, id: ShaderId) -> bool {
+    if !m.is_valid(id) { return false }
+    m.slots[id.id.to_u64()].uses_texture
 }
 
 pub fn ShaderSlotMap.set_backend_handle(mut m: ShaderSlotMap, id: ShaderId, slot: u32, gen: u32) -> bool {

@@ -1,7 +1,19 @@
+// Zero-dependency Node verifier for freestanding zero-import jonlib_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
 
-const wasmPath = process.argv[2] ?? "jonlib_web-dev.wasm";
+const args = process.argv.slice(2);
+if (args.length < 1) {
+  console.error("usage: node verify.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>]");
+  process.exit(2);
+}
+
+let nebulaPath = null;
+const wasmPath = args[0];
+for (let i = 1; i < args.length; i++) {
+  if (args[i] === "--nebula" && args[i + 1]) nebulaPath = args[++i];
+}
+
 const bytes = fs.readFileSync(wasmPath);
 const mod = new WebAssembly.Module(bytes);
 const imports = WebAssembly.Module.imports(mod);
@@ -40,10 +52,10 @@ assert.ok(peak > 0.2, `Expected peak > 0.2, got ${peak}`);
 e.blood_free(pPcm, pcmBytes);
 
 // 3. Measure ASCII text.
-const label = Buffer.from("JONLIB");
+const label = Buffer.from("JONLIB\nWEBGPU!", "utf8");
 const pStr = e.blood_alloc(label.length, 4) >>> 0;
 new Uint8Array(e.memory.buffer, pStr, label.length).set(label);
-assert.equal(e.jonlib_web_measure_ascii(pStr, label.length, 8), 48);
+assert.equal(e.jonlib_web_measure_ascii(pStr, label.length, 8), 56);
 e.blood_free(pStr, label.length);
 
 // 4. Verify WebGPU / WebGL2 command-stream export + 400B PBR uniform block.
@@ -51,36 +63,62 @@ assert.equal(e.jonlib_web_pack_uniforms_3d_size() >>> 0, 400);
 const maxV3 = 4096, maxI3 = 8192, maxC3 = 64;
 const maxV2 = 4096, maxI2 = 8192, maxC2 = 64;
 const texBytes = 16 * 16 * 4;
-const pV3 = e.blood_alloc(maxV3 * 36, 16) >>> 0;
-const pI3 = e.blood_alloc(maxI3 * 4, 16) >>> 0;
-const pC3 = e.blood_alloc(maxC3 * 16, 16) >>> 0;
-const pU3 = e.blood_alloc(400, 16) >>> 0;
-const pV2 = e.blood_alloc(maxV2 * 20, 16) >>> 0;
-const pI2 = e.blood_alloc(maxI2 * 4, 16) >>> 0;
-const pC2 = e.blood_alloc(maxC2 * 16, 16) >>> 0;
-const pTex = e.blood_alloc(texBytes, 16) >>> 0;
-const pDesc = e.blood_alloc(48, 16) >>> 0;
-assert.ok(pV3 && pI3 && pC3 && pU3 && pV2 && pI2 && pC2 && pTex && pDesc);
-const okGpu = e.jonlib_web_build_gpu_scene(320, 240, 7, pV3, maxV3, pI3, maxI3, pC3, maxC3, pU3, pV2, maxV2, pI2, maxI2, pC2, maxC2, pTex, texBytes, pDesc);
+const must = (n) => {
+  const p = e.blood_alloc(n, 16) >>> 0;
+  assert.ok(p, `blood_alloc(${n}) failed`);
+  return { p, n };
+};
+const v3 = must(maxV3 * 36), i3 = must(maxI3 * 4), c3 = must(maxC3 * 16), u3 = must(400);
+const v2 = must(maxV2 * 20), i2 = must(maxI2 * 4), c2 = must(maxC2 * 16), tex = must(texBytes), desc = must(48);
+const okGpu = e.jonlib_web_build_gpu_scene(320, 240, 7, v3.p, maxV3, i3.p, maxI3, c3.p, maxC3, u3.p, v2.p, maxV2, i2.p, maxI2, c2.p, maxC2, tex.p, texBytes, desc.p);
 assert.equal(okGpu >>> 0, 1);
-const desc = new Uint32Array(e.memory.buffer, pDesc, 12);
-const [v2Count, i2Count, c2Count, v3Count, i3Count, c3Count, texW, texH] = desc;
+const d = new Uint32Array(e.memory.buffer, desc.p, 12);
+const [v2Count, i2Count, c2Count, v3Count, i3Count, c3Count, texW, texH] = d;
 assert.ok(v3Count > 100 && i3Count > 100 && c3Count === 3);
 assert.ok(v2Count > 16 && i2Count > 16 && c2Count >= 2);
 assert.equal(texW, 16);
 assert.equal(texH, 16);
-const u3 = new Float32Array(e.memory.buffer, pU3, 100);
-assert.equal(u3[39], 1.0); // l0 Directional
-assert.equal(u3[55], 2.0); // l1 Point
-assert.equal(u3[71], 3.0); // l2 Spot
-e.blood_free(pV3, maxV3 * 36);
-e.blood_free(pI3, maxI3 * 4);
-e.blood_free(pC3, maxC3 * 16);
-e.blood_free(pU3, 400);
-e.blood_free(pV2, maxV2 * 20);
-e.blood_free(pI2, maxI2 * 4);
-e.blood_free(pC2, maxC2 * 16);
-e.blood_free(pTex, texBytes);
-e.blood_free(pDesc, 48);
+const uf = new Float32Array(e.memory.buffer, u3.p, 100);
+assert.equal(uf[39], 1.0); // l0 Directional
+assert.equal(uf[55], 2.0); // l1 Point
+assert.equal(uf[71], 3.0); // l2 Spot
+for (const b of [v3, i3, c3, u3, v2, i2, c2, tex, desc]) e.blood_free(b.p, b.n);
 
 console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2)`);
+
+if (nebulaPath) {
+  const nb = fs.readFileSync(nebulaPath);
+  const nmod = new WebAssembly.Module(nb);
+  const nimp = WebAssembly.Module.imports(nmod);
+  assert.equal(nimp.length, 0, `expected 0 Wasm imports in nebula_drift_web, got ${JSON.stringify(nimp)}`);
+  const ninst = new WebAssembly.Instance(nmod, {});
+  const ne = ninst.exports;
+  if (typeof ne.__wasm_call_ctors === "function") ne.__wasm_call_ctors();
+  const nm = (n) => {
+    const p = ne.blood_alloc(n, 16) >>> 0;
+    assert.ok(p, `nebula blood_alloc(${n}) failed`);
+    return { p, n };
+  };
+  const stBytes = ne.nebula_web_state_bytes() >>> 0;
+  const st = nm(stBytes), inp = nm(32);
+  ne.nebula_web_init(42, st.p);
+  const nv3 = nm(8192 * 36), ni3 = nm(24576 * 4), nd3 = nm(64 * 16), nu3 = nm(64 * 400);
+  const nv2 = nm(8192 * 20), ni2 = nm(24576 * 4), nd2 = nm(128 * 16), ntd = nm(32 * 16), ntp = nm(262144), nhdr = nm(64);
+  const okN = ne.nebula_web_frame(
+    st.p, inp.p, 0.016, 320, 240,
+    nv3.p, 8192, ni3.p, 24576, nd3.p, 64, nu3.p, 64,
+    nv2.p, 8192, ni2.p, 24576, nd2.p, 128, ntd.p, 32, ntp.p, 262144, nhdr.p,
+  ) >>> 0;
+  assert.equal(okN, 1, `nebula_web_frame failed: ${okN}`);
+  const hu = new Uint32Array(ne.memory.buffer, nhdr.p, 16);
+  assert.ok(hu[0] > 0 && hu[2] >= 3 && hu[3] >= 3 && hu[4] > 0 && hu[6] >= 2 && hu[7] >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
+  const apcm = nm(256 * 2 * 4);
+  const amixed = ne.nebula_web_mix_audio(st.p, 48000, apcm.p, 256 * 2) >>> 0;
+  assert.equal(amixed, 256, `expected 256 nebula audio frames, got ${amixed}`);
+  const af = new Float32Array(ne.memory.buffer, apcm.p, 256 * 2);
+  let apeak = 0;
+  for (let i = 0; i < af.length; i++) apeak = Math.max(apeak, Math.abs(af[i]));
+  assert.ok(apeak > 0.01, `nebula audio peak too low: ${apeak}`);
+  for (const b of [st, inp, nv3, ni3, nd3, nu3, nv2, ni2, nd2, ntd, ntp, nhdr, apcm]) ne.blood_free(b.p, b.n);
+  console.log(`ok: ${nebulaPath} (${nb.length} bytes, 0 imports, st=${stBytes}B, gpu=${hu[0]}v3/${hu[2]}d3/${hu[3]}u3/${hu[4]}v2/${hu[6]}d2/${hu[7]}tex, audio_peak=${apeak.toFixed(3)})`);
+}

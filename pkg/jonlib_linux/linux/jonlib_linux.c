@@ -1584,14 +1584,15 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
             &win->vk_ubo3d, &win->vk_ubo3d_mem)) goto fail;
     vkMapMemory(win->vk_dev, win->vk_ubo3d_mem, 0u, sizeof(JonlibLinuxUniforms3D), 0u, &win->vk_ubo3d_ptr);
 
-    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs.
-    VkDescriptorSetLayoutBinding sh_bindings[2] = {
+    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + optional source sampler (binding 2).
+    VkDescriptorSetLayoutBinding sh_bindings[3] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo sh_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 2u,
+        .bindingCount = 3u,
         .pBindings = sh_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &sh_dslci, NULL, &win->vk_sh_dsl) != VK_SUCCESS) goto fail;
@@ -1655,6 +1656,20 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
     if (!vk_upload_tex_region(win, &win->vk_white, 0u, 0u, 1u, 1u, white_px, 4u)) goto fail;
     if (!vk_alloc_tex_desc(win, &win->vk_white)) goto fail;
     win->vk_white.alive = 1u;
+    VkDescriptorImageInfo sh_wii = {
+        .sampler = win->vk_samplers[0],
+        .imageView = win->vk_white.view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet sh_wds = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_sh_desc,
+        .dstBinding = 2u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &sh_wii,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
     win->vk_ready = 1;
     win->pending_clear = 1;
     return 1;
@@ -2687,10 +2702,12 @@ int32_t jonlib_linux_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen
 #endif
 }
 
-int32_t jonlib_linux_shader_draw(
+int32_t jonlib_linux_shader_draw_tex(
     uint64_t handle,
     uint32_t slot,
     uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
     const uint8_t *frame_bytes,
     size_t frame_len,
     const uint8_t *params_bytes,
@@ -2737,6 +2754,33 @@ int32_t jonlib_linux_shader_draw(
     if (x1 <= x0 || y1 <= y0) return 1;
     VkRect2D sc = { .offset = { .x = x0, .y = y0 }, .extent = { .width = (uint32_t)(x1 - x0), .height = (uint32_t)(y1 - y0) } };
 
+    VkImageView src_view = win->vk_white.view;
+    VkSampler src_samp = win->vk_samplers[0];
+    JonlibVkTexSlot *ts_slot = NULL;
+    if (tex_gen != 0u && tex_slot < win->vk_tex_len) {
+        JonlibVkTexSlot *cand = &win->vk_tex[tex_slot];
+        if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img) {
+            src_view = cand->view;
+            uint32_t sidx = (uint32_t)(cand->filter & 1u) * 2u + (uint32_t)(cand->wrap & 1u);
+            src_samp = win->vk_samplers[sidx];
+            ts_slot = cand;
+        }
+    }
+    VkDescriptorImageInfo sh_ii = {
+        .sampler = src_samp,
+        .imageView = src_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet sh_wds = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_sh_desc,
+        .dstBinding = 2u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &sh_ii,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+
     memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
     memset(win->vk_sh_params_ptr, 0, 4096u);
     if (params_bytes != NULL && params_len > 0u) {
@@ -2746,6 +2790,10 @@ int32_t jonlib_linux_shader_draw(
 
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
+    if (ts_slot != NULL && ts_slot->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        vk_transition_image(cb, ts_slot->image, ts_slot->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
     int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
     if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkClearValue clears[2];
@@ -2777,10 +2825,31 @@ int32_t jonlib_linux_shader_draw(
     vk_end_once(win, cb);
     return 1;
 #else
-    (void)handle; (void)slot; (void)gen; (void)frame_bytes; (void)frame_len;
-    (void)params_bytes; (void)params_len; (void)has_dst; (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h;
+    (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;
+    (void)frame_bytes; (void)frame_len; (void)params_bytes; (void)params_len;
+    (void)has_dst; (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h;
     return 0;
 #endif
+}
+
+int32_t jonlib_linux_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+    return jonlib_linux_shader_draw_tex(
+        handle, slot, gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h
+    );
 }
 
 int32_t jonlib_linux_end_frame(uint64_t handle) {

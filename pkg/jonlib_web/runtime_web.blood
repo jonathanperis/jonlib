@@ -1,0 +1,698 @@
+namespace jonlib_web
+
+/// 16-byte 3D draw item referencing a per-draw `WebUniforms3D` slot and dynamic texture slot.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebDraw3DItem {
+    pub first_index: u32
+    pub index_count: u32
+    pub uniform_idx: u32
+    pub tex_slot: u32
+}
+
+/// 16-byte 2D draw item (`flags`: bit 0 = post-3D overlay, bit 1 = bilinear filter, bit 2 = repeat wrap).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebDraw2DItem {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub flags: u32
+}
+
+/// 16-byte dynamic RGBA8 texture upload descriptor into the flat staging buffer.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebTexUpload {
+    pub slot: u32
+    pub width: u32
+    pub height: u32
+    pub byte_offset: u32
+}
+
+/// 32-byte per-frame input packet passed from browser DOM/Gamepad handlers into Wasm32.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebInputPacket {
+    pub key_mask: u32
+    pub key_pressed_mask: u32
+    pub mouse_x: f32
+    pub mouse_y: f32
+    pub mouse_buttons: u32
+    pub gp_axes_x: f32
+    pub gp_axes_y: f32
+    pub gp_buttons: u32
+}
+
+/// 64-byte frame header emitted alongside interactive WebGPU/WebGL2 command buffers.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebSceneHeader {
+    pub v3_count: u32
+    pub i3_count: u32
+    pub d3_count: u32
+    pub u3_count: u32
+    pub v2_count: u32
+    pub i2_count: u32
+    pub d2_count: u32
+    pub tex_count: u32
+    pub tex_bytes: u32
+    pub clear_rgba: u32
+    pub width: u32
+    pub height: u32
+    pub score: u32
+    pub shield_pct: u32
+    pub cam_mode: u32
+    pub dsp_preset: u32
+}
+
+/// Packed `WebUniforms3D` slot from the active camera, 4-light `LightRig`, and `Material3D`.
+pub fn pack_web_uniforms_3d(
+    cam: jonlib.Camera3D,
+    rig: jonlib.LightRig,
+    mat: jonlib.Material3D,
+    aspect: f32,
+) -> WebUniforms3D {
+    let vp = cam.view_projection(aspect)
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    WebUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            1.0f32,
+        ],
+        l0_pos_kind: web_light_pos_kind(l0),
+        l0_dir_range: web_light_dir_range(l0),
+        l0_color_int: web_light_color_int(l0),
+        l0_cone: web_light_cone(l0),
+        l1_pos_kind: web_light_pos_kind(l1),
+        l1_dir_range: web_light_dir_range(l1),
+        l1_color_int: web_light_color_int(l1),
+        l1_cone: web_light_cone(l1),
+        l2_pos_kind: web_light_pos_kind(l2),
+        l2_dir_range: web_light_dir_range(l2),
+        l2_color_int: web_light_color_int(l2),
+        l2_cone: web_light_cone(l2),
+        l3_pos_kind: web_light_pos_kind(l3),
+        l3_dir_range: web_light_dir_range(l3),
+        l3_color_int: web_light_color_int(l3),
+        l3_cone: web_light_cone(l3),
+    }
+}
+
+/// Immediate-mode Wasm32 GPU command recorder backing `jonlib_web.GpuCanvas`.
+pub struct WebGpuRecorder {
+    pub width: u32
+    pub height: u32
+    pub clear_color: jonlib.Rgba
+    pub has_3d_drawn: bool
+    pub blend_mode: jonlib.BlendMode
+    pub scissor: Option<jonlib.Rect>
+    pub batch: jonlib.Batcher
+    pub batch3d: jonlib.Batcher3D
+    pub textures: jonlib.TextureSlotMap
+    pub render_targets: jonlib.RenderTextureSlotMap
+    pub target_stack: Vec<jonlib.RenderTextureId>
+    pub shaders: jonlib.ShaderSlotMap
+    pub next_tex_slot: u32
+    pub v3: Vec<WebVertex3D>
+    pub i3: Vec<u32>
+    pub d3: Vec<WebDraw3DItem>
+    pub u3: Vec<WebUniforms3D>
+    pub v2: Vec<WebVertex2D>
+    pub i2: Vec<u32>
+    pub d2: Vec<WebDraw2DItem>
+    pub tex_uploads: Vec<WebTexUpload>
+    pub tex_pixels: Vec<u8>
+    pub tex_id_to_slot: Vec<u32>
+}
+
+pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
+    WebGpuRecorder {
+        width,
+        height,
+        clear_color: jonlib.BLACK,
+        has_3d_drawn: false,
+        blend_mode: .Alpha,
+        scissor: .None,
+        batch: jonlib.Batcher.with_capacity(2048u64, 3072u64, 64u64),
+        batch3d: jonlib.Batcher3D.with_capacity(2048u64, 4096u64, 32u64),
+        textures: jonlib.TextureSlotMap.new(),
+        render_targets: jonlib.RenderTextureSlotMap.new(),
+        target_stack: Vec.with_capacity(4u64),
+        shaders: jonlib.ShaderSlotMap.new(),
+        next_tex_slot: 1u32,
+        v3: Vec.with_capacity(2048u64),
+        i3: Vec.with_capacity(4096u64),
+        d3: Vec.with_capacity(32u64),
+        u3: Vec.with_capacity(16u64),
+        v2: Vec.with_capacity(2048u64),
+        i2: Vec.with_capacity(3072u64),
+        d2: Vec.with_capacity(64u64),
+        tex_uploads: Vec.with_capacity(8u64),
+        tex_pixels: Vec.with_capacity_u8(65536u64),
+        tex_id_to_slot: Vec.with_capacity(16u64),
+    }
+}
+
+priv fn WebGpuRecorder.map_tex_slot(mut r: WebGpuRecorder, id: jonlib.TextureId) -> u32 {
+    if id.is_none() { return 0u32 }
+    let idx = id.id.to_u64()
+    if idx < r.tex_id_to_slot.len() { r.tex_id_to_slot[idx] } else { 0u32 }
+}
+
+priv fn WebGpuRecorder.stage_texture(mut r: WebGpuRecorder, img: image.Image) -> u32 {
+    let slot = r.next_tex_slot
+    r.next_tex_slot = r.next_tex_slot + 1u32
+    let off = r.tex_pixels.len().to_u32()
+    for i in 0..img.pixels.len() {
+        r.tex_pixels.push(img.pixels[i])
+    }
+    r.tex_uploads.push(WebTexUpload { slot, width: img.w, height: img.h, byte_offset: off })
+    slot
+}
+
+priv fn WebGpuRecorder.record_tex_id(mut r: WebGpuRecorder, id: jonlib.TextureId, gpu_slot: u32) {
+    let idx = id.id.to_u64()
+    if r.tex_id_to_slot.len() <= idx {
+        let need = idx + 1u64 - r.tex_id_to_slot.len()
+        r.tex_id_to_slot.reserve(need)
+        for _i in 0..need {
+            r.tex_id_to_slot.push(0u32)
+        }
+    }
+    r.tex_id_to_slot[idx] = gpu_slot
+}
+
+pub fn WebGpuRecorder.active_width(r: WebGpuRecorder) -> u32 {
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) { return rt.texture.width }
+    }
+    r.width
+}
+
+pub fn WebGpuRecorder.active_height(r: WebGpuRecorder) -> u32 {
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) { return rt.texture.height }
+    }
+    r.height
+}
+
+pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
+    if r.batch.is_empty() { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+            match prev {
+                .Some(rfb) => {
+                    rfb.blend = r.blend_mode
+                    rfb.scissor = r.scissor
+                    rfb.rasterize_batch(r.batch, r.textures)
+                    r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                }
+                .None => {}
+            }
+            r.batch.clear_geometry()
+            return
+        }
+    }
+    let v_base = r.v2.len().to_u32()
+    let i_base = r.i2.len().to_u32()
+    for i in 0..r.batch.vertices.len() {
+        let v = r.batch.vertices[i]
+        r.v2.push(WebVertex2D {
+            px: v.pos.x,
+            py: v.pos.y,
+            u: v.uv.x,
+            v: v.uv.y,
+            rgba: pack_web_rgba(v.color),
+        })
+    }
+    for i in 0..r.batch.indices.len() {
+        r.i2.push(r.batch.indices[i] + v_base)
+    }
+    let overlay_bit: u32 = if r.has_3d_drawn { 1u32 } else { 0u32 }
+    for ci in 0..r.batch.commands.len() {
+        let cmd = r.batch.commands[ci]
+        let slot = r.map_tex_slot(cmd.texture)
+        r.d2.push(WebDraw2DItem {
+            first_index: i_base + cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: slot,
+            flags: overlay_bit,
+        })
+    }
+    r.batch.clear_geometry()
+}
+
+pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
+    if r.batch3d.is_empty() { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+            match prev {
+                .Some(rfb) => {
+                    rfb.blend = r.blend_mode
+                    rfb.scissor = r.scissor
+                    rfb.rasterize_batch_3d(r.batch3d, r.textures)
+                    r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                }
+                .None => {}
+            }
+            r.batch3d.clear_geometry()
+            return
+        }
+    }
+    r.has_3d_drawn = true
+    let u_idx = r.u3.len().to_u32()
+    let aspect = if r.height > 0u32 { r.width.to_f32() / r.height.to_f32() } else { 1.0f32 }
+    let cam = match r.batch3d.camera {
+        .Some(c) => c,
+        .None => return,
+    }
+    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, aspect))
+    let v_base = r.v3.len().to_u32()
+    let i_base = r.i3.len().to_u32()
+    for i in 0..r.batch3d.vertices.len() {
+        let v = r.batch3d.vertices[i]
+        r.v3.push(WebVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_web_rgba(v.color),
+        })
+    }
+    for i in 0..r.batch3d.indices.len() {
+        r.i3.push(r.batch3d.indices[i] + v_base)
+    }
+    for ci in 0..r.batch3d.commands.len() {
+        let cmd = r.batch3d.commands[ci]
+        let slot = r.map_tex_slot(cmd.texture)
+        r.d3.push(WebDraw3DItem {
+            first_index: i_base + cmd.first_index,
+            index_count: cmd.index_count,
+            uniform_idx: u_idx,
+            tex_slot: slot,
+        })
+    }
+    r.batch3d.clear_geometry()
+}
+
+pub fn WebGpuRecorder.draw_shader_quad_impl(
+    mut r: WebGpuRecorder,
+    id: jonlib.ShaderId,
+    dst: jonlib.RectF,
+    time: f32,
+    seed: f32,
+) {
+    if !r.shaders.is_valid(id) { return }
+    r.flush_2d()
+    let sw: u32 = 128u32
+    let sh: u32 = 96u32
+    let rgba: Vec<u8> = []
+    let ok = try {
+        r.shaders.render_cpu(id, sw, sh, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed, mut rgba)?
+        true
+    } catch {
+        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => false,
+    }
+    if !ok { return }
+    let img = image.Image { w: sw, h: sh, pixels: rgba }
+    let slot = r.stage_texture(img)
+    let v_base = r.v2.len().to_u32()
+    let i_base = r.i2.len().to_u32()
+    let white = pack_web_rgba(jonlib.WHITE)
+    r.v2.push(WebVertex2D { px: dst.x, py: dst.y, u: 0.0f32, v: 0.0f32, rgba: white })
+    r.v2.push(WebVertex2D { px: dst.x + dst.w, py: dst.y, u: 1.0f32, v: 0.0f32, rgba: white })
+    r.v2.push(WebVertex2D { px: dst.x + dst.w, py: dst.y + dst.h, u: 1.0f32, v: 1.0f32, rgba: white })
+    r.v2.push(WebVertex2D { px: dst.x, py: dst.y + dst.h, u: 0.0f32, v: 1.0f32, rgba: white })
+    r.i2.push(v_base); r.i2.push(v_base + 1u32); r.i2.push(v_base + 2u32)
+    r.i2.push(v_base); r.i2.push(v_base + 2u32); r.i2.push(v_base + 3u32)
+    let overlay_bit: u32 = if r.has_3d_drawn { 1u32 } else { 0u32 }
+    // Bit 1 (`2u32`) requests bilinear filtering on the host GPU for the 128x96 shader backdrop.
+    r.d2.push(WebDraw2DItem {
+        first_index: i_base,
+        index_count: 6u32,
+        tex_slot: slot,
+        flags: overlay_bit | 2u32,
+    })
+}
+
+pub fn WebGpuRecorder.export_to(
+    mut r: WebGpuRecorder,
+    mut out_v3: [WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [WebDraw3DItem],
+    mut out_u3: [WebUniforms3D],
+    mut out_v2: [WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [WebDraw2DItem],
+    mut out_tex_desc: [WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: WebSceneHeader,
+) -> u32 {
+    r.flush_3d()
+    r.flush_2d()
+    if r.v3.len() > out_v3.len() || r.i3.len() > out_i3.len() || r.d3.len() > out_d3.len() || r.u3.len() > out_u3.len() {
+        return 0u32
+    }
+    if r.v2.len() > out_v2.len() || r.i2.len() > out_i2.len() || r.d2.len() > out_d2.len() {
+        return 0u32
+    }
+    if r.tex_uploads.len() > out_tex_desc.len() || r.tex_pixels.len() > out_tex_px.len() {
+        return 0u32
+    }
+    for i in 0..r.v3.len() { out_v3[i] = r.v3[i] }
+    for i in 0..r.i3.len() { out_i3[i] = r.i3[i] }
+    for i in 0..r.d3.len() { out_d3[i] = r.d3[i] }
+    for i in 0..r.u3.len() { out_u3[i] = r.u3[i] }
+    for i in 0..r.v2.len() { out_v2[i] = r.v2[i] }
+    for i in 0..r.i2.len() { out_i2[i] = r.i2[i] }
+    for i in 0..r.d2.len() { out_d2[i] = r.d2[i] }
+    for i in 0..r.tex_uploads.len() { out_tex_desc[i] = r.tex_uploads[i] }
+    for i in 0..r.tex_pixels.len() { out_tex_px[i] = r.tex_pixels[i] }
+    out_hdr = WebSceneHeader {
+        v3_count: r.v3.len().to_u32(),
+        i3_count: r.i3.len().to_u32(),
+        d3_count: r.d3.len().to_u32(),
+        u3_count: r.u3.len().to_u32(),
+        v2_count: r.v2.len().to_u32(),
+        i2_count: r.i2.len().to_u32(),
+        d2_count: r.d2.len().to_u32(),
+        tex_count: r.tex_uploads.len().to_u32(),
+        tex_bytes: r.tex_pixels.len().to_u32(),
+        clear_rgba: pack_web_rgba(r.clear_color),
+        width: r.width,
+        height: r.height,
+        score: 0u32,
+        shield_pct: 100u32,
+        cam_mode: 0u32,
+        dsp_preset: 0u32,
+    }
+    1u32
+}
+
+pub service jonlib_web.FrameControl {
+    fn export_frame(
+        mut out_v3: [WebVertex3D],
+        mut out_i3: [u32],
+        mut out_d3: [WebDraw3DItem],
+        mut out_u3: [WebUniforms3D],
+        mut out_v2: [WebVertex2D],
+        mut out_i2: [u32],
+        mut out_d2: [WebDraw2DItem],
+        mut out_tex_desc: [WebTexUpload],
+        mut out_tex_px: [u8],
+        mut out_hdr: WebSceneHeader,
+    ) -> u32
+}
+
+priv fn new_web_recorder(width: u32, height: u32) -> Shared<Mutex<WebGpuRecorder>> {
+    Shared.new_mutex(WebGpuRecorder.new(width, height))
+}
+
+priv fn release_web_recorder(move s: Shared<Mutex<WebGpuRecorder>>) {
+    Shared.release_mutex(move s)
+}
+
+/// Zero-import Wasm32 `Draw` + `Draw3D` layer recording frames into WebGPU/WebGL2 command buffers.
+pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_web.FrameControl {
+    let state: Shared<Mutex<WebGpuRecorder>> = new_web_recorder(width, height)
+    defer release_web_recorder(move state)
+
+    fn width() -> u32 { Shared.with_mutex(state) { r => r.active_width() } }
+    fn height() -> u32 { Shared.with_mutex(state) { r => r.active_height() } }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut r =>
+            if r.target_stack.len() > 0u64 {
+                let rt = r.target_stack[r.target_stack.len() - 1u64]
+                if r.render_targets.is_valid(rt) {
+                    let rt_i = rt.id.to_u64()
+                    let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                    match prev {
+                        .Some(rfb) => {
+                            rfb.clear(c)
+                            r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                        }
+                        .None => {}
+                    }
+                    return
+                }
+            }
+            r.clear_color = c
+        }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut r => r.batch.begin_camera(camera) } }
+    fn end_mode_2d() { Shared.with_mutex(state) { mut r => r.batch.end_camera() } }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r => r.batch.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r => r.batch.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r => r.batch.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() { Shared.with_mutex(state) { mut r => r.flush_2d() } }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_2d()
+            r.batch3d.begin_camera(camera)
+        }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.batch3d.end_camera()
+        }
+    }
+    fn set_light_3d(light: jonlib.DirLight) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_light(light) } }
+    fn set_light_rig_3d(rig: jonlib.LightRig) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_light_rig(rig) } }
+    fn set_material_3d(mat: jonlib.Material3D) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_material(mat) } }
+    fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r => r.batch3d.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, v3: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r => r.batch3d.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut r => r.batch3d.push_mesh(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() { Shared.with_mutex(state) { mut r => r.flush_3d() } }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut r =>
+            let gpu_slot = r.stage_texture(img.clone())
+            let id = r.textures.insert(img.clone())
+            r.record_tex_id(id, gpu_slot)
+            id
+        }
+    }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            let ok = r.textures.update(id, img.clone())
+            if ok {
+                let gpu_slot = r.stage_texture(img.clone())
+                r.record_tex_id(id, gpu_slot)
+            }
+            ok
+        }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut r => r.textures.update_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut r => r.textures.set_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut r => r.textures.set_wrap(id, wrap) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.textures.remove(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { r => r.textures.is_valid(id) }
+    }
+    fn begin_blend_mode(mode: jonlib.BlendMode) { Shared.with_mutex(state) { mut r => r.flush_2d(); r.blend_mode = mode } }
+    fn end_blend_mode() { Shared.with_mutex(state) { mut r => r.flush_2d(); r.blend_mode = .Alpha } }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_2d()
+            r.scissor = .Some(jonlib.Rect { x, y, w, h })
+        }
+    }
+    fn end_scissor_mode() { Shared.with_mutex(state) { mut r => r.flush_2d(); r.scissor = .None } }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut r =>
+            let tex = r.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
+            r.render_targets.insert(rt_w, rt_h, tex)
+        }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            match r.render_targets.remove(rt) {
+                .Some(tex) => {
+                    let _ = r.textures.remove(tex)
+                    true
+                }
+                .None => false,
+            }
+        }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { r => r.render_targets.is_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_2d()
+            if r.render_targets.is_valid(rt) { r.target_stack.push(rt) }
+        }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut r =>
+            if r.target_stack.len() == 0u64 { return }
+            r.flush_2d()
+            let .Some(rt) = r.target_stack.try_pop() else { return }
+            if !r.render_targets.is_valid(rt) { return }
+            let img_opt: Option<image.Image> = match r.render_targets.slots[rt.id.to_u64()].fb {
+                .Some(rfb) => .Some(rfb.to_image()),
+                .None => .None,
+            }
+            if img_opt is .Some(img) {
+                let _ = r.textures.update(rt.texture, img)
+                let gpu_slot = r.stage_texture(img)
+                r.record_tex_id(rt.texture, gpu_slot)
+            }
+        }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut r => r.shaders.load_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { mut r => r.shaders.remove(id) } }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { r => r.shaders.is_valid(id) } }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool { Shared.with_mutex(state) { mut r => r.shaders.set_f32(id, name, value) } }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool { Shared.with_mutex(state) { mut r => r.shaders.set_vec2(id, name, v) } }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool { Shared.with_mutex(state) { mut r => r.shaders.set_vec3(id, name, v) } }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool { Shared.with_mutex(state) { mut r => r.shaders.set_vec4(id, name, v) } }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool { Shared.with_mutex(state) { mut r => r.shaders.set_color(id, name, c) } }
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r =>
+            let dst = jonlib.RectF.new(0.0f32, 0.0f32, r.active_width().to_f32(), r.active_height().to_f32())
+            r.draw_shader_quad_impl(id, dst, time, seed)
+        }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_quad_impl(id, dst, time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, _tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_quad_impl(id, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut r =>
+            let fw = r.active_width()
+            let fh = r.active_height()
+            if fw == 0u32 || fh == 0u32 { return }
+            let fb = jonlib.Framebuffer.new(fw, fh)
+            jonlib.apply_postfx_cpu(mut fb, r.textures, tex, dst, pass, time)
+            let slot = r.stage_texture(fb.to_image())
+            let v_base = r.v2.len().to_u32()
+            let i_base = r.i2.len().to_u32()
+            let white = pack_web_rgba(jonlib.WHITE)
+            r.v2.push(WebVertex2D { px: dst.x, py: dst.y, u: 0.0f32, v: 0.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: dst.x + dst.w, py: dst.y, u: 1.0f32, v: 0.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: dst.x + dst.w, py: dst.y + dst.h, u: 1.0f32, v: 1.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: dst.x, py: dst.y + dst.h, u: 0.0f32, v: 1.0f32, rgba: white })
+            r.i2.push(v_base); r.i2.push(v_base + 1u32); r.i2.push(v_base + 2u32)
+            r.i2.push(v_base); r.i2.push(v_base + 2u32); r.i2.push(v_base + 3u32)
+            let overlay_bit: u32 = if r.has_3d_drawn { 1u32 } else { 0u32 }
+            r.d2.push(WebDraw2DItem { first_index: i_base, index_count: 6u32, tex_slot: slot, flags: overlay_bit })
+        }
+    }
+    fn export_frame(
+        mut out_v3: [WebVertex3D],
+        mut out_i3: [u32],
+        mut out_d3: [WebDraw3DItem],
+        mut out_u3: [WebUniforms3D],
+        mut out_v2: [WebVertex2D],
+        mut out_i2: [u32],
+        mut out_d2: [WebDraw2DItem],
+        mut out_tex_desc: [WebTexUpload],
+        mut out_tex_px: [u8],
+        mut out_hdr: WebSceneHeader,
+    ) -> u32 {
+        let snap = Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.flush_2d()
+            let hdr = WebSceneHeader {
+                v3_count: r.v3.len().to_u32(),
+                i3_count: r.i3.len().to_u32(),
+                d3_count: r.d3.len().to_u32(),
+                u3_count: r.u3.len().to_u32(),
+                v2_count: r.v2.len().to_u32(),
+                i2_count: r.i2.len().to_u32(),
+                d2_count: r.d2.len().to_u32(),
+                tex_count: r.tex_uploads.len().to_u32(),
+                tex_bytes: r.tex_pixels.len().to_u32(),
+                clear_rgba: pack_web_rgba(r.clear_color),
+                width: r.width,
+                height: r.height,
+                score: 0u32,
+                shield_pct: 100u32,
+                cam_mode: 0u32,
+                dsp_preset: 0u32,
+            }
+            (
+                r.v3.clone(), r.i3.clone(), r.d3.clone(), r.u3.clone(),
+                r.v2.clone(), r.i2.clone(), r.d2.clone(),
+                r.tex_uploads.clone(), r.tex_pixels.clone(), hdr,
+            )
+        }
+        if snap.0.len() > out_v3.len() || snap.1.len() > out_i3.len() || snap.2.len() > out_d3.len() || snap.3.len() > out_u3.len() {
+            return 0u32
+        }
+        if snap.4.len() > out_v2.len() || snap.5.len() > out_i2.len() || snap.6.len() > out_d2.len() {
+            return 0u32
+        }
+        if snap.7.len() > out_tex_desc.len() || snap.8.len() > out_tex_px.len() {
+            return 0u32
+        }
+        for i in 0..snap.0.len() { out_v3[i] = snap.0[i] }
+        for i in 0..snap.1.len() { out_i3[i] = snap.1[i] }
+        for i in 0..snap.2.len() { out_d3[i] = snap.2[i] }
+        for i in 0..snap.3.len() { out_u3[i] = snap.3[i] }
+        for i in 0..snap.4.len() { out_v2[i] = snap.4[i] }
+        for i in 0..snap.5.len() { out_i2[i] = snap.5[i] }
+        for i in 0..snap.6.len() { out_d2[i] = snap.6[i] }
+        for i in 0..snap.7.len() { out_tex_desc[i] = snap.7[i] }
+        for i in 0..snap.8.len() { out_tex_px[i] = snap.8[i] }
+        out_hdr = snap.9
+        1u32
+    }
+}

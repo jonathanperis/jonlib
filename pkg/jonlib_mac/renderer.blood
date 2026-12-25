@@ -8,6 +8,7 @@ pub struct MacContext {
     pub height: u32
     pub batch3d: jonlib.Batcher3D
     pub shaders: jonlib.ShaderSlotMap
+    pub postfx_cache: [jonlib.ShaderId; 7]
     pub cmd_scratch: Vec<MetalDrawCmd>
     pub event_scratch: Vec<MacEvent>
     pub gamepad_scratch: Vec<MacGamepad>
@@ -42,6 +43,7 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         height,
         batch3d: jonlib.Batcher3D.new(),
         shaders: jonlib.ShaderSlotMap.new(),
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
         cmd_scratch,
         event_scratch: new_event_scratch(),
         gamepad_scratch: new_gamepad_scratch(),
@@ -68,6 +70,7 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         height: actual_h,
         batch3d: jonlib.Batcher3D.new(),
         shaders: jonlib.ShaderSlotMap.new(),
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
         cmd_scratch,
         event_scratch: new_event_scratch(),
         gamepad_scratch: new_gamepad_scratch(),
@@ -331,6 +334,48 @@ pub fn MacContext.draw_shader_impl(
             let _ = MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32, time, seed)
         }
     }
+}
+
+pub fn MacContext.draw_shader_texture_impl(
+    mut ctx: MacContext,
+    id: jonlib.ShaderId,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+    seed: f32,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let w = MacSys.width(ctx.handle)
+    let h = MacSys.height(ctx.handle)
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    let _ = MacSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h, time, seed)
+}
+
+pub fn MacContext.draw_postfx_impl(
+    mut ctx: MacContext,
+    pass: jonlib.PostFxPass,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    let idx = pass.kind.code().to_u64()
+    if idx >= jonlib.POSTFX_KIND_COUNT { return }
+    let sid = ctx.postfx_cache[idx]
+    if sid.is_none() || !ctx.shaders.is_valid(sid) {
+        let src = jonlib.postfx_wgsl_source(pass.kind)
+        sid = try {
+            ctx.load_shader_wgsl("postfx_$idx", src)?
+        } catch {
+            jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        }
+        ctx.postfx_cache[idx] = sid
+    }
+    if sid.is_none() { return }
+    let _ = jonlib.bind_postfx_params(mut ctx.shaders, sid, pass)
+    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
 }
 
 priv fn push_camera_2d_to_mac(handle: u64, cam: jonlib.Camera2D) needs { MacSys } {
@@ -800,6 +845,12 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
     }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
     fn snapshot_image() -> image.Image {
         Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
@@ -978,6 +1029,12 @@ pub layer jonlib_mac.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
     fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
     }
     fn is_key_down(k: jonlib.Key) -> bool {
         Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) }

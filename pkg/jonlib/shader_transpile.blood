@@ -714,11 +714,269 @@ priv fn emit_hlsl_params(params: ParsedParams) -> str {
     out
 }
 
+priv fn find_sample_tex_fn(body: str) -> Option<str> {
+    let marker = find_substr(body, "0.0009765625", 0u64) ?? return .None
+    let back = marker
+    while back > 0u64 {
+        let p = back - 1u64
+        if body[p..body.len()].starts_with("static float4 _sf_") {
+            let name_start = p + 14u64
+            let ne = name_start
+            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+            return .Some(body[name_start..ne].clone())
+        }
+        back = p
+    }
+    .None
+}
+
+priv fn fn_def_span(body: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
+    let needle = "static float4 $fn_name("
+    let start = find_substr(body, needle, 0u64) ?? return .None
+    let lp = start + needle.len() - 1u64
+    let rp = find_substr(body, ")", lp) ?? return .None
+    let ob = find_substr(body, "{", rp) ?? return .None
+    let depth: u32 = 1u32
+    let p = ob + 1u64
+    while p < body.len() && depth > 0u32 {
+        let c = body.byte(p)
+        if c == '{' { depth = depth + 1u32 }
+        else if c == '}' { depth = depth - 1u32 }
+        p = p + 1u64
+    }
+    .Some((start, lp, rp, p))
+}
+
+priv fn first_param_name(params_text: str) -> str {
+    let end_p = params_text.len()
+    let i = end_p
+    while i > 0u64 && (params_text.byte(i - 1u64) == ' ' || params_text.byte(i - 1u64) == '\t') { i = i - 1u64 }
+    let j = i
+    while j > 0u64 && is_id_cont(params_text.byte(j - 1u64)) { j = j - 1u64 }
+    if j < i { params_text[j..i].clone() } else { "uv" }
+}
+
+priv fn replace_sample_tex_def(body: str, tex_fn: str, new_fn_decl: str) -> str {
+    let .Some((start, _lp, _rp, end_p)) = fn_def_span(body, tex_fn) else { return body.clone() }
+    let out = body[0u64..start].clone()
+    out.push(new_fn_decl)
+    out.push(body[end_p..body.len()])
+    out
+}
+
+priv fn find_matching_paren(s: str, open_idx: u64) -> Option<u64> {
+    let depth: u32 = 1u32
+    let p = open_idx + 1u64
+    while p < s.len() && depth > 0u32 {
+        let c = s.byte(p)
+        if c == '(' { depth = depth + 1u32 }
+        else if c == ')' { depth = depth - 1u32 }
+        if depth == 0u32 { return .Some(p) }
+        p = p + 1u64
+    }
+    .None
+}
+
+priv fn contains_ident_call(s: str, name: str) -> bool {
+    let n = s.len()
+    let m = name.len()
+    if m == 0u64 || m >= n { return false }
+    let pos: u64 = 0u64
+    while pos + m < n {
+        let .Some(hit) = find_substr(s, name, pos) else { return false }
+        let before_ok = hit == 0u64 || !is_id_cont(s.byte(hit - 1u64))
+        let after = hit + m
+        if before_ok && after < n && s.byte(after) == '(' {
+            return true
+        }
+        pos = hit + 1u64
+    }
+    false
+}
+
+priv fn find_sf_defs(body: str) -> Vec<(str, u64, u64, u64)> {
+    let defs: Vec<(str, u64, u64, u64)> = []
+    let pos: u64 = 0u64
+    while pos < body.len() {
+        let .Some(hit) = find_substr(body, "static ", pos) else { break }
+        if body[hit..body.len()].starts_with("static inline ") || body[hit..body.len()].starts_with("static const ") {
+            pos = hit + 7u64
+            continue
+        }
+        let .Some(sf) = find_substr(body, "_sf_", hit) else { break }
+        let .Some(lp) = find_substr(body, "(", sf) else { break }
+        if sf > hit + 40u64 || lp > sf + 12u64 {
+            pos = hit + 7u64
+            continue
+        }
+        let .Some(rp) = find_matching_paren(body, lp) else { break }
+        let .Some(ob) = find_substr(body, "{", rp) else { break }
+        let depth: u32 = 1u32
+        let p = ob + 1u64
+        while p < body.len() && depth > 0u32 {
+            let c = body.byte(p)
+            if c == '{' { depth = depth + 1u32 }
+            else if c == '}' { depth = depth - 1u32 }
+            p = p + 1u64
+        }
+        defs.push((body[sf..lp].clone(), lp, rp, p))
+        pos = p
+    }
+    defs
+}
+
+priv fn list_has_str(xs: [str], target: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target { return true }
+    }
+    false
+}
+
+priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    let n = src.len()
+    let prev_def = false
+    while i < n {
+        let c = src.byte(i)
+        if is_id_start(c) {
+            let start = i
+            while i < n && is_id_cont(src.byte(i)) { i = i + 1u64 }
+            let tok = src[start..i].clone()
+            out.push(tok)
+            if list_has_str(targets, tok) && i < n && src.byte(i) == '(' {
+                if find_matching_paren(src, i) is .Some(rp) {
+                    let inner = src[i + 1u64..rp]
+                    let is_def = prev_def || (rp + 1u64 < n && find_substr(src[rp + 1u64..std.num.min(rp + 6u64, n)], "{", 0u64) is .Some(_))
+                    let extra = if is_def { def_extra } else { call_extra }
+                    let nested = rewrite_msl_fn_args(inner, targets, def_extra, call_extra)
+                    out.push("(")
+                    out.push(nested)
+                    if skip_ws(inner, 0u64) < inner.len() {
+                        out.push(", ")
+                    }
+                    out.push(extra)
+                    out.push(")")
+                    i = rp + 1u64
+                    prev_def = false
+                    continue
+                }
+            }
+            prev_def = tok == "static" || tok == "inline"
+            continue
+        }
+        out.push(src[i..i + 1u64])
+        if c == ';' || c == '{' || c == '}' { prev_def = false }
+        i = i + 1u64
+    }
+    out
+}
+
+/// Rewrites `pkg/shader` emitted MSL 3.x to bind a sampled source texture at `texture(0)`/`sampler(0)`.
+pub fn rewrite_msl_with_texture(msl: str) -> str {
+    let parts = extract_msl_parts(msl)
+    let .Some(tex_fn) = find_sample_tex_fn(parts.body) else { return msl.clone() }
+    let .Some((_st, lp, rp, _ep)) = fn_def_span(parts.body, tex_fn) else { return msl.clone() }
+    let arg_name = first_param_name(parts.body[lp + 1u64..rp])
+    let msl_stub = "static inline float4 $tex_fn(float2 $arg_name) { return _src_tex.sample(_src_samp, clamp($arg_name, float2(0.0f), float2(1.0f))); }"
+    let body = replace_sample_tex_def(parts.body, tex_fn, msl_stub)
+
+    // Find every `_sf_*` function calling `sample_tex` directly or transitively.
+    let defs = find_sf_defs(body)
+    let need: Vec<str> = [tex_fn.clone()]
+    let changed = true
+    while changed {
+        changed = false
+        for di in 0..defs.len() {
+            let (nm, _dlp, drp, dend) = defs[di]
+            if list_has_str(need, nm) { continue }
+            let fbody = body[drp..dend]
+            for ni in 0..need.len() {
+                if contains_ident_call(fbody, need[ni]) {
+                    need.push(nm.clone())
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+
+    // Splice updated body + thread `_src_tex, _src_samp` through calls and declarations.
+    let body_start = match find_substr(msl, parts.body, 0u64) {
+        .Some(k) => k,
+        .None => return msl.clone(),
+    }
+    let body_end = body_start + parts.body.len()
+    let updated_body = rewrite_msl_fn_args(body, need, "texture2d<float> _src_tex, sampler _src_samp", "_src_tex, _src_samp")
+    let tail = msl[body_end..msl.len()].clone()
+
+    // Add texture/sampler params to `shader_fs` and `shader_fs_pm`, plus pass them into the entry call.
+    let out_tail = ""
+    let tp: u64 = 0u64
+    let entry_targets: Vec<str> = [parts.entry_call.clone()]
+    while tp < tail.len() {
+        let hit_fs = find_substr(tail, "fragment float4 shader_fs(", tp)
+        let hit_pm = find_substr(tail, "fragment float4 shader_fs_pm(", tp)
+        let next_opt: Option<(u64, u64)> = match (hit_fs, hit_pm) {
+            (.Some(a), .Some(b)) => if a < b { .Some((a, 25u64)) } else { .Some((b, 28u64)) },
+            (.Some(a), .None) => .Some((a, 25u64)),
+            (.None, .Some(b)) => .Some((b, 28u64)),
+            (.None, .None) => .None,
+        }
+        let .Some((pos, prefix_len)) = next_opt else {
+            out_tail.push(tail[tp..tail.len()])
+            break
+        }
+        out_tail.push(tail[tp..pos])
+        let sig_lp = pos + prefix_len
+        let .Some(sig_rp) = find_matching_paren(tail, sig_lp) else {
+            out_tail.push(tail[pos..tail.len()])
+            break
+        }
+        let .Some(fn_ob) = find_substr(tail, "{", sig_rp) else {
+            out_tail.push(tail[pos..tail.len()])
+            break
+        }
+        let depth: u32 = 1u32
+        let fe = fn_ob + 1u64
+        while fe < tail.len() && depth > 0u32 {
+            let c = tail.byte(fe)
+            if c == '{' { depth = depth + 1u32 }
+            else if c == '}' { depth = depth - 1u32 }
+            fe = fe + 1u64
+        }
+        out_tail.push(tail[pos..sig_rp])
+        out_tail.push(", texture2d<float> _src_tex [[texture(0)]], sampler _src_samp [[sampler(0)]]")
+        out_tail.push(tail[sig_rp..fn_ob])
+        let fs_body = tail[fn_ob..fe]
+        out_tail.push(rewrite_msl_fn_args(fs_body, entry_targets, "_src_tex, _src_samp", "_src_tex, _src_samp"))
+        tp = fe
+    }
+
+    let result = msl[0u64..body_start].clone()
+    result.push(updated_body)
+    result.push(out_tail)
+    result
+}
+
 /// Transpiles `pkg/shader` emitted MSL 3.x into Vulkan GLSL 450 fragment source.
 pub fn transpile_msl_to_glsl450(msl: str) -> str {
     let parts = extract_msl_parts(msl)
     let params = parse_msl_params(msl)
-    let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(parts.body, false)), false)
+    let raw_body = parts.body
+    let tex_decl = ""
+    if find_sample_tex_fn(raw_body) is .Some(tex_fn) {
+        if fn_def_span(raw_body, tex_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_sample_tex_def(
+                raw_body,
+                tex_fn,
+                "static float4 $tex_fn(float2 $arg_name) { return texture(_src_tex, clamp($arg_name, float2(0.0f), float2(1.0f))); }",
+            )
+            tex_decl = "layout(set=0, binding=2) uniform sampler2D _src_tex;\n"
+        }
+    }
+    let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, false)), false)
     let call_args = "gl_FragCoord.xy / _f_ubo.resolution, gl_FragCoord.xy"
     if parts.uses_frame { call_args.push(", _f_ubo") }
     if parts.uses_params { call_args.push(", _p_ubo") }
@@ -729,6 +987,7 @@ pub fn transpile_msl_to_glsl450(msl: str) -> str {
     out.push("struct Frame { vec2 resolution; float time; float dpr; vec2 pointer; float seed; float pad0; };\n")
     out.push("layout(set=0, binding=0, std140) uniform UFrame { Frame _f_ubo; };\n")
     out.push(emit_glsl_params(params))
+    out.push(tex_decl)
     out.push(GLSL_HELPERS)
     out.push("\n")
     out.push(body)
@@ -742,7 +1001,20 @@ pub fn transpile_msl_to_glsl450(msl: str) -> str {
 pub fn transpile_msl_to_hlsl50(msl: str) -> str {
     let parts = extract_msl_parts(msl)
     let params = parse_msl_params(msl)
-    let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(parts.body, true)), true)
+    let raw_body = parts.body
+    let tex_decl = ""
+    if find_sample_tex_fn(raw_body) is .Some(tex_fn) {
+        if fn_def_span(raw_body, tex_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_sample_tex_def(
+                raw_body,
+                tex_fn,
+                "static float4 $tex_fn(float2 $arg_name) { return _src_tex.Sample(_src_samp, saturate($arg_name)); }",
+            )
+            tex_decl = "Texture2D _src_tex : register(t0);\nSamplerState _src_samp : register(s0);\n"
+        }
+    }
+    let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, true)), true)
     let call_args = "pos.xy / _f_cb.resolution, pos.xy"
     if parts.uses_frame { call_args.push(", _f_cb") }
     if parts.uses_params { call_args.push(", _p_cb") }
@@ -752,6 +1024,7 @@ pub fn transpile_msl_to_hlsl50(msl: str) -> str {
     let out = "struct Frame { float2 resolution; float time; float dpr; float2 pointer; float seed; float pad0; };\n"
     out.push("cbuffer CBFrame : register(b0) { Frame _f_cb; };\n")
     out.push(emit_hlsl_params(params))
+    out.push(tex_decl)
     out.push(HLSL_HELPERS)
     out.push("\n")
     out.push(body)

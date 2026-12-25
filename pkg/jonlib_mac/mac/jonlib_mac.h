@@ -197,6 +197,24 @@ int32_t jonlib_mac_shader_draw(
     float time_sec,
     float seed
 );
+int32_t jonlib_mac_shader_draw_tex(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+);
 
 void jonlib_mac_set_blend_mode(uint64_t handle, uint32_t mode);
 void jonlib_mac_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
