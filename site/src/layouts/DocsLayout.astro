@@ -48,7 +48,7 @@ const tocItems = headings.filter((h) => h.depth === 2 || h.depth === 3);
 
     <div style="min-width: 0;">
       <details class="docs-mobile-nav">
-        <summary>Docs Menu — {title}</summary>
+        <summary>docs menu — {title}</summary>
         <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 14px;">
           {groups.map((group) => (
             <div>
@@ -76,13 +76,13 @@ const tocItems = headings.filter((h) => h.depth === 2 || h.depth === 3);
         <nav class="doc-pager" aria-label="Pagination">
           {prevDoc && (
             <a href={docHref(prevDoc.slug)}>
-              <small>← Previous</small>
+              <small>← previous</small>
               <strong>{prevDoc.title}</strong>
             </a>
           )}
           {nextDoc && (
             <a class="next" href={docHref(nextDoc.slug)}>
-              <small>Next →</small>
+              <small>next →</small>
               <strong>{nextDoc.title}</strong>
             </a>
           )}
@@ -103,4 +103,28 @@ const tocItems = headings.filter((h) => h.depth === 2 || h.depth === 3);
       </aside>
     )}
   </div>
+
+  <script>
+    document.querySelectorAll<HTMLPreElement>('.sd-prose pre').forEach((pre) => {
+      if (pre.parentElement?.classList.contains('pre-wrap')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'pre-wrap';
+      pre.parentNode?.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pre-copy';
+      btn.textContent = 'copy';
+      btn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(pre.innerText);
+          btn.textContent = 'copied';
+          setTimeout(() => { btn.textContent = 'copy'; }, 1300);
+        } catch {
+          btn.textContent = 'select';
+        }
+      });
+      wrap.appendChild(btn);
+    });
+  </script>
 </BaseLayout>

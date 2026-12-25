@@ -3,107 +3,180 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import DemoStage from '../components/DemoStage.astro';
 import {
   SITE_META,
+  WASM_METRICS,
   BENCH_TABS,
   PROVED_KERNELS,
+  PROOF_SAMPLE,
+  ABI_STRUCTS,
   BACKEND_TARGETS,
   DOCS_NAV,
 } from '../data/fletch';
 import { withBase } from '../lib/url';
 
 const proofCategories = ['All', 'Physics', 'Rendering & Anim', 'World & Nav', 'Cloth & Spatial'] as const;
-const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood pkg fetch && blood test --skip-tag display';
+const terminalCmd = 'git clone https://github.com/jonathanperis/fletch && cd fletch && blood pkg fetch && blood test --skip-tag display';
+const agentPrompt = 'Set up Fletch from https://github.com/jonathanperis/fletch and read AGENTS.md.';
+
+const effModes = [
+  {
+    id: 'headless',
+    label: 'Headless test',
+    provideLine: 'fletch.Headless.Software(128u32, 96u32), fletch.Headless.Audio',
+    note: 'deterministic software frame + FNV-1a checksum. zero window, zero GPU.',
+    devA: { name: 'software fb', sub: 'Headless.Software', kind: 'fb' },
+    devB: { name: 'pcm capture', sub: 'Headless.Audio', kind: 'audio' },
+  },
+  {
+    id: 'metal',
+    label: 'macOS Metal',
+    provideLine: 'fletch_mac.Window("Fletch", 1280u32, 720u32), fletch_mac.CoreAudio',
+    note: 'AppKit + zero-mutex Metal 2D/3D rings + CoreAudio AudioQueue pull loop.',
+    devA: { name: 'metal gpu', sub: 'CAMetalLayer · 400B PBR', kind: 'gpu' },
+    devB: { name: 'coreaudio', sub: 'AudioQueue · 48 kHz', kind: 'audio' },
+  },
+  {
+    id: 'wasm',
+    label: 'Wasm32 WebGPU',
+    provideLine: '// linked via bridge.mjs (--target wasm32-unknown-unknown --opt z)',
+    note: 'freestanding cdylib with 0 JS imports. bridge.mjs mounts WebGPU/WebGL2 + AudioWorklet.',
+    devA: { name: 'webgpu / gl2', sub: 'GpuPassCanvas · 0 imports', kind: 'gpu' },
+    devB: { name: 'audioworklet', sub: '16k-frame stereo ring', kind: 'audio' },
+  },
+] as const;
+
+const sapCells = Array.from({ length: 20 }, (_, i) => ({
+  idx: i,
+  oob: i >= 16,
+  label: i < 16 ? String(i).padStart(2, '0') : '×',
+}));
 ---
 
 <BaseLayout
-  title="Fletch — Pure-core 2D/3D game engine for Blood"
-  description="Native 2D/3D game and graphics engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 43 statically loop-proved kernels."
+  title="Fletch — pure-core 2D/3D game engine for Blood"
+  description={`A stupidly fast 2D/3D game and graphics engine written in Blood ${SITE_META.bloodVersion}. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, ${SITE_META.proofCount} statically proved kernels.`}
   activeNav="home"
+  hideNav={true}
 >
+  <div class="ink-field" aria-hidden="true">
+    <canvas id="ink-field-canvas"></canvas>
+  </div>
+
+  <div class="bs-corner" aria-label="Quick navigation">
+    <a href={withBase('/docs/')}>docs</a>
+    <a href={withBase('/demos/')}>demos</a>
+    <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github</a>
+    <span class="bs-corner-rule" aria-hidden="true"></span>
+    <button
+      type="button"
+      id="sound-toggle"
+      class="sound-btn"
+      aria-label="Enable UI click sounds"
+      aria-pressed="false"
+      title="UI sound off (click to enable)"
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 6.2h2.6L8.5 3.4v9.2L5.1 9.8H2.5z" />
+        <path class="snd-wave" d="M11 5.5a3 3 0 0 1 0 5" opacity="0.3" />
+        <path class="snd-off" d="M11.2 6.2l3 3.6M14.2 6.2l-3 3.6" />
+      </svg>
+    </button>
+  </div>
+
   <main class="bs-wide-main">
     <!-- Hero -->
-    <header class="bs-hero">
-      <div class="hero-kicker">
-        <span>Pure-core 2D/3D engine</span>
-        <span>·</span>
-        <span>Blood {SITE_META.bloodVersion}</span>
-        <span>·</span>
-        <span>{SITE_META.milestone} verified</span>
+    <header id="top" class="bs-hero">
+      <div class="bs-lockup">
+        <svg class="bs-lockup-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M6 52L58 6L45 28L58 34L27 39L20 58Z" fill="currentColor" />
+        </svg>
+        <span class="bs-lockup-word">FLETCH</span>
       </div>
 
-      <h1 class="hero-lockup">
-        <svg class="hero-mark" viewBox="0 0 64 64" aria-hidden="true">
-          <path d="M6 52L58 6L45 28L58 34L27 39L20 58Z" fill="#dc1f3a" />
-          <path d="M6 52L58 6L35 27L6 52Z" fill="#f4f3ef" />
-          <path d="M13 47L28 33" stroke="#090909" stroke-width="3" stroke-linecap="square" />
-        </svg>
-        <span class="hero-wordmark">FLETCH</span>
-      </h1>
+      <h1 class="sr-only">Fletch: a stupidly fast 2D/3D game engine written in Blood</h1>
 
-      <div class="hero-sub">
-        <p class="hero-lead">
-          A native <strong>2D/3D game and graphics engine</strong> written from the ground up in
-          <strong>Blood {SITE_META.bloodVersion}</strong>. Keep your entire simulation pure
-          (<code>caps: []</code>, zero FFI), run one codebase across <strong>7 hardware targets</strong>,
-          and ship playable <strong>WebGPU/WebGL2 Wasm32</strong> builds with
-          <span class="stamp">0 imports</span>.
+      <div class="bs-hero-sub">
+        <p class="bs-hero-lead">
+          a <a class="bs-stamp" href="#bench">stupidly fast</a> 2D/3D game engine written in Blood.<br />
+          <a class="bs-stamp" href="#effects">pure core</a> with <a class="bs-stamp" href="#effects">typed effects</a> and <a class="bs-stamp" href="#proofs">{SITE_META.proofCount} proved kernels</a>.<br />
+          no ambient globals. <a class="bs-stamp" href="#targets">7 targets</a> and <a class="bs-stamp" href="#wasm">0-import wasm32</a>.
         </p>
 
-        <div class="hero-actions">
-          <a class="btn btn-primary" href={withBase('/docs/')}>Read the Docs</a>
-          <a class="btn" href={withBase('/demos/')}>Run Live Wasm32 Demos</a>
-          <a class="btn" href={withBase('/docs/verification/')}>Proofs &amp; Benchmarks</a>
-        </div>
+        <p class="hero-note">
+          <strong>blood {SITE_META.bloodVersion} · {SITE_META.milestone.toLowerCase()} verified.</strong>
+          {' '}pure simulation core (<code>caps: []</code>, {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties). originally inspired by raylib.
+        </p>
 
-        <div class="install-bar">
-          <code><span class="prompt">$</span>{installCmd}</code>
-          <button type="button" class="copy-btn" data-copy={installCmd}>copy</button>
-        </div>
-      </div>
-
-      <div class="stat-strip" aria-label="Engine metrics">
-        {SITE_META.heroStats.map((s) => (
-          <div class="stat-cell">
-            <span class="stat-val">{s.value}</span>
-            <span class="stat-lbl">{s.label}</span>
+        <div class="bs-install" data-install-root>
+          <div class="bs-tabs" role="tablist" aria-label="Start with an agent or a terminal">
+            <button
+              type="button"
+              role="tab"
+              id="inst-tab-agent"
+              aria-controls="inst-panel-agent"
+              tabindex="0"
+              class="bs-tab"
+              data-inst-tab="agent"
+              aria-selected="true"
+            >
+              agent
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="inst-tab-terminal"
+              aria-controls="inst-panel-terminal"
+              tabindex="-1"
+              class="bs-tab"
+              data-inst-tab="terminal"
+              aria-selected="false"
+            >
+              terminal
+            </button>
           </div>
-        ))}
+
+          <div
+            class="bs-install-box"
+            id="inst-panel-agent"
+            role="tabpanel"
+            aria-labelledby="inst-tab-agent"
+            data-inst-panel="agent"
+          >
+            <code>Set up Fletch from <span class="hl">{SITE_META.repoUrl}</span> and read AGENTS.md.</code>
+            <button type="button" class="copy-inline" data-copy={agentPrompt}>copy</button>
+          </div>
+
+          <div
+            class="bs-install-box"
+            id="inst-panel-terminal"
+            role="tabpanel"
+            aria-labelledby="inst-tab-terminal"
+            data-inst-panel="terminal"
+            hidden
+          >
+            <code><span class="hl">$</span> {terminalCmd}</code>
+            <button type="button" class="copy-inline" data-copy={terminalCmd}>copy</button>
+          </div>
+        </div>
+
+        <nav class="hero-links" aria-label="Primary links">
+          <a href={withBase('/docs/')}>Docs ↗</a>
+          <a href={withBase('/demos/')}>Demos ↗</a>
+          <a href={withBase('/docs/verification/')}>Benchmarks ↗</a>
+          <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+          <a href={withBase('/llms.txt')}>llms.txt ↗</a>
+        </nav>
       </div>
     </header>
 
-    <!-- Band 1: Live in Browser -->
-    <section id="demos" class="bs-band">
+    <!-- Band 1: Really Fast -->
+    <section id="bench" class="bs-band bs-band-first" aria-label="Benchmarks">
       <div class="bs-rail">
-        <h2>Zero-import WebAssembly</h2>
-        <p>
-          Same pure-Blood simulation compiled with LLVM ThinLTO (<code>--release --opt z</code>)
-          straight to freestanding <code>cdylib</code> modules with zero JS host imports.
+        <h2>really fast</h2>
+        <p class="rail-stat">
+          <span class="bs-stamp" id="bench-rail-stamp">{BENCH_TABS[0].headlineStamp}</span>
+          <span id="bench-rail-copy">{BENCH_TABS[0].headlineCopy}</span>
         </p>
-        <p>
-          <span class="stamp">177 KB</span> for playable Nebula Drift (down <code>75.3%</code> from M18)
-          and <span class="stamp">380 KB</span> for full 3D Terra Bot with PCF shadows, IK, rigid bodies,
-          and AudioWorklet audio.
-        </p>
-        <a class="bs-rail-link" href={withBase('/demos/')}>open full demo stage →</a>
-      </div>
-      <div class="bs-body">
-        <DemoStage compact={true} uid="home-stage" />
-      </div>
-    </section>
-
-    <!-- Band 2: Benchmarks -->
-    <section id="bench" class="bs-band">
-      <div class="bs-rail">
-        <h2>Really fast</h2>
-        <p>
-          <span class="stamp">1.70×</span> faster than Raylib <code>v6.2</code> rendering 250,000 bunnies
-          (1M vertices/frame) on Apple M1 Metal via a zero-mutex direct-to-ring 2D fast path.
-        </p>
-        <p>
-          <span class="stamp">22.50×</span> BVH raycast speedup, <span class="stamp">9.26×</span> CSR
-          2D broadphase, bit-for-bit 3D SAP parity (<code>55,648/55,648</code>), and
-          <span class="stamp">508.5×</span> realtime 8×3D+QOA audio mixing.
-        </p>
-        <a class="bs-rail-link" href={withBase('/docs/verification/')}>all 37 workloads (33 sections) →</a>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>full results ({SITE_META.workloadCount} workloads) ↗</a>
       </div>
 
       <div class="bs-body" data-bench-root>
@@ -117,6 +190,8 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
               tabindex={idx === 0 ? 0 : -1}
               class="bs-tab"
               data-bench-tab={tab.id}
+              data-headline-stamp={tab.headlineStamp}
+              data-headline-copy={tab.headlineCopy}
               aria-selected={idx === 0 ? 'true' : 'false'}
             >
               {tab.label}
@@ -135,10 +210,12 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
           >
             <div class="bench-head">
               <span>{tab.leftHead}</span>
-              <span class="col-bar">relative</span>
-              <span>{tab.fletchHead}</span>
-              <span class="col-rival">{tab.rivalHead}</span>
-              <span>{tab.gainHead}</span>
+              <span class="col-track">
+                <span class="col-fletch">{tab.fletchHead}</span> · {tab.baselineHead}
+              </span>
+              <span class="r">delta</span>
+              <span class="r">{tab.fletchHead}</span>
+              <span class="r col-base">{tab.baselineHead}</span>
             </div>
             {tab.rows.map((row) => (
               <div class="bench-row">
@@ -146,19 +223,12 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
                   <strong>{row.label}</strong>
                   <small>{row.sub}</small>
                 </div>
-                <div class="bench-track" aria-hidden="true">
-                  <div class="bar-wrap">
-                    <div class="bar-fill" style={`width: ${row.fletchPct}%`}></div>
-                  </div>
-                  {row.rivalPct !== undefined && (
-                    <div class="bar-wrap">
-                      <div class="bar-fill rival" style={`width: ${row.rivalPct}%`}></div>
-                    </div>
-                  )}
+                <div class="bench-track-bg" aria-hidden="true">
+                  <div class="bench-bar-fill" style={`width: ${row.barPct}%`}></div>
                 </div>
-                <span class="cell-r bench-fletch">{row.fletchMs}</span>
-                <span class="cell-r bench-rival">{row.rivalMs ?? row.rivalLabel}</span>
-                <span class="cell-r bench-gain">{row.gain}</span>
+                <span class="r bench-gain">{row.gain}</span>
+                <span class="r bench-fletch">{row.fletchVal}</span>
+                <span class="r bench-base">{row.baselineVal}</span>
               </div>
             ))}
           </div>
@@ -166,166 +236,332 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
       </div>
     </section>
 
-    <!-- Band 3: Effects, Not Globals -->
-    <section id="effects" class="bs-band">
+    <!-- Band 2: Effects, Not Globals (Live SVG Patch Wires) -->
+    <section id="effects" class="bs-band" aria-label="Typed effects">
       <div class="bs-rail">
-        <h2>Effects, not globals</h2>
+        <h2>effects</h2>
+        <p><code>needs</code> lists the engine services a frame uses.</p>
+        <p><code>provide</code> swaps software tests for Metal, Vulkan, D3D11, or Wasm32 — with zero ambient globals and LIFO teardown.</p>
+        <a class="bs-rail-link" href={withBase('/docs/architecture/')}>architecture guide ↗</a>
+      </div>
+
+      <div class="bs-body" data-eff-root>
+        <div class="bs-tabs-head">
+          <div class="bs-tabs" role="tablist" aria-label="Effect layer backends">
+            {effModes.map((m, idx) => (
+              <button
+                type="button"
+                role="tab"
+                id={`eff-tab-${m.id}`}
+                aria-controls={`eff-panel-${m.id}`}
+                tabindex={idx === 0 ? 0 : -1}
+                class="bs-tab"
+                data-eff-tab={m.id}
+                aria-selected={idx === 0 ? 'true' : 'false'}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" class="bs-action-link" id="eff-replay">replay pulse</button>
+        </div>
+
+        {effModes.map((m, idx) => (
+          <div
+            class="eff-panel"
+            id={`eff-panel-${m.id}`}
+            role="tabpanel"
+            aria-labelledby={`eff-tab-${m.id}`}
+            data-eff-panel={m.id}
+            hidden={idx !== 0}
+          >
+            <p class="bs-try">{m.note} <span class="act">switch backends to re-patch the wires.</span></p>
+            <div class="eff-stage" data-eff-stage>
+              <svg class="eff-wires" aria-hidden="true">
+                <g data-wire="0">
+                  <path class="wire-ghost" />
+                  <path class="wire-path" />
+                  <path class="wire-spark" pathLength="1" />
+                  <circle class="eff-dot" r="3" />
+                  <circle class="eff-socket" r="5" />
+                </g>
+                <g data-wire="1">
+                  <path class="wire-ghost" />
+                  <path class="wire-path" />
+                  <path class="wire-spark" pathLength="1" />
+                  <circle class="eff-dot" r="3" />
+                  <circle class="eff-socket" r="5" />
+                </g>
+              </svg>
+
+              <div class="eff-code-col">
+                <div class="home-source">
+                  <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">render_frame</span>(world: <span class="tk-k">view</span> <span class="tk-t">World</span>)</span></div>
+                  <div class="source-row"><span class="source-text">    <span class="tk-k">needs</span> {'{ fletch.Draw3D, fletch.Audio } {'}</span></div>
+                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">draw_mesh</span>(world.mesh, world.mat)<span class="eff-pin" data-pin="0"></span></span></div>
+                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">play_sound_3d</span>(world.hit_sfx, pos)<span class="eff-pin" data-pin="1"></span></span></div>
+                  <div class="source-row"><span class="source-text">{'}'}</span></div>
+                </div>
+
+                <div class="home-source">
+                  <div class="source-row"><span class="source-text"><span class="tk-k">pub fn</span> <span class="tk-f">main</span>() -&gt; <span class="tk-t">u8</span> {'{'}</span></div>
+                  <div class="source-row"><span class="source-text">    <mark>provide</mark> {'{'}</span></div>
+                  <div class="source-row"><span class="source-text">        <span class="tk-s">{m.provideLine}</span></span></div>
+                  <div class="source-row"><span class="source-text">    {'} {'} <span class="tk-f">render_frame</span>(world) {'}'}</span></div>
+                  <div class="source-row"><span class="source-text">{'}'}</span></div>
+                </div>
+              </div>
+
+              <div class="eff-devices">
+                <div class="eff-device">
+                  <div class="eff-device-anchor">
+                    <span class="eff-jack" data-jack="0"></span>
+                    {m.devA.kind === 'fb' ? (
+                      <svg viewBox="0 0 112 96" aria-hidden="true">
+                        <rect x="10" y="12" width="92" height="68" rx="4" fill="#181817" stroke="#d8d6d0" stroke-width="2" />
+                        <rect x="18" y="20" width="76" height="52" fill="#0d0d0c" stroke="#5a5a56" stroke-width="1" />
+                        <path d="M18 33h76M18 46h76M18 59h76M37 20v52M56 20v52M75 20v52" stroke="#353532" stroke-width="1" />
+                        <circle cx="46" cy="40" r="9" fill="#d8d6d0" />
+                        <rect x="64" y="42" width="16" height="16" fill="#dc1f3a" />
+                        <path d="M36 86h40" stroke="#8a8a86" stroke-width="2" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 112 96" aria-hidden="true">
+                        <rect x="8" y="20" width="96" height="56" rx="4" fill="#1a1a18" stroke="#d8d6d0" stroke-width="2" />
+                        <rect x="18" y="30" width="38" height="36" fill="#0c0c0b" stroke="#8a8a86" stroke-width="1.3" />
+                        <path d="M24 38h26M24 46h26M24 54h26M31 32v32M43 32v32" stroke="#3e3e3a" stroke-width="1" />
+                        <circle cx="78" cy="48" r="16" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.6" />
+                        <circle cx="78" cy="48" r="6" fill="#dc1f3a" />
+                        <path d="M78 32v-4M78 68v-4M62 48h-4M98 48h-4" stroke="#8a8a86" stroke-width="1.5" />
+                        <path d="M24 76v6M34 76v6M44 76v6M54 76v6M64 76v6" stroke="#8a8a86" stroke-width="1.8" />
+                      </svg>
+                    )}
+                  </div>
+                  <strong>{m.devA.name}</strong>
+                  <small>{m.devA.sub}</small>
+                </div>
+
+                <div class="eff-device">
+                  <div class="eff-device-anchor">
+                    <span class="eff-jack" data-jack="1"></span>
+                    <svg viewBox="0 0 112 96" aria-hidden="true">
+                      <rect x="20" y="10" width="72" height="76" rx="5" fill="#181817" stroke="#d8d6d0" stroke-width="2" />
+                      <circle cx="56" cy="24" r="5" fill="#0d0d0c" stroke="#8a8a86" stroke-width="1.5" />
+                      <circle cx="56" cy="58" r="22" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.6" />
+                      <circle cx="56" cy="58" r="13" fill="none" stroke="#5a5a56" stroke-width="1" />
+                      <circle cx="56" cy="58" r="6" fill="#dc1f3a" />
+                      <path d="M28 18h4M80 18h4M28 78h4M80 78h4" stroke="#686864" stroke-width="1.5" />
+                    </svg>
+                  </div>
+                  <strong>{m.devB.name}</strong>
+                  <small>{m.devB.sub}</small>
+                </div>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <!-- Band 3: WebAssembly -->
+    <section id="wasm" class="bs-band" aria-label="WebAssembly demos">
+      <div class="bs-rail">
+        <h2>WebAssembly</h2>
         <p>
-          Classic C engines hide mutable state in global singletons. Fletch replaces them with Blood
-          <code>service</code> + <code>layer</code> + <code>provide</code>.
+          Same pure-Blood simulation compiled with LLVM ThinLTO (<code>--release --opt z</code>) into freestanding modules with <code>0</code> JS host imports.
         </p>
-        <p>
-          One frame function runs deterministically in <code>Headless.Software</code> for golden PNG tests,
-          or directly on Metal, Vulkan, D3D11, and Wasm32 — with zero ambient globals and LIFO teardown.
+        <p class="rail-stat">
+          <span class="bs-stamp">{WASM_METRICS.nebulaKb}</span> Nebula Drift (<code>−{WASM_METRICS.nebulaPctVsM18}</code>) and{' '}
+          <span class="bs-stamp">{WASM_METRICS.terraKb}</span> full 3D Terra Bot with shadows, IK, and GJK+EPA.
         </p>
-        <a class="bs-rail-link" href={withBase('/docs/architecture/')}>architecture &amp; effects guide →</a>
+        <a class="bs-rail-link" href={withBase('/demos/')}>open full stage ↗</a>
       </div>
 
       <div class="bs-body">
-        <div class="home-source" role="region" aria-label="Annotated Blood 0.0.22 example">
-          <div class="source-row">
-            <span class="source-text"><span class="kw">namespace</span> demo</span>
-            <span class="source-note">// pure core, caps: []</span>
+        <p class="bs-try">
+          real Blood Wasm32 rendered by WebGPU or WebGL2. <span class="act">click the canvas to boot a live build.</span>
+        </p>
+        <DemoStage compact={true} uid="home-stage" />
+      </div>
+    </section>
+
+    <!-- Band 4: Zero Bounds Checks (Interactive Proof Window) -->
+    <section id="proofs" class="bs-band" aria-label="Static loop proofs">
+      <div class="bs-rail">
+        <h2>zero bounds checks</h2>
+        <p>
+          Blood checks integer and slice bounds by default even in release mode. All <strong>{SITE_META.proofCount} engine kernels</strong> prove <code>0 checked</code> across Linux, macOS, and Windows CI.
+        </p>
+        <p>
+          Paired with <code>@budget(max_heap_allocs: 0)</code> hot loops and <strong>{SITE_META.propertyCount}</strong> <code>std.Tape</code> properties at <code>--seeds 0:64</code>.
+        </p>
+        <a class="bs-rail-link" href={withBase('/docs/verification/')}>inspect proof policy ↗</a>
+      </div>
+
+      <div class="bs-body" data-proof-section>
+        <div class="proof-tape-wrap">
+          <div class="proof-tape-head">
+            <p class="bs-try" style="margin: 0;">
+              step through <code>entries[i]</code> where <code>e_len = 16</code>. <span class="act">drag past slot 15 to trigger a guard.</span>
+            </p>
+            <button type="button" class="bs-action-link" id="proof-replay">replay</button>
           </div>
-          <div class="source-row">
-            <span class="source-text"></span>
-            <span class="source-note"></span>
+
+          <div
+            class="proof-window"
+            id="proof-window"
+            role="slider"
+            tabindex="0"
+            aria-label="Loop index i over 16 valid slots and 4 out-of-bounds slots"
+            aria-valuemin="0"
+            aria-valuemax="19"
+            aria-valuenow="4"
+          >
+            <div class="proof-bracket" id="proof-bracket"></div>
+            {sapCells.map((cell) => (
+              <div class={`proof-cell ${cell.oob ? 'oob' : ''}`} data-cell-idx={cell.idx}>
+                {cell.label}
+              </div>
+            ))}
           </div>
-          <div class="source-row">
-            <span class="source-text"><span class="kw">pub fn</span> main() -&gt; <span class="ty">u8</span> <mark>needs</mark> {'{ std.sys.Stdio }'} {'{'}</span>
-            <span class="source-note">// typed effect signature</span>
+
+          <div class="proof-readout" id="proof-readout">
+            <code>i = 4 &lt; e_len (16)</code> — <span class="ok">proved in-bounds · 0 runtime checks emitted</span>
           </div>
-          <div class="source-row">
-            <span class="source-text">    <span class="kw">let</span> result = <mark>provide</mark> {'{ fletch.Headless.Software(128u32, 96u32) } {'}</span>
-            <span class="source-note">// swap in fletch_mac.Window(...)</span>
+        </div>
+
+        <div class="bs-tabs" role="tablist" aria-label="Proof views">
+          <button type="button" role="tab" id="pf-tab-code" aria-controls="pf-panel-code" tabindex="0" class="bs-tab" data-pf-tab="code" aria-selected="true">Blood kernel</button>
+          <button type="button" role="tab" id="pf-tab-out" aria-controls="pf-panel-out" tabindex="-1" class="bs-tab" data-pf-tab="out" aria-selected="false">--prove output</button>
+          <button type="button" role="tab" id="pf-tab-all" aria-controls="pf-panel-all" tabindex="-1" class="bs-tab" data-pf-tab="all" aria-selected="false">All {PROVED_KERNELS.length} kernels</button>
+        </div>
+
+        <div class="proof-panel" id="pf-panel-code" role="tabpanel" aria-labelledby="pf-tab-code" data-pf-panel="code">
+          <div class="home-source">
+            <div class="source-row"><span class="source-text"><span class="tk-c">// {PROOF_SAMPLE.file} — 43 proved, 0 checked</span></span></div>
+            <div class="source-row"><span class="source-text"><span class="tk-k">pub fn</span> <span class="tk-f">physics3d_sap_pairs</span>(bodies: [<span class="tk-t">Body3D</span>], <span class="tk-k">mut</span> entries: [<span class="tk-t">SapEntry3D</span>], <span class="tk-k">mut</span> out_pairs: [<span class="tk-t">u64</span>]) -&gt; <span class="tk-t">u64</span> {'{'}</span></div>
+            <div class="source-row"><span class="source-text">    <span class="tk-k">let</span> e_len = entries.<span class="tk-f">len</span>()</span></div>
+            <div class="source-row"><span class="source-text">    <span class="tk-k">for</span> i <span class="tk-k">in</span> <span class="tk-n">0</span>..b_len {'{'}</span></div>
+            <div class="source-row"><span class="source-text">        <span class="tk-k">if</span> <mark>i &gt;= b_len || count &gt;= e_len</mark> {'{'} <span class="tk-k">break</span> {'}'}</span></div>
+            <div class="source-row"><span class="source-text">        entries[count] = <span class="tk-t">SapEntry3D</span> {'{'} min_x: mn.x, max_x: mx.x, ..., slot: i.<span class="tk-f">to_u32</span>() {'}'}</span></div>
+            <div class="source-row"><span class="source-text">        count = count + <span class="tk-n">1u64</span></span></div>
+            <div class="source-row"><span class="source-text">    {'}'}</span></div>
+            <div class="source-row"><span class="source-text">{'}'}</span></div>
           </div>
-          <div class="source-row">
-            <span class="source-text">        fletch.clear_background(fletch.SLATE)</span>
-            <span class="source-note">// zero mutable globals</span>
+        </div>
+
+        <div class="proof-panel" id="pf-panel-out" role="tabpanel" aria-labelledby="pf-tab-out" data-pf-panel="out" hidden>
+          <div class="home-source">
+            <pre style="margin: 0; color: var(--ink); font: inherit;">{PROOF_SAMPLE.output}</pre>
           </div>
-          <div class="source-row">
-            <span class="source-text">        <span class="kw">let</span> tex = fletch.load_texture_from_image(</span>
-            <span class="source-note">// Copy generational TextureId</span>
+        </div>
+
+        <div class="proof-panel" id="pf-panel-all" role="tabpanel" aria-labelledby="pf-tab-all" data-pf-panel="all" hidden>
+          <div class="proof-filters" role="group" aria-label="Filter kernels by category">
+            {proofCategories.map((cat, idx) => (
+              <button
+                type="button"
+                class="proof-filter-btn"
+                data-kcat={cat}
+                aria-pressed={idx === 0 ? 'true' : 'false'}
+              >
+                {cat === 'All'
+                  ? `all (${PROVED_KERNELS.length})`
+                  : `${cat.toLowerCase()} (${PROVED_KERNELS.filter((k) => k.category === cat).length})`}
+              </button>
+            ))}
           </div>
-          <div class="source-row">
-            <span class="source-text">            fletch.gen_image_checked(16u32, 16u32, 4u32, 4u32, fletch.WHITE, fletch.SKYBLUE)</span>
-            <span class="source-note"></span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">        )</span>
-            <span class="source-note"></span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">        fletch.draw_circle(38, 44, 12.0f32, fletch.GOLD)</span>
-            <span class="source-note">// immediate-mode batcher</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">        fletch.draw_texture(tex, 88, 36, fletch.WHITE)</span>
-            <span class="source-note">// draw generational handle</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">        fletch.draw_text(<span class="str">"FLETCH M45"</span>, 8, 6, 8, fletch.RAYWHITE)</span>
-            <span class="source-note">// embedded 8×8 font</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">        fletch.Headless.checksum()</span>
-            <span class="source-note">// FNV-1a deterministic hash</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">    {'}'}</span>
-            <span class="source-note">// LIFO resource teardown</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">    <span class="kw">try</span> {'{ std.sys.Stdio.write_out('}<span class="str">"fnv1a=${'{result}'}\n"</span>{')? }'}</span>
-            <span class="source-note">// explicit fallible tail call</span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">    <span class="kw">catch</span> {'{ std.sys.IoError { .. } => return 1u8 }'}</span>
-            <span class="source-note"></span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">    0u8</span>
-            <span class="source-note"></span>
-          </div>
-          <div class="source-row">
-            <span class="source-text">{'}'}</span>
-            <span class="source-note"></span>
+          <div class="proof-grid">
+            {PROVED_KERNELS.map((k) => (
+              <div class="proof-item" data-proof-cat={k.category}>
+                <span class="proof-fn" title={k.note}>{k.fn}</span>
+                <span class="proof-meta">
+                  <span class="proof-ok">{k.proved}/0</span> · {k.module}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Band 4: Statically Proved Kernels -->
-    <section id="proofs" class="bs-band">
+    <!-- Band 5: Universal ABI + 7 Hardware Targets -->
+    <section id="targets" class="bs-band" aria-label="Hardware targets and ABI">
       <div class="bs-rail">
-        <h2>Statically proved</h2>
+        <h2>one abi, seven targets</h2>
         <p>
-          Blood checks integer and bounds arithmetic by default even in release mode. All
-          <strong>43 heavy engine kernels</strong> pass <code>blood profile &lt;fn&gt; --prove</code>
-          with <span class="stamp">0 checked</span> — enforced in Linux, macOS, and Windows CI.
+          Metal, Vulkan, D3D11, WebGPU, WebGL2, and CPU Software all read the exact same <code>@repr(C)</code> byte layouts.
         </p>
-        <p>
-          Paired with <code>@budget(max_heap_allocs: 0)</code> hot-loop wrappers and
-          <strong>52</strong> VM <code>std.Tape</code> property tests at <code>--seeds 0:64</code>.
-        </p>
-        <a class="bs-rail-link" href={withBase('/docs/verification/')}>inspect proof policy →</a>
+        <p>Verified with compile-time <code>abi.C</code>, <code>abi.Metal</code>, <code>abi.Wgsl</code>, and <code>abi.Hlsl</code> checks.</p>
+        <a class="bs-rail-link" href={withBase('/docs/backends/')}>backend &amp; ABI guide ↗</a>
       </div>
 
-      <div class="bs-body" data-proof-root>
-        <div class="bs-tabs" role="tablist" aria-label="Filter proved kernels">
-          {proofCategories.map((cat, idx) => (
+      <div class="bs-body" data-abi-root>
+        <div class="bs-tabs" role="tablist" aria-label="GPU ABI structs">
+          {ABI_STRUCTS.map((st, idx) => (
             <button
               type="button"
               role="tab"
-              id={`proof-tab-${cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
-              aria-controls="proof-panel"
+              id={`abi-tab-${st.id}`}
+              aria-controls={`abi-panel-${st.id}`}
               tabindex={idx === 0 ? 0 : -1}
               class="bs-tab"
-              data-proof-filter={cat}
+              data-abi-tab={st.id}
               aria-selected={idx === 0 ? 'true' : 'false'}
             >
-              {cat === 'All'
-                ? `All (${PROVED_KERNELS.length})`
-                : `${cat} (${PROVED_KERNELS.filter((k) => k.category === cat).length})`}
+              {st.label}
             </button>
           ))}
         </div>
 
-        <div class="proof-grid" id="proof-panel" role="tabpanel" aria-labelledby="proof-tab-all" data-proof-panel>
-          {PROVED_KERNELS.map((k) => (
-            <div class="proof-item" data-proof-cat={k.category}>
-              <span class="proof-fn" title={k.note}>{k.fn}</span>
-              <span class="proof-meta">
-                <span class="proof-ok">{k.proved}/0</span> · {k.module}
-              </span>
+        {ABI_STRUCTS.map((st, idx) => (
+          <div
+            class="abi-panel"
+            id={`abi-panel-${st.id}`}
+            role="tabpanel"
+            aria-labelledby={`abi-tab-${st.id}`}
+            data-abi-panel={st.id}
+            hidden={idx !== 0}
+          >
+            <p class="abi-bindings">{st.bindings}</p>
+            <div class="abi-bar" role="group" aria-label={`${st.label} byte layout`}>
+              {st.fields.map((f, fi) => (
+                <button
+                  type="button"
+                  class={`abi-seg tone-${f.tone}`}
+                  style={`flex: ${f.bytes} 0 0%`}
+                  data-abi-field
+                  data-name={f.name}
+                  data-type={f.type}
+                  data-offset={f.offset}
+                  data-bytes={`${f.bytes} B`}
+                  data-note={f.note}
+                  aria-pressed={fi === 0 ? 'true' : 'false'}
+                  title={`${f.offset} ${f.name} (${f.bytes} B)`}
+                >
+                  {f.bytes >= 48 ? f.name.split(' ')[0] : st.size <= 80 && f.bytes >= 8 ? f.name : ''}
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
-      </div>
-    </section>
+            <div class="abi-inspector" data-abi-inspector>
+              <span>
+                <span class="off">{st.fields[0].offset}</span>{' '}
+                <strong>{st.fields[0].name}</strong> ({st.fields[0].type}, {st.fields[0].bytes} B)
+              </span>
+              <span>{st.fields[0].note}</span>
+            </div>
+          </div>
+        ))}
 
-    <!-- Band 5: 7 Targets -->
-    <section id="targets" class="bs-band">
-      <div class="bs-rail">
-        <h2>Seven targets, one core</h2>
-        <p>
-          Every hardware backend consumes the exact same universal <strong>400-byte PBR block</strong>,
-          20B <code>Vertex2D</code>, 36B <code>Vertex3D</code>, 80B <code>Instance3D</code>, and
-          144B shadow/IBL uniforms.
-        </p>
-        <a class="bs-rail-link" href={withBase('/docs/backends/')}>backend &amp; ABI guide →</a>
-      </div>
-
-      <div class="bs-body">
         <div class="data-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Package</th>
-                <th>Target</th>
-                <th>GPU</th>
-                <th>Audio</th>
-                <th>CI</th>
+                <th>package</th>
+                <th>target</th>
+                <th>gpu</th>
+                <th>audio</th>
+                <th>ci</th>
               </tr>
             </thead>
             <tbody>
@@ -344,25 +580,20 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
       </div>
     </section>
 
-    <!-- Band 6: Lean Framework Docs Catalog -->
-    <section id="subsystems" class="bs-band">
+    <!-- Band 6: Lean Docs Index -->
+    <section id="docs" class="bs-band" aria-label="Documentation">
       <div class="bs-rail">
-        <h2>Lean docs, full stack</h2>
-        <p>
-          Eight tight, source-of-truth guides covering everything from your first headless frame to
-          XPBD cloth, NavMesh funnel smoothing, custom WGSL shaders, and Wasm32 ThinLTO.
-        </p>
-        <a class="bs-rail-link" href={withBase('/docs/')}>start reading →</a>
+        <h2>lean docs</h2>
+        <p>Eight tight, source-of-truth guides covering rendering, physics, cloth, NavMesh, shaders, audio, and Wasm32.</p>
+        <a class="bs-rail-link" href={withBase('/docs/')}>start reading ↗</a>
       </div>
 
       <div class="bs-body">
-        <div class="bs-props-grid">
+        <div class="docs-index-grid">
           {DOCS_NAV.map((doc) => (
-            <div class="bs-props-card">
-              <span class="card-kicker">{doc.section} · 0{doc.order}</span>
-              <a class="card-title" href={withBase(doc.slug ? `/docs/${doc.slug}/` : '/docs/')}>
-                {doc.title} →
-              </a>
+            <div class="docs-index-item">
+              <span class="idx">{doc.section} · 0{doc.order}</span>
+              <a href={withBase(doc.slug ? `/docs/${doc.slug}/` : '/docs/')}>{doc.title} ↗</a>
               <p>{doc.shortDesc}</p>
             </div>
           ))}
@@ -372,9 +603,135 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
   </main>
 
   <script>
-    // Copy install command
+    // Subtle muted-by-default WebAudio micro-click feedback
+    let soundOn = false;
+    let audioCtx: AudioContext | null = null;
+    const sndBtn = document.getElementById('sound-toggle') as HTMLButtonElement | null;
+    const tick = () => {
+      if (!soundOn) return;
+      try {
+        audioCtx ||= new AudioContext();
+        const t = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(620, t);
+        osc.frequency.exponentialRampToValueAtTime(190, t + 0.032);
+        gain.gain.setValueAtTime(0.035, t);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.045);
+      } catch {}
+    };
+    if (sndBtn) {
+      sndBtn.addEventListener('click', () => {
+        soundOn = !soundOn;
+        sndBtn.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+        sndBtn.setAttribute('aria-label', soundOn ? 'Mute UI click sounds' : 'Enable UI click sounds');
+        sndBtn.title = soundOn ? 'UI sound on (click to mute)' : 'UI sound off (click to enable)';
+        const wave = sndBtn.querySelector('.snd-wave') as SVGElement | null;
+        const off = sndBtn.querySelector('.snd-off') as SVGElement | null;
+        if (wave) wave.setAttribute('opacity', soundOn ? '1' : '0.3');
+        if (off) off.style.display = soundOn ? 'none' : '';
+        tick();
+      });
+    }
+
+    // Shared WAI-ARIA tab wiring helper
+    const wireTabs = (tabs: HTMLButtonElement[], activate: (tab: HTMLButtonElement, focus: boolean) => void) => {
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => {
+          tick();
+          activate(tab, false);
+        });
+        tab.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabs.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            tick();
+            activate(tabs[nextIdx], true);
+          }
+        });
+      });
+    };
+
+    // Ambient fletching vector field canvas (respects prefers-reduced-motion)
+    const fieldCanvas = document.getElementById('ink-field-canvas') as HTMLCanvasElement | null;
+    if (fieldCanvas && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const ctx = fieldCanvas.getContext('2d');
+      if (ctx) {
+        let vw = 0;
+        let vh = 0;
+        let mx = -9999;
+        let my = -9999;
+        let raf = 0;
+        const streaks: { x: number; y: number; len: number; baseA: number; hot: boolean; speed: number }[] = [];
+        const init = () => {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          vw = window.innerWidth;
+          vh = window.innerHeight;
+          fieldCanvas.width = Math.floor(vw * dpr);
+          fieldCanvas.height = Math.floor(vh * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          streaks.length = 0;
+          const cols = Math.max(8, Math.floor(vw / 110));
+          const rows = Math.max(6, Math.floor(vh / 100));
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const seed = (r * 73856093 ^ c * 19349663) >>> 0;
+              streaks.push({
+                x: (c + 0.5) * (vw / cols) + ((seed % 37) - 18),
+                y: (r + 0.5) * (vh / rows) + (((seed >> 5) % 37) - 18),
+                len: 10 + (seed % 14),
+                baseA: -0.68 + ((seed % 9) - 4) * 0.04,
+                hot: (seed % 19) === 0,
+                speed: 0.4 + (seed % 7) * 0.08,
+              });
+            }
+          }
+        };
+        const draw = (t: number) => {
+          ctx.clearRect(0, 0, vw, vh);
+          ctx.lineWidth = 1;
+          for (const s of streaks) {
+            const dx = mx - s.x;
+            const dy = my - s.y;
+            const d2 = dx * dx + dy * dy;
+            const near = Math.max(0, 1 - d2 / (220 * 220));
+            const ang = s.baseA + Math.sin(t * 0.0005 * s.speed + s.x * 0.01) * 0.1 + (near > 0 ? (Math.atan2(dy, dx) - s.baseA) * near * 0.65 : 0);
+            const hl = s.len + near * 10;
+            ctx.strokeStyle = s.hot || near > 0.35
+              ? `rgba(220, 31, 58, ${0.14 + near * 0.45})`
+              : `rgba(180, 178, 170, ${0.065 + near * 0.16})`;
+            ctx.beginPath();
+            ctx.moveTo(s.x - Math.cos(ang) * hl * 0.5, s.y - Math.sin(ang) * hl * 0.5);
+            ctx.lineTo(s.x + Math.cos(ang) * hl * 0.5, s.y + Math.sin(ang) * hl * 0.5);
+            ctx.stroke();
+          }
+          raf = requestAnimationFrame(draw);
+        };
+        window.addEventListener('resize', init, { passive: true });
+        window.addEventListener('pointermove', (e) => { mx = e.clientX; my = e.clientY; }, { passive: true });
+        window.addEventListener('pointerleave', () => { mx = -9999; my = -9999; }, { passive: true });
+        init();
+        raf = requestAnimationFrame(draw);
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
+          else if (!raf) raf = requestAnimationFrame(draw);
+        });
+      }
+    }
+
+    // Copy buttons
     document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        tick();
         const text = btn.dataset.copy || '';
         try {
           await navigator.clipboard.writeText(text);
@@ -387,29 +744,32 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
       });
     });
 
-    const wireTabKeyboard = (tabs: HTMLButtonElement[], activate: (tab: HTMLButtonElement, focus: boolean) => void) => {
-      tabs.forEach((tab, idx) => {
-        tab.addEventListener('click', () => activate(tab, false));
-        tab.addEventListener('keydown', (e) => {
-          let nextIdx = -1;
-          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
-          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
-          else if (e.key === 'Home') nextIdx = 0;
-          else if (e.key === 'End') nextIdx = tabs.length - 1;
-          if (nextIdx >= 0) {
-            e.preventDefault();
-            activate(tabs[nextIdx], true);
-          }
+    // Install tabs (AGENT | TERMINAL)
+    document.querySelectorAll<HTMLElement>('[data-install-root]').forEach((root) => {
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-inst-tab]'));
+      const panels = root.querySelectorAll<HTMLElement>('[data-inst-panel]');
+      wireTabs(tabs, (tab, focus) => {
+        const id = tab.dataset.instTab;
+        tabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
         });
+        panels.forEach((p) => { p.hidden = p.dataset.instPanel !== id; });
       });
-    };
+    });
 
-    // Benchmark tabs
+    // Benchmark tabs + dynamic rail headline
+    const benchStamp = document.getElementById('bench-rail-stamp');
+    const benchCopy = document.getElementById('bench-rail-copy');
     document.querySelectorAll<HTMLElement>('[data-bench-root]').forEach((root) => {
       const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-bench-tab]'));
       const panels = root.querySelectorAll<HTMLElement>('[data-bench-panel]');
-      wireTabKeyboard(tabs, (tab, focus) => {
+      wireTabs(tabs, (tab, focus) => {
         const target = tab.dataset.benchTab;
+        if (benchStamp && tab.dataset.headlineStamp) benchStamp.textContent = tab.dataset.headlineStamp;
+        if (benchCopy && tab.dataset.headlineCopy) benchCopy.textContent = tab.dataset.headlineCopy;
         tabs.forEach((t) => {
           const sel = t === tab;
           t.setAttribute('aria-selected', sel ? 'true' : 'false');
@@ -420,22 +780,178 @@ const installCmd = 'git clone https://github.com/jonathanperis/fletch && cd flet
       });
     });
 
-    // Proof category filter
-    document.querySelectorAll<HTMLElement>('[data-proof-root]').forEach((root) => {
-      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-proof-filter]'));
-      const panel = root.querySelector<HTMLElement>('[data-proof-panel]');
-      const items = root.querySelectorAll<HTMLElement>('[data-proof-cat]');
-      wireTabKeyboard(tabs, (tab, focus) => {
-        const cat = tab.dataset.proofFilter;
-        tabs.forEach((t) => {
+    // Effects live SVG Bezier patch wires
+    const drawEffWires = (stage: HTMLElement | null, pulse = false) => {
+      if (!stage) return;
+      const svg = stage.querySelector<SVGSVGElement>('.eff-wires');
+      if (!svg) return;
+      const sRect = stage.getBoundingClientRect();
+      if (sRect.width === 0 || sRect.height === 0) return;
+      svg.setAttribute('viewBox', `0 0 ${sRect.width} ${sRect.height}`);
+      [0, 1].forEach((i) => {
+        const pin = stage.querySelector<HTMLElement>(`[data-pin="${i}"]`);
+        const jack = stage.querySelector<HTMLElement>(`[data-jack="${i}"]`);
+        const grp = svg.querySelector<SVGGElement>(`[data-wire="${i}"]`);
+        if (!pin || !jack || !grp) return;
+        const pR = pin.getBoundingClientRect();
+        const jR = jack.getBoundingClientRect();
+        const x1 = pR.left - sRect.left;
+        const y1 = pR.top + pR.height / 2 - sRect.top;
+        const x2 = jR.left - sRect.left;
+        const y2 = jR.top + jR.height / 2 - sRect.top;
+        const dx = Math.max(46, (x2 - x1) * 0.52);
+        const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        grp.querySelector('.wire-ghost')?.setAttribute('d', d);
+        grp.querySelector('.wire-path')?.setAttribute('d', d);
+        grp.querySelector('.wire-spark')?.setAttribute('d', d);
+        const dot = grp.querySelector('.eff-dot');
+        if (dot) { dot.setAttribute('cx', x1.toFixed(1)); dot.setAttribute('cy', y1.toFixed(1)); }
+        const sock = grp.querySelector('.eff-socket');
+        if (sock) { sock.setAttribute('cx', x2.toFixed(1)); sock.setAttribute('cy', y2.toFixed(1)); }
+      });
+      if (pulse) {
+        svg.classList.remove('pulsing');
+        void svg.getBoundingClientRect();
+        svg.classList.add('pulsing');
+      }
+    };
+
+    const effRoot = document.querySelector<HTMLElement>('[data-eff-root]');
+    if (effRoot) {
+      const effTabs = Array.from(effRoot.querySelectorAll<HTMLButtonElement>('[data-eff-tab]'));
+      const effPanels = effRoot.querySelectorAll<HTMLElement>('[data-eff-panel]');
+      const getActiveStage = () => effRoot.querySelector<HTMLElement>('[data-eff-panel]:not([hidden]) [data-eff-stage]');
+      wireTabs(effTabs, (tab, focus) => {
+        const id = tab.dataset.effTab;
+        effTabs.forEach((t) => {
           const sel = t === tab;
           t.setAttribute('aria-selected', sel ? 'true' : 'false');
           t.tabIndex = sel ? 0 : -1;
           if (sel && focus) t.focus();
         });
-        if (panel && tab.id) panel.setAttribute('aria-labelledby', tab.id);
-        items.forEach((el) => {
-          el.hidden = cat !== 'All' && el.dataset.proofCat !== cat;
+        effPanels.forEach((p) => { p.hidden = p.dataset.effPanel !== id; });
+        requestAnimationFrame(() => drawEffWires(getActiveStage(), true));
+      });
+      document.getElementById('eff-replay')?.addEventListener('click', () => {
+        tick();
+        drawEffWires(getActiveStage(), true);
+      });
+      window.addEventListener('resize', () => drawEffWires(getActiveStage(), false), { passive: true });
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => drawEffWires(getActiveStage(), true));
+      } else {
+        requestAnimationFrame(() => drawEffWires(getActiveStage(), true));
+      }
+    }
+
+    // Proof bounds-window slider
+    const proofWin = document.getElementById('proof-window');
+    const proofBracket = document.getElementById('proof-bracket');
+    const proofReadout = document.getElementById('proof-readout');
+    const proofCells = Array.from(document.querySelectorAll<HTMLElement>('[data-cell-idx]'));
+    let proofIdx = 4;
+    const syncBracket = () => {
+      if (!proofBracket || !proofCells[proofIdx]) return;
+      const cell = proofCells[proofIdx];
+      proofBracket.style.transform = `translateX(${cell.offsetLeft - 6}px)`;
+      proofBracket.style.width = `${cell.offsetWidth + 4}px`;
+      proofBracket.classList.toggle('oob', proofIdx >= 16);
+    };
+    const setProofIdx = (next: number) => {
+      proofIdx = Math.max(0, Math.min(19, next));
+      if (proofWin) proofWin.setAttribute('aria-valuenow', String(proofIdx));
+      proofCells.forEach((c) => {
+        const ci = Number(c.dataset.cellIdx);
+        c.classList.toggle('active', ci === proofIdx);
+      });
+      syncBracket();
+      if (proofReadout) {
+        proofReadout.innerHTML = proofIdx < 16
+          ? `<code>i = ${proofIdx} &lt; e_len (16)</code> — <span class="ok">proved in-bounds · 0 runtime checks emitted</span>`
+          : `<code>i = ${proofIdx} &gt;= e_len (16)</code> — <span class="trap">loop exits via guard · OOB access impossible</span>`;
+      }
+    };
+    setProofIdx(4);
+    window.addEventListener('resize', syncBracket, { passive: true });
+    if (proofWin) {
+      let dragging = false;
+      const pickAt = (clientX: number) => {
+        const r = proofWin.getBoundingClientRect();
+        const frac = (clientX - r.left) / Math.max(1, r.width);
+        setProofIdx(Math.floor(frac * 20));
+      };
+      proofWin.addEventListener('pointerdown', (e) => { dragging = true; proofWin.setPointerCapture(e.pointerId); pickAt(e.clientX); tick(); });
+      proofWin.addEventListener('pointermove', (e) => { if (dragging) pickAt(e.clientX); });
+      proofWin.addEventListener('pointerup', () => { dragging = false; });
+      proofWin.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') { e.preventDefault(); setProofIdx(proofIdx + 1); tick(); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); setProofIdx(proofIdx - 1); tick(); }
+        else if (e.key === 'Home') { e.preventDefault(); setProofIdx(0); tick(); }
+        else if (e.key === 'End') { e.preventDefault(); setProofIdx(19); tick(); }
+      });
+    }
+    document.getElementById('proof-replay')?.addEventListener('click', () => {
+      tick();
+      let step = 0;
+      const timer = setInterval(() => {
+        setProofIdx(step);
+        step += 1;
+        if (step > 17) clearInterval(timer);
+      }, 65);
+    });
+
+    // Proof tabs & category filter
+    document.querySelectorAll<HTMLElement>('[data-proof-section]').forEach((root) => {
+      const pfTabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-pf-tab]'));
+      const pfPanels = root.querySelectorAll<HTMLElement>('[data-pf-panel]');
+      wireTabs(pfTabs, (tab, focus) => {
+        const id = tab.dataset.pfTab;
+        pfTabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
+        });
+        pfPanels.forEach((p) => { p.hidden = p.dataset.pfPanel !== id; });
+      });
+      const filterBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-kcat]'));
+      const items = root.querySelectorAll<HTMLElement>('[data-proof-cat]');
+      filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          tick();
+          const cat = btn.dataset.kcat;
+          filterBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+          items.forEach((el) => { el.hidden = cat !== 'All' && el.dataset.proofCat !== cat; });
+        });
+      });
+    });
+
+    // Interactive Universal ABI inspector
+    document.querySelectorAll<HTMLElement>('[data-abi-root]').forEach((root) => {
+      const abiTabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-abi-tab]'));
+      const abiPanels = root.querySelectorAll<HTMLElement>('[data-abi-panel]');
+      wireTabs(abiTabs, (tab, focus) => {
+        const id = tab.dataset.abiTab;
+        abiTabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
+        });
+        abiPanels.forEach((p) => { p.hidden = p.dataset.abiPanel !== id; });
+      });
+      abiPanels.forEach((panel) => {
+        const segs = Array.from(panel.querySelectorAll<HTMLButtonElement>('[data-abi-field]'));
+        const insp = panel.querySelector<HTMLElement>('[data-abi-inspector]');
+        const show = (seg: HTMLButtonElement) => {
+          segs.forEach((s) => s.setAttribute('aria-pressed', s === seg ? 'true' : 'false'));
+          if (insp) {
+            insp.innerHTML = `<span><span class="off">${seg.dataset.offset}</span> <strong>${seg.dataset.name}</strong> (${seg.dataset.type}, ${seg.dataset.bytes})</span><span>${seg.dataset.note}</span>`;
+          }
+        };
+        segs.forEach((seg) => {
+          seg.addEventListener('click', () => { tick(); show(seg); });
+          seg.addEventListener('mouseenter', () => show(seg));
         });
       });
     });

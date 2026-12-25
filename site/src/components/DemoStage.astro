@@ -39,7 +39,11 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
         </button>
       ))}
     </div>
-    <span class="demo-badge" data-demo-badge role="status" aria-live="polite">0 imports · idle</span>
+    <div class="demo-meta-right">
+      <button type="button" class="demo-ctrl-btn" data-demo-audio hidden>start audio</button>
+      <button type="button" class="demo-ctrl-btn" data-demo-stop hidden>stop</button>
+      <span data-demo-badge role="status" aria-live="polite">0 imports · idle</span>
+    </div>
   </div>
 
   <div
@@ -48,7 +52,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
     aria-labelledby={`${uid}-tab-${demoPayload[0].id}`}
     data-demo-panel
   >
-    <div class={`demo-viewport ${compact ? 'compact' : ''}`}>
+    <div class={`demo-viewport ${compact ? 'compact' : ''}`} data-demo-viewport>
       <img
         class="demo-poster"
         data-demo-poster
@@ -59,23 +63,16 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
       />
       <div class="demo-canvas-mount" data-demo-mount></div>
       <div class="demo-overlay" data-demo-overlay>
-        <button type="button" class="btn btn-primary" data-demo-launch>
-          Launch Live Demo
+        <button type="button" class="demo-launch-stamp" data-demo-launch>
+          ▸ launch live demo
         </button>
         <span class="demo-status" data-demo-status role="status" aria-live="polite" hidden></span>
       </div>
     </div>
 
-    <div class="demo-meta">
-      <div class="demo-info">
-        <strong data-demo-title>{demoPayload[0].title} ({demoPayload[0].bytes})</strong>
-        <p data-demo-summary>{demoPayload[0].summary}</p>
-        <span class="demo-controls-line" data-demo-controls>{demoPayload[0].controls}</span>
-      </div>
-      <div class="demo-buttons">
-        <button type="button" class="btn" data-demo-audio hidden>Start Audio</button>
-        <button type="button" class="btn" data-demo-stop hidden>Stop</button>
-      </div>
+    <div class="demo-caption">
+      <strong data-demo-title>{demoPayload[0].title} ({demoPayload[0].bytes})</strong>
+      <span class="controls" data-demo-controls>{demoPayload[0].controls}</span>
     </div>
   </div>
 </div>
@@ -105,6 +102,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
     const demos: DemoSpec[] = JSON.parse(root.dataset.demos || '[]');
     const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-demo-tab]'));
     const panelEl = root.querySelector<HTMLElement>('[data-demo-panel]')!;
+    const viewport = root.querySelector<HTMLElement>('[data-demo-viewport]')!;
     const poster = root.querySelector<HTMLImageElement>('[data-demo-poster]')!;
     const mountEl = root.querySelector<HTMLElement>('[data-demo-mount]')!;
     const overlay = root.querySelector<HTMLElement>('[data-demo-overlay]')!;
@@ -112,7 +110,6 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
     const statusEl = root.querySelector<HTMLElement>('[data-demo-status]')!;
     const badgeEl = root.querySelector<HTMLElement>('[data-demo-badge]')!;
     const titleEl = root.querySelector<HTMLElement>('[data-demo-title]')!;
-    const summaryEl = root.querySelector<HTMLElement>('[data-demo-summary]')!;
     const controlsEl = root.querySelector<HTMLElement>('[data-demo-controls]')!;
     const audioBtn = root.querySelector<HTMLButtonElement>('[data-demo-audio]')!;
     const stopBtn = root.querySelector<HTMLButtonElement>('[data-demo-stop]')!;
@@ -126,7 +123,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
 
     const syncAudioUi = () => {
       const streaming = Boolean(mounted?.isAudioStreaming?.());
-      audioBtn.textContent = streaming ? 'Mute Audio' : 'Start Audio';
+      audioBtn.textContent = streaming ? 'mute audio' : 'start audio';
       audioBtn.setAttribute('aria-pressed', streaming ? 'true' : 'false');
     };
 
@@ -151,7 +148,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
         mounted = null;
       }
       audioBtn.hidden = true;
-      audioBtn.textContent = 'Start Audio';
+      audioBtn.textContent = 'start audio';
       audioBtn.setAttribute('aria-pressed', 'false');
       stopBtn.hidden = true;
       mountEl.dataset.live = 'false';
@@ -178,17 +175,16 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
       poster.src = d.posterUrl;
       poster.alt = `${d.title} WebGPU poster frame`;
       titleEl.textContent = `${d.title} (${d.bytes})`;
-      summaryEl.textContent = d.summary;
       controlsEl.textContent = d.controls;
     };
 
     const launchDemo = async () => {
-      if (mounted) return;
+      if (mounted || launchBtn.disabled) return;
       const targetId = activeId;
       const myEpoch = ++launchEpoch;
       const d = getDemo(targetId);
       launchBtn.disabled = true;
-      setStatus(`Instantiating ${d.bytes} zero-import Wasm32...`);
+      setStatus(`instantiating ${d.bytes} zero-import wasm32…`);
       badgeEl.textContent = '0 imports · loading';
 
       try {
@@ -260,7 +256,7 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
         if (myEpoch !== launchEpoch) return;
         const msg = err instanceof Error ? err.message : String(err);
         stopCurrent(false);
-        setStatus(`Live backend unavailable: ${msg}`);
+        setStatus(`live backend unavailable: ${msg}`);
         badgeEl.textContent = '0 imports · fallback';
       } finally {
         if (myEpoch === launchEpoch) {
@@ -288,7 +284,12 @@ const bridgeUrl = withBase('/wasm/bridge.mjs');
       });
     });
 
-    launchBtn.addEventListener('click', () => {
+    viewport.addEventListener('click', (e) => {
+      if (!mounted && e.target !== launchBtn) void launchDemo();
+    });
+
+    launchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       void launchDemo();
     });
 

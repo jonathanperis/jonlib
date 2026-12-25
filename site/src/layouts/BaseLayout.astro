@@ -7,12 +7,14 @@ interface Props {
   title: string;
   description?: string;
   activeNav?: 'home' | 'docs' | 'demos';
+  hideNav?: boolean;
 }
 
 const {
   title,
-  description = 'A native 2D/3D game and graphics engine for Blood. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 43 statically proved kernels.',
+  description = 'A stupidly fast 2D/3D game engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 43 statically proved kernels.',
   activeNav = 'home',
+  hideNav = false,
 } = Astro.props;
 
 const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? SITE_META.siteUrl).href;
@@ -26,7 +28,7 @@ const ogImageUrl = new URL(withBase('/posters/terra-bot.png'), Astro.site ?? SIT
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#090909" />
+    <meta name="theme-color" content="#0a0a0a" />
     <link rel="canonical" href={canonicalUrl} />
     <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
     <link rel="alternate" type="text/plain" href={withBase('/llms.txt')} />
@@ -40,50 +42,75 @@ const ogImageUrl = new URL(withBase('/posters/terra-bot.png'), Astro.site ?? SIT
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap"
       rel="stylesheet"
     />
   </head>
   <body>
     <svg width="0" height="0" class="ink-defs" aria-hidden="true">
-      <filter id="fletch-stamp-ink" x="-10%" y="-20%" width="120%" height="140%" color-interpolation-filters="sRGB">
-        <feTurbulence type="fractalNoise" baseFrequency="0.045 0.08" numOctaves="2" seed="11" result="n" />
-        <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G" />
+      <filter id="fletch-ink" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="fletch-stamp-1" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="fletch-stamp-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="fletch-stamp-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+      <filter id="fletch-stamp-4" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="43" result="n" />
+        <feDisplacementMap in="SourceGraphic" in2="n" scale="3.0" xChannelSelector="R" yChannelSelector="G" />
       </filter>
     </svg>
-    <div class="ink-grain" aria-hidden="true"></div>
 
-    <header class="site-nav">
-      <div class="site-nav-inner">
-        <a class="brand-link" href={withBase('/')}>
-          <span>FLETCH</span>
-          <span class="brand-tag">{SITE_META.milestone} · Blood {SITE_META.bloodVersion}</span>
-        </a>
-        <nav class="site-links" aria-label="Primary">
-          <a href={withBase('/docs/')} data-active={activeNav === 'docs' ? 'true' : undefined}>Docs</a>
-          <a href={withBase('/demos/')} data-active={activeNav === 'demos' ? 'true' : undefined}>Demos</a>
-          <a class="hide-sm" href={withBase('/#bench')}>Benchmarks</a>
-          <a class="hide-sm" href={withBase('/#proofs')}>Proofs</a>
-          <a class="hide-sm" href={withBase('/llms.txt')}>llms.txt</a>
-          <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-        </nav>
-      </div>
-    </header>
+    <div class="ink-grain" aria-hidden="true"></div>
+    <div class="ink-grain ink-paper" aria-hidden="true"></div>
+
+    {!hideNav && (
+      <header class="site-nav">
+        <div class="site-nav-inner">
+          <a class="brand-link" href={withBase('/')}>
+            <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+              <path d="M8 54L56 6L43 30L56 36L27 40L21 56Z" fill="currentColor" />
+            </svg>
+            <span>FLETCH</span>
+          </a>
+          <nav class="site-links" aria-label="Primary">
+            <a href={withBase('/docs/')} data-active={activeNav === 'docs' ? 'true' : undefined}>docs</a>
+            <a href={withBase('/demos/')} data-active={activeNav === 'demos' ? 'true' : undefined}>demos</a>
+            <a class="hide-sm" href={withBase('/#bench')}>benchmarks</a>
+            <a class="hide-sm" href={withBase('/#proofs')}>proofs</a>
+            <a class="hide-sm" href={withBase('/llms.txt')}>llms.txt</a>
+            <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github ↗</a>
+          </nav>
+        </div>
+      </header>
+    )}
 
     <slot />
 
-    <footer class="site-footer">
-      <div class="site-footer-inner">
-        <div>
-          Fletch {SITE_META.milestone} · Built on Blood {SITE_META.bloodVersion}. Originally inspired by raylib's immediate-mode ergonomics.
-        </div>
-        <div class="footer-links">
-          <a href={withBase('/docs/')}>Docs</a>
-          <a href={withBase('/demos/')}>Demos</a>
-          <a href={withBase('/docs/verification/')}>Benchmarks</a>
-          <a href={withBase('/llms.txt')}>llms.txt</a>
-          <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">GitHub</a>
-        </div>
+    <footer class="bs-footer">
+      <div class="bs-colophon">
+        <a class="bs-sig-link" href={withBase('/')} aria-label="Fletch home">
+          <svg viewBox="0 0 64 64" width="18" height="18" aria-hidden="true">
+            <path d="M8 54L56 6L43 30L56 36L27 40L21 56Z" fill="currentColor" />
+          </svg>
+        </a>
+        <p>
+          fletch {SITE_META.milestone.toLowerCase()} · built on blood {SITE_META.bloodVersion}
+          {' · '}<a href={withBase('/docs/')}>docs</a>
+          {' · '}<a href={withBase('/demos/')}>demos</a>
+          {' · '}<a href={withBase('/docs/verification/')}>benchmarks</a>
+          {' · '}<a href={withBase('/llms.txt')}>llms.txt</a>
+          {' · '}<a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github</a>
+        </p>
       </div>
     </footer>
   </body>

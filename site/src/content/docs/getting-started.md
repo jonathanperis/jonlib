@@ -75,7 +75,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 20.0f32,
                 fletch.RAYWHITE,
             )
-            fletch.draw_text("FLETCH M43", 8, 6, 8, fletch.RAYWHITE)
+            fletch.draw_text("FLETCH M45", 8, 6, 8, fletch.RAYWHITE)
 
             (fletch.Headless.snapshot_image(), fletch.Headless.checksum())
         }

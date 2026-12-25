@@ -3,21 +3,20 @@ import wasmSizes from './wasm-sizes.json';
 export interface BenchRow {
   label: string;
   sub: string;
-  fletchMs: string;
-  rivalLabel: string;
-  rivalMs?: string;
+  fletchVal: string;
+  baselineVal: string;
   gain: string;
-  fletchPct: number;
-  rivalPct?: number;
+  barPct: number;
 }
 
 export interface BenchTab {
   id: string;
   label: string;
+  headlineStamp: string;
+  headlineCopy: string;
   leftHead: string;
   fletchHead: string;
-  rivalHead: string;
-  gainHead: string;
+  baselineHead: string;
   rows: BenchRow[];
 }
 
@@ -29,13 +28,29 @@ export interface ProvedKernel {
   note: string;
 }
 
+export interface AbiField {
+  name: string;
+  type: string;
+  offset: string;
+  bytes: number;
+  tone: 'mat' | 'cam' | 'pbr' | 'light' | 'geo' | 'col';
+  note: string;
+}
+
+export interface AbiStruct {
+  id: string;
+  label: string;
+  size: number;
+  bindings: string;
+  fields: AbiField[];
+}
+
 export interface BackendTarget {
   pkg: string;
   platform: string;
   gpu: string;
   audio: string;
   input: string;
-  parity: string;
   ci: string;
 }
 
@@ -62,7 +77,19 @@ export interface DocNavEntry {
 
 const fmtKb = (b: number) => `${Math.round(b / 1000)} KB`;
 const fmtBytes = (b: number) => `${b.toLocaleString('en-US')} B`;
-const nebulaPctVsM18 = Math.round(((wasmSizes.nebula - 718244) / 718244) * 1000) / 10;
+const nebulaPctVsM18 = Math.abs(Math.round(((wasmSizes.nebula - 718244) / 718244) * 1000) / 10);
+
+export const WASM_METRICS = {
+  m15Bytes: wasmSizes.m15,
+  nebulaBytes: wasmSizes.nebula,
+  terraBytes: wasmSizes.terra,
+  m15Kb: fmtKb(wasmSizes.m15),
+  nebulaKb: fmtKb(wasmSizes.nebula),
+  terraKb: fmtKb(wasmSizes.terra),
+  nebulaPctVsM18: `${nebulaPctVsM18}%`,
+  clangMajor: wasmSizes.clangMajor,
+  lldMajor: wasmSizes.lldMajor,
+} as const;
 
 export const SITE_META = {
   name: 'Fletch',
@@ -70,242 +97,273 @@ export const SITE_META = {
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
-  heroStats: [
-    { value: '43/43', label: 'loop-proved kernels' },
-    { value: '7', label: 'hardware targets' },
-    { value: '0', label: 'Wasm32 imports' },
-    { value: '188', label: 'tests · 52 properties' },
-    { value: 'caps: []', label: 'pure simulation core' },
-  ],
+  testCount: 188,
+  propertyCount: 52,
+  proofCount: 43,
+  workloadCount: 37,
+  sectionCount: 33,
 } as const;
 
 export const BENCH_TABS: BenchTab[] = [
   {
     id: 'metal',
     label: '2D Metal',
-    leftHead: 'workload (Apple M1, --release)',
-    fletchHead: 'Fletch',
-    rivalHead: 'Raylib v6.2',
-    gainHead: 'vs rival',
+    headlineStamp: '1.70×',
+    headlineCopy: 'faster than Raylib v6.2 rendering 250,000 bunnies (1M vertices/frame) on Apple M1 Metal via a zero-mutex direct-to-ring fast path.',
+    leftHead: 'workload (apple m1, --release)',
+    fletchHead: 'fletch',
+    baselineHead: 'raylib v6.2',
     rows: [
       {
         label: '250k bunnies (bulk)',
-        sub: '1,000,000 verts/frame, zero-mutex ring',
-        fletchMs: '9.93 ms',
-        rivalMs: '16.86 ms',
-        rivalLabel: 'Raylib v6.2 (59 fps)',
+        sub: '1,000,000 verts/frame · 100 fps',
+        fletchVal: '9.93 ms',
+        baselineVal: '16.86 ms',
         gain: '1.70× faster',
-        fletchPct: 58.9,
-        rivalPct: 100,
+        barPct: 58.9,
       },
       {
         label: '250k bunnies (per_quad)',
         sub: '3-slot warmed Metal ring',
-        fletchMs: '10.70 ms',
-        rivalMs: '16.86 ms',
-        rivalLabel: 'Raylib v6.2',
+        fletchVal: '10.70 ms',
+        baselineVal: '16.86 ms',
         gain: '1.58× faster',
-        fletchPct: 63.5,
-        rivalPct: 100,
+        barPct: 63.5,
       },
       {
         label: '100k bunnies (bulk)',
-        sub: '400,000 verts/frame (247 fps)',
-        fletchMs: '4.05 ms',
-        rivalMs: '7.64 ms',
-        rivalLabel: 'Raylib v6.2 (131 fps)',
+        sub: '400,000 verts/frame · 247 fps',
+        fletchVal: '4.05 ms',
+        baselineVal: '7.64 ms',
         gain: '1.89× faster',
-        fletchPct: 53.0,
-        rivalPct: 100,
+        barPct: 53.0,
       },
       {
         label: '50k bunnies (bulk)',
-        sub: '200,000 verts/frame (454 fps)',
-        fletchMs: '2.20 ms',
-        rivalMs: '4.49 ms',
-        rivalLabel: 'Raylib v6.2 (223 fps)',
+        sub: '200,000 verts/frame · 454 fps',
+        fletchVal: '2.20 ms',
+        baselineVal: '4.49 ms',
         gain: '2.04× faster',
-        fletchPct: 49.0,
-        rivalPct: 100,
+        barPct: 49.0,
       },
     ],
   },
   {
     id: 'physics',
-    label: 'Spatial & Physics',
-    leftHead: 'workload (Apple M1, --release)',
-    fletchHead: 'time',
-    rivalHead: 'baseline',
-    gainHead: 'result',
+    label: 'Physics',
+    headlineStamp: '9.26×',
+    headlineCopy: 'faster 2D CSR broadphase and 2.54× faster 3D SAP with bit-for-bit contact parity — plus 0.304 ms/step for 128 mixed GJK+EPA bodies.',
+    leftHead: 'workload (apple m1, --release)',
+    fletchHead: 'fletch',
+    baselineHead: 'baseline',
     rows: [
       {
-        label: 'Bvh3D.raycast (2,000 rays)',
-        sub: '2,304-tri torus, 2000/2000 hits',
-        fletchMs: '3.37 ms',
-        rivalMs: '75.87 ms',
-        rivalLabel: 'brute force',
-        gain: '22.50× faster',
-        fletchPct: 4.4,
-        rivalPct: 100,
-      },
-      {
         label: 'PhysicsWorld2D (512 × 100)',
-        sub: 'SpatialGrid2D CSR, 3529/3529 parity',
-        fletchMs: '2.90 ms',
-        rivalMs: '26.85 ms',
-        rivalLabel: 'O(N²)',
+        sub: 'CSR SpatialGrid2D · 3,529/3,529 parity',
+        fletchVal: '2.90 ms',
+        baselineVal: '26.85 ms',
         gain: '9.26× faster',
-        fletchPct: 10.8,
-        rivalPct: 100,
+        barPct: 10.8,
       },
       {
         label: 'PhysicsWorld3D (256 × 100)',
-        sub: 'SAP broadphase, 55,648/55,648 parity',
-        fletchMs: '73.73 ms',
-        rivalMs: '187.15 ms',
-        rivalLabel: 'brute force',
+        sub: 'SAP broadphase · 55,648/55,648 parity',
+        fletchVal: '73.73 ms',
+        baselineVal: '187.15 ms',
         gain: '2.54× faster',
-        fletchPct: 39.4,
-        rivalPct: 100,
+        barPct: 39.4,
       },
       {
         label: 'PhysicsWorld3D GJK (128 × 100)',
-        sub: 'Sphere/Box/Capsule/ConvexHull + floor',
-        fletchMs: '30.41 ms',
-        rivalLabel: '0.304 ms/step',
-        gain: '17,960 contacts',
-        fletchPct: 16.3,
-      },
-      {
-        label: 'Ragdoll3D (8×10 humanoids)',
-        sub: '80 limbs, 72 joints, 100 steps',
-        fletchMs: '50.78 ms',
-        rivalLabel: '0.508 ms/step',
-        gain: '63.5 µs/rag',
-        fletchPct: 27.5,
+        sub: 'Sphere/Box/Capsule/Hull · 17,960 contacts',
+        fletchVal: '30.41 ms',
+        baselineVal: '0.304 ms/step',
+        gain: 'zero-alloc',
+        barPct: 16.3,
       },
       {
         label: 'Cloth3D XPBD (16×16 × 100)',
         sub: '256 particles, 1,378 constraints + mesh',
-        fletchMs: '47.93 ms',
-        rivalLabel: '0.479 ms/frame',
+        fletchVal: '47.93 ms',
+        baselineVal: '0.479 ms/frame',
         gain: 'zero-alloc',
-        fletchPct: 26.0,
+        barPct: 25.6,
+      },
+      {
+        label: 'Ragdoll3D (8×10 humanoids)',
+        sub: '80 limbs, 72 joints × 100 steps',
+        fletchVal: '50.78 ms',
+        baselineVal: '0.508 ms/step',
+        gain: '63.5 µs/rag',
+        barPct: 27.1,
       },
     ],
   },
   {
     id: 'world',
     label: 'World & AI',
-    leftHead: 'workload (Apple M1, --release)',
-    fletchHead: 'time',
-    rivalHead: 'throughput',
-    gainHead: 'metric',
+    headlineStamp: '22.50×',
+    headlineCopy: 'BVH raycast speedup on a 2,304-tri torus, 23.9 µs NavMesh3D funnel queries, and 337 ns f64 heightfield DDA rays.',
+    leftHead: 'workload (apple m1, --release)',
+    fletchHead: 'fletch',
+    baselineHead: 'baseline',
     rows: [
       {
-        label: 'NavMesh3D (32×32 × 200)',
-        sub: '932 polys + obstacles, 200/200 reached',
-        fletchMs: '4.77 ms',
-        rivalLabel: 'A* + SSFA funnel',
-        gain: '23.9 µs/query',
-        fletchPct: 14.6,
+        label: 'Bvh3D.raycast (2,000 rays)',
+        sub: '2,304-tri torus · 2,000/2,000 hits',
+        fletchVal: '3.37 ms',
+        baselineVal: '75.87 ms',
+        gain: '22.50× faster',
+        barPct: 4.4,
       },
       {
-        label: 'GridAStar (64×64 × 200)',
-        sub: 'double-wall diagonal maze, binary heap',
-        fletchMs: '32.66 ms',
-        rivalLabel: 'indexed heap',
-        gain: '0.163 ms/op',
-        fletchPct: 100,
+        label: 'TerrainField.raycast (2,000)',
+        sub: '64×64 (8,192 tris) · f64 DDA',
+        fletchVal: '0.67 ms',
+        baselineVal: '75.87 ms',
+        gain: '337 ns/ray',
+        barPct: 2.1,
+      },
+      {
+        label: 'NavMesh3D (32×32 × 200)',
+        sub: '932 polys + walls · 200/200 reached',
+        fletchVal: '4.77 ms',
+        baselineVal: '32.66 ms',
+        gain: '23.9 µs/query',
+        barPct: 14.6,
       },
       {
         label: 'FlowField2D (64×64 × 200)',
-        sub: 'multi-goal BFS, 797,600 cells',
-        fletchMs: '12.11 ms',
-        rivalLabel: '2.7× vs A*',
-        gain: '60.5 µs/build',
-        fletchPct: 37.1,
+        sub: 'multi-goal BFS · 797,600 cells',
+        fletchVal: '12.11 ms',
+        baselineVal: '32.66 ms',
+        gain: '2.70× vs A*',
+        barPct: 37.1,
       },
       {
-        label: 'TerrainField.raycast (2k)',
-        sub: '64×64 heightfield (8,192 tris), f64 DDA',
-        fletchMs: '0.67 ms',
-        rivalLabel: '2000/2000 hits',
-        gain: '337 ns/ray',
-        fletchPct: 2.1,
-      },
-      {
-        label: 'solve_fabrik_3d (10k)',
-        sub: '4-bone chain, 10,000/10,000 reached',
-        fletchMs: '2.43 ms',
-        rivalLabel: 'warm-started',
-        gain: '243 ns/solve',
-        fletchPct: 7.4,
-      },
-      {
-        label: 'fletch.cull_boxes',
-        sub: '10,000 AABBs × 100 passes',
-        fletchMs: '6.97 ms',
-        rivalLabel: '100% proved',
+        label: 'fletch.cull_boxes (10k × 100)',
+        sub: 'ZO [0,1] frustum planes · 5/0 proved',
+        fletchVal: '6.97 ms',
+        baselineVal: '32.66 ms',
         gain: '0.070 ms/10k',
-        fletchPct: 21.3,
+        barPct: 21.3,
       },
     ],
   },
   {
     id: 'audio',
-    label: 'Audio & Wasm32',
-    leftHead: 'workload / artifact',
-    fletchHead: 'measured',
-    rivalHead: 'baseline',
-    gainHead: 'result',
+    label: 'Audio',
+    headlineStamp: '508.5×',
+    headlineCopy: 'realtime mixing for 8 spatial 3D voices + QOA streaming — and 249.3× realtime with 8-comb reverb, chorus, and soft-clipper armed.',
+    leftHead: 'workload (48,128 stereo frames)',
+    fletchHead: 'render',
+    baselineHead: '1× realtime',
     rows: [
       {
-        label: 'Mixer 8×3D + QOA (48k)',
-        sub: '48,128 stereo frames, zero-alloc',
-        fletchMs: '1.97 ms',
-        rivalMs: '1002.7 ms',
-        rivalLabel: '1× realtime',
+        label: 'Mixer 8×3D + QOA stream',
+        sub: 'equal-power pan, Doppler, occlusion LPF',
+        fletchVal: '1.97 ms',
+        baselineVal: '1002.7 ms',
         gain: '508.5× RT',
-        fletchPct: 4,
-        rivalPct: 100,
+        barPct: 6.0,
       },
       {
-        label: 'Mixer Reverb+Chorus+Clip',
-        sub: '8-comb/4-AP + quadrature chorus',
-        fletchMs: '4.02 ms',
-        rivalMs: '1002.7 ms',
-        rivalLabel: '1× realtime',
+        label: 'Reverb + Chorus + SoftClip',
+        sub: '8-comb/4-AP + quadrature chorus + Padé',
+        fletchVal: '4.02 ms',
+        baselineVal: '1002.7 ms',
         gain: '249.3× RT',
-        fletchPct: 8,
-        rivalPct: 100,
+        barPct: 12.0,
       },
+      {
+        label: 'InputReplay.to_bytes (1k)',
+        sub: '44,020 B little-endian "FRPL" v1',
+        fletchVal: '0.012 ms',
+        baselineVal: '16.67 ms',
+        gain: '83k frames/ms',
+        barPct: 3.0,
+      },
+    ],
+  },
+  {
+    id: 'wasm',
+    label: 'Wasm32',
+    headlineStamp: WASM_METRICS.nebulaPctVsM18,
+    headlineCopy: `smaller Nebula Drift binary since M18 via lazy shader emission & ThinLTO — all three browser modules link with zero JS host imports.`,
+    leftHead: 'artifact (--release --opt z, thinlto)',
+    fletchHead: 'raw size',
+    baselineHead: 'm18 baseline',
+    rows: [
       {
         label: 'nebula_drift_web.wasm',
-        sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: fmtKb(wasmSizes.nebula),
-        rivalMs: '718 KB',
-        rivalLabel: 'M18 baseline',
-        gain: `${nebulaPctVsM18}% smaller`,
-        fletchPct: Math.round((wasmSizes.nebula / 718244) * 1000) / 10,
-        rivalPct: 100,
+        sub: 'playable 3D canyon flyer · 0 imports',
+        fletchVal: WASM_METRICS.nebulaKb,
+        baselineVal: '718 KB',
+        gain: `−${WASM_METRICS.nebulaPctVsM18}`,
+        barPct: Math.round((wasmSizes.nebula / 718244) * 1000) / 10,
       },
       {
         label: 'fletch_web.wasm',
-        sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: fmtKb(wasmSizes.m15),
-        rivalLabel: 'WebGPU+GL2+2D',
+        sub: 'WebGPU + WebGL2 + 2D + PostFX · 0 imports',
+        fletchVal: WASM_METRICS.m15Kb,
+        baselineVal: '718 KB',
         gain: '0 imports',
-        fletchPct: Math.round((wasmSizes.m15 / 718244) * 1000) / 10,
+        barPct: Math.round((wasmSizes.m15 / 718244) * 1000) / 10,
       },
       {
         label: 'terra_bot_web.wasm',
-        sub: '--release --opt z ThinLTO, 0 imports',
-        fletchMs: fmtKb(wasmSizes.terra),
-        rivalLabel: 'full 3D sandbox',
+        sub: 'full 3D sandbox + GJK/EPA · 0 imports',
+        fletchVal: WASM_METRICS.terraKb,
+        baselineVal: '718 KB',
         gain: '0 imports',
-        fletchPct: Math.round((wasmSizes.terra / 718244) * 1000) / 10,
+        barPct: Math.round((wasmSizes.terra / 718244) * 1000) / 10,
       },
+    ],
+  },
+];
+
+export const ABI_STRUCTS: AbiStruct[] = [
+  {
+    id: 'uniforms3d',
+    label: 'Uniforms3D · 400 B',
+    size: 400,
+    bindings: 'Metal [[buffer(1)]] · Vulkan binding 0 · D3D11 b0 · WebGPU @group(0) @binding(0) (512B dyn stride)',
+    fields: [
+      { name: 'mvp[16]', type: 'mat4x4<f32>', offset: '0x000', bytes: 64, tone: 'mat', note: 'column-major ZO [0,1] clip transform' },
+      { name: 'camera_pos', type: 'vec4<f32>', offset: '0x040', bytes: 16, tone: 'cam', note: 'xyz world eye · w packs PBR texture flags' },
+      { name: 'ambient', type: 'vec4<f32>', offset: '0x050', bytes: 16, tone: 'cam', note: 'rgb ambient tint · w intensity' },
+      { name: 'mat_albedo', type: 'vec4<f32>', offset: '0x060', bytes: 16, tone: 'pbr', note: 'linear RGBA base color factor' },
+      { name: 'mat_pbr', type: 'vec4<f32>', offset: '0x070', bytes: 16, tone: 'pbr', note: 'metallic, roughness, normal_scale, occlusion' },
+      { name: 'mat_emissive', type: 'vec4<f32>', offset: '0x080', bytes: 16, tone: 'pbr', note: 'rgb emissive · w packs alpha/flags' },
+      { name: 'l0 (pos/dir/col/cone)', type: '4 × vec4<f32>', offset: '0x090', bytes: 64, tone: 'light', note: 'light 0: Dir / Point / Spot + range + cone' },
+      { name: 'l1 (pos/dir/col/cone)', type: '4 × vec4<f32>', offset: '0x0D0', bytes: 64, tone: 'light', note: 'light 1: Dir / Point / Spot + range + cone' },
+      { name: 'l2 (pos/dir/col/cone)', type: '4 × vec4<f32>', offset: '0x110', bytes: 64, tone: 'light', note: 'light 2: Dir / Point / Spot + range + cone' },
+      { name: 'l3 (pos/dir/col/cone)', type: '4 × vec4<f32>', offset: '0x150', bytes: 64, tone: 'light', note: 'light 3: Dir / Point / Spot · cone[2] occl' },
+    ],
+  },
+  {
+    id: 'vertex3d',
+    label: 'Vertex3D · 36 B',
+    size: 36,
+    bindings: 'Metal [[buffer(0)]] · Vulkan loc 0..3 · D3D11 IA slot 0 · WebGPU vertex attr 0..3',
+    fields: [
+      { name: 'pos', type: 'vec3<f32>', offset: '0x00', bytes: 12, tone: 'geo', note: 'local/world XYZ position' },
+      { name: 'normal', type: 'vec3<f32>', offset: '0x0C', bytes: 12, tone: 'mat', note: 'unit outward surface normal' },
+      { name: 'uv', type: 'vec2<f32>', offset: '0x18', bytes: 8, tone: 'pbr', note: 'primary texture coordinates' },
+      { name: 'color', type: 'u32 (RGBA8)', offset: '0x20', bytes: 4, tone: 'col', note: 'packed little-endian vertex tint' },
+    ],
+  },
+  {
+    id: 'instance3d',
+    label: 'Instance3D · 80 B',
+    size: 80,
+    bindings: 'Metal MTLBuffer · Vulkan SSBO · D3D11 StructuredBuffer · WebGPU stepMode:"instance" · WebGL2 divisor',
+    fields: [
+      { name: 'model_x', type: 'vec4<f32>', offset: '0x00', bytes: 16, tone: 'mat', note: 'column 0 of instance model matrix' },
+      { name: 'model_y', type: 'vec4<f32>', offset: '0x10', bytes: 16, tone: 'mat', note: 'column 1 of instance model matrix' },
+      { name: 'model_z', type: 'vec4<f32>', offset: '0x20', bytes: 16, tone: 'mat', note: 'column 2 of instance model matrix' },
+      { name: 'model_w', type: 'vec4<f32>', offset: '0x30', bytes: 16, tone: 'cam', note: 'column 3 (translation + w=1)' },
+      { name: 'tint', type: 'vec4<f32>', offset: '0x40', bytes: 16, tone: 'col', note: 'normalized per-instance RGBA multiplier' },
     ],
   },
 ];
@@ -353,18 +411,27 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.cloth_xpbd_solve_constraints', module: 'cloth.blood', proved: 5, category: 'Cloth & Spatial', note: 'XPBD Gauss-Seidel solve' },
   { fn: 'fletch.cloth_solve_one_constraint', module: 'cloth.blood', proved: 6, category: 'Cloth & Spatial', note: 'XPBD inner constraint kernel' },
   { fn: 'fletch.gjk3d_support_index', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'convex hull support vertex' },
-  { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'oriented hull world AABB' },
+  { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'hull build-time world AABB helper' },
 ];
+
+export const PROOF_SAMPLE = {
+  fn: 'fletch.physics3d_sap_pairs',
+  file: 'pkg/fletch/physics3d.blood:1083',
+  output: `$ blood profile fletch.physics3d_sap_pairs --prove
+43 proved, 0 checked (100.0% loop-proved)
+
+# CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 43 / 43 kernels pass`,
+} as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
   {
     pkg: 'pkg/fletch',
     platform: 'Headless Software',
     gpu: 'Pure-Blood RGBA8 + ZO depth + 2×2 MSAA',
-    audio: 'Headless.Audio mixer',
+    audio: 'Headless.Audio',
     input: 'InputReplay / synthetic',
-    parity: 'Reference + CPU WGSL',
-    ci: 'macOS · Linux · Win',
+    ci: 'linux · mac · win',
   },
   {
     pkg: 'pkg/fletch_mac',
@@ -372,7 +439,6 @@ export const BACKEND_TARGETS: BackendTarget[] = [
     gpu: 'Metal (AppKit / CAMetalLayer)',
     audio: 'CoreAudio AudioQueue',
     input: 'NSEvent + GameController',
-    parity: '400B PBR · Shadows · IBL · PostFX · MSL',
     ci: 'macos-15 + ASan',
   },
   {
@@ -381,55 +447,50 @@ export const BACKEND_TARGETS: BackendTarget[] = [
     gpu: 'Metal (UIKit / CAMetalLayer)',
     audio: 'CoreAudio AudioQueue',
     input: 'UITouch (10) + GCController',
-    parity: '400B PBR · Shadows · IBL · PostFX · MSL',
     ci: 'staticlib + ASan',
   },
   {
     pkg: 'pkg/fletch_linux',
     platform: 'Linux x64',
     gpu: 'Vulkan 1.0 + shaderc (Wayland/X11)',
-    audio: 'PulseAudio / ALSA thread',
+    audio: 'PulseAudio / ALSA',
     input: 'xdg-shell / X11 + evdev',
-    parity: '400B PBR · Shadows · IBL · PostFX · GLSL',
-    ci: 'Lavapipe + Weston ASan',
+    ci: 'Lavapipe + Weston',
   },
   {
     pkg: 'pkg/fletch_android',
     platform: 'Android arm64',
     gpu: 'Vulkan 1.0/1.1 + shaderc (NDK)',
-    audio: 'AAudio ring callback',
+    audio: 'AAudio ring',
     input: 'AMotionEvent + AKeyEvent',
-    parity: '400B PBR · Shadows · IBL · PostFX · GLSL',
-    ci: 'NDK C23 + Lavapipe ASan',
+    ci: 'NDK C23 + Lavapipe',
   },
   {
     pkg: 'pkg/fletch_win',
     platform: 'Windows x64',
     gpu: 'Direct3D 11 (WARP fallback)',
-    audio: 'WASAPI event buffer',
+    audio: 'WASAPI event',
     input: 'Win32 + XInput',
-    parity: '400B PBR · Shadows · IBL · PostFX · HLSL',
-    ci: 'windows-2022 WARP',
+    ci: 'windows-2022',
   },
   {
     pkg: 'pkg/fletch_web',
     platform: 'Wasm32 (0 imports)',
     gpu: 'WebGPU · WebGL2 · Canvas2D',
-    audio: 'WebAudio AudioWorklet',
-    input: 'DOM Keyboard/Mouse/Touch/Pad',
-    parity: '400B PBR · Shadows · IBL · PostFX',
-    ci: 'ThinLTO + verify.mjs (Chrome 159 manual)',
+    audio: 'AudioWorklet',
+    input: 'DOM / Touch / Gamepad',
+    ci: 'ThinLTO + verify.mjs',
   },
 ];
 
 export const WASM_DEMOS: WasmDemo[] = [
   {
     id: 'terra',
-    tabLabel: `Terra Bot (${fmtKb(wasmSizes.terra)})`,
+    tabLabel: `Terra Bot (${WASM_METRICS.terraKb})`,
     title: 'Terra Bot — 3D Sandbox',
-    sizeLabel: fmtKb(wasmSizes.terra),
+    sizeLabel: WASM_METRICS.terraKb,
     bytes: fmtBytes(wasmSizes.terra),
-    summary: 'Heightfield terrain, 4-leg two-bone IK gait, FABRIK arm, FlowField boids, 3D rigid bodies + tow spring & coupling rod joints, instanced boulders/pines, decals, and 512×512 PCF shadows — compiled straight to zero-import Wasm32.',
+    summary: 'Heightfield terrain, 4-leg two-bone IK gait, FABRIK arm, FlowField boids, 3D rigid bodies + tow spring & coupling rod joints, instanced boulders/pines, decals, and 512×512 PCF shadows — zero-import Wasm32.',
     controls: 'WASD move · Q/E turn · C camera · H shadows · R reset',
     poster: '/posters/terra-bot.png',
     wasm: '/wasm/terra_bot_web.wasm',
@@ -437,11 +498,11 @@ export const WASM_DEMOS: WasmDemo[] = [
   },
   {
     id: 'nebula',
-    tabLabel: `Nebula Drift (${fmtKb(wasmSizes.nebula)})`,
+    tabLabel: `Nebula Drift (${WASM_METRICS.nebulaKb})`,
     title: 'Nebula Drift — Canyon Flyer',
-    sizeLabel: fmtKb(wasmSizes.nebula),
+    sizeLabel: WASM_METRICS.nebulaKb,
     bytes: fmtBytes(wasmSizes.nebula),
-    summary: 'Pure-Blood canyon runner sharing one simulation core across Metal, Vulkan, D3D11, and zero-import Wasm32. Features GPU offscreen PIP radar, procedural Perlin textures, brass PBR rings, and live stereo DSP audio.',
+    summary: 'Pure-Blood canyon runner sharing one simulation core across Metal, Vulkan, D3D11, and zero-import Wasm32. Offscreen GPU PIP radar, procedural Perlin textures, brass PBR rings, and live stereo DSP audio.',
     controls: 'WASD/Arrows steer · Space boost · C camera · F DSP filter',
     poster: '/posters/nebula-drift.png',
     wasm: '/wasm/nebula_drift_web.wasm',
@@ -449,9 +510,9 @@ export const WASM_DEMOS: WasmDemo[] = [
   },
   {
     id: 'm15',
-    tabLabel: `M15 Modern GPU (${fmtKb(wasmSizes.m15)})`,
+    tabLabel: `M15 Modern GPU (${WASM_METRICS.m15Kb})`,
     title: 'M15 Modern GPU Feature Test',
-    sizeLabel: fmtKb(wasmSizes.m15),
+    sizeLabel: WASM_METRICS.m15Kb,
     bytes: fmtBytes(wasmSizes.m15),
     summary: 'Compact hardware-parity scene driving 3×3 PCF directional shadows, skybox hemisphere/reflection IBL, 80B GPU instancing, PBR material maps, offscreen RenderTexture2D passes, blend/scissor modes, and WGSL post-FX.',
     controls: 'Auto-orbiting showcase · switch WebGPU / WebGL2 host',
