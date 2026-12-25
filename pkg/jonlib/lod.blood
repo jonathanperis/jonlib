@@ -1,0 +1,916 @@
+namespace jonlib
+
+/// Symmetric 4x4 Garland-Heckbert quadric error metric stored as 10 upper-triangular `f64` coefficients.
+pub struct Quadric4 {
+    pub a00: f64
+    pub a01: f64
+    pub a02: f64
+    pub a03: f64
+    pub a11: f64
+    pub a12: f64
+    pub a13: f64
+    pub a22: f64
+    pub a23: f64
+    pub a33: f64
+}
+
+pub fn Quadric4.zero() -> Quadric4 {
+    Quadric4 {
+        a00: 0.0, a01: 0.0, a02: 0.0, a03: 0.0,
+        a11: 0.0, a12: 0.0, a13: 0.0,
+        a22: 0.0, a23: 0.0,
+        a33: 0.0,
+    }
+}
+
+pub fn Quadric4.from_plane(a: f64, b: f64, c: f64, d: f64) -> Quadric4 {
+    Quadric4 {
+        a00: a * a, a01: a * b, a02: a * c, a03: a * d,
+        a11: b * b, a12: b * c, a13: b * d,
+        a22: c * c, a23: c * d,
+        a33: d * d,
+    }
+}
+
+pub fn Quadric4.add(q: view Quadric4, o: view Quadric4) -> Quadric4 {
+    Quadric4 {
+        a00: q.a00 + o.a00, a01: q.a01 + o.a01, a02: q.a02 + o.a02, a03: q.a03 + o.a03,
+        a11: q.a11 + o.a11, a12: q.a12 + o.a12, a13: q.a13 + o.a13,
+        a22: q.a22 + o.a22, a23: q.a23 + o.a23,
+        a33: q.a33 + o.a33,
+    }
+}
+
+pub fn Quadric4.scale(q: view Quadric4, w: f64) -> Quadric4 {
+    Quadric4 {
+        a00: q.a00 * w, a01: q.a01 * w, a02: q.a02 * w, a03: q.a03 * w,
+        a11: q.a11 * w, a12: q.a12 * w, a13: q.a13 * w,
+        a22: q.a22 * w, a23: q.a23 * w,
+        a33: q.a33 * w,
+    }
+}
+
+pub fn Quadric4.is_finite(q: view Quadric4) -> bool {
+    std.f64.is_finite(q.a00) && std.f64.is_finite(q.a01) && std.f64.is_finite(q.a02) && std.f64.is_finite(q.a03) &&
+    std.f64.is_finite(q.a11) && std.f64.is_finite(q.a12) && std.f64.is_finite(q.a13) &&
+    std.f64.is_finite(q.a22) && std.f64.is_finite(q.a23) &&
+    std.f64.is_finite(q.a33)
+}
+
+/// Evaluates `v^T Q v` in `f64`, clamping tiny negative roundoff to `0.0`.
+pub fn Quadric4.eval(q: view Quadric4, p: math.Vec3) -> f64 {
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let e =
+        q.a00 * x * x + 2.0 * q.a01 * x * y + 2.0 * q.a02 * x * z + 2.0 * q.a03 * x +
+        q.a11 * y * y + 2.0 * q.a12 * y * z + 2.0 * q.a13 * y +
+        q.a22 * z * z + 2.0 * q.a23 * z +
+        q.a33
+    if !std.f64.is_finite(e) { return 1e30 }
+    if e < 0.0 { 0.0 } else { e }
+}
+
+priv fn qem_det3(
+    m00: f64, m01: f64, m02: f64,
+    m10: f64, m11: f64, m12: f64,
+    m20: f64, m21: f64, m22: f64,
+) -> f64 {
+    m00 * (m11 * m22 - m12 * m21)
+        - m01 * (m10 * m22 - m12 * m20)
+        + m02 * (m10 * m21 - m11 * m20)
+}
+
+/// Computes the optimal collapse position and error for combined quadric `q` over edge `(p0, p1)`.
+/// Solves the 3x3 symmetric system when well-conditioned and falls back to the best of `{p0, p1, mid}`.
+pub fn Quadric4.optimal_pos(q: view Quadric4, p0: math.Vec3, p1: math.Vec3) -> (math.Vec3, f64) {
+    let mid = math.Vec3.new(
+        (p0.x.to_f64() + p1.x.to_f64()).to_f32() * 0.5f32,
+        (p0.y.to_f64() + p1.y.to_f64()).to_f32() * 0.5f32,
+        (p0.z.to_f64() + p1.z.to_f64()).to_f32() * 0.5f32,
+    )
+    let e0 = q.eval(p0)
+    let e1 = q.eval(p1)
+    let em = q.eval(mid)
+    let best_p = p0
+    let best_e = e0
+    if e1 < best_e { best_p = p1; best_e = e1 }
+    if em < best_e { best_p = mid; best_e = em }
+    if !q.is_finite() { return (best_p, best_e) }
+
+    let trace = std.f64.abs(q.a00) + std.f64.abs(q.a11) + std.f64.abs(q.a22)
+    let scale = if trace > 1.0 { trace } else { 1.0 }
+    let det = qem_det3(q.a00, q.a01, q.a02, q.a01, q.a11, q.a12, q.a02, q.a12, q.a22)
+    let min_det = 1e-10 * scale * scale * scale
+    if std.f64.is_finite(det) && std.f64.abs(det) > min_det {
+        let bx = -q.a03
+        let by = -q.a13
+        let bz = -q.a23
+        let inv_det = 1.0 / det
+        let ox = qem_det3(bx, q.a01, q.a02, by, q.a11, q.a12, bz, q.a12, q.a22) * inv_det
+        let oy = qem_det3(q.a00, bx, q.a02, q.a01, by, q.a12, q.a02, bz, q.a22) * inv_det
+        let oz = qem_det3(q.a00, q.a01, bx, q.a01, q.a11, by, q.a02, q.a12, bz) * inv_det
+        if std.f64.is_finite(ox) && std.f64.is_finite(oy) && std.f64.is_finite(oz) {
+            let cand = math.Vec3.new(ox.to_f32(), oy.to_f32(), oz.to_f32())
+            if cand.is_finite() {
+                // Reject solutions that shoot far outside the edge bounding sphere to avoid sliver spikes.
+                let ex = p1.x.to_f64() - p0.x.to_f64()
+                let ey = p1.y.to_f64() - p0.y.to_f64()
+                let ez = p1.z.to_f64() - p0.z.to_f64()
+                let max_r2 = (ex * ex + ey * ey + ez * ez) * 4.0 + 1e-6
+                let dx = ox - mid.x.to_f64()
+                let dy = oy - mid.y.to_f64()
+                let dz = oz - mid.z.to_f64()
+                if dx * dx + dy * dy + dz * dz <= max_r2 {
+                    let ec = q.eval(cand)
+                    if ec < best_e {
+                        return (cand, ec)
+                    }
+                }
+            }
+        }
+    }
+    (best_p, best_e)
+}
+
+/// Area-weighted plane quadric accumulation kernel (`0 checked` under `--prove`).
+/// Accumulates valid non-degenerate triangle plane quadrics into `out_q` indexed by `indices`.
+pub fn lod_accumulate_quadrics(positions: [math.Vec3], indices: [u32], mut out_q: [Quadric4]) -> u64 {
+    let p_len = positions.len()
+    let q_len = out_q.len()
+    let i_len = indices.len()
+    let tri_count = i_len / 3u64
+    let added: u64 = 0u64
+    for t in 0..tri_count {
+        let base = t * 3u64
+        if base + 2u64 >= i_len { break }
+        let i0 = indices[base].to_u64()
+        let i1 = indices[base + 1u64].to_u64()
+        let i2 = indices[base + 2u64].to_u64()
+        if i0 >= p_len || i1 >= p_len || i2 >= p_len { continue }
+        if i0 >= q_len || i1 >= q_len || i2 >= q_len { continue }
+        if i0 == i1 || i1 == i2 || i0 == i2 { continue }
+        let p0 = positions[i0]
+        let p1 = positions[i1]
+        let p2 = positions[i2]
+        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() { continue }
+        let e1x = p1.x.to_f64() - p0.x.to_f64()
+        let e1y = p1.y.to_f64() - p0.y.to_f64()
+        let e1z = p1.z.to_f64() - p0.z.to_f64()
+        let e2x = p2.x.to_f64() - p0.x.to_f64()
+        let e2y = p2.y.to_f64() - p0.y.to_f64()
+        let e2z = p2.z.to_f64() - p0.z.to_f64()
+        let nx = e1y * e2z - e1z * e2y
+        let ny = e1z * e2x - e1x * e2z
+        let nz = e1x * e2y - e1y * e2x
+        let n_len_sq = nx * nx + ny * ny + nz * nz
+        if !std.f64.is_finite(n_len_sq) || n_len_sq <= 1e-24 { continue }
+        let n_len = std.f64.sqrt(n_len_sq)
+        let inv_n = 1.0 / n_len
+        let a = nx * inv_n
+        let b = ny * inv_n
+        let c = nz * inv_n
+        let d = -(a * p0.x.to_f64() + b * p0.y.to_f64() + c * p0.z.to_f64())
+        // Area-weight (`0.5 * |e1 x e2|`) so large triangles dominate curvature error stably.
+        let w = 0.5 * n_len
+        let q = Quadric4.from_plane(a, b, c, d).scale(w)
+        if !q.is_finite() { continue }
+        out_q[i0] = out_q[i0].add(q)
+        out_q[i1] = out_q[i1].add(q)
+        out_q[i2] = out_q[i2].add(q)
+        if added < 0xFFFFFFFFFFFFFFFFu64 {
+            added = added + 1u64
+        }
+    }
+    added
+}
+
+@derive(Copy)
+priv struct WeldedKey {
+    qx: i64
+    qy: i64
+    qz: i64
+    vert: u32
+}
+
+priv fn welded_less(a: WeldedKey, b: WeldedKey) -> bool {
+    if a.qx != b.qx { return a.qx < b.qx }
+    if a.qy != b.qy { return a.qy < b.qy }
+    if a.qz != b.qz { return a.qz < b.qz }
+    a.vert < b.vert
+}
+
+priv fn quantize_coord(v: f64, inv_eps: f64) -> i64 {
+    let s = v * inv_eps
+    if !std.f64.is_finite(s) { return 0i64 }
+    let clamped = std.f64.clamp(s, -4.0e12, 4.0e12)
+    std.f64.round(clamped).to_i64()
+}
+
+@derive(Copy)
+priv struct QemEdge {
+    cost: f64
+    u: u32
+    v: u32
+    ver_u: u32
+    ver_v: u32
+    opt_pos: math.Vec3
+}
+
+priv fn qem_edge_less(a: QemEdge, b: QemEdge) -> bool {
+    if a.cost != b.cost { return a.cost < b.cost }
+    if a.u != b.u { return a.u < b.u }
+    a.v < b.v
+}
+
+priv fn qem_heap_push(mut heap: Vec<QemEdge>, e: QemEdge) {
+    let idx = heap.len()
+    heap.push(e)
+    while idx > 0u64 {
+        let parent = (idx - 1u64) / 2u64
+        if !qem_edge_less(heap[idx], heap[parent]) { break }
+        let tmp = heap[parent]
+        heap[parent] = heap[idx]
+        heap[idx] = tmp
+        idx = parent
+    }
+}
+
+priv fn qem_heap_pop(mut heap: Vec<QemEdge>) -> Option<QemEdge> {
+    let n = heap.len()
+    if n == 0u64 { return .None }
+    let top = heap[0u64]
+    let last = try { heap.pop()? } catch { std.NotFound { .. } => return .None }
+    let m = heap.len()
+    if m == 0u64 { return .Some(top) }
+    heap[0u64] = last
+    let idx = 0u64
+    while true {
+        let left = idx * 2u64 + 1u64
+        if left >= m { break }
+        let right = left + 1u64
+        let best = if right < m && qem_edge_less(heap[right], heap[left]) { right } else { left }
+        if !qem_edge_less(heap[best], heap[idx]) { break }
+        let tmp = heap[idx]
+        heap[idx] = heap[best]
+        heap[best] = tmp
+        idx = best
+    }
+    .Some(top)
+}
+
+priv fn tri_normal_f64(p0: math.Vec3, p1: math.Vec3, p2: math.Vec3) -> (f64, f64, f64, f64) {
+    let e1x = p1.x.to_f64() - p0.x.to_f64()
+    let e1y = p1.y.to_f64() - p0.y.to_f64()
+    let e1z = p1.z.to_f64() - p0.z.to_f64()
+    let e2x = p2.x.to_f64() - p0.x.to_f64()
+    let e2y = p2.y.to_f64() - p0.y.to_f64()
+    let e2z = p2.z.to_f64() - p0.z.to_f64()
+    let nx = e1y * e2z - e1z * e2y
+    let ny = e1z * e2x - e1x * e2z
+    let nz = e1x * e2y - e1y * e2x
+    (nx, ny, nz, nx * nx + ny * ny + nz * nz)
+}
+
+priv fn pack_undir_edge(a: u32, b: u32) -> u64 {
+    let lo = if a < b { a.to_u64() } else { b.to_u64() }
+    let hi = if a < b { b.to_u64() } else { a.to_u64() }
+    (lo << 32u64) | hi
+}
+
+priv fn shellsort_u64(mut arr: [u64]) {
+    let n = arr.len()
+    let gap = n / 2u64
+    while gap > 0u64 {
+        for i in gap..n {
+            let key = arr[i]
+            let j = i
+            while j >= gap && arr[j - gap] > key {
+                arr[j] = arr[j - gap]
+                j = j - gap
+            }
+            arr[j] = key
+        }
+        gap = gap / 2u64
+    }
+}
+
+priv fn shellsort_u32(mut arr: [u32]) {
+    let n = arr.len()
+    let gap = n / 2u64
+    while gap > 0u64 {
+        for i in gap..n {
+            let key = arr[i]
+            let j = i
+            while j >= gap && arr[j - gap] > key {
+                arr[j] = arr[j - gap]
+                j = j - gap
+            }
+            arr[j] = key
+        }
+        gap = gap / 2u64
+    }
+}
+
+priv fn sanitize_vertex(v: Vertex3D) -> Vertex3D {
+    let p = if v.pos.is_finite() { v.pos } else { math.Vec3.ZERO }
+    let n = if v.normal.is_finite() && v.normal.length_sq() > 1e-8f32 { v.normal.normalize_or_zero() } else { math.Vec3.Y }
+    let uv = if v.uv.is_finite() { v.uv } else { math.Vec2.ZERO }
+    Vertex3D.new(p, n, uv, v.color)
+}
+
+priv fn check_collapse_flips(
+    pa: u32,
+    pb: u32,
+    opt_pos: math.Vec3,
+    pos_coords: [math.Vec3],
+    pos_head: [i32],
+    corner_next: [i32],
+    tri_pos: [u32],
+    tri_alive: [bool],
+    check_pos: u32,
+) -> bool {
+    let c = pos_head[check_pos.to_u64()]
+    let guard = 0u32
+    while c >= 0 && guard < 1024u32 {
+        let cu = c.to_u64()
+        let t = cu / 3u64
+        if t < tri_alive.len() && tri_alive[t] {
+            let b = t * 3u64
+            let p0 = tri_pos[b]
+            let p1 = tri_pos[b + 1u64]
+            let p2 = tri_pos[b + 2u64]
+            let has_a = p0 == pa || p1 == pa || p2 == pa
+            let has_b = p0 == pb || p1 == pb || p2 == pb
+            // Triangles containing both pa and pb collapse away and cannot flip.
+            if !(has_a && has_b) {
+                let op0 = pos_coords[p0.to_u64()]
+                let op1 = pos_coords[p1.to_u64()]
+                let op2 = pos_coords[p2.to_u64()]
+                let (onx, ony, onz, ol2) = tri_normal_f64(op0, op1, op2)
+                let np0 = if p0 == pa || p0 == pb { opt_pos } else { op0 }
+                let np1 = if p1 == pa || p1 == pb { opt_pos } else { op1 }
+                let np2 = if p2 == pa || p2 == pb { opt_pos } else { op2 }
+                let (nnx, nny, nnz, nl2) = tri_normal_f64(np0, np1, np2)
+                if !std.f64.is_finite(nl2) || nl2 <= 1e-22 {
+                    return true
+                }
+                if std.f64.is_finite(ol2) && ol2 > 1e-22 {
+                    let dot = onx * nnx + ony * nny + onz * nnz
+                    let min_dot = 0.05 * std.f64.sqrt(ol2 * nl2)
+                    if !std.f64.is_finite(dot) || dot <= min_dot {
+                        return true
+                    }
+                }
+            }
+        }
+        c = corner_next[cu]
+        guard = guard + 1u32
+    }
+    false
+}
+
+priv fn edge_has_live_tri(
+    pa: u32,
+    pb: u32,
+    pos_head: [i32],
+    corner_next: [i32],
+    tri_pos: [u32],
+    tri_alive: [bool],
+) -> bool {
+    let c = pos_head[pa.to_u64()]
+    let guard = 0u32
+    while c >= 0 && guard < 1024u32 {
+        let cu = c.to_u64()
+        let t = cu / 3u64
+        if t < tri_alive.len() && tri_alive[t] {
+            let b = t * 3u64
+            let p0 = tri_pos[b]
+            let p1 = tri_pos[b + 1u64]
+            let p2 = tri_pos[b + 2u64]
+            if p0 == pb || p1 == pb || p2 == pb {
+                return true
+            }
+        }
+        c = corner_next[cu]
+        guard = guard + 1u32
+    }
+    false
+}
+
+priv fn collect_neighbors_into(
+    p: u32,
+    pos_alive: [bool],
+    pos_head: [i32],
+    corner_next: [i32],
+    tri_pos: [u32],
+    tri_alive: [bool],
+    mut out_nbs: Vec<u32>,
+) {
+    out_nbs.clear()
+    let c = pos_head[p.to_u64()]
+    let guard = 0u32
+    while c >= 0 && guard < 1024u32 {
+        let cu = c.to_u64()
+        let t = cu / 3u64
+        if t < tri_alive.len() && tri_alive[t] {
+            let b = t * 3u64
+            for k in 0..3u64 {
+                let nb = tri_pos[b + k]
+                if nb != p && nb.to_u64() < pos_alive.len() && pos_alive[nb.to_u64()] {
+                    out_nbs.push(nb)
+                }
+            }
+        }
+        c = corner_next[cu]
+        guard = guard + 1u32
+    }
+    shellsort_u32(mut out_nbs)
+    // Deduplicate sorted neighbor IDs in-place.
+    let w = 0u64
+    for i in 0..out_nbs.len() {
+        if w == 0u64 || out_nbs[i] != out_nbs[w - 1u64] {
+            out_nbs[w] = out_nbs[i]
+            w = w + 1u64
+        }
+    }
+    while out_nbs.len() > w {
+        let _ = try { out_nbs.pop()? } catch { std.NotFound { .. } => break }
+    }
+}
+
+priv fn add_boundary_quadric(
+    u: u32,
+    v: u32,
+    tri_other: u32,
+    pos_coords: [math.Vec3],
+    mut pos_q: [Quadric4],
+) {
+    let p0 = pos_coords[u.to_u64()]
+    let p1 = pos_coords[v.to_u64()]
+    let p2 = pos_coords[tri_other.to_u64()]
+    let (fnx, fny, fnz, fl2) = tri_normal_f64(p0, p1, p2)
+    let ex = p1.x.to_f64() - p0.x.to_f64()
+    let ey = p1.y.to_f64() - p0.y.to_f64()
+    let ez = p1.z.to_f64() - p0.z.to_f64()
+    let el2 = ex * ex + ey * ey + ez * ez
+    if !std.f64.is_finite(fl2) || fl2 <= 1e-24 || !std.f64.is_finite(el2) || el2 <= 1e-24 { return }
+    // Plane perpendicular to the triangle along boundary edge (p0, p1).
+    let bx = ey * fnz - ez * fny
+    let by = ez * fnx - ex * fnz
+    let bz = ex * fny - ey * fnx
+    let bl2 = bx * bx + by * by + bz * bz
+    if !std.f64.is_finite(bl2) || bl2 <= 1e-24 { return }
+    let inv_b = 1.0 / std.f64.sqrt(bl2)
+    let a = bx * inv_b
+    let b = by * inv_b
+    let c = bz * inv_b
+    let d = -(a * p0.x.to_f64() + b * p0.y.to_f64() + c * p0.z.to_f64())
+    let w = 100.0 * el2
+    let bq = Quadric4.from_plane(a, b, c, d).scale(w)
+    if bq.is_finite() {
+        pos_q[u.to_u64()] = pos_q[u.to_u64()].add(bq)
+        pos_q[v.to_u64()] = pos_q[v.to_u64()].add(bq)
+    }
+}
+
+/// Deterministic Garland-Heckbert QEM edge-collapse mesh decimator preserving UV seams and silhouettes.
+/// Stops when `live_tris <= target_tris` or when the minimum collapse error exceeds `max_error`
+/// (pass a negative `max_error` to disable the error cap and simplify purely by `target_tris`).
+pub fn simplify_mesh_3d(mesh: view Mesh3D, target_tris: u32, max_error: f32) -> Mesh3D {
+    let v_len = mesh.vertices.len()
+    let i_len = mesh.indices.len()
+    let raw_tris = i_len / 3u64
+    if v_len == 0u64 || raw_tris == 0u64 {
+        return Mesh3D { vertices: [], indices: [] }
+    }
+
+    // Collect valid non-degenerate triangles and compute bounding box of referenced vertices.
+    let valid_orig: Vec<u32> = Vec.with_capacity(raw_tris * 3u64)
+    let has_bb = false
+    let min_x = 0.0
+    let min_y = 0.0
+    let min_z = 0.0
+    let max_x = 0.0
+    let max_y = 0.0
+    let max_z = 0.0
+    for t in 0..raw_tris {
+        let base = t * 3u64
+        let i0 = mesh.indices[base]
+        let i1 = mesh.indices[base + 1u64]
+        let i2 = mesh.indices[base + 2u64]
+        let u0 = i0.to_u64()
+        let u1 = i1.to_u64()
+        let u2 = i2.to_u64()
+        if u0 >= v_len || u1 >= v_len || u2 >= v_len { continue }
+        if u0 == u1 || u1 == u2 || u0 == u2 { continue }
+        let p0 = mesh.vertices[u0].pos
+        let p1 = mesh.vertices[u1].pos
+        let p2 = mesh.vertices[u2].pos
+        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() { continue }
+        valid_orig.push(i0)
+        valid_orig.push(i1)
+        valid_orig.push(i2)
+        for k in 0..3u64 {
+            let p = match k { 0u64 => p0, 1u64 => p1, _ => p2 }
+            let px = p.x.to_f64()
+            let py = p.y.to_f64()
+            let pz = p.z.to_f64()
+            if !has_bb {
+                min_x = px; max_x = px; min_y = py; max_y = py; min_z = pz; max_z = pz
+                has_bb = true
+            } else {
+                if px < min_x { min_x = px }
+                if px > max_x { max_x = px }
+                if py < min_y { min_y = py }
+                if py > max_y { max_y = py }
+                if pz < min_z { min_z = pz }
+                if pz > max_z { max_z = pz }
+            }
+        }
+    }
+    let tri_count = valid_orig.len() / 3u64
+    if tri_count == 0u64 {
+        return Mesh3D { vertices: [], indices: [] }
+    }
+    let target_u64 = target_tris.to_u64()
+    if tri_count <= target_u64 {
+        // Return a clean sanitized copy preserving valid vertex/index topology.
+        let remap: Vec<i32> = Vec.filled(v_len, -1)
+        let out_v: Vec<Vertex3D> = Vec.with_capacity(std.num.min(v_len, tri_count * 3u64))
+        let out_i: Vec<u32> = Vec.with_capacity(valid_orig.len())
+        for k in 0..valid_orig.len() {
+            let oi = valid_orig[k].to_u64()
+            if remap[oi] < 0 {
+                remap[oi] = out_v.len().to_i32()
+                out_v.push(sanitize_vertex(mesh.vertices[oi]))
+            }
+            out_i.push(remap[oi].to_u32())
+        }
+        return Mesh3D { vertices: out_v, indices: out_i }
+    }
+
+    // Weld vertices sharing quantized 3D position so UV seams stay crack-free during collapse.
+    let dx = max_x - min_x
+    let dy = max_y - min_y
+    let dz = max_z - min_z
+    let diag = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    let eps = if std.f64.is_finite(diag) && diag * 1e-5 > 1e-6 { diag * 1e-5 } else { 1e-6 }
+    let inv_eps = 1.0 / eps
+    let keys: Vec<WeldedKey> = Vec.with_capacity(v_len)
+    for vi in 0..v_len {
+        let p = mesh.vertices[vi].pos
+        if p.is_finite() {
+            keys.push(WeldedKey {
+                qx: quantize_coord(p.x.to_f64(), inv_eps),
+                qy: quantize_coord(p.y.to_f64(), inv_eps),
+                qz: quantize_coord(p.z.to_f64(), inv_eps),
+                vert: vi.to_u32(),
+            })
+        } else {
+            keys.push(WeldedKey { qx: 0i64, qy: 0i64, qz: 0i64, vert: vi.to_u32() })
+        }
+    }
+    let k_gap = keys.len() / 2u64
+    while k_gap > 0u64 {
+        for i in k_gap..keys.len() {
+            let key = keys[i]
+            let j = i
+            while j >= k_gap && welded_less(key, keys[j - k_gap]) {
+                keys[j] = keys[j - k_gap]
+                j = j - k_gap
+            }
+            keys[j] = key
+        }
+        k_gap = k_gap / 2u64
+    }
+
+    let vert_pos: Vec<u32> = Vec.filled(v_len, 0u32)
+    let pos_coords: Vec<math.Vec3> = Vec.with_capacity(v_len)
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let new_group = if i == 0u64 {
+            true
+        } else {
+            let prev = keys[i - 1u64]
+            k.qx != prev.qx || k.qy != prev.qy || k.qz != prev.qz
+        }
+        if new_group {
+            let raw_p = mesh.vertices[k.vert.to_u64()].pos
+            pos_coords.push(if raw_p.is_finite() { raw_p } else { math.Vec3.ZERO })
+        }
+        vert_pos[k.vert.to_u64()] = (pos_coords.len() - 1u64).to_u32()
+    }
+    let pos_count = pos_coords.len()
+    let pos_alive: Vec<bool> = Vec.filled(pos_count, true)
+    let pos_ver: Vec<u32> = Vec.filled(pos_count, 0u32)
+    let pos_head: Vec<i32> = Vec.filled(pos_count, -1)
+
+    // Map triangles into welded position-group indices and link intrusive corner lists.
+    let tri_pos: Vec<u32> = Vec.with_capacity(tri_count * 3u64)
+    let tri_orig: Vec<u32> = Vec.with_capacity(tri_count * 3u64)
+    let tri_alive: Vec<bool> = Vec.with_capacity(tri_count)
+    let corner_next: Vec<i32> = Vec.with_capacity(tri_count * 3u64)
+    let undir_edges: Vec<u64> = Vec.with_capacity(tri_count * 3u64)
+    let live_tris = 0u64
+    for t in 0..tri_count {
+        let b = t * 3u64
+        let ov0 = valid_orig[b]
+        let ov1 = valid_orig[b + 1u64]
+        let ov2 = valid_orig[b + 2u64]
+        let p0 = vert_pos[ov0.to_u64()]
+        let p1 = vert_pos[ov1.to_u64()]
+        let p2 = vert_pos[ov2.to_u64()]
+        if p0 == p1 || p1 == p2 || p0 == p2 { continue }
+        let c_base = tri_pos.len()
+        tri_pos.push(p0); tri_pos.push(p1); tri_pos.push(p2)
+        tri_orig.push(ov0); tri_orig.push(ov1); tri_orig.push(ov2)
+        tri_alive.push(true)
+        corner_next.push(pos_head[p0.to_u64()]); pos_head[p0.to_u64()] = c_base.to_i32()
+        corner_next.push(pos_head[p1.to_u64()]); pos_head[p1.to_u64()] = (c_base + 1u64).to_i32()
+        corner_next.push(pos_head[p2.to_u64()]); pos_head[p2.to_u64()] = (c_base + 2u64).to_i32()
+        undir_edges.push(pack_undir_edge(p0, p1))
+        undir_edges.push(pack_undir_edge(p1, p2))
+        undir_edges.push(pack_undir_edge(p2, p0))
+        live_tris = live_tris + 1u64
+    }
+    if live_tris == 0u64 {
+        return Mesh3D { vertices: [], indices: [] }
+    }
+
+    // Accumulate area-weighted plane quadrics with the loop-proved kernel.
+    let pos_q: Vec<Quadric4> = Vec.with_capacity(pos_count)
+    for _pi in 0..pos_count {
+        pos_q.push(Quadric4.zero())
+    }
+    let _ = lod_accumulate_quadrics(pos_coords, tri_pos, mut pos_q)
+
+    // Sort undirected edges to detect unique geometric edges and boundary preservation planes.
+    shellsort_u64(mut undir_edges)
+    let heap: Vec<QemEdge> = Vec.with_capacity(undir_edges.len())
+    let ei = 0u64
+    while ei < undir_edges.len() {
+        let key = undir_edges[ei]
+        let run = 1u64
+        while ei + run < undir_edges.len() && undir_edges[ei + run] == key {
+            run = run + 1u64
+        }
+        let u = (key >> 32u64).to_u32()
+        let v = (key & 0xFFFFFFFFu64).to_u32()
+        if run == 1u64 && u.to_u64() < pos_count && v.to_u64() < pos_count {
+            // Find the single live triangle containing (u, v) and penalize pulling the boundary inward.
+            let c = pos_head[u.to_u64()]
+            let guard = 0u32
+            while c >= 0 && guard < 1024u32 {
+                let cu = c.to_u64()
+                let t = cu / 3u64
+                let b = t * 3u64
+                let p0 = tri_pos[b]
+                let p1 = tri_pos[b + 1u64]
+                let p2 = tri_pos[b + 2u64]
+                if p0 == v || p1 == v || p2 == v {
+                    let other = if p0 != u && p0 != v { p0 } else if p1 != u && p1 != v { p1 } else { p2 }
+                    add_boundary_quadric(u, v, other, pos_coords, mut pos_q)
+                    break
+                }
+                c = corner_next[cu]
+                guard = guard + 1u32
+            }
+        }
+        ei = ei + run
+    }
+
+    // Populate initial min-heap using final (interior + boundary) vertex quadrics.
+    ei = 0u64
+    while ei < undir_edges.len() {
+        let key = undir_edges[ei]
+        while ei + 1u64 < undir_edges.len() && undir_edges[ei + 1u64] == key {
+            ei = ei + 1u64
+        }
+        let u = (key >> 32u64).to_u32()
+        let v = (key & 0xFFFFFFFFu64).to_u32()
+        if u.to_u64() < pos_count && v.to_u64() < pos_count && u != v {
+            let comb = pos_q[u.to_u64()].add(pos_q[v.to_u64()])
+            let (opt_p, cost) = comb.optimal_pos(pos_coords[u.to_u64()], pos_coords[v.to_u64()])
+            qem_heap_push(mut heap, QemEdge { cost, u, v, ver_u: 0u32, ver_v: 0u32, opt_pos: opt_p })
+        }
+        ei = ei + 1u64
+    }
+
+    let check_err = std.f32.is_finite(max_error) && max_error >= 0.0f32
+    let max_err64 = max_error.to_f64()
+    let max_pushes = tri_count * 12u64 + 1024u64
+    let pushes = 0u64
+    let max_iters = tri_count * 8u64 + 256u64
+    let iters = 0u64
+    let nbs: Vec<u32> = Vec.with_capacity(32u64)
+
+    while live_tris > target_u64 && iters < max_iters {
+        iters = iters + 1u64
+        let .Some(e) = qem_heap_pop(mut heap) else { break }
+        if check_err && e.cost > max_err64 { break }
+        let ua = e.u
+        let ub = e.v
+        if ua.to_u64() >= pos_count || ub.to_u64() >= pos_count || ua == ub { continue }
+        if !pos_alive[ua.to_u64()] || !pos_alive[ub.to_u64()] { continue }
+        if pos_ver[ua.to_u64()] != e.ver_u || pos_ver[ub.to_u64()] != e.ver_v { continue }
+        if !edge_has_live_tri(ua, ub, pos_head, corner_next, tri_pos, tri_alive) { continue }
+        if check_collapse_flips(ua, ub, e.opt_pos, pos_coords, pos_head, corner_next, tri_pos, tri_alive, ua) { continue }
+        if check_collapse_flips(ua, ub, e.opt_pos, pos_coords, pos_head, corner_next, tri_pos, tri_alive, ub) { continue }
+
+        // Commit collapse: merge ub into ua at opt_pos.
+        pos_coords[ua.to_u64()] = e.opt_pos
+        pos_q[ua.to_u64()] = pos_q[ua.to_u64()].add(pos_q[ub.to_u64()])
+        pos_alive[ub.to_u64()] = false
+        pos_ver[ua.to_u64()] = pos_ver[ua.to_u64()].wrapping_add(1u32)
+
+        // Move ub's corners onto ua, retire degenerate triangles, and splice live corners onto ua's list.
+        let c = pos_head[ub.to_u64()]
+        pos_head[ub.to_u64()] = -1
+        let guard = 0u32
+        while c >= 0 && guard < 1024u32 {
+            let cu = c.to_u64()
+            let nxt = corner_next[cu]
+            let t = cu / 3u64
+            if t < tri_alive.len() && tri_alive[t] {
+                tri_pos[cu] = ua
+                let b = t * 3u64
+                let p0 = tri_pos[b]
+                let p1 = tri_pos[b + 1u64]
+                let p2 = tri_pos[b + 2u64]
+                if p0 == p1 || p1 == p2 || p0 == p2 {
+                    tri_alive[t] = false
+                    if live_tris > 0u64 { live_tris = live_tris - 1u64 }
+                } else {
+                    corner_next[cu] = pos_head[ua.to_u64()]
+                    pos_head[ua.to_u64()] = c
+                }
+            }
+            c = nxt
+            guard = guard + 1u32
+        }
+
+        // Re-score incident neighbor edges around ua.
+        if pushes < max_pushes {
+            collect_neighbors_into(ua, pos_alive, pos_head, corner_next, tri_pos, tri_alive, mut nbs)
+            let vua = pos_ver[ua.to_u64()]
+            for ni in 0..nbs.len() {
+                if pushes >= max_pushes { break }
+                let nb = nbs[ni]
+                let lo = if ua < nb { ua } else { nb }
+                let hi = if ua < nb { nb } else { ua }
+                let comb = pos_q[ua.to_u64()].add(pos_q[nb.to_u64()])
+                let (opt_p, cost) = comb.optimal_pos(pos_coords[lo.to_u64()], pos_coords[hi.to_u64()])
+                let vlo = if lo == ua { vua } else { pos_ver[lo.to_u64()] }
+                let vhi = if hi == ua { vua } else { pos_ver[hi.to_u64()] }
+                qem_heap_push(mut heap, QemEdge { cost, u: lo, v: hi, ver_u: vlo, ver_v: vhi, opt_pos: opt_p })
+                pushes = pushes + 1u64
+            }
+        }
+    }
+
+    // Compact surviving triangles keeping original UV/color attributes and recomputing smooth area-weighted normals.
+    let remap: Vec<i32> = Vec.filled(v_len, -1)
+    let out_v: Vec<Vertex3D> = Vec.with_capacity(std.num.min(v_len, live_tris * 3u64))
+    let out_i: Vec<u32> = Vec.with_capacity(live_tris * 3u64)
+    let norm_acc: Vec<math.Vec3> = Vec.with_capacity(std.num.min(v_len, live_tris * 3u64))
+
+    for t in 0..tri_alive.len() {
+        if !tri_alive[t] { continue }
+        let b = t * 3u64
+        let p0 = tri_pos[b]
+        let p1 = tri_pos[b + 1u64]
+        let p2 = tri_pos[b + 2u64]
+        if p0 == p1 || p1 == p2 || p0 == p2 { continue }
+        let o0 = tri_orig[b].to_u64()
+        let o1 = tri_orig[b + 1u64].to_u64()
+        let o2 = tri_orig[b + 2u64].to_u64()
+        let c0 = pos_coords[p0.to_u64()]
+        let c1 = pos_coords[p1.to_u64()]
+        let c2 = pos_coords[p2.to_u64()]
+        let (nx, ny, nz, nl2) = tri_normal_f64(c0, c1, c2)
+        let fn_v = if std.f64.is_finite(nl2) && nl2 > 1e-24 {
+            math.Vec3.new(nx.to_f32(), ny.to_f32(), nz.to_f32())
+        } else {
+            math.Vec3.ZERO
+        }
+        let ids: [u64; 3] = [o0, o1, o2]
+        let coords: [math.Vec3; 3] = [c0, c1, c2]
+        for k in 0..3u64 {
+            let oi = ids[k]
+            if remap[oi] < 0 {
+                let sv = sanitize_vertex(mesh.vertices[oi])
+                remap[oi] = out_v.len().to_i32()
+                out_v.push(Vertex3D.new(coords[k], sv.normal, sv.uv, sv.color))
+                norm_acc.push(math.Vec3.ZERO)
+            }
+            let vi = remap[oi].to_u64()
+            norm_acc[vi] = norm_acc[vi].add(fn_v)
+            out_i.push(vi.to_u32())
+        }
+    }
+    for vi in 0..out_v.len() {
+        let acc = norm_acc[vi]
+        if acc.is_finite() && acc.length_sq() > 1e-12f32 {
+            out_v[vi].normal = acc.normalize_or_zero()
+        }
+    }
+    Mesh3D { vertices: out_v, indices: out_i }
+}
+
+/// One level of detail inside a `LodGroup3D`.
+pub struct LodLevel3D {
+    pub mesh: Mesh3D
+    pub min_screen_fraction: f32
+}
+
+/// Discrete screen-space LOD chain with hysteresis to suppress boundary popping.
+pub struct LodGroup3D {
+    pub levels: Vec<LodLevel3D>
+    pub radius: f32
+    pub hysteresis: f32
+}
+
+pub fn LodGroup3D.level_count(g: view LodGroup3D) -> u64 {
+    g.levels.len()
+}
+
+/// Computes the object's projected diameter as a fraction of vertical viewport height (`[0, 100]`).
+pub fn lod_projected_fraction(cam_pos: math.Vec3, obj_pos: math.Vec3, radius: f32, fovy_deg: f32) -> f32 {
+    if !cam_pos.is_finite() || !obj_pos.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 {
+        return 0.0f32
+    }
+    let dx = obj_pos.x.to_f64() - cam_pos.x.to_f64()
+    let dy = obj_pos.y.to_f64() - cam_pos.y.to_f64()
+    let dz = obj_pos.z.to_f64() - cam_pos.z.to_f64()
+    let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+    if !std.f64.is_finite(dist) || dist <= 1e-4 { return 100.0f32 }
+    let fov = if std.f32.is_finite(fovy_deg) { std.f32.clamp(fovy_deg, 1.0f32, 179.0f32) } else { 45.0f32 }
+    let half_tan = std.f64.tan((fov.to_f64() * 0.5) * (3.141592653589793 / 180.0))
+    if !std.f64.is_finite(half_tan) || half_tan <= 1e-5 { return 100.0f32 }
+    let frac = radius.to_f64() / (dist * half_tan)
+    if !std.f64.is_finite(frac) { return 0.0f32 }
+    std.f32.clamp(frac.to_f32(), 0.0f32, 100.0f32)
+}
+
+/// Selects the active LOD level index using screen-space projected radius and hysteresis around `prev_lod`.
+pub fn LodGroup3D.select_lod(g: view LodGroup3D, cam_pos: math.Vec3, obj_pos: math.Vec3, fovy_deg: f32, prev_lod: u64) -> u64 {
+    let n = g.levels.len()
+    if n == 0u64 { return 0u64 }
+    let frac = lod_projected_fraction(cam_pos, obj_pos, g.radius, fovy_deg)
+    let hyst = if std.f32.is_finite(g.hysteresis) { std.f32.clamp(g.hysteresis, 0.0f32, 0.5f32) } else { 0.0f32 }
+    let prev = if prev_lod < n { prev_lod } else { 0u64 }
+    let cand = n - 1u64
+    for i in 0..n {
+        if frac >= g.levels[i].min_screen_fraction {
+            cand = i
+            break
+        }
+    }
+    if cand == prev { return prev }
+    if cand > prev {
+        // Require dropping noticeably below the current level's threshold to downgrade.
+        let stay_thr = g.levels[prev].min_screen_fraction * (1.0f32 - hyst)
+        if frac >= stay_thr { return prev }
+    } else {
+        // Require rising noticeably above the finer level's threshold to upgrade.
+        let up_thr = g.levels[cand].min_screen_fraction * (1.0f32 + hyst)
+        if frac < up_thr { return prev }
+    }
+    cand
+}
+
+priv fn compute_mesh_bounding_radius(mesh: view Mesh3D) -> f32 {
+    if mesh.vertices.len() == 0u64 { return 0.5f32 }
+    let max_r2 = 0.0
+    for i in 0..mesh.vertices.len() {
+        let p = mesh.vertices[i].pos
+        if !p.is_finite() { continue }
+        let r2 = p.x.to_f64() * p.x.to_f64() + p.y.to_f64() * p.y.to_f64() + p.z.to_f64() * p.z.to_f64()
+        if std.f64.is_finite(r2) && r2 > max_r2 { max_r2 = r2 }
+    }
+    let r = std.f64.sqrt(max_r2).to_f32()
+    if std.f32.is_finite(r) && r > 1e-4f32 { r } else { 0.5f32 }
+}
+
+/// Builds a progressive LOD chain from `base`: LOD 0 is the sanitized source mesh, followed by
+/// one simplified mesh for each ratio in `ratios` (e.g. `[0.5f32, 0.25f32]`).
+pub fn generate_lod_chain(base: view Mesh3D, ratios: [f32], max_error: f32) -> LodGroup3D {
+    let base_tris = base.indices.len() / 3u64
+    let levels: Vec<LodLevel3D> = Vec.with_capacity(1u64 + ratios.len())
+    let lod0 = simplify_mesh_3d(base, base_tris.to_u32(), -1.0f32)
+    let radius = compute_mesh_bounding_radius(lod0)
+    levels.push(LodLevel3D { mesh: lod0, min_screen_fraction: 0.30f32 })
+    for i in 0..ratios.len() {
+        let r = if std.f32.is_finite(ratios[i]) { std.f32.clamp(ratios[i], 0.01f32, 0.99f32) } else { 0.5f32 }
+        let tgt = std.f32.max((base_tris.to_f32() * r), 4.0f32).to_u32()
+        let prev_mesh: view Mesh3D = levels[levels.len() - 1u64].mesh
+        let sim = simplify_mesh_3d(prev_mesh, tgt, max_error)
+        let thr = std.f32.max(0.30f32 * r, 0.02f32)
+        levels.push(LodLevel3D { mesh: sim, min_screen_fraction: thr })
+    }
+    if levels.len() > 0u64 {
+        levels[levels.len() - 1u64].min_screen_fraction = 0.0f32
+    }
+    LodGroup3D { levels, radius, hysteresis: 0.08f32 }
+}

@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M40A**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M41**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -56,7 +56,9 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `PhysicsWorld3D.step` (SAP) | 256 mixed spheres/OBBs + floor × 100 steps | **73.208 ms** | **2.39× speedup** vs. brute `175.239 ms` (`0.732 ms`/step; **`contacts=55648/55648` bit-for-bit parity**, `sink=507`; `35/0`+`41/0`+`72/0` proved) |
 | `PhysicsWorld3D.step_on_terrain` | 64 mixed spheres/OBBs tumbling on 64×64 heightfield × 100 | **8.056 ms** | **`80.6 µs` / step** (`contacts=4,343`, zero alloc, `sink=173`) |
 | `PhysicsWorld3D` + joints | 64 bodies, 8 swinging 8-link mixed chains (`BallSocket`/`Hinge`/`Spring`/`Distance`, `64` joints) × 100 steps | **12.115 ms** | **`121.1 µs` / step** (`sink=215`; `physics3d_solve_joints` `10/0` + `solve_single_joint_vel` `28/0` + `project_single_joint_pos` `18/0` proved) |
-| `blend_skeleton_poses_into` | 64-bone masked pose blend (varied antipodal quats + 10-lane sink) × 10,000 | **51.936 ms** | **`5.19 µs` / blend** (`81.2 ns`/bone, `sink=57,057`; `17/0` proved) |
+| `blend_skeleton_poses_into` | 64-bone masked pose blend (varied antipodal quats + 10-lane sink) × 10,000 | **52.953 ms** | **`5.30 µs` / blend** (`82.7 ns`/bone, `sink=57,057`; `17/0` proved) |
+| `simplify_mesh_3d` (QEM LOD) | 48×24 torus (`2,304` tris -> `1,152` -> `576` tris, welded seams + boundary planes) | **2.023 ms** | **Exact 50%/25% targets** (`tris=1152/576`, `sink=1`; `lod_accumulate_quadrics` `19/0` proved) |
+| `Ragdoll3D` (`8×10` humanoids) | 8 articulated 10-limb humanoids (`80` limbs, `72` joints) + floor × 100 steps | **42.218 ms** | **`0.422 ms` / step** (`52.8 µs`/humanoid/step, `sink=-1`) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
@@ -64,13 +66,13 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 |---|---:|---:|---|
 | `jonlib_web-optz.wasm` | **199,412 B** *(M39: `+0 B`)* | **0** | Strict backend (M39): WebGPU `235`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
 | `nebula_drift_web-optz.wasm` | **177,418 B** *(M39: `+0 B`, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M39): WebGPU `561`, WebGL2 `527`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **347,522 B** *(M40A: `st=800 B`, static arena walls + rotated hitch + coupled joint/contact solver + decals, `stable30=ok`)* | **0** | Strict backend (M40A): WebGPU `598` (`toggleDiff=109768 reset=ok`), WebGL2 `599` (`toggleDiff=107470 reset=ok`) |
+| `terra_bot_web-optz.wasm` | **347,177 B** *(M41: `st=800 B`, static arena walls + rotated hitch + coupled joint/contact solver + decals, `stable30=ok`)* | **0** | Strict backend (M41): WebGPU `608` (`toggleDiff=106019 reset=ok`), WebGL2 `601` (`toggleDiff=109771 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M40A (**`36/36` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M41 (**`37/37` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -112,6 +114,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.solve_single_joint_vel` | **fully proved** *(M40A)* | `28 proved, 0 checked` |
 | `jonlib.project_single_joint_pos` | **fully proved** *(M40A)* | `18 proved, 0 checked` |
 | `jonlib.blend_skeleton_poses_into` | **`100.0%` loop-proved** *(M39)* | `17 proved, 0 checked` |
+| `jonlib.lod_accumulate_quadrics` | **`100.0%` loop-proved** *(M41)* | `19 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 

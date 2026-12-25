@@ -2518,6 +2518,27 @@ pub fn PhysicsWorld3D.set_angular_velocity(mut w: PhysicsWorld3D, id: Body3DId, 
     if w.is_alive(id) && ang_vel.is_finite() { w.bodies[id.id.to_u64()].ang_vel = ang_vel }
 }
 
+/// Switches a live body between `Dynamic`, `Kinematic`, and `Static` without invalidating joints.
+/// Recomputes mass and inertia tensor for the body's shape; zeroes linear/angular velocity when switching to `Static`.
+pub fn PhysicsWorld3D.set_body_kind(mut w: PhysicsWorld3D, id: Body3DId, kind: Body3DKind, mass: f32) -> bool {
+    if !w.is_alive(id) { return false }
+    let idx = id.id.to_u64()
+    let (inv_m, inv_i) = compute_mass_inertia(kind, w.bodies[idx].shape, mass)
+    w.bodies[idx].kind = kind
+    w.bodies[idx].inv_mass = inv_m
+    w.bodies[idx].inv_inertia_local = inv_i
+    w.bodies[idx].force = math.Vec3.ZERO
+    w.bodies[idx].torque = math.Vec3.ZERO
+    match kind {
+        .Static => {
+            w.bodies[idx].vel = math.Vec3.ZERO
+            w.bodies[idx].ang_vel = math.Vec3.ZERO
+        }
+        .Dynamic | .Kinematic => {}
+    }
+    true
+}
+
 pub fn PhysicsWorld3D.apply_force(mut w: PhysicsWorld3D, id: Body3DId, force: math.Vec3) {
     if !w.is_alive(id) || !force.is_finite() { return }
     let idx = id.id.to_u64()
