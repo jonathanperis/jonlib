@@ -25,6 +25,7 @@ pub const SurfacePropId.WATER: SurfacePropId = SurfacePropId { id: 8u16 }
 pub const SurfacePropId.ICE: SurfacePropId = SurfacePropId { id: 9u16 }
 pub const SurfacePropId.FOLIAGE: SurfacePropId = SurfacePropId { id: 10u16 }
 pub const SurfacePropId.RUBBER: SurfacePropId = SurfacePropId { id: 11u16 }
+pub const SurfacePropId.INHERIT: SurfacePropId = SurfacePropId { id: 65535u16 }
 
 pub const SURF_CLIMBABLE: u32 = 1u32
 pub const SURF_SLIPPERY: u32 = 2u32
@@ -131,26 +132,42 @@ pub fn SurfacePropTable.get(t: view SurfacePropTable, id: SurfacePropId) -> Surf
     }
 }
 
-pub fn SurfacePropTable.register(mut t: SurfacePropTable, prop: SurfaceProp) -> SurfacePropId {
+pub fn SurfacePropTable.try_register(mut t: SurfacePropTable, prop: SurfaceProp) -> Option<SurfacePropId> {
     if t.props.len() >= MAX_SURFACE_PROPS {
-        return SurfacePropId.DEFAULT
+        return .None
     }
     let idx = t.props.len().to_u16()
     t.props.push(sanitize_surface_prop(prop))
-    SurfacePropId { id: idx }
+    .Some(SurfacePropId { id: idx })
+}
+
+pub fn SurfacePropTable.register(mut t: SurfacePropTable, prop: SurfaceProp) -> SurfacePropId {
+    match t.try_register(prop) {
+        .Some(id) => id,
+        .None => SurfacePropId.DEFAULT,
+    }
 }
 
 pub fn surface_combine_friction(a: SurfaceProp, b: SurfaceProp) -> f32 {
-    let p = a.friction.to_f64() * b.friction.to_f64()
+    if !std.f32.is_finite(a.friction) || !std.f32.is_finite(b.friction)
+        || a.friction <= 0.0f32 || b.friction <= 0.0f32
+    {
+        return 0.0f32
+    }
+    let fa = std.f32.clamp(a.friction, 0.0f32, 4.0f32).to_f64()
+    let fb = std.f32.clamp(b.friction, 0.0f32, 4.0f32).to_f64()
+    let p = fa * fb
     if std.f64.is_finite(p) && p > 0.0 {
-        std.f64.sqrt(p).to_f32()
+        std.f32.clamp(std.f64.sqrt(p).to_f32(), 0.0f32, 4.0f32)
     } else {
         0.0f32
     }
 }
 
 pub fn surface_combine_restitution(a: SurfaceProp, b: SurfaceProp) -> f32 {
-    std.f32.max(a.restitution, b.restitution)
+    let ra = if std.f32.is_finite(a.restitution) { std.f32.clamp(a.restitution, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let rb = if std.f32.is_finite(b.restitution) { std.f32.clamp(b.restitution, 0.0f32, 1.0f32) } else { 0.0f32 }
+    std.f32.max(ra, rb)
 }
 
 // ---------------------------------------------------------------------------
@@ -240,7 +257,7 @@ pub fn CollisionFilter.world_solid() -> CollisionFilter {
 pub fn CollisionFilter.player() -> CollisionFilter {
     CollisionFilter {
         contents: CONTENTS_MOVEABLE | CONTENTS_HITBOX,
-        mask: MASK_PLAYERSOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
+        mask: MASK_PLAYERSOLID | CONTENTS_TRIGGER | CONTENTS_WATER | CONTENTS_HITBOX,
         solver_mask: MASK_PLAYERSOLID,
         group: CGROUP_PLAYER,
         sub_group: 0,
@@ -251,7 +268,7 @@ pub fn CollisionFilter.player() -> CollisionFilter {
 pub fn CollisionFilter.npc() -> CollisionFilter {
     CollisionFilter {
         contents: CONTENTS_MOVEABLE | CONTENTS_HITBOX,
-        mask: MASK_NPCSOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
+        mask: MASK_NPCSOLID | CONTENTS_TRIGGER | CONTENTS_WATER | CONTENTS_HITBOX,
         solver_mask: MASK_NPCSOLID,
         group: CGROUP_NPC,
         sub_group: 0,
@@ -262,8 +279,8 @@ pub fn CollisionFilter.npc() -> CollisionFilter {
 pub fn CollisionFilter.prop() -> CollisionFilter {
     CollisionFilter {
         contents: CONTENTS_MOVEABLE,
-        mask: MASK_SOLID | CONTENTS_TRIGGER | CONTENTS_WATER,
-        solver_mask: MASK_SOLID,
+        mask: MASK_SOLID | CONTENTS_TRIGGER | CONTENTS_WATER | CONTENTS_DEBRIS,
+        solver_mask: MASK_SOLID | CONTENTS_DEBRIS,
         group: CGROUP_PROP,
         sub_group: 0,
         flags: 0u32,
@@ -273,7 +290,7 @@ pub fn CollisionFilter.prop() -> CollisionFilter {
 pub fn CollisionFilter.debris() -> CollisionFilter {
     CollisionFilter {
         contents: CONTENTS_DEBRIS,
-        mask: CONTENTS_SOLID | CONTENTS_MOVEABLE,
+        mask: CONTENTS_SOLID | CONTENTS_MOVEABLE | CONTENTS_TRIGGER | CONTENTS_WATER,
         solver_mask: CONTENTS_SOLID | CONTENTS_MOVEABLE,
         group: CGROUP_DEBRIS,
         sub_group: 0,
@@ -339,7 +356,7 @@ pub fn CollisionFilter.player_clip() -> CollisionFilter {
 pub fn CollisionFilter.hitbox() -> CollisionFilter {
     CollisionFilter {
         contents: CONTENTS_HITBOX,
-        mask: CONTENTS_SOLID | CONTENTS_TRIGGER | CONTENTS_MOVEABLE,
+        mask: CONTENTS_SOLID | CONTENTS_TRIGGER | CONTENTS_MOVEABLE | CONTENTS_WATER,
         solver_mask: 0u32,
         group: CGROUP_DEFAULT,
         sub_group: 0,

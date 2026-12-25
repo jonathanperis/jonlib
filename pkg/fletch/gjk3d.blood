@@ -2128,18 +2128,185 @@ priv fn gjk_sphere_cast_hull_f64(
         let dist = std.f64.sqrt(dist_sq)
         let ln = dv_scale(delta, 1.0 / dist)
         let gap = dist - r
+        // True closest-point plane strictly separates the convex hull from `lp` (G05).
+        let vel_n = -dv_dot(ld, ln)
         if gap <= 1e-4 {
+            // Do not stick at t == 0 when starting tangent/near and moving away or parallel.
+            if t == 0.0 && dist >= r - 1e-7 && vel_n <= 0.0 {
+                return .None
+            }
             let wn = dv_norm_or(dv_to_world(axes, dv(0.0, 0.0, 0.0), ln), dv_neg(d))
             let wp = dv_to_world(axes, center, q)
             return .Some((t, wn, wp))
         }
-        // True closest-point plane strictly separates the convex hull from `lp` (G05).
-        let vel_n = -dv_dot(ld, ln)
         if vel_n <= 0.0 {
             return .None
         }
         t = t + gap / vel_n
         if t > max_dist || !std.f64.is_finite(t) { return .None }
+    }
+    .None
+}
+
+/// Closest point on simplex `sp[0..n]` to query point `p`, returning `(closest_c, interpolated_pt_b)`
+/// and compacting `sp`, `sb`, and `n` to the minimal supporting feature.
+priv fn gjk_closest_simplex_with_b(
+    p: P3DVec,
+    mut sp: [P3DVec; 4],
+    mut sb: [P3DVec; 4],
+    mut n: u64,
+) -> (P3DVec, P3DVec) {
+    if n == 0u64 { return (p, dv(0.0, 0.0, 0.0)) }
+    if n == 1u64 { return (sp[0u64], sb[0u64]) }
+    if n == 2u64 {
+        let t = closest_bary_on_seg(p, sp[0u64], sp[1u64])
+        if t <= 0.0 { n = 1u64; return (sp[0u64], sb[0u64]) }
+        if t >= 1.0 { sp[0u64] = sp[1u64]; sb[0u64] = sb[1u64]; n = 1u64; return (sp[0u64], sb[0u64]) }
+        let cp = dv_add(sp[0u64], dv_scale(dv_sub(sp[1u64], sp[0u64]), t))
+        let cb = dv_add(sb[0u64], dv_scale(dv_sub(sb[1u64], sb[0u64]), t))
+        return (cp, cb)
+    }
+    if n == 3u64 {
+        let (u, v, w) = closest_bary_on_origin_tri(dv_sub(sp[0u64], p), dv_sub(sp[1u64], p), dv_sub(sp[2u64], p))
+        let cp = dv_add(dv_scale(sp[0u64], u), dv_add(dv_scale(sp[1u64], v), dv_scale(sp[2u64], w)))
+        let cb = dv_add(dv_scale(sb[0u64], u), dv_add(dv_scale(sb[1u64], v), dv_scale(sb[2u64], w)))
+        if u <= 1e-12 && v <= 1e-12 { sp[0u64] = sp[2u64]; sb[0u64] = sb[2u64]; n = 1u64 }
+        else if v <= 1e-12 && w <= 1e-12 { n = 1u64 }
+        else if u <= 1e-12 && w <= 1e-12 { sp[0u64] = sp[1u64]; sb[0u64] = sb[1u64]; n = 1u64 }
+        else if u <= 1e-12 { sp[0u64] = sp[1u64]; sp[1u64] = sp[2u64]; sb[0u64] = sb[1u64]; sb[1u64] = sb[2u64]; n = 2u64 }
+        else if v <= 1e-12 { sp[1u64] = sp[2u64]; sb[1u64] = sb[2u64]; n = 2u64 }
+        else if w <= 1e-12 { n = 2u64 }
+        return (cp, cb)
+    }
+    let a = sp[0u64]; let b = sp[1u64]; let c = sp[2u64]; let d = sp[3u64]
+    let inner = dv_scale(dv_add(dv_add(a, b), dv_add(c, d)), 0.25)
+    let faces: [u64; 12] = [0u64, 1u64, 2u64, 0u64, 2u64, 3u64, 0u64, 3u64, 1u64, 1u64, 3u64, 2u64]
+    let best_d2 = 1e308
+    let best_cp = p
+    let best_cb = sb[0u64]
+    let best_i0 = 0u64; let best_i1 = 1u64; let best_i2 = 2u64
+    let outside = false
+    for fi in 0..4u64 {
+        let i0 = faces[fi * 3u64]; let i1 = faces[fi * 3u64 + 1u64]; let i2 = faces[fi * 3u64 + 2u64]
+        let fn_v = dv_cross(dv_sub(sp[i1], sp[i0]), dv_sub(sp[i2], sp[i0]))
+        if dv_dot(fn_v, dv_sub(inner, sp[i0])) > 0.0 { fn_v = dv_neg(fn_v) }
+        if dv_dot(fn_v, dv_sub(p, sp[i0])) > 0.0 {
+            outside = true
+            let (u, v, w) = closest_bary_on_origin_tri(dv_sub(sp[i0], p), dv_sub(sp[i1], p), dv_sub(sp[i2], p))
+            let cp = dv_add(dv_scale(sp[i0], u), dv_add(dv_scale(sp[i1], v), dv_scale(sp[i2], w)))
+            let d2 = dv_len_sq(dv_sub(p, cp))
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_cp = cp
+                best_cb = dv_add(dv_scale(sb[i0], u), dv_add(dv_scale(sb[i1], v), dv_scale(sb[i2], w)))
+                best_i0 = i0; best_i1 = i1; best_i2 = i2
+            }
+        }
+    }
+    if !outside { return (p, dv_scale(dv_add(dv_add(sb[0u64], sb[1u64]), dv_add(sb[2u64], sb[3u64])), 0.25)) }
+    let t0 = sp[best_i0]; let t1 = sp[best_i1]; let t2 = sp[best_i2]
+    let b0 = sb[best_i0]; let b1 = sb[best_i1]; let b2 = sb[best_i2]
+    sp[0u64] = t0; sp[1u64] = t1; sp[2u64] = t2
+    sb[0u64] = b0; sb[1u64] = b1; sb[2u64] = b2
+    n = 3u64
+    (best_cp, best_cb)
+}
+
+/// Exact zero-alloc `f64` Gino van den Bergen GJK-Raycast sweeping `prim_a` by `delta_a` over `[t_min, t_max]`
+/// against stationary `prim_b`. Returns `(fraction, normal_out_of_B_toward_A, world_point_on_B)`.
+/// Zero marching and zero EPA allocations on non-overlapping hits.
+priv fn gjk_cast_prims_f64(
+    prim_a: GjkPrim,
+    verts_a: [math.Vec3],
+    delta_a: P3DVec,
+    prim_b: GjkPrim,
+    verts_b: [math.Vec3],
+    t_min: f64,
+    t_max: f64,
+) -> Option<(f64, P3DVec, P3DVec)> {
+    if !dv_is_finite(delta_a) || !std.f64.is_finite(t_min) || !std.f64.is_finite(t_max) || t_max < t_min {
+        return .None
+    }
+    let lambda = std.f64.max(0.0, t_min - 1e-4)
+    let x = dv_scale(delta_a, lambda)
+    let init_dir = dv_sub(x, dv_sub(prim_b.pos, prim_a.pos))
+    let init_n = dv_norm_or(init_dir, dv(1.0, 0.0, 0.0))
+    let s0 = minkowski_support(prim_b, verts_b, prim_a, verts_a, init_n)
+    let v = dv_sub(x, s0.p)
+    let hit_n = dv_norm_or(dv_neg(delta_a), dv(0.0, 1.0, 0.0))
+    let sp: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+    let sb: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+    let n = 0u64
+    let pt_b = s0.a
+    let adv_eps = 1e-11
+    let hit_eps_sq = 1e-8
+
+    for _iter in 0..64u64 {
+        let v_lsq = dv_len_sq(v)
+        if !std.f64.is_finite(v_lsq) { return .None }
+        if v_lsq <= hit_eps_sq {
+            if lambda == 0.0 && dv_dot(hit_n, delta_a) >= 0.0 {
+                return .None
+            }
+            return .Some((lambda, hit_n, pt_b))
+        }
+        let vn = dv_scale(v, 1.0 / std.f64.sqrt(v_lsq))
+        let s = minkowski_support(prim_b, verts_b, prim_a, verts_a, vn)
+        let w = dv_sub(x, s.p)
+        let vw = dv_dot(v, w)
+        if vw > 0.0 {
+            let vr = dv_dot(v, delta_a)
+            if vr >= 0.0 {
+                return .None
+            }
+            let step_l = -vw / vr
+            if !std.f64.is_finite(step_l) || step_l < -1e-12 { return .None }
+            lambda = lambda + std.f64.max(0.0, step_l)
+            if !std.f64.is_finite(lambda) || lambda > t_max { return .None }
+            x = dv_scale(delta_a, lambda)
+            hit_n = vn
+            n = 0u64
+            sp[0u64] = s.p
+            sb[0u64] = s.a
+            n = 1u64
+            pt_b = s.a
+            v = dv_sub(x, s.p)
+            continue
+        }
+        // Check duplicate / lack of progress before appending to simplex.
+        let dup = for si in 0..n {
+            if si < 4u64 && same_gjk_pt(sp[si], s.p) { break true }
+        } else { false }
+        if dup {
+            if v_lsq <= 1e-6 {
+                if lambda == 0.0 && dv_dot(hit_n, delta_a) >= 0.0 { return .None }
+                return .Some((lambda, hit_n, pt_b))
+            }
+            return .None
+        }
+        if n < 4u64 {
+            sp[n] = s.p
+            sb[n] = s.a
+            n = n + 1u64
+        } else {
+            return .None
+        }
+        let (q, cb) = gjk_closest_simplex_with_b(x, mut sp, mut sb, mut n)
+        pt_b = cb
+        let new_v = dv_sub(x, q)
+        let new_lsq = dv_len_sq(new_v)
+        if n == 4u64 || new_lsq <= hit_eps_sq {
+            if lambda == 0.0 && dv_dot(hit_n, delta_a) >= 0.0 { return .None }
+            return .Some((lambda, hit_n, pt_b))
+        }
+        if new_lsq >= v_lsq - adv_eps * std.f64.max(1.0, v_lsq) && dv_dot(v, new_v) >= v_lsq * 0.999999 {
+            // Converged at grazing separation without reaching origin.
+            return .None
+        }
+        v = new_v
+    }
+    if dv_len_sq(v) <= 1e-6 && !(lambda == 0.0 && dv_dot(hit_n, delta_a) >= 0.0) {
+        return .Some((lambda, hit_n, pt_b))
     }
     .None
 }

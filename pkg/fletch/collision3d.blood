@@ -289,19 +289,80 @@ priv fn col_ray_aabb_hit(
     mx: math.Vec3,
     max_dist: f32,
 ) -> bool {
-    let tx0 = (mn.x - ox) * inv_x
-    let tx1 = (mx.x - ox) * inv_x
-    let tmin = std.f32.min(tx0, tx1)
-    let tmax = std.f32.max(tx0, tx1)
-    let ty0 = (mn.y - oy) * inv_y
-    let ty1 = (mx.y - oy) * inv_y
-    tmin = std.f32.max(tmin, std.f32.min(ty0, ty1))
-    tmax = std.f32.min(tmax, std.f32.max(ty0, ty1))
-    let tz0 = (mn.z - oz) * inv_z
-    let tz1 = (mx.z - oz) * inv_z
-    tmin = std.f32.max(tmin, std.f32.min(tz0, tz1))
-    tmax = std.f32.min(tmax, std.f32.max(tz0, tz1))
-    tmax >= 0.0f32 && tmin <= tmax && tmin <= max_dist
+    let tmin = 0.0f32
+    let tmax = max_dist
+    if !std.f32.is_finite(inv_x) || std.f32.abs(inv_x) >= 1e29f32 {
+        if ox < mn.x || ox > mx.x { return false }
+    } else {
+        let tx0 = (mn.x - ox) * inv_x
+        let tx1 = (mx.x - ox) * inv_x
+        tmin = std.f32.max(tmin, std.f32.min(tx0, tx1))
+        tmax = std.f32.min(tmax, std.f32.max(tx0, tx1))
+    }
+    if !std.f32.is_finite(inv_y) || std.f32.abs(inv_y) >= 1e29f32 {
+        if oy < mn.y || oy > mx.y { return false }
+    } else {
+        let ty0 = (mn.y - oy) * inv_y
+        let ty1 = (mx.y - oy) * inv_y
+        tmin = std.f32.max(tmin, std.f32.min(ty0, ty1))
+        tmax = std.f32.min(tmax, std.f32.max(ty0, ty1))
+    }
+    if !std.f32.is_finite(inv_z) || std.f32.abs(inv_z) >= 1e29f32 {
+        if oz < mn.z || oz > mx.z { return false }
+    } else {
+        let tz0 = (mn.z - oz) * inv_z
+        let tz1 = (mx.z - oz) * inv_z
+        tmin = std.f32.max(tmin, std.f32.min(tz0, tz1))
+        tmax = std.f32.min(tmax, std.f32.max(tz0, tz1))
+    }
+    tmax >= 0.0f32 && tmin <= tmax * 1.000001f32 && tmin <= max_dist
+}
+
+/// Exact `f64` parallel-axis-safe ray-AABB slab intersection returning `(hit, t_enter, t_exit)`.
+priv fn col_ray_aabb_slab_f64(
+    o: P3DVec,
+    d: P3DVec,
+    mn: P3DVec,
+    mx: P3DVec,
+    max_t: f64,
+) -> (bool, f64, f64) {
+    let tmin = 0.0
+    let tmax = max_t
+    if std.f64.abs(d.x) <= 1e-15 {
+        if o.x < mn.x || o.x > mx.x { return (false, 0.0, 0.0) }
+    } else {
+        let inv = 1.0 / d.x
+        let t0 = (mn.x - o.x) * inv
+        let t1 = (mx.x - o.x) * inv
+        tmin = std.f64.max(tmin, std.f64.min(t0, t1))
+        tmax = std.f64.min(tmax, std.f64.max(t0, t1))
+        if tmin > tmax { return (false, 0.0, 0.0) }
+    }
+    if std.f64.abs(d.y) <= 1e-15 {
+        if o.y < mn.y || o.y > mx.y { return (false, 0.0, 0.0) }
+    } else {
+        let inv = 1.0 / d.y
+        let t0 = (mn.y - o.y) * inv
+        let t1 = (mx.y - o.y) * inv
+        tmin = std.f64.max(tmin, std.f64.min(t0, t1))
+        tmax = std.f64.min(tmax, std.f64.max(t0, t1))
+        if tmin > tmax { return (false, 0.0, 0.0) }
+    }
+    if std.f64.abs(d.z) <= 1e-15 {
+        if o.z < mn.z || o.z > mx.z { return (false, 0.0, 0.0) }
+    } else {
+        let inv = 1.0 / d.z
+        let t0 = (mn.z - o.z) * inv
+        let t1 = (mx.z - o.z) * inv
+        tmin = std.f64.max(tmin, std.f64.min(t0, t1))
+        tmax = std.f64.min(tmax, std.f64.max(t0, t1))
+        if tmin > tmax { return (false, 0.0, 0.0) }
+    }
+    if tmax >= 0.0 && tmin <= tmax + 1e-9 && tmin <= max_t {
+        (true, tmin, std.f64.min(tmax, max_t))
+    } else {
+        (false, 0.0, 0.0)
+    }
 }
 
 /// Flat iterative BVH ray-candidate traversal (`0 checked` proved).
@@ -317,6 +378,7 @@ pub fn collision3d_bvh_ray_candidates(
     let s_len = slot_ids.len()
     let o_len = out_slots.len()
     if n_len == 0u64 || s_len == 0u64 || o_len == 0u64 { return 0u64 }
+    if !ray_origin.is_finite() || !std.f32.is_finite(max_dist) || max_dist < 0.0f32 { return 0u64 }
     let stack: [u32; 64] = [0u32; 64]
     let sp: u64 = 1u64
     let count: u64 = 0u64
@@ -345,11 +407,14 @@ pub fn collision3d_bvh_ray_candidates(
         } else {
             let left = ni + 1u64
             let right = node.first_or_right.to_u64()
-            if right < n_len && sp < 64u64 {
+            if right > ni && right < n_len && sp + 2u64 <= COL3D_BVH_STACK_CAP {
                 stack[sp] = right.to_u32()
                 sp = sp + 1u64
-            }
-            if left < n_len && sp < 64u64 {
+                if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32()
+                    sp = sp + 1u64
+                }
+            } else if left < n_len && sp < 64u64 {
                 stack[sp] = left.to_u32()
                 sp = sp + 1u64
             }
@@ -370,6 +435,9 @@ pub fn collision3d_bvh_aabb_candidates(
     let s_len = slot_ids.len()
     let o_len = out_slots.len()
     if n_len == 0u64 || s_len == 0u64 || o_len == 0u64 { return 0u64 }
+    if !q_min.is_finite() || !q_max.is_finite() || q_max.x < q_min.x || q_max.y < q_min.y || q_max.z < q_min.z {
+        return 0u64
+    }
     let stack: [u32; 64] = [0u32; 64]
     let sp: u64 = 1u64
     let count: u64 = 0u64
@@ -397,11 +465,14 @@ pub fn collision3d_bvh_aabb_candidates(
         } else {
             let left = ni + 1u64
             let right = node.first_or_right.to_u64()
-            if right < n_len && sp < 64u64 {
+            if right > ni && right < n_len && sp + 2u64 <= COL3D_BVH_STACK_CAP {
                 stack[sp] = right.to_u32()
                 sp = sp + 1u64
-            }
-            if left < n_len && sp < 64u64 {
+                if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32()
+                    sp = sp + 1u64
+                }
+            } else if left < n_len && sp < 64u64 {
                 stack[sp] = left.to_u32()
                 sp = sp + 1u64
             }
@@ -510,6 +581,7 @@ pub struct TraceResult3D {
     pub surface: SurfacePropId
     pub contents: u32
     pub tri_index: u32
+    pub user_tag: u64
 }
 
 pub const TraceResult3D.MISS: TraceResult3D = TraceResult3D {
@@ -527,6 +599,27 @@ pub const TraceResult3D.MISS: TraceResult3D = TraceResult3D {
     surface: SurfacePropId.DEFAULT,
     contents: CONTENTS_EMPTY,
     tri_index: 0u32,
+    user_tag: 0u64,
+}
+
+pub fn TraceResult3D.miss(end_pos: math.Vec3, distance: f32) -> TraceResult3D {
+    TraceResult3D {
+        hit: false,
+        start_solid: false,
+        all_solid: false,
+        fraction: 1.0f32,
+        distance: if std.f32.is_finite(distance) && distance >= 0.0f32 { distance } else { 0.0f32 },
+        end_pos,
+        point: end_pos,
+        normal: math.Vec3.Y,
+        collider: Collider3DId.NONE,
+        body: Body3DId.NONE,
+        node: NodeId.NONE,
+        surface: SurfacePropId.DEFAULT,
+        contents: CONTENTS_EMPTY,
+        tri_index: 0u32,
+        user_tag: 0u64,
+    }
 }
 
 @derive(Copy)
@@ -667,10 +760,10 @@ pub struct CollisionWorld3D {
     live_count: u64
     max_colliders: u64
     static_dirty: bool
+    dyn_dirty: bool
     static_bvh_nodes: Vec<ColBvhNode3D>
     static_slot_ids: Vec<u32>
     build_items: Vec<u32>
-    build_order: Vec<u32>
     dyn_entries: Vec<ColAabbEntry3D>
     dyn_count: u64
     pair_scratch: Vec<u64>
@@ -678,6 +771,8 @@ pub struct CollisionWorld3D {
     prev_sensors: Vec<SensorPair3D>
     cur_sensors: Vec<SensorPair3D>
     sensor_events: Vec<SensorEvent3D>
+    sensor_truncated: bool
+    empty_verts: Vec<math.Vec3>
 }
 
 pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
@@ -703,10 +798,10 @@ pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
         live_count: 0u64,
         max_colliders: cap,
         static_dirty: true,
+        dyn_dirty: true,
         static_bvh_nodes: Vec.with_capacity(cap * 2u64 + 4u64),
         static_slot_ids: Vec.with_capacity(cap),
         build_items: Vec.with_capacity(cap),
-        build_order: Vec.with_capacity(cap),
         dyn_entries: Vec.with_capacity(cap),
         dyn_count: 0u64,
         pair_scratch: Vec.filled(cap * 4u64 + 16u64, 0u64),
@@ -714,7 +809,32 @@ pub fn CollisionWorld3D.new(max_colliders: u64) -> CollisionWorld3D {
         prev_sensors: Vec.with_capacity(256u64),
         cur_sensors: Vec.with_capacity(256u64),
         sensor_events: Vec.with_capacity(512u64),
+        sensor_truncated: false,
+        empty_verts: [],
     }
+}
+
+pub fn CollisionWorld3D.clear(mut w: CollisionWorld3D) {
+    w.free_list.clear()
+    let i = w.slots.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let ng = if w.slots[i].gen == 0u32 || w.slots[i].gen == 4294967295u32 { 1u32 } else { w.slots[i].gen + 1u32 }
+        w.slots[i] = make_dead_col_slot()
+        w.slots[i].gen = ng
+        w.free_list.push(i.to_u32())
+    }
+    w.live_count = 0u64
+    w.static_dirty = true
+    w.dyn_dirty = true
+    w.static_bvh_nodes.clear()
+    w.static_slot_ids.clear()
+    w.dyn_entries.clear()
+    w.dyn_count = 0u64
+    w.prev_sensors.clear()
+    w.cur_sensors.clear()
+    w.sensor_events.clear()
+    w.sensor_truncated = false
 }
 
 // ---------------------------------------------------------------------------
@@ -727,6 +847,10 @@ pub fn CollisionWorld3D.surface_table(w: view CollisionWorld3D) -> view SurfaceP
 
 pub fn CollisionWorld3D.register_surface_prop(mut w: CollisionWorld3D, prop: SurfaceProp) -> SurfacePropId {
     w.surfaces.register(prop)
+}
+
+pub fn CollisionWorld3D.try_register_surface_prop(mut w: CollisionWorld3D, prop: SurfaceProp) -> Option<SurfacePropId> {
+    w.surfaces.try_register(prop)
 }
 
 pub fn CollisionWorld3D.surface_prop(w: view CollisionWorld3D, id: SurfacePropId) -> SurfaceProp {
@@ -758,31 +882,46 @@ pub fn CollisionWorld3D.register_hull(mut w: CollisionWorld3D, move hull: Convex
 
 pub fn CollisionWorld3D.unregister_hull(mut w: CollisionWorld3D, id: ConvexHullId) -> bool {
     if !w.is_hull_valid(id) { return false }
+    let used_in_compound = for ci in 0..w.compounds.len() {
+        if !w.compounds[ci].alive { continue }
+        let hit_p = for pi in 0..w.compounds[ci].compound.parts.len() {
+            match w.compounds[ci].compound.parts[pi].shape {
+                .ConvexHull { hull } => if hull == id { break true },
+                _ => {},
+            }
+        } else {
+            false
+        }
+        if hit_p { break true }
+    } else {
+        false
+    }
+    if used_in_compound { return false }
     let used = for i in 0..w.slots.len() {
         if !w.slots[i].alive { continue }
         match w.slots[i].shape {
             .ConvexHull { hull } => if hull == id { break true },
-            .Compound { compound } => {
-                let ci = compound.id.to_u64()
-                if !compound.is_none() && ci < w.compounds.len() && w.compounds[ci].alive && w.compounds[ci].gen == compound.gen {
-                    let hit_p = for pi in 0..w.compounds[ci].compound.parts.len() {
-                        match w.compounds[ci].compound.parts[pi].shape {
-                            .ConvexHull { hull } => if hull == id { break true },
-                            _ => {},
-                        }
-                    } else {
-                        false
-                    }
-                    if hit_p { break true }
-                }
-            },
             _ => {},
         }
     } else {
         false
     }
     if used { return false }
-    w.hulls[id.id.to_u64()].alive = false
+    let hi = id.id.to_u64()
+    w.hulls[hi].alive = false
+    let empty_pts: [math.Vec3; 0] = []
+    w.hulls[hi].hull = ConvexHull3D {
+        vertices: Vec.with_capacity(0u64),
+        face_normals: Vec.with_capacity(0u64),
+        face_offsets: Vec.with_capacity(0u64),
+        face_tris: Vec.with_capacity(0u64),
+        aabb_min: math.Vec3.ZERO,
+        aabb_max: math.Vec3.ZERO,
+        centroid: math.Vec3.ZERO,
+        bound_radius: 0.0f32,
+        inertia_unit_mass: math.Vec3.ZERO,
+    }
+    let _ = empty_pts
     true
 }
 
@@ -793,6 +932,10 @@ pub fn CollisionWorld3D.is_trimesh_valid(w: view CollisionWorld3D, id: TriMesh3D
 
 pub fn CollisionWorld3D.register_trimesh(mut w: CollisionWorld3D, move bvh: Bvh3D) -> TriMesh3DId {
     if bvh.node_count() == 0u64 || bvh.triangle_count() == 0u64 { return TriMesh3DId.NONE }
+    let bb = bvh.bounds()
+    if !bb.min.is_finite() || !bb.max.is_finite() || bb.max.x < bb.min.x || bb.max.y < bb.min.y || bb.max.z < bb.min.z {
+        return TriMesh3DId.NONE
+    }
     let reused = for i in 0..w.trimeshes.len() {
         if !w.trimeshes[i].alive { break i }
     } else {
@@ -826,7 +969,11 @@ pub fn CollisionWorld3D.unregister_trimesh(mut w: CollisionWorld3D, id: TriMesh3
         false
     }
     if used { return false }
-    w.trimeshes[id.id.to_u64()].alive = false
+    let ti = id.id.to_u64()
+    w.trimeshes[ti].alive = false
+    let empty_pos: [math.Vec3; 0] = []
+    let empty_idx: [u32; 0] = []
+    w.trimeshes[ti].bvh = Bvh3D.build_triangles(empty_pos, empty_idx)
     true
 }
 
@@ -865,7 +1012,9 @@ pub fn CollisionWorld3D.unregister_heightfield(mut w: CollisionWorld3D, id: Heig
         false
     }
     if used { return false }
-    w.heightfields[id.id.to_u64()].alive = false
+    let fi = id.id.to_u64()
+    w.heightfields[fi].alive = false
+    w.heightfields[fi].field = TerrainField.flat(2u32, 2u32, 1.0f32, math.Vec3.ZERO, 0.0f32)
     true
 }
 
@@ -877,10 +1026,16 @@ pub fn CollisionWorld3D.is_compound_valid(w: view CollisionWorld3D, id: Compound
 pub fn CollisionWorld3D.register_compound(mut w: CollisionWorld3D, move comp: CompoundShape3D) -> Compound3DId {
     if comp.parts.len() == 0u64 || comp.parts.len() > MAX_COMPOUND3D_PARTS { return Compound3DId.NONE }
     for pi in 0..comp.parts.len() {
-        match comp.parts[pi].shape {
-            .ConvexHull { hull } => if !w.is_hull_valid(hull) { return Compound3DId.NONE },
-            _ => {},
+        let pt = comp.parts[pi]
+        if !pt.local_pos.is_finite() || !pt.local_rot.is_finite() { return Compound3DId.NONE }
+        let ok_shape = match pt.shape {
+            .Sphere { radius } => std.f32.is_finite(radius) && radius > 0.0f32,
+            .Box { half_extents } => half_extents.is_finite() && half_extents.x > 0.0f32 && half_extents.y > 0.0f32 && half_extents.z > 0.0f32,
+            .Capsule { radius, half_height } => std.f32.is_finite(radius) && radius > 0.0f32 && std.f32.is_finite(half_height) && half_height >= 0.0f32,
+            .ConvexHull { hull } => w.is_hull_valid(hull),
         }
+        if !ok_shape { return Compound3DId.NONE }
+        comp.parts[pi].local_rot = pt.local_rot.normalize_or_identity()
     }
     let reused = for i in 0..w.compounds.len() {
         if !w.compounds[i].alive { break i }
@@ -910,7 +1065,9 @@ pub fn CollisionWorld3D.unregister_compound(mut w: CollisionWorld3D, id: Compoun
         false
     }
     if used { return false }
-    w.compounds[id.id.to_u64()].alive = false
+    let ci = id.id.to_u64()
+    w.compounds[ci].alive = false
+    w.compounds[ci].compound = CompoundShape3D.new()
     true
 }
 
@@ -980,8 +1137,11 @@ priv fn collider_world_aabb_calc(
         },
         .Heightfield { field } => {
             if !w.is_heightfield_valid(field) { return (pos, pos) }
-            let b = w.heightfields[field.id.to_u64()].field.bounds()
-            (b.min.add(pos), b.max.add(pos))
+            let lb = w.heightfields[field.id.to_u64()].field.bounds()
+            let lc = math.Vec3.new(lb.min.x * 0.5f32 + lb.max.x * 0.5f32, lb.min.y * 0.5f32 + lb.max.y * 0.5f32, lb.min.z * 0.5f32 + lb.max.z * 0.5f32)
+            let he = math.Vec3.new((lb.max.x - lb.min.x) * 0.5f32, (lb.max.y - lb.min.y) * 0.5f32, (lb.max.z - lb.min.z) * 0.5f32)
+            let wc = pos.add(rot.mul_vec3(lc))
+            subshape_world_aabb(w, .Box { half_extents: he }, wc, rot)
         },
         .Compound { compound } => {
             if !w.is_compound_valid(compound) { return (pos, pos) }
@@ -989,13 +1149,17 @@ priv fn collider_world_aabb_calc(
             if parts.len() == 0u64 { return (pos, pos) }
             let ax = dquat_axes(rot)
             let p_w = dv_from_v3(pos)
-            let mn = math.Vec3.new(1e30f32, 1e30f32, 1e30f32)
-            let mx = math.Vec3.new(-1e30f32, -1e30f32, -1e30f32)
-            for pi in 0..parts.len() {
+            let pt0 = parts[0u64]
+            let wp0 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt0.local_pos)))
+            let wr0 = rot.mul(pt0.local_rot).normalize_or_identity()
+            let (mn, mx) = subshape_world_aabb(w, pt0.shape, wp0, wr0)
+            if !mn.is_finite() || !mx.is_finite() { return (mn, mx) }
+            for pi in 1..parts.len() {
                 let pt = parts[pi]
                 let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
                 let wr = rot.mul(pt.local_rot).normalize_or_identity()
                 let (pmn, pmx) = subshape_world_aabb(w, pt.shape, wp, wr)
+                if !pmn.is_finite() || !pmx.is_finite() { return (pmn, pmx) }
                 mn = math.Vec3.new(std.f32.min(mn.x, pmn.x), std.f32.min(mn.y, pmn.y), std.f32.min(mn.z, pmn.z))
                 mx = math.Vec3.new(std.f32.max(mx.x, pmx.x), std.f32.max(mx.y, pmx.y), std.f32.max(mx.z, pmx.z))
             }
@@ -1057,7 +1221,7 @@ pub fn CollisionWorld3D.spawn(mut w: CollisionWorld3D, def: Collider3DDef) -> Co
         aabb_max: mx,
     }
     w.live_count = w.live_count + 1u64
-    if def.motion == .Static { w.static_dirty = true }
+    if def.motion == .Static { w.static_dirty = true } else { w.dyn_dirty = true }
     Collider3DId { id: idx, gen: ng }
 }
 
@@ -1069,7 +1233,7 @@ pub fn CollisionWorld3D.despawn(mut w: CollisionWorld3D, id: Collider3DId) -> bo
     w.slots[si].gen = if w.slots[si].gen == 4294967295u32 { 1u32 } else { w.slots[si].gen + 1u32 }
     w.free_list.push(id.id)
     w.live_count = w.live_count - 1u64
-    if was_static { w.static_dirty = true }
+    if was_static { w.static_dirty = true } else { w.dyn_dirty = true }
     true
 }
 
@@ -1083,13 +1247,15 @@ pub fn CollisionWorld3D.set_transform(mut w: CollisionWorld3D, id: Collider3DId,
     w.slots[si].rot = nrot
     w.slots[si].aabb_min = mn
     w.slots[si].aabb_max = mx
-    if w.slots[si].motion == .Static { w.static_dirty = true }
+    if w.slots[si].motion == .Static { w.static_dirty = true } else { w.dyn_dirty = true }
     true
 }
 
 pub fn CollisionWorld3D.set_filter(mut w: CollisionWorld3D, id: Collider3DId, filter: CollisionFilter) -> bool {
     if !w.is_alive(id) { return false }
-    w.slots[id.id.to_u64()].filter = filter
+    let si = id.id.to_u64()
+    w.slots[si].filter = filter
+    if w.slots[si].motion != .Static { w.dyn_dirty = true }
     true
 }
 
@@ -1150,9 +1316,9 @@ pub fn CollisionWorld3D.sensor_event_at(w: view CollisionWorld3D, idx: u64) -> O
 
 priv fn col_slot_center_axis(s: view ColSlot3D, axis: u32) -> f32 {
     match axis {
-        0u32 => (s.aabb_min.x + s.aabb_max.x) * 0.5f32,
-        1u32 => (s.aabb_min.y + s.aabb_max.y) * 0.5f32,
-        _ => (s.aabb_min.z + s.aabb_max.z) * 0.5f32,
+        0u32 => s.aabb_min.x * 0.5f32 + s.aabb_max.x * 0.5f32,
+        1u32 => s.aabb_min.y * 0.5f32 + s.aabb_max.y * 0.5f32,
+        _ => s.aabb_min.z * 0.5f32 + s.aabb_max.z * 0.5f32,
     }
 }
 
@@ -1192,17 +1358,21 @@ priv fn rebuild_static_bvh_preorder(mut w: CollisionWorld3D) {
             w.static_bvh_nodes[parent_ni.to_u64()].first_or_right = cur_ni
         }
         let cnt = e - s
-        let bmin = math.Vec3.new(1e30f32, 1e30f32, 1e30f32)
-        let bmax = math.Vec3.new(-1e30f32, -1e30f32, -1e30f32)
-        let cmin = math.Vec3.new(1e30f32, 1e30f32, 1e30f32)
-        let cmax = math.Vec3.new(-1e30f32, -1e30f32, -1e30f32)
-        for k in s..e {
+        let first_slot = w.slots[w.build_items[s].to_u64()]
+        let bmin = first_slot.aabb_min
+        let bmax = first_slot.aabb_max
+        let fx = first_slot.aabb_min.x * 0.5f32 + first_slot.aabb_max.x * 0.5f32
+        let fy = first_slot.aabb_min.y * 0.5f32 + first_slot.aabb_max.y * 0.5f32
+        let fz = first_slot.aabb_min.z * 0.5f32 + first_slot.aabb_max.z * 0.5f32
+        let cmin = math.Vec3.new(fx, fy, fz)
+        let cmax = cmin
+        for k in (s + 1u64)..e {
             let slot = w.slots[w.build_items[k].to_u64()]
             bmin = math.Vec3.new(std.f32.min(bmin.x, slot.aabb_min.x), std.f32.min(bmin.y, slot.aabb_min.y), std.f32.min(bmin.z, slot.aabb_min.z))
             bmax = math.Vec3.new(std.f32.max(bmax.x, slot.aabb_max.x), std.f32.max(bmax.y, slot.aabb_max.y), std.f32.max(bmax.z, slot.aabb_max.z))
-            let cx = (slot.aabb_min.x + slot.aabb_max.x) * 0.5f32
-            let cy = (slot.aabb_min.y + slot.aabb_max.y) * 0.5f32
-            let cz = (slot.aabb_min.z + slot.aabb_max.z) * 0.5f32
+            let cx = slot.aabb_min.x * 0.5f32 + slot.aabb_max.x * 0.5f32
+            let cy = slot.aabb_min.y * 0.5f32 + slot.aabb_max.y * 0.5f32
+            let cz = slot.aabb_min.z * 0.5f32 + slot.aabb_max.z * 0.5f32
             cmin = math.Vec3.new(std.f32.min(cmin.x, cx), std.f32.min(cmin.y, cy), std.f32.min(cmin.z, cz))
             cmax = math.Vec3.new(std.f32.max(cmax.x, cx), std.f32.max(cmax.y, cy), std.f32.max(cmax.z, cz))
         }
@@ -1215,7 +1385,7 @@ priv fn rebuild_static_bvh_preorder(mut w: CollisionWorld3D) {
             let ey = cmax.y - cmin.y
             let ez = cmax.z - cmin.z
             let axis = if ex >= ey && ex >= ez { 0u32 } else if ey >= ez { 1u32 } else { 2u32 }
-            let mid_val = match axis { 0u32 => (cmin.x + cmax.x) * 0.5f32, 1u32 => (cmin.y + cmax.y) * 0.5f32, _ => (cmin.z + cmax.z) * 0.5f32 }
+            let mid_val = match axis { 0u32 => cmin.x * 0.5f32 + cmax.x * 0.5f32, 1u32 => cmin.y * 0.5f32 + cmax.y * 0.5f32, _ => cmin.z * 0.5f32 + cmax.z * 0.5f32 }
             let left_i = s
             let right_i = e
             while left_i < right_i {
@@ -1271,7 +1441,7 @@ pub fn CollisionWorld3D.sync_broadphase(mut w: CollisionWorld3D) {
     w.dyn_entries.clear()
     for i in 0..w.slots.len() {
         let s = w.slots[i]
-        if s.alive && s.motion != .Static {
+        if s.alive && s.motion != .Static && !s.filter.is_disabled() {
             w.dyn_entries.push(ColAabbEntry3D {
                 min_x: s.aabb_min.x,
                 max_x: s.aabb_max.x,
@@ -1285,6 +1455,7 @@ pub fn CollisionWorld3D.sync_broadphase(mut w: CollisionWorld3D) {
     }
     w.dyn_count = w.dyn_entries.len()
     sort_col_entries_x(mut w.dyn_entries, w.dyn_count)
+    w.dyn_dirty = false
 }
 
 // ---------------------------------------------------------------------------
@@ -1307,7 +1478,7 @@ priv fn subshape_subshape_contact(
                 .None => GjkContact3D.MISS,
             },
             .Box { half_extents: heb } => match collide_sphere_obb_3d(pa, ra, pb, qb, heb) {
-                .Some((n, pt, pen)) => GjkContact3D { hit: true, normal: n.neg(), point_a: pt, point_b: pt, point: pt, penetration: pen },
+                .Some((n, pt, pen)) => GjkContact3D { hit: true, normal: n, point_a: pt, point_b: pt, point: pt, penetration: pen },
                 .None => GjkContact3D.MISS,
             },
             .Capsule { radius: rb, half_height: hhb } => {
@@ -1320,14 +1491,18 @@ priv fn subshape_subshape_contact(
         },
         .Box { half_extents: hea } => match sb {
             .Sphere { radius: rb } => match collide_sphere_obb_3d(pb, rb, pa, qa, hea) {
-                .Some((n, pt, pen)) => GjkContact3D { hit: true, normal: n, point_a: pt, point_b: pt, point: pt, penetration: pen },
+                .Some((n, pt, pen)) => GjkContact3D { hit: true, normal: n.neg(), point_a: pt, point_b: pt, point: pt, penetration: pen },
                 .None => GjkContact3D.MISS,
             },
             .Box { half_extents: heb } => {
                 let buf: [Contact3D; 4] = [Contact3D { body_a: Body3DId.NONE, body_b: Body3DId.NONE, normal: math.Vec3.Y, point: math.Vec3.ZERO, penetration: 0.0f32, is_sensor: false }; 4]
                 let out_n = 0u64
-                if collide_obb_obb_into(Body3DId.NONE, pa, qa, hea, Body3DId.NONE, pb, qb, heb, false, mut buf, mut out_n) {
-                    let c0 = buf[0u64]
+                if collide_obb_obb_into(Body3DId.NONE, pa, qa, hea, Body3DId.NONE, pb, qb, heb, false, mut buf, mut out_n) && out_n > 0u64 {
+                    let best_k = 0u64
+                    for k in 1..out_n {
+                        if k < 4u64 && buf[k].penetration > buf[best_k].penetration { best_k = k }
+                    }
+                    let c0 = buf[best_k]
                     GjkContact3D { hit: true, normal: c0.normal, point_a: c0.point, point_b: c0.point, point: c0.point, penetration: c0.penetration }
                 } else { GjkContact3D.MISS }
             },
@@ -1344,7 +1519,10 @@ priv fn subshape_subshape_contact(
             .Box { half_extents: heb } => gjk_collide_capsule_box(pa, qa, ra, hha, pb, qb, heb),
             .Capsule { radius: rb, half_height: hhb } => {
                 let buf: [GjkContact3D; 2] = [GjkContact3D.MISS, GjkContact3D.MISS]
-                if gjk_collide_capsule_capsule_into(pa, qa, ra, hha, pb, qb, rb, hhb, mut buf) > 0u64 { buf[0u64] } else { GjkContact3D.MISS }
+                let cn = gjk_collide_capsule_capsule_into(pa, qa, ra, hha, pb, qb, rb, hhb, mut buf)
+                if cn == 0u64 { GjkContact3D.MISS }
+                else if cn == 2u64 && buf[1u64].penetration > buf[0u64].penetration { buf[1u64] }
+                else { buf[0u64] }
             },
             .ConvexHull { hull: hb } => if w.is_hull_valid(hb) {
                 gjk_collide_capsule_hull(pa, qa, ra, hha, w.hulls[hb.id.to_u64()].hull, pb, qb)
@@ -1374,6 +1552,19 @@ priv fn subshape_subshape_contact(
     }
 }
 
+priv fn make_gjk_prim_subshape(shape: SubShape3D, pos: P3DVec, rot: math.Quat) -> GjkPrim {
+    match shape {
+        .Sphere { radius } => make_prim_sphere_f64(pos, radius.to_f64()),
+        .Box { half_extents } => make_prim_box_f64(pos, rot, dv_from_v3(half_extents)),
+        .Capsule { radius, half_height } => make_prim_capsule_f64(pos, rot, radius.to_f64(), half_height.to_f64()),
+        .ConvexHull { .. } => make_prim_hull_f64(pos, rot),
+    }
+}
+
+priv fn resolve_part_surface(part_surf: SurfacePropId, parent_surf: SurfacePropId) -> SurfacePropId {
+    if part_surf != SurfacePropId.INHERIT { part_surf } else { parent_surf }
+}
+
 priv fn subshape_vs_heightfield(
     w: view CollisionWorld3D,
     sa: SubShape3D,
@@ -1381,77 +1572,118 @@ priv fn subshape_vs_heightfield(
     qa: math.Quat,
     field: view TerrainField,
     tf_pos: math.Vec3,
-) -> GjkContact3D {
-    let lp = pa.sub(tf_pos)
-    let (mn_l, mx_l) = subshape_world_aabb(w, sa, lp, qa)
-    let r_eff = match sa {
-        .Sphere { radius } => radius,
-        .Capsule { radius, .. } => radius,
-        .Box { half_extents } => std.f32.min(half_extents.x, std.f32.min(half_extents.y, half_extents.z)),
-        .ConvexHull { .. } => std.f32.max(0.05f32, (mx_l.y - mn_l.y) * 0.25f32),
+    tf_rot: math.Quat,
+) -> (GjkContact3D, u32) {
+    let tf_ax = dquat_axes(tf_rot)
+    let tf_p64 = dv_from_v3(tf_pos)
+    let lp = dv_to_v3(dv_to_local(tf_ax, dv_sub(dv_from_v3(pa), tf_p64)))
+    let lq = tf_rot.conjugate().mul(qa).normalize_or_identity()
+    let is_upright = match sa {
+        .Capsule { .. } => std.f64.abs(dquat_rot_vec(lq, dv(0.0, 1.0, 0.0)).y) > 0.9999,
+        _ => false,
     }
-    match sa {
-        .Sphere { radius } => {
+    if sa is .Sphere { radius } {
+        if radius >= 0.001f32 {
             let tc = field.collide_sphere(lp, radius)
-            if tc.hit { GjkContact3D { hit: true, normal: tc.normal.neg(), point_a: tc.point.add(tf_pos), point_b: tc.point.add(tf_pos), point: tc.point.add(tf_pos), penetration: tc.penetration } } else { GjkContact3D.MISS }
-        },
-        .Capsule { radius, half_height } => {
-            let ay = dquat_rot_vec(qa, dv(0.0, 1.0, 0.0))
-            let n_steps = if half_height <= 1e-4f32 { 1u64 } else {
-                std.num.clamp(((2.0 * half_height.to_f64()) / std.f64.max(radius.to_f64(), 0.05)).to_u64() + 2u64, 2u64, 6u64)
+            if tc.hit {
+                let wn = dv_to_v3(dv_to_world(tf_ax, dv(0.0, 0.0, 0.0), dv_from_v3(tc.normal))).neg()
+                let wp = dv_to_v3(dv_to_world(tf_ax, tf_p64, dv_from_v3(tc.point)))
+                return (GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: tc.penetration }, 0u32)
             }
-            let best = GjkContact3D.MISS
-            let l64 = dv_from_v3(lp)
-            for si in 0..n_steps {
-                let u = if n_steps <= 1u64 { 0.0 } else { -1.0 + 2.0 * si.to_f64() / (n_steps - 1u64).to_f64() }
-                let sp = dv_to_v3(dv_add(l64, dv_scale(ay, u * half_height.to_f64())))
-                let tc = field.collide_sphere(sp, radius)
-                if tc.hit && (!best.hit || tc.penetration > best.penetration) {
-                    best = GjkContact3D { hit: true, normal: tc.normal.neg(), point_a: tc.point.add(tf_pos), point_b: tc.point.add(tf_pos), point: tc.point.add(tf_pos), penetration: tc.penetration }
+            return (GjkContact3D.MISS, 0u32)
+        }
+    }
+    if is_upright {
+        if sa is .Capsule { radius, half_height } {
+            let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - (half_height + radius), lp.z), height: (half_height + radius) * 2.0f32, radius }
+            let tc = field.collide_capsule(cap, 0.0f32)
+            if tc.hit {
+                let wn = dv_to_v3(dv_to_world(tf_ax, dv(0.0, 0.0, 0.0), dv_from_v3(tc.normal))).neg()
+                let wp = dv_to_v3(dv_to_world(tf_ax, tf_p64, dv_from_v3(tc.point)))
+                return (GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: tc.penetration }, 0u32)
+            }
+            return (GjkContact3D.MISS, 0u32)
+        }
+    }
+
+    // Exact cell-triangle GJK+EPA for Box, ConvexHull, tilted Capsule, and tiny Sphere (< 0.001).
+    let (mn_l, mx_l) = subshape_world_aabb(w, sa, lp, lq)
+    let cs = field.cell_size().to_f64()
+    let org = field.origin()
+    let cols = field.cols()
+    let rows = field.rows()
+    if cs <= 1e-6 || cols < 2u32 || rows < 2u32 { return (GjkContact3D.MISS, 0u32) }
+    let max_cx = (cols - 2u32).to_i64()
+    let max_cz = (rows - 2u32).to_i64()
+    let fx0 = std.f64.floor((mn_l.x.to_f64() - org.x.to_f64()) / cs)
+    let fz0 = std.f64.floor((mn_l.z.to_f64() - org.z.to_f64()) / cs)
+    let fx1 = std.f64.floor((mx_l.x.to_f64() - org.x.to_f64()) / cs)
+    let fz1 = std.f64.floor((mx_l.z.to_f64() - org.z.to_f64()) / cs)
+    if fx1 < 0.0 || fz1 < 0.0 || fx0 > max_cx.to_f64() || fz0 > max_cz.to_f64() {
+        return (GjkContact3D.MISS, 0u32)
+    }
+    let cx0 = std.num.clamp(fx0.to_i64(), 0i64, max_cx).to_u32()
+    let cz0 = std.num.clamp(fz0.to_i64(), 0i64, max_cz).to_u32()
+    let cx1 = std.num.clamp(fx1.to_i64(), 0i64, max_cx).to_u32()
+    let cz1 = std.num.clamp(fz1.to_i64(), 0i64, max_cz).to_u32()
+    let prim_a = make_gjk_prim_subshape(sa, dv_from_v3(lp), lq)
+    let verts_a: [math.Vec3] = match sa { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+    let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+    let best = GjkContact3D.MISS
+    let best_tri = 0u32
+    let cz = cz0
+    while cz <= cz1 {
+        let z0 = (org.z.to_f64() + cz.to_f64() * cs).to_f32()
+        let z1 = (org.z.to_f64() + (cz + 1u32).to_f64() * cs).to_f32()
+        let cx = cx0
+        while cx <= cx1 {
+            let x0 = (org.x.to_f64() + cx.to_f64() * cs).to_f32()
+            let x1 = (org.x.to_f64() + (cx + 1u32).to_f64() * cs).to_f32()
+            let h00 = field.height_at_vertex(cx, cz)
+            let h10 = field.height_at_vertex(cx + 1u32, cz)
+            let h01 = field.height_at_vertex(cx, cz + 1u32)
+            let h11 = field.height_at_vertex(cx + 1u32, cz + 1u32)
+            let mn_y = std.f32.min(std.f32.min(h00, h10), std.f32.min(h01, h11))
+            if mx_l.y >= mn_y - 1e-4f32 {
+                let va = math.Vec3.new(x0, h00, z0)
+                let vb = math.Vec3.new(x1, h10, z0)
+                let vd = math.Vec3.new(x0, h01, z1)
+                let ve = math.Vec3.new(x1, h11, z1)
+                let t0: [math.Vec3; 3] = [va, vd, vb]
+                let c0 = gjk_epa_prims(prim_a, verts_a, tri_prim, t0)
+                if c0.hit && (!best.hit || c0.penetration > best.penetration) {
+                    best = c0; best_tri = cx + cz * 65536u32
+                }
+                let t1: [math.Vec3; 3] = [vb, vd, ve]
+                let c1 = gjk_epa_prims(prim_a, verts_a, tri_prim, t1)
+                if c1.hit && (!best.hit || c1.penetration > best.penetration) {
+                    best = c1; best_tri = cx + cz * 65536u32
                 }
             }
-            best
-        },
-        .Box { half_extents } => {
-            let ax = dquat_axes(qa)
-            let p64 = dv_from_v3(lp)
-            let best = GjkContact3D.MISS
-            for ci in 0..8u64 {
-                let sx = if (ci & 1u64) == 0u64 { -half_extents.x } else { half_extents.x }
-                let sy = if (ci & 2u64) == 0u64 { -half_extents.y } else { half_extents.y }
-                let sz = if (ci & 4u64) == 0u64 { -half_extents.z } else { half_extents.z }
-                let cp = dv_to_v3(dv_to_world(ax, p64, dv_from_v3(math.Vec3.new(sx, sy, sz))))
-                if field.sample_height(cp.x, cp.z) is .Some(ty) {
-                    let pen = ty - cp.y
-                    if pen > 0.0f32 && (!best.hit || pen > best.penetration) {
-                        let n = field.sample_normal(cp.x, cp.z)
-                        let wp = math.Vec3.new(cp.x, ty, cp.z).add(tf_pos)
-                        best = GjkContact3D { hit: true, normal: n.neg(), point_a: wp, point_b: wp, point: wp, penetration: pen }
-                    }
+            cx = cx + 1u32
+        }
+        cz = cz + 1u32
+    }
+    // Underground recovery fallback using normal-projected depth when shape center sits cleanly beneath terrain.
+    if !best.hit {
+        if field.sample_height(lp.x, lp.z) is .Some(ty) {
+            if lp.y < ty {
+                let n = field.sample_normal(lp.x, lp.z)
+                let pen = (ty - lp.y) * std.f32.max(0.05f32, n.y)
+                if pen > 0.0f32 {
+                    let wn = dv_to_v3(dv_to_world(tf_ax, dv(0.0, 0.0, 0.0), dv_from_v3(n))).neg()
+                    let wp = dv_to_v3(dv_to_world(tf_ax, tf_p64, dv_from_v3(math.Vec3.new(lp.x, ty, lp.z))))
+                    return (GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: pen }, 0u32)
                 }
             }
-            let _ = r_eff
-            best
-        },
-        .ConvexHull { hull } => {
-            if !w.is_hull_valid(hull) { return GjkContact3D.MISS }
-            let h = w.hulls[hull.id.to_u64()].hull
-            let ax = dquat_axes(qa)
-            let p64 = dv_from_v3(lp)
-            let best = GjkContact3D.MISS
-            for vi in 0..h.vertices.len() {
-                let cp = dv_to_v3(dv_to_world(ax, p64, dv_from_v3(h.vertices[vi])))
-                if field.sample_height(cp.x, cp.z) is .Some(ty) {
-                    let pen = ty - cp.y
-                    if pen > 0.0f32 && (!best.hit || pen > best.penetration) {
-                        let n = field.sample_normal(cp.x, cp.z)
-                        let wp = math.Vec3.new(cp.x, ty, cp.z).add(tf_pos)
-                        best = GjkContact3D { hit: true, normal: n.neg(), point_a: wp, point_b: wp, point: wp, penetration: pen }
-                    }
-                }
-            }
-            best
-        },
+        }
+    }
+    if best.hit {
+        let wn = dv_to_v3(dv_to_world(tf_ax, dv(0.0, 0.0, 0.0), dv_from_v3(best.normal)))
+        let wp = dv_to_v3(dv_to_world(tf_ax, tf_p64, dv_from_v3(best.point)))
+        (GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: best.penetration }, best_tri)
+    } else {
+        (GjkContact3D.MISS, 0u32)
     }
 }
 
@@ -1463,53 +1695,83 @@ priv fn subshape_vs_trimesh(
     bvh: view Bvh3D,
     tm_pos: math.Vec3,
     tm_rot: math.Quat,
-) -> GjkContact3D {
+) -> (GjkContact3D, u32) {
+    if bvh.nodes.len() == 0u64 || bvh.indices.len() < 3u64 { return (GjkContact3D.MISS, 0u32) }
     let tm_axes = dquat_axes(tm_rot)
     let tm_p64 = dv_from_v3(tm_pos)
     let lp = dv_to_v3(dv_to_local(tm_axes, dv_sub(dv_from_v3(pa), tm_p64)))
     let lq = tm_rot.conjugate().mul(qa).normalize_or_identity()
     let (qmin, qmax) = subshape_world_aabb(w, sa, lp, lq)
-    let tris: Vec<u32> = Vec.with_capacity(32u64)
-    let _ = bvh.query_aabb_capped(math.Aabb.new(qmin, qmax), mut tris, 32u64)
+    let prim_a = make_gjk_prim_subshape(sa, dv_from_v3(lp), lq)
+    let verts_a: [math.Vec3] = match sa { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+    let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+    let stack: [u32; 64] = [0u32; 64]
+    let sp = 1u64
+    let n_len = bvh.nodes.len()
     let best = GjkContact3D.MISS
-    for ti in 0..tris.len() {
-        let base = tris[ti].to_u64() * 3u64
-        if base + 2u64 >= bvh.indices.len() { continue }
-        let i0 = bvh.indices[base].to_u64()
-        let i1 = bvh.indices[base + 1u64].to_u64()
-        let i2 = bvh.indices[base + 2u64].to_u64()
-        if i0 >= bvh.positions.len() || i1 >= bvh.positions.len() || i2 >= bvh.positions.len() { continue }
-        let v0 = bvh.positions[i0]
-        let v1 = bvh.positions[i1]
-        let v2 = bvh.positions[i2]
-        let hit_opt: Option<(math.Vec3, math.Vec3, f32)> = match sa {
-            .Sphere { radius } => {
-                let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - radius, lp.z), height: radius * 2.0f32, radius }
-                let ch = capsule_triangle_hit_oriented(cap, lp, v0, v1, v2, tris[ti])
-                if ch.hit { .Some((ch.normal, ch.point, ch.penetration)) } else { .None }
-            },
-            .Capsule { radius, half_height } => {
-                let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - (half_height + radius), lp.z), height: (half_height + radius) * 2.0f32, radius }
-                let ch = capsule_triangle_hit_oriented(cap, lp, v0, v1, v2, tris[ti])
-                if ch.hit { .Some((ch.normal, ch.point, ch.penetration)) } else { .None }
-            },
-            _ => {
-                // Approximate non-capsule shape vs triangle via thin bounding sphere check against triangle.
-                let r = std.f32.max(0.05f32, (qmax.x - qmin.x + qmax.y - qmin.y + qmax.z - qmin.z) * (1.0f32 / 6.0f32))
-                let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - r, lp.z), height: r * 2.0f32, radius: r }
-                let ch = capsule_triangle_hit_oriented(cap, lp, v0, v1, v2, tris[ti])
-                if ch.hit { .Some((ch.normal, ch.point, ch.penetration)) } else { .None }
-            },
+    let best_tri = 0u32
+    while sp > 0u64 && sp <= 64u64 {
+        sp = sp - 1u64
+        let ni = stack[sp].to_u64()
+        if ni >= n_len { continue }
+        let node = bvh.nodes[ni]
+        if node.bounds.max.x < qmin.x || node.bounds.min.x > qmax.x
+            || node.bounds.max.y < qmin.y || node.bounds.min.y > qmax.y
+            || node.bounds.max.z < qmin.z || node.bounds.min.z > qmax.z
+        {
+            continue
         }
-        if hit_opt is .Some((ln, lpt, pen)) {
-            if !best.hit || pen > best.penetration {
-                let wn = dv_to_v3(dv_to_world(tm_axes, dv(0.0, 0.0, 0.0), dv_from_v3(ln))).neg()
-                let wp = dv_to_v3(dv_to_world(tm_axes, tm_p64, dv_from_v3(lpt)))
-                best = GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: pen }
+        if node.tri_count > 0u32 {
+            let start = node.first_or_right.to_u64()
+            for k in 0..node.tri_count.to_u64() {
+                let tidx = start + k
+                if tidx >= bvh.tri_indices.len() { break }
+                let tri_i = bvh.tri_indices[tidx].to_u64()
+                let base = tri_i * 3u64
+                if base + 2u64 >= bvh.indices.len() { continue }
+                let i0 = bvh.indices[base].to_u64()
+                let i1 = bvh.indices[base + 1u64].to_u64()
+                let i2 = bvh.indices[base + 2u64].to_u64()
+                if i0 >= bvh.positions.len() || i1 >= bvh.positions.len() || i2 >= bvh.positions.len() { continue }
+                let v0 = bvh.positions[i0]
+                let v1 = bvh.positions[i1]
+                let v2 = bvh.positions[i2]
+                let c = match sa {
+                    .Sphere { radius } => {
+                        let cap = Capsule3D { base: math.Vec3.new(lp.x, lp.y - radius, lp.z), height: radius * 2.0f32, radius }
+                        let ch = capsule_triangle_hit_oriented(cap, lp, v0, v1, v2, tri_i.to_u32())
+                        if ch.hit {
+                            GjkContact3D { hit: true, normal: ch.normal.neg(), point_a: ch.point, point_b: ch.point, point: ch.point, penetration: ch.penetration }
+                        } else { GjkContact3D.MISS }
+                    },
+                    _ => {
+                        let tri_v: [math.Vec3; 3] = [v0, v1, v2]
+                        gjk_epa_prims(prim_a, verts_a, tri_prim, tri_v)
+                    },
+                }
+                if c.hit && (!best.hit || c.penetration > best.penetration) {
+                    best = c
+                    best_tri = tri_i.to_u32()
+                }
+            }
+        } else {
+            let left = ni + 1u64
+            let right = node.first_or_right.to_u64()
+            if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                stack[sp] = right.to_u32(); sp = sp + 1u64
+                if left < n_len { stack[sp] = left.to_u32(); sp = sp + 1u64 }
+            } else if left < n_len && sp < 64u64 {
+                stack[sp] = left.to_u32(); sp = sp + 1u64
             }
         }
     }
-    best
+    if best.hit {
+        let wn = dv_to_v3(dv_to_world(tm_axes, dv(0.0, 0.0, 0.0), dv_from_v3(best.normal)))
+        let wp = dv_to_v3(dv_to_world(tm_axes, tm_p64, dv_from_v3(best.point)))
+        (GjkContact3D { hit: true, normal: wn, point_a: wp, point_b: wp, point: wp, penetration: best.penetration }, best_tri)
+    } else {
+        (GjkContact3D.MISS, 0u32)
+    }
 }
 
 priv fn subshape_vs_collider(
@@ -1518,25 +1780,28 @@ priv fn subshape_vs_collider(
     pa: math.Vec3,
     qa: math.Quat,
     slot: view ColSlot3D,
-) -> (GjkContact3D, SurfacePropId) {
+) -> (GjkContact3D, SurfacePropId, u32) {
     match slot.shape {
-        .Sphere { radius } => (subshape_subshape_contact(w, sa, pa, qa, .Sphere { radius }, slot.pos, slot.rot), slot.surface),
-        .Box { half_extents } => (subshape_subshape_contact(w, sa, pa, qa, .Box { half_extents }, slot.pos, slot.rot), slot.surface),
-        .Capsule { radius, half_height } => (subshape_subshape_contact(w, sa, pa, qa, .Capsule { radius, half_height }, slot.pos, slot.rot), slot.surface),
-        .ConvexHull { hull } => (subshape_subshape_contact(w, sa, pa, qa, .ConvexHull { hull }, slot.pos, slot.rot), slot.surface),
+        .Sphere { radius } => (subshape_subshape_contact(w, sa, pa, qa, .Sphere { radius }, slot.pos, slot.rot), slot.surface, 0u32),
+        .Box { half_extents } => (subshape_subshape_contact(w, sa, pa, qa, .Box { half_extents }, slot.pos, slot.rot), slot.surface, 0u32),
+        .Capsule { radius, half_height } => (subshape_subshape_contact(w, sa, pa, qa, .Capsule { radius, half_height }, slot.pos, slot.rot), slot.surface, 0u32),
+        .ConvexHull { hull } => (subshape_subshape_contact(w, sa, pa, qa, .ConvexHull { hull }, slot.pos, slot.rot), slot.surface, 0u32),
         .TriMesh { mesh } => if w.is_trimesh_valid(mesh) {
-            (subshape_vs_trimesh(w, sa, pa, qa, w.trimeshes[mesh.id.to_u64()].bvh, slot.pos, slot.rot), slot.surface)
-        } else { (GjkContact3D.MISS, slot.surface) },
+            let (c, ti) = subshape_vs_trimesh(w, sa, pa, qa, w.trimeshes[mesh.id.to_u64()].bvh, slot.pos, slot.rot)
+            (c, slot.surface, ti)
+        } else { (GjkContact3D.MISS, slot.surface, 0u32) },
         .Heightfield { field } => if w.is_heightfield_valid(field) {
-            (subshape_vs_heightfield(w, sa, pa, qa, w.heightfields[field.id.to_u64()].field, slot.pos), slot.surface)
-        } else { (GjkContact3D.MISS, slot.surface) },
+            let (c, ti) = subshape_vs_heightfield(w, sa, pa, qa, w.heightfields[field.id.to_u64()].field, slot.pos, slot.rot)
+            (c, slot.surface, ti)
+        } else { (GjkContact3D.MISS, slot.surface, 0u32) },
         .Compound { compound } => {
-            if !w.is_compound_valid(compound) { return (GjkContact3D.MISS, slot.surface) }
+            if !w.is_compound_valid(compound) { return (GjkContact3D.MISS, slot.surface, 0u32) }
             let parts = w.compounds[compound.id.to_u64()].compound.parts
             let ax = dquat_axes(slot.rot)
             let p_w = dv_from_v3(slot.pos)
             let best = GjkContact3D.MISS
             let best_surf = slot.surface
+            let best_pi = 0u32
             for pi in 0..parts.len() {
                 let pt = parts[pi]
                 let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
@@ -1544,10 +1809,11 @@ priv fn subshape_vs_collider(
                 let c = subshape_subshape_contact(w, sa, pa, qa, pt.shape, wp, wr)
                 if c.hit && (!best.hit || c.penetration > best.penetration) {
                     best = c
-                    best_surf = if pt.surface.id != 0u16 { pt.surface } else { slot.surface }
+                    best_surf = resolve_part_surface(pt.surface, slot.surface)
+                    best_pi = pi.to_u32()
                 }
             }
-            (best, best_surf)
+            (best, best_surf, best_pi)
         },
     }
 }
@@ -1625,29 +1891,71 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
     w.sync_broadphase()
     w.cur_sensors.clear()
     w.sensor_events.clear()
+    w.sensor_truncated = false
 
-    // 1. Dynamic vs Dynamic sensor pairs via proved SAP kernel.
+    // 1. Dynamic vs Dynamic sensor pairs via proved SAP kernel (with inline fallback on scratch saturation).
     let pn = collision3d_sap_pair_candidates(w.dyn_entries, w.dyn_count, mut w.pair_scratch)
-    for pi in 0..pn {
-        let pk = w.pair_scratch[pi]
-        let sa = pk >> 32u64
-        let sb = pk & 4294967295u64
-        if sa >= w.slots.len() || sb >= w.slots.len() { continue }
-        let ca = w.slots[sa]
-        let cb = w.slots[sb]
-        if !ca.alive || !cb.alive { continue }
-        let a_sens = ca.filter.is_sensor()
-        let b_sens = cb.filter.is_sensor()
-        if !a_sens && !b_sens { continue }
-        if !ca.filter.can_detect(cb.filter) { continue }
-        let id_a = Collider3DId { id: sa.to_u32(), gen: ca.gen }
-        let id_b = Collider3DId { id: sb.to_u32(), gen: cb.gen }
-        if w.collide_pair(id_a, id_b).hit {
-            if a_sens && w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS {
-                w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b })
+    if pn < w.pair_scratch.len() {
+        for pi in 0..pn {
+            let pk = w.pair_scratch[pi]
+            let sa = pk >> 32u64
+            let sb = pk & 4294967295u64
+            if sa >= w.slots.len() || sb >= w.slots.len() { continue }
+            let ca = w.slots[sa]
+            let cb = w.slots[sb]
+            if !ca.alive || !cb.alive { continue }
+            let a_sens = (ca.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
+            let b_sens = (cb.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
+            if !a_sens && !b_sens { continue }
+            if !ca.filter.can_detect(cb.filter) { continue }
+            let id_a = Collider3DId { id: sa.to_u32(), gen: ca.gen }
+            let id_b = Collider3DId { id: sb.to_u32(), gen: cb.gen }
+            if w.collide_pair(id_a, id_b).hit {
+                if a_sens {
+                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b }) }
+                    else { w.sensor_truncated = true }
+                }
+                if b_sens {
+                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_b, other: id_a }) }
+                    else { w.sensor_truncated = true }
+                }
             }
-            if b_sens && w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS {
-                w.cur_sensors.push(SensorPair3D { sensor: id_b, other: id_a })
+        }
+    } else {
+        // Inline sorted-X SAP sweep filtering sensors BEFORE emitting pairs so dense prop clusters never starve sensors.
+        let lim = std.num.min(w.dyn_count, w.dyn_entries.len())
+        for i in 0..lim {
+            let ea = w.dyn_entries[i]
+            let sa = ea.slot.to_u64()
+            if sa >= w.slots.len() || !w.slots[sa].alive { continue }
+            let ca = w.slots[sa]
+            let a_sens = (ca.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
+            let j = i + 1u64
+            while j < lim {
+                let eb = w.dyn_entries[j]
+                if eb.min_x > ea.max_x { break }
+                if ea.max_y >= eb.min_y && ea.min_y <= eb.max_y && ea.max_z >= eb.min_z && ea.min_z <= eb.max_z {
+                    let sb = eb.slot.to_u64()
+                    if sb < w.slots.len() && w.slots[sb].alive {
+                        let cb = w.slots[sb]
+                        let b_sens = (cb.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
+                        if (a_sens || b_sens) && ca.filter.can_detect(cb.filter) {
+                            let id_a = Collider3DId { id: sa.to_u32(), gen: ca.gen }
+                            let id_b = Collider3DId { id: sb.to_u32(), gen: cb.gen }
+                            if w.collide_pair(id_a, id_b).hit {
+                                if a_sens {
+                                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b }) }
+                                    else { w.sensor_truncated = true }
+                                }
+                                if b_sens {
+                                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_b, other: id_a }) }
+                                    else { w.sensor_truncated = true }
+                                }
+                            }
+                        }
+                    }
+                }
+                j = j + 1u64
             }
         }
     }
@@ -1659,6 +1967,7 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
         let sa = ent.slot.to_u64()
         if sa >= w.slots.len() || !w.slots[sa].alive { continue }
         let ca = w.slots[sa]
+        let a_sens = (ca.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
         let cn = collision3d_bvh_aabb_candidates(
             w.static_bvh_nodes, w.static_slot_ids,
             ca.aabb_min, ca.aabb_max, mut w.cand_scratch,
@@ -1667,18 +1976,19 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
             let sb = w.cand_scratch[ci].to_u64()
             if sb >= w.slots.len() || !w.slots[sb].alive { continue }
             let cb = w.slots[sb]
-            let a_sens = ca.filter.is_sensor()
-            let b_sens = cb.filter.is_sensor()
+            let b_sens = (cb.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) == (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)
             if !a_sens && !b_sens { continue }
             if !ca.filter.can_detect(cb.filter) { continue }
             let id_a = Collider3DId { id: sa.to_u32(), gen: ca.gen }
             let id_b = Collider3DId { id: sb.to_u32(), gen: cb.gen }
             if w.collide_pair(id_a, id_b).hit {
-                if a_sens && w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS {
-                    w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b })
+                if a_sens {
+                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b }) }
+                    else { w.sensor_truncated = true }
                 }
-                if b_sens && w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS {
-                    w.cur_sensors.push(SensorPair3D { sensor: id_b, other: id_a })
+                if b_sens {
+                    if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_b, other: id_a }) }
+                    else { w.sensor_truncated = true }
                 }
             }
         }
@@ -1687,7 +1997,8 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
     // 3. Static vs Static sensor pairs (Box2D v3 decoupled sensor parity).
     for i in 0..w.slots.len() {
         let ca = w.slots[i]
-        if !ca.alive || ca.motion != .Static || !ca.filter.is_sensor() { continue }
+        if !ca.alive || ca.motion != .Static || ca.filter.is_disabled() { continue }
+        if (ca.filter.flags & (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS)) != (CFLAG_SENSOR | CFLAG_SENSOR_EVENTS) { continue }
         let cn = collision3d_bvh_aabb_candidates(
             w.static_bvh_nodes, w.static_slot_ids,
             ca.aabb_min, ca.aabb_max, mut w.cand_scratch,
@@ -1699,8 +2010,9 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
             let cb = w.slots[sb]
             if !ca.filter.can_detect(cb.filter) { continue }
             let id_b = Collider3DId { id: sb.to_u32(), gen: cb.gen }
-            if w.collide_pair(id_a, id_b).hit && w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS {
-                w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b })
+            if w.collide_pair(id_a, id_b).hit {
+                if w.cur_sensors.len() < MAX_COL3D_SENSOR_PAIRS { w.cur_sensors.push(SensorPair3D { sensor: id_a, other: id_b }) }
+                else { w.sensor_truncated = true }
             }
         }
     }
@@ -1718,7 +2030,9 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
             pi = pi + 1u64
             ci = ci + 1u64
         } else if sensor_pair_less(pp, cp) {
-            w.sensor_events.push(SensorEvent3D { kind: .End, sensor: pp.sensor, other: pp.other })
+            if !w.sensor_truncated {
+                w.sensor_events.push(SensorEvent3D { kind: .End, sensor: pp.sensor, other: pp.other })
+            }
             pi = pi + 1u64
         } else {
             w.sensor_events.push(SensorEvent3D { kind: .Begin, sensor: cp.sensor, other: cp.other })
@@ -1727,7 +2041,9 @@ pub fn CollisionWorld3D.sync_and_detect_events(mut w: CollisionWorld3D) -> u64 {
     }
     while pi < pn_len {
         let pp = w.prev_sensors[pi]
-        w.sensor_events.push(SensorEvent3D { kind: .End, sensor: pp.sensor, other: pp.other })
+        if !w.sensor_truncated {
+            w.sensor_events.push(SensorEvent3D { kind: .End, sensor: pp.sensor, other: pp.other })
+        }
         pi = pi + 1u64
     }
     while ci < cn_len {
@@ -1751,8 +2067,17 @@ priv fn slot_matches_qfilter(slot: view ColSlot3D, slot_idx: u64, qf: QueryFilte
     let cid = Collider3DId { id: slot_idx.to_u32(), gen: slot.gen }
     if !qf.ignore_collider.is_none() && cid == qf.ignore_collider { return false }
     if !qf.ignore_body.is_none() && slot.owner_body == qf.ignore_body { return false }
-    if qf.ignore_sub_group < 0 && slot.filter.sub_group == qf.ignore_sub_group { return false }
+    if qf.ignore_sub_group != 0 && slot.filter.sub_group == qf.ignore_sub_group { return false }
     slot.filter.matches_query(qf.mask, qf.include_sensors)
+}
+
+priv fn validate_subshape3d(w: view CollisionWorld3D, shape: SubShape3D) -> bool {
+    match shape {
+        .Sphere { radius } => std.f32.is_finite(radius) && radius > 0.0f32,
+        .Box { half_extents } => half_extents.is_finite() && half_extents.x > 0.0f32 && half_extents.y > 0.0f32 && half_extents.z > 0.0f32,
+        .Capsule { radius, half_height } => std.f32.is_finite(radius) && radius > 0.0f32 && std.f32.is_finite(half_height) && half_height >= 0.0f32,
+        .ConvexHull { hull } => w.is_hull_valid(hull),
+    }
 }
 
 priv fn ray_vs_subshape_f64(
@@ -1799,15 +2124,54 @@ priv fn ray_vs_slot(
         },
         .TriMesh { mesh } => {
             if !w.is_trimesh_valid(mesh) { return TraceResult3D.MISS }
-            let m = math.Mat4.from_rotation_translation(slot.rot, slot.pos)
-            let hit = w.trimeshes[mesh.id.to_u64()].bvh.raycast_transformed(math.Ray.new(dv_to_v3(o), dv_to_v3(d)), m, max_dist.to_f32())
-            if hit.hit { .Some((hit.distance.to_f64(), dv_from_v3(hit.normal), slot.surface, hit.tri_index)) } else { .None }
+            let ax = dquat_axes(slot.rot)
+            let p64 = dv_from_v3(slot.pos)
+            let lo = dv_to_local(ax, dv_sub(o, p64))
+            let ld = dv_to_local(ax, d)
+            let hit = w.trimeshes[mesh.id.to_u64()].bvh.raycast(math.Ray.new(dv_to_v3(lo), dv_to_v3(ld)), max_dist.to_f32())
+            if hit.hit {
+                let wn = dv_norm_or(dv_to_world(ax, dv(0.0, 0.0, 0.0), dv_from_v3(hit.normal)), dv_neg(d))
+                if dv_dot(wn, d) > 0.0 { wn = dv_neg(wn) }
+                .Some((hit.distance.to_f64(), wn, slot.surface, hit.tri_index))
+            } else { .None }
         },
         .Heightfield { field } => {
             if !w.is_heightfield_valid(field) { return TraceResult3D.MISS }
-            let lo = dv_to_v3(dv_sub(o, dv_from_v3(slot.pos)))
-            let hit = w.heightfields[field.id.to_u64()].field.raycast(math.Ray.new(lo, dv_to_v3(d)), max_dist.to_f32())
-            if hit.hit { .Some((hit.t.to_f64(), dv_from_v3(hit.normal), slot.surface, hit.cell_x + hit.cell_z * 65536u32)) } else { .None }
+            let tf = w.heightfields[field.id.to_u64()].field
+            let ax = dquat_axes(slot.rot)
+            let p64 = dv_from_v3(slot.pos)
+            let lo = dv_to_local(ax, dv_sub(o, p64))
+            let ld = dv_to_local(ax, d)
+            if tf.sample_height(lo.x.to_f32(), lo.z.to_f32()) is .Some(ty) {
+                if lo.y <= ty.to_f64() {
+                    let ln = dv_from_v3(tf.sample_normal(lo.x.to_f32(), lo.z.to_f32()))
+                    let wn = dv_norm_or(dv_to_world(ax, dv(0.0, 0.0, 0.0), ln), dv_neg(d))
+                    if dv_dot(wn, d) > 0.0 { wn = dv_neg(wn) }
+                    return TraceResult3D {
+                        hit: true,
+                        start_solid: true,
+                        all_solid: tf.sample_height((lo.x + ld.x * max_dist).to_f32(), (lo.z + ld.z * max_dist).to_f32()) is .Some(ty_end) && (lo.y + ld.y * max_dist) <= ty_end.to_f64(),
+                        fraction: 0.0f32,
+                        distance: 0.0f32,
+                        end_pos: dv_to_v3(o),
+                        point: dv_to_v3(o),
+                        normal: dv_to_v3(wn),
+                        collider: cid,
+                        body: slot.owner_body,
+                        node: slot.owner_node,
+                        surface: slot.surface,
+                        contents: slot.filter.contents,
+                        tri_index: 0u32,
+                        user_tag: slot.user_tag,
+                    }
+                }
+            }
+            let hit = tf.raycast(math.Ray.new(dv_to_v3(lo), dv_to_v3(ld)), max_dist.to_f32())
+            if hit.hit {
+                let wn = dv_norm_or(dv_to_world(ax, dv(0.0, 0.0, 0.0), dv_from_v3(hit.normal)), dv_neg(d))
+                if dv_dot(wn, d) > 0.0 { wn = dv_neg(wn) }
+                .Some((hit.t.to_f64(), wn, slot.surface, hit.cell_x + hit.cell_z * 65536u32))
+            } else { .None }
         },
         .Compound { compound } => {
             if !w.is_compound_valid(compound) { return TraceResult3D.MISS }
@@ -1827,9 +2191,10 @@ priv fn ray_vs_slot(
                     if t < best_t {
                         best_t = t
                         best_n = n
-                        best_sf = if pt.surface.id != 0u16 { pt.surface } else { slot.surface }
+                        best_sf = resolve_part_surface(pt.surface, slot.surface)
                         best_pi = pi.to_u32()
                         hit_any = true
+                        if best_t <= 0.0 { break }
                     }
                 }
             }
@@ -1839,10 +2204,21 @@ priv fn ray_vs_slot(
     if res_opt is .Some((t, n, surf, tri_idx)) {
         let hit_pt = dv_to_v3(dv_add(o, dv_scale(d, t)))
         let frac = if max_dist > 0.0 { std.f32.clamp((t / max_dist).to_f32(), 0.0f32, 1.0f32) } else { 0.0f32 }
+        let start_s = t == 0.0
+        let all_s = if start_s {
+            let end_p = dv_to_v3(dv_add(o, dv_scale(d, max_dist)))
+            match slot.shape {
+                .Sphere { radius } => point_in_subshape(w, end_p, .Sphere { radius }, slot.pos, slot.rot),
+                .Box { half_extents } => point_in_subshape(w, end_p, .Box { half_extents }, slot.pos, slot.rot),
+                .Capsule { radius, half_height } => point_in_subshape(w, end_p, .Capsule { radius, half_height }, slot.pos, slot.rot),
+                .ConvexHull { hull } => point_in_subshape(w, end_p, .ConvexHull { hull }, slot.pos, slot.rot),
+                _ => false,
+            }
+        } else { false }
         TraceResult3D {
             hit: true,
-            start_solid: t == 0.0,
-            all_solid: false,
+            start_solid: start_s,
+            all_solid: all_s,
             fraction: frac,
             distance: t.to_f32(),
             end_pos: hit_pt,
@@ -1854,14 +2230,11 @@ priv fn ray_vs_slot(
             surface: surf,
             contents: slot.filter.contents,
             tri_index: tri_idx,
+            user_tag: slot.user_tag,
         }
     } else {
         TraceResult3D.MISS
     }
-}
-
-priv fn safe_inv_axis(v: f32) -> f32 {
-    if std.f32.abs(v) > 1e-12f32 { 1.0f32 / v } else if v >= 0.0f32 { 1e30f32 } else { -1e30f32 }
 }
 
 pub fn CollisionWorld3D.trace_ray_brute(
@@ -1872,21 +2245,23 @@ pub fn CollisionWorld3D.trace_ray_brute(
     qf: QueryFilter3D,
 ) -> TraceResult3D {
     if !origin.is_finite() || !dir.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
-        return TraceResult3D.MISS
+        return TraceResult3D.miss(origin, 0.0f32)
     }
     let d64 = dv_from_v3(dir)
     let dl2 = dv_len_sq(d64)
-    if !std.f64.is_finite(dl2) || dl2 <= 1e-18 { return TraceResult3D.MISS }
+    if !std.f64.is_finite(dl2) || dl2 <= 1e-18 { return TraceResult3D.miss(origin, 0.0f32) }
     let ud = dv_scale(d64, 1.0 / std.f64.sqrt(dl2))
     let o64 = dv_from_v3(origin)
     let best = max_dist.to_f64()
-    let out = TraceResult3D.MISS
+    let end_miss = dv_to_v3(dv_add(o64, dv_scale(ud, best)))
+    let out = TraceResult3D.miss(end_miss, max_dist)
     for i in 0..w.slots.len() {
         if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
         let cand = ray_vs_slot(w, o64, ud, i, best)
-        if cand.hit && (!out.hit || cand.distance.to_f64() < best) {
+        if cand.hit && (!out.hit || cand.distance.to_f64() < best || (cand.distance.to_f64() == best && i < out.collider.id.to_u64())) {
             best = cand.distance.to_f64()
             out = cand
+            if best == 0.0 { break }
         }
     }
     if out.hit {
@@ -1903,18 +2278,19 @@ pub fn CollisionWorld3D.trace_ray(
     qf: QueryFilter3D,
 ) -> TraceResult3D {
     if !origin.is_finite() || !dir.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
-        return TraceResult3D.MISS
+        return TraceResult3D.miss(origin, 0.0f32)
     }
     let d64 = dv_from_v3(dir)
     let dl2 = dv_len_sq(d64)
-    if !std.f64.is_finite(dl2) || dl2 <= 1e-18 { return TraceResult3D.MISS }
+    if !std.f64.is_finite(dl2) || dl2 <= 1e-18 { return TraceResult3D.miss(origin, 0.0f32) }
     let ud = dv_scale(d64, 1.0 / std.f64.sqrt(dl2))
     let o64 = dv_from_v3(origin)
     let best = max_dist.to_f64()
-    let out = TraceResult3D.MISS
-    // Static colliders: use proved BVH traversal when clean, else scan cleanly so view queries never miss edits.
+    let end_miss = dv_to_v3(dv_add(o64, dv_scale(ud, best)))
+    let out = TraceResult3D.miss(end_miss, max_dist)
+
+    // Static colliders: exact f64 slab BVH traversal pushing farther child first.
     if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
-        let inv_d = math.Vec3.new(safe_inv_axis(ud.x.to_f32()), safe_inv_axis(ud.y.to_f32()), safe_inv_axis(ud.z.to_f32()))
         let stack: [u32; 64] = [0u32; 64]
         let sp = 1u64
         let n_len = w.static_bvh_nodes.len()
@@ -1924,9 +2300,8 @@ pub fn CollisionWorld3D.trace_ray(
             let ni = stack[sp].to_u64()
             if ni >= n_len { continue }
             let node = w.static_bvh_nodes[ni]
-            if !col_ray_aabb_hit(origin.x, origin.y, origin.z, inv_d.x, inv_d.y, inv_d.z, node.min, node.max, best.to_f32()) {
-                continue
-            }
+            let (hit_n, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(node.min), dv_from_v3(node.max), best)
+            if !hit_n { continue }
             if node.count > 0u32 {
                 let start = node.first_or_right.to_u64()
                 for k in 0..node.count.to_u64() {
@@ -1935,7 +2310,7 @@ pub fn CollisionWorld3D.trace_ray(
                     let si = w.static_slot_ids[si_idx].to_u64()
                     if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
                     let cand = ray_vs_slot(w, o64, ud, si, best)
-                    if cand.hit && (!out.hit || cand.distance.to_f64() < best) {
+                    if cand.hit && (!out.hit || cand.distance.to_f64() < best || (cand.distance.to_f64() == best && si < out.collider.id.to_u64())) {
                         best = cand.distance.to_f64()
                         out = cand
                     }
@@ -1943,26 +2318,54 @@ pub fn CollisionWorld3D.trace_ray(
             } else {
                 let left = ni + 1u64
                 let right = node.first_or_right.to_u64()
-                if right < n_len && sp < 64u64 { stack[sp] = right.to_u32(); sp = sp + 1u64 }
-                if left < n_len && sp < 64u64 { stack[sp] = left.to_u32(); sp = sp + 1u64 }
+                let lh: (bool, f64, f64) = if left < n_len { col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.static_bvh_nodes[left].min), dv_from_v3(w.static_bvh_nodes[left].max), best) } else { (false, 0.0, 0.0) }
+                let rh: (bool, f64, f64) = if right > ni && right < n_len { col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.static_bvh_nodes[right].min), dv_from_v3(w.static_bvh_nodes[right].max), best) } else { (false, 0.0, 0.0) }
+                if lh.0 && rh.0 {
+                    if lh.1 <= rh.1 {
+                        if sp + 2u64 <= 64u64 { stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64 }
+                    } else {
+                        if sp + 2u64 <= 64u64 { stack[sp] = left.to_u32(); stack[sp + 1u64] = right.to_u32(); sp = sp + 2u64 }
+                    }
+                } else if lh.0 && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                } else if rh.0 && sp < 64u64 {
+                    stack[sp] = right.to_u32(); sp = sp + 1u64
+                }
             }
         }
-        // Check dynamic/kinematic colliders directly.
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion != .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let cand = ray_vs_slot(w, o64, ud, i, best)
+            if cand.hit && (!out.hit || cand.distance.to_f64() < best || (cand.distance.to_f64() == best && i < out.collider.id.to_u64())) {
+                best = cand.distance.to_f64()
+                out = cand
+            }
+        }
+    }
+
+    // Dynamic/Kinematic colliders (decoupled dyn_dirty check!).
+    if !w.dyn_dirty {
         for i in 0..w.dyn_count {
             if i >= w.dyn_entries.len() { break }
-            let si = w.dyn_entries[i].slot.to_u64()
+            let e = w.dyn_entries[i]
+            let (eh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv(e.min_x.to_f64(), e.min_y.to_f64(), e.min_z.to_f64()), dv(e.max_x.to_f64(), e.max_y.to_f64(), e.max_z.to_f64()), best)
+            if !eh { continue }
+            let si = e.slot.to_u64()
             if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
             let cand = ray_vs_slot(w, o64, ud, si, best)
-            if cand.hit && (!out.hit || cand.distance.to_f64() < best) {
+            if cand.hit && (!out.hit || cand.distance.to_f64() < best || (cand.distance.to_f64() == best && si < out.collider.id.to_u64())) {
                 best = cand.distance.to_f64()
                 out = cand
             }
         }
     } else {
         for i in 0..w.slots.len() {
-            if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            if w.slots[i].motion == .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let (eh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.slots[i].aabb_min), dv_from_v3(w.slots[i].aabb_max), best)
+            if !eh { continue }
             let cand = ray_vs_slot(w, o64, ud, i, best)
-            if cand.hit && (!out.hit || cand.distance.to_f64() < best) {
+            if cand.hit && (!out.hit || cand.distance.to_f64() < best || (cand.distance.to_f64() == best && i < out.collider.id.to_u64())) {
                 best = cand.distance.to_f64()
                 out = cand
             }
@@ -1972,6 +2375,23 @@ pub fn CollisionWorld3D.trace_ray(
         out.fraction = std.f32.clamp(out.distance / max_dist, 0.0f32, 1.0f32)
     }
     out
+}
+
+priv fn insert_ray_hit3d(mut out: [TraceResult3D], mut count: u64, move cand: TraceResult3D, cur_max: f64) -> f64 {
+    let pos = if count < out.len() { count } else { out.len() }
+    if count < out.len() {
+        count = count + 1u64
+    } else if cand.distance > out[out.len() - 1u64].distance || (cand.distance == out[out.len() - 1u64].distance && cand.collider.id >= out[out.len() - 1u64].collider.id) {
+        return cur_max
+    } else {
+        pos = out.len() - 1u64
+    }
+    while pos > 0u64 && (out[pos - 1u64].distance > cand.distance || (out[pos - 1u64].distance == cand.distance && out[pos - 1u64].collider.id > cand.collider.id)) {
+        out[pos] = out[pos - 1u64]
+        pos = pos - 1u64
+    }
+    out[pos] = cand
+    if count == out.len() { out[out.len() - 1u64].distance.to_f64() } else { cur_max }
 }
 
 pub fn CollisionWorld3D.trace_ray_all_into(
@@ -1991,25 +2411,82 @@ pub fn CollisionWorld3D.trace_ray_all_into(
     let ud = dv_scale(d64, 1.0 / std.f64.sqrt(dl2))
     let o64 = dv_from_v3(origin)
     let count = 0u64
-    for i in 0..w.slots.len() {
-        if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
-        let cand = ray_vs_slot(w, o64, ud, i, max_dist.to_f64())
-        if cand.hit {
-            cand.fraction = std.f32.clamp(cand.distance / max_dist, 0.0f32, 1.0f32)
-            // Insertion sort into bounded `out` slice by ascending distance.
-            let pos = if count < out.len() { count } else { out.len() }
-            if count < out.len() {
-                count = count + 1u64
-            } else if cand.distance >= out[out.len() - 1u64].distance {
-                continue
+    let cur_max = max_dist.to_f64()
+
+    if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
+        let stack: [u32; 64] = [0u32; 64]
+        let sp = 1u64
+        let n_len = w.static_bvh_nodes.len()
+        let s_len = w.static_slot_ids.len()
+        while sp > 0u64 && sp <= COL3D_BVH_STACK_CAP {
+            sp = sp - 1u64
+            let ni = stack[sp].to_u64()
+            if ni >= n_len { continue }
+            let node = w.static_bvh_nodes[ni]
+            let (nh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(node.min), dv_from_v3(node.max), cur_max)
+            if !nh { continue }
+            if node.count > 0u32 {
+                let start = node.first_or_right.to_u64()
+                for k in 0..node.count.to_u64() {
+                    let sidx = start + k
+                    if sidx >= s_len { break }
+                    let si = w.static_slot_ids[sidx].to_u64()
+                    if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+                    let (sh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.slots[si].aabb_min), dv_from_v3(w.slots[si].aabb_max), cur_max)
+                    if !sh { continue }
+                    let cand = ray_vs_slot(w, o64, ud, si, cur_max)
+                    if cand.hit {
+                        cand.fraction = std.f32.clamp(cand.distance / max_dist, 0.0f32, 1.0f32)
+                        cur_max = insert_ray_hit3d(mut out, mut count, move cand, cur_max)
+                    }
+                }
             } else {
-                pos = out.len() - 1u64
+                let left = ni + 1u64
+                let right = node.first_or_right.to_u64()
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
             }
-            while pos > 0u64 && out[pos - 1u64].distance > cand.distance {
-                out[pos] = out[pos - 1u64]
-                pos = pos - 1u64
+        }
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion != .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let (sh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.slots[i].aabb_min), dv_from_v3(w.slots[i].aabb_max), cur_max)
+            if !sh { continue }
+            let cand = ray_vs_slot(w, o64, ud, i, cur_max)
+            if cand.hit {
+                cand.fraction = std.f32.clamp(cand.distance / max_dist, 0.0f32, 1.0f32)
+                cur_max = insert_ray_hit3d(mut out, mut count, move cand, cur_max)
             }
-            out[pos] = cand
+        }
+    }
+
+    if !w.dyn_dirty {
+        for i in 0..w.dyn_count {
+            if i >= w.dyn_entries.len() { break }
+            let e = w.dyn_entries[i]
+            let (eh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv(e.min_x.to_f64(), e.min_y.to_f64(), e.min_z.to_f64()), dv(e.max_x.to_f64(), e.max_y.to_f64(), e.max_z.to_f64()), cur_max)
+            if !eh { continue }
+            let si = e.slot.to_u64()
+            if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+            let cand = ray_vs_slot(w, o64, ud, si, cur_max)
+            if cand.hit {
+                cand.fraction = std.f32.clamp(cand.distance / max_dist, 0.0f32, 1.0f32)
+                cur_max = insert_ray_hit3d(mut out, mut count, move cand, cur_max)
+            }
+        }
+    } else {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion == .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let (eh, _, _) = col_ray_aabb_slab_f64(o64, ud, dv_from_v3(w.slots[i].aabb_min), dv_from_v3(w.slots[i].aabb_max), cur_max)
+            if !eh { continue }
+            let cand = ray_vs_slot(w, o64, ud, i, cur_max)
+            if cand.hit {
+                cand.fraction = std.f32.clamp(cand.distance / max_dist, 0.0f32, 1.0f32)
+                cur_max = insert_ray_hit3d(mut out, mut count, move cand, cur_max)
+            }
         }
     }
     count
@@ -2034,6 +2511,7 @@ priv fn sphere_cast_vs_subshape_f64(
             let rsum = sr + r
             if d2 <= rsum * rsum {
                 let n = dv_norm_or(rel, dv_neg(d))
+                if d2 >= (rsum - 1e-7) * (rsum - 1e-7) && dv_dot(d, n) >= 0.0 { return .None }
                 return .Some((0.0, n, dv_add(c, dv_scale(n, sr))))
             }
             match ray_sphere_f64(o, d, c, rsum, max_dist) {
@@ -2041,23 +2519,38 @@ priv fn sphere_cast_vs_subshape_f64(
                 .None => .None,
             }
         },
-        .Box { half_extents } => sphere_cast_obb_f64(o, d, c, rot, dv_from_v3(half_extents), r, max_dist),
+        .Box { half_extents } => {
+            match sphere_cast_obb_f64(o, d, c, rot, dv_from_v3(half_extents), r, max_dist) {
+                .Some((t, n, pt)) => {
+                    if t == 0.0 && dv_dot(d, n) >= 0.0 {
+                        // Only ignore tangent touch; keep genuine interior overlap.
+                        let ax = dquat_axes(rot)
+                        let lp = dv_to_local(ax, dv_sub(o, c))
+                        let he = dv_from_v3(half_extents)
+                        let cl = dv(std.f64.clamp(lp.x, -he.x, he.x), std.f64.clamp(lp.y, -he.y, he.y), std.f64.clamp(lp.z, -he.z, he.z))
+                        if dv_len_sq(dv_sub(lp, cl)) >= (r - 1e-6) * (r - 1e-6) { return .None }
+                    }
+                    .Some((t, n, pt))
+                },
+                .None => .None,
+            }
+        },
         .Capsule { radius, half_height } => {
             let cr = radius.to_f64()
             let hh = half_height.to_f64()
             let ay = dquat_rot_vec(rot, dv(0.0, 1.0, 0.0))
             let a0 = dv_sub(c, dv_scale(ay, hh))
-            let a1 = dv_add(c, dv_scale(ay, hh))
             let rel = dv_sub(o, a0)
             let proj = std.f64.clamp(dv_dot(rel, ay), 0.0, hh * 2.0)
             let closest = dv_add(a0, dv_scale(ay, proj))
             let sep = dv_sub(o, closest)
+            let d2 = dv_len_sq(sep)
             let rsum = cr + r
-            if dv_len_sq(sep) <= rsum * rsum {
+            if d2 <= rsum * rsum {
                 let n = dv_norm_or(sep, dv_ortho_unit(ay))
+                if d2 >= (rsum - 1e-7) * (rsum - 1e-7) && dv_dot(d, n) >= 0.0 { return .None }
                 return .Some((0.0, n, dv_add(closest, dv_scale(n, cr))))
             }
-            let _ = a1
             match ray_capsule_f64(o, d, c, rot, rsum, hh, max_dist) {
                 .Some((t, n)) => {
                     let hit_c = dv_add(o, dv_scale(d, t))
@@ -2072,163 +2565,334 @@ priv fn sphere_cast_vs_subshape_f64(
     }
 }
 
+priv fn cast_subshape_vs_subshape_f64(
+    w: view CollisionWorld3D,
+    sa: SubShape3D,
+    start: math.Vec3,
+    rot_a: math.Quat,
+    delta: P3DVec,
+    len: f64,
+    sb: SubShape3D,
+    pos_b: math.Vec3,
+    rot_b: math.Quat,
+    t_enter: f64,
+    t_max: f64,
+) -> Option<(f64, P3DVec, P3DVec)> {
+    // 1. Fast analytical Sphere cast.
+    if sa is .Sphere { radius } {
+        let o = dv_from_v3(start)
+        let d = dv_scale(delta, 1.0 / len)
+        return match sphere_cast_vs_subshape_f64(w, o, d, radius.to_f64(), sb, pos_b, rot_b, len * t_max) {
+            .Some((dist, n, pt)) => .Some((dist / len, n, pt)),
+            .None => .None,
+        }
+    }
+    // 2. Fast analytical Capsule vs Sphere via reversed ray_capsule_f64.
+    if sa is .Capsule { radius: ra, half_height: hha } {
+        if sb is .Sphere { radius: rb } {
+            let d = dv_scale(delta, -1.0 / len)
+            let rsum = ra.to_f64() + rb.to_f64()
+            return match ray_capsule_f64(dv_from_v3(pos_b), d, dv_from_v3(start), rot_a, rsum, hha.to_f64(), len * t_max) {
+                .Some((dist, n_rev)) => {
+                    let n = dv_neg(n_rev)
+                    let frac = dist / len
+                    let pt_b = dv_add(dv_from_v3(pos_b), dv_scale(n, rb.to_f64()))
+                    .Some((frac, n, pt_b))
+                },
+                .None => .None,
+            }
+        }
+    }
+    // 3. Fast analytical axis-aligned Box vs Box via Minkowski slab.
+    if sa is .Box { half_extents: hea } {
+        if sb is .Box { half_extents: heb } {
+            let qa_id = std.f32.abs(rot_a.w) > 0.99999f32
+            let qb_id = std.f32.abs(rot_b.w) > 0.99999f32
+            if qa_id && qb_id {
+                let sum_he = dv_add(dv_from_v3(hea), dv_from_v3(heb))
+                let o = dv_from_v3(start)
+                let cb = dv_from_v3(pos_b)
+                let mn = dv_sub(cb, sum_he)
+                let mx = dv_add(cb, sum_he)
+                let (hit, te, _) = col_ray_aabb_slab_f64(o, delta, mn, mx, t_max)
+                if hit {
+                    let hc = dv_add(o, dv_scale(delta, te))
+                    let rel = dv_sub(hc, cb)
+                    let rx = sum_he.x - std.f64.abs(rel.x)
+                    let ry = sum_he.y - std.f64.abs(rel.y)
+                    let rz = sum_he.z - std.f64.abs(rel.z)
+                    let n = if rx <= ry && rx <= rz {
+                        dv(if rel.x >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0)
+                    } else if ry <= rz {
+                        dv(0.0, if rel.y >= 0.0 { 1.0 } else { -1.0 }, 0.0)
+                    } else {
+                        dv(0.0, 0.0, if rel.z >= 0.0 { 1.0 } else { -1.0 })
+                    }
+                    if te == 0.0 && dv_dot(delta, n) >= 0.0 { return .None }
+                    return .Some((te, n, dv_add(cb, dv_scale(n, std.f64.abs(dv_dot(n, dv_from_v3(heb)))))))
+                }
+                return .None
+            }
+        }
+    }
+    // 4. General exact zero-alloc f64 Gino van den Bergen GJK-Raycast (zero marching, zero EPA!).
+    let prim_a = make_gjk_prim_subshape(sa, dv_from_v3(start), rot_a)
+    let verts_a: [math.Vec3] = match sa { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+    let prim_b = make_gjk_prim_subshape(sb, dv_from_v3(pos_b), rot_b)
+    let verts_b: [math.Vec3] = match sb { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+    gjk_cast_prims_f64(prim_a, verts_a, delta, prim_b, verts_b, t_enter, t_max)
+}
+
 priv fn sweep_subshape_vs_slot(
     w: view CollisionWorld3D,
     shape: SubShape3D,
     start: math.Vec3,
     rot: math.Quat,
     delta: math.Vec3,
+    d64: P3DVec,
+    len: f64,
     slot_idx: u64,
+    t_enter: f64,
+    t_max: f64,
 ) -> TraceResult3D {
     let slot = w.slots[slot_idx]
     let cid = Collider3DId { id: slot_idx.to_u32(), gen: slot.gen }
-    let d64 = dv_from_v3(delta)
-    let len = std.f64.sqrt(dv_len_sq(d64))
-    let (init_c, init_surf) = subshape_vs_collider(w, shape, start, rot, slot)
-    if init_c.hit {
-        return TraceResult3D {
+    if t_enter <= 1e-9 {
+        let (init_c, init_surf, init_tri) = subshape_vs_collider(w, shape, start, rot, slot)
+        if init_c.hit && (init_c.penetration > 1e-5f32 || delta.dot(init_c.normal) > 0.0f32 || len <= 1e-9) {
+            let all_s = if len <= 1e-6 { true } else {
+                let (end_c, _, _) = subshape_vs_collider(w, shape, start.add(delta), rot, slot)
+                end_c.hit
+            }
+            return TraceResult3D {
+                hit: true,
+                start_solid: true,
+                all_solid: all_s,
+                fraction: 0.0f32,
+                distance: 0.0f32,
+                end_pos: start,
+                point: init_c.point,
+                normal: init_c.normal.neg(),
+                collider: cid,
+                body: slot.owner_body,
+                node: slot.owner_node,
+                surface: init_surf,
+                contents: slot.filter.contents,
+                tri_index: init_tri,
+                user_tag: slot.user_tag,
+            }
+        }
+    }
+    if len <= 1e-9 || t_max < t_enter { return TraceResult3D.MISS }
+
+    let (mn0, mx0) = subshape_world_aabb(w, shape, start, rot)
+    let he = dv((mx0.x - mn0.x).to_f64() * 0.5, (mx0.y - mn0.y).to_f64() * 0.5, (mx0.z - mn0.z).to_f64() * 0.5)
+
+    let hit_opt: Option<(f64, P3DVec, P3DVec, SurfacePropId, u32)> = match slot.shape {
+        .Sphere { radius } => match cast_subshape_vs_subshape_f64(w, shape, start, rot, d64, len, .Sphere { radius }, slot.pos, slot.rot, t_enter, t_max) {
+            .Some((t, n, pt)) => .Some((t, n, pt, slot.surface, 0u32)), .None => .None,
+        },
+        .Box { half_extents } => match cast_subshape_vs_subshape_f64(w, shape, start, rot, d64, len, .Box { half_extents }, slot.pos, slot.rot, t_enter, t_max) {
+            .Some((t, n, pt)) => .Some((t, n, pt, slot.surface, 0u32)), .None => .None,
+        },
+        .Capsule { radius, half_height } => match cast_subshape_vs_subshape_f64(w, shape, start, rot, d64, len, .Capsule { radius, half_height }, slot.pos, slot.rot, t_enter, t_max) {
+            .Some((t, n, pt)) => .Some((t, n, pt, slot.surface, 0u32)), .None => .None,
+        },
+        .ConvexHull { hull } => match cast_subshape_vs_subshape_f64(w, shape, start, rot, d64, len, .ConvexHull { hull }, slot.pos, slot.rot, t_enter, t_max) {
+            .Some((t, n, pt)) => .Some((t, n, pt, slot.surface, 0u32)), .None => .None,
+        },
+        .Compound { compound } => {
+            if !w.is_compound_valid(compound) { return TraceResult3D.MISS }
+            let parts = w.compounds[compound.id.to_u64()].compound.parts
+            let ax = dquat_axes(slot.rot)
+            let p_w = dv_from_v3(slot.pos)
+            let best_t = t_max + 1.0
+            let best_n = dv_norm_or(dv_neg(d64), dv(0.0, 1.0, 0.0))
+            let best_pt = dv_from_v3(start)
+            let best_sf = slot.surface
+            let best_pi = 0u32
+            let any = false
+            for pi in 0..parts.len() {
+                let pt = parts[pi]
+                let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
+                let wr = slot.rot.mul(pt.local_rot).normalize_or_identity()
+                let (pmn, pmx) = subshape_world_aabb(w, pt.shape, wp, wr)
+                let (ph, pte, _) = col_ray_aabb_slab_f64(dv_from_v3(start), d64, dv_sub(dv_from_v3(pmn), he), dv_add(dv_from_v3(pmx), he), std.f64.min(t_max, best_t))
+                if !ph { continue }
+                if cast_subshape_vs_subshape_f64(w, shape, start, rot, d64, len, pt.shape, wp, wr, pte, std.f64.min(t_max, best_t)) is .Some((t, n, hpt)) {
+                    if t < best_t {
+                        best_t = t; best_n = n; best_pt = hpt
+                        best_sf = resolve_part_surface(pt.surface, slot.surface)
+                        best_pi = pi.to_u32()
+                        any = true
+                        if best_t <= 0.0 { break }
+                    }
+                }
+            }
+            if any { .Some((best_t, best_n, best_pt, best_sf, best_pi)) } else { .None }
+        },
+        .TriMesh { mesh } => {
+            if !w.is_trimesh_valid(mesh) { return TraceResult3D.MISS }
+            let bvh = w.trimeshes[mesh.id.to_u64()].bvh
+            if bvh.nodes.len() == 0u64 { return TraceResult3D.MISS }
+            let tm_ax = dquat_axes(slot.rot)
+            let tm_p64 = dv_from_v3(slot.pos)
+            let lp = dv_to_local(tm_ax, dv_sub(dv_from_v3(start), tm_p64))
+            let ld = dv_to_local(tm_ax, d64)
+            let lq = slot.rot.conjugate().mul(rot).normalize_or_identity()
+            let (lmn, lmx) = subshape_world_aabb(w, shape, dv_to_v3(lp), lq)
+            let lhe = dv((lmx.x - lmn.x).to_f64() * 0.5, (lmx.y - lmn.y).to_f64() * 0.5, (lmx.z - lmn.z).to_f64() * 0.5)
+            let prim_a = make_gjk_prim_subshape(shape, lp, lq)
+            let verts_a: [math.Vec3] = match shape { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+            let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+            let best_t = t_max + 1.0
+            let best_n = dv_norm_or(dv_neg(ld), dv(0.0, 1.0, 0.0))
+            let best_pt = lp
+            let best_ti = 0u32
+            let any = false
+            let stack: [u32; 64] = [0u32; 64]
+            let sp = 1u64
+            let n_len = bvh.nodes.len()
+            while sp > 0u64 && sp <= 64u64 {
+                sp = sp - 1u64
+                let ni = stack[sp].to_u64()
+                if ni >= n_len { continue }
+                let node = bvh.nodes[ni]
+                let (nh, nte, _) = col_ray_aabb_slab_f64(lp, ld, dv_sub(dv_from_v3(node.bounds.min), lhe), dv_add(dv_from_v3(node.bounds.max), lhe), std.f64.min(t_max, best_t))
+                if !nh { continue }
+                if node.tri_count > 0u32 {
+                    let st_i = node.first_or_right.to_u64()
+                    for k in 0..node.tri_count.to_u64() {
+                        let tidx = st_i + k
+                        if tidx >= bvh.tri_indices.len() { break }
+                        let tri_i = bvh.tri_indices[tidx].to_u64()
+                        let base = tri_i * 3u64
+                        if base + 2u64 >= bvh.indices.len() { continue }
+                        let i0 = bvh.indices[base].to_u64()
+                        let i1 = bvh.indices[base + 1u64].to_u64()
+                        let i2 = bvh.indices[base + 2u64].to_u64()
+                        if i0 >= bvh.positions.len() || i1 >= bvh.positions.len() || i2 >= bvh.positions.len() { continue }
+                        let tri_v: [math.Vec3; 3] = [bvh.positions[i0], bvh.positions[i1], bvh.positions[i2]]
+                        if gjk_cast_prims_f64(prim_a, verts_a, ld, tri_prim, tri_v, nte, std.f64.min(t_max, best_t)) is .Some((t, n, pt)) {
+                            if t < best_t {
+                                best_t = t; best_n = n; best_pt = pt; best_ti = tri_i.to_u32(); any = true
+                            }
+                        }
+                    }
+                } else {
+                    let left = ni + 1u64
+                    let right = node.first_or_right.to_u64()
+                    if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                        stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                    } else if left < n_len && sp < 64u64 {
+                        stack[sp] = left.to_u32(); sp = sp + 1u64
+                    }
+                }
+            }
+            if any {
+                let wn = dv_norm_or(dv_to_world(tm_ax, dv(0.0, 0.0, 0.0), best_n), dv_neg(d64))
+                let wp = dv_to_world(tm_ax, tm_p64, best_pt)
+                .Some((best_t, wn, wp, slot.surface, best_ti))
+            } else { .None }
+        },
+        .Heightfield { field } => {
+            if !w.is_heightfield_valid(field) { return TraceResult3D.MISS }
+            let tf = w.heightfields[field.id.to_u64()].field
+            let tf_ax = dquat_axes(slot.rot)
+            let tf_p64 = dv_from_v3(slot.pos)
+            let lp = dv_to_local(tf_ax, dv_sub(dv_from_v3(start), tf_p64))
+            let ld = dv_to_local(tf_ax, d64)
+            let lq = slot.rot.conjugate().mul(rot).normalize_or_identity()
+            let (lmn0, lmx0) = subshape_world_aabb(w, shape, dv_to_v3(lp), lq)
+            let lmn1 = dv_add(dv_from_v3(lmn0), dv_scale(ld, t_max))
+            let lmx1 = dv_add(dv_from_v3(lmx0), dv_scale(ld, t_max))
+            let cs = tf.cell_size().to_f64()
+            let org = tf.origin()
+            let cols = tf.cols()
+            let rows = tf.rows()
+            if cs <= 1e-6 || cols < 2u32 || rows < 2u32 { return TraceResult3D.MISS }
+            let max_cx = (cols - 2u32).to_i64()
+            let max_cz = (rows - 2u32).to_i64()
+            let mn_x = std.f64.min(lmn0.x.to_f64(), lmn1.x)
+            let mx_x = std.f64.max(lmx0.x.to_f64(), lmx1.x)
+            let mn_z = std.f64.min(lmn0.z.to_f64(), lmn1.z)
+            let mx_z = std.f64.max(lmx0.z.to_f64(), lmx1.z)
+            let cx0 = std.num.clamp(std.f64.floor((mn_x - org.x.to_f64()) / cs).to_i64(), 0i64, max_cx).to_u32()
+            let cz0 = std.num.clamp(std.f64.floor((mn_z - org.z.to_f64()) / cs).to_i64(), 0i64, max_cz).to_u32()
+            let cx1 = std.num.clamp(std.f64.floor((mx_x - org.x.to_f64()) / cs).to_i64(), 0i64, max_cx).to_u32()
+            let cz1 = std.num.clamp(std.f64.floor((mx_z - org.z.to_f64()) / cs).to_i64(), 0i64, max_cz).to_u32()
+            let prim_a = make_gjk_prim_subshape(shape, lp, lq)
+            let verts_a: [math.Vec3] = match shape { .ConvexHull { hull } => if w.is_hull_valid(hull) { w.hulls[hull.id.to_u64()].hull.vertices } else { w.empty_verts }, _ => w.empty_verts }
+            let tri_prim = make_prim_hull_f64(dv(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+            let lhe = dv((lmx0.x - lmn0.x).to_f64() * 0.5, (lmx0.y - lmn0.y).to_f64() * 0.5, (lmx0.z - lmn0.z).to_f64() * 0.5)
+            let best_t = t_max + 1.0
+            let best_n = dv_norm_or(dv_neg(ld), dv(0.0, 1.0, 0.0))
+            let best_pt = lp
+            let best_ti = 0u32
+            let any = false
+            let cz = cz0
+            while cz <= cz1 {
+                let z0 = (org.z.to_f64() + cz.to_f64() * cs).to_f32()
+                let z1 = (org.z.to_f64() + (cz + 1u32).to_f64() * cs).to_f32()
+                let cx = cx0
+                while cx <= cx1 {
+                    let x0 = (org.x.to_f64() + cx.to_f64() * cs).to_f32()
+                    let x1 = (org.x.to_f64() + (cx + 1u32).to_f64() * cs).to_f32()
+                    let h00 = tf.height_at_vertex(cx, cz)
+                    let h10 = tf.height_at_vertex(cx + 1u32, cz)
+                    let h01 = tf.height_at_vertex(cx, cz + 1u32)
+                    let h11 = tf.height_at_vertex(cx + 1u32, cz + 1u32)
+                    let c_mny = std.f32.min(std.f32.min(h00, h10), std.f32.min(h01, h11)).to_f64()
+                    let c_mxy = std.f32.max(std.f32.max(h00, h10), std.f32.max(h01, h11)).to_f64()
+                    let (ch, cte, _) = col_ray_aabb_slab_f64(lp, ld, dv(x0.to_f64() - lhe.x, c_mny - lhe.y, z0.to_f64() - lhe.z), dv(x1.to_f64() + lhe.x, c_mxy + lhe.y, z1.to_f64() + lhe.z), std.f64.min(t_max, best_t))
+                    if ch {
+                        let va = math.Vec3.new(x0, h00, z0)
+                        let vb = math.Vec3.new(x1, h10, z0)
+                        let vd = math.Vec3.new(x0, h01, z1)
+                        let ve = math.Vec3.new(x1, h11, z1)
+                        let t0: [math.Vec3; 3] = [va, vd, vb]
+                        if gjk_cast_prims_f64(prim_a, verts_a, ld, tri_prim, t0, cte, std.f64.min(t_max, best_t)) is .Some((t, n, pt)) {
+                            if t < best_t { best_t = t; best_n = n; best_pt = pt; best_ti = cx + cz * 65536u32; any = true }
+                        }
+                        let t1: [math.Vec3; 3] = [vb, vd, ve]
+                        if gjk_cast_prims_f64(prim_a, verts_a, ld, tri_prim, t1, cte, std.f64.min(t_max, best_t)) is .Some((t, n, pt)) {
+                            if t < best_t { best_t = t; best_n = n; best_pt = pt; best_ti = cx + cz * 65536u32; any = true }
+                        }
+                    }
+                    cx = cx + 1u32
+                }
+                cz = cz + 1u32
+            }
+            if any {
+                let wn = dv_norm_or(dv_to_world(tf_ax, dv(0.0, 0.0, 0.0), best_n), dv_neg(d64))
+                let wp = dv_to_world(tf_ax, tf_p64, best_pt)
+                .Some((best_t, wn, wp, slot.surface, best_ti))
+            } else { .None }
+        },
+    }
+    if hit_opt is .Some((frac64, n, pt, surf, tri_idx)) {
+        let frac = std.f32.clamp(frac64.to_f32(), 0.0f32, 1.0f32)
+        let end_p = dv_to_v3(dv_add(dv_from_v3(start), dv_scale(d64, frac64)))
+        TraceResult3D {
             hit: true,
-            start_solid: true,
-            all_solid: len <= 1e-6,
-            fraction: 0.0f32,
-            distance: 0.0f32,
-            end_pos: start,
-            point: init_c.point,
-            normal: init_c.normal.neg(),
+            start_solid: frac64 == 0.0,
+            all_solid: false,
+            fraction: frac,
+            distance: (frac64 * len).to_f32(),
+            end_pos: end_p,
+            point: dv_to_v3(pt),
+            normal: dv_to_v3(n),
             collider: cid,
             body: slot.owner_body,
             node: slot.owner_node,
-            surface: init_surf,
+            surface: surf,
             contents: slot.filter.contents,
-            tri_index: 0u32,
+            tri_index: tri_idx,
+            user_tag: slot.user_tag,
         }
+    } else {
+        TraceResult3D.MISS
     }
-    if len <= 1e-9 { return TraceResult3D.MISS }
-
-    // Fast exact analytical sphere sweep against primitive/compound shapes.
-    if shape is .Sphere { radius } {
-        let o = dv_from_v3(start)
-        let d = dv_scale(d64, 1.0 / len)
-        let r = radius.to_f64()
-        let hit_opt: Option<(f64, P3DVec, P3DVec, SurfacePropId)> = match slot.shape {
-            .Sphere { radius: rb } => match sphere_cast_vs_subshape_f64(w, o, d, r, .Sphere { radius: rb }, slot.pos, slot.rot, len) {
-                .Some((t, n, pt)) => .Some((t, n, pt, slot.surface)), .None => .None,
-            },
-            .Box { half_extents } => match sphere_cast_vs_subshape_f64(w, o, d, r, .Box { half_extents }, slot.pos, slot.rot, len) {
-                .Some((t, n, pt)) => .Some((t, n, pt, slot.surface)), .None => .None,
-            },
-            .Capsule { radius: rb, half_height } => match sphere_cast_vs_subshape_f64(w, o, d, r, .Capsule { radius: rb, half_height }, slot.pos, slot.rot, len) {
-                .Some((t, n, pt)) => .Some((t, n, pt, slot.surface)), .None => .None,
-            },
-            .ConvexHull { hull } => match sphere_cast_vs_subshape_f64(w, o, d, r, .ConvexHull { hull }, slot.pos, slot.rot, len) {
-                .Some((t, n, pt)) => .Some((t, n, pt, slot.surface)), .None => .None,
-            },
-            .Compound { compound } => {
-                if !w.is_compound_valid(compound) { return TraceResult3D.MISS }
-                let parts = w.compounds[compound.id.to_u64()].compound.parts
-                let ax = dquat_axes(slot.rot)
-                let p_w = dv_from_v3(slot.pos)
-                let best_t = len + 1.0
-                let best_n = dv_neg(d)
-                let best_pt = o
-                let best_sf = slot.surface
-                let any = false
-                for pi in 0..parts.len() {
-                    let pt = parts[pi]
-                    let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
-                    let wr = slot.rot.mul(pt.local_rot).normalize_or_identity()
-                    if sphere_cast_vs_subshape_f64(w, o, d, r, pt.shape, wp, wr, std.f64.min(len, best_t)) is .Some((t, n, hpt)) {
-                        if t < best_t {
-                            best_t = t; best_n = n; best_pt = hpt
-                            best_sf = if pt.surface.id != 0u16 { pt.surface } else { slot.surface }
-                            any = true
-                        }
-                    }
-                }
-                if any { .Some((best_t, best_n, best_pt, best_sf)) } else { .None }
-            },
-            _ => .None,
-        }
-        if hit_opt is .Some((t, n, pt, surf)) {
-            let end_p = dv_to_v3(dv_add(o, dv_scale(d, t)))
-            return TraceResult3D {
-                hit: true,
-                start_solid: t == 0.0,
-                all_solid: false,
-                fraction: std.f32.clamp((t / len).to_f32(), 0.0f32, 1.0f32),
-                distance: t.to_f32(),
-                end_pos: end_p,
-                point: dv_to_v3(pt),
-                normal: dv_to_v3(n),
-                collider: cid,
-                body: slot.owner_body,
-                node: slot.owner_node,
-                surface: surf,
-                contents: slot.filter.contents,
-                tri_index: 0u32,
-            }
-        }
-        if !(slot.shape is .TriMesh { .. }) && !(slot.shape is .Heightfield { .. }) {
-            return TraceResult3D.MISS
-        }
-    }
-
-    // General swept overlap + bisection refinement (works for all 4x7 pairs incl. TriMesh & Heightfield).
-    let (mn0, mx0) = subshape_world_aabb(w, shape, start, rot)
-    let end_s = start.add(delta)
-    let (mn1, mx1) = subshape_world_aabb(w, shape, end_s, rot)
-    let smn = math.Vec3.new(std.f32.min(mn0.x, mn1.x), std.f32.min(mn0.y, mn1.y), std.f32.min(mn0.z, mn1.z))
-    let smx = math.Vec3.new(std.f32.max(mx0.x, mx1.x), std.f32.max(mx0.y, mx1.y), std.f32.max(mx0.z, mx1.z))
-    if smx.x < slot.aabb_min.x || smn.x > slot.aabb_max.x
-        || smx.y < slot.aabb_min.y || smn.y > slot.aabb_max.y
-        || smx.z < slot.aabb_min.z || smn.z > slot.aabb_max.z
-    {
-        return TraceResult3D.MISS
-    }
-    let min_dim = std.f32.max(0.05f32, std.f32.min(mx0.x - mn0.x, std.f32.min(mx0.y - mn0.y, mx0.z - mn0.z)) * 0.45f32)
-    let steps = std.num.clamp((len / min_dim.to_f64()).to_u64() + 1u64, 1u64, 32u64)
-    let prev_t = 0.0
-    for si in 1..(steps + 1u64) {
-        let cur_t = si.to_f64() / steps.to_f64()
-        let cur_p = dv_to_v3(dv_add(dv_from_v3(start), dv_scale(d64, cur_t)))
-        let (c, surf) = subshape_vs_collider(w, shape, cur_p, rot, slot)
-        if c.hit {
-            let lo = prev_t
-            let hi = cur_t
-            let best_c = c
-            let best_sf = surf
-            for _bi in 0..8u64 {
-                let mid = (lo + hi) * 0.5
-                let mp = dv_to_v3(dv_add(dv_from_v3(start), dv_scale(d64, mid)))
-                let (mc, msf) = subshape_vs_collider(w, shape, mp, rot, slot)
-                if mc.hit {
-                    hi = mid; best_c = mc; best_sf = msf
-                } else {
-                    lo = mid
-                }
-            }
-            let frac = std.f32.clamp(lo.to_f32(), 0.0f32, 1.0f32)
-            let end_p = start.add(delta.scale(frac))
-            return TraceResult3D {
-                hit: true,
-                start_solid: false,
-                all_solid: false,
-                fraction: frac,
-                distance: (frac.to_f64() * len).to_f32(),
-                end_pos: end_p,
-                point: best_c.point,
-                normal: best_c.normal.neg(),
-                collider: cid,
-                body: slot.owner_body,
-                node: slot.owner_node,
-                surface: best_sf,
-                contents: slot.filter.contents,
-                tri_index: 0u32,
-            }
-        }
-        prev_t = cur_t
-    }
-    TraceResult3D.MISS
 }
 
 pub fn CollisionWorld3D.trace_hull(
@@ -2239,16 +2903,23 @@ pub fn CollisionWorld3D.trace_hull(
     delta: math.Vec3,
     qf: QueryFilter3D,
 ) -> TraceResult3D {
-    if !start.is_finite() || !rot.is_finite() || !delta.is_finite() {
-        return TraceResult3D.MISS
+    if !start.is_finite() || !rot.is_finite() || !delta.is_finite() || !validate_subshape3d(w, shape) {
+        return TraceResult3D.miss(start, 0.0f32)
     }
-    let (mn0, mx0) = subshape_world_aabb(w, shape, start, rot)
-    let (mn1, mx1) = subshape_world_aabb(w, shape, start.add(delta), rot)
-    let smn = math.Vec3.new(std.f32.min(mn0.x, mn1.x), std.f32.min(mn0.y, mn1.y), std.f32.min(mn0.z, mn1.z))
-    let smx = math.Vec3.new(std.f32.max(mx0.x, mx1.x), std.f32.max(mx0.y, mx1.y), std.f32.max(mx0.z, mx1.z))
-    let best = TraceResult3D.MISS
-    let best_frac = 1.0f32
+    let end_target = start.add(delta)
+    if !end_target.is_finite() { return TraceResult3D.miss(start, 0.0f32) }
+    let d64 = dv_from_v3(delta)
+    let len = std.f64.sqrt(dv_len_sq(d64))
+    if !std.f64.is_finite(len) { return TraceResult3D.miss(start, 0.0f32) }
+    let nrot = rot.normalize_or_identity()
+    let (mn0, mx0) = subshape_world_aabb(w, shape, start, nrot)
+    if !mn0.is_finite() || !mx0.is_finite() { return TraceResult3D.miss(start, 0.0f32) }
+    let c0 = dv(mn0.x.to_f64() * 0.5 + mx0.x.to_f64() * 0.5, mn0.y.to_f64() * 0.5 + mx0.y.to_f64() * 0.5, mn0.z.to_f64() * 0.5 + mx0.z.to_f64() * 0.5)
+    let he = dv((mx0.x.to_f64() - mn0.x.to_f64()) * 0.5, (mx0.y.to_f64() - mn0.y.to_f64()) * 0.5, (mx0.z.to_f64() - mn0.z.to_f64()) * 0.5)
+    let best = TraceResult3D.miss(end_target, len.to_f32())
+    let best_frac = 1.0
 
+    // Static colliders: near-to-far Minkowski-expanded slab BVH traversal with live best_frac pruning!
     if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
         let stack: [u32; 64] = [0u32; 64]
         let sp = 1u64
@@ -2259,9 +2930,8 @@ pub fn CollisionWorld3D.trace_hull(
             let ni = stack[sp].to_u64()
             if ni >= n_len { continue }
             let node = w.static_bvh_nodes[ni]
-            if node.max.x < smn.x || node.min.x > smx.x || node.max.y < smn.y || node.min.y > smx.y || node.max.z < smn.z || node.min.z > smx.z {
-                continue
-            }
+            let (nh, _, _) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(node.min), he), dv_add(dv_from_v3(node.max), he), best_frac)
+            if !nh { continue }
             if node.count > 0u32 {
                 let st = node.first_or_right.to_u64()
                 for k in 0..node.count.to_u64() {
@@ -2269,41 +2939,81 @@ pub fn CollisionWorld3D.trace_hull(
                     if sidx >= s_len { break }
                     let si = w.static_slot_ids[sidx].to_u64()
                     if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
-                    let cand = sweep_subshape_vs_slot(w, shape, start, rot, delta, si)
-                    if cand.hit && (!best.hit || cand.fraction < best_frac) {
+                    let s = w.slots[si]
+                    let (sh, ste, stx) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(s.aabb_min), he), dv_add(dv_from_v3(s.aabb_max), he), best_frac)
+                    if !sh { continue }
+                    let cand = sweep_subshape_vs_slot(w, shape, start, nrot, delta, d64, len, si, ste, stx)
+                    if cand.hit && (!best.hit || cand.fraction.to_f64() < best_frac || (cand.fraction.to_f64() == best_frac && si < best.collider.id.to_u64())) {
                         best = cand
-                        best_frac = cand.fraction
+                        best_frac = cand.fraction.to_f64()
+                        if best_frac == 0.0 { break }
                     }
                 }
             } else {
                 let left = ni + 1u64
                 let right = node.first_or_right.to_u64()
-                if right < n_len && sp < 64u64 { stack[sp] = right.to_u32(); sp = sp + 1u64 }
-                if left < n_len && sp < 64u64 { stack[sp] = left.to_u32(); sp = sp + 1u64 }
+                let lh: (bool, f64, f64) = if left < n_len { col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(w.static_bvh_nodes[left].min), he), dv_add(dv_from_v3(w.static_bvh_nodes[left].max), he), best_frac) } else { (false, 0.0, 0.0) }
+                let rh: (bool, f64, f64) = if right > ni && right < n_len { col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(w.static_bvh_nodes[right].min), he), dv_add(dv_from_v3(w.static_bvh_nodes[right].max), he), best_frac) } else { (false, 0.0, 0.0) }
+                if lh.0 && rh.0 {
+                    if lh.1 <= rh.1 {
+                        if sp + 2u64 <= 64u64 { stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64 }
+                    } else {
+                        if sp + 2u64 <= 64u64 { stack[sp] = left.to_u32(); stack[sp + 1u64] = right.to_u32(); sp = sp + 2u64 }
+                    }
+                } else if lh.0 && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                } else if rh.0 && sp < 64u64 {
+                    stack[sp] = right.to_u32(); sp = sp + 1u64
+                }
             }
+            if best.hit && best_frac == 0.0 { break }
         }
-        for i in 0..w.dyn_count {
-            if i >= w.dyn_entries.len() { break }
-            let si = w.dyn_entries[i].slot.to_u64()
-            if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
-            let cand = sweep_subshape_vs_slot(w, shape, start, rot, delta, si)
-            if cand.hit && (!best.hit || cand.fraction < best_frac) {
-                best = cand
-                best_frac = cand.fraction
-            }
-        }
-    } else {
+    } else if w.static_dirty {
         for i in 0..w.slots.len() {
-            if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
-            let cand = sweep_subshape_vs_slot(w, shape, start, rot, delta, i)
-            if cand.hit && (!best.hit || cand.fraction < best_frac) {
+            if w.slots[i].motion != .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let s = w.slots[i]
+            let (sh, ste, stx) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(s.aabb_min), he), dv_add(dv_from_v3(s.aabb_max), he), best_frac)
+            if !sh { continue }
+            let cand = sweep_subshape_vs_slot(w, shape, start, nrot, delta, d64, len, i, ste, stx)
+            if cand.hit && (!best.hit || cand.fraction.to_f64() < best_frac || (cand.fraction.to_f64() == best_frac && i < best.collider.id.to_u64())) {
                 best = cand
-                best_frac = cand.fraction
+                best_frac = cand.fraction.to_f64()
+                if best_frac == 0.0 { break }
             }
         }
     }
-    if !best.hit {
-        best.end_pos = start.add(delta)
+
+    // Dynamic/Kinematic colliders with expanded slab pruning before narrowphase.
+    if !(best.hit && best_frac == 0.0) {
+        if !w.dyn_dirty {
+            for i in 0..w.dyn_count {
+                if i >= w.dyn_entries.len() { break }
+                let e = w.dyn_entries[i]
+                let (sh, ste, stx) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv(e.min_x.to_f64(), e.min_y.to_f64(), e.min_z.to_f64()), he), dv_add(dv(e.max_x.to_f64(), e.max_y.to_f64(), e.max_z.to_f64()), he), best_frac)
+                if !sh { continue }
+                let si = e.slot.to_u64()
+                if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+                let cand = sweep_subshape_vs_slot(w, shape, start, nrot, delta, d64, len, si, ste, stx)
+                if cand.hit && (!best.hit || cand.fraction.to_f64() < best_frac || (cand.fraction.to_f64() == best_frac && si < best.collider.id.to_u64())) {
+                    best = cand
+                    best_frac = cand.fraction.to_f64()
+                    if best_frac == 0.0 { break }
+                }
+            }
+        } else {
+            for i in 0..w.slots.len() {
+                if w.slots[i].motion == .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+                let s = w.slots[i]
+                let (sh, ste, stx) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(s.aabb_min), he), dv_add(dv_from_v3(s.aabb_max), he), best_frac)
+                if !sh { continue }
+                let cand = sweep_subshape_vs_slot(w, shape, start, nrot, delta, d64, len, i, ste, stx)
+                if cand.hit && (!best.hit || cand.fraction.to_f64() < best_frac || (cand.fraction.to_f64() == best_frac && i < best.collider.id.to_u64())) {
+                    best = cand
+                    best_frac = cand.fraction.to_f64()
+                    if best_frac == 0.0 { break }
+                }
+            }
+        }
     }
     best
 }
@@ -2327,6 +3037,62 @@ priv fn point_in_subshape(w: view CollisionWorld3D, pt: math.Vec3, shape: SubSha
         },
         .ConvexHull { hull } => w.is_hull_valid(hull) && w.hulls[hull.id.to_u64()].hull.contains_local_point(dv_to_v3(lp)),
     }
+}
+
+priv fn col3d_aabb_dist_sq_f64(p: P3DVec, mn: math.Vec3, mx: math.Vec3) -> f64 {
+    let dx = if p.x < mn.x.to_f64() { mn.x.to_f64() - p.x } else if p.x > mx.x.to_f64() { p.x - mx.x.to_f64() } else { 0.0 }
+    let dy = if p.y < mn.y.to_f64() { mn.y.to_f64() - p.y } else if p.y > mx.y.to_f64() { p.y - mx.y.to_f64() } else { 0.0 }
+    let dz = if p.z < mn.z.to_f64() { mn.z.to_f64() - p.z } else if p.z > mx.z.to_f64() { p.z - mx.z.to_f64() } else { 0.0 }
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Ericson §5.1.5 closest point on triangle `(a, b, c)` to `p`, returning `(closest_pt, unit_normal)`.
+priv fn closest_point_on_tri_f64(p: P3DVec, a: P3DVec, b: P3DVec, c: P3DVec) -> (P3DVec, P3DVec) {
+    let ab = dv_sub(b, a)
+    let ac = dv_sub(c, a)
+    let n = dv_norm_or(dv_cross(ab, ac), dv(0.0, 1.0, 0.0))
+    let ap = dv_sub(p, a)
+    let d1 = dv_dot(ab, ap)
+    let d2 = dv_dot(ac, ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return (a, n) }
+
+    let bp = dv_sub(p, b)
+    let d3 = dv_dot(ab, bp)
+    let d4 = dv_dot(ac, bp)
+    if d3 >= 0.0 && d4 <= d3 { return (b, n) }
+
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let denom = d1 - d3
+        let v = if std.f64.abs(denom) > 1e-18 { d1 / denom } else { 0.0 }
+        return (dv_add(a, dv_scale(ab, v)), n)
+    }
+
+    let cp = dv_sub(p, c)
+    let d5 = dv_dot(ab, cp)
+    let d6 = dv_dot(ac, cp)
+    if d6 >= 0.0 && d5 <= d6 { return (c, n) }
+
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let denom = d2 - d6
+        let w = if std.f64.abs(denom) > 1e-18 { d2 / denom } else { 0.0 }
+        return (dv_add(a, dv_scale(ac, w)), n)
+    }
+
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let denom = (d4 - d3) + (d5 - d6)
+        let w = if std.f64.abs(denom) > 1e-18 { (d4 - d3) / denom } else { 0.0 }
+        return (dv_add(b, dv_scale(dv_sub(c, b), w)), n)
+    }
+
+    let sum = va + vb + vc
+    if std.f64.abs(sum) <= 1e-18 { return (a, n) }
+    let inv = 1.0 / sum
+    let v = vb * inv
+    let w = vc * inv
+    (dv_add(a, dv_add(dv_scale(ab, v), dv_scale(ac, w))), n)
 }
 
 priv fn point_project_subshape(w: view CollisionWorld3D, pt: math.Vec3, shape: SubShape3D, pos: math.Vec3, rot: math.Quat) -> (bool, math.Vec3, math.Vec3, f32) {
@@ -2390,10 +3156,15 @@ priv fn point_project_subshape(w: view CollisionWorld3D, pt: math.Vec3, shape: S
                     if ia >= vn { continue }
                     let fn_l = dv_from_v3(h.face_normals[fi])
                     let sd = dv_dot(fn_l, dv_sub(dv_from_v3(h.vertices[ia]), lp))
-                    if sd >= 0.0 && sd < best_d { best_d = sd; best_n = fn_l }
+                    let d_cl = std.f64.max(sd, 0.0)
+                    if d_cl < best_d { best_d = d_cl; best_n = fn_l }
                 }
-                let cl = dv_add(lp, dv_scale(best_n, best_d))
-                (true, dv_to_v3(dv_to_world(ax, p_c, cl)), dv_to_v3(dv_to_world(ax, dv(0.0, 0.0, 0.0), best_n)), best_d.to_f32())
+                if best_d < 1e300 {
+                    let cl = dv_add(lp, dv_scale(best_n, best_d))
+                    (true, dv_to_v3(dv_to_world(ax, p_c, cl)), dv_to_v3(dv_to_world(ax, dv(0.0, 0.0, 0.0), best_n)), best_d.to_f32())
+                } else {
+                    (true, pos, math.Vec3.Y, 0.0f32)
+                }
             } else {
                 let cl = gjk_closest_point_hull_f64(lp, h.vertices)
                 let diff = dv_sub(lp, cl)
@@ -2405,96 +3176,364 @@ priv fn point_project_subshape(w: view CollisionWorld3D, pt: math.Vec3, shape: S
     }
 }
 
+priv fn point_contents_slot(
+    w: view CollisionWorld3D,
+    point: math.Vec3,
+    si: u64,
+    mut mask: u32,
+    mut primary_surf: SurfacePropId,
+    mut primary_id: Collider3DId,
+    mut primary_solid: bool,
+) {
+    let s = w.slots[si]
+    if !s.alive || s.filter.is_disabled() { return }
+    let is_hf = s.shape is .Heightfield { .. }
+    if point.x < s.aabb_min.x || point.x > s.aabb_max.x || point.y > s.aabb_max.y || point.z < s.aabb_min.z || point.z > s.aabb_max.z {
+        return
+    }
+    if !is_hf && point.y < s.aabb_min.y { return }
+    let hit_surf = s.surface
+    let inside = match s.shape {
+        .Sphere { radius } => point_in_subshape(w, point, .Sphere { radius }, s.pos, s.rot),
+        .Box { half_extents } => point_in_subshape(w, point, .Box { half_extents }, s.pos, s.rot),
+        .Capsule { radius, half_height } => point_in_subshape(w, point, .Capsule { radius, half_height }, s.pos, s.rot),
+        .ConvexHull { hull } => point_in_subshape(w, point, .ConvexHull { hull }, s.pos, s.rot),
+        .Heightfield { field } => {
+            if !w.is_heightfield_valid(field) { false } else {
+                let ax = dquat_axes(s.rot)
+                let lp = dv_to_local(ax, dv_sub(dv_from_v3(point), dv_from_v3(s.pos)))
+                match w.heightfields[field.id.to_u64()].field.sample_height(lp.x.to_f32(), lp.z.to_f32()) {
+                    .Some(ty) => lp.y.to_f32() <= ty,
+                    .None => false,
+                }
+            }
+        },
+        .Compound { compound } => {
+            if !w.is_compound_valid(compound) { return }
+            let parts = w.compounds[compound.id.to_u64()].compound.parts
+            let ax = dquat_axes(s.rot)
+            let p_w = dv_from_v3(s.pos)
+            for pi in 0..parts.len() {
+                let pt = parts[pi]
+                let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
+                let wr = s.rot.mul(pt.local_rot).normalize_or_identity()
+                if point_in_subshape(w, point, pt.shape, wp, wr) {
+                    hit_surf = resolve_part_surface(pt.surface, s.surface)
+                    break true
+                }
+            } else { false }
+        },
+        .TriMesh { .. } => false,
+    }
+    if inside {
+        mask = mask | s.filter.contents
+        let is_solid = (s.filter.contents & CONTENTS_SOLID) != 0u32
+        let cid = Collider3DId { id: si.to_u32(), gen: s.gen }
+        if primary_id.is_none()
+            || (is_solid && !primary_solid)
+            || (is_solid == primary_solid && si < primary_id.id.to_u64())
+        {
+            primary_id = cid
+            primary_surf = hit_surf
+            primary_solid = is_solid
+        }
+    }
+}
+
 /// Source-style `point_contents`: unions `CONTENTS_*` flags across all colliders enclosing `point`,
-/// returning `(contents_mask, primary_surface, primary_collider)`.
+/// returning `(contents_mask, primary_surface, primary_collider)`. Prioritizes `CONTENTS_SOLID`.
 pub fn CollisionWorld3D.point_contents(w: view CollisionWorld3D, point: math.Vec3) -> (u32, SurfacePropId, Collider3DId) {
     if !point.is_finite() { return (CONTENTS_EMPTY, SurfacePropId.DEFAULT, Collider3DId.NONE) }
     let mask = CONTENTS_EMPTY
     let primary_surf = SurfacePropId.DEFAULT
     let primary_id = Collider3DId.NONE
-    for i in 0..w.slots.len() {
-        let s = w.slots[i]
-        if !s.alive || s.filter.is_disabled() { continue }
-        if point.x < s.aabb_min.x || point.x > s.aabb_max.x || point.y < s.aabb_min.y || point.y > s.aabb_max.y || point.z < s.aabb_min.z || point.z > s.aabb_max.z {
-            continue
+    let primary_solid = false
+    let has_hf = w.heightfields.len() > 0u64
+
+    if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
+        let stack: [u32; 64] = [0u32; 64]
+        let sp = 1u64
+        let n_len = w.static_bvh_nodes.len()
+        let s_len = w.static_slot_ids.len()
+        while sp > 0u64 && sp <= COL3D_BVH_STACK_CAP {
+            sp = sp - 1u64
+            let ni = stack[sp].to_u64()
+            if ni >= n_len { continue }
+            let node = w.static_bvh_nodes[ni]
+            if point.x < node.min.x || point.x > node.max.x || point.y > node.max.y || point.z < node.min.z || point.z > node.max.z {
+                continue
+            }
+            if !has_hf && point.y < node.min.y { continue }
+            if node.count > 0u32 {
+                let st = node.first_or_right.to_u64()
+                for k in 0..node.count.to_u64() {
+                    let sidx = st + k
+                    if sidx >= s_len { break }
+                    let si = w.static_slot_ids[sidx].to_u64()
+                    if si < w.slots.len() {
+                        point_contents_slot(w, point, si, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+                    }
+                }
+            } else {
+                let left = ni + 1u64
+                let right = node.first_or_right.to_u64()
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
+            }
         }
-        let inside = match s.shape {
-            .Sphere { radius } => point_in_subshape(w, point, .Sphere { radius }, s.pos, s.rot),
-            .Box { half_extents } => point_in_subshape(w, point, .Box { half_extents }, s.pos, s.rot),
-            .Capsule { radius, half_height } => point_in_subshape(w, point, .Capsule { radius, half_height }, s.pos, s.rot),
-            .ConvexHull { hull } => point_in_subshape(w, point, .ConvexHull { hull }, s.pos, s.rot),
-            .Heightfield { field } => w.is_heightfield_valid(field) && match w.heightfields[field.id.to_u64()].field.sample_height(point.x - s.pos.x, point.z - s.pos.z) {
-                .Some(ty) => point.y <= ty + s.pos.y,
-                .None => false,
-            },
-            .Compound { compound } => {
-                if !w.is_compound_valid(compound) { continue }
-                let parts = w.compounds[compound.id.to_u64()].compound.parts
-                let ax = dquat_axes(s.rot)
-                let p_w = dv_from_v3(s.pos)
-                for pi in 0..parts.len() {
-                    let pt = parts[pi]
-                    let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
-                    let wr = s.rot.mul(pt.local_rot).normalize_or_identity()
-                    if point_in_subshape(w, point, pt.shape, wp, wr) { break true }
-                } else { false }
-            },
-            .TriMesh { .. } => false,
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion == .Static {
+                point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+            }
         }
-        if inside {
-            mask = mask | s.filter.contents
-            if primary_id.is_none() {
-                primary_id = Collider3DId { id: i.to_u32(), gen: s.gen }
-                primary_surf = s.surface
+    }
+
+    if !w.dyn_dirty {
+        for i in 0..w.dyn_count {
+            if i >= w.dyn_entries.len() { break }
+            let si = w.dyn_entries[i].slot.to_u64()
+            if si < w.slots.len() {
+                point_contents_slot(w, point, si, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
+            }
+        }
+    } else {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion != .Static {
+                point_contents_slot(w, point, i, mut mask, mut primary_surf, mut primary_id, mut primary_solid)
             }
         }
     }
     (mask, primary_surf, primary_id)
 }
 
-pub fn CollisionWorld3D.point_project(w: view CollisionWorld3D, point: math.Vec3, qf: QueryFilter3D) -> PointProject3D {
-    if !point.is_finite() { return PointProject3D.MISS }
-    let best = PointProject3D.MISS
-    for i in 0..w.slots.len() {
-        let s = w.slots[i]
-        if !slot_matches_qfilter(s, i, qf) { continue }
-        let cid = Collider3DId { id: i.to_u32(), gen: s.gen }
-        let (inside, wp, wn, dist, surf) = match s.shape {
-            .Sphere { radius } => { let (ins, p, n, d) = point_project_subshape(w, point, .Sphere { radius }, s.pos, s.rot); (ins, p, n, d, s.surface) },
-            .Box { half_extents } => { let (ins, p, n, d) = point_project_subshape(w, point, .Box { half_extents }, s.pos, s.rot); (ins, p, n, d, s.surface) },
-            .Capsule { radius, half_height } => { let (ins, p, n, d) = point_project_subshape(w, point, .Capsule { radius, half_height }, s.pos, s.rot); (ins, p, n, d, s.surface) },
-            .ConvexHull { hull } => { let (ins, p, n, d) = point_project_subshape(w, point, .ConvexHull { hull }, s.pos, s.rot); (ins, p, n, d, s.surface) },
-            .Heightfield { field } => {
-                if !w.is_heightfield_valid(field) { continue }
-                let tf = w.heightfields[field.id.to_u64()].field
-                let lx = point.x - s.pos.x
-                let lz = point.z - s.pos.z
-                let ty = tf.sample_height_clamped(lx, lz) + s.pos.y
-                let n = tf.sample_normal(lx, lz)
-                (point.y <= ty, math.Vec3.new(point.x, ty, point.z), n, std.f32.abs(point.y - ty), s.surface)
-            },
-            .Compound { compound } => {
-                if !w.is_compound_valid(compound) { continue }
-                let parts = w.compounds[compound.id.to_u64()].compound.parts
-                let ax = dquat_axes(s.rot)
-                let p_w = dv_from_v3(s.pos)
-                let bi = false; let bp = s.pos; let bn = math.Vec3.Y; let bd = 1e30f32; let bsf = s.surface
-                for pi in 0..parts.len() {
-                    let pt = parts[pi]
-                    let wp2 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
-                    let wr2 = s.rot.mul(pt.local_rot).normalize_or_identity()
-                    let (ins, p2, n2, d2) = point_project_subshape(w, point, pt.shape, wp2, wr2)
-                    if d2 < bd {
-                        bi = ins; bp = p2; bn = n2; bd = d2
-                        bsf = if pt.surface.id != 0u16 { pt.surface } else { s.surface }
+priv fn point_project_slot(
+    w: view CollisionWorld3D,
+    point: math.Vec3,
+    p64: P3DVec,
+    si: u64,
+    qf: QueryFilter3D,
+    mut best: PointProject3D,
+    mut best_d2: f64,
+) {
+    let s = w.slots[si]
+    if !slot_matches_qfilter(s, si, qf) { return }
+    let ad2 = col3d_aabb_dist_sq_f64(p64, s.aabb_min, s.aabb_max)
+    if best.hit && ad2 > best_d2 { return }
+    let cid = Collider3DId { id: si.to_u32(), gen: s.gen }
+    let (valid, inside, wp, wn, dist, surf) = match s.shape {
+        .Sphere { radius } => { let (ins, p, n, d) = point_project_subshape(w, point, .Sphere { radius }, s.pos, s.rot); (true, ins, p, n, d, s.surface) },
+        .Box { half_extents } => { let (ins, p, n, d) = point_project_subshape(w, point, .Box { half_extents }, s.pos, s.rot); (true, ins, p, n, d, s.surface) },
+        .Capsule { radius, half_height } => { let (ins, p, n, d) = point_project_subshape(w, point, .Capsule { radius, half_height }, s.pos, s.rot); (true, ins, p, n, d, s.surface) },
+        .ConvexHull { hull } => { let (ins, p, n, d) = point_project_subshape(w, point, .ConvexHull { hull }, s.pos, s.rot); (true, ins, p, n, d, s.surface) },
+        .Heightfield { field } => {
+            if !w.is_heightfield_valid(field) { return }
+            let tf = w.heightfields[field.id.to_u64()].field
+            let cols = tf.cols()
+            let rows = tf.rows()
+            let cs = tf.cell_size().to_f64()
+            if cols < 2u32 || rows < 2u32 || cs <= 1e-6 { return }
+            let org = tf.origin()
+            let ax = dquat_axes(s.rot)
+            let p_w = dv_from_v3(s.pos)
+            let lp = dv_to_local(ax, dv_sub(p64, p_w))
+            let max_cx = (cols - 2u32).to_i64()
+            let max_cz = (rows - 2u32).to_i64()
+            let cx_c = std.num.clamp(std.f64.floor((lp.x - org.x.to_f64()) / cs).to_i64(), 0i64, max_cx)
+            let cz_c = std.num.clamp(std.f64.floor((lp.z - org.z.to_f64()) / cs).to_i64(), 0i64, max_cz)
+            let cx0 = std.num.max(0i64, cx_c - 1i64).to_u32()
+            let cz0 = std.num.max(0i64, cz_c - 1i64).to_u32()
+            let cx1 = std.num.min(max_cx, cx_c + 1i64).to_u32()
+            let cz1 = std.num.min(max_cz, cz_c + 1i64).to_u32()
+            let ins = match tf.sample_height(lp.x.to_f32(), lp.z.to_f32()) {
+                .Some(ty) => lp.y.to_f32() <= ty,
+                .None => false,
+            }
+            let loc_d2 = 1e308
+            let loc_cp = lp
+            let loc_n = dv(0.0, 1.0, 0.0)
+            let cz = cz0
+            while cz <= cz1 {
+                let z0 = org.z.to_f64() + cz.to_f64() * cs
+                let z1 = org.z.to_f64() + (cz + 1u32).to_f64() * cs
+                let cx = cx0
+                while cx <= cx1 {
+                    let x0 = org.x.to_f64() + cx.to_f64() * cs
+                    let x1 = org.x.to_f64() + (cx + 1u32).to_f64() * cs
+                    let va = dv(x0, tf.height_at_vertex(cx, cz).to_f64(), z0)
+                    let vb = dv(x1, tf.height_at_vertex(cx + 1u32, cz).to_f64(), z0)
+                    let vd = dv(x0, tf.height_at_vertex(cx, cz + 1u32).to_f64(), z1)
+                    let ve = dv(x1, tf.height_at_vertex(cx + 1u32, cz + 1u32).to_f64(), z1)
+                    let (cp0, n0) = closest_point_on_tri_f64(lp, va, vd, vb)
+                    let d2_0 = dv_len_sq(dv_sub(lp, cp0))
+                    if d2_0 < loc_d2 { loc_d2 = d2_0; loc_cp = cp0; loc_n = if n0.y < 0.0 { dv_neg(n0) } else { n0 } }
+                    let (cp1, n1) = closest_point_on_tri_f64(lp, vb, vd, ve)
+                    let d2_1 = dv_len_sq(dv_sub(lp, cp1))
+                    if d2_1 < loc_d2 { loc_d2 = d2_1; loc_cp = cp1; loc_n = if n1.y < 0.0 { dv_neg(n1) } else { n1 } }
+                    cx = cx + 1u32
+                }
+                cz = cz + 1u32
+            }
+            let wp2 = dv_to_v3(dv_to_world(ax, p_w, loc_cp))
+            let wn2 = dv_to_v3(dv_norm_or(dv_to_world(ax, dv(0.0, 0.0, 0.0), loc_n), dv(0.0, 1.0, 0.0)))
+            (loc_d2 < 1e300, ins, wp2, wn2, std.f64.sqrt(loc_d2).to_f32(), s.surface)
+        },
+        .TriMesh { mesh } => {
+            if !w.is_trimesh_valid(mesh) { return }
+            let bvh = w.trimeshes[mesh.id.to_u64()].bvh
+            if bvh.nodes.len() == 0u64 { return }
+            let ax = dquat_axes(s.rot)
+            let p_w = dv_from_v3(s.pos)
+            let lp = dv_to_local(ax, dv_sub(p64, p_w))
+            let loc_d2 = if best.hit { best_d2 + 1e-6 } else { 1e308 }
+            let loc_cp = lp
+            let loc_n = dv(0.0, 1.0, 0.0)
+            let any = false
+            let stack: [u32; 64] = [0u32; 64]
+            let sp = 1u64
+            let n_len = bvh.nodes.len()
+            while sp > 0u64 && sp <= 64u64 {
+                sp = sp - 1u64
+                let ni = stack[sp].to_u64()
+                if ni >= n_len { continue }
+                let node = bvh.nodes[ni]
+                if col3d_aabb_dist_sq_f64(lp, node.bounds.min, node.bounds.max) > loc_d2 { continue }
+                if node.tri_count > 0u32 {
+                    let st_i = node.first_or_right.to_u64()
+                    for k in 0..node.tri_count.to_u64() {
+                        let tidx = st_i + k
+                        if tidx >= bvh.tri_indices.len() { break }
+                        let tri_i = bvh.tri_indices[tidx].to_u64()
+                        let base = tri_i * 3u64
+                        if base + 2u64 >= bvh.indices.len() { continue }
+                        let i0 = bvh.indices[base].to_u64()
+                        let i1 = bvh.indices[base + 1u64].to_u64()
+                        let i2 = bvh.indices[base + 2u64].to_u64()
+                        if i0 >= bvh.positions.len() || i1 >= bvh.positions.len() || i2 >= bvh.positions.len() { continue }
+                        let (cp, tn) = closest_point_on_tri_f64(lp, dv_from_v3(bvh.positions[i0]), dv_from_v3(bvh.positions[i1]), dv_from_v3(bvh.positions[i2]))
+                        let d2 = dv_len_sq(dv_sub(lp, cp))
+                        if d2 < loc_d2 {
+                            loc_d2 = d2; loc_cp = cp; loc_n = tn; any = true
+                        }
+                    }
+                } else {
+                    let left = ni + 1u64
+                    let right = node.first_or_right.to_u64()
+                    if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                        let dl = col3d_aabb_dist_sq_f64(lp, bvh.nodes[left].bounds.min, bvh.nodes[left].bounds.max)
+                        let dr = col3d_aabb_dist_sq_f64(lp, bvh.nodes[right].bounds.min, bvh.nodes[right].bounds.max)
+                        if dl <= dr { stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64 }
+                        else { stack[sp] = left.to_u32(); stack[sp + 1u64] = right.to_u32(); sp = sp + 2u64 }
+                    } else if left < n_len && sp < 64u64 {
+                        stack[sp] = left.to_u32(); sp = sp + 1u64
                     }
                 }
-                (bi, bp, bn, bd, bsf)
-            },
-            .TriMesh { .. } => continue,
+            }
+            if !any { return }
+            let wp2 = dv_to_v3(dv_to_world(ax, p_w, loc_cp))
+            let wn2 = dv_to_v3(dv_norm_or(dv_to_world(ax, dv(0.0, 0.0, 0.0), loc_n), dv(0.0, 1.0, 0.0)))
+            (true, false, wp2, wn2, std.f64.sqrt(loc_d2).to_f32(), s.surface)
+        },
+        .Compound { compound } => {
+            if !w.is_compound_valid(compound) { return }
+            let parts = w.compounds[compound.id.to_u64()].compound.parts
+            let ax = dquat_axes(s.rot)
+            let p_w = dv_from_v3(s.pos)
+            let any_in = false
+            let bin_p = s.pos; let bin_n = math.Vec3.Y; let bin_d = 1e30f32; let bin_sf = s.surface
+            let any_out = false
+            let bout_p = s.pos; let bout_n = math.Vec3.Y; let bout_d = 1e30f32; let bout_sf = s.surface
+            for pi in 0..parts.len() {
+                let pt = parts[pi]
+                let wp2 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
+                let wr2 = s.rot.mul(pt.local_rot).normalize_or_identity()
+                let (ins, p2, n2, d2) = point_project_subshape(w, point, pt.shape, wp2, wr2)
+                let sf2 = resolve_part_surface(pt.surface, s.surface)
+                if ins {
+                    if !any_in || d2 < bin_d {
+                        any_in = true; bin_p = p2; bin_n = n2; bin_d = d2; bin_sf = sf2
+                    }
+                } else if !any_out || d2 < bout_d {
+                    any_out = true; bout_p = p2; bout_n = n2; bout_d = d2; bout_sf = sf2
+                }
+            }
+            if any_in { (true, true, bin_p, bin_n, bin_d, bin_sf) }
+            else if any_out { (true, false, bout_p, bout_n, bout_d, bout_sf) }
+            else { return }
+        },
+    }
+    if !valid { return }
+    let d2_cur = dist.to_f64() * dist.to_f64()
+    if !best.hit || d2_cur < best_d2 || (d2_cur == best_d2 && si < best.collider.id.to_u64()) {
+        best_d2 = d2_cur
+        best = PointProject3D { hit: true, inside, point: wp, normal: wn, distance: dist, collider: cid, surface: surf, contents: s.filter.contents }
+    }
+}
+
+pub fn CollisionWorld3D.point_project(w: view CollisionWorld3D, point: math.Vec3, qf: QueryFilter3D) -> PointProject3D {
+    if !point.is_finite() { return PointProject3D.MISS }
+    let p64 = dv_from_v3(point)
+    let best = PointProject3D.MISS
+    let best_d2 = 1e308
+
+    if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
+        let stack: [u32; 64] = [0u32; 64]
+        let sp = 1u64
+        let n_len = w.static_bvh_nodes.len()
+        let s_len = w.static_slot_ids.len()
+        while sp > 0u64 && sp <= COL3D_BVH_STACK_CAP {
+            sp = sp - 1u64
+            let ni = stack[sp].to_u64()
+            if ni >= n_len { continue }
+            let node = w.static_bvh_nodes[ni]
+            if best.hit && col3d_aabb_dist_sq_f64(p64, node.min, node.max) > best_d2 { continue }
+            if node.count > 0u32 {
+                let st = node.first_or_right.to_u64()
+                for k in 0..node.count.to_u64() {
+                    let sidx = st + k
+                    if sidx >= s_len { break }
+                    let si = w.static_slot_ids[sidx].to_u64()
+                    if si < w.slots.len() {
+                        point_project_slot(w, point, p64, si, qf, mut best, mut best_d2)
+                    }
+                }
+            } else {
+                let left = ni + 1u64
+                let right = node.first_or_right.to_u64()
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    let dl = col3d_aabb_dist_sq_f64(p64, w.static_bvh_nodes[left].min, w.static_bvh_nodes[left].max)
+                    let dr = col3d_aabb_dist_sq_f64(p64, w.static_bvh_nodes[right].min, w.static_bvh_nodes[right].max)
+                    if dl <= dr { stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64 }
+                    else { stack[sp] = left.to_u32(); stack[sp + 1u64] = right.to_u32(); sp = sp + 2u64 }
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
+            }
         }
-        if !best.hit || dist < best.distance {
-            best = PointProject3D { hit: true, inside, point: wp, normal: wn, distance: dist, collider: cid, surface: surf, contents: s.filter.contents }
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion == .Static {
+                point_project_slot(w, point, p64, i, qf, mut best, mut best_d2)
+            }
+        }
+    }
+
+    if !w.dyn_dirty {
+        for i in 0..w.dyn_count {
+            if i >= w.dyn_entries.len() { break }
+            let si = w.dyn_entries[i].slot.to_u64()
+            if si < w.slots.len() {
+                point_project_slot(w, point, p64, si, qf, mut best, mut best_d2)
+            }
+        }
+    } else {
+        for i in 0..w.slots.len() {
+            if w.slots[i].motion != .Static {
+                point_project_slot(w, point, p64, i, qf, mut best, mut best_d2)
+            }
         }
     }
     best
@@ -2540,28 +3579,46 @@ pub fn CollisionWorld3D.overlap_aabb_into(
             } else {
                 let left = ni + 1u64
                 let right = node.first_or_right.to_u64()
-                if right < n_len && sp < 64u64 { stack[sp] = right.to_u32(); sp = sp + 1u64 }
-                if left < n_len && sp < 64u64 { stack[sp] = left.to_u32(); sp = sp + 1u64 }
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
             }
         }
-        for i in 0..w.dyn_count {
-            if i >= w.dyn_entries.len() || count >= out.len() { break }
-            let si = w.dyn_entries[i].slot.to_u64()
-            if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
-            let s = w.slots[si]
-            if s.aabb_max.x >= q_min.x && s.aabb_min.x <= q_max.x && s.aabb_max.y >= q_min.y && s.aabb_min.y <= q_max.y && s.aabb_max.z >= q_min.z && s.aabb_min.z <= q_max.z {
-                out[count] = Collider3DId { id: si.to_u32(), gen: s.gen }
-                count = count + 1u64
-            }
-        }
-    } else {
+    } else if w.static_dirty {
         for i in 0..w.slots.len() {
             if count >= out.len() { break }
-            if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            if w.slots[i].motion != .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
             let s = w.slots[i]
             if s.aabb_max.x >= q_min.x && s.aabb_min.x <= q_max.x && s.aabb_max.y >= q_min.y && s.aabb_min.y <= q_max.y && s.aabb_max.z >= q_min.z && s.aabb_min.z <= q_max.z {
                 out[count] = Collider3DId { id: i.to_u32(), gen: s.gen }
                 count = count + 1u64
+            }
+        }
+    }
+
+    if count < out.len() {
+        if !w.dyn_dirty {
+            for i in 0..w.dyn_count {
+                if i >= w.dyn_entries.len() || count >= out.len() { break }
+                let si = w.dyn_entries[i].slot.to_u64()
+                if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+                let s = w.slots[si]
+                if s.aabb_max.x >= q_min.x && s.aabb_min.x <= q_max.x && s.aabb_max.y >= q_min.y && s.aabb_min.y <= q_max.y && s.aabb_max.z >= q_min.z && s.aabb_min.z <= q_max.z {
+                    out[count] = Collider3DId { id: si.to_u32(), gen: s.gen }
+                    count = count + 1u64
+                }
+            }
+        } else {
+            for i in 0..w.slots.len() {
+                if count >= out.len() { break }
+                if w.slots[i].motion == .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+                let s = w.slots[i]
+                if s.aabb_max.x >= q_min.x && s.aabb_min.x <= q_max.x && s.aabb_max.y >= q_min.y && s.aabb_min.y <= q_max.y && s.aabb_max.z >= q_min.z && s.aabb_min.z <= q_max.z {
+                    out[count] = Collider3DId { id: i.to_u32(), gen: s.gen }
+                    count = count + 1u64
+                }
             }
         }
     }
@@ -2576,25 +3633,158 @@ pub fn CollisionWorld3D.overlap_shape_into(
     qf: QueryFilter3D,
     mut out: [Collider3DId],
 ) -> u64 {
-    if out.len() == 0u64 || !pos.is_finite() || !rot.is_finite() { return 0u64 }
-    let (mn, mx) = subshape_world_aabb(w, shape, pos, rot)
+    if out.len() == 0u64 || !pos.is_finite() || !rot.is_finite() || !validate_subshape3d(w, shape) { return 0u64 }
+    let nrot = rot.normalize_or_identity()
+    let (mn, mx) = subshape_world_aabb(w, shape, pos, nrot)
+    if !mn.is_finite() || !mx.is_finite() { return 0u64 }
     let count = 0u64
-    for i in 0..w.slots.len() {
-        if count >= out.len() { break }
-        if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
-        let s = w.slots[i]
-        if s.aabb_max.x < mn.x || s.aabb_min.x > mx.x || s.aabb_max.y < mn.y || s.aabb_min.y > mx.y || s.aabb_max.z < mn.z || s.aabb_min.z > mx.z {
-            continue
+
+    if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
+        let stack: [u32; 64] = [0u32; 64]
+        let sp = 1u64
+        let n_len = w.static_bvh_nodes.len()
+        let s_len = w.static_slot_ids.len()
+        while sp > 0u64 && sp <= COL3D_BVH_STACK_CAP && count < out.len() {
+            sp = sp - 1u64
+            let ni = stack[sp].to_u64()
+            if ni >= n_len { continue }
+            let node = w.static_bvh_nodes[ni]
+            if node.max.x < mn.x || node.min.x > mx.x || node.max.y < mn.y || node.min.y > mx.y || node.max.z < mn.z || node.min.z > mx.z {
+                continue
+            }
+            if node.count > 0u32 {
+                let st = node.first_or_right.to_u64()
+                for k in 0..node.count.to_u64() {
+                    let sidx = st + k
+                    if sidx >= s_len || count >= out.len() { break }
+                    let si = w.static_slot_ids[sidx].to_u64()
+                    if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+                    let s = w.slots[si]
+                    if s.aabb_max.x < mn.x || s.aabb_min.x > mx.x || s.aabb_max.y < mn.y || s.aabb_min.y > mx.y || s.aabb_max.z < mn.z || s.aabb_min.z > mx.z {
+                        continue
+                    }
+                    if subshape_vs_collider(w, shape, pos, nrot, s).0.hit {
+                        out[count] = Collider3DId { id: si.to_u32(), gen: s.gen }
+                        count = count + 1u64
+                    }
+                }
+            } else {
+                let left = ni + 1u64
+                let right = node.first_or_right.to_u64()
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
+            }
         }
-        if subshape_vs_collider(w, shape, pos, rot, s).0.hit {
-            out[count] = Collider3DId { id: i.to_u32(), gen: s.gen }
-            count = count + 1u64
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if count >= out.len() { break }
+            if w.slots[i].motion != .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+            let s = w.slots[i]
+            if s.aabb_max.x < mn.x || s.aabb_min.x > mx.x || s.aabb_max.y < mn.y || s.aabb_min.y > mx.y || s.aabb_max.z < mn.z || s.aabb_min.z > mx.z {
+                continue
+            }
+            if subshape_vs_collider(w, shape, pos, nrot, s).0.hit {
+                out[count] = Collider3DId { id: i.to_u32(), gen: s.gen }
+                count = count + 1u64
+            }
+        }
+    }
+
+    if count < out.len() {
+        if !w.dyn_dirty {
+            for i in 0..w.dyn_count {
+                if i >= w.dyn_entries.len() || count >= out.len() { break }
+                let si = w.dyn_entries[i].slot.to_u64()
+                if si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { continue }
+                let s = w.slots[si]
+                if s.aabb_max.x < mn.x || s.aabb_min.x > mx.x || s.aabb_max.y < mn.y || s.aabb_min.y > mx.y || s.aabb_max.z < mn.z || s.aabb_min.z > mx.z {
+                    continue
+                }
+                if subshape_vs_collider(w, shape, pos, nrot, s).0.hit {
+                    out[count] = Collider3DId { id: si.to_u32(), gen: s.gen }
+                    count = count + 1u64
+                }
+            }
+        } else {
+            for i in 0..w.slots.len() {
+                if count >= out.len() { break }
+                if w.slots[i].motion == .Static || !slot_matches_qfilter(w.slots[i], i, qf) { continue }
+                let s = w.slots[i]
+                if s.aabb_max.x < mn.x || s.aabb_min.x > mx.x || s.aabb_max.y < mn.y || s.aabb_min.y > mx.y || s.aabb_max.z < mn.z || s.aabb_min.z > mx.z {
+                    continue
+                }
+                if subshape_vs_collider(w, shape, pos, nrot, s).0.hit {
+                    out[count] = Collider3DId { id: i.to_u32(), gen: s.gen }
+                    count = count + 1u64
+                }
+            }
         }
     }
     count
 }
 
+priv fn collect_mover_plane_slot(
+    w: view CollisionWorld3D,
+    cap: SubShape3D,
+    pos: math.Vec3,
+    delta: math.Vec3,
+    d64: P3DVec,
+    len: f64,
+    smn: math.Vec3,
+    smx: math.Vec3,
+    si: u64,
+    qf: QueryFilter3D,
+    mut out_planes: [MoverPlane3D],
+    mut count: u64,
+) {
+    if count >= out_planes.len() || si >= w.slots.len() || !slot_matches_qfilter(w.slots[si], si, qf) { return }
+    let s = w.slots[si]
+    if s.aabb_max.x < smn.x || s.aabb_min.x > smx.x || s.aabb_max.y < smn.y || s.aabb_min.y > smx.y || s.aabb_max.z < smn.z || s.aabb_min.z > smx.z {
+        return
+    }
+    let cid = Collider3DId { id: si.to_u32(), gen: s.gen }
+    let (mn0, mx0) = subshape_world_aabb(w, cap, pos, math.Quat.IDENTITY)
+    let c0 = dv(mn0.x.to_f64() * 0.5 + mx0.x.to_f64() * 0.5, mn0.y.to_f64() * 0.5 + mx0.y.to_f64() * 0.5, mn0.z.to_f64() * 0.5 + mx0.z.to_f64() * 0.5)
+    let he = dv((mx0.x.to_f64() - mn0.x.to_f64()) * 0.5, (mx0.y.to_f64() - mn0.y.to_f64()) * 0.5, (mx0.z.to_f64() - mn0.z.to_f64()) * 0.5)
+    let (sh, ste, stx) = col_ray_aabb_slab_f64(c0, d64, dv_sub(dv_from_v3(s.aabb_min), he), dv_add(dv_from_v3(s.aabb_max), he), 1.0)
+    if sh {
+        let tr = sweep_subshape_vs_slot(w, cap, pos, math.Quat.IDENTITY, delta, d64, len, si, ste, stx)
+        if tr.hit {
+            let n = tr.normal.normalize_or_zero()
+            if n.is_finite() && n.length_sq() > 0.5f32 {
+                let off = if tr.start_solid {
+                    let (c0h, _, _) = subshape_vs_collider(w, cap, pos, math.Quat.IDENTITY, s)
+                    if c0h.hit && std.f32.is_finite(c0h.penetration) { std.f32.max(0.0f32, c0h.penetration) } else { 0.0f32 }
+                } else {
+                    // Signed clearance remaining along normal after moving full delta.
+                    std.f32.max(0.0f32, -(delta.scale(1.0f32 - tr.fraction).dot(n)))
+                }
+                out_planes[count] = MoverPlane3D { normal: n, offset: off, collider: cid, surface: tr.surface }
+                count = count + 1u64
+                return
+            }
+        }
+    }
+    let (c, surf, _tri) = subshape_vs_collider(w, cap, pos.add(delta), math.Quat.IDENTITY, s)
+    if c.hit {
+        let n = c.normal.neg().normalize_or_zero()
+        if n.is_finite() && n.length_sq() > 0.5f32 {
+            out_planes[count] = MoverPlane3D {
+                normal: n,
+                offset: if std.f32.is_finite(c.penetration) { std.f32.max(0.0f32, c.penetration) } else { 0.0f32 },
+                collider: cid,
+                surface: surf,
+            }
+            count = count + 1u64
+        }
+    }
+}
+
 /// Box2D v3 / Jolt style mover plane collector for upright capsule kinematic controllers.
+/// Sweeps along `pos -> pos + delta` using static BVH + dynamic entries so thin walls cannot tunnel.
 pub fn CollisionWorld3D.collide_mover_into(
     w: view CollisionWorld3D,
     radius: f32,
@@ -2604,58 +3794,153 @@ pub fn CollisionWorld3D.collide_mover_into(
     qf: QueryFilter3D,
     mut out_planes: [MoverPlane3D],
 ) -> u64 {
-    if out_planes.len() == 0u64 || !pos.is_finite() || !delta.is_finite() || !std.f32.is_finite(radius) || radius <= 0.0f32 {
+    if out_planes.len() == 0u64
+        || !pos.is_finite()
+        || !delta.is_finite()
+        || !pos.add(delta).is_finite()
+        || !std.f32.is_finite(radius)
+        || radius <= 0.0f32
+        || !std.f32.is_finite(half_height)
+        || half_height < 0.0f32
+    {
         return 0u64
     }
-    let cap: SubShape3D = .Capsule { radius, half_height: std.f32.max(0.0f32, half_height) }
+    let cap: SubShape3D = .Capsule { radius, half_height }
+    let d64 = dv_from_v3(delta)
+    let len = std.f64.sqrt(dv_len_sq(d64))
+    if !std.f64.is_finite(len) { return 0u64 }
     let (mn0, mx0) = subshape_world_aabb(w, cap, pos, math.Quat.IDENTITY)
     let (mn1, mx1) = subshape_world_aabb(w, cap, pos.add(delta), math.Quat.IDENTITY)
     let pad = 0.05f32
     let smn = math.Vec3.new(std.f32.min(mn0.x, mn1.x) - pad, std.f32.min(mn0.y, mn1.y) - pad, std.f32.min(mn0.z, mn1.z) - pad)
     let smx = math.Vec3.new(std.f32.max(mx0.x, mx1.x) + pad, std.f32.max(mx0.y, mx1.y) + pad, std.f32.max(mx0.z, mx1.z) + pad)
     let count = 0u64
-    for i in 0..w.slots.len() {
-        if count >= out_planes.len() { break }
-        if !slot_matches_qfilter(w.slots[i], i, qf) { continue }
-        let s = w.slots[i]
-        if s.aabb_max.x < smn.x || s.aabb_min.x > smx.x || s.aabb_max.y < smn.y || s.aabb_min.y > smx.y || s.aabb_max.z < smn.z || s.aabb_min.z > smx.z {
-            continue
-        }
-        let (c, surf) = subshape_vs_collider(w, cap, pos.add(delta), math.Quat.IDENTITY, s)
-        if c.hit {
-            let n = c.normal.neg().normalize_or_zero()
-            if n.length_sq() > 0.5f32 {
-                out_planes[count] = MoverPlane3D {
-                    normal: n,
-                    offset: c.penetration,
-                    collider: Collider3DId { id: i.to_u32(), gen: s.gen },
-                    surface: surf,
+
+    if !w.static_dirty && w.static_bvh_nodes.len() > 0u64 {
+        let stack: [u32; 64] = [0u32; 64]
+        let sp = 1u64
+        let n_len = w.static_bvh_nodes.len()
+        let s_len = w.static_slot_ids.len()
+        while sp > 0u64 && sp <= COL3D_BVH_STACK_CAP && count < out_planes.len() {
+            sp = sp - 1u64
+            let ni = stack[sp].to_u64()
+            if ni >= n_len { continue }
+            let node = w.static_bvh_nodes[ni]
+            if node.max.x < smn.x || node.min.x > smx.x || node.max.y < smn.y || node.min.y > smx.y || node.max.z < smn.z || node.min.z > smx.z {
+                continue
+            }
+            if node.count > 0u32 {
+                let st = node.first_or_right.to_u64()
+                for k in 0..node.count.to_u64() {
+                    let sidx = st + k
+                    if sidx >= s_len || count >= out_planes.len() { break }
+                    collect_mover_plane_slot(w, cap, pos, delta, d64, len, smn, smx, w.static_slot_ids[sidx].to_u64(), qf, mut out_planes, mut count)
                 }
-                count = count + 1u64
+            } else {
+                let left = ni + 1u64
+                let right = node.first_or_right.to_u64()
+                if right > ni && right < n_len && sp + 2u64 <= 64u64 {
+                    stack[sp] = right.to_u32(); stack[sp + 1u64] = left.to_u32(); sp = sp + 2u64
+                } else if left < n_len && sp < 64u64 {
+                    stack[sp] = left.to_u32(); sp = sp + 1u64
+                }
+            }
+        }
+    } else if w.static_dirty {
+        for i in 0..w.slots.len() {
+            if count >= out_planes.len() { break }
+            if w.slots[i].motion == .Static {
+                collect_mover_plane_slot(w, cap, pos, delta, d64, len, smn, smx, i, qf, mut out_planes, mut count)
+            }
+        }
+    }
+
+    if count < out_planes.len() {
+        if !w.dyn_dirty {
+            for i in 0..w.dyn_count {
+                if i >= w.dyn_entries.len() || count >= out_planes.len() { break }
+                collect_mover_plane_slot(w, cap, pos, delta, d64, len, smn, smx, w.dyn_entries[i].slot.to_u64(), qf, mut out_planes, mut count)
+            }
+        } else {
+            for i in 0..w.slots.len() {
+                if count >= out_planes.len() { break }
+                if w.slots[i].motion != .Static {
+                    collect_mover_plane_slot(w, cap, pos, delta, d64, len, smn, smx, i, qf, mut out_planes, mut count)
+                }
             }
         }
     }
     count
 }
 
-/// Projects a desired movement vector against collected blocking planes (`solve_planes`).
+/// Projects a desired movement vector against collected blocking planes (`solve_planes`)
+/// with push-out offsets, finiteness/degeneracy guards, 2-plane crease, and 3-plane pinch handling.
 pub fn solve_mover_planes(target_delta: math.Vec3, planes: [MoverPlane3D], plane_count: u64) -> math.Vec3 {
+    if !target_delta.is_finite() { return math.Vec3.ZERO }
     let lim = if plane_count < planes.len() { plane_count } else { planes.len() }
+    let valid_n: [math.Vec3; 16] = [math.Vec3.ZERO; 16]
+    let vn_count = 0u64
     let d = target_delta
-    for _it in 0..4u64 {
-        for pi in 0..lim {
-            let pl = planes[pi]
-            let vn = d.dot(pl.normal)
-            if vn < 0.0f32 {
-                d = d.sub(pl.normal.scale(vn))
+    for pi in 0..lim {
+        let pl = planes[pi]
+        if !pl.normal.is_finite() { continue }
+        let lsq = pl.normal.length_sq()
+        if !std.f32.is_finite(lsq) || lsq <= 1e-8f32 { continue }
+        let n = pl.normal.scale(1.0f32 / std.f32.sqrt(lsq))
+        if std.f32.is_finite(pl.offset) && pl.offset > 0.0f32 {
+            let vn = d.dot(n)
+            if vn < pl.offset {
+                d = d.add(n.scale(pl.offset - vn))
+            }
+        }
+        if vn_count < 16u64 {
+            valid_n[vn_count] = n
+            vn_count = vn_count + 1u64
+        }
+    }
+    if vn_count == 0u64 { return d }
+    let orig = target_delta
+    let out = d
+    for i in 0..vn_count {
+        let ni = valid_n[i]
+        let vn = out.dot(ni)
+        if vn < 0.0f32 {
+            out = out.sub(ni.scale(vn))
+            let violates = false
+            let vj = 0u64
+            for j in 0..vn_count {
+                if j != i && out.dot(valid_n[j]) < -1e-4f32 {
+                    violates = true; vj = j; break
+                }
+            }
+            if violates {
+                let crease = ni.cross(valid_n[vj])
+                let cl2 = crease.length_sq()
+                if cl2 > 1e-8f32 {
+                    let cd = crease.scale(1.0f32 / std.f32.sqrt(cl2))
+                    out = cd.scale(orig.dot(cd))
+                } else {
+                    out = math.Vec3.ZERO
+                }
+                for k in 0..vn_count {
+                    if k != i && k != vj && out.dot(valid_n[k]) < -1e-4f32 {
+                        return math.Vec3.ZERO
+                    }
+                }
             }
         }
     }
-    d
+    if out.is_finite() { out } else { math.Vec3.ZERO }
 }
 
-/// Source `CGameMovement` sweep-and-slide capsule mover over unified `CollisionWorld3D`
-/// (handles slopes, stair step-up, ground surface query, and `point_contents`).
+priv fn clip_vel_by_normal(v: math.Vec3, n: math.Vec3) -> math.Vec3 {
+    let vn = v.dot(n)
+    if vn < 0.0f32 { v.sub(n.scale(vn)) } else { v }
+}
+
+/// Source `CGameMovement` / Quake3 `PM_SlideMove` sweep-and-slide capsule mover over unified
+/// `CollisionWorld3D` (handles slopes, verified stair step-up, multi-plane creases/pinches,
+/// exact `start_solid` depenetration, ground surface query, and `point_contents`).
 pub fn CollisionWorld3D.move_and_slide_capsule(
     w: view CollisionWorld3D,
     pos: math.Vec3,
@@ -2667,15 +3952,25 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
     step_height: f32,
     qf: QueryFilter3D,
 ) -> MoverResult3D {
-    if !pos.is_finite() || !vel.is_finite() || !std.f32.is_finite(dt) || dt <= 0.0f32 || !std.f32.is_finite(radius) || radius <= 0.0f32 {
+    if !pos.is_finite()
+        || !vel.is_finite()
+        || !std.f32.is_finite(dt)
+        || dt <= 0.0f32
+        || !std.f32.is_finite(radius)
+        || radius <= 0.0f32
+        || !std.f32.is_finite(half_height)
+        || half_height < 0.0f32
+        || !std.f32.is_finite(max_slope_deg)
+        || !std.f32.is_finite(step_height)
+        || step_height < 0.0f32
+    {
         return MoverResult3D {
             position: pos, velocity: vel, grounded: false, ground_normal: math.Vec3.Y,
             ground_collider: Collider3DId.NONE, ground_body: Body3DId.NONE, ground_surface: SurfacePropId.DEFAULT,
             contents: CONTENTS_EMPTY, hit_count: 0u32,
         }
     }
-    let hh = std.f32.max(0.0f32, half_height)
-    let cap: SubShape3D = .Capsule { radius, half_height: hh }
+    let cap: SubShape3D = .Capsule { radius, half_height }
     let min_slope_cos = std.f32.cos(std.f32.clamp(max_slope_deg, 1.0f32, 89.0f32) * 0.017453292f32)
     let cur_pos = pos
     let cur_vel = vel
@@ -2686,6 +3981,8 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
     let ground_id = Collider3DId.NONE
     let ground_body = Body3DId.NONE
     let ground_surf = SurfacePropId.DEFAULT
+    let planes: [math.Vec3; 5] = [math.Vec3.ZERO; 5]
+    let plane_count = 0u64
 
     for _iter in 0..4u64 {
         if rem_delta.length_sq() <= 1e-10f32 { break }
@@ -2696,55 +3993,145 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
         }
         hit_count = hit_count + 1u32
         let moved = false
-        // Try Source-style stair step-up when hitting a steep wall with step_height > 0.
-        if step_height > 1e-3f32 && tr.normal.y < min_slope_cos && !tr.start_solid {
+        let h_len_sq = rem_delta.x * rem_delta.x + rem_delta.z * rem_delta.z
+        // Strictly gated Source-style stair step-up: walls only (not ceilings), moving horizontally, not jumping up.
+        if step_height > 1e-3f32
+            && !tr.start_solid
+            && tr.normal.y > -0.1f32
+            && tr.normal.y < min_slope_cos
+            && cur_vel.y <= 0.5f32
+            && h_len_sq > 1e-8f32
+        {
             let up_tr = w.trace_hull(cap, cur_pos, math.Quat.IDENTITY, math.Vec3.new(0.0f32, step_height, 0.0f32), qf)
-            let high_p = if up_tr.hit { up_tr.end_pos } else { cur_pos.add(math.Vec3.new(0.0f32, step_height, 0.0f32)) }
-            let fwd_tr = w.trace_hull(cap, high_p, math.Quat.IDENTITY, rem_delta, qf)
-            if fwd_tr.fraction > tr.fraction + 0.01f32 {
-                let drop = math.Vec3.new(0.0f32, -(high_p.y - cur_pos.y + 0.02f32), 0.0f32)
-                let dn_tr = w.trace_hull(cap, fwd_tr.end_pos, math.Quat.IDENTITY, drop, qf)
-                if dn_tr.hit && dn_tr.normal.y >= min_slope_cos {
-                    cur_pos = dn_tr.end_pos.add(dn_tr.normal.scale(0.002f32))
-                    rem_delta = rem_delta.scale(1.0f32 - fwd_tr.fraction)
-                    grounded = true
-                    ground_n = dn_tr.normal
-                    ground_id = dn_tr.collider
-                    ground_body = dn_tr.body
-                    ground_surf = dn_tr.surface
-                    moved = true
-                } else if dn_tr.hit && dn_tr.normal.y > 0.15f32 && dn_tr.end_pos.y > cur_pos.y + 0.005f32 {
-                    // Allow rounded capsule bottom to ride smoothly over a sharp 90-degree stair lip.
-                    cur_pos = dn_tr.end_pos.add(dn_tr.normal.scale(0.002f32))
-                    rem_delta = rem_delta.scale(1.0f32 - fwd_tr.fraction)
-                    moved = true
+            if !up_tr.start_solid {
+                let high_p = if up_tr.hit { up_tr.end_pos.add(up_tr.normal.scale(0.002f32)) } else { cur_pos.add(math.Vec3.new(0.0f32, step_height, 0.0f32)) }
+                if high_p.y > cur_pos.y + 0.002f32 {
+                    let h_delta = math.Vec3.new(rem_delta.x, 0.0f32, rem_delta.z)
+                    let fwd_tr = w.trace_hull(cap, high_p, math.Quat.IDENTITY, h_delta, qf)
+                    if !fwd_tr.start_solid && fwd_tr.fraction > tr.fraction + 0.01f32 {
+                        let drop = math.Vec3.new(0.0f32, -(high_p.y - cur_pos.y + 0.02f32), 0.0f32)
+                        let dn_tr = w.trace_hull(cap, fwd_tr.end_pos, math.Quat.IDENTITY, drop, qf)
+                        if dn_tr.hit && !dn_tr.start_solid && dn_tr.normal.y >= min_slope_cos {
+                            cur_pos = dn_tr.end_pos.add(dn_tr.normal.scale(0.002f32))
+                            rem_delta = rem_delta.scale(1.0f32 - fwd_tr.fraction)
+                            grounded = true
+                            ground_n = dn_tr.normal
+                            ground_id = dn_tr.collider
+                            ground_body = dn_tr.body
+                            ground_surf = dn_tr.surface
+                            plane_count = 0u64
+                            moved = true
+                        } else if dn_tr.hit && !dn_tr.start_solid && dn_tr.normal.y > 0.15f32 && dn_tr.end_pos.y > cur_pos.y + 0.005f32 {
+                            // Verify a real walkable tread lies just inside the step lip so steep cliffs cannot be climbed.
+                            let inv_hl = 1.0f32 / std.f32.sqrt(h_len_sq)
+                            let hx = rem_delta.x * inv_hl
+                            let hz = rem_delta.z * inv_hl
+                            let tread_origin = math.Vec3.new(
+                                dn_tr.point.x + hx * 0.04f32,
+                                dn_tr.point.y + 0.05f32,
+                                dn_tr.point.z + hz * 0.04f32,
+                            )
+                            let tread_ray = w.trace_ray(tread_origin, math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 0.15f32, qf)
+                            if tread_ray.hit && !tread_ray.start_solid && tread_ray.normal.y >= min_slope_cos {
+                                cur_pos = dn_tr.end_pos.add(dn_tr.normal.scale(0.002f32))
+                                rem_delta = rem_delta.scale(1.0f32 - fwd_tr.fraction)
+                                moved = true
+                            }
+                        }
+                    }
                 }
             }
         }
         if moved { continue }
+
+        let push_n = tr.normal.normalize_or_zero()
+        if push_n.length_sq() <= 0.25f32 { break }
         if tr.start_solid {
-            cur_pos = cur_pos.add(tr.normal.scale(0.01f32))
+            let push_dist = 0.005f32
+            if w.is_alive(tr.collider) {
+                let (dep_c, _, _) = subshape_vs_collider(w, cap, cur_pos, math.Quat.IDENTITY, w.slots[tr.collider.id.to_u64()])
+                if dep_c.hit && std.f32.is_finite(dep_c.penetration) && dep_c.penetration > 0.0f32 {
+                    push_dist = std.f32.min(dep_c.penetration + 0.001f32, radius * 0.5f32)
+                }
+            }
+            cur_pos = cur_pos.add(push_n.scale(push_dist))
         } else {
-            cur_pos = tr.end_pos.add(tr.normal.scale(0.002f32))
+            cur_pos = tr.end_pos.add(push_n.scale(0.002f32))
             rem_delta = rem_delta.scale(1.0f32 - tr.fraction)
         }
-        let vn = cur_vel.dot(tr.normal)
-        if vn < 0.0f32 { cur_vel = cur_vel.sub(tr.normal.scale(vn)) }
-        let dn = rem_delta.dot(tr.normal)
-        if dn < 0.0f32 { rem_delta = rem_delta.sub(tr.normal.scale(dn)) }
-        if tr.normal.y >= min_slope_cos {
+
+        // Prevent upward launching when pushing into an unwalkable steep slope while descending/level.
+        let clip_n = push_n
+        if push_n.y > 0.0f32 && push_n.y < min_slope_cos && cur_vel.y <= 0.0f32 {
+            let hn = math.Vec3.new(push_n.x, 0.0f32, push_n.z).normalize_or_zero()
+            if hn.length_sq() > 0.25f32 && rem_delta.dot(push_n) < 0.0f32 {
+                clip_n = hn
+            }
+        }
+        if plane_count < 5u64 {
+            let dup_p = for pi in 0..plane_count {
+                if planes[pi].dot(clip_n) > 0.999f32 { break true }
+            } else { false }
+            if !dup_p {
+                planes[plane_count] = clip_n
+                plane_count = plane_count + 1u64
+            }
+        }
+
+        // Multi-plane crease/pinch clipping (Source / Quake3 PM_SlideMove).
+        let orig_vel = cur_vel
+        let orig_del = rem_delta
+        let new_vel = clip_vel_by_normal(cur_vel, clip_n)
+        let new_del = clip_vel_by_normal(rem_delta, clip_n)
+        if plane_count >= 2u64 {
+            let resolved = false
+            for i in 0..plane_count {
+                if new_del.dot(planes[i]) < -1e-4f32 || new_vel.dot(planes[i]) < -1e-4f32 {
+                    for j in 0..plane_count {
+                        if i == j { continue }
+                        let crease = planes[i].cross(planes[j])
+                        let cl2 = crease.length_sq()
+                        if cl2 > 1e-6f32 {
+                            let cd = crease.scale(1.0f32 / std.f32.sqrt(cl2))
+                            let cand_v = cd.scale(orig_vel.dot(cd))
+                            let cand_d = cd.scale(orig_del.dot(cd))
+                            let ok = for k in 0..plane_count {
+                                if k != i && k != j && (cand_d.dot(planes[k]) < -1e-4f32 || cand_v.dot(planes[k]) < -1e-4f32) {
+                                    break false
+                                }
+                            } else { true }
+                            if ok {
+                                new_vel = cand_v
+                                new_del = cand_d
+                                resolved = true
+                                break
+                            }
+                        }
+                    }
+                    if !resolved {
+                        new_vel = math.Vec3.ZERO
+                        new_del = math.Vec3.ZERO
+                    }
+                    break
+                }
+            }
+        }
+        cur_vel = new_vel
+        rem_delta = new_del
+
+        if push_n.y >= min_slope_cos {
             grounded = true
-            ground_n = tr.normal
+            ground_n = push_n
             ground_id = tr.collider
             ground_body = tr.body
             ground_surf = tr.surface
         }
     }
 
-    // Ground probe just below feet for sticky standing detection.
-    if !grounded {
+    // Sticky ground probe only when not moving upward.
+    if !grounded && cur_vel.y <= 0.1f32 {
         let gp = w.trace_hull(cap, cur_pos, math.Quat.IDENTITY, math.Vec3.new(0.0f32, -0.06f32, 0.0f32), qf)
-        if gp.hit && gp.normal.y >= min_slope_cos {
+        if gp.hit && !gp.start_solid && gp.normal.y >= min_slope_cos {
             grounded = true
             ground_n = gp.normal
             ground_id = gp.collider
@@ -2770,6 +4157,82 @@ pub fn CollisionWorld3D.move_and_slide_capsule(
 // Debug Wireframe Drawing
 // ---------------------------------------------------------------------------
 
+priv fn draw_subshape_wires_3d(
+    w: view CollisionWorld3D,
+    shape: SubShape3D,
+    pos: math.Vec3,
+    rot: math.Quat,
+    col: Rgba,
+) needs { Draw3D } {
+    let ax = dquat_axes(rot)
+    let p_w = dv_from_v3(pos)
+    match shape {
+        .Sphere { radius } => draw_sphere_wires(pos, radius, 6u32, 10u32, col),
+        .Box { half_extents } => {
+            let hx = half_extents.x.to_f64(); let hy = half_extents.y.to_f64(); let hz = half_extents.z.to_f64()
+            let c: [math.Vec3; 8] = [
+                dv_to_v3(dv_to_world(ax, p_w, dv(-hx, -hy, -hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(hx, -hy, -hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(hx, hy, -hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(-hx, hy, -hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(-hx, -hy, hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(hx, -hy, hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(hx, hy, hz))),
+                dv_to_v3(dv_to_world(ax, p_w, dv(-hx, hy, hz))),
+            ]
+            draw_line_3d(c[0u64], c[1u64], col); draw_line_3d(c[1u64], c[2u64], col)
+            draw_line_3d(c[2u64], c[3u64], col); draw_line_3d(c[3u64], c[0u64], col)
+            draw_line_3d(c[4u64], c[5u64], col); draw_line_3d(c[5u64], c[6u64], col)
+            draw_line_3d(c[6u64], c[7u64], col); draw_line_3d(c[7u64], c[4u64], col)
+            draw_line_3d(c[0u64], c[4u64], col); draw_line_3d(c[1u64], c[5u64], col)
+            draw_line_3d(c[2u64], c[6u64], col); draw_line_3d(c[3u64], c[7u64], col)
+        },
+        .Capsule { radius, half_height } => {
+            let r = radius.to_f64(); let hh = half_height.to_f64()
+            let segs = 8u64
+            let tau = 6.283185307179586
+            for i in 0..segs {
+                let a0 = tau * i.to_f64() / segs.to_f64()
+                let a1 = tau * (i + 1u64).to_f64() / segs.to_f64()
+                let x0 = std.f64.cos(a0) * r; let z0 = std.f64.sin(a0) * r
+                let x1 = std.f64.cos(a1) * r; let z1 = std.f64.sin(a1) * r
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(x0, hh, z0))), dv_to_v3(dv_to_world(ax, p_w, dv(x1, hh, z1))), col)
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(x0, -hh, z0))), dv_to_v3(dv_to_world(ax, p_w, dv(x1, -hh, z1))), col)
+                if (i & 1u64) == 0u64 {
+                    draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(x0, -hh, z0))), dv_to_v3(dv_to_world(ax, p_w, dv(x0, hh, z0))), col)
+                }
+            }
+            for i in 0..4u64 {
+                let t0 = 3.141592653589793 * i.to_f64() / 4.0
+                let t1 = 3.141592653589793 * (i + 1u64).to_f64() / 4.0
+                let c0 = std.f64.cos(t0) * r; let s0 = std.f64.sin(t0) * r
+                let c1 = std.f64.cos(t1) * r; let s1 = std.f64.sin(t1) * r
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(c0, hh + s0, 0.0))), dv_to_v3(dv_to_world(ax, p_w, dv(c1, hh + s1, 0.0))), col)
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(0.0, hh + s0, c0))), dv_to_v3(dv_to_world(ax, p_w, dv(0.0, hh + s1, c1))), col)
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(c0, -hh - s0, 0.0))), dv_to_v3(dv_to_world(ax, p_w, dv(c1, -hh - s1, 0.0))), col)
+                draw_line_3d(dv_to_v3(dv_to_world(ax, p_w, dv(0.0, -hh - s0, c0))), dv_to_v3(dv_to_world(ax, p_w, dv(0.0, -hh - s1, c1))), col)
+            }
+        },
+        .ConvexHull { hull } => {
+            if !w.is_hull_valid(hull) { return }
+            let h = w.hulls[hull.id.to_u64()].hull
+            let tri_n = h.face_tris.len() / 3u64
+            let lim = if tri_n < 96u64 { tri_n } else { 96u64 }
+            let vn = h.vertices.len()
+            for ti in 0..lim {
+                let i0 = h.face_tris[ti * 3u64].to_u64()
+                let i1 = h.face_tris[ti * 3u64 + 1u64].to_u64()
+                let i2 = h.face_tris[ti * 3u64 + 2u64].to_u64()
+                if i0 >= vn || i1 >= vn || i2 >= vn { continue }
+                let v0 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(h.vertices[i0])))
+                let v1 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(h.vertices[i1])))
+                let v2 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(h.vertices[i2])))
+                draw_line_3d(v0, v1, col); draw_line_3d(v1, v2, col); draw_line_3d(v2, v0, col)
+            }
+        },
+    }
+}
+
 pub fn CollisionWorld3D.debug_draw(
     w: view CollisionWorld3D,
     solid_color: Rgba,
@@ -2778,7 +4241,7 @@ pub fn CollisionWorld3D.debug_draw(
 ) needs { Draw3D } {
     for i in 0..w.slots.len() {
         let s = w.slots[i]
-        if !s.alive { continue }
+        if !s.alive || s.filter.is_disabled() { continue }
         let col = if (s.filter.contents & CONTENTS_WATER) != 0u32 {
             water_color
         } else if s.filter.is_sensor() {
@@ -2786,11 +4249,77 @@ pub fn CollisionWorld3D.debug_draw(
         } else {
             solid_color
         }
-        let c = math.Vec3.new((s.aabb_min.x + s.aabb_max.x) * 0.5f32, (s.aabb_min.y + s.aabb_max.y) * 0.5f32, (s.aabb_min.z + s.aabb_max.z) * 0.5f32)
-        let sz = math.Vec3.new(s.aabb_max.x - s.aabb_min.x, s.aabb_max.y - s.aabb_min.y, s.aabb_max.z - s.aabb_min.z)
+        let ax = dquat_axes(s.rot)
+        let p_w = dv_from_v3(s.pos)
         match s.shape {
-            .Sphere { radius } => draw_sphere_wires(s.pos, radius, 6u32, 10u32, col),
-            _ => draw_cube_wires(c, sz.x, sz.y, sz.z, col),
+            .Sphere { radius } => draw_subshape_wires_3d(w, .Sphere { radius }, s.pos, s.rot, col),
+            .Box { half_extents } => draw_subshape_wires_3d(w, .Box { half_extents }, s.pos, s.rot, col),
+            .Capsule { radius, half_height } => draw_subshape_wires_3d(w, .Capsule { radius, half_height }, s.pos, s.rot, col),
+            .ConvexHull { hull } => draw_subshape_wires_3d(w, .ConvexHull { hull }, s.pos, s.rot, col),
+            .Compound { compound } => {
+                if !w.is_compound_valid(compound) { continue }
+                let parts = w.compounds[compound.id.to_u64()].compound.parts
+                for pi in 0..parts.len() {
+                    let pt = parts[pi]
+                    let wp = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(pt.local_pos)))
+                    let wr = s.rot.mul(pt.local_rot).normalize_or_identity()
+                    draw_subshape_wires_3d(w, pt.shape, wp, wr, col)
+                }
+            },
+            .TriMesh { mesh } => {
+                if !w.is_trimesh_valid(mesh) { continue }
+                let bvh = w.trimeshes[mesh.id.to_u64()].bvh
+                let tri_n = bvh.indices.len() / 3u64
+                let lim = if tri_n < 256u64 { tri_n } else { 256u64 }
+                let vn = bvh.positions.len()
+                for ti in 0..lim {
+                    let i0 = bvh.indices[ti * 3u64].to_u64()
+                    let i1 = bvh.indices[ti * 3u64 + 1u64].to_u64()
+                    let i2 = bvh.indices[ti * 3u64 + 2u64].to_u64()
+                    if i0 >= vn || i1 >= vn || i2 >= vn { continue }
+                    let v0 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(bvh.positions[i0])))
+                    let v1 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(bvh.positions[i1])))
+                    let v2 = dv_to_v3(dv_to_world(ax, p_w, dv_from_v3(bvh.positions[i2])))
+                    draw_line_3d(v0, v1, col); draw_line_3d(v1, v2, col); draw_line_3d(v2, v0, col)
+                }
+            },
+            .Heightfield { field } => {
+                if !w.is_heightfield_valid(field) { continue }
+                let tf = w.heightfields[field.id.to_u64()].field
+                let cols = tf.cols()
+                let rows = tf.rows()
+                let cs = tf.cell_size().to_f64()
+                let org = tf.origin()
+                if cols < 2u32 || rows < 2u32 { continue }
+                let max_dim = if cols > rows { cols } else { rows }
+                let stride = if max_dim > 16u32 { max_dim / 16u32 } else { 1u32 }
+                let rz = 0u32
+                while rz < rows {
+                    let z = org.z.to_f64() + rz.to_f64() * cs
+                    let cx = 0u32
+                    while cx + stride < cols {
+                        let nx = cx + stride
+                        let p0 = dv_to_v3(dv_to_world(ax, p_w, dv(org.x.to_f64() + cx.to_f64() * cs, tf.height_at_vertex(cx, rz).to_f64(), z)))
+                        let p1 = dv_to_v3(dv_to_world(ax, p_w, dv(org.x.to_f64() + nx.to_f64() * cs, tf.height_at_vertex(nx, rz).to_f64(), z)))
+                        draw_line_3d(p0, p1, col)
+                        cx = nx
+                    }
+                    rz = rz + stride
+                }
+                let cx = 0u32
+                while cx < cols {
+                    let x = org.x.to_f64() + cx.to_f64() * cs
+                    let rz2 = 0u32
+                    while rz2 + stride < rows {
+                        let nz = rz2 + stride
+                        let p0 = dv_to_v3(dv_to_world(ax, p_w, dv(x, tf.height_at_vertex(cx, rz2).to_f64(), org.z.to_f64() + rz2.to_f64() * cs)))
+                        let p1 = dv_to_v3(dv_to_world(ax, p_w, dv(x, tf.height_at_vertex(cx, nz).to_f64(), org.z.to_f64() + nz.to_f64() * cs)))
+                        draw_line_3d(p0, p1, col)
+                        rz2 = nz
+                    }
+                    cx = cx + stride
+                }
+            },
         }
     }
 }
@@ -2802,9 +4331,12 @@ pub fn CollisionWorld3D.debug_draw(
 /// Read/query service for immediate-mode Source-inspired 3D collision & tracing (`caps: []`).
 pub service Collision3D {
     fn trace_ray(origin: math.Vec3, dir: math.Vec3, max_dist: f32, filter: QueryFilter3D) -> TraceResult3D
+    fn trace_ray_all_into(origin: math.Vec3, dir: math.Vec3, max_dist: f32, filter: QueryFilter3D, mut out: [TraceResult3D]) -> u64
     fn trace_hull(shape: SubShape3D, start: math.Vec3, rot: math.Quat, delta: math.Vec3, filter: QueryFilter3D) -> TraceResult3D
     fn point_contents(point: math.Vec3) -> (u32, SurfacePropId, Collider3DId)
     fn point_project(point: math.Vec3, filter: QueryFilter3D) -> PointProject3D
+    fn overlap_aabb_into(q_min: math.Vec3, q_max: math.Vec3, filter: QueryFilter3D, mut out: [Collider3DId]) -> u64
+    fn overlap_shape_into(shape: SubShape3D, pos: math.Vec3, rot: math.Quat, filter: QueryFilter3D, mut out: [Collider3DId]) -> u64
     fn move_and_slide_capsule(
         pos: math.Vec3,
         vel: math.Vec3,
@@ -2816,6 +4348,10 @@ pub service Collision3D {
         filter: QueryFilter3D,
     ) -> MoverResult3D
     fn surface_prop(id: SurfacePropId) -> SurfaceProp
+    fn user_tag(id: Collider3DId) -> u64
+    fn position(id: Collider3DId) -> Option<math.Vec3>
+    fn rotation(id: Collider3DId) -> Option<math.Quat>
+    fn is_alive(id: Collider3DId) -> bool
     fn sync_broadphase()
 }
 
@@ -2824,6 +4360,19 @@ pub service fletch.Collision3D.Control {
     fn spawn(def: Collider3DDef) -> Collider3DId
     fn despawn(id: Collider3DId) -> bool
     fn set_transform(id: Collider3DId, pos: math.Vec3, rot: math.Quat) -> bool
+    fn set_filter(id: Collider3DId, filter: CollisionFilter) -> bool
+    fn set_surface(id: Collider3DId, surface: SurfacePropId) -> bool
+    fn register_hull(move hull: ConvexHull3D) -> ConvexHullId
+    fn unregister_hull(id: ConvexHullId) -> bool
+    fn register_trimesh(move bvh: Bvh3D) -> TriMesh3DId
+    fn unregister_trimesh(id: TriMesh3DId) -> bool
+    fn register_heightfield(move field: TerrainField) -> Heightfield3DId
+    fn unregister_heightfield(id: Heightfield3DId) -> bool
+    fn register_compound(move comp: CompoundShape3D) -> Compound3DId
+    fn unregister_compound(id: Compound3DId) -> bool
+    fn register_surface_prop(prop: SurfaceProp) -> SurfacePropId
+    fn try_register_surface_prop(prop: SurfaceProp) -> Option<SurfacePropId>
+    fn clear()
     fn sync_and_detect_events() -> u64
     fn sensor_event_count() -> u64
     fn sensor_event_at(idx: u64) -> Option<SensorEvent3D>
@@ -2846,6 +4395,37 @@ pub layer fletch.Collision3D.World(max_colliders: u64): Collision3D, fletch.Coll
     fn trace_ray(origin: math.Vec3, dir: math.Vec3, max_dist: f32, filter: QueryFilter3D) -> TraceResult3D {
         Shared.with_mutex(state) { w => w.trace_ray(origin, dir, max_dist, filter) }
     }
+    fn trace_ray_all_into(origin: math.Vec3, dir: math.Vec3, max_dist: f32, filter: QueryFilter3D, mut out: [TraceResult3D]) -> u64 {
+        let cap = out.len()
+        if cap == 0u64 { return 0u64 }
+        if cap <= 8u64 {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let tmp: [TraceResult3D; 8] = [
+                    TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS,
+                    TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS, TraceResult3D.MISS,
+                ]
+                let cnt = w.trace_ray_all_into(origin, dir, max_dist, filter, mut tmp)
+                (tmp, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied {
+                out[i] = buf[i].clone()
+            }
+            copied
+        } else {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let v: Vec<TraceResult3D> = Vec.with_capacity(cap)
+                for _i in 0..cap { v.push(TraceResult3D.MISS.clone()) }
+                let cnt = w.trace_ray_all_into(origin, dir, max_dist, filter, mut v)
+                (v, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied {
+                out[i] = buf[i].clone()
+            }
+            copied
+        }
+    }
     fn trace_hull(shape: SubShape3D, start: math.Vec3, rot: math.Quat, delta: math.Vec3, filter: QueryFilter3D) -> TraceResult3D {
         Shared.with_mutex(state) { w => w.trace_hull(shape, start, rot, delta, filter) }
     }
@@ -2854,6 +4434,52 @@ pub layer fletch.Collision3D.World(max_colliders: u64): Collision3D, fletch.Coll
     }
     fn point_project(point: math.Vec3, filter: QueryFilter3D) -> PointProject3D {
         Shared.with_mutex(state) { w => w.point_project(point, filter) }
+    }
+    fn overlap_aabb_into(q_min: math.Vec3, q_max: math.Vec3, filter: QueryFilter3D, mut out: [Collider3DId]) -> u64 {
+        let cap = out.len()
+        if cap == 0u64 { return 0u64 }
+        if cap <= 64u64 {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let tmp: [Collider3DId; 64] = [Collider3DId.NONE; 64]
+                let cnt = w.overlap_aabb_into(q_min, q_max, filter, mut tmp)
+                (tmp, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied { out[i] = buf[i] }
+            copied
+        } else {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let v: Vec<Collider3DId> = Vec.filled(cap, Collider3DId.NONE)
+                let cnt = w.overlap_aabb_into(q_min, q_max, filter, mut v)
+                (v, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied { out[i] = buf[i] }
+            copied
+        }
+    }
+    fn overlap_shape_into(shape: SubShape3D, pos: math.Vec3, rot: math.Quat, filter: QueryFilter3D, mut out: [Collider3DId]) -> u64 {
+        let cap = out.len()
+        if cap == 0u64 { return 0u64 }
+        if cap <= 64u64 {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let tmp: [Collider3DId; 64] = [Collider3DId.NONE; 64]
+                let cnt = w.overlap_shape_into(shape, pos, rot, filter, mut tmp)
+                (tmp, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied { out[i] = buf[i] }
+            copied
+        } else {
+            let (buf, n) = Shared.with_mutex(state) { w =>
+                let v: Vec<Collider3DId> = Vec.filled(cap, Collider3DId.NONE)
+                let cnt = w.overlap_shape_into(shape, pos, rot, filter, mut v)
+                (v, cnt)
+            }
+            let copied = if n < cap { n } else { cap }
+            for i in 0..copied { out[i] = buf[i] }
+            copied
+        }
     }
     fn move_and_slide_capsule(
         pos: math.Vec3,
@@ -2870,6 +4496,18 @@ pub layer fletch.Collision3D.World(max_colliders: u64): Collision3D, fletch.Coll
     fn surface_prop(id: SurfacePropId) -> SurfaceProp {
         Shared.with_mutex(state) { w => w.surface_prop(id) }
     }
+    fn user_tag(id: Collider3DId) -> u64 {
+        Shared.with_mutex(state) { w => w.user_tag(id) }
+    }
+    fn position(id: Collider3DId) -> Option<math.Vec3> {
+        Shared.with_mutex(state) { w => w.position(id) }
+    }
+    fn rotation(id: Collider3DId) -> Option<math.Quat> {
+        Shared.with_mutex(state) { w => w.rotation(id) }
+    }
+    fn is_alive(id: Collider3DId) -> bool {
+        Shared.with_mutex(state) { w => w.is_alive(id) }
+    }
     fn sync_broadphase() {
         Shared.with_mutex(state) { mut w => w.sync_broadphase() }
     }
@@ -2882,6 +4520,45 @@ pub layer fletch.Collision3D.World(max_colliders: u64): Collision3D, fletch.Coll
     }
     fn set_transform(id: Collider3DId, pos: math.Vec3, rot: math.Quat) -> bool {
         Shared.with_mutex(state) { mut w => w.set_transform(id, pos, rot) }
+    }
+    fn set_filter(id: Collider3DId, filter: CollisionFilter) -> bool {
+        Shared.with_mutex(state) { mut w => w.set_filter(id, filter) }
+    }
+    fn set_surface(id: Collider3DId, surface: SurfacePropId) -> bool {
+        Shared.with_mutex(state) { mut w => w.set_surface(id, surface) }
+    }
+    fn register_hull(move hull: ConvexHull3D) -> ConvexHullId {
+        Shared.with_mutex(state) { mut w => w.register_hull(move hull) }
+    }
+    fn unregister_hull(id: ConvexHullId) -> bool {
+        Shared.with_mutex(state) { mut w => w.unregister_hull(id) }
+    }
+    fn register_trimesh(move bvh: Bvh3D) -> TriMesh3DId {
+        Shared.with_mutex(state) { mut w => w.register_trimesh(move bvh) }
+    }
+    fn unregister_trimesh(id: TriMesh3DId) -> bool {
+        Shared.with_mutex(state) { mut w => w.unregister_trimesh(id) }
+    }
+    fn register_heightfield(move field: TerrainField) -> Heightfield3DId {
+        Shared.with_mutex(state) { mut w => w.register_heightfield(move field) }
+    }
+    fn unregister_heightfield(id: Heightfield3DId) -> bool {
+        Shared.with_mutex(state) { mut w => w.unregister_heightfield(id) }
+    }
+    fn register_compound(move comp: CompoundShape3D) -> Compound3DId {
+        Shared.with_mutex(state) { mut w => w.register_compound(move comp) }
+    }
+    fn unregister_compound(id: Compound3DId) -> bool {
+        Shared.with_mutex(state) { mut w => w.unregister_compound(id) }
+    }
+    fn register_surface_prop(prop: SurfaceProp) -> SurfacePropId {
+        Shared.with_mutex(state) { mut w => w.register_surface_prop(prop) }
+    }
+    fn try_register_surface_prop(prop: SurfaceProp) -> Option<SurfacePropId> {
+        Shared.with_mutex(state) { mut w => w.try_register_surface_prop(prop) }
+    }
+    fn clear() {
+        Shared.with_mutex(state) { mut w => w.clear() }
     }
     fn sync_and_detect_events() -> u64 {
         Shared.with_mutex(state) { mut w => w.sync_and_detect_events() }
