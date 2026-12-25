@@ -187,21 +187,27 @@ priv fn aabb_overlap_2d(pa: math.Vec2, sa: Shape2D, pb: math.Vec2, sb: Shape2D) 
 }
 
 priv fn collide_circle_circle(pa: math.Vec2, ra: f32, pb: math.Vec2, rb: f32) -> (bool, math.Vec2, math.Vec2, f32) {
-    let d = pb.sub(pa)
-    let dist_sq = d.x * d.x + d.y * d.y
-    let r_sum = ra + rb
+    let dx = pb.x.to_f64() - pa.x.to_f64()
+    let dy = pb.y.to_f64() - pa.y.to_f64()
+    let r_sum = ra.to_f64() + rb.to_f64()
+    let dist_sq = dx * dx + dy * dy
+    if !dist_sq.is_finite() || !r_sum.is_finite() {
+        return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
+    }
     if dist_sq >= r_sum * r_sum {
         return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
     }
-    if dist_sq <= 1e-12f32 {
+    if dist_sq == 0.0 {
         let n = math.Vec2.new(1.0f32, 0.0f32)
-        return (true, n, pa.add(n.scale(ra)), r_sum)
+        return (true, n, pa.add(n.scale(ra)), r_sum.to_f32())
     }
-    let dist = std.f32.sqrt(dist_sq)
-    let n = math.Vec2.new(d.x / dist, d.y / dist)
+    let dist = std.f64.sqrt(dist_sq)
+    let nx = dx / dist
+    let ny = dy / dist
     let pen = r_sum - dist
-    let pt = pa.add(n.scale(ra - pen * 0.5f32))
-    (true, n, pt, pen)
+    let px = pa.x.to_f64() + nx * (ra.to_f64() - pen * 0.5)
+    let py = pa.y.to_f64() + ny * (ra.to_f64() - pen * 0.5)
+    (true, math.Vec2.new(nx.to_f32(), ny.to_f32()), math.Vec2.new(px.to_f32(), py.to_f32()), pen.to_f32())
 }
 
 priv fn collide_box_box(pa: math.Vec2, hwa: f32, hha: f32, pb: math.Vec2, hwb: f32, hhb: f32) -> (bool, math.Vec2, math.Vec2, f32) {
@@ -233,7 +239,7 @@ priv fn collide_circle_box(pc: math.Vec2, r: f32, pb: math.Vec2, hw: f32, hh: f3
     let rel_y = pc.y - pb.y
     let cx = std.f32.clamp(rel_x, -hw, hw)
     let cy = std.f32.clamp(rel_y, -hh, hh)
-    let inside = (std.f32.abs(rel_x - cx) <= 1e-6f32) && (std.f32.abs(rel_y - cy) <= 1e-6f32)
+    let inside = (rel_x == cx) && (rel_y == cy)
     if inside {
         // Push circle center out toward nearest box edge; normal points circle -> box.
         let dist_x = hw - std.f32.abs(rel_x)
@@ -255,7 +261,7 @@ priv fn collide_circle_box(pc: math.Vec2, r: f32, pb: math.Vec2, hw: f32, hh: f3
         return (false, math.Vec2.ZERO, math.Vec2.ZERO, 0.0f32)
     }
     let dist = std.f32.sqrt(dist_sq)
-    let n = if dist > 1e-6f32 {
+    let n = if dist > 0.0f32 {
         math.Vec2.new(dx / dist, dy / dist)
     } else {
         math.Vec2.new(0.0f32, 1.0f32)
@@ -293,44 +299,71 @@ priv fn point_in_shape(p: math.Vec2, center: math.Vec2, shape: Shape2D) -> bool 
 }
 
 priv fn ray_circle_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, r: f32, max_dist: f32) -> (bool, f32, math.Vec2) {
-    let oc = origin.sub(center)
-    let b = oc.x * dir.x + oc.y * dir.y
-    let c = oc.x * oc.x + oc.y * oc.y - r * r
-    let disc = b * b - c
-    if disc < 0.0f32 { return (false, 0.0f32, math.Vec2.ZERO) }
-    let s = std.f32.sqrt(disc)
-    let t = -b - s
-    if t < 0.0f32 {
-        if c <= 0.0f32 {
-            return (true, 0.0f32, math.Vec2.new(-dir.x, -dir.y))
-        }
-        t = -b + s
-    }
-    if !std.f32.is_finite(t) || t < 0.0f32 || t > max_dist {
+    if !center.is_finite() || !std.f32.is_finite(r) || r <= 0.0f32 {
         return (false, 0.0f32, math.Vec2.ZERO)
     }
-    let hp = origin.add(dir.scale(t))
-    let n_raw = hp.sub(center)
-    let nl = std.f32.sqrt(n_raw.x * n_raw.x + n_raw.y * n_raw.y)
-    let n = if nl > 1e-6f32 { math.Vec2.new(n_raw.x / nl, n_raw.y / nl) } else { math.Vec2.new(-dir.x, -dir.y) }
-    (true, t, n)
+    let ocx = origin.x.to_f64() - center.x.to_f64()
+    let ocy = origin.y.to_f64() - center.y.to_f64()
+    let dx = dir.x.to_f64()
+    let dy = dir.y.to_f64()
+    let r64 = r.to_f64()
+    let max_d = max_dist.to_f64()
+    // Cancellation-free closest-approach formulation in f64.
+    let proj = -(ocx * dx + ocy * dy)
+    let perpx = ocx + dx * proj
+    let perpy = ocy + dy * proj
+    let perp_sq = perpx * perpx + perpy * perpy
+    let r_sq = r64 * r64
+    if !perp_sq.is_finite() || !r_sq.is_finite() || perp_sq > r_sq {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    let half_chord = std.f64.sqrt(r_sq - perp_sq)
+    let t = proj - half_chord
+    if t < 0.0 {
+        let oc_sq = ocx * ocx + ocy * ocy
+        if oc_sq <= r_sq {
+            return (true, 0.0f32, math.Vec2.new(-dir.x, -dir.y))
+        }
+        t = proj + half_chord
+    }
+    if !t.is_finite() || t < 0.0 || t > max_d {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    let nrx = ocx + dx * t
+    let nry = ocy + dy * t
+    let nl = std.f64.sqrt(nrx * nrx + nry * nry)
+    let n = if nl.is_finite() && nl > 0.0 {
+        math.Vec2.new((nrx / nl).to_f32(), (nry / nl).to_f32())
+    } else {
+        math.Vec2.new(-dir.x, -dir.y)
+    }
+    (true, t.to_f32(), n)
 }
 
 priv fn ray_box_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, hw: f32, hh: f32, max_dist: f32) -> (bool, f32, math.Vec2) {
-    let min_x = center.x - hw
-    let max_x = center.x + hw
-    let min_y = center.y - hh
-    let max_y = center.y + hh
-    let tmin = 0.0f32
-    let tmax = max_dist
+    if !center.is_finite() || !std.f32.is_finite(hw) || !std.f32.is_finite(hh) || hw <= 0.0f32 || hh <= 0.0f32 {
+        return (false, 0.0f32, math.Vec2.ZERO)
+    }
+    let ox = origin.x.to_f64()
+    let oy = origin.y.to_f64()
+    let cx = center.x.to_f64()
+    let cy = center.y.to_f64()
+    let hw64 = hw.to_f64()
+    let hh64 = hh.to_f64()
+    let min_x = cx - hw64
+    let max_x = cx + hw64
+    let min_y = cy - hh64
+    let max_y = cy + hh64
+    let tmin = 0.0
+    let tmax = max_dist.to_f64()
     let n = math.Vec2.new(-dir.x, -dir.y)
 
-    if std.f32.abs(dir.x) <= 1e-8f32 {
-        if origin.x < min_x || origin.x > max_x { return (false, 0.0f32, math.Vec2.ZERO) }
+    if dir.x == 0.0f32 {
+        if !(ox >= min_x && ox <= max_x) { return (false, 0.0f32, math.Vec2.ZERO) }
     } else {
-        let inv_x = 1.0f32 / dir.x
-        let t1 = (min_x - origin.x) * inv_x
-        let t2 = (max_x - origin.x) * inv_x
+        let inv_x = 1.0 / dir.x.to_f64()
+        let t1 = (min_x - ox) * inv_x
+        let t2 = (max_x - ox) * inv_x
         let nx = -1.0f32
         if t1 > t2 {
             let tmp = t1
@@ -343,15 +376,15 @@ priv fn ray_box_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, hw: f32
             n = math.Vec2.new(nx, 0.0f32)
         }
         if t2 < tmax { tmax = t2 }
-        if tmin > tmax { return (false, 0.0f32, math.Vec2.ZERO) }
+        if !(tmin <= tmax) { return (false, 0.0f32, math.Vec2.ZERO) }
     }
 
-    if std.f32.abs(dir.y) <= 1e-8f32 {
-        if origin.y < min_y || origin.y > max_y { return (false, 0.0f32, math.Vec2.ZERO) }
+    if dir.y == 0.0f32 {
+        if !(oy >= min_y && oy <= max_y) { return (false, 0.0f32, math.Vec2.ZERO) }
     } else {
-        let inv_y = 1.0f32 / dir.y
-        let t1 = (min_y - origin.y) * inv_y
-        let t2 = (max_y - origin.y) * inv_y
+        let inv_y = 1.0 / dir.y.to_f64()
+        let t1 = (min_y - oy) * inv_y
+        let t2 = (max_y - oy) * inv_y
         let ny = -1.0f32
         if t1 > t2 {
             let tmp = t1
@@ -364,13 +397,13 @@ priv fn ray_box_2d(origin: math.Vec2, dir: math.Vec2, center: math.Vec2, hw: f32
             n = math.Vec2.new(0.0f32, ny)
         }
         if t2 < tmax { tmax = t2 }
-        if tmin > tmax { return (false, 0.0f32, math.Vec2.ZERO) }
+        if !(tmin <= tmax) { return (false, 0.0f32, math.Vec2.ZERO) }
     }
 
-    if !std.f32.is_finite(tmin) || tmin < 0.0f32 || tmin > max_dist {
+    if !tmin.is_finite() || tmin < 0.0 || tmin > max_dist.to_f64() {
         return (false, 0.0f32, math.Vec2.ZERO)
     }
-    (true, tmin, n)
+    (true, tmin.to_f32(), n)
 }
 
 pub fn PhysicsWorld2D.new(gravity: math.Vec2) -> PhysicsWorld2D {
@@ -422,11 +455,14 @@ pub fn PhysicsWorld2D.add_body(mut w: PhysicsWorld2D, def: Body2DDef) -> Body2DI
     }
     let inv_mass = match def.kind {
         .Dynamic => {
-            if std.f32.is_finite(def.mass) && def.mass > 0.0f32 {
-                1.0f32 / def.mass
-            } else {
-                0.0f32
+            if !std.f32.is_finite(def.mass) || def.mass <= 0.0f32 {
+                return Body2DId.NONE
             }
+            let inv = 1.0f32 / def.mass
+            if !std.f32.is_finite(inv) {
+                return Body2DId.NONE
+            }
+            inv
         }
         .Static | .Kinematic => 0.0f32,
     }
@@ -520,7 +556,9 @@ pub fn PhysicsWorld2D.apply_force(mut w: PhysicsWorld2D, id: Body2DId, force: ma
     let idx = id.id.to_u64()
     if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
     if w.bodies[idx].kind == .Dynamic && w.bodies[idx].inv_mass > 0.0f32 && idx < w.forces.len() {
-        w.forces[idx] = w.forces[idx].add(force)
+        let nf = w.forces[idx].add(force)
+        if !nf.is_finite() { return false }
+        w.forces[idx] = nf
     }
     true
 }
@@ -530,7 +568,9 @@ pub fn PhysicsWorld2D.apply_impulse(mut w: PhysicsWorld2D, id: Body2DId, impulse
     let idx = id.id.to_u64()
     if idx >= w.bodies.len() || !w.bodies[idx].alive || w.bodies[idx].gen != id.gen { return false }
     if w.bodies[idx].kind == .Dynamic && w.bodies[idx].inv_mass > 0.0f32 {
-        w.bodies[idx].vel = w.bodies[idx].vel.add(impulse.scale(w.bodies[idx].inv_mass))
+        let nv = w.bodies[idx].vel.add(impulse.scale(w.bodies[idx].inv_mass))
+        if !nv.is_finite() { return false }
+        w.bodies[idx].vel = nv
     }
     true
 }
@@ -540,6 +580,9 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
     w.contacts.clear()
     let n_bodies = w.bodies.len()
     if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
+        for elem in mut w.forces {
+            elem = math.Vec2.ZERO
+        }
         return Physics2DStats {
             body_count: w.live_count.to_u32(),
             active_count: 0u32,
@@ -616,10 +659,13 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
         }
     }
 
-    // 3. Sequential impulse velocity solver (normal restitution + Coulomb friction).
+    // 3. Sequential impulse velocity solver using dimensionless mass shares (avoids heavy-body overflow).
     let n_contacts = w.contacts.len()
     let iters = std.num.clamp(w.solver_iterations, 1u32, 32u32)
-    let rest_thresh = 35.0f32 * dt
+    let gx = grav.x.to_f64()
+    let gy = grav.y.to_f64()
+    let g_mag = std.f64.sqrt(gx * gx + gy * gy)
+    let rest_thresh = (g_mag * dt.to_f64() * 1.5).to_f32()
     for _it in 0..iters {
         for ci in 0..n_contacts {
             if ci >= w.contacts.len() { break }
@@ -631,19 +677,20 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
             let ba = w.bodies[ia]
             let bb = w.bodies[ib]
             let inv_sum = ba.inv_mass + bb.inv_mass
-            if inv_sum <= 0.0f32 { continue }
+            if !std.f32.is_finite(inv_sum) || inv_sum <= 0.0f32 { continue }
+            let sa = ba.inv_mass / inv_sum
+            let sb = bb.inv_mass / inv_sum
 
             let rv = bb.vel.sub(ba.vel)
             let vel_n = rv.x * c.normal.x + rv.y * c.normal.y
-            if vel_n > 0.0f32 { continue }
+            if !std.f32.is_finite(vel_n) || vel_n > 0.0f32 { continue }
 
             let e = std.num.max(ba.restitution, bb.restitution)
             if -vel_n < rest_thresh { e = 0.0f32 }
-            let j_imp = (-(1.0f32 + e) * vel_n) / inv_sum
-            if !std.f32.is_finite(j_imp) || j_imp < 0.0f32 { continue }
-            let imp = c.normal.scale(j_imp)
-            if ba.inv_mass > 0.0f32 { ba.vel = ba.vel.sub(imp.scale(ba.inv_mass)) }
-            if bb.inv_mass > 0.0f32 { bb.vel = bb.vel.add(imp.scale(bb.inv_mass)) }
+            let dv_n = -(1.0f32 + e) * vel_n
+            if !std.f32.is_finite(dv_n) || dv_n < 0.0f32 { continue }
+            if sa > 0.0f32 { ba.vel = ba.vel.sub(c.normal.scale(dv_n * sa)) }
+            if sb > 0.0f32 { bb.vel = bb.vel.add(c.normal.scale(dv_n * sb)) }
 
             // Tangent Coulomb friction.
             let rv2 = bb.vel.sub(ba.vel)
@@ -651,23 +698,22 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
             let tx = rv2.x - c.normal.x * vn2
             let ty = rv2.y - c.normal.y * vn2
             let tlen_sq = tx * tx + ty * ty
-            if tlen_sq > 1e-12f32 {
+            if std.f32.is_finite(tlen_sq) && tlen_sq > 1e-12f32 {
                 let tlen = std.f32.sqrt(tlen_sq)
                 let tang = math.Vec2.new(tx / tlen, ty / tlen)
-                let jt = -(rv2.x * tang.x + rv2.y * tang.y) / inv_sum
+                let vt = rv2.x * tang.x + rv2.y * tang.y
                 let mu = std.f32.sqrt(ba.friction * bb.friction)
-                let max_jt = j_imp * mu
-                let jt_clamped = std.f32.clamp(jt, -max_jt, max_jt)
-                let f_imp = tang.scale(jt_clamped)
-                if ba.inv_mass > 0.0f32 { ba.vel = ba.vel.sub(f_imp.scale(ba.inv_mass)) }
-                if bb.inv_mass > 0.0f32 { bb.vel = bb.vel.add(f_imp.scale(bb.inv_mass)) }
+                let max_dvt = dv_n * mu
+                let dvt = std.f32.clamp(-vt, -max_dvt, max_dvt)
+                if sa > 0.0f32 { ba.vel = ba.vel.sub(tang.scale(dvt * sa)) }
+                if sb > 0.0f32 { bb.vel = bb.vel.add(tang.scale(dvt * sb)) }
             }
             if ba.vel.is_finite() && ia < w.bodies.len() { w.bodies[ia].vel = ba.vel }
             if bb.vel.is_finite() && ib < w.bodies.len() { w.bodies[ib].vel = bb.vel }
         }
     }
 
-    // 4. Baumgarte positional correction to eliminate overlap drift.
+    // 4. Baumgarte positional correction using dimensionless mass shares.
     let percent = 0.4f32
     let slop = 0.01f32
     for ci in 0..n_contacts {
@@ -680,17 +726,18 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
         let ba = w.bodies[ia]
         let bb = w.bodies[ib]
         let inv_sum = ba.inv_mass + bb.inv_mass
-        if inv_sum <= 0.0f32 { continue }
+        if !std.f32.is_finite(inv_sum) || inv_sum <= 0.0f32 { continue }
         let pen = c.penetration - slop
-        if pen <= 0.0f32 { continue }
-        let corr_mag = (pen / inv_sum) * percent
-        let corr = c.normal.scale(corr_mag)
-        if ba.inv_mass > 0.0f32 {
-            let np = ba.pos.sub(corr.scale(ba.inv_mass))
+        if !std.f32.is_finite(pen) || pen <= 0.0f32 { continue }
+        let sa = ba.inv_mass / inv_sum
+        let sb = bb.inv_mass / inv_sum
+        let corr = c.normal.scale(pen * percent)
+        if sa > 0.0f32 {
+            let np = ba.pos.sub(corr.scale(sa))
             if np.is_finite() && ia < w.bodies.len() { w.bodies[ia].pos = np }
         }
-        if bb.inv_mass > 0.0f32 {
-            let np = bb.pos.add(corr.scale(bb.inv_mass))
+        if sb > 0.0f32 {
+            let np = bb.pos.add(corr.scale(sb))
             if np.is_finite() && ib < w.bodies.len() { w.bodies[ib].pos = np }
         }
     }
@@ -725,9 +772,7 @@ pub fn PhysicsWorld2D.raycast(
     if !origin.is_finite() || !dir.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
         return RayHit2D.MISS
     }
-    let dlen = std.f32.sqrt(dir.x * dir.x + dir.y * dir.y)
-    if dlen <= 1e-8f32 { return RayHit2D.MISS }
-    let ndir = math.Vec2.new(dir.x / dlen, dir.y / dlen)
+    let .Some(ndir) = dir.try_normalize() else { return RayHit2D.MISS }
     let best = RayHit2D.MISS
     let best_d = max_dist
     for i in 0..w.bodies.len() {
@@ -755,7 +800,7 @@ pub fn PhysicsWorld2D.raycast(
 pub fn PhysicsWorld2D.debug_draw(w: view PhysicsWorld2D) needs { Draw } {
     for i in 0..w.bodies.len() {
         let b = w.bodies[i]
-        if !b.alive { continue }
+        if !b.alive || !b.pos.is_finite() { continue }
         let fill = if b.is_sensor {
             Rgba.new(40u8, 220u8, 120u8, 70u8)
         } else {
@@ -779,23 +824,25 @@ pub fn PhysicsWorld2D.debug_draw(w: view PhysicsWorld2D) needs { Draw } {
         }
         match b.shape {
             .Circle { radius } => {
-                draw_circle(b.pos.x.to_i32(), b.pos.y.to_i32(), radius, fill)
-                draw_circle_lines(b.pos.x.to_i32(), b.pos.y.to_i32(), radius, outline)
+                if std.f32.is_finite(radius) && radius > 0.0f32 {
+                    draw_circle_v(b.pos, radius, fill)
+                    draw_circle_lines_v(b.pos, radius, outline)
+                }
             }
             .Box { half_w, half_h } => {
-                let x = (b.pos.x - half_w).to_i32()
-                let y = (b.pos.y - half_h).to_i32()
-                let bw = (half_w * 2.0f32).to_i32()
-                let bh = (half_h * 2.0f32).to_i32()
-                draw_rectangle(x, y, bw, bh, fill)
-                draw_rectangle_lines(x, y, bw, bh, outline)
+                if std.f32.is_finite(half_w) && std.f32.is_finite(half_h) && half_w > 0.0f32 && half_h > 0.0f32 {
+                    let rec = RectF.new(b.pos.x - half_w, b.pos.y - half_h, half_w * 2.0f32, half_h * 2.0f32)
+                    draw_rectangle_rec(rec, fill)
+                    draw_rectangle_lines_ex(rec, 1.0f32, outline)
+                }
             }
         }
     }
     for ci in 0..w.contacts.len() {
         let c = w.contacts[ci]
+        if !c.point.is_finite() { continue }
         let col = if c.is_sensor { LIME } else { YELLOW }
-        draw_circle(c.point.x.to_i32(), c.point.y.to_i32(), 2.0f32, col)
+        draw_circle_v(c.point, 2.0f32, col)
     }
 }
 

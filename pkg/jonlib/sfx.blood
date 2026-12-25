@@ -161,7 +161,7 @@ priv fn sfx_xorshift(mut state: u64) -> f32 {
 }
 
 priv fn sfx_sanitize(x: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
-    if std.f32.is_finite(x) { std.f32.clamp(x, lo, hi) } else { fallback }
+    if std.f32.is_finite(x) { std.f32.clamp(x, lo, hi) } else { std.f32.clamp(fallback, lo, hi) }
 }
 
 /// Generates a deterministic stereo `SoundClip` normalized to `[-1.0, 1.0]`.
@@ -178,6 +178,17 @@ pub fn gen_sfx_clip(raw_sr: u32, params: SfxParams) -> SoundClip {
     let vib_hz = sfx_sanitize(params.vibrato_hz, 0.0f32, 60.0f32, 0.0f32)
     let vib_d = sfx_sanitize(params.vibrato_depth, 0.0f32, 0.5f32, 0.0f32)
     let vol = sfx_sanitize(params.volume, 0.0f32, 1.0f32, 0.5f32)
+
+    if atk <= 1e-6f32 { atk = 0.0f32 }
+    if dec <= 1e-6f32 { dec = 0.0f32 }
+    if rel <= 1e-6f32 { rel = 0.0f32 }
+    let env_sum = atk + dec + rel
+    if env_sum > dur && env_sum > 0.0f32 {
+        let sc = dur / env_sum
+        atk = atk * sc
+        dec = dec * sc
+        rel = rel * sc
+    }
 
     let total_frames = std.num.max((sr.to_f32() * dur).to_u64(), 1u64)
     let samples: Vec<f32> = Vec.with_capacity(total_frames * 2u64)
@@ -223,13 +234,13 @@ pub fn gen_sfx_clip(raw_sr: u32, params: SfxParams) -> SoundClip {
                 noise_hold
             }
         }
-        let env: f32 = if t < atk && atk > 1e-6f32 {
+        let env: f32 = if t < atk && atk > 0.0f32 {
             t / atk
-        } else if t < atk + dec && dec > 1e-6f32 {
-            1.0f32 - (1.0f32 - sus) * ((t - atk) / dec)
+        } else if t < atk + dec && dec > 0.0f32 {
+            1.0f32 - (1.0f32 - sus) * std.f32.clamp((t - atk) / dec, 0.0f32, 1.0f32)
         } else if t < rel_start {
             sus
-        } else if rel > 1e-6f32 {
+        } else if rel > 0.0f32 {
             let r_frac = std.f32.clamp((t - rel_start) / rel, 0.0f32, 1.0f32)
             sus * (1.0f32 - r_frac)
         } else {

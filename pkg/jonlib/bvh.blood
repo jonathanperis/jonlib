@@ -234,11 +234,28 @@ priv fn bvh_ray_aabb(ray: math.Ray, box: math.Aabb, max_dist: f32) -> (bool, f32
     (std.f32.is_finite(sz.1), sz.1)
 }
 
-priv fn bvh_ray_triangle(
+priv fn normalize_cross_f64(e1x: f64, e1y: f64, e1z: f64, e2x: f64, e2y: f64, e2z: f64) -> math.Vec3 {
+    let cx = e1y * e2z - e1z * e2y
+    let cy = e1z * e2x - e1x * e2z
+    let cz = e1x * e2y - e1y * e2x
+    let max_c = std.num.max(std.f64.abs(cx), std.num.max(std.f64.abs(cy), std.f64.abs(cz)))
+    if !max_c.is_finite() || max_c <= 0.0 {
+        return math.Vec3.ZERO
+    }
+    let sx = cx / max_c
+    let sy = cy / max_c
+    let sz = cz / max_c
+    let len = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    if !len.is_finite() || len <= 0.0 { return math.Vec3.ZERO }
+    math.Vec3.new((sx / len).to_f32(), (sy / len).to_f32(), (sz / len).to_f32())
+}
+
+priv fn bvh_ray_triangle_min_t(
     ray: math.Ray,
     p0: math.Vec3,
     p1: math.Vec3,
     p2: math.Vec3,
+    min_t: f64,
 ) -> (bool, f32, math.Vec3) {
     let e1x = p1.x.to_f64() - p0.x.to_f64()
     let e1y = p1.y.to_f64() - p0.y.to_f64()
@@ -267,18 +284,22 @@ priv fn bvh_ray_triangle(
     let v = f * (dx * qx + dy * qy + dz * qz)
     if !(v >= 0.0 && u + v <= 1.0) { return (false, 0.0f32, math.Vec3.ZERO) }
     let t = f * (e2x * qx + e2y * qy + e2z * qz)
-    if t >= 1e-6 && t.is_finite() {
+    if t >= min_t && t.is_finite() {
         let tf = t.to_f32()
         if !std.f32.is_finite(tf) { return (false, 0.0f32, math.Vec3.ZERO) }
-        let nrm = math.Vec3.new(
-            (e1y * e2z - e1z * e2y).to_f32(),
-            (e1z * e2x - e1x * e2z).to_f32(),
-            (e1x * e2y - e1y * e2x).to_f32(),
-        ).normalize_or_zero()
-        (true, tf, nrm)
+        (true, tf, normalize_cross_f64(e1x, e1y, e1z, e2x, e2y, e2z))
     } else {
         (false, 0.0f32, math.Vec3.ZERO)
     }
+}
+
+priv fn bvh_ray_triangle(
+    ray: math.Ray,
+    p0: math.Vec3,
+    p1: math.Vec3,
+    p2: math.Vec3,
+) -> (bool, f32, math.Vec3) {
+    bvh_ray_triangle_min_t(ray, p0, p1, p2, 1e-6)
 }
 
 /// Zero-allocation iterative raycast returning the closest hit within `[1e-6, max_dist]`.
@@ -368,8 +389,90 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
     }
 }
 
+priv fn bvh_raycast_min_t(bvh: view Bvh3D, ray: math.Ray, min_t: f64, max_dist: f32) -> BvhHit {
+    let n_len = bvh.nodes.len()
+    if n_len == 0u64 || !ray.is_finite() || !std.f32.is_finite(max_dist) || max_dist <= 0.0f32 {
+        return BvhHit.MISS
+    }
+    let nodes: [BvhNode] = bvh.nodes
+    if nodes.len() == 0u64 { return BvhHit.MISS }
+    let tris: [u32] = bvh.tri_indices
+    let idxs: [u32] = bvh.indices
+    let pos: [math.Vec3] = bvh.positions
+    let root_hit = bvh_ray_aabb(ray, nodes[0u64].bounds, max_dist)
+    if !root_hit.0 { return BvhHit.MISS }
+    let stack: [u32; 64] = [0u32; 64]
+    let sp: u64 = 1u64
+    let best_t = max_dist
+    let hit = false
+    let best_tri: u32 = 0u32
+    let best_nrm = math.Vec3.ZERO
+    let t_len = tris.len()
+    let i_len = idxs.len()
+    let p_len = pos.len()
+    while sp > 0u64 && sp <= BVH_STACK_CAP {
+        sp -= 1u64
+        let ni = stack[sp].to_u64()
+        if ni >= nodes.len() { continue }
+        let node = nodes[ni]
+        let box_hit = bvh_ray_aabb(ray, node.bounds, best_t)
+        if !box_hit.0 { continue }
+        if node.tri_count > 0u32 {
+            let start = node.first_or_right.to_u64()
+            let count = node.tri_count.to_u64()
+            for k in 0..count {
+                let slot = start + k
+                if slot < t_len {
+                    let ti = tris[slot].to_u64()
+                    let base = ti * 3u64
+                    if base + 2u64 < i_len {
+                        let i0 = idxs[base].to_u64()
+                        let i1 = idxs[base + 1u64].to_u64()
+                        let i2 = idxs[base + 2u64].to_u64()
+                        if i0 < p_len && i1 < p_len && i2 < p_len {
+                            let res = bvh_ray_triangle_min_t(ray, pos[i0], pos[i1], pos[i2], min_t)
+                            if res.0 && res.1 <= best_t {
+                                best_t = res.1
+                                best_tri = ti.to_u32()
+                                best_nrm = res.2
+                                hit = true
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let li = ni + 1u64
+            let ri = node.first_or_right.to_u64()
+            let lh = if li < nodes.len() { bvh_ray_aabb(ray, nodes[li].bounds, best_t) } else { (false, 0.0f32) }
+            let rh = if ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
+            if lh.0 && rh.0 {
+                if lh.1 <= rh.1 {
+                    if sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
+                    if sp < BVH_STACK_CAP { stack[sp] = li.to_u32(); sp += 1u64 }
+                } else {
+                    if sp < BVH_STACK_CAP { stack[sp] = li.to_u32(); sp += 1u64 }
+                    if sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
+                }
+            } else if lh.0 {
+                if sp < BVH_STACK_CAP { stack[sp] = li.to_u32(); sp += 1u64 }
+            } else if rh.0 {
+                if sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
+            }
+        }
+    }
+    if !hit { return BvhHit.MISS }
+    BvhHit {
+        hit: true,
+        distance: best_t,
+        point: ray.at(best_t),
+        normal: best_nrm,
+        tri_index: best_tri,
+    }
+}
+
 /// Raycasts a world-space ray against `bvh` under an arbitrary invertible transform.
-/// Normalizes `local_dir` for scale-invariant triangle intersection and maps hit distance back to world ray units.
+/// Normalizes `local_dir` in `f64` for scale-invariant triangle intersection and maps hit distance back to world ray units.
 pub fn Bvh3D.raycast_transformed(
     bvh: view Bvh3D,
     ray: math.Ray,
@@ -380,19 +483,30 @@ pub fn Bvh3D.raycast_transformed(
     let .Some(inv) = transform.try_inverse() else { return BvhHit.MISS }
     let local_orig = inv.transform_point3(ray.origin)
     let local_dir = inv.transform_vector3(ray.dir)
-    let dir_len = local_dir.length()
-    if !std.f32.is_finite(dir_len) || dir_len <= 0.0f32 { return BvhHit.MISS }
-    let unit_dir = local_dir.scale(1.0f32 / dir_len)
+    let ldx = local_dir.x.to_f64()
+    let ldy = local_dir.y.to_f64()
+    let ldz = local_dir.z.to_f64()
+    let max_d = std.num.max(std.f64.abs(ldx), std.num.max(std.f64.abs(ldy), std.f64.abs(ldz)))
+    if !max_d.is_finite() || max_d <= 0.0 { return BvhHit.MISS }
+    let sx = ldx / max_d
+    let sy = ldy / max_d
+    let sz = ldz / max_d
+    let norm_len = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    let dir_len_f64 = max_d * norm_len
+    if !dir_len_f64.is_finite() || dir_len_f64 <= 0.0 { return BvhHit.MISS }
+    let unit_dir = math.Vec3.new((sx / norm_len).to_f32(), (sy / norm_len).to_f32(), (sz / norm_len).to_f32())
     let scaled_max = if std.f32.is_finite(max_dist) && max_dist > 0.0f32 {
-        let m = max_dist * dir_len
-        if std.f32.is_finite(m) { m } else { 3.4e38f32 }
+        let m = max_dist.to_f64() * dir_len_f64
+        if m.is_finite() && m <= 3.4e38 { m.to_f32() } else { 3.4e38f32 }
     } else {
         0.0f32
     }
-    let local_hit = bvh.raycast(math.Ray.new(local_orig, unit_dir), scaled_max)
+    let min_t = 1e-6 * dir_len_f64
+    let local_hit = bvh_raycast_min_t(bvh, math.Ray.new(local_orig, unit_dir), min_t, scaled_max)
     if !local_hit.hit { return BvhHit.MISS }
-    let world_dist = local_hit.distance / dir_len
-    if !std.f32.is_finite(world_dist) || world_dist > max_dist { return BvhHit.MISS }
+    let world_dist_f64 = local_hit.distance.to_f64() / dir_len_f64
+    if !world_dist_f64.is_finite() || world_dist_f64 > max_dist.to_f64() { return BvhHit.MISS }
+    let world_dist = world_dist_f64.to_f32()
     let world_nrm = local_hit.normal
     let base = local_hit.tri_index.to_u64() * 3u64
     if base + 2u64 < bvh.indices.len() {
@@ -403,7 +517,13 @@ pub fn Bvh3D.raycast_transformed(
             let wp0 = transform.transform_point3(bvh.positions[i0])
             let wp1 = transform.transform_point3(bvh.positions[i1])
             let wp2 = transform.transform_point3(bvh.positions[i2])
-            world_nrm = wp1.sub(wp0).cross(wp2.sub(wp0)).normalize_or_zero()
+            let e1x = wp1.x.to_f64() - wp0.x.to_f64()
+            let e1y = wp1.y.to_f64() - wp0.y.to_f64()
+            let e1z = wp1.z.to_f64() - wp0.z.to_f64()
+            let e2x = wp2.x.to_f64() - wp0.x.to_f64()
+            let e2y = wp2.y.to_f64() - wp0.y.to_f64()
+            let e2z = wp2.z.to_f64() - wp0.z.to_f64()
+            world_nrm = normalize_cross_f64(e1x, e1y, e1z, e2x, e2y, e2z)
         }
     }
     BvhHit {

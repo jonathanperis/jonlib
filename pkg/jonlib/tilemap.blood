@@ -185,6 +185,20 @@ priv fn rect_hits_solid(map: view TileMap2D, r: RectF) -> bool {
     false
 }
 
+priv fn f32_next_down(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return x }
+    if x == 0.0f32 { return std.f32.from_bits(0x80000001u32) }
+    let bits = std.f32.to_bits(x)
+    if x > 0.0f32 { std.f32.from_bits(bits - 1u32) } else { std.f32.from_bits(bits + 1u32) }
+}
+
+priv fn f32_next_up(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return x }
+    if x == 0.0f32 { return std.f32.from_bits(1u32) }
+    let bits = std.f32.to_bits(x)
+    if x > 0.0f32 { std.f32.from_bits(bits + 1u32) } else { std.f32.from_bits(bits - 1u32) }
+}
+
 /// Axis-separated swept X-then-Y AABB movement resolved cleanly against the nearest solid tile face.
 /// Guarantees zero tunneling across thin walls and zero wall embedding for large or fractional deltas.
 pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: math.Vec2) -> SlideResult {
@@ -229,13 +243,17 @@ pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: mat
             while tx <= end_col {
                 if col_hits_solid(map, tx, y0, y1) {
                     hit_x = true
-                    let snap = tx.to_f64() * tw - rw64
-                    rx = if snap > rx { snap } else { rx }
+                    let wall = tx.to_f64() * tw
+                    let snap = wall - rw64
+                    let rx_s = if snap > rx { snap } else { rx }
+                    let rx_f = rx_s.to_f32()
+                    if rx_f.to_f64() + rw64 > wall { rx_f = f32_next_down(rx_f) }
+                    rx = rx_f.to_f64()
                     break
                 }
                 tx = tx + 1i64
             }
-            if !hit_x { rx = rx + dx64 }
+            if !hit_x { rx = (rx + dx64).to_f32().to_f64() }
         } else {
             let start_col = std.f64.ceil(rx / tw).to_i64() - 1i64
             let end_col = std.f64.floor((rx + dx64) / tw).to_i64()
@@ -243,17 +261,20 @@ pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: mat
             while tx >= end_col {
                 if col_hits_solid(map, tx, y0, y1) {
                     hit_x = true
-                    let snap = (tx + 1i64).to_f64() * tw
-                    rx = if snap < rx { snap } else { rx }
+                    let wall = (tx + 1i64).to_f64() * tw
+                    let rx_s = if wall < rx { wall } else { rx }
+                    let rx_f = rx_s.to_f32()
+                    if rx_f.to_f64() < wall { rx_f = f32_next_up(rx_f) }
+                    rx = rx_f.to_f64()
                     break
                 }
                 tx = tx - 1i64
             }
-            if !hit_x { rx = rx + dx64 }
+            if !hit_x { rx = (rx + dx64).to_f32().to_f64() }
         }
     }
 
-    // Sweep Y in travel order using resolved `rx`.
+    // Sweep Y in travel order using resolved `rx` (already rounded to f32 without wall embedding).
     if dy64 != 0.0 {
         let x0 = std.f64.floor(rx / tw).to_i64()
         let x1 = std.num.max(x0, std.f64.ceil((rx + rw64) / tw).to_i64() - 1i64)
@@ -264,13 +285,17 @@ pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: mat
             while ty <= end_row {
                 if row_hits_solid(map, ty, x0, x1) {
                     hit_y = true
-                    let snap = ty.to_f64() * th - rh64
-                    ry = if snap > ry { snap } else { ry }
+                    let wall = ty.to_f64() * th
+                    let snap = wall - rh64
+                    let ry_s = if snap > ry { snap } else { ry }
+                    let ry_f = ry_s.to_f32()
+                    if ry_f.to_f64() + rh64 > wall { ry_f = f32_next_down(ry_f) }
+                    ry = ry_f.to_f64()
                     break
                 }
                 ty = ty + 1i64
             }
-            if !hit_y { ry = ry + dy64 }
+            if !hit_y { ry = (ry + dy64).to_f32().to_f64() }
         } else {
             let start_row = std.f64.ceil(ry / th).to_i64() - 1i64
             let end_row = std.f64.floor((ry + dy64) / th).to_i64()
@@ -278,13 +303,16 @@ pub fn TileMap2D.move_and_slide(map: view TileMap2D, box_rect: RectF, delta: mat
             while ty >= end_row {
                 if row_hits_solid(map, ty, x0, x1) {
                     hit_y = true
-                    let snap = (ty + 1i64).to_f64() * th
-                    ry = if snap < ry { snap } else { ry }
+                    let wall = (ty + 1i64).to_f64() * th
+                    let ry_s = if wall < ry { wall } else { ry }
+                    let ry_f = ry_s.to_f32()
+                    if ry_f.to_f64() < wall { ry_f = f32_next_up(ry_f) }
+                    ry = ry_f.to_f64()
                     break
                 }
                 ty = ty - 1i64
             }
-            if !hit_y { ry = ry + dy64 }
+            if !hit_y { ry = (ry + dy64).to_f32().to_f64() }
         }
     }
 
@@ -466,6 +494,12 @@ pub fn GridAStar.find_path(
 ) -> bool {
     out_path.clear()
     if a.width == 0u32 || a.height == 0u32 || a.width != map.width || a.height != map.height { return false }
+    let total = a.width.to_u64() * a.height.to_u64()
+    if total == 0u64 || total > ASTAR_MAX_CELLS ||
+       total > a.open_gen.len() || total > a.closed_gen.len() || total > a.g_score.len() ||
+       total > a.parent.len() || total > a.heap_pos.len() || total > a.heap_cell.len() || total > a.heap_f.len() {
+        return false
+    }
     if !cell_in_bounds(map.width, map.height, start.x, start.y) { return false }
     if !cell_in_bounds(map.width, map.height, goal.x, goal.y) { return false }
     if map.is_solid(start.x, start.y) || map.is_solid(goal.x, goal.y) { return false }

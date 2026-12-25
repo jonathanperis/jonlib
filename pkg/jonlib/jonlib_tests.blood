@@ -3848,3 +3848,167 @@ test "property: gen_sfx_clip stays finite and bounded for arbitrary parameters" 
         assert std.f32.is_finite(clip.samples[i]) && clip.samples[i] >= -1.0f32 && clip.samples[i] <= 1.0f32
     }
 }
+
+test "M24A adversarial remediation regression tests" {
+    let nan = 0.0f32 / 0.0f32
+
+    // 1. PhysicsWorld2D: mass validation, zero-G elastic bounce, resting stack, heavy body, raycasts, paused force clear.
+    let pw = PhysicsWorld2D.new(math.Vec2.new(0.0f32, 300.0f32))
+    assert pw.add_body(Body2DDef.circle(math.Vec2.ZERO, 5.0f32, 1.0e-40f32)).is_none()
+    assert pw.add_body(Body2DDef.circle(math.Vec2.ZERO, 5.0f32, 0.0f32)).is_none()
+    assert pw.add_body(Body2DDef.circle(math.Vec2.ZERO, 5.0f32, nan)).is_none()
+    let queued = pw.add_body(Body2DDef.circle(math.Vec2.new(10.0f32, 10.0f32), 5.0f32, 1.0f32))
+    assert pw.apply_force(queued, math.Vec2.new(1000.0f32, 0.0f32))
+    let _ = pw.step(0.0f32)
+    let _ = pw.step(0.01f32)
+    match pw.get_body(queued) {
+        .Some(b) => assert approx_eq(b.vel.x, 0.0f32, 0.001f32),
+        .None => assert false,
+    }
+
+    // Resting box with default restitution=0.25 settles calmly under gravity=300.
+    let ws = PhysicsWorld2D.new(math.Vec2.new(0.0f32, 300.0f32))
+    let _ = ws.add_body(Body2DDef.static_box(math.Vec2.new(0.0f32, 50.0f32), 100.0f32, 10.0f32))
+    let resting_id = ws.add_body(Body2DDef.box_dyn(math.Vec2.new(0.0f32, 30.0f32), 10.0f32, 10.0f32, 1.0f32))
+    for _i in 0..90u64 { let _ = ws.step(0.016f32) }
+    match ws.get_body(resting_id) {
+        .Some(b) => assert std.f32.abs(b.vel.y) < 10.0f32 && b.pos.y > 28.0f32 && b.pos.y < 32.0f32,
+        .None => assert false,
+    }
+
+    // Zero-G gentle elastic collision bounces cleanly with restitution=1.0.
+    let wz = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let za = Body2DDef.circle(math.Vec2.new(0.0f32, 0.0f32), 5.0f32, 1.0f32)
+    za.vel = math.Vec2.new(0.2f32, 0.0f32)
+    za.restitution = 1.0f32
+    let zb = Body2DDef.circle(math.Vec2.new(9.5f32, 0.0f32), 5.0f32, 1.0f32)
+    zb.vel = math.Vec2.new(-0.2f32, 0.0f32)
+    zb.restitution = 1.0f32
+    let za_id = wz.add_body(za)
+    let zb_id = wz.add_body(zb)
+    let _ = wz.step(0.016f32)
+    match (wz.get_body(za_id), wz.get_body(zb_id)) {
+        (.Some(a), .Some(b)) => assert a.vel.x < -0.15f32 && b.vel.x > 0.15f32,
+        _ => assert false,
+    }
+
+    // Heavy body collision (mass = 1e25) resolves without overflow.
+    let wh = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let ha = Body2DDef.circle(math.Vec2.new(0.0f32, 0.0f32), 10.0f32, 1.0e25f32)
+    ha.vel = math.Vec2.new(20.0f32, 0.0f32)
+    ha.restitution = 1.0f32
+    let hb = Body2DDef.circle(math.Vec2.new(19.0f32, 0.0f32), 10.0f32, 1.0e25f32)
+    hb.vel = math.Vec2.new(-20.0f32, 0.0f32)
+    hb.restitution = 1.0f32
+    let ha_id = wh.add_body(ha)
+    let _ = wh.add_body(hb)
+    let _ = wh.step(0.016f32)
+    match wh.get_body(ha_id) {
+        .Some(a) => assert a.vel.is_finite() && a.vel.x < -10.0f32,
+        .None => assert false,
+    }
+
+    // Raycast with huge dir (1e20, 0), distant circle (|oc|=8000, r=1), and near-parallel box dir (1e-8, 1.0).
+    let wr = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let _ = wr.add_body(Body2DDef.static_circle(math.Vec2.new(8000.0f32, 0.0f32), 1.0f32))
+    let r_far = wr.raycast(math.Vec2.ZERO, math.Vec2.new(1.0e20f32, 0.0f32), 9000.0f32, 1u32)
+    assert r_far.hit && approx_eq(r_far.distance, 7999.0f32, 0.05f32)
+    let wb = PhysicsWorld2D.new(math.Vec2.ZERO)
+    let _ = wb.add_body(Body2DDef.static_box(math.Vec2.new(10.0f32, 1000000.0f32), 1.0f32, 1.0f32))
+    let r_par = wb.raycast(math.Vec2.new(0.0f32, 0.0f32), math.Vec2.new(1.0e-5f32, 1.0f32), 2000000.0f32, 1u32)
+    assert r_par.hit
+
+    // 2. TileMap2D.move_and_slide fractional snap stays flush without embedding or locking Y slide.
+    let tm = TileMap2D.new(16u32, 16u32, 16u32, 16u32)
+    for y in 0..16 { tm.set_solid(6, y.to_i32(), true) }
+    let r1 = tm.move_and_slide(RectF.new(80.0f32, 40.0f32, 10.1f32, 12.0f32), math.Vec2.new(20.0f32, 0.0f32))
+    assert r1.hit_x && r1.rect.x.to_f64() + r1.rect.w.to_f64() <= 96.0
+    let r2 = tm.move_and_slide(r1.rect, math.Vec2.new(0.0f32, 12.0f32))
+    assert !r2.hit_y && approx_eq(r2.rect.y, 52.0f32, 0.001f32)
+
+    // 3. Bvh3D.raycast_transformed at S=1e6 keeps world_t=0.5 hit, and tiny triangle normals stay unit-length.
+    let tiny_m = Mesh3D {
+        vertices: [
+            Vertex3D.new(math.Vec3.new(-1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+            Vertex3D.new(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32],
+    }
+    let big_bvh = Bvh3D.build_mesh(tiny_m)
+    let big_hit = big_bvh.raycast_transformed(
+        math.Ray.new(math.Vec3.new(0.0f32, 0.0f32, 0.5f32), math.Vec3.NEG_Z),
+        math.Mat4.from_scale(math.Vec3.splat(1.0e6f32)),
+        10.0f32,
+    )
+    assert big_hit.hit && approx_eq(big_hit.distance, 0.5f32, 0.05f32) && approx_eq(big_hit.normal.length(), 1.0f32, 0.01f32)
+
+    // 4. skin_mesh_into: OOB joint index preserves bv.pos; non-uniform scale preserves exact normal.
+    let sv0 = Vertex3D.new(math.Vec3.new(3.0f32, 4.0f32, 5.0f32), math.Vec3.new(1.0f32, 1.0f32, 0.0f32).normalize_or_zero(), math.Vec2.ZERO, WHITE)
+    let smesh = Mesh3D { vertices: [sv0], indices: [0u32, 0u32, 0u32] }
+    let sskin = SkinWeights { joints: [[99u16, 98u16, 97u16, 96u16]], weights: [[1.0f32, 0.0f32, 0.0f32, 0.0f32]] }
+    let dst_v: Vec<Vertex3D> = [sv0]
+    skin_mesh_into(smesh, sskin, [math.Mat4.from_scale(math.Vec3.new(2.0f32, 1.0f32, 1.0f32))], mut dst_v)
+    assert approx_eq(dst_v[0u64].pos.x, 3.0f32, 0.001f32)
+    let sskin_ok = SkinWeights { joints: [[0u16, 0u16, 0u16, 0u16]], weights: [[1.0f32, 0.0f32, 0.0f32, 0.0f32]] }
+    skin_mesh_into(smesh, sskin_ok, [math.Mat4.from_scale(math.Vec3.new(2.0f32, 1.0f32, 1.0f32))], mut dst_v)
+    // Inverse-transpose of diag(2, 1, 1) on (1, 1, 0) points along (0.5, 1.0, 0).
+    assert dst_v[0u64].normal.y > dst_v[0u64].normal.x * 1.8f32
+
+    // 5. Audio DSP: NaN param/sample immunity, independent per-slot buffers, stale tail clearing, rate-scaled Reverb, smooth Chorus, SFX ADSR.
+    let mx = Mixer.new(48000u32)
+    mx.set_master_effect(0u32, AudioEffect.LowPass { cutoff_hz: nan })
+    mx.set_master_effect(1u32, AudioEffect.Delay { delay_ms: nan, feedback: nan, mix: nan })
+    mx.set_master_effect(2u32, AudioEffect.Reverb { room_size: nan, damping: nan, mix: nan })
+    mx.set_master_effect(3u32, AudioEffect.SoftClip { drive: nan })
+    let nan_clip = SoundClip.from_stereo_f32(48000u32, [nan, 0.5f32, 0.5f32, nan])
+    let nsid = mx.load_sound(move nan_clip)
+    let nvi = mx.play(nsid, 1.0f32, 0.0f32, nan, false)
+    let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let _ = mx.render_interleaved(mut pcm)
+    for k in 0..pcm.len() { assert std.f32.is_finite(pcm[k]) && pcm[k] >= -1.0f32 && pcm[k] <= 1.0f32 }
+    let _ = nvi
+
+    // Switching .Delay -> .None -> .Delay clears stale echo tail.
+    let md = Mixer.new(48000u32)
+    md.set_master_effect(0u32, AudioEffect.Delay { delay_ms: 10.0f32, feedback: 0.7f32, mix: 0.8f32 })
+    let imp = SoundClip.from_stereo_f32(48000u32, [0.9f32, 0.9f32, 0.0f32, 0.0f32])
+    let iid = md.load_sound(move imp)
+    let _ = md.play(iid, 1.0f32, 0.0f32, 1.0f32, false)
+    let _ = md.render_interleaved(mut pcm)
+    md.set_master_effect(0u32, AudioEffect.None)
+    md.set_master_effect(0u32, AudioEffect.Delay { delay_ms: 10.0f32, feedback: 0.7f32, mix: 0.8f32 })
+    let _ = md.render_interleaved(mut pcm)
+    let residual = 0.0f32
+    for k in 0..pcm.len() { residual = residual + std.f32.abs(pcm[k]) }
+    assert residual == 0.0f32
+
+    // Reverb at 22050 and 96000 Hz stays finite and non-clipping on sustained tone.
+    for sr in [22050u32, 96000u32] {
+        let mr = Mixer.new(sr)
+        mr.set_master_effect(0u32, AudioEffect.Reverb { room_size: 0.9f32, damping: 0.25f32, mix: 0.5f32 })
+        let sid = mr.load_sound(SoundClip.sine(sr, 440.0f32, 0.4f32, 0.6f32))
+        let _ = mr.play(sid, 1.0f32, 0.0f32, 1.0f32, true)
+        let b2: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+        for _b in 0..4u64 { let _ = mr.render_interleaved(mut b2) }
+        for k in 0..b2.len() { assert std.f32.is_finite(b2[k]) && std.f32.abs(b2[k]) <= 1.0f32 }
+    }
+
+    // Chorus depth_ms=24.0 produces smooth stereo output without exceeding 1.0.
+    let mc = Mixer.new(48000u32)
+    mc.set_master_effect(0u32, AudioEffect.Chorus { rate_hz: 2.0f32, depth_ms: 24.0f32, mix: 1.0f32 })
+    let csid = mc.load_sound(SoundClip.sine(48000u32, 330.0f32, 0.5f32, 0.7f32))
+    let _ = mc.play(csid, 1.0f32, 0.0f32, 1.0f32, true)
+    let _ = mc.render_interleaved(mut pcm)
+    for k in 0..pcm.len() { assert std.f32.is_finite(pcm[k]) && std.f32.abs(pcm[k]) <= 1.0f32 }
+
+    // SFX with atk+dec+rel > dur and tiny atk=1e-7 never overshoots and ends near 0.
+    let sp = SfxParams {
+        wave: .Square, freq_start: 440.0f32, freq_end: 440.0f32,
+        duration_sec: 0.05f32, attack_sec: 1.0e-7f32, decay_sec: 0.04f32,
+        sustain_level: 0.8f32, release_sec: 0.04f32, volume: 0.9f32, seed: 9u64,
+    }
+    let sc = gen_sfx_clip(22050u32, sp)
+    for k in 0..sc.samples.len() { assert std.f32.abs(sc.samples[k]) <= 0.91f32 }
+    assert std.f32.abs(sc.samples[sc.samples.len() - 1u64]) < 0.05f32
+}

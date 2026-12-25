@@ -249,10 +249,10 @@ pub fn skin_mesh_into(
         }
         let j = joints[i]
         let w = weights[i]
-        let w0 = if std.f32.is_finite(w[0]) && w[0] > 0.0f32 { w[0] } else { 0.0f32 }
-        let w1 = if std.f32.is_finite(w[1]) && w[1] > 0.0f32 { w[1] } else { 0.0f32 }
-        let w2 = if std.f32.is_finite(w[2]) && w[2] > 0.0f32 { w[2] } else { 0.0f32 }
-        let w3 = if std.f32.is_finite(w[3]) && w[3] > 0.0f32 { w[3] } else { 0.0f32 }
+        let w0 = if j[0].to_u64() < mcount && std.f32.is_finite(w[0]) && w[0] > 0.0f32 { w[0] } else { 0.0f32 }
+        let w1 = if j[1].to_u64() < mcount && std.f32.is_finite(w[1]) && w[1] > 0.0f32 { w[1] } else { 0.0f32 }
+        let w2 = if j[2].to_u64() < mcount && std.f32.is_finite(w[2]) && w[2] > 0.0f32 { w[2] } else { 0.0f32 }
+        let w3 = if j[3].to_u64() < mcount && std.f32.is_finite(w[3]) && w[3] > 0.0f32 { w[3] } else { 0.0f32 }
         let wf: [f32; 4] = [w0, w1, w2, w3]
         let wsum = w0 + w1 + w2 + w3
         if !std.f32.is_finite(wsum) || wsum <= 1e-6f32 {
@@ -273,7 +273,14 @@ pub fn skin_mesh_into(
             if ji >= mcount { continue }
             let m = skin_mats[ji]
             let tp = m.transform_point3(bv.pos)
-            let tn = m.transform_vector3(bv.normal)
+            // Upper-3x3 cofactor matrix preserves exact normal direction under non-uniform bone scale.
+            let c0 = m.x_axis.truncate()
+            let c1 = m.y_axis.truncate()
+            let c2 = m.z_axis.truncate()
+            let cof0 = c1.cross(c2)
+            let cof1 = c2.cross(c0)
+            let cof2 = c0.cross(c1)
+            let tn = cof0.scale(bv.normal.x).add(cof1.scale(bv.normal.y)).add(cof2.scale(bv.normal.z))
             px = px + tp.x * wk
             py = py + tp.y * wk
             pz = pz + tp.z * wk
@@ -281,9 +288,10 @@ pub fn skin_mesh_into(
             ny = ny + tn.y * wk
             nz = nz + tn.z * wk
         }
+        let out_pos = math.Vec3.new(px, py, pz)
         let out_n = math.Vec3.new(nx, ny, nz).normalize_or_zero()
         dst_verts[i] = Vertex3D {
-            pos: math.Vec3.new(px, py, pz),
+            pos: if out_pos.is_finite() { out_pos } else { bv.pos },
             normal: if out_n.length_sq() > 1e-6f32 { out_n } else { bv.normal },
             uv: bv.uv,
             color: bv.color,
