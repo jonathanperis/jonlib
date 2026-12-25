@@ -84,11 +84,66 @@ static const char *const kJonlibMetalShaderSource =
     "    float4 l3_cone;\n"
     "};\n"
     "\n"
+    "struct JonlibEnvShadowUniforms {\n"
+    "    float light_vp[16];\n"
+    "    float4 shadow_params;\n"
+    "    float4 sky_zenith;\n"
+    "    float4 sky_horizon;\n"
+    "    float4 sky_ground;\n"
+    "    float4 sun_dir_ibl;\n"
+    "};\n"
+    "\n"
+    "struct JonlibInstance3D {\n"
+    "    float model[16];\n"
+    "    float4 tint;\n"
+    "};\n"
+    "\n"
+    "struct JonlibSkyboxUniforms {\n"
+    "    float inv_vp[16];\n"
+    "    float4 cam_pos;\n"
+    "};\n"
+    "\n"
     "struct Varyings {\n"
     "    float4 position [[position]];\n"
     "    float2 uv;\n"
     "    float4 color;\n"
     "};\n"
+    "\n"
+    "struct Varyings3D {\n"
+    "    float4 position [[position]];\n"
+    "    float3 wpos;\n"
+    "    float3 wnrm;\n"
+    "    float2 uv;\n"
+    "    float3 other;\n"
+    "    float3 dir0;\n"
+    "    float3 base_rgb;\n"
+    "    float alpha;\n"
+    "};\n"
+    "\n"
+    "struct VaryingsSky {\n"
+    "    float4 position [[position]];\n"
+    "    float2 ndc;\n"
+    "};\n"
+    "\n"
+    "static inline float3 jonlib_eval_sky_rgb(float3 dir, constant JonlibEnvShadowUniforms &env) {\n"
+    "    float dl = length(dir);\n"
+    "    float3 d = (dl > 1e-8f) ? (dir / dl) : float3(0.0f);\n"
+    "    float up = clamp(d.y, 0.0f, 1.0f);\n"
+    "    float dn = clamp(-d.y, 0.0f, 1.0f);\n"
+    "    float mid = 1.0f - up - dn;\n"
+    "    float3 col = env.sky_horizon.xyz * mid + env.sky_zenith.xyz * up + env.sky_ground.xyz * dn;\n"
+    "    float sun_glow = env.sun_dir_ibl.w;\n"
+    "    if (sun_glow > 0.0f) {\n"
+    "        float sl = length(env.sun_dir_ibl.xyz);\n"
+    "        float3 sdir = (sl > 1e-8f) ? (env.sun_dir_ibl.xyz / sl) : float3(0.0f, 1.0f, 0.0f);\n"
+    "        float sd = max(dot(d, sdir), 0.0f);\n"
+    "        float g2 = sd * sd;\n"
+    "        float g8 = g2 * g2 * g2 * g2;\n"
+    "        float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += float3(1.0f, 0.96f, 0.85f) * (g32 * sun_glow);\n"
+    "    }\n"
+    "    return clamp(col, 0.0f, 1.0f);\n"
+    "}\n"
     "\n"
     "static inline float3 jonlib_eval_light(\n"
     "    float3 wpos,\n"
@@ -203,6 +258,207 @@ static const char *const kJonlibMetalShaderSource =
     "    sampler s [[sampler(0)]]\n"
     ") {\n"
     "    return tex.sample(s, in.uv) * in.color;\n"
+    "}\n"
+    "\n"
+    "static inline Varyings3D jonlib_shade_3d_vert(\n"
+    "    float3 wpos,\n"
+    "    float3 n,\n"
+    "    float2 uv,\n"
+    "    float4 vcol,\n"
+    "    constant JonlibUniforms3D &u,\n"
+    "    constant JonlibEnvShadowUniforms &env\n"
+    ") {\n"
+    "    float4x4 mvp = float4x4(\n"
+    "        float4(u.mvp[0], u.mvp[1], u.mvp[2], u.mvp[3]),\n"
+    "        float4(u.mvp[4], u.mvp[5], u.mvp[6], u.mvp[7]),\n"
+    "        float4(u.mvp[8], u.mvp[9], u.mvp[10], u.mvp[11]),\n"
+    "        float4(u.mvp[12], u.mvp[13], u.mvp[14], u.mvp[15])\n"
+    "    );\n"
+    "    Varyings3D out;\n"
+    "    out.position = mvp * float4(wpos, 1.0f);\n"
+    "    out.wpos = wpos;\n"
+    "    float nlen = length(n);\n"
+    "    float3 nn = (nlen > 1e-8f) ? (n / nlen) : float3(0.0f);\n"
+    "    out.wnrm = nn;\n"
+    "    out.uv = uv;\n"
+    "    float3 vd = u.camera_pos.xyz - wpos;\n"
+    "    float vlen = length(vd);\n"
+    "    float3 vdir = (vlen > 1e-8f) ? (vd / vlen) : float3(0.0f);\n"
+    "    float3 base_rgb = vcol.xyz * u.mat_albedo.xyz;\n"
+    "    float base_a = vcol.w * u.mat_albedo.w;\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "    float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "    float shininess = 4.0f + 124.0f * smooth * smooth;\n"
+    "    float diff_factor = 1.0f - 0.5f * metal;\n"
+    "    float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * metal;\n"
+    "    float3 other = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
+    "    float3 dir0 = jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "    other += u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "    if (env.shadow_params.x < 0.5f) {\n"
+    "        out.other = clamp(other + dir0, 0.0f, 1.0f);\n"
+    "        out.dir0 = float3(0.0f);\n"
+    "    } else {\n"
+    "        out.other = other;\n"
+    "        out.dir0 = dir0;\n"
+    "    }\n"
+    "    out.base_rgb = base_rgb;\n"
+    "    out.alpha = clamp(base_a, 0.0f, 1.0f);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "vertex Varyings3D jonlib_vs_3d_env(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(3)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4 vcol = float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f);\n"
+    "    return jonlib_shade_3d_vert(float3(v.px, v.py, v.pz), float3(v.nx, v.ny, v.nz), float2(v.u, v.v), vcol, u, env);\n"
+    "}\n"
+    "\n"
+    "vertex Varyings3D jonlib_vs_3d_inst(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    uint iid [[instance_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]],\n"
+    "    device const JonlibInstance3D *insts [[buffer(2)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(3)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    JonlibInstance3D ins = insts[iid];\n"
+    "    float4x4 mod = float4x4(\n"
+    "        float4(ins.model[0], ins.model[1], ins.model[2], ins.model[3]),\n"
+    "        float4(ins.model[4], ins.model[5], ins.model[6], ins.model[7]),\n"
+    "        float4(ins.model[8], ins.model[9], ins.model[10], ins.model[11]),\n"
+    "        float4(ins.model[12], ins.model[13], ins.model[14], ins.model[15])\n"
+    "    );\n"
+    "    float3 wpos = (mod * float4(v.px, v.py, v.pz, 1.0f)).xyz;\n"
+    "    float3 wn = (mod * float4(v.nx, v.ny, v.nz, 0.0f)).xyz;\n"
+    "    float4 vcol = (float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f)) * ins.tint;\n"
+    "    return jonlib_shade_3d_vert(wpos, wn, float2(v.u, v.v), vcol, u, env);\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs_3d(\n"
+    "    Varyings3D in [[stage_in]],\n"
+    "    texture2d<float> tex [[texture(0)]],\n"
+    "    depth2d<float> shadow_tex [[texture(1)]],\n"
+    "    sampler s [[sampler(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
+    ") {\n"
+    "    float sh = 1.0f;\n"
+    "    if (env.shadow_params.x > 0.5f) {\n"
+    "        float4x4 lvp = float4x4(\n"
+    "            float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "            float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "            float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "            float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "        );\n"
+    "        float4 lc = lvp * float4(in.wpos, 1.0f);\n"
+    "        if (lc.w > 1e-6f) {\n"
+    "            float3 ndc = lc.xyz / lc.w;\n"
+    "            float uvx = ndc.x * 0.5f + 0.5f;\n"
+    "            float uvy = 0.5f - ndc.y * 0.5f;\n"
+    "            if (ndc.z >= 0.0f && ndc.z <= 1.0f && uvx >= 0.0f && uvx <= 1.0f && uvy >= 0.0f && uvy <= 1.0f) {\n"
+    "                constexpr sampler sh_s(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
+    "                float inv_sz = env.shadow_params.w;\n"
+    "                float bias = env.shadow_params.y;\n"
+    "                float occ = 0.0f;\n"
+    "                for (int dy = -1; dy <= 1; dy++) {\n"
+    "                    for (int dx = -1; dx <= 1; dx++) {\n"
+    "                        float md = shadow_tex.sample(sh_s, float2(uvx + float(dx) * inv_sz, uvy + float(dy) * inv_sz));\n"
+    "                        if (ndc.z - bias > md) occ += 1.0f;\n"
+    "                    }\n"
+    "                }\n"
+    "                sh = 1.0f - (occ / 9.0f) * env.shadow_params.z;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    float3 lit = in.other + in.dir0 * sh;\n"
+    "    if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
+    "        float nlen = length(in.wnrm);\n"
+    "        float3 wn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
+    "        float3 hemi = jonlib_eval_sky_rgb(wn, env);\n"
+    "        float3 vd = u.camera_pos.xyz - in.wpos;\n"
+    "        float vl = length(vd);\n"
+    "        float3 vdir = (vl > 1e-8f) ? (vd / vl) : float3(0.0f, 0.0f, 1.0f);\n"
+    "        float3 refl = wn * (2.0f * dot(wn, vdir)) - vdir;\n"
+    "        float3 env_s = jonlib_eval_sky_rgb(refl, env);\n"
+    "        float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "        float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "        float spec_w = (0.25f + 0.75f * metal) * smooth;\n"
+    "        lit += (in.base_rgb * hemi * 0.5f + env_s * spec_w) * env.sky_horizon.w;\n"
+    "    }\n"
+    "    return tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "}\n"
+    "\n"
+    "vertex float4 jonlib_vs_shadow(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4x4 lvp = float4x4(\n"
+    "        float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "        float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "        float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "        float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "    );\n"
+    "    return lvp * float4(v.px, v.py, v.pz, 1.0f);\n"
+    "}\n"
+    "\n"
+    "vertex float4 jonlib_vs_shadow_inst(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    uint iid [[instance_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]],\n"
+    "    device const JonlibInstance3D *insts [[buffer(2)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    JonlibInstance3D ins = insts[iid];\n"
+    "    float4x4 mod = float4x4(\n"
+    "        float4(ins.model[0], ins.model[1], ins.model[2], ins.model[3]),\n"
+    "        float4(ins.model[4], ins.model[5], ins.model[6], ins.model[7]),\n"
+    "        float4(ins.model[8], ins.model[9], ins.model[10], ins.model[11]),\n"
+    "        float4(ins.model[12], ins.model[13], ins.model[14], ins.model[15])\n"
+    "    );\n"
+    "    float4x4 lvp = float4x4(\n"
+    "        float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "        float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "        float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "        float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "    );\n"
+    "    return lvp * (mod * float4(v.px, v.py, v.pz, 1.0f));\n"
+    "}\n"
+    "\n"
+    "vertex VaryingsSky jonlib_vs_skybox(uint vid [[vertex_id]]) {\n"
+    "    float x = (vid == 1u) ? 3.0f : -1.0f;\n"
+    "    float y = (vid == 2u) ? 3.0f : -1.0f;\n"
+    "    VaryingsSky out;\n"
+    "    out.position = float4(x, y, 1.0f, 1.0f);\n"
+    "    out.ndc = float2(x, y);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs_skybox(\n"
+    "    VaryingsSky in [[stage_in]],\n"
+    "    constant JonlibSkyboxUniforms &su [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]]\n"
+    ") {\n"
+    "    float4x4 inv_vp = float4x4(\n"
+    "        float4(su.inv_vp[0], su.inv_vp[1], su.inv_vp[2], su.inv_vp[3]),\n"
+    "        float4(su.inv_vp[4], su.inv_vp[5], su.inv_vp[6], su.inv_vp[7]),\n"
+    "        float4(su.inv_vp[8], su.inv_vp[9], su.inv_vp[10], su.inv_vp[11]),\n"
+    "        float4(su.inv_vp[12], su.inv_vp[13], su.inv_vp[14], su.inv_vp[15])\n"
+    "    );\n"
+    "    float4 far_h = inv_vp * float4(in.ndc.x, in.ndc.y, 1.0f, 1.0f);\n"
+    "    float3 far_p = (abs(far_h.w) > 1e-6f) ? (far_h.xyz / far_h.w) : float3(0.0f, 1.0f, 0.0f);\n"
+    "    float3 dir = far_p - su.cam_pos.xyz;\n"
+    "    return float4(jonlib_eval_sky_rgb(dir, env), 1.0f);\n"
     "}\n";
 
 static int32_t map_mac_keycode(unsigned short keycode) {
@@ -291,6 +547,9 @@ typedef struct JonlibTexSlot {
 
 typedef struct JonlibRtSlot {
     __strong id<MTLTexture> depthTex;
+    __strong id<MTLTexture> msaaColorTex;
+    __strong id<MTLTexture> msaaDepthTex;
+    uint32_t msaaSamples;
     uint32_t tex_slot;
     uint32_t tex_gen;
     uint32_t gen;
@@ -314,10 +573,25 @@ typedef struct JonlibShaderSlot {
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipeline2d[2][4];
     id<MTLRenderPipelineState> pipeline3d[2][4];
-    id<MTLSamplerState> samplers[4];
+    id<MTLRenderPipelineState> pipeline3dInst[2][4];
+    id<MTLRenderPipelineState> pipeline2dMsaa[4];
+    id<MTLRenderPipelineState> pipeline3dMsaa[4];
+    id<MTLRenderPipelineState> pipeline3dInstMsaa[4];
+    id<MTLRenderPipelineState> pipelineShadow;
+    id<MTLRenderPipelineState> pipelineShadowInst;
+    id<MTLRenderPipelineState> pipelineSkybox[2];
+    id<MTLRenderPipelineState> pipelineSkyboxMsaa;
+    id<MTLSamplerState> samplers[6];
     id<MTLDepthStencilState> depthState2d;
     id<MTLDepthStencilState> depthState3d;
+    id<MTLDepthStencilState> depthStateSkybox;
     id<MTLTexture> whiteTex;
+    id<MTLTexture> dummyShadowTex;
+    id<MTLTexture> shadowTex;
+    uint32_t shadowSize;
+    BOOL shadowActive;
+    BOOL shadowPendingClear;
+    JonlibEnvShadowUniforms env3d;
     id<MTLTexture> offscreenTex;
     id<MTLTexture> depthTex;
     id<MTLCommandBuffer> currentCmdBuf;
@@ -474,6 +748,8 @@ typedef struct JonlibShaderSlot {
     if (rtSlots != NULL) {
         for (size_t i = 0; i < rtLen; i++) {
             rtSlots[i].depthTex = nil;
+            rtSlots[i].msaaColorTex = nil;
+            rtSlots[i].msaaDepthTex = nil;
         }
         free(rtSlots);
         rtSlots = NULL;
@@ -714,9 +990,16 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
         return NO;
     }
     id<MTLFunction> vs = [lib newFunctionWithName:@"jonlib_vs"];
-    id<MTLFunction> vs3d = [lib newFunctionWithName:@"jonlib_vs_3d"];
+    id<MTLFunction> vs3d = [lib newFunctionWithName:@"jonlib_vs_3d_env"];
+    id<MTLFunction> vs3dInst = [lib newFunctionWithName:@"jonlib_vs_3d_inst"];
+    id<MTLFunction> vsShadow = [lib newFunctionWithName:@"jonlib_vs_shadow"];
+    id<MTLFunction> vsShadowInst = [lib newFunctionWithName:@"jonlib_vs_shadow_inst"];
+    id<MTLFunction> vsSky = [lib newFunctionWithName:@"jonlib_vs_skybox"];
     id<MTLFunction> fs = [lib newFunctionWithName:@"jonlib_fs"];
-    if (vs == nil || vs3d == nil || fs == nil) {
+    id<MTLFunction> fs3d = [lib newFunctionWithName:@"jonlib_fs_3d"];
+    id<MTLFunction> fsSky = [lib newFunctionWithName:@"jonlib_fs_skybox"];
+    if (vs == nil || vs3d == nil || vs3dInst == nil || vsShadow == nil || vsShadowInst == nil ||
+        vsSky == nil || fs == nil || fs3d == nil || fsSky == nil) {
         return NO;
     }
 
@@ -731,29 +1014,93 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
             att.pixelFormat = fmts[f];
             configure_blend(att, b);
             ctx->pipeline2d[f][b] = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
-            if (ctx->pipeline2d[f][b] == nil) {
-                return NO;
-            }
+            if (ctx->pipeline2d[f][b] == nil) return NO;
 
             MTLRenderPipelineDescriptor *desc3d = [[MTLRenderPipelineDescriptor alloc] init];
             desc3d.vertexFunction = vs3d;
-            desc3d.fragmentFunction = fs;
+            desc3d.fragmentFunction = fs3d;
             desc3d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             MTLRenderPipelineColorAttachmentDescriptor *att3d = desc3d.colorAttachments[0];
             att3d.pixelFormat = fmts[f];
             configure_blend(att3d, b);
             ctx->pipeline3d[f][b] = [dev newRenderPipelineStateWithDescriptor:desc3d error:&err];
-            if (ctx->pipeline3d[f][b] == nil) {
-                return NO;
-            }
+            if (ctx->pipeline3d[f][b] == nil) return NO;
+
+            MTLRenderPipelineDescriptor *desc3dI = [[MTLRenderPipelineDescriptor alloc] init];
+            desc3dI.vertexFunction = vs3dInst;
+            desc3dI.fragmentFunction = fs3d;
+            desc3dI.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            MTLRenderPipelineColorAttachmentDescriptor *att3dI = desc3dI.colorAttachments[0];
+            att3dI.pixelFormat = fmts[f];
+            configure_blend(att3dI, b);
+            ctx->pipeline3dInst[f][b] = [dev newRenderPipelineStateWithDescriptor:desc3dI error:&err];
+            if (ctx->pipeline3dInst[f][b] == nil) return NO;
         }
+        MTLRenderPipelineDescriptor *skyDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        skyDesc.vertexFunction = vsSky;
+        skyDesc.fragmentFunction = fsSky;
+        skyDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        skyDesc.colorAttachments[0].pixelFormat = fmts[f];
+        ctx->pipelineSkybox[f] = [dev newRenderPipelineStateWithDescriptor:skyDesc error:&err];
+        if (ctx->pipelineSkybox[f] == nil) return NO;
     }
 
-    for (uint32_t fi = 0u; fi < 2u; fi++) {
+    if ([dev supportsTextureSampleCount:4]) {
+        for (uint32_t b = 0u; b < 4u; b++) {
+            MTLRenderPipelineDescriptor *d2 = [[MTLRenderPipelineDescriptor alloc] init];
+            d2.rasterSampleCount = 4;
+            d2.vertexFunction = vs;
+            d2.fragmentFunction = fs;
+            d2.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d2.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d2.colorAttachments[0], b);
+            ctx->pipeline2dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d2 error:&err];
+
+            MTLRenderPipelineDescriptor *d3 = [[MTLRenderPipelineDescriptor alloc] init];
+            d3.rasterSampleCount = 4;
+            d3.vertexFunction = vs3d;
+            d3.fragmentFunction = fs3d;
+            d3.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d3.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d3.colorAttachments[0], b);
+            ctx->pipeline3dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3 error:&err];
+
+            MTLRenderPipelineDescriptor *d3i = [[MTLRenderPipelineDescriptor alloc] init];
+            d3i.rasterSampleCount = 4;
+            d3i.vertexFunction = vs3dInst;
+            d3i.fragmentFunction = fs3d;
+            d3i.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d3i.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d3i.colorAttachments[0], b);
+            ctx->pipeline3dInstMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3i error:&err];
+        }
+        MTLRenderPipelineDescriptor *ds = [[MTLRenderPipelineDescriptor alloc] init];
+        ds.rasterSampleCount = 4;
+        ds.vertexFunction = vsSky;
+        ds.fragmentFunction = fsSky;
+        ds.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        ds.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        ctx->pipelineSkyboxMsaa = [dev newRenderPipelineStateWithDescriptor:ds error:&err];
+    }
+
+    MTLRenderPipelineDescriptor *shd = [[MTLRenderPipelineDescriptor alloc] init];
+    shd.vertexFunction = vsShadow;
+    shd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    ctx->pipelineShadow = [dev newRenderPipelineStateWithDescriptor:shd error:&err];
+    if (ctx->pipelineShadow == nil) return NO;
+
+    MTLRenderPipelineDescriptor *shdi = [[MTLRenderPipelineDescriptor alloc] init];
+    shdi.vertexFunction = vsShadowInst;
+    shdi.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    ctx->pipelineShadowInst = [dev newRenderPipelineStateWithDescriptor:shdi error:&err];
+    if (ctx->pipelineShadowInst == nil) return NO;
+
+    for (uint32_t fi = 0u; fi < 3u; fi++) {
         for (uint32_t wi = 0u; wi < 2u; wi++) {
             MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
-            sd.minFilter = (fi == 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-            sd.magFilter = (fi == 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+            sd.minFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+            sd.magFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+            sd.mipFilter = (fi == 2u) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
             sd.sAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
             sd.tAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
             sd.normalizedCoordinates = YES;
@@ -773,9 +1120,34 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
     ds3.depthCompareFunction = MTLCompareFunctionLess;
     ds3.depthWriteEnabled = YES;
     id<MTLDepthStencilState> dss3 = [dev newDepthStencilStateWithDescriptor:ds3];
-    if (dss2 == nil || dss3 == nil) {
+
+    MTLDepthStencilDescriptor *dsskyd = [[MTLDepthStencilDescriptor alloc] init];
+    dsskyd.depthCompareFunction = MTLCompareFunctionLessEqual;
+    dsskyd.depthWriteEnabled = NO;
+    id<MTLDepthStencilState> dssSky = [dev newDepthStencilStateWithDescriptor:dsskyd];
+    if (dss2 == nil || dss3 == nil || dssSky == nil) {
         return NO;
     }
+
+    MTLTextureDescriptor *dsh =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                         width:1
+                                                        height:1
+                                                     mipmapped:NO];
+    dsh.storageMode = MTLStorageModePrivate;
+    dsh.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> dst = [dev newTextureWithDescriptor:dsh];
+    if (dst == nil) return NO;
+    id<MTLCommandBuffer> initCb = [q commandBuffer];
+    MTLRenderPassDescriptor *initRp = [MTLRenderPassDescriptor renderPassDescriptor];
+    initRp.depthAttachment.texture = dst;
+    initRp.depthAttachment.loadAction = MTLLoadActionClear;
+    initRp.depthAttachment.storeAction = MTLStoreActionStore;
+    initRp.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> initEnc = [initCb renderCommandEncoderWithDescriptor:initRp];
+    [initEnc endEncoding];
+    [initCb commit];
+    [initCb waitUntilCompleted];
 
     MTLTextureDescriptor *wdesc =
         [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -794,7 +1166,10 @@ static BOOL init_metal_common(JonlibMacCtx *ctx, MTLPixelFormat colorFormat) {
     ctx->queue = q;
     ctx->depthState2d = dss2;
     ctx->depthState3d = dss3;
+    ctx->depthStateSkybox = dssSky;
     ctx->whiteTex = wt;
+    ctx->dummyShadowTex = dst;
+    memset(&ctx->env3d, 0, sizeof(ctx->env3d));
     ctx->frameSem = dispatch_semaphore_create(JONLIB_RING_SLOTS);
     ctx->ringIndex = 0u;
     ctx->clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
@@ -840,10 +1215,21 @@ static id<MTLTexture> lookup_texture_and_sampler(
         return ctx->whiteTex;
     }
     if (outSampler != NULL) {
-        uint32_t si = ((uint32_t)(s->filter & 1u) << 1) | (uint32_t)(s->wrap & 1u);
+        uint32_t fi = (s->filter <= 2u) ? (uint32_t)s->filter : 1u;
+        uint32_t si = fi * 2u + (uint32_t)(s->wrap & 1u);
         *outSampler = ctx->samplers[si];
     }
     return s->tex;
+}
+
+static uint32_t active_msaa_samples(JonlibMacCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            return ctx->rtSlots[rti].msaaSamples > 1u ? ctx->rtSlots[rti].msaaSamples : 1u;
+        }
+    }
+    return 1u;
 }
 
 static id<MTLTexture> active_target_texture(JonlibMacCtx *ctx) {
@@ -851,6 +1237,9 @@ static id<MTLTexture> active_target_texture(JonlibMacCtx *ctx) {
         int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
         if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
             JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            if (rt->msaaSamples > 1u && rt->msaaColorTex != nil) {
+                return rt->msaaColorTex;
+            }
             if ((size_t)rt->tex_slot < ctx->texLen && ctx->texSlots[rt->tex_slot].alive) {
                 return ctx->texSlots[rt->tex_slot].tex;
             }
@@ -873,7 +1262,8 @@ static id<MTLTexture> ensure_depth_texture(JonlibMacCtx *ctx, id<MTLTexture> tar
     if (ctx->rtDepth > 0) {
         int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
         if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
-            return ctx->rtSlots[rti].depthTex;
+            JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            return (rt->msaaSamples > 1u && rt->msaaDepthTex != nil) ? rt->msaaDepthTex : rt->depthTex;
         }
         return nil;
     }
@@ -1484,7 +1874,61 @@ void jonlib_mac_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uin
     if ((size_t)slot >= ctx->texLen) return;
     JonlibTexSlot *s = &ctx->texSlots[slot];
     if (!s->alive || s->gen != gen) return;
-    s->filter = (uint8_t)(filter & 1u);
+    s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
+}
+
+int32_t jonlib_mac_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    (void)jonlib_mac_flush_2d(handle);
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) return 0;
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen || s->tex == nil) return 0;
+        if (s->width <= 1u && s->height <= 1u) return 1;
+        sync_gpu_before_tex_mutate(ctx);
+        id<MTLTexture> src = s->tex;
+        id<MTLTexture> target = src;
+        if (src.mipmapLevelCount <= 1u) {
+            uint32_t maxDim = (s->width > s->height) ? s->width : s->height;
+            NSUInteger mips = 1u;
+            while (maxDim > 1u) { maxDim >>= 1u; mips += 1u; }
+            MTLTextureDescriptor *md =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
+                                                                 width:s->width
+                                                                height:s->height
+                                                             mipmapped:YES];
+            md.mipmapLevelCount = mips;
+            md.storageMode = MTLStorageModePrivate;
+            md.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            target = [ctx->device newTextureWithDescriptor:md];
+            if (target == nil) return 0;
+            id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit copyFromTexture:src
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(s->width, s->height, 1)
+                        toTexture:target
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit generateMipmapsForTexture:target];
+            [blit endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            s->tex = target;
+            return 1;
+        }
+        id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit generateMipmapsForTexture:target];
+        [blit endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        return 1;
+    }
 }
 
 void jonlib_mac_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap) {
@@ -1498,9 +1942,14 @@ void jonlib_mac_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint3
 }
 
 uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
+    return jonlib_mac_rt_create_msaa(handle, w, h, 1u);
+}
+
+uint64_t jonlib_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
     if (handle == 0u || w == 0u || h == 0u) return 0u;
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        uint32_t msaa = (samples >= 2u && [ctx->device supportsTextureSampleCount:4] && ctx->pipeline2dMsaa[0] != nil) ? 4u : 1u;
         MTLTextureDescriptor *td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                              width:w
@@ -1520,6 +1969,37 @@ uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
         dd.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> depthTex = [ctx->device newTextureWithDescriptor:dd];
         if (depthTex == nil) return 0u;
+
+        id<MTLTexture> msaaColor = nil;
+        id<MTLTexture> msaaDepth = nil;
+        if (msaa > 1u) {
+            MTLTextureDescriptor *mc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                 width:w
+                                                                height:h
+                                                             mipmapped:NO];
+            mc.textureType = MTLTextureType2DMultisample;
+            mc.sampleCount = msaa;
+            mc.storageMode = MTLStorageModePrivate;
+            mc.usage = MTLTextureUsageRenderTarget;
+            msaaColor = [ctx->device newTextureWithDescriptor:mc];
+
+            MTLTextureDescriptor *md =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                 width:w
+                                                                height:h
+                                                             mipmapped:NO];
+            md.textureType = MTLTextureType2DMultisample;
+            md.sampleCount = msaa;
+            md.storageMode = MTLStorageModePrivate;
+            md.usage = MTLTextureUsageRenderTarget;
+            msaaDepth = [ctx->device newTextureWithDescriptor:md];
+            if (msaaColor == nil || msaaDepth == nil) {
+                msaa = 1u;
+                msaaColor = nil;
+                msaaDepth = nil;
+            }
+        }
 
         uint64_t packedTex = alloc_tex_slot(ctx, colorTex, w, h);
         if (packedTex == 0u) return 0u;
@@ -1543,6 +2023,8 @@ uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
                 for (size_t i = 0; i < ctx->rtCap; i++) {
                     next[i] = ctx->rtSlots[i];
                     ctx->rtSlots[i].depthTex = nil;
+                    ctx->rtSlots[i].msaaColorTex = nil;
+                    ctx->rtSlots[i].msaaDepthTex = nil;
                 }
                 free(ctx->rtSlots);
                 ctx->rtSlots = next;
@@ -1553,6 +2035,9 @@ uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
             rtGen = 1u;
         }
         ctx->rtSlots[rtSlot].depthTex = depthTex;
+        ctx->rtSlots[rtSlot].msaaColorTex = msaaColor;
+        ctx->rtSlots[rtSlot].msaaDepthTex = msaaDepth;
+        ctx->rtSlots[rtSlot].msaaSamples = msaa;
         ctx->rtSlots[rtSlot].tex_slot = ts;
         ctx->rtSlots[rtSlot].tex_gen = tg;
         ctx->rtSlots[rtSlot].gen = rtGen;
@@ -1593,6 +2078,9 @@ int32_t jonlib_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
         sync_gpu_before_tex_mutate(ctx);
         (void)jonlib_mac_tex_destroy(handle, rt->tex_slot, rt->tex_gen);
         rt->depthTex = nil;
+        rt->msaaColorTex = nil;
+        rt->msaaDepthTex = nil;
+        rt->msaaSamples = 1u;
         rt->alive = 0u;
         rt->gen = (rt->gen == UINT32_MAX) ? 1u : (rt->gen + 1u);
         if (ctx->rtFreeLen >= ctx->rtFreeCap) {
@@ -1632,6 +2120,26 @@ int32_t jonlib_mac_rt_end(uint64_t handle) {
     if (active_pending_clear(ctx)) {
         @autoreleasepool {
             encode_empty_clear(ctx);
+        }
+    }
+    int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+    if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive &&
+        ctx->rtSlots[rti].msaaSamples > 1u && ctx->rtSlots[rti].msaaColorTex != nil) {
+        @autoreleasepool {
+            JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            id<MTLTexture> resolveTex = ctx->texSlots[rt->tex_slot].tex;
+            if (resolveTex != nil) {
+                if (ctx->currentCmdBuf == nil) {
+                    ctx->currentCmdBuf = [ctx->queue commandBuffer];
+                }
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = rt->msaaColorTex;
+                rp.colorAttachments[0].resolveTexture = resolveTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+                [enc endEncoding];
+            }
         }
     }
     ctx->rtDepth -= 1;
@@ -2359,7 +2867,9 @@ int32_t jonlib_mac_flush_2d(uint64_t handle) {
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
-        [enc setRenderPipelineState:ctx->pipeline2d[fi][bi]];
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        [enc setRenderPipelineState:p2d];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
@@ -2456,7 +2966,9 @@ int32_t jonlib_mac_submit_batch(
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
         uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
-        [enc setRenderPipelineState:ctx->pipeline2d[fi][bi]];
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        [enc setRenderPipelineState:p2d];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
@@ -2495,47 +3007,83 @@ int32_t jonlib_mac_submit_batch(
     }
 }
 
-int32_t jonlib_mac_submit_batch_3d(
+int32_t jonlib_mac_shadow_begin(
     uint64_t handle,
-    const JonlibVertex3D *verts,
-    size_t vert_count,
-    const uint32_t *indices,
-    size_t index_count,
-    const JonlibDrawCmd *cmds,
-    size_t cmd_count,
-    const JonlibUniforms3D *uniforms
+    uint32_t map_size,
+    const JonlibEnvShadowUniforms *env
 ) {
-    if (handle == 0u) {
-        return 0;
-    }
+    if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
     (void)jonlib_mac_flush_2d(handle);
-    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) {
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->shadowTex == nil || ctx->shadowSize != map_size) {
+            MTLTextureDescriptor *sd =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                 width:map_size
+                                                                height:map_size
+                                                             mipmapped:NO];
+            sd.storageMode = MTLStorageModePrivate;
+            sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            id<MTLTexture> nt = [ctx->device newTextureWithDescriptor:sd];
+            if (nt == nil) return 0;
+            ctx->shadowTex = nt;
+            ctx->shadowSize = map_size;
+        }
+        ctx->env3d = *env;
+        ctx->shadowActive = YES;
+        ctx->shadowPendingClear = YES;
         return 1;
     }
-    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) {
-        return 0;
+}
+
+int32_t jonlib_mac_shadow_end(uint64_t handle) {
+    if (handle == 0u) return 0;
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->shadowActive && ctx->shadowPendingClear && ctx->shadowTex != nil) {
+            if (ctx->currentCmdBuf == nil) {
+                ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            }
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.depthAttachment.texture = ctx->shadowTex;
+            rp.depthAttachment.loadAction = MTLLoadActionClear;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            rp.depthAttachment.clearDepth = 1.0;
+            id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            [enc endEncoding];
+            ctx->shadowPendingClear = NO;
+        }
+        ctx->shadowActive = NO;
+        return 1;
     }
+}
+
+void jonlib_mac_shadow_clear(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    ctx->shadowActive = NO;
+    ctx->shadowPendingClear = NO;
+    ctx->env3d.shadow_params[0] = 0.0f;
+}
+
+void jonlib_mac_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env) {
+    if (handle == 0u || env == NULL) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    ctx->env3d = *env;
+}
+
+int32_t jonlib_mac_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibSkyboxUniforms *sky_u,
+    const JonlibEnvShadowUniforms *env
+) {
+    if (handle == 0u || sky_u == NULL || env == NULL) return 0;
+    (void)jonlib_mac_flush_2d(handle);
     @autoreleasepool {
         JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
         id<MTLTexture> target = active_target_texture(ctx);
         id<MTLTexture> depth = ensure_depth_texture(ctx, target);
-        if (target == nil || depth == nil) {
-            return 0;
-        }
-        uint32_t slot = ctx->ringIndex;
-        size_t vbytes = vert_count * sizeof(JonlibVertex3D);
-        size_t ibytes = index_count * sizeof(uint32_t);
-        size_t voff = 0u;
-        size_t ioff = 0u;
-        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) {
-            return 0;
-        }
-        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) {
-            return 0;
-        }
-        memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
-        memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
-
+        if (target == nil || depth == nil) return 0;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
@@ -2551,23 +3099,134 @@ int32_t jonlib_mac_submit_batch_3d(
 
         id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
         uint32_t fi = active_format_index(ctx);
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> pso = (msaa > 1u && ctx->pipelineSkyboxMsaa != nil) ? ctx->pipelineSkyboxMsaa : ctx->pipelineSkybox[fi];
+        [enc setRenderPipelineState:pso];
+        [enc setDepthStencilState:ctx->depthStateSkybox];
+        [enc setCullMode:MTLCullModeNone];
+        if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            [enc setFragmentBytes:sky_u length:sizeof(JonlibSkyboxUniforms) atIndex:0];
+            [enc setFragmentBytes:env length:sizeof(JonlibEnvShadowUniforms) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [enc endEncoding];
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+static int32_t submit_batch_3d_impl(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibInstance3D *instances,
+    size_t instance_count,
+    const JonlibUniforms3D *uniforms
+) {
+    if (handle == 0u) return 0;
+    (void)jonlib_mac_flush_2d(handle);
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
+    if (instances != NULL && instance_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
+    @autoreleasepool {
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        uint32_t slot = ctx->ringIndex;
+        size_t vbytes = vert_count * sizeof(JonlibVertex3D);
+        size_t ibytes = index_count * sizeof(uint32_t);
+        size_t voff = 0u;
+        size_t ioff = 0u;
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) return 0;
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) return 0;
+        memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
+        memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
+
+        id<MTLBuffer> instBuf = nil;
+        if (instances != NULL) {
+            instBuf = [ctx->device newBufferWithBytes:instances
+                                               length:instance_count * sizeof(JonlibInstance3D)
+                                              options:MTLResourceStorageModeShared];
+            if (instBuf == nil) return 0;
+        }
+
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->shadowActive && ctx->shadowTex != nil) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.depthAttachment.texture = ctx->shadowTex;
+            rp.depthAttachment.loadAction = ctx->shadowPendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            rp.depthAttachment.clearDepth = 1.0;
+            id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
+            [enc setDepthStencilState:ctx->depthState3d];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+            [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:1];
+            if (instBuf != nil) {
+                [enc setVertexBuffer:instBuf offset:0 atIndex:2];
+            }
+            for (size_t i = 0; i < cmd_count; i++) {
+                JonlibDrawCmd cmd = cmds[i];
+                if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||
+                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) continue;
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:ctx->ibuf3d[slot]
+                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
+                             instanceCount:(instances != NULL ? instance_count : 1u)];
+            }
+            [enc endEncoding];
+            ctx->shadowPendingClear = NO;
+            return 1;
+        }
+
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) return 0;
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = active_pending_depth_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
         uint32_t bi = ctx->blendMode & 3u;
-        [enc setRenderPipelineState:ctx->pipeline3d[fi][bi]];
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> pso = nil;
+        if (instances != NULL) {
+            pso = (msaa > 1u && ctx->pipeline3dInstMsaa[bi] != nil) ? ctx->pipeline3dInstMsaa[bi] : ctx->pipeline3dInst[fi][bi];
+        } else {
+            pso = (msaa > 1u && ctx->pipeline3dMsaa[bi] != nil) ? ctx->pipeline3dMsaa[bi] : ctx->pipeline3d[fi][bi];
+        }
+        [enc setRenderPipelineState:pso];
         [enc setDepthStencilState:ctx->depthState3d];
         [enc setCullMode:MTLCullModeNone];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
             [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
             [enc setVertexBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
-
+            if (instBuf != nil) {
+                [enc setVertexBuffer:instBuf offset:0 atIndex:2];
+            }
+            [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:3];
+            id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+            [enc setFragmentTexture:shTex atIndex:1];
+            [enc setFragmentBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:0];
+            [enc setFragmentBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
             for (size_t i = 0; i < cmd_count; i++) {
                 JonlibDrawCmd cmd = cmds[i];
-                if (cmd.index_count == 0u) {
-                    continue;
-                }
-                if ((size_t)cmd.first_index > index_count ||
-                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) {
-                    continue;
-                }
+                if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||
+                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) continue;
                 id<MTLSamplerState> smp = nil;
                 id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
                 [enc setFragmentTexture:tex atIndex:0];
@@ -2576,13 +3235,42 @@ int32_t jonlib_mac_submit_batch_3d(
                                 indexCount:cmd.index_count
                                  indexType:MTLIndexTypeUInt32
                                indexBuffer:ctx->ibuf3d[slot]
-                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)];
+                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
+                             instanceCount:(instances != NULL ? instance_count : 1u)];
             }
         }
         [enc endEncoding];
         mark_active_cleared(ctx);
         return 1;
     }
+}
+
+int32_t jonlib_mac_submit_batch_3d(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibUniforms3D *uniforms
+) {
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+}
+
+int32_t jonlib_mac_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibInstance3D *instances,
+    size_t instance_count,
+    const JonlibUniforms3D *uniforms
+) {
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
 }
 
 int32_t jonlib_mac_end_frame(uint64_t handle) {

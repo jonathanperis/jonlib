@@ -21,6 +21,10 @@ pub struct WinContext {
     pub clock: jonlib.FrameClock
     pub last_ns: u64
     pub clear_color: jonlib.Rgba
+    pub shadow_cfg: jonlib.ShadowConfig
+    pub shadow_active: bool
+    pub skybox: jonlib.Skybox3D
+    pub has_ibl: bool
 }
 
 priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32) -> WinContext needs { WinSys } {
@@ -53,6 +57,10 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         clock: jonlib.FrameClock.new(60u32),
         last_ns: WinSys.now_ns(),
         clear_color: jonlib.BLACK,
+        shadow_cfg: jonlib.ShadowConfig.default(),
+        shadow_active: false,
+        skybox: jonlib.Skybox3D.default(),
+        has_ibl: false,
     }
 }
 
@@ -116,7 +124,167 @@ priv fn filter_code(f: jonlib.TextureFilter) -> u32 {
     match f {
         .Point => 0u32,
         .Bilinear => 1u32,
+        .Trilinear => 2u32,
     }
+}
+
+priv fn pack_win_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> WinEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+    WinEnvShadowUniforms {
+        light_vp_x: e.light_vp_x,
+        light_vp_y: e.light_vp_y,
+        light_vp_z: e.light_vp_z,
+        light_vp_w: e.light_vp_w,
+        shadow_params: e.shadow_params,
+        sky_zenith: e.sky_zenith,
+        sky_horizon: e.sky_horizon,
+        sky_ground: e.sky_ground,
+        sun_dir_ibl: e.sun_dir_ibl,
+    }
+}
+
+pub fn WinContext.begin_shadow_pass_3d(mut ctx: WinContext, config: jonlib.ShadowConfig) needs { WinSys } {
+    ctx.flush()
+    let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
+    ctx.shadow_cfg = jonlib.ShadowConfig {
+        light_vp: config.light_vp,
+        map_size: sz,
+        bias: config.bias,
+        strength: config.strength,
+        enabled: true,
+    }
+    ctx.shadow_active = true
+    if ctx.d3d_active {
+        let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+        let _ = WinSys.shadow_begin(ctx.handle, sz, env)
+    }
+}
+
+pub fn WinContext.end_shadow_pass_3d(mut ctx: WinContext) needs { WinSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    if ctx.d3d_active {
+        let _ = WinSys.shadow_end(ctx.handle)
+    }
+}
+
+pub fn WinContext.clear_shadow_map_3d(mut ctx: WinContext) needs { WinSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    ctx.shadow_cfg.enabled = false
+    if ctx.d3d_active {
+        WinSys.shadow_clear(ctx.handle)
+    }
+}
+
+pub fn WinContext.set_ibl_3d(mut ctx: WinContext, sky: jonlib.Skybox3D) needs { WinSys } {
+    ctx.flush_3d()
+    ctx.skybox = sky
+    ctx.has_ibl = sky.ibl_strength > 0.0f32
+    if ctx.d3d_active {
+        let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+        WinSys.set_env_3d(ctx.handle, env)
+    }
+}
+
+pub fn WinContext.draw_skybox_3d(mut ctx: WinContext, sky: jonlib.Skybox3D) needs { WinSys } {
+    ctx.flush_3d()
+    if !ctx.d3d_active || ctx.handle == 0u64 { return }
+    let .Some(cam) = ctx.batch3d.camera else { return }
+    let sz = ctx.active_size()
+    if sz.0 == 0u32 || sz.1 == 0u32 { return }
+    let .Some(inv_vp) = cam.view_projection(sz.0.to_f32() / sz.1.to_f32()).try_inverse() else { return }
+    let sky_u = WinSkyboxUniforms {
+        inv_vp_x: [inv_vp.x_axis.x, inv_vp.x_axis.y, inv_vp.x_axis.z, inv_vp.x_axis.w],
+        inv_vp_y: [inv_vp.y_axis.x, inv_vp.y_axis.y, inv_vp.y_axis.z, inv_vp.y_axis.w],
+        inv_vp_z: [inv_vp.z_axis.x, inv_vp.z_axis.y, inv_vp.z_axis.z, inv_vp.z_axis.w],
+        inv_vp_w: [inv_vp.w_axis.x, inv_vp.w_axis.y, inv_vp.w_axis.z, inv_vp.w_axis.w],
+        cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+    }
+    let env = pack_win_env(ctx.shadow_cfg, sky, true)
+    let _ = WinSys.draw_skybox_3d(ctx.handle, sky_u, env)
+}
+
+pub fn WinContext.draw_mesh_instanced_3d(
+    mut ctx: WinContext,
+    mesh: jonlib.Mesh3D,
+    instances: [jonlib.Instance3D],
+    texture: jonlib.TextureId,
+) needs { WinSys } {
+    if !ctx.d3d_active || ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush_3d()
+    ctx.v3_scratch.clear()
+    for i in 0..mesh.vertices.len() {
+        let v = mesh.vertices[i]
+        ctx.v3_scratch.push(WinVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    let sz = ctx.active_size()
+    let aspect = if sz.1 > 0u32 { sz.0.to_f32() / sz.1.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let rig = ctx.batch3d.light_rig
+    let mat = ctx.batch3d.material
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    let u = WinUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_win_light_pos_kind(l0),
+        l0_dir_range: pack_win_light_dir_range(l0),
+        l0_color_int: pack_win_light_color_int(l0),
+        l0_cone: [l0.inner_cos, l0.outer_cos, 0.0f32, 0.0f32],
+        l1_pos_kind: pack_win_light_pos_kind(l1),
+        l1_dir_range: pack_win_light_dir_range(l1),
+        l1_color_int: pack_win_light_color_int(l1),
+        l1_cone: [l1.inner_cos, l1.outer_cos, 0.0f32, 0.0f32],
+        l2_pos_kind: pack_win_light_pos_kind(l2),
+        l2_dir_range: pack_win_light_dir_range(l2),
+        l2_color_int: pack_win_light_color_int(l2),
+        l2_cone: [l2.inner_cos, l2.outer_cos, 0.0f32, 0.0f32],
+        l3_pos_kind: pack_win_light_pos_kind(l3),
+        l3_dir_range: pack_win_light_dir_range(l3),
+        l3_color_int: pack_win_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
+    }
+    let cmds: [WinDrawCmd; 1] = [WinDrawCmd {
+        first_index: 0u32,
+        index_count: mesh.indices.len().to_u32(),
+        tex_slot: texture.id,
+        tex_gen: texture.gen,
+    }]
+    let _ = WinSys.submit_batch_3d_inst(ctx.handle, ctx.v3_scratch, mesh.indices, cmds, instances, u)
 }
 
 priv fn wrap_code(w: jonlib.TextureWrap) -> u32 {
@@ -146,7 +314,10 @@ pub fn WinContext.clear(mut ctx: WinContext, c: jonlib.Rgba) needs { WinSys } {
 
 pub fn WinContext.flush_3d(mut ctx: WinContext) needs { WinSys } {
     if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
-    let .Some(cam) = ctx.batch3d.camera else { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
     ctx.v3_scratch.clear()
     for i in 0..ctx.batch3d.vertices.len() {
         let v = ctx.batch3d.vertices[i]
@@ -292,6 +463,12 @@ pub fn WinContext.set_texture_wrap(mut ctx: WinContext, id: jonlib.TextureId, wr
     WinSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
 }
 
+pub fn WinContext.gen_texture_mipmaps(mut ctx: WinContext, id: jonlib.TextureId) -> bool needs { WinSys } {
+    if ctx.handle == 0u64 || id.is_none() || !ctx.d3d_active { return false }
+    ctx.flush()
+    WinSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
+}
+
 pub fn WinContext.unload_texture(mut ctx: WinContext, id: jonlib.TextureId) -> bool needs { WinSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
     ctx.flush()
@@ -306,6 +483,24 @@ pub fn WinContext.is_texture_valid(ctx: WinContext, id: jonlib.TextureId) -> boo
 pub fn WinContext.load_render_texture(ctx: WinContext, rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId needs { WinSys } {
     if ctx.handle == 0u64 || rt_w == 0u32 || rt_h == 0u32 { return jonlib.RenderTextureId.NONE }
     let packed = WinSys.rt_create(ctx.handle, rt_w, rt_h)
+    if packed == 0u64 { return jonlib.RenderTextureId.NONE }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    let tp = WinSys.rt_tex_packed(ctx.handle, slot, gen)
+    let ts = (tp & 0xFFFFFFFFu64).to_u32()
+    let tg = (tp >> 32u64).to_u32()
+    jonlib.RenderTextureId {
+        id: slot,
+        gen,
+        width: rt_w,
+        height: rt_h,
+        texture: jonlib.TextureId { id: ts, gen: tg, width: rt_w, height: rt_h },
+    }
+}
+
+pub fn WinContext.load_render_texture_msaa(ctx: WinContext, rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId needs { WinSys } {
+    if ctx.handle == 0u64 || rt_w == 0u32 || rt_h == 0u32 { return jonlib.RenderTextureId.NONE }
+    let packed = WinSys.rt_create_msaa(ctx.handle, rt_w, rt_h, samples)
     if packed == 0u64 { return jonlib.RenderTextureId.NONE }
     let slot = (packed & 0xFFFFFFFFu64).to_u32()
     let gen = (packed >> 32u64).to_u32()
@@ -600,6 +795,14 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.flush_3d() } }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) { Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) } }
+    fn end_shadow_pass_3d() { Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() } }
+    fn clear_shadow_map_3d() { Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() } }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) { Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) } }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) { Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) } }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
         Shared.with_mutex(state) { ctx => ctx.load_texture(img) }
     }
@@ -614,6 +817,9 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
     }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
@@ -647,6 +853,9 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
     }
     fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
@@ -760,6 +969,14 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.flush_3d() } }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) { Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) } }
+    fn end_shadow_pass_3d() { Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() } }
+    fn clear_shadow_map_3d() { Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() } }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) { Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) } }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) { Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) } }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
         Shared.with_mutex(state) { ctx => ctx.load_texture(img) }
     }
@@ -774,6 +991,9 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
     fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
     }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
@@ -807,6 +1027,9 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
     fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
     }
     fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }

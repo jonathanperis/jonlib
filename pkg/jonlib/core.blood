@@ -248,6 +248,7 @@ pub enum BlendMode {
 pub enum TextureFilter {
     Point
     Bilinear
+    Trilinear
 }
 
 /// Texture coordinate wrap modes.
@@ -1005,6 +1006,7 @@ pub service Draw {
     fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool
     fn set_texture_filter(id: TextureId, filter: TextureFilter)
     fn set_texture_wrap(id: TextureId, wrap: TextureWrap)
+    fn gen_texture_mipmaps(id: TextureId) -> bool
     fn unload_texture(id: TextureId) -> bool
     fn is_texture_valid(id: TextureId) -> bool
     fn begin_blend_mode(mode: BlendMode)
@@ -1012,6 +1014,7 @@ pub service Draw {
     fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32)
     fn end_scissor_mode()
     fn load_render_texture(width: u32, height: u32) -> RenderTextureId
+    fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId
     fn unload_render_texture(rt: RenderTextureId) -> bool
     fn is_render_texture_valid(rt: RenderTextureId) -> bool
     fn begin_texture_mode(rt: RenderTextureId)
@@ -1040,11 +1043,13 @@ pub fn update_texture(id: TextureId, img: image.Image) -> bool needs { Draw } { 
 pub fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool needs { Draw } { Draw.update_texture_rec(id, rec, pixels) }
 pub fn set_texture_filter(id: TextureId, filter: TextureFilter) needs { Draw } { Draw.set_texture_filter(id, filter) }
 pub fn set_texture_wrap(id: TextureId, wrap: TextureWrap) needs { Draw } { Draw.set_texture_wrap(id, wrap) }
+pub fn gen_texture_mipmaps(id: TextureId) -> bool needs { Draw } { Draw.gen_texture_mipmaps(id) }
 pub fn begin_blend_mode(mode: BlendMode) needs { Draw } { Draw.begin_blend_mode(mode) }
 pub fn end_blend_mode() needs { Draw } { Draw.end_blend_mode() }
 pub fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) needs { Draw } { Draw.begin_scissor_mode(x, y, w, h) }
 pub fn end_scissor_mode() needs { Draw } { Draw.end_scissor_mode() }
 pub fn load_render_texture(width: u32, height: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture(width, height) }
+pub fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_msaa(width, height, samples) }
 pub fn unload_render_texture(rt: RenderTextureId) -> bool needs { Draw } { Draw.unload_render_texture(rt) }
 pub fn is_render_texture_valid(rt: RenderTextureId) -> bool needs { Draw } { Draw.is_render_texture_valid(rt) }
 pub fn begin_texture_mode(rt: RenderTextureId) needs { Draw } { Draw.begin_texture_mode(rt) }

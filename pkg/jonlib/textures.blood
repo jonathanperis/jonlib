@@ -6,6 +6,7 @@ priv struct TextureSlot {
     filter: TextureFilter = .Point
     wrap: TextureWrap = .Clamp
     img: Option<image.Image>
+    mipmaps: Vec<image.Image>
 }
 
 /// Generational slotmap owning CPU RGBA8 images behind `@derive(Copy)` `TextureId` handles.
@@ -40,12 +41,14 @@ pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> Te
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
         m.slots[slot_i].img = .Some(move img)
+        m.slots[slot_i].mipmaps = []
         m.live_count = m.live_count + 1u64
         return TextureId { id: idx, gen, width, height }
     }
     let idx = m.slots.len().to_u32()
     let gen = 1u32
-    m.slots.push(TextureSlot { gen, alive: true, filter: .Point, wrap: .Clamp, img: .Some(move img) })
+    let mips: Vec<image.Image> = []
+    m.slots.push(TextureSlot { gen, alive: true, filter: .Point, wrap: .Clamp, img: .Some(move img), mipmaps: move mips })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -61,6 +64,7 @@ pub fn TextureSlotMap.remove(mut m: TextureSlotMap, id: TextureId) -> bool {
     if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return false }
     m.slots[idx].alive = false
     m.slots[idx].img = .None
+    m.slots[idx].mipmaps = []
     m.slots[idx].gen = next_texture_gen(m.slots[idx].gen)
     m.free_list.push(id.id)
     m.live_count = m.live_count - 1u64
@@ -80,6 +84,7 @@ pub fn TextureSlotMap.update(mut m: TextureSlotMap, id: TextureId, img: image.Im
     if img.w != id.width || img.h != id.height { return false }
     if img.pixels.len() < img.w.to_u64() * img.h.to_u64() * 4u64 { return false }
     m.slots[idx].img = .Some(img.clone())
+    m.slots[idx].mipmaps = []
     true
 }
 
@@ -112,6 +117,122 @@ pub fn TextureSlotMap.update_rec(mut m: TextureSlotMap, id: TextureId, rec: Rect
             true
         }
         .None => false,
+    }
+}
+
+/// Generates a deterministic box-filtered mipmap chain (`level 1..N`, down to `1x1`).
+pub fn gen_image_mipmaps(img: view image.Image) -> Vec<image.Image> {
+    let out: Vec<image.Image> = []
+    if img.w <= 1u32 && img.h <= 1u32 { return out }
+    let prev_w = img.w
+    let prev_h = img.h
+    let prev_px = img.pixels.clone()
+    while prev_w > 1u32 || prev_h > 1u32 {
+        let nw = std.num.max(prev_w / 2u32, 1u32)
+        let nh = std.num.max(prev_h / 2u32, 1u32)
+        let npx: Vec<u8> = Vec.with_capacity_u8(nw.to_u64() * nh.to_u64() * 4u64)
+        for y in 0..nh {
+            let y0 = std.num.min(y * 2u32, prev_h - 1u32).to_u64()
+            let y1 = std.num.min(y * 2u32 + 1u32, prev_h - 1u32).to_u64()
+            for x in 0..nw {
+                let x0 = std.num.min(x * 2u32, prev_w - 1u32).to_u64()
+                let x1 = std.num.min(x * 2u32 + 1u32, prev_w - 1u32).to_u64()
+                let pw = prev_w.to_u64()
+                let b00 = (y0 * pw + x0) * 4u64
+                let b10 = (y0 * pw + x1) * 4u64
+                let b01 = (y1 * pw + x0) * 4u64
+                let b11 = (y1 * pw + x1) * 4u64
+                for c in 0..4u64 {
+                    let s = prev_px[b00 + c].to_u64() + prev_px[b10 + c].to_u64() + prev_px[b01 + c].to_u64() + prev_px[b11 + c].to_u64()
+                    npx.push(((s + 2u64) / 4u64).to_u8())
+                }
+            }
+        }
+        prev_w = nw
+        prev_h = nh
+        prev_px = npx.clone()
+        out.push(image.Image { w: nw, h: nh, pixels: move npx })
+    }
+    out
+}
+
+pub fn TextureSlotMap.gen_mipmaps(mut m: TextureSlotMap, id: TextureId) -> bool {
+    if !m.is_valid(id) { return false }
+    let idx = id.id.to_u64()
+    let mips_opt: Option<Vec<image.Image>> = match m.slots[idx].img {
+        .Some(ref_img) => .Some(gen_image_mipmaps(ref_img)),
+        .None => .None,
+    }
+    match mips_opt {
+        .Some(mips) => {
+            m.slots[idx].mipmaps = move mips
+            true
+        }
+        .None => false,
+    }
+}
+
+pub fn TextureSlotMap.mipmap_count(m: TextureSlotMap, id: TextureId) -> u32 {
+    if !m.is_valid(id) { return 0u32 }
+    m.slots[id.id.to_u64()].mipmaps.len().to_u32() + 1u32
+}
+
+priv fn sample_image_bilinear(ref_img: view image.Image, wu: f32, wv: f32, wrap: TextureWrap) -> Rgba {
+    let px = wu * ref_img.w.to_f32() - 0.5f32
+    let py = wv * ref_img.h.to_f32() - 0.5f32
+    let x0 = std.f32.floor(px).to_i64()
+    let y0 = std.f32.floor(py).to_i64()
+    let fx = px - x0.to_f32()
+    let fy = py - y0.to_f32()
+    let c00 = fetch_pixel(ref_img, x0, y0, wrap)
+    let c10 = fetch_pixel(ref_img, x0 + 1i64, y0, wrap)
+    let c01 = fetch_pixel(ref_img, x0, y0 + 1i64, wrap)
+    let c11 = fetch_pixel(ref_img, x0 + 1i64, y0 + 1i64, wrap)
+    Rgba {
+        r: bilerp_chan(c00.r, c10.r, c01.r, c11.r, fx, fy),
+        g: bilerp_chan(c00.g, c10.g, c01.g, c11.g, fx, fy),
+        b: bilerp_chan(c00.b, c10.b, c01.b, c11.b, fx, fy),
+        a: bilerp_chan(c00.a, c10.a, c01.a, c11.a, fx, fy),
+    }
+}
+
+/// Samples a texture at an explicit mipmap level (`lod = 0.0` is base image), interpolating levels for `Trilinear`.
+pub fn TextureSlotMap.sample_lod(m: TextureSlotMap, id: TextureId, u: f32, v: f32, lod: f32) -> Rgba {
+    if !m.is_valid(id) { return BLANK }
+    let idx = id.id.to_u64()
+    let mips_len = m.slots[idx].mipmaps.len()
+    if mips_len == 0u64 || lod <= 0.0f32 {
+        return m.sample(id, u, v)
+    }
+    let wrap = m.slots[idx].wrap
+    let wu = match wrap {
+        .Clamp => std.f32.clamp(u, 0.0f32, 1.0f32),
+        .Repeat => u - std.f32.floor(u),
+    }
+    let wv = match wrap {
+        .Clamp => std.f32.clamp(v, 0.0f32, 1.0f32),
+        .Repeat => v - std.f32.floor(v),
+    }
+    let max_lod = mips_len.to_f32()
+    let cl = std.f32.clamp(lod, 0.0f32, max_lod)
+    let l0 = std.f32.floor(cl).to_u64()
+    let l1 = std.num.min(l0 + 1u64, mips_len)
+    let t = cl - l0.to_f32()
+    let c0 = if l0 == 0u64 {
+        match m.slots[idx].img {
+            .Some(base) => sample_image_bilinear(base, wu, wv, wrap),
+            .None => BLANK,
+        }
+    } else {
+        sample_image_bilinear(m.slots[idx].mipmaps[l0 - 1u64], wu, wv, wrap)
+    }
+    if l1 == l0 || t <= 0.001f32 { return c0 }
+    let c1 = sample_image_bilinear(m.slots[idx].mipmaps[l1 - 1u64], wu, wv, wrap)
+    Rgba {
+        r: lerp_u8(c0.r, c1.r, t),
+        g: lerp_u8(c0.g, c1.g, t),
+        b: lerp_u8(c0.b, c1.b, t),
+        a: lerp_u8(c0.a, c1.a, t),
     }
 }
 
@@ -184,24 +305,7 @@ pub fn TextureSlotMap.sample(m: TextureSlotMap, id: TextureId, u: f32, v: f32) -
                     let ty = std.f32.floor(wv * ref_img.h.to_f32()).to_i64()
                     fetch_pixel(ref_img, tx, ty, wrap)
                 }
-                .Bilinear => {
-                    let px = wu * ref_img.w.to_f32() - 0.5f32
-                    let py = wv * ref_img.h.to_f32() - 0.5f32
-                    let x0 = std.f32.floor(px).to_i64()
-                    let y0 = std.f32.floor(py).to_i64()
-                    let fx = px - x0.to_f32()
-                    let fy = py - y0.to_f32()
-                    let c00 = fetch_pixel(ref_img, x0, y0, wrap)
-                    let c10 = fetch_pixel(ref_img, x0 + 1i64, y0, wrap)
-                    let c01 = fetch_pixel(ref_img, x0, y0 + 1i64, wrap)
-                    let c11 = fetch_pixel(ref_img, x0 + 1i64, y0 + 1i64, wrap)
-                    Rgba {
-                        r: bilerp_chan(c00.r, c10.r, c01.r, c11.r, fx, fy),
-                        g: bilerp_chan(c00.g, c10.g, c01.g, c11.g, fx, fy),
-                        b: bilerp_chan(c00.b, c10.b, c01.b, c11.b, fx, fy),
-                        a: bilerp_chan(c00.a, c10.a, c01.a, c11.a, fx, fy),
-                    }
-                }
+                .Bilinear | .Trilinear => sample_image_bilinear(ref_img, wu, wv, wrap),
             }
         }
         .None => BLANK,

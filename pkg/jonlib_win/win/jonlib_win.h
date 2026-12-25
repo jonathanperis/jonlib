@@ -79,6 +79,31 @@ typedef struct JonlibWinUniforms3D {
 
 JONLIB_WIN_SA(sizeof(JonlibWinUniforms3D) == 400, uniforms3d_400);
 
+typedef struct JonlibWinEnvShadowUniforms {
+    float light_vp[16];
+    float shadow_params[4];
+    float sky_zenith[4];
+    float sky_horizon[4];
+    float sky_ground[4];
+    float sun_dir_ibl[4];
+} JonlibWinEnvShadowUniforms;
+
+JONLIB_WIN_SA(sizeof(JonlibWinEnvShadowUniforms) == 144, env_shadow_144);
+
+typedef struct JonlibWinSkyboxUniforms {
+    float inv_vp[16];
+    float cam_pos[4];
+} JonlibWinSkyboxUniforms;
+
+JONLIB_WIN_SA(sizeof(JonlibWinSkyboxUniforms) == 80, skybox_u_80);
+
+typedef struct JonlibWinInstance3D {
+    float model[16];
+    float tint[4];
+} JonlibWinInstance3D;
+
+JONLIB_WIN_SA(sizeof(JonlibWinInstance3D) == 80, instance3d_80);
+
 typedef struct JonlibWinEvent {
     uint32_t kind;
     uint32_t code;
@@ -113,10 +138,12 @@ int32_t jonlib_win_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, cons
 int32_t jonlib_win_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 void jonlib_win_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
 void jonlib_win_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
+int32_t jonlib_win_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_win_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_win_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 
 uint64_t jonlib_win_rt_create(uint64_t handle, uint32_t w, uint32_t h);
+uint64_t jonlib_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples);
 uint64_t jonlib_win_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_win_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_win_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
@@ -180,6 +207,31 @@ int32_t jonlib_win_submit_batch_3d(
     size_t index_count,
     const JonlibWinDrawCmd *cmds,
     size_t cmd_count,
+    const JonlibWinUniforms3D *uniforms
+);
+int32_t jonlib_win_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibWinEnvShadowUniforms *env
+);
+int32_t jonlib_win_shadow_end(uint64_t handle);
+void jonlib_win_shadow_clear(uint64_t handle);
+void jonlib_win_set_env_3d(uint64_t handle, const JonlibWinEnvShadowUniforms *env);
+int32_t jonlib_win_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibWinSkyboxUniforms *sky_u,
+    const JonlibWinEnvShadowUniforms *env
+);
+int32_t jonlib_win_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibWinVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibWinDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibWinInstance3D *instances,
+    size_t instance_count,
     const JonlibWinUniforms3D *uniforms
 );
 int32_t jonlib_win_end_frame(uint64_t handle);

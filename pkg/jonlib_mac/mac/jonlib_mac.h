@@ -94,6 +94,24 @@ typedef struct JonlibUniforms3D {
 
 _Static_assert(sizeof(JonlibUniforms3D) == 400, "JonlibUniforms3D must be 400 bytes");
 
+typedef struct JonlibEnvShadowUniforms {
+    float light_vp[16];
+    float shadow_params[4];
+    float sky_zenith[4];
+    float sky_horizon[4];
+    float sky_ground[4];
+    float sun_dir_ibl[4];
+} JonlibEnvShadowUniforms;
+
+_Static_assert(sizeof(JonlibEnvShadowUniforms) == 144, "JonlibEnvShadowUniforms must be 144 bytes");
+
+typedef struct JonlibInstance3D {
+    float model[16];
+    float tint[4];
+} JonlibInstance3D;
+
+_Static_assert(sizeof(JonlibInstance3D) == 80, "JonlibInstance3D must be 80 bytes");
+
 typedef struct JonlibMacEvent {
     uint32_t kind;
     uint32_t code;
@@ -169,10 +187,12 @@ int32_t jonlib_mac_tex_update_rec(
 );
 void jonlib_mac_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
 void jonlib_mac_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
+int32_t jonlib_mac_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_mac_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_mac_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 
 uint64_t jonlib_mac_rt_create(uint64_t handle, uint32_t w, uint32_t h);
+uint64_t jonlib_mac_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples);
 uint64_t jonlib_mac_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_mac_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
@@ -277,6 +297,38 @@ int32_t jonlib_mac_submit_batch_3d(
     size_t index_count,
     const JonlibDrawCmd *cmds,
     size_t cmd_count,
+    const JonlibUniforms3D *uniforms
+);
+int32_t jonlib_mac_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibEnvShadowUniforms *env
+);
+int32_t jonlib_mac_shadow_end(uint64_t handle);
+void jonlib_mac_shadow_clear(uint64_t handle);
+void jonlib_mac_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env);
+typedef struct JonlibSkyboxUniforms {
+    float inv_vp[16];
+    float cam_pos[4];
+} JonlibSkyboxUniforms;
+
+_Static_assert(sizeof(JonlibSkyboxUniforms) == 80, "JonlibSkyboxUniforms must be 80 bytes");
+
+int32_t jonlib_mac_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibSkyboxUniforms *sky_u,
+    const JonlibEnvShadowUniforms *env
+);
+int32_t jonlib_mac_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibInstance3D *instances,
+    size_t instance_count,
     const JonlibUniforms3D *uniforms
 );
 int32_t jonlib_mac_end_frame(uint64_t handle);

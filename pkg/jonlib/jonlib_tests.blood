@@ -1499,3 +1499,228 @@ test "M9 WGSL transpiler emits valid GLSL 450 and HLSL 5.0 for params and prelud
     assert h2.contains("((float)(") && !h2.contains(" float(")
     assert sm.remove(s1) && sm.remove(s2)
 }
+
+priv fn build_minimal_skinned_glb_fixture() -> Vec<u8> {
+    let bin: Vec<u8> = []
+    // acc 0: POSITION (3 x VEC3)
+    let p_off = bin.len()
+    m7_f32_le(mut bin, -0.2f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  0.2f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  0.0f32); m7_f32_le(mut bin, 2.0f32); m7_f32_le(mut bin, 0.0f32)
+    let p_len = bin.len() - p_off
+    // acc 1: NORMAL (3 x VEC3)
+    let n_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    let n_len = bin.len() - n_off
+    // acc 2: JOINTS_0 (3 x VEC4 UNSIGNED_BYTE)
+    let j_off = bin.len()
+    bin.push(0u8); bin.push(0u8); bin.push(0u8); bin.push(0u8)
+    bin.push(0u8); bin.push(0u8); bin.push(0u8); bin.push(0u8)
+    bin.push(1u8); bin.push(0u8); bin.push(0u8); bin.push(0u8)
+    let j_len = bin.len() - j_off
+    // acc 3: WEIGHTS_0 (3 x VEC4 FLOAT)
+    let w_off = bin.len()
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    let w_len = bin.len() - w_off
+    // acc 4: indices (3 x SCALAR UNSIGNED_SHORT)
+    let i_off = bin.len()
+    m7_u16_le(mut bin, 0u16); m7_u16_le(mut bin, 1u16); m7_u16_le(mut bin, 2u16)
+    let i_len = bin.len() - i_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    // acc 5: inverseBindMatrices (2 x MAT4 FLOAT) — identity, then translate(0, -1, 0)
+    let ibm_off = bin.len()
+    let ibm0: [f32; 16] = [1.0f32, 0.0f32, 0.0f32, 0.0f32,  0.0f32, 1.0f32, 0.0f32, 0.0f32,  0.0f32, 0.0f32, 1.0f32, 0.0f32,  0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let ibm1: [f32; 16] = [1.0f32, 0.0f32, 0.0f32, 0.0f32,  0.0f32, 1.0f32, 0.0f32, 0.0f32,  0.0f32, 0.0f32, 1.0f32, 0.0f32,  0.0f32, -1.0f32, 0.0f32, 1.0f32]
+    for k in 0..16u64 { m7_f32_le(mut bin, ibm0[k]) }
+    for k in 0..16u64 { m7_f32_le(mut bin, ibm1[k]) }
+    let ibm_len = bin.len() - ibm_off
+    // acc 6: animation keyframe times (2 x SCALAR FLOAT)
+    let kt_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.5f32)
+    let kt_len = bin.len() - kt_off
+    // acc 7: animation node 1 rotations (2 x VEC4 FLOAT) — identity -> +90 deg Z
+    let kr_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.70710678f32); m7_f32_le(mut bin, 0.70710678f32)
+    let kr_len = bin.len() - kr_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+
+    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"translation\":[0,0,0],\"children\":[1]},{\"translation\":[0,1,0]},{\"mesh\":0,\"skin\":0}],\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":5}],\"animations\":[{\"name\":\"bend\",\"samplers\":[{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"rotation\"}}]}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${n_off},\"byteLength\":${n_len}},{\"buffer\":0,\"byteOffset\":${j_off},\"byteLength\":${j_len}},{\"buffer\":0,\"byteOffset\":${w_off},\"byteLength\":${w_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${ibm_off},\"byteLength\":${ibm_len}},{\"buffer\":0,\"byteOffset\":${kt_off},\"byteLength\":${kt_len}},{\"buffer\":0,\"byteOffset\":${kr_off},\"byteLength\":${kr_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":5,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":4}]}]}"
+    let jb: Vec<u8> = []
+    for i in 0..js.len() { jb.push(js.byte(i)) }
+    while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
+    let total = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32); m7_u32_le(mut out, 2u32); m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jb.len().to_u32()); m7_u32_le(mut out, 0x4E4F534Au32)
+    for i in 0..jb.len() { out.push(jb[i]) }
+    m7_u32_le(mut out, bin.len().to_u32()); m7_u32_le(mut out, 0x004E4942u32)
+    for i in 0..bin.len() { out.push(bin[i]) }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_and_skin_zero_alloc(
+    skel: view Skeleton,
+    clip: view AnimationClip,
+    t: f32,
+    base_mesh: view Mesh3D,
+    skin: view SkinWeights,
+    mut lt: [math.Vec3],
+    mut lr: [math.Quat],
+    mut ls: [math.Vec3],
+    mut lm: [math.Mat4],
+    mut wm: [math.Mat4],
+    mut sm: [math.Mat4],
+    mut dst: [Vertex3D],
+) {
+    evaluate_skeleton_pose(skel, .Some(clip), t, false, mut lt, mut lr, mut ls, mut lm, mut wm, mut sm)
+    skin_mesh_into(base_mesh, skin, sm, mut dst)
+}
+
+test "M11.1 glTF 2.0 2-bone skinned animation deforms tip vertex with zero heap allocs" {
+    let glb = build_minimal_skinned_glb_fixture()
+    let parsed = parse_glb_animated_bytes(glb)?
+    assert parsed.parts.len() == 1u64
+    assert parsed.clips.len() == 1u64
+    assert parsed.clips[0u64].name == "bend"
+    assert std.f32.abs(parsed.clips[0u64].duration - 0.5f32) < 1e-4f32
+    let .Some(skel) = parsed.skeleton else { fail ModelError.InvalidGlb }
+    assert skel.nodes.len() == 3u64
+    assert skel.joint_nodes.len() == 2u64
+    let part = parsed.parts[0u64]
+    let .Some(skin) = part.skin else { fail ModelError.InvalidGlb }
+    let clip = parsed.clips[0u64]
+
+    let lt: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+    let lr: [math.Quat; 3] = [math.Quat.IDENTITY; 3]
+    let ls: [math.Vec3; 3] = [math.Vec3.ONE; 3]
+    let lm: [math.Mat4; 3] = [math.Mat4.IDENTITY; 3]
+    let wm: [math.Mat4; 3] = [math.Mat4.IDENTITY; 3]
+    let sm: [math.Mat4; 2] = [math.Mat4.IDENTITY; 2]
+    let dst: [Vertex3D; 3] = [Vertex3D.new(math.Vec3.ZERO, math.Vec3.Z, math.Vec2.ZERO, WHITE); 3]
+
+    // t = 0.0: bind pose, tip at (0, 2, 0)
+    eval_and_skin_zero_alloc(skel, clip, 0.0f32, part.base_mesh, skin, mut lt, mut lr, mut ls, mut lm, mut wm, mut sm, mut dst)
+    assert std.f32.abs(dst[2].pos.x) < 1e-3f32
+    assert std.f32.abs(dst[2].pos.y - 2.0f32) < 1e-3f32
+    assert std.f32.abs(dst[0].pos.x + 0.2f32) < 1e-3f32
+
+    // t = 0.25: +45 deg around Z about pivot (0, 1, 0) -> (-0.7071, 1.7071, 0)
+    eval_and_skin_zero_alloc(skel, clip, 0.25f32, part.base_mesh, skin, mut lt, mut lr, mut ls, mut lm, mut wm, mut sm, mut dst)
+    assert std.f32.abs(dst[2].pos.x + 0.7071f32) < 1e-2f32
+    assert std.f32.abs(dst[2].pos.y - 1.7071f32) < 1e-2f32
+
+    // t = 0.5: +90 deg around Z about pivot (0, 1, 0) -> (-1, 1, 0)
+    eval_and_skin_zero_alloc(skel, clip, 0.5f32, part.base_mesh, skin, mut lt, mut lr, mut ls, mut lm, mut wm, mut sm, mut dst)
+    assert std.f32.abs(dst[2].pos.x + 1.0f32) < 1e-2f32
+    assert std.f32.abs(dst[2].pos.y - 1.0f32) < 1e-2f32
+    assert std.f32.abs(dst[0].pos.x + 0.2f32) < 1e-3f32
+}
+
+test "property: animated GLB parser handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let m = parse_glb_animated_bytes(buf)?
+        m.parts.len() > 0u64
+    } catch {
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => true,
+    }
+    assert ok
+}
+
+test "M11.2 cubemap, mipmaps, shadow map PCF, skybox IBL, instancing, and MSAA resolve" {
+    let sky = Skybox3D {
+        zenith: Rgba.rgb(20u8, 60u8, 160u8),
+        horizon: Rgba.rgb(180u8, 210u8, 240u8),
+        ground: Rgba.rgb(50u8, 45u8, 40u8),
+        sun_dir: math.Vec3.new(0.4f32, 0.8f32, 0.4f32).normalize_or_zero(),
+        ibl_strength: 0.35f32,
+        sun_glow: 0.5f32,
+    }
+    let cm = Cubemap.from_skybox(sky, 8u32)
+    let up_c = cm.sample(math.Vec3.Y)
+    let dn_c = cm.sample(math.Vec3.NEG_Y)
+    assert up_c.b > up_c.r && dn_c.r >= dn_c.b
+
+    // Mipmaps 8x8 -> 4x4 -> 2x2 -> 1x1
+    let chk = gen_image_checked(8u32, 8u32, 1u32, 1u32, WHITE, BLACK)
+    let mips = gen_image_mipmaps(chk)
+    assert mips.len() == 3u64
+    assert mips[0u64].w == 4u32 && mips[2u64].w == 1u32
+    let avg_px = image_get_pixel(mips[2u64], 0u32, 0u32)
+    assert avg_px.r >= 120u8 && avg_px.r <= 136u8
+
+    let tm = TextureSlotMap.new()
+    let tid = tm.insert_clone(chk)
+    assert tm.gen_mipmaps(tid)
+    assert tm.mipmap_count(tid) == 4u32
+    tm.set_filter(tid, .Trilinear)
+    let mid_s = tm.sample_lod(tid, 0.5f32, 0.5f32, 2.5f32)
+    assert mid_s.r >= 115u8 && mid_s.r <= 140u8
+
+    // Shadow map PCF, skybox, IBL, instancing, and MSAA resolve via Headless.Software
+    let floor_mesh = gen_mesh_plane(16.0f32, 16.0f32, Rgba.rgb(210u8, 210u8, 210u8))
+    let cube_mesh = gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, Rgba.rgb(220u8, 120u8, 80u8))
+    let light_dir = math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 5.5f32, 8.0f32),
+        target: math.Vec3.new(0.0f32, 0.4f32, 0.0f32),
+        fovy: 45.0f32,
+    }
+    let sh_cfg = ShadowConfig.ortho_for_light(light_dir, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.006f32, 0.7f32)
+
+    provide { jonlib.Headless.Software(96u32, 64u32) } {
+        clear_background(BLACK)
+        set_light_3d(DirLight { dir: light_dir, color: WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        begin_shadow_pass_3d(sh_cfg)
+        draw_mesh_3d(cube_mesh, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.2f32, 0.0f32)), TextureId.NONE, WHITE)
+        end_shadow_pass_3d()
+
+        begin_mode_3d(cam)
+        draw_mesh_3d(floor_mesh, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        draw_mesh_3d(cube_mesh, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.2f32, 0.0f32)), TextureId.NONE, WHITE)
+        set_ibl_3d(sky)
+        let insts: Vec<Instance3D> = [
+            Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-3.2f32, 0.4f32, -1.0f32)), SKYBLUE),
+            Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(3.2f32, 0.4f32, -1.0f32)), GOLD),
+        ]
+        draw_mesh_instanced_3d(cube_mesh, insts, TextureId.NONE)
+        draw_skybox_3d(sky)
+        end_mode_3d()
+
+        // Project world (0, 0, 0) beneath the overhead cube to check shadow occlusion accurately.
+        let sh_pt = cam.world_to_screen(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), 96u32, 64u32) ?? math.Vec3.new(48.0f32, 36.0f32, 0.0f32)
+        let p_shadow = jonlib.Headless.get_pixel(sh_pt.x.to_u32(), sh_pt.y.to_u32())
+        let p_lit = jonlib.Headless.get_pixel(24u32, 48u32)
+        let p_sky = jonlib.Headless.get_pixel(48u32, 2u32)
+        assert p_shadow.r < p_lit.r
+        assert p_sky.b > p_sky.r
+
+        clear_shadow_map_3d()
+
+        // 4x MSAA render texture smoke check
+        let rt = load_render_texture_msaa(32u32, 32u32, 4u32)
+        assert is_render_texture_valid(rt)
+        begin_texture_mode(rt)
+        clear_background(BLACK)
+        draw_triangle(
+            math.Vec2.new(2.0f32, 2.0f32),
+            math.Vec2.new(2.0f32, 28.0f32),
+            math.Vec2.new(28.0f32, 28.0f32),
+            WHITE,
+        )
+        end_texture_mode()
+        draw_texture_v(render_texture_color(rt), math.Vec2.ZERO, WHITE)
+        let mid_edge = jonlib.Headless.get_pixel(15u32, 15u32)
+        assert mid_edge.r > 0u8 && mid_edge.r < 255u8
+        assert unload_render_texture(rt)
+    }
+}

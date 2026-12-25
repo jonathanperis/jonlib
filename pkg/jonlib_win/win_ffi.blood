@@ -76,6 +76,30 @@ pub struct WinUniforms3D {
 }
 
 @repr(C)
+@derive(abi.C, abi.Hlsl)
+pub struct WinEnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, abi.Hlsl)
+pub struct WinSkyboxUniforms {
+    pub inv_vp_x: [f32; 4]
+    pub inv_vp_y: [f32; 4]
+    pub inv_vp_z: [f32; 4]
+    pub inv_vp_w: [f32; 4]
+    pub cam_pos: [f32; 4]
+}
+
+@repr(C)
 @derive(abi.C, Copy, Eq)
 pub struct WinEvent {
     pub kind: u32
@@ -184,9 +208,11 @@ extern service WinSys {
     ) -> i32 = "jonlib_win_tex_update_rec"
     fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "jonlib_win_tex_set_filter"
     fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "jonlib_win_tex_set_wrap"
+    fn tex_gen_mipmaps(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_tex_gen_mipmaps"
     fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_tex_destroy"
     fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_tex_valid"
     fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "jonlib_win_rt_create"
+    fn rt_create_msaa(handle: u64, w: u32, h: u32, samples: u32) -> u64 = "jonlib_win_rt_create_msaa"
     fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "jonlib_win_rt_tex_packed"
     fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_destroy"
     fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_valid"
@@ -241,6 +267,27 @@ extern service WinSys {
         cmds: [WinDrawCmd],
         uniforms: WinUniforms3D,
     ) -> i32 = "jonlib_win_submit_batch_3d"
+    fn shadow_begin(
+        handle: u64,
+        map_size: u32,
+        env: WinEnvShadowUniforms,
+    ) -> i32 = "jonlib_win_shadow_begin"
+    fn shadow_end(handle: u64) -> i32 = "jonlib_win_shadow_end"
+    fn shadow_clear(handle: u64) = "jonlib_win_shadow_clear"
+    fn set_env_3d(handle: u64, env: WinEnvShadowUniforms) = "jonlib_win_set_env_3d"
+    fn draw_skybox_3d(
+        handle: u64,
+        sky_u: WinSkyboxUniforms,
+        env: WinEnvShadowUniforms,
+    ) -> i32 = "jonlib_win_draw_skybox_3d"
+    fn submit_batch_3d_inst(
+        handle: u64,
+        verts: [WinVertex3D],
+        indices: [u32],
+        cmds: [WinDrawCmd],
+        instances: [jonlib.Instance3D],
+        uniforms: WinUniforms3D,
+    ) -> i32 = "jonlib_win_submit_batch_3d_inst"
     fn end_frame(handle: u64) -> i32 = "jonlib_win_end_frame"
     fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_win_audio_create"
     fn audio_destroy(handle: u64) = "jonlib_win_audio_destroy"

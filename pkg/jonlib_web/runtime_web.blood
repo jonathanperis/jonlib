@@ -128,6 +128,10 @@ pub struct WebGpuRecorder {
     pub height: u32
     pub clear_color: jonlib.Rgba
     pub has_3d_drawn: bool
+    pub shadow_cfg: jonlib.ShadowConfig
+    pub shadow_active: bool
+    pub skybox: jonlib.Skybox3D
+    pub has_ibl: bool
     pub blend_mode: jonlib.BlendMode
     pub scissor: Option<jonlib.Rect>
     pub batch: jonlib.Batcher
@@ -155,6 +159,10 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         height,
         clear_color: jonlib.BLACK,
         has_3d_drawn: false,
+        shadow_cfg: jonlib.ShadowConfig.default(),
+        shadow_active: false,
+        skybox: jonlib.Skybox3D.default(),
+        has_ibl: false,
         blend_mode: .Alpha,
         scissor: .None,
         batch: jonlib.Batcher.with_capacity(2048u64, 3072u64, 64u64),
@@ -273,6 +281,10 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
 
 pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
     if r.batch3d.is_empty() { return }
+    if r.shadow_active {
+        r.batch3d.clear_geometry()
+        return
+    }
     if r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
@@ -507,6 +519,72 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut r => r.batch3d.push_mesh(mesh, transform, texture, tint) }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut r => r.flush_3d() } }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.shadow_cfg = jonlib.ShadowConfig {
+                light_vp: config.light_vp,
+                map_size: config.map_size,
+                bias: config.bias,
+                strength: config.strength,
+                enabled: true,
+            }
+            r.shadow_active = true
+        }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.shadow_active = false
+        }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.shadow_active = false
+            r.shadow_cfg.enabled = false
+        }
+    }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.skybox = sky
+            r.has_ibl = sky.ibl_strength > 0.0f32
+        }
+    }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut r =>
+            if r.shadow_active { return }
+            let .Some(cam) = r.batch3d.camera else { return }
+            let fw = r.active_width()
+            let fh = r.active_height()
+            if fw == 0u32 || fh == 0u32 { return }
+            let fb = jonlib.Framebuffer.new(64u32, 48u32)
+            fb.draw_skybox(cam, sky)
+            let slot = r.stage_texture(fb.to_image())
+            let v_base = r.v2.len().to_u32()
+            let i_base = r.i2.len().to_u32()
+            let white = pack_web_rgba(jonlib.WHITE)
+            let w_f = fw.to_f32()
+            let h_f = fh.to_f32()
+            r.v2.push(WebVertex2D { px: 0.0f32, py: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: w_f, py: 0.0f32, u: 1.0f32, v: 0.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: w_f, py: h_f, u: 1.0f32, v: 1.0f32, rgba: white })
+            r.v2.push(WebVertex2D { px: 0.0f32, py: h_f, u: 0.0f32, v: 1.0f32, rgba: white })
+            r.i2.push(v_base); r.i2.push(v_base + 1u32); r.i2.push(v_base + 2u32)
+            r.i2.push(v_base); r.i2.push(v_base + 2u32); r.i2.push(v_base + 3u32)
+            // Keep overlay bit clear so WebGPU/WebGL2 renders the skybox behind 3D geometry.
+            r.d2.push(WebDraw2DItem { first_index: i_base, index_count: 6u32, tex_slot: slot, flags: 2u32 })
+        }
+    }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut r =>
+            if r.shadow_active { return }
+            for i in 0..instances.len() {
+                r.batch3d.push_mesh(mesh, instances[i].to_mat4(), texture, instances[i].to_tint())
+            }
+        }
+    }
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
         Shared.with_mutex(state) { mut r =>
             let gpu_slot = r.stage_texture(img.clone())
@@ -534,6 +612,9 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
         Shared.with_mutex(state) { mut r => r.textures.set_wrap(id, wrap) }
     }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.textures.gen_mipmaps(id) }
+    }
     fn unload_texture(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { mut r => r.textures.remove(id) }
     }
@@ -550,6 +631,12 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn end_scissor_mode() { Shared.with_mutex(state) { mut r => r.flush_2d(); r.scissor = .None } }
     fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut r =>
+            let tex = r.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
+            r.render_targets.insert(rt_w, rt_h, tex)
+        }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, _samples: u32) -> jonlib.RenderTextureId {
         Shared.with_mutex(state) { mut r =>
             let tex = r.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
             r.render_targets.insert(rt_w, rt_h, tex)

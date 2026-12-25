@@ -262,16 +262,270 @@ pub fn Material3D.from_blood_material(spec: materials.MatSpec) -> Material3D {
     }
 }
 
-/// Shared multi-light Lambert + Blinn-Phong metallic-tinted specular + emissive shader formula.
-/// Matches `jonlib_vs_3d` in `pkg/jonlib_mac/mac/jonlib_mac.m`.
-pub fn LightRig.shade_surface(
+/// 144-byte cross-backend shadow + skybox/IBL uniform block (`@repr(C)` matching Metal, GLSL std140, HLSL cbuffer).
+@repr(C)
+pub struct EnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+/// Directional shadow-map configuration for 3x3 PCF shadows.
+pub struct ShadowConfig {
+    pub light_vp: math.Mat4 = math.Mat4.IDENTITY
+    pub map_size: u32 = 512u32
+    pub bias: f32 = 0.004f32
+    pub strength: f32 = 0.65f32
+    pub enabled: bool = false
+}
+
+pub fn ShadowConfig.default() -> ShadowConfig {
+    ShadowConfig {}
+}
+
+pub fn ShadowConfig.ortho_for_light(
+    light_dir: math.Vec3,
+    target: math.Vec3,
+    extent: f32,
+    z_near: f32,
+    z_far: f32,
+    map_size: u32,
+    bias: f32,
+    strength: f32,
+) -> ShadowConfig {
+    let dir = light_dir.normalize_or_zero()
+    let dist = std.f32.max((z_far - z_near) * 0.5f32, 4.0f32)
+    let eye = target.add(dir.scale(dist))
+    let up = if std.f32.abs(dir.y) > 0.95f32 { math.Vec3.Z } else { math.Vec3.Y }
+    let view = math.Mat4.look_at_rh(eye, target, up)
+    let h = std.f32.max(extent, 1.0f32)
+    let proj = math.Mat4.orthographic_rh_zo(-h, h, -h, h, std.f32.max(z_near, 0.01f32), std.f32.max(z_far, z_near + 0.5f32))
+    ShadowConfig {
+        light_vp: proj.mul(view),
+        map_size: std.num.clamp(map_size, 32u32, 2048u32),
+        bias: std.f32.clamp(bias, 0.0f32, 0.1f32),
+        strength: std.f32.clamp(strength, 0.0f32, 1.0f32),
+        enabled: true,
+    }
+}
+
+/// Analytic gradient + sun-glow skybox shared identically by CPU, Metal, Vulkan, and D3D11.
+@derive(Copy, Eq)
+pub struct Skybox3D {
+    pub zenith: Rgba = Rgba { r: 28u8, g: 64u8, b: 148u8, a: 255u8 }
+    pub horizon: Rgba = Rgba { r: 162u8, g: 196u8, b: 235u8, a: 255u8 }
+    pub ground: Rgba = Rgba { r: 58u8, g: 54u8, b: 48u8, a: 255u8 }
+    pub sun_dir: math.Vec3 = math.Vec3 { x: 0.4f32, y: 0.8f32, z: 0.5f32 }
+    pub ibl_strength: f32 = 0.0f32
+    pub sun_glow: f32 = 0.0f32
+}
+
+pub fn Skybox3D.default() -> Skybox3D {
+    Skybox3D {}
+}
+
+/// Trig-free deterministic sky RGB evaluation matching GPU shaders exactly.
+pub fn eval_sky_rgb(sky: Skybox3D, dir: math.Vec3) -> (f32, f32, f32) {
+    let d = dir.normalize_or_zero()
+    let up = std.f32.clamp(d.y, 0.0f32, 1.0f32)
+    let dn = std.f32.clamp(-d.y, 0.0f32, 1.0f32)
+    let mid = 1.0f32 - up - dn
+    let zr = sky.zenith.r.to_f32() / 255.0f32
+    let zg = sky.zenith.g.to_f32() / 255.0f32
+    let zb = sky.zenith.b.to_f32() / 255.0f32
+    let hr = sky.horizon.r.to_f32() / 255.0f32
+    let hg = sky.horizon.g.to_f32() / 255.0f32
+    let hb = sky.horizon.b.to_f32() / 255.0f32
+    let gr = sky.ground.r.to_f32() / 255.0f32
+    let gg = sky.ground.g.to_f32() / 255.0f32
+    let gb = sky.ground.b.to_f32() / 255.0f32
+    let r = hr * mid + zr * up + gr * dn
+    let g = hg * mid + zg * up + gg * dn
+    let b = hb * mid + zb * up + gb * dn
+    if sky.sun_glow > 0.0f32 {
+        let sd = std.f32.max(d.dot(sky.sun_dir.normalize_or_zero()), 0.0f32)
+        let g2 = sd * sd
+        let g8 = g2 * g2 * g2 * g2
+        let g32 = g8 * g8 * g8 * g8
+        let boost = g32 * sky.sun_glow
+        r = r + boost
+        g = g + boost * 0.96f32
+        b = b + boost * 0.85f32
+    }
+    (std.f32.clamp(r, 0.0f32, 1.0f32), std.f32.clamp(g, 0.0f32, 1.0f32), std.f32.clamp(b, 0.0f32, 1.0f32))
+}
+
+pub fn Skybox3D.eval(sky: Skybox3D, dir: math.Vec3) -> Rgba {
+    let rgb = eval_sky_rgb(sky, dir)
+    Rgba.rgb(unit_to_u8(rgb.0), unit_to_u8(rgb.1), unit_to_u8(rgb.2))
+}
+
+/// 6-face cubemap (`+X, -X, +Y, -Y, +Z, -Z`) generated from procedural skyboxes or sampled on CPU.
+pub struct Cubemap {
+    pub faces: [image.Image; 6]
+}
+
+priv fn cubemap_face_dir(face: u64, u: f32, v: f32) -> math.Vec3 {
+    let s = u * 2.0f32 - 1.0f32
+    let t = v * 2.0f32 - 1.0f32
+    match face {
+        0u64 => math.Vec3.new(1.0f32, -t, -s),
+        1u64 => math.Vec3.new(-1.0f32, -t, s),
+        2u64 => math.Vec3.new(s, 1.0f32, t),
+        3u64 => math.Vec3.new(s, -1.0f32, -t),
+        4u64 => math.Vec3.new(s, -t, 1.0f32),
+        _ => math.Vec3.new(-s, -t, -1.0f32),
+    }
+}
+
+pub fn Cubemap.from_skybox(sky: Skybox3D, face_size: u32) -> Cubemap {
+    let sz = std.num.clamp(face_size, 4u32, 256u32)
+    let empty_img = image.Image { w: sz, h: sz, pixels: [] }
+    let faces: [image.Image; 6] = [
+        empty_img.clone(), empty_img.clone(), empty_img.clone(),
+        empty_img.clone(), empty_img.clone(), empty_img,
+    ]
+    for fi in 0..6u64 {
+        let px: Vec<u8> = Vec.with_capacity_u8(sz.to_u64() * sz.to_u64() * 4u64)
+        for y in 0..sz {
+            let v = (y.to_f32() + 0.5f32) / sz.to_f32()
+            for x in 0..sz {
+                let u = (x.to_f32() + 0.5f32) / sz.to_f32()
+                let c = sky.eval(cubemap_face_dir(fi, u, v))
+                px.push(c.r); px.push(c.g); px.push(c.b); px.push(255u8)
+            }
+        }
+        faces[fi] = image.Image { w: sz, h: sz, pixels: move px }
+    }
+    Cubemap { faces }
+}
+
+pub fn Cubemap.sample(cm: view Cubemap, dir: math.Vec3) -> Rgba {
+    let ax = std.f32.abs(dir.x)
+    let ay = std.f32.abs(dir.y)
+    let az = std.f32.abs(dir.z)
+    let fi: u64 = 4u64
+    let ma: f32 = 1.0f32
+    let sc: f32 = 0.0f32
+    let tc: f32 = 0.0f32
+    if ax >= ay && ax >= az {
+        ma = std.f32.max(ax, 1e-6f32)
+        if dir.x >= 0.0f32 { fi = 0u64; sc = -dir.z; tc = -dir.y }
+        else { fi = 1u64; sc = dir.z; tc = -dir.y }
+    } else if ay >= ax && ay >= az {
+        ma = std.f32.max(ay, 1e-6f32)
+        if dir.y >= 0.0f32 { fi = 2u64; sc = dir.x; tc = dir.z }
+        else { fi = 3u64; sc = dir.x; tc = -dir.z }
+    } else {
+        ma = std.f32.max(az, 1e-6f32)
+        if dir.z >= 0.0f32 { fi = 4u64; sc = dir.x; tc = -dir.y }
+        else { fi = 5u64; sc = -dir.x; tc = -dir.y }
+    }
+    let u = std.f32.clamp(0.5f32 * (sc / ma + 1.0f32), 0.0f32, 1.0f32)
+    let v = std.f32.clamp(0.5f32 * (tc / ma + 1.0f32), 0.0f32, 1.0f32)
+    let f = cm.faces[fi]
+    if f.w == 0u32 || f.h == 0u32 { return BLACK }
+    let tx = std.num.min(std.f32.floor(u * f.w.to_f32()).to_u32(), f.w - 1u32)
+    let ty = std.num.min(std.f32.floor(v * f.h.to_f32()).to_u32(), f.h - 1u32)
+    image_get_pixel(f, tx, ty)
+}
+
+/// 80-byte per-instance transform + RGBA tint matching Metal, Vulkan, and D3D11 buffers.
+@repr(C)
+pub struct Instance3D {
+    pub model_x: [f32; 4]
+    pub model_y: [f32; 4]
+    pub model_z: [f32; 4]
+    pub model_w: [f32; 4]
+    pub tint: [f32; 4]
+}
+
+pub fn Instance3D.from_transform(m: math.Mat4, tint: Rgba) -> Instance3D {
+    Instance3D {
+        model_x: [m.x_axis.x, m.x_axis.y, m.x_axis.z, m.x_axis.w],
+        model_y: [m.y_axis.x, m.y_axis.y, m.y_axis.z, m.y_axis.w],
+        model_z: [m.z_axis.x, m.z_axis.y, m.z_axis.z, m.z_axis.w],
+        model_w: [m.w_axis.x, m.w_axis.y, m.w_axis.z, m.w_axis.w],
+        tint: [
+            tint.r.to_f32() / 255.0f32,
+            tint.g.to_f32() / 255.0f32,
+            tint.b.to_f32() / 255.0f32,
+            tint.a.to_f32() / 255.0f32,
+        ],
+    }
+}
+
+pub fn Instance3D.to_mat4(inst: view Instance3D) -> math.Mat4 {
+    math.Mat4.from_cols(
+        math.Vec4.new(inst.model_x[0], inst.model_x[1], inst.model_x[2], inst.model_x[3]),
+        math.Vec4.new(inst.model_y[0], inst.model_y[1], inst.model_y[2], inst.model_y[3]),
+        math.Vec4.new(inst.model_z[0], inst.model_z[1], inst.model_z[2], inst.model_z[3]),
+        math.Vec4.new(inst.model_w[0], inst.model_w[1], inst.model_w[2], inst.model_w[3]),
+    )
+}
+
+pub fn Instance3D.to_tint(inst: view Instance3D) -> Rgba {
+    Rgba {
+        r: unit_to_u8(inst.tint[0]),
+        g: unit_to_u8(inst.tint[1]),
+        b: unit_to_u8(inst.tint[2]),
+        a: unit_to_u8(inst.tint[3]),
+    }
+}
+
+pub fn EnvShadowUniforms.pack(shadow: view ShadowConfig, sky: Skybox3D, has_ibl: bool) -> EnvShadowUniforms {
+    let m = shadow.light_vp
+    let inv_sz = if shadow.map_size > 0u32 { 1.0f32 / shadow.map_size.to_f32() } else { 0.0f32 }
+    let sd = sky.sun_dir.normalize_or_zero()
+    EnvShadowUniforms {
+        light_vp_x: [m.x_axis.x, m.x_axis.y, m.x_axis.z, m.x_axis.w],
+        light_vp_y: [m.y_axis.x, m.y_axis.y, m.y_axis.z, m.y_axis.w],
+        light_vp_z: [m.z_axis.x, m.z_axis.y, m.z_axis.z, m.z_axis.w],
+        light_vp_w: [m.w_axis.x, m.w_axis.y, m.w_axis.z, m.w_axis.w],
+        shadow_params: [
+            if shadow.enabled { 1.0f32 } else { 0.0f32 },
+            shadow.bias,
+            shadow.strength,
+            inv_sz,
+        ],
+        sky_zenith: [
+            sky.zenith.r.to_f32() / 255.0f32,
+            sky.zenith.g.to_f32() / 255.0f32,
+            sky.zenith.b.to_f32() / 255.0f32,
+            if has_ibl { 1.0f32 } else { 0.0f32 },
+        ],
+        sky_horizon: [
+            sky.horizon.r.to_f32() / 255.0f32,
+            sky.horizon.g.to_f32() / 255.0f32,
+            sky.horizon.b.to_f32() / 255.0f32,
+            if has_ibl { sky.ibl_strength } else { 0.0f32 },
+        ],
+        sky_ground: [
+            sky.ground.r.to_f32() / 255.0f32,
+            sky.ground.g.to_f32() / 255.0f32,
+            sky.ground.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        sun_dir_ibl: [sd.x, sd.y, sd.z, sky.sun_glow],
+    }
+}
+
+/// Evaluates surface lighting split into `(lit_other, lit_dir0, base_rgb, base_a)` so shadow
+/// occlusion scales light 0 identically across `Headless.Software`, Metal, Vulkan, and D3D11.
+pub fn LightRig.shade_surface_split(
     rig: LightRig,
     world_pos: math.Vec3,
     normal: math.Vec3,
     base_color: Rgba,
     view_pos: math.Vec3,
     mat: Material3D,
-) -> Rgba {
+) -> (math.Vec3, math.Vec3, math.Vec3, f32) {
     let base_r = (base_color.r.to_f32() / 255.0f32) * (mat.albedo.r.to_f32() / 255.0f32)
     let base_g = (base_color.g.to_f32() / 255.0f32) * (mat.albedo.g.to_f32() / 255.0f32)
     let base_b = (base_color.b.to_f32() / 255.0f32) * (mat.albedo.b.to_f32() / 255.0f32)
@@ -281,9 +535,12 @@ pub fn LightRig.shade_surface(
     let amb_g = (rig.ambient_color.g.to_f32() / 255.0f32) * rig.ambient_strength
     let amb_b = (rig.ambient_color.b.to_f32() / 255.0f32) * rig.ambient_strength
 
-    let out_r = base_r * amb_r
-    let out_g = base_g * amb_g
-    let out_b = base_b * amb_b
+    let other_r = base_r * amb_r
+    let other_g = base_g * amb_g
+    let other_b = base_b * amb_b
+    let d0_r: f32 = 0.0f32
+    let d0_g: f32 = 0.0f32
+    let d0_b: f32 = 0.0f32
 
     let nn = normal.normalize_or_zero()
     let vdir = view_pos.sub(world_pos).normalize_or_zero()
@@ -343,21 +600,44 @@ pub fn LightRig.shade_surface(
             let lc_g = lt.color.g.to_f32() / 255.0f32
             let lc_b = lt.color.b.to_f32() / 255.0f32
             let power = lt.intensity * atten
-            out_r = out_r + (base_r * diff_factor * ndl + spec_tr * spec) * lc_r * power
-            out_g = out_g + (base_g * diff_factor * ndl + spec_tg * spec) * lc_g * power
-            out_b = out_b + (base_b * diff_factor * ndl + spec_tb * spec) * lc_b * power
+            let cr = (base_r * diff_factor * ndl + spec_tr * spec) * lc_r * power
+            let cg = (base_g * diff_factor * ndl + spec_tg * spec) * lc_g * power
+            let cb = (base_b * diff_factor * ndl + spec_tb * spec) * lc_b * power
+            if li == 0u64 {
+                d0_r = cr; d0_g = cg; d0_b = cb
+            } else {
+                other_r = other_r + cr; other_g = other_g + cg; other_b = other_b + cb
+            }
         }
     }
 
-    out_r = out_r + (mat.emissive.r.to_f32() / 255.0f32) * mat.emissive_strength
-    out_g = out_g + (mat.emissive.g.to_f32() / 255.0f32) * mat.emissive_strength
-    out_b = out_b + (mat.emissive.b.to_f32() / 255.0f32) * mat.emissive_strength
+    other_r = other_r + (mat.emissive.r.to_f32() / 255.0f32) * mat.emissive_strength
+    other_g = other_g + (mat.emissive.g.to_f32() / 255.0f32) * mat.emissive_strength
+    other_b = other_b + (mat.emissive.b.to_f32() / 255.0f32) * mat.emissive_strength
+    (
+        math.Vec3.new(other_r, other_g, other_b),
+        math.Vec3.new(d0_r, d0_g, d0_b),
+        math.Vec3.new(base_r, base_g, base_b),
+        base_a,
+    )
+}
 
+/// Shared multi-light Lambert + Blinn-Phong metallic-tinted specular + emissive shader formula.
+/// Matches `jonlib_vs_3d` in `pkg/jonlib_mac/mac/jonlib_mac.m`.
+pub fn LightRig.shade_surface(
+    rig: LightRig,
+    world_pos: math.Vec3,
+    normal: math.Vec3,
+    base_color: Rgba,
+    view_pos: math.Vec3,
+    mat: Material3D,
+) -> Rgba {
+    let sp = rig.shade_surface_split(world_pos, normal, base_color, view_pos, mat)
     Rgba {
-        r: unit_to_u8(out_r),
-        g: unit_to_u8(out_g),
-        b: unit_to_u8(out_b),
-        a: unit_to_u8(base_a),
+        r: unit_to_u8(sp.0.x + sp.1.x),
+        g: unit_to_u8(sp.0.y + sp.1.y),
+        b: unit_to_u8(sp.0.z + sp.1.z),
+        a: unit_to_u8(sp.3),
     }
 }
 
@@ -1192,6 +1472,12 @@ pub service Draw3D {
     fn set_light_3d(light: DirLight)
     fn set_light_rig_3d(rig: LightRig)
     fn set_material_3d(mat: Material3D)
+    fn begin_shadow_pass_3d(config: ShadowConfig)
+    fn end_shadow_pass_3d()
+    fn clear_shadow_map_3d()
+    fn set_ibl_3d(sky: Skybox3D)
+    fn draw_skybox_3d(sky: Skybox3D)
+    fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId)
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId)
     fn push_quad_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, v3: Vertex3D, texture: TextureId)
     fn push_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba)
@@ -1203,6 +1489,14 @@ pub fn end_mode_3d() needs { Draw3D } { Draw3D.end_mode_3d() }
 pub fn set_light_3d(light: DirLight) needs { Draw3D } { Draw3D.set_light_3d(light) }
 pub fn set_light_rig_3d(rig: LightRig) needs { Draw3D } { Draw3D.set_light_rig_3d(rig) }
 pub fn set_material_3d(mat: Material3D) needs { Draw3D } { Draw3D.set_material_3d(mat) }
+pub fn begin_shadow_pass_3d(config: ShadowConfig) needs { Draw3D } { Draw3D.begin_shadow_pass_3d(config) }
+pub fn end_shadow_pass_3d() needs { Draw3D } { Draw3D.end_shadow_pass_3d() }
+pub fn clear_shadow_map_3d() needs { Draw3D } { Draw3D.clear_shadow_map_3d() }
+pub fn set_ibl_3d(sky: Skybox3D) needs { Draw3D } { Draw3D.set_ibl_3d(sky) }
+pub fn draw_skybox_3d(sky: Skybox3D) needs { Draw3D } { Draw3D.draw_skybox_3d(sky) }
+pub fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId) needs { Draw3D } {
+    Draw3D.draw_mesh_instanced_3d(mesh, instances, texture)
+}
 pub fn flush_draw_3d() needs { Draw3D } { Draw3D.flush_3d() }
 
 pub fn draw_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba) needs { Draw3D } {
@@ -1517,4 +1811,432 @@ pub fn check_collision_ray_mesh(ray: math.Ray, mesh: view Mesh3D, transform: mat
         i += 3u64
     }
     best
+}
+
+priv struct EnvClipVert {
+    clip: math.Vec4
+    wpos: math.Vec3
+    wnrm: math.Vec3
+    uv: math.Vec2
+    other: math.Vec3
+    dir0: math.Vec3
+    base_rgb: math.Vec3
+    a: f32
+}
+
+priv fn lerp_env_clip(a: view EnvClipVert, b: view EnvClipVert, t: f32) -> EnvClipVert {
+    EnvClipVert {
+        clip: math.Vec4.lerp(a.clip, b.clip, t),
+        wpos: math.Vec3.lerp(a.wpos, b.wpos, t),
+        wnrm: math.Vec3.lerp(a.wnrm, b.wnrm, t),
+        uv: math.Vec2.lerp(a.uv, b.uv, t),
+        other: math.Vec3.lerp(a.other, b.other, t),
+        dir0: math.Vec3.lerp(a.dir0, b.dir0, t),
+        base_rgb: math.Vec3.lerp(a.base_rgb, b.base_rgb, t),
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+priv fn clip_env_poly_plane(in_v: [EnvClipVert], in_count: u64, use_z: bool) -> (Vec<EnvClipVert>, u64) {
+    let out: Vec<EnvClipVert> = []
+    let empty = EnvClipVert {
+        clip: math.Vec4.ZERO, wpos: math.Vec3.ZERO, wnrm: math.Vec3.ZERO,
+        uv: math.Vec2.ZERO, other: math.Vec3.ZERO, dir0: math.Vec3.ZERO,
+        base_rgb: math.Vec3.ZERO, a: 0.0f32,
+    }
+    for _k in 0..6u64 { out.push(empty.clone()) }
+    let out_count: u64 = 0u64
+    if in_count == 0u64 { return (out, 0u64) }
+    for i in 0..in_count {
+        let a = in_v[i].clone()
+        let b = in_v[(i + 1u64) % in_count].clone()
+        let da = if use_z { a.clip.z } else { a.clip.w - 0.001f32 }
+        let db = if use_z { b.clip.z } else { b.clip.w - 0.001f32 }
+        let a_in = da >= 0.0f32
+        let b_in = db >= 0.0f32
+        if a_in && b_in {
+            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+        } else if a_in && !b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_env_clip(a, b, t); out_count += 1u64 }
+        } else if !a_in && b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_env_clip(a, b, t); out_count += 1u64 }
+            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+        }
+    }
+    (out, out_count)
+}
+
+priv struct EnvScreenVert {
+    sx: f32
+    sy: f32
+    sz: f32
+    inv_w: f32
+    wpos: math.Vec3
+    wnrm: math.Vec3
+    uv: math.Vec2
+    other: math.Vec3
+    dir0: math.Vec3
+    base_rgb: math.Vec3
+    a: f32
+}
+
+priv fn project_env_vert(cv: view EnvClipVert, fw: f32, fh: f32) -> EnvScreenVert {
+    let inv_w = 1.0f32 / cv.clip.w
+    EnvScreenVert {
+        sx: (cv.clip.x * inv_w + 1.0f32) * 0.5f32 * fw,
+        sy: (1.0f32 - cv.clip.y * inv_w) * 0.5f32 * fh,
+        sz: cv.clip.z * inv_w,
+        inv_w,
+        wpos: cv.wpos,
+        wnrm: cv.wnrm,
+        uv: cv.uv,
+        other: cv.other,
+        dir0: cv.dir0,
+        base_rgb: cv.base_rgb,
+        a: cv.a,
+    }
+}
+
+priv fn sample_shadow_pcf3x3(shadow_map: [f32], map_size: u32, cfg: view ShadowConfig, wpos: math.Vec3) -> f32 {
+    if !cfg.enabled || map_size == 0u32 || shadow_map.len() < map_size.to_u64() * map_size.to_u64() {
+        return 1.0f32
+    }
+    let lclip = cfg.light_vp.mul_vec4(wpos.extend(1.0f32))
+    if lclip.w <= 1e-6f32 { return 1.0f32 }
+    let inv_w = 1.0f32 / lclip.w
+    let nx = lclip.x * inv_w
+    let ny = lclip.y * inv_w
+    let nz = lclip.z * inv_w
+    if nz < 0.0f32 || nz > 1.0f32 { return 1.0f32 }
+    let u = nx * 0.5f32 + 0.5f32
+    let v = 0.5f32 - ny * 0.5f32
+    if u < 0.0f32 || u > 1.0f32 || v < 0.0f32 || v > 1.0f32 { return 1.0f32 }
+    let sz_i = map_size.to_i32()
+    let sz_f = map_size.to_f32()
+    let cx = std.f32.floor(u * sz_f).to_i32()
+    let cy = std.f32.floor(v * sz_f).to_i32()
+    let occ: f32 = 0.0f32
+    let dy: i32 = -1
+    while dy <= 1 {
+        let sy = std.num.clamp(cy + dy, 0, sz_i - 1).to_u64()
+        let dx: i32 = -1
+        while dx <= 1 {
+            let sx = std.num.clamp(cx + dx, 0, sz_i - 1).to_u64()
+            let md = shadow_map[sy * map_size.to_u64() + sx]
+            if nz - cfg.bias > md {
+                occ = occ + 1.0f32
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+    1.0f32 - (occ / 9.0f32) * cfg.strength
+}
+
+priv fn rasterize_shadow_tri_depth(
+    mut shadow_map: [f32],
+    map_size: u32,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    light_vp: math.Mat4,
+) {
+    if !v0.pos.is_finite() || !v1.pos.is_finite() || !v2.pos.is_finite() { return }
+    let empty = ClipVert { clip: math.Vec4.ZERO, uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
+    let poly: [ClipVert; 6] = [
+        ClipVert { clip: light_vp.mul_vec4(v0.pos.extend(1.0f32)), uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 },
+        ClipVert { clip: light_vp.mul_vec4(v1.pos.extend(1.0f32)), uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 },
+        ClipVert { clip: light_vp.mul_vec4(v2.pos.extend(1.0f32)), uv: math.Vec2.ZERO, r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 },
+        empty, empty, empty,
+    ]
+    let c1 = clip_poly_plane(poly, 3u64, false)
+    if c1.1 < 3u64 { return }
+    let c2 = clip_poly_plane(c1.0, c1.1, true)
+    if c2.1 < 3u64 { return }
+    let fsz = map_size.to_f32()
+    let sz_u64 = map_size.to_u64()
+    let p0 = project_clip_vert(c2.0[0u64], fsz, fsz)
+    for i in 1u64..(c2.1 - 1u64) {
+        let a = p0
+        let b = project_clip_vert(c2.0[i], fsz, fsz)
+        let c = project_clip_vert(c2.0[i + 1u64], fsz, fsz)
+        let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
+        if std.f32.abs(area) < 0.000001f32 { continue }
+        if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
+        let x0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))), 0.0f32, fsz).to_i32()
+        let x1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))), 0.0f32, fsz).to_i32()
+        let y0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy))), 0.0f32, fsz).to_i32()
+        let y1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy))), 0.0f32, fsz).to_i32()
+        if x0 >= x1 || y0 >= y1 { continue }
+        let inv_area = 1.0f32 / area
+        let tl0 = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
+        let tl1 = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
+        let tl2 = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
+        let y = y0
+        while y < y1 {
+            let py = y.to_f32() + 0.5f32
+            let row = y.to_u64() * sz_u64
+            let x = x0
+            while x < x1 {
+                let px = x.to_f32() + 0.5f32
+                let w0 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
+                let w1 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
+                let w2 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
+                if (w0 > 0.0f32 || (w0 == 0.0f32 && tl0)) &&
+                   (w1 > 0.0f32 || (w1 == 0.0f32 && tl1)) &&
+                   (w2 > 0.0f32 || (w2 == 0.0f32 && tl2)) {
+                    let z = a.sz * (w0 * inv_area) + b.sz * (w1 * inv_area) + c.sz * (w2 * inv_area)
+                    let di = row + x.to_u64()
+                    if z >= 0.0f32 && z <= 1.0f32 && di < shadow_map.len() && z < shadow_map[di] {
+                        shadow_map[di] = z
+                    }
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+}
+
+/// Depth-only software shadow-map rasterization for every triangle in `batch`.
+pub fn rasterize_shadow_batch_3d(mut shadow_map: [f32], map_size: u32, batch: Batcher3D, light_vp: math.Mat4) {
+    if map_size == 0u32 || shadow_map.len() < map_size.to_u64() * map_size.to_u64() { return }
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let idx = cmd.first_index.to_u64()
+        let end = idx + cmd.index_count.to_u64()
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                rasterize_shadow_tri_depth(mut shadow_map, map_size, batch.vertices[i0], batch.vertices[i1], batch.vertices[i2], light_vp)
+            }
+            idx += 3u64
+        }
+    }
+}
+
+priv fn rasterize_env_screen_tri(
+    mut fb: Framebuffer,
+    v0: view EnvScreenVert,
+    v1: view EnvScreenVert,
+    v2: view EnvScreenVert,
+    textures: TextureSlotMap,
+    tex_id: TextureId,
+    shadow_map: [f32],
+    shadow_size: u32,
+    shadow_cfg: view ShadowConfig,
+    sky: Skybox3D,
+    has_ibl: bool,
+    view_pos: math.Vec3,
+    mat: Material3D,
+) {
+    let a = v0.clone()
+    let b = v1.clone()
+    let c = v2.clone()
+    let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
+    if std.f32.abs(area) < 0.000001f32 { return }
+    if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let x0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))), 0.0f32, fw).to_i32()
+    let x1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))), 0.0f32, fw).to_i32()
+    let y0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy))), 0.0f32, fh).to_i32()
+    let y1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy))), 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let tl0 = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
+    let tl1 = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
+    let tl2 = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
+    let inv_area = 1.0f32 / area
+    let textured = !tex_id.is_none()
+    let w_u64 = fb.width.to_u64()
+    let metal = std.f32.clamp(mat.metallic, 0.0f32, 1.0f32)
+    let smooth = std.f32.clamp(1.0f32 - mat.roughness, 0.0f32, 1.0f32)
+    let spec_weight = (0.25f32 + 0.75f32 * metal) * smooth
+
+    let y = y0
+    while y < y1 {
+        let py = y.to_f32() + 0.5f32
+        let row_base = y.to_u64() * w_u64
+        let x = x0
+        while x < x1 {
+            let px = x.to_f32() + 0.5f32
+            let w0 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
+            let w1 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
+            let w2 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
+            if (w0 > 0.0f32 || (w0 == 0.0f32 && tl0)) &&
+               (w1 > 0.0f32 || (w1 == 0.0f32 && tl1)) &&
+               (w2 > 0.0f32 || (w2 == 0.0f32 && tl2)) {
+                let b0 = w0 * inv_area
+                let b1 = w1 * inv_area
+                let b2 = w2 * inv_area
+                let z = a.sz * b0 + b.sz * b1 + c.sz * b2
+                let d_idx = row_base + x.to_u64()
+                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                    let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
+                    if denom > 0.000000001f32 {
+                        let inv_d = 1.0f32 / denom
+                        let pc0 = a.inv_w * b0 * inv_d
+                        let pc1 = b.inv_w * b1 * inv_d
+                        let pc2 = c.inv_w * b2 * inv_d
+                        let wpos = math.Vec3.new(
+                            a.wpos.x * pc0 + b.wpos.x * pc1 + c.wpos.x * pc2,
+                            a.wpos.y * pc0 + b.wpos.y * pc1 + c.wpos.y * pc2,
+                            a.wpos.z * pc0 + b.wpos.z * pc1 + c.wpos.z * pc2,
+                        )
+                        let sh = sample_shadow_pcf3x3(shadow_map, shadow_size, shadow_cfg, wpos)
+                        let lr = a.other.x * pc0 + b.other.x * pc1 + c.other.x * pc2 + (a.dir0.x * pc0 + b.dir0.x * pc1 + c.dir0.x * pc2) * sh
+                        let lg = a.other.y * pc0 + b.other.y * pc1 + c.other.y * pc2 + (a.dir0.y * pc0 + b.dir0.y * pc1 + c.dir0.y * pc2) * sh
+                        let lb = a.other.z * pc0 + b.other.z * pc1 + c.other.z * pc2 + (a.dir0.z * pc0 + b.dir0.z * pc1 + c.dir0.z * pc2) * sh
+                        if has_ibl && sky.ibl_strength > 0.0f32 {
+                            let wn = math.Vec3.new(
+                                a.wnrm.x * pc0 + b.wnrm.x * pc1 + c.wnrm.x * pc2,
+                                a.wnrm.y * pc0 + b.wnrm.y * pc1 + c.wnrm.y * pc2,
+                                a.wnrm.z * pc0 + b.wnrm.z * pc1 + c.wnrm.z * pc2,
+                            ).normalize_or_zero()
+                            let base_r = a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2
+                            let base_g = a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2
+                            let base_b = a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2
+                            let hemi = eval_sky_rgb(sky, wn)
+                            let vdir = view_pos.sub(wpos).normalize_or_zero()
+                            let ndv = wn.dot(vdir)
+                            let refl = wn.scale(2.0f32 * ndv).sub(vdir)
+                            let env_s = eval_sky_rgb(sky, refl)
+                            let k = sky.ibl_strength
+                            lr = lr + (base_r * hemi.0 * 0.5f32 + env_s.0 * spec_weight) * k
+                            lg = lg + (base_g * hemi.1 * 0.5f32 + env_s.1 * spec_weight) * k
+                            lb = lb + (base_b * hemi.2 * 0.5f32 + env_s.2 * spec_weight) * k
+                        }
+                        let la = a.a * pc0 + b.a * pc1 + c.a * pc2
+                        let vert_col = Rgba { r: unit_to_u8(lr), g: unit_to_u8(lg), b: unit_to_u8(lb), a: unit_to_u8(la) }
+                        let final_col = if textured {
+                            let u = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
+                            let v = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
+                            textures.sample(tex_id, u, v).tint(vert_col)
+                        } else {
+                            vert_col
+                        }
+                        if final_col.a > 0u8 {
+                            fb.depth[d_idx] = z
+                            fb.set_pixel(x, y, final_col)
+                        }
+                    }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+priv fn to_env_clip_vert(
+    v: Vertex3D,
+    vp: math.Mat4,
+    rig: LightRig,
+    view_pos: math.Vec3,
+    mat: Material3D,
+) -> EnvClipVert {
+    let sp = rig.shade_surface_split(v.pos, v.normal, v.color, view_pos, mat)
+    EnvClipVert {
+        clip: vp.mul_vec4(v.pos.extend(1.0f32)),
+        wpos: v.pos,
+        wnrm: v.normal.normalize_or_zero(),
+        uv: v.uv,
+        other: sp.0,
+        dir0: sp.1,
+        base_rgb: sp.2,
+        a: sp.3,
+    }
+}
+
+/// Depth-buffered 3D rasterization with per-pixel 3x3 PCF shadow occlusion and skybox IBL.
+pub fn Framebuffer.rasterize_batch_3d_env(
+    mut fb: Framebuffer,
+    batch: Batcher3D,
+    textures: TextureSlotMap,
+    shadow_map: [f32],
+    shadow_size: u32,
+    shadow_cfg: view ShadowConfig,
+    sky: Skybox3D,
+    has_ibl: bool,
+) {
+    let .Some(cam) = batch.camera else { return }
+    if fb.width == 0u32 || fb.height == 0u32 { return }
+    let vp = cam.view_projection(fb.width.to_f32() / fb.height.to_f32())
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let idx = cmd.first_index.to_u64()
+        let end = idx + cmd.index_count.to_u64()
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                let va = batch.vertices[i0]
+                let vb = batch.vertices[i1]
+                let vc = batch.vertices[i2]
+                if va.pos.is_finite() && vb.pos.is_finite() && vc.pos.is_finite() {
+                    let poly: Vec<EnvClipVert> = [
+                        to_env_clip_vert(va, vp, batch.light_rig, cam.position, batch.material),
+                        to_env_clip_vert(vb, vp, batch.light_rig, cam.position, batch.material),
+                        to_env_clip_vert(vc, vp, batch.light_rig, cam.position, batch.material),
+                    ]
+                    let c1 = clip_env_poly_plane(poly, 3u64, false)
+                    if c1.1 >= 3u64 {
+                        let c2 = clip_env_poly_plane(c1.0, c1.1, true)
+                        if c2.1 >= 3u64 {
+                            let p0 = project_env_vert(c2.0[0u64], fw, fh)
+                            for k in 1u64..(c2.1 - 1u64) {
+                                let p1 = project_env_vert(c2.0[k], fw, fh)
+                                let p2 = project_env_vert(c2.0[k + 1u64], fw, fh)
+                                rasterize_env_screen_tri(
+                                    mut fb, p0, p1, p2, textures, cmd.texture,
+                                    shadow_map, shadow_size, shadow_cfg, sky, has_ibl,
+                                    cam.position, batch.material,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            idx += 3u64
+        }
+    }
+}
+
+/// Fills background (`depth >= 1.0`) pixels with analytic skybox rays matching Metal, Vulkan, and D3D11.
+pub fn Framebuffer.draw_skybox(mut fb: Framebuffer, cam: Camera3D, sky: Skybox3D) {
+    if fb.width == 0u32 || fb.height == 0u32 { return }
+    let w = fb.width
+    let h = fb.height
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let .Some(inv_vp) = cam.view_projection(fw / fh).try_inverse() else { return }
+    let w_u64 = w.to_u64()
+    for y in 0..h {
+        let ndc_y = 1.0f32 - ((y.to_f32() + 0.5f32) / fh) * 2.0f32
+        let row = y.to_u64() * w_u64
+        for x in 0..w {
+            let di = row + x.to_u64()
+            if di < fb.depth.len() && fb.depth[di] >= 1.0f32 {
+                let ndc_x = ((x.to_f32() + 0.5f32) / fw) * 2.0f32 - 1.0f32
+                let far_h = inv_vp.mul_vec4(math.Vec4.new(ndc_x, ndc_y, 1.0f32, 1.0f32))
+                if std.f32.abs(far_h.w) > 1e-6f32 {
+                    let far_p = math.Vec3.new(far_h.x / far_h.w, far_h.y / far_h.w, far_h.z / far_h.w)
+                    let dir = far_p.sub(cam.position).normalize_or_zero()
+                    fb.set_pixel(x.to_i32(), y.to_i32(), sky.eval(dir))
+                }
+            }
+        }
+    }
 }

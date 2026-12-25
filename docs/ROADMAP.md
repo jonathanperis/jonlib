@@ -81,3 +81,12 @@
 - **Reusable zero-import Wasm32 `GpuCanvas` (`pkg/jonlib_web/runtime_web.blood`, `caps: []`, `0` imports):** Multi-material 400B `WebUniforms3D` array, `WebDraw3DItem`/`WebDraw2DItem` (pre-3D backdrop vs. post-3D overlay ordering), dynamic RGBA8 `WebTexUpload`, `RenderTexture2D` color readback, and `WebInputPacket`, running `nebula_core.render_nebula_frame` unmodified inside Wasm32.
 - **Playable browser game (`examples/nebula_core/` + `examples/nebula_drift_web/`):** Shared pure game core (`100%` `--prove` loop-proved) driving both native desktop/Metal/Vulkan/D3D11 and `0`-import freestanding Wasm32 (`--opt z`: `704,274` B, `0` imports, `216B` flat caller-owned state, `2382v3/4d3/4u3/676v2/3d2/3tex`, live stereo DSP audio).
 - **Live Chrome 159 verification (`bridge.mjs`, `index.html`, `verify_browser.mjs`):** `mountNebulaWeb` renders WebGPU (256B-aligned `512B` dynamic uniform stride) and WebGL2 identically with real CDP keyboard input (`KeyD`, `KeyC` camera cycle, `KeyF` DSP toggle) and zero console errors/warnings.
+
+## M11 — Modern 3D & Skeletal Animation *(Done)*
+- **glTF 2.0 skeletal animation & skinning (`pkg/jonlib/anim.blood`, `model.blood`, `caps: []`):** Joint hierarchy, inverse bind matrices (`MAT4`), keyframed TRS channels, linear/step/slerp sampling, and zero-alloc CPU linear-blend skinning (`100%` `--prove` loop-proved `skin_mesh_hot_bench`, `@budget(max_heap_allocs: 0)` verified, pure `std.Tape` fuzzing).
+- **Shadow maps, skybox IBL, GPU instancing, mipmaps & MSAA (`pkg/jonlib`, `jonlib_mac`, `jonlib_linux`, `jonlib_win`, `jonlib_web`):**
+  - 3×3 PCF directional shadow maps (`ShadowConfig`, `EnvShadowUniforms` 144B, `begin_shadow_pass_3d`/`end_shadow_pass_3d`/`clear_shadow_map_3d`), with vertex-clamp parity when shadows are off.
+  - Trig-free procedural `Skybox3D` + `Cubemap` + hemisphere/reflection IBL (`set_ibl_3d`, `draw_skybox_3d`).
+  - Hardware GPU instancing (`Instance3D` 80B, `draw_mesh_instanced_3d`) via Metal buffer, Vulkan SSBO, D3D11 `StructuredBuffer`, and WebGPU/WebGL2 expansion.
+  - Trilinear mipmaps (`TextureFilter.Trilinear`, `gen_texture_mipmaps`) and `4×` MSAA offscreen render targets (`load_render_texture_msaa`, `2×2` supersampled resolve in `Headless.Software`).
+  - Cross-backend `image.diff` parity tests and ASan verification (`pkg/jonlib_mac` `16/16`, visual PNG parity verified).

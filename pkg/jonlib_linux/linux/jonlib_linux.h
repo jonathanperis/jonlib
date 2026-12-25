@@ -68,6 +68,31 @@ typedef struct JonlibLinuxUniforms3D {
 
 _Static_assert(sizeof(JonlibLinuxUniforms3D) == 400, "JonlibLinuxUniforms3D must be 400 bytes");
 
+typedef struct JonlibLinuxEnvShadowUniforms {
+    float light_vp[16];
+    float shadow_params[4];
+    float sky_zenith[4];
+    float sky_horizon[4];
+    float sky_ground[4];
+    float sun_dir_ibl[4];
+} JonlibLinuxEnvShadowUniforms;
+
+_Static_assert(sizeof(JonlibLinuxEnvShadowUniforms) == 144, "JonlibLinuxEnvShadowUniforms must be 144 bytes");
+
+typedef struct JonlibLinuxSkyboxUniforms {
+    float inv_vp[16];
+    float cam_pos[4];
+} JonlibLinuxSkyboxUniforms;
+
+_Static_assert(sizeof(JonlibLinuxSkyboxUniforms) == 80, "JonlibLinuxSkyboxUniforms must be 80 bytes");
+
+typedef struct JonlibLinuxInstance3D {
+    float model[16];
+    float tint[4];
+} JonlibLinuxInstance3D;
+
+_Static_assert(sizeof(JonlibLinuxInstance3D) == 80, "JonlibLinuxInstance3D must be 80 bytes");
+
 typedef struct JonlibLinuxEvent {
     uint32_t kind;
     uint32_t code;
@@ -100,9 +125,11 @@ int32_t jonlib_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, co
 int32_t jonlib_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 void jonlib_linux_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
 void jonlib_linux_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
+int32_t jonlib_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_linux_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t jonlib_linux_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 uint64_t jonlib_linux_rt_create(uint64_t handle, uint32_t w, uint32_t h);
+uint64_t jonlib_linux_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples);
 uint64_t jonlib_linux_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_linux_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_linux_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
@@ -163,6 +190,31 @@ int32_t jonlib_linux_submit_batch_3d(
     size_t index_count,
     const JonlibLinuxDrawCmd *cmds,
     size_t cmd_count,
+    const JonlibLinuxUniforms3D *uniforms
+);
+int32_t jonlib_linux_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibLinuxEnvShadowUniforms *env
+);
+int32_t jonlib_linux_shadow_end(uint64_t handle);
+void jonlib_linux_shadow_clear(uint64_t handle);
+void jonlib_linux_set_env_3d(uint64_t handle, const JonlibLinuxEnvShadowUniforms *env);
+int32_t jonlib_linux_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibLinuxSkyboxUniforms *sky_u,
+    const JonlibLinuxEnvShadowUniforms *env
+);
+int32_t jonlib_linux_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibLinuxVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibLinuxDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibLinuxInstance3D *instances,
+    size_t instance_count,
     const JonlibLinuxUniforms3D *uniforms
 );
 int32_t jonlib_linux_end_frame(uint64_t handle);

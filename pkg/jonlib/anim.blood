@@ -1,0 +1,292 @@
+namespace jonlib
+
+/// Per-vertex linear-blend skinning attributes (`JOINTS_0` and normalized `WEIGHTS_0`).
+pub struct SkinWeights {
+    pub joints: Vec<[u16; 4]>
+    pub weights: Vec<[f32; 4]>
+}
+
+/// Single node inside a skeletal transform hierarchy (`parent < 0` marks a root node).
+pub struct JointNode {
+    pub parent: i32
+    pub translation: math.Vec3
+    pub rotation: math.Quat
+    pub scale: math.Vec3
+    pub has_matrix: bool
+    pub local_matrix: math.Mat4
+}
+
+/// Skeleton hierarchy plus skin joint node indices and inverse bind matrices.
+pub struct Skeleton {
+    pub nodes: Vec<JointNode>
+    pub joint_nodes: Vec<u32>
+    pub inverse_bind_matrices: Vec<math.Mat4>
+}
+
+@derive(Copy, Eq, Show)
+pub enum AnimInterp {
+    Step
+    Linear
+}
+
+@derive(Copy, Eq, Show)
+pub enum AnimPath {
+    Translation
+    Rotation
+    Scale
+}
+
+/// One glTF animation channel sampling keyframe times into TRS values on `target_node`.
+pub struct AnimChannel {
+    pub target_node: u32
+    pub path: AnimPath
+    pub interp: AnimInterp
+    pub times: Vec<f32>
+    pub vec_values: Vec<math.Vec3>
+    pub quat_values: Vec<math.Quat>
+}
+
+/// Named animation clip holding one or more TRS channels.
+pub struct AnimationClip {
+    pub name: str
+    pub duration: f32
+    pub channels: Vec<AnimChannel>
+}
+
+/// Mesh primitive paired with optional skin weights and owning material/texture references.
+pub struct SkinnedPart {
+    pub base_mesh: Mesh3D
+    pub skin: Option<SkinWeights>
+    pub material: Material3D
+    pub texture: TextureId
+    pub transform: math.Mat4
+    pub node_index: i32
+}
+
+/// Animated glTF 2.0 model containing static/skinned parts, optional skeleton, and animation clips.
+pub struct AnimatedModel3D {
+    pub parts: Vec<SkinnedPart>
+    pub skeleton: Option<Skeleton>
+    pub clips: Vec<AnimationClip>
+    pub owned_textures: Vec<TextureId>
+}
+
+/// Pure CPU parsed animated glTF 2.0 model (fuzzable directly under VM without `Draw`).
+pub struct ParsedAnimatedGlbPart {
+    pub base_mesh: Mesh3D
+    pub skin: Option<SkinWeights>
+    pub material: Material3D
+    pub image_index: Option<u64>
+    pub transform: math.Mat4
+    pub node_index: i32
+}
+
+pub struct ParsedAnimatedGlb {
+    pub parts: Vec<ParsedAnimatedGlbPart>
+    pub skeleton: Option<Skeleton>
+    pub clips: Vec<AnimationClip>
+    pub images: Vec<image.Image>
+}
+
+priv fn find_keyframe_span(times: [f32], t: f32) -> (u64, u64, f32) {
+    let n = times.len()
+    if n == 0u64 { return (0u64, 0u64, 0.0f32) }
+    if n == 1u64 || t <= times[0u64] { return (0u64, 0u64, 0.0f32) }
+    if t >= times[n - 1u64] { return (n - 1u64, n - 1u64, 0.0f32) }
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let t0 = times[i]
+        let t1 = times[i + 1u64]
+        if t >= t0 && t <= t1 {
+            let span = t1 - t0
+            let alpha = if span > 1e-6f32 { (t - t0) / span } else { 0.0f32 }
+            return (i, i + 1u64, std.f32.clamp(alpha, 0.0f32, 1.0f32))
+        }
+        i = i + 1u64
+    }
+    (n - 1u64, n - 1u64, 0.0f32)
+}
+
+/// Evaluates `clip` at `time_sec` into caller-owned `local_mats`, `world_mats`, and `skin_mats`
+/// without allocating heap memory when buffers are pre-sized to `skel.nodes.len()` and `skel.joint_nodes.len()`.
+pub fn evaluate_skeleton_pose(
+    skel: view Skeleton,
+    clip: Option<view AnimationClip>,
+    time_sec: f32,
+    looping: bool,
+    mut local_t: [math.Vec3],
+    mut local_r: [math.Quat],
+    mut local_s: [math.Vec3],
+    mut local_mats: [math.Mat4],
+    mut world_mats: [math.Mat4],
+    mut skin_mats: [math.Mat4],
+) {
+    let node_count = skel.nodes.len()
+    if node_count == 0u64 { return }
+    if local_t.len() < node_count || local_r.len() < node_count || local_s.len() < node_count ||
+       local_mats.len() < node_count || world_mats.len() < node_count {
+        return
+    }
+    for i in 0..node_count {
+        let nd = skel.nodes[i].clone()
+        local_t[i] = nd.translation
+        local_r[i] = nd.rotation
+        local_s[i] = nd.scale
+        local_mats[i] = if nd.has_matrix {
+            nd.local_matrix
+        } else {
+            math.Mat4.from_scale_rotation_translation(nd.scale, nd.rotation, nd.translation)
+        }
+    }
+
+    if clip is .Some(c) {
+        let t = if std.f32.is_finite(time_sec) { time_sec } else { 0.0f32 }
+        if c.duration > 1e-6f32 {
+            if looping {
+                let cycles = std.f32.floor(t / c.duration)
+                t = t - cycles * c.duration
+            } else {
+                t = std.f32.clamp(t, 0.0f32, c.duration)
+            }
+        } else {
+            t = 0.0f32
+        }
+        for ci in 0..c.channels.len() {
+            let ch = c.channels[ci]
+            let ni = ch.target_node.to_u64()
+            if ni >= node_count || ch.times.len() == 0u64 { continue }
+            let (i0, i1, alpha) = find_keyframe_span(ch.times, t)
+            let a = match ch.interp { .Step => 0.0f32, .Linear => alpha }
+            match ch.path {
+                .Translation => {
+                    if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
+                        local_t[ni] = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                    }
+                }
+                .Scale => {
+                    if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
+                        local_s[ni] = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                    }
+                }
+                .Rotation => {
+                    if i0 < ch.quat_values.len() && i1 < ch.quat_values.len() {
+                        let q0 = ch.quat_values[i0].normalize_or_identity()
+                        let q1 = ch.quat_values[i1].normalize_or_identity()
+                        local_r[ni] = math.Quat.slerp(q0, q1, a).normalize_or_identity()
+                    }
+                }
+            }
+            local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
+        }
+    }
+
+    // Iterative parent-before-child propagation bounded by max depth 32 to avoid cycles/recursion.
+    for i in 0..node_count {
+        let acc = local_mats[i]
+        let p = skel.nodes[i].parent
+        let depth: u32 = 0u32
+        while p >= 0 && p.to_u64() < node_count && depth < 32u32 {
+            acc = local_mats[p.to_u64()].mul(acc)
+            p = skel.nodes[p.to_u64()].parent
+            depth = depth + 1u32
+        }
+        world_mats[i] = acc
+    }
+
+    let jcount = std.num.min(skel.joint_nodes.len(), skin_mats.len())
+    for j in 0..jcount {
+        let ni = skel.joint_nodes[j].to_u64()
+        let wm = if ni < node_count { world_mats[ni] } else { math.Mat4.IDENTITY }
+        let ibm = if j < skel.inverse_bind_matrices.len() { skel.inverse_bind_matrices[j] } else { math.Mat4.IDENTITY }
+        skin_mats[j] = wm.mul(ibm)
+    }
+}
+
+/// Zero-allocation linear-blend skinning updating vertex positions and normalized normals in-place.
+pub fn skin_mesh_into(
+    base_mesh: view Mesh3D,
+    skin: view SkinWeights,
+    skin_mats: [math.Mat4],
+    mut dst_verts: [Vertex3D],
+) {
+    let vcount = std.num.min(base_mesh.vertices.len(), dst_verts.len())
+    let scount = std.num.min(skin.joints.len(), skin.weights.len())
+    let mcount = skin_mats.len()
+    for i in 0..vcount {
+        let bv = base_mesh.vertices[i]
+        if i >= scount || mcount == 0u64 {
+            dst_verts[i] = bv
+            continue
+        }
+        let j = skin.joints[i]
+        let w = skin.weights[i]
+        let wsum = w[0] + w[1] + w[2] + w[3]
+        if wsum <= 1e-6f32 {
+            dst_verts[i] = bv
+            continue
+        }
+        let inv_w = 1.0f32 / wsum
+        let px: f32 = 0.0f32
+        let py: f32 = 0.0f32
+        let pz: f32 = 0.0f32
+        let nx: f32 = 0.0f32
+        let ny: f32 = 0.0f32
+        let nz: f32 = 0.0f32
+        for k in 0..4u64 {
+            let wk = w[k] * inv_w
+            if wk <= 1e-6f32 { continue }
+            let ji = j[k].to_u64()
+            if ji >= mcount { continue }
+            let m = skin_mats[ji]
+            let tp = m.transform_point3(bv.pos)
+            let tn = m.transform_vector3(bv.normal)
+            px = px + tp.x * wk
+            py = py + tp.y * wk
+            pz = pz + tp.z * wk
+            nx = nx + tn.x * wk
+            ny = ny + tn.y * wk
+            nz = nz + tn.z * wk
+        }
+        let out_n = math.Vec3.new(nx, ny, nz).normalize_or_zero()
+        dst_verts[i] = Vertex3D {
+            pos: math.Vec3.new(px, py, pz),
+            normal: if out_n.length_sq() > 1e-6f32 { out_n } else { bv.normal },
+            uv: bv.uv,
+            color: bv.color,
+        }
+    }
+}
+
+/// Standalone entry point proved zero-overflow / loop-clean via `blood profile jonlib.skin_mesh_hot_bench --prove`.
+priv fn skin_mesh_hot_bench() -> u64 {
+    let base_verts: Vec<Vertex3D> = []
+    let dst_verts: Vec<Vertex3D> = []
+    let joints: Vec<[u16; 4]> = []
+    let weights: Vec<[f32; 4]> = []
+    for i in 0..64u64 {
+        let f = i.to_f32() * 0.05f32
+        let v = Vertex3D.new(math.Vec3.new(f, 1.0f32, 0.0f32), math.Vec3.Y, math.Vec2.ZERO, WHITE)
+        base_verts.push(v)
+        dst_verts.push(v)
+        joints.push([0u16, 1u16, 0u16, 0u16])
+        weights.push([0.5f32, 0.5f32, 0.0f32, 0.0f32])
+    }
+    let idxs: Vec<u32> = [0u32, 1u32, 2u32]
+    let mesh = Mesh3D { vertices: base_verts, indices: idxs }
+    let skin = SkinWeights { joints, weights }
+    let mats: [math.Mat4; 2] = [math.Mat4.IDENTITY, math.Mat4.from_rotation_z(0.75f32)]
+    skin_mesh_into(mesh, skin, mats, mut dst_verts)
+    let acc: u64 = 0u64
+    for i in 0..64u64 {
+        if dst_verts[i].pos.is_finite() {
+            acc = acc + 1u64
+        }
+    }
+    acc
+}
+
+pub fn unload_animated_model(model: view AnimatedModel3D) needs { Draw } {
+    for i in 0..model.owned_textures.len() {
+        let _ = unload_texture(model.owned_textures[i])
+    }
+}

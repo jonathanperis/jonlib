@@ -93,6 +93,10 @@ static const char *const kJonlibHlsl3D =
     "    float4 l2_pk; float4 l2_dr; float4 l2_ci; float4 l2_cp;\n"
     "    float4 l3_pk; float4 l3_dr; float4 l3_ci; float4 l3_cp;\n"
     "};\n"
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
     "struct VSIn {\n"
     "    float3 pos : POSITION;\n"
     "    float3 nrm : NORMAL;\n"
@@ -100,9 +104,14 @@ static const char *const kJonlibHlsl3D =
     "    float4 col : COLOR0;\n"
     "};\n"
     "struct VSOut {\n"
-    "    float4 pos : SV_POSITION;\n"
-    "    float2 uv  : TEXCOORD0;\n"
-    "    float4 col : COLOR0;\n"
+    "    float4 pos   : SV_POSITION;\n"
+    "    float2 uv    : TEXCOORD0;\n"
+    "    float3 other : TEXCOORD1;\n"
+    "    float3 dir0  : TEXCOORD2;\n"
+    "    float3 wpos  : TEXCOORD3;\n"
+    "    float3 wnrm  : TEXCOORD4;\n"
+    "    float3 base_rgb : TEXCOORD5;\n"
+    "    float  alpha : TEXCOORD6;\n"
     "};\n"
     "float3 eval_light(float3 wpos, float3 nn, float3 vdir, float3 base_rgb, float diff_factor, float3 spec_tint, float shininess, float mat_spec, float4 pk, float4 dr, float4 ci, float4 cp) {\n"
     "    int kind = (int)(pk.w + 0.5);\n"
@@ -144,13 +153,14 @@ static const char *const kJonlibHlsl3D =
     "}\n"
     "VSOut vs_main(VSIn v) {\n"
     "    VSOut o;\n"
-    "    float4 clip = mvp_x * v.pos.x + mvp_y * v.pos.y + mvp_z * v.pos.z + mvp_w;\n"
-    "    o.pos = clip;\n"
+    "    o.pos = mvp_x * v.pos.x + mvp_y * v.pos.y + mvp_z * v.pos.z + mvp_w;\n"
     "    o.uv = v.uv;\n"
+    "    o.wpos = v.pos;\n"
     "    float3 base_rgb = v.col.rgb * mat_albedo.rgb;\n"
     "    float base_a = v.col.a * mat_albedo.a;\n"
     "    float nl = length(v.nrm);\n"
     "    float3 nn = (nl > 1e-8) ? (v.nrm / nl) : float3(0.0, 0.0, 0.0);\n"
+    "    o.wnrm = nn;\n"
     "    float3 vd = camera_pos.xyz - v.pos;\n"
     "    float vl = length(vd);\n"
     "    float3 vdir = (vl > 1e-8) ? (vd / vl) : float3(0.0, 0.0, 0.0);\n"
@@ -159,14 +169,284 @@ static const char *const kJonlibHlsl3D =
     "    float shininess = 4.0 + 124.0 * sm * sm;\n"
     "    float diff_factor = 1.0 - 0.5 * metal;\n"
     "    float3 spec_tint = float3(1.0, 1.0, 1.0) + (base_rgb - float3(1.0, 1.0, 1.0)) * metal;\n"
-    "    float3 lit = base_rgb * (ambient.rgb * ambient.w);\n"
-    "    lit += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l0_pk, l0_dr, l0_ci, l0_cp);\n"
-    "    lit += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l1_pk, l1_dr, l1_ci, l1_cp);\n"
-    "    lit += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l2_pk, l2_dr, l2_ci, l2_cp);\n"
-    "    lit += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l3_pk, l3_dr, l3_ci, l3_cp);\n"
-    "    lit += mat_emissive.rgb * mat_pbr.w;\n"
-    "    o.col = float4(saturate(lit), saturate(base_a));\n"
+    "    float3 other = base_rgb * (ambient.rgb * ambient.w);\n"
+    "    float3 dir0 = eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l0_pk, l0_dr, l0_ci, l0_cp);\n"
+    "    other += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l1_pk, l1_dr, l1_ci, l1_cp);\n"
+    "    other += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l2_pk, l2_dr, l2_ci, l2_cp);\n"
+    "    other += eval_light(v.pos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l3_pk, l3_dr, l3_ci, l3_cp);\n"
+    "    other += mat_emissive.rgb * mat_pbr.w;\n"
+    "    if (shadow_params.x < 0.5) {\n"
+    "        o.other = saturate(other + dir0);\n"
+    "        o.dir0 = float3(0.0, 0.0, 0.0);\n"
+    "    } else {\n"
+    "        o.other = other;\n"
+    "        o.dir0 = dir0;\n"
+    "    }\n"
+    "    o.base_rgb = base_rgb;\n"
+    "    o.alpha = saturate(base_a);\n"
     "    return o;\n"
+    "}\n";
+
+static const char *const kJonlibHlsl3DInst =
+    "cbuffer U3D : register(b0) {\n"
+    "    float4 mvp_x; float4 mvp_y; float4 mvp_z; float4 mvp_w;\n"
+    "    float4 camera_pos;\n"
+    "    float4 ambient;\n"
+    "    float4 mat_albedo;\n"
+    "    float4 mat_pbr;\n"
+    "    float4 mat_emissive;\n"
+    "    float4 l0_pk; float4 l0_dr; float4 l0_ci; float4 l0_cp;\n"
+    "    float4 l1_pk; float4 l1_dr; float4 l1_ci; float4 l1_cp;\n"
+    "    float4 l2_pk; float4 l2_dr; float4 l2_ci; float4 l2_cp;\n"
+    "    float4 l3_pk; float4 l3_dr; float4 l3_ci; float4 l3_cp;\n"
+    "};\n"
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
+    "struct Inst { float4 mx; float4 my; float4 mz; float4 mw; float4 tint; };\n"
+    "StructuredBuffer<Inst> g_insts : register(t2);\n"
+    "struct VSIn {\n"
+    "    float3 pos : POSITION;\n"
+    "    float3 nrm : NORMAL;\n"
+    "    float2 uv  : TEXCOORD0;\n"
+    "    float4 col : COLOR0;\n"
+    "    uint iid   : SV_InstanceID;\n"
+    "};\n"
+    "struct VSOut {\n"
+    "    float4 pos   : SV_POSITION;\n"
+    "    float2 uv    : TEXCOORD0;\n"
+    "    float3 other : TEXCOORD1;\n"
+    "    float3 dir0  : TEXCOORD2;\n"
+    "    float3 wpos  : TEXCOORD3;\n"
+    "    float3 wnrm  : TEXCOORD4;\n"
+    "    float3 base_rgb : TEXCOORD5;\n"
+    "    float  alpha : TEXCOORD6;\n"
+    "};\n"
+    "float3 eval_light(float3 wpos, float3 nn, float3 vdir, float3 base_rgb, float diff_factor, float3 spec_tint, float shininess, float mat_spec, float4 pk, float4 dr, float4 ci, float4 cp) {\n"
+    "    int kind = (int)(pk.w + 0.5);\n"
+    "    if (kind == 0) return float3(0.0, 0.0, 0.0);\n"
+    "    float3 lvec = float3(0.0, 0.0, 0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : float3(0.0, 0.0, 0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        float3 to_l = pk.xyz - wpos;\n"
+    "        float dist = length(to_l);\n"
+    "        if (dist <= 0.0001) return float3(0.0, 0.0, 0.0);\n"
+    "        lvec = to_l / dist;\n"
+    "        float norm = (dr.w > 0.001) ? saturate(1.0 - dist / dr.w) : 1.0;\n"
+    "        float d_att = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            float3 axis = (al > 1e-8) ? (dr.xyz / al) : float3(0.0, 0.0, 0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = d_att * saturate((ct - cp.y) / span);\n"
+    "        } else {\n"
+    "            atten = d_att;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return float3(0.0, 0.0, 0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float spec = 0.0;\n"
+    "    if (ndl > 0.0 && mat_spec > 0.0) {\n"
+    "        float3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        float3 hn = (hl > 1e-8) ? (hv / hl) : float3(0.0, 0.0, 0.0);\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        if (ndh > 0.0) spec = pow(ndh, shininess) * mat_spec;\n"
+    "    }\n"
+    "    return (base_rgb * diff_factor * ndl + spec_tint * spec) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
+    "VSOut vs_main(VSIn v) {\n"
+    "    Inst ins = g_insts[v.iid];\n"
+    "    float3 wpos = (ins.mx * v.pos.x + ins.my * v.pos.y + ins.mz * v.pos.z + ins.mw).xyz;\n"
+    "    float3 wn = (ins.mx * v.nrm.x + ins.my * v.nrm.y + ins.mz * v.nrm.z).xyz;\n"
+    "    VSOut o;\n"
+    "    o.pos = mvp_x * wpos.x + mvp_y * wpos.y + mvp_z * wpos.z + mvp_w;\n"
+    "    o.uv = v.uv;\n"
+    "    o.wpos = wpos;\n"
+    "    float4 vcol = v.col * ins.tint;\n"
+    "    float3 base_rgb = vcol.rgb * mat_albedo.rgb;\n"
+    "    float base_a = vcol.a * mat_albedo.a;\n"
+    "    float nl = length(wn);\n"
+    "    float3 nn = (nl > 1e-8) ? (wn / nl) : float3(0.0, 0.0, 0.0);\n"
+    "    o.wnrm = nn;\n"
+    "    float3 vd = camera_pos.xyz - wpos;\n"
+    "    float vl = length(vd);\n"
+    "    float3 vdir = (vl > 1e-8) ? (vd / vl) : float3(0.0, 0.0, 0.0);\n"
+    "    float metal = saturate(mat_pbr.x);\n"
+    "    float sm = saturate(1.0 - mat_pbr.y);\n"
+    "    float shininess = 4.0 + 124.0 * sm * sm;\n"
+    "    float diff_factor = 1.0 - 0.5 * metal;\n"
+    "    float3 spec_tint = float3(1.0, 1.0, 1.0) + (base_rgb - float3(1.0, 1.0, 1.0)) * metal;\n"
+    "    float3 other = base_rgb * (ambient.rgb * ambient.w);\n"
+    "    float3 dir0 = eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l0_pk, l0_dr, l0_ci, l0_cp);\n"
+    "    other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l1_pk, l1_dr, l1_ci, l1_cp);\n"
+    "    other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l2_pk, l2_dr, l2_ci, l2_cp);\n"
+    "    other += eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, mat_pbr.z, l3_pk, l3_dr, l3_ci, l3_cp);\n"
+    "    other += mat_emissive.rgb * mat_pbr.w;\n"
+    "    if (shadow_params.x < 0.5) {\n"
+    "        o.other = saturate(other + dir0);\n"
+    "        o.dir0 = float3(0.0, 0.0, 0.0);\n"
+    "    } else {\n"
+    "        o.other = other;\n"
+    "        o.dir0 = dir0;\n"
+    "    }\n"
+    "    o.base_rgb = base_rgb;\n"
+    "    o.alpha = saturate(base_a);\n"
+    "    return o;\n"
+    "}\n";
+
+static const char *const kJonlibHlslPs3D =
+    "cbuffer U3D : register(b0) {\n"
+    "    float4 mvp_x; float4 mvp_y; float4 mvp_z; float4 mvp_w;\n"
+    "    float4 camera_pos;\n"
+    "    float4 ambient;\n"
+    "    float4 mat_albedo;\n"
+    "    float4 mat_pbr;\n"
+    "    float4 mat_emissive;\n"
+    "    float4 l0_pk; float4 l0_dr; float4 l0_ci; float4 l0_cp;\n"
+    "    float4 l1_pk; float4 l1_dr; float4 l1_ci; float4 l1_cp;\n"
+    "    float4 l2_pk; float4 l2_dr; float4 l2_ci; float4 l2_cp;\n"
+    "    float4 l3_pk; float4 l3_dr; float4 l3_ci; float4 l3_cp;\n"
+    "};\n"
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
+    "Texture2D u_tex : register(t0);\n"
+    "Texture2D<float> g_shadow : register(t1);\n"
+    "SamplerState u_smp : register(s0);\n"
+    "SamplerState g_sh_smp : register(s1);\n"
+    "struct PSIn {\n"
+    "    float4 pos   : SV_POSITION;\n"
+    "    float2 uv    : TEXCOORD0;\n"
+    "    float3 other : TEXCOORD1;\n"
+    "    float3 dir0  : TEXCOORD2;\n"
+    "    float3 wpos  : TEXCOORD3;\n"
+    "    float3 wnrm  : TEXCOORD4;\n"
+    "    float3 base_rgb : TEXCOORD5;\n"
+    "    float  alpha : TEXCOORD6;\n"
+    "};\n"
+    "float3 eval_sky(float3 dir) {\n"
+    "    float dl = length(dir);\n"
+    "    float3 d = (dl > 1e-8) ? (dir / dl) : float3(0.0, 0.0, 0.0);\n"
+    "    float up = saturate(d.y);\n"
+    "    float dn = saturate(-d.y);\n"
+    "    float mid = 1.0 - up - dn;\n"
+    "    float3 col = sky_horizon.xyz * mid + sky_zenith.xyz * up + sky_ground.xyz * dn;\n"
+    "    float sg = sun_dir_ibl.w;\n"
+    "    if (sg > 0.0) {\n"
+    "        float sl = length(sun_dir_ibl.xyz);\n"
+    "        float3 sdv = (sl > 1e-8) ? (sun_dir_ibl.xyz / sl) : float3(0.0, 1.0, 0.0);\n"
+    "        float sd = max(dot(d, sdv), 0.0);\n"
+    "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += float3(1.0, 0.96, 0.85) * (g32 * sg);\n"
+    "    }\n"
+    "    return saturate(col);\n"
+    "}\n"
+    "float4 ps_main(PSIn i) : SV_TARGET {\n"
+    "    float sh = 1.0;\n"
+    "    if (shadow_params.x > 0.5) {\n"
+    "        float4 lc = lvp_x * i.wpos.x + lvp_y * i.wpos.y + lvp_z * i.wpos.z + lvp_w;\n"
+    "        if (lc.w > 1e-6) {\n"
+    "            float3 ndc = lc.xyz / lc.w;\n"
+    "            float uvx = ndc.x * 0.5 + 0.5;\n"
+    "            float uvy = 0.5 - ndc.y * 0.5;\n"
+    "            if (ndc.z >= 0.0 && ndc.z <= 1.0 && uvx >= 0.0 && uvx <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {\n"
+    "                float inv_sz = shadow_params.w;\n"
+    "                float bias = shadow_params.y;\n"
+    "                float occ = 0.0;\n"
+    "                for (int dy = -1; dy <= 1; dy++) {\n"
+    "                    for (int dx = -1; dx <= 1; dx++) {\n"
+    "                        float md = g_shadow.SampleLevel(g_sh_smp, float2(uvx + (float)dx * inv_sz, uvy + (float)dy * inv_sz), 0.0);\n"
+    "                        if (ndc.z - bias > md) occ += 1.0;\n"
+    "                    }\n"
+    "                }\n"
+    "                sh = 1.0 - (occ / 9.0) * shadow_params.z;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    float3 lit = i.other + i.dir0 * sh;\n"
+    "    if (sky_zenith.w > 0.5 && sky_horizon.w > 0.0) {\n"
+    "        float nl = length(i.wnrm);\n"
+    "        float3 wn = (nl > 1e-8) ? (i.wnrm / nl) : float3(0.0, 1.0, 0.0);\n"
+    "        float3 hemi = eval_sky(wn);\n"
+    "        float3 vd = camera_pos.xyz - i.wpos;\n"
+    "        float vl = length(vd);\n"
+    "        float3 vdir = (vl > 1e-8) ? (vd / vl) : float3(0.0, 0.0, 1.0);\n"
+    "        float3 refl = wn * (2.0 * dot(wn, vdir)) - vdir;\n"
+    "        float3 env_s = eval_sky(refl);\n"
+    "        float metal = saturate(mat_pbr.x);\n"
+    "        float sm = saturate(1.0 - mat_pbr.y);\n"
+    "        float spec_w = (0.25 + 0.75 * metal) * sm;\n"
+    "        lit += (i.base_rgb * hemi * 0.5 + env_s * spec_w) * sky_horizon.w;\n"
+    "    }\n"
+    "    return u_tex.Sample(u_smp, i.uv) * float4(saturate(lit), i.alpha);\n"
+    "}\n";
+
+static const char *const kJonlibHlslShadow =
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
+    "struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; };\n"
+    "float4 vs_main(VSIn v) : SV_POSITION {\n"
+    "    return lvp_x * v.pos.x + lvp_y * v.pos.y + lvp_z * v.pos.z + lvp_w;\n"
+    "}\n";
+
+static const char *const kJonlibHlslShadowInst =
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
+    "struct Inst { float4 mx; float4 my; float4 mz; float4 mw; float4 tint; };\n"
+    "StructuredBuffer<Inst> g_insts : register(t2);\n"
+    "struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; uint iid : SV_InstanceID; };\n"
+    "float4 vs_main(VSIn v) : SV_POSITION {\n"
+    "    Inst ins = g_insts[v.iid];\n"
+    "    float3 wpos = (ins.mx * v.pos.x + ins.my * v.pos.y + ins.mz * v.pos.z + ins.mw).xyz;\n"
+    "    return lvp_x * wpos.x + lvp_y * wpos.y + lvp_z * wpos.z + lvp_w;\n"
+    "}\n";
+
+static const char *const kJonlibHlslSkyboxVs =
+    "struct VSOut { float4 pos : SV_POSITION; float2 ndc : TEXCOORD0; };\n"
+    "VSOut vs_main(uint vid : SV_VertexID) {\n"
+    "    float x = (vid == 1u) ? 3.0 : -1.0;\n"
+    "    float y = (vid == 2u) ? 3.0 : -1.0;\n"
+    "    VSOut o; o.pos = float4(x, y, 1.0, 1.0); o.ndc = float2(x, y); return o;\n"
+    "}\n";
+
+static const char *const kJonlibHlslSkyboxPs =
+    "cbuffer CBEnv : register(b1) {\n"
+    "    float4 lvp_x; float4 lvp_y; float4 lvp_z; float4 lvp_w;\n"
+    "    float4 shadow_params; float4 sky_zenith; float4 sky_horizon; float4 sky_ground; float4 sun_dir_ibl;\n"
+    "};\n"
+    "cbuffer CBSky : register(b2) {\n"
+    "    float4 ivp_x; float4 ivp_y; float4 ivp_z; float4 ivp_w; float4 cam_pos;\n"
+    "};\n"
+    "struct PSIn { float4 pos : SV_POSITION; float2 ndc : TEXCOORD0; };\n"
+    "float4 ps_main(PSIn i) : SV_TARGET {\n"
+    "    float4 fh = ivp_x * i.ndc.x + ivp_y * i.ndc.y + ivp_z + ivp_w;\n"
+    "    float3 fp = (abs(fh.w) > 1e-6) ? (fh.xyz / fh.w) : float3(0.0, 1.0, 0.0);\n"
+    "    float3 dir = fp - cam_pos.xyz;\n"
+    "    float dl = length(dir);\n"
+    "    float3 d = (dl > 1e-8) ? (dir / dl) : float3(0.0, 0.0, 0.0);\n"
+    "    float up = saturate(d.y); float dn = saturate(-d.y); float mid = 1.0 - up - dn;\n"
+    "    float3 col = sky_horizon.xyz * mid + sky_zenith.xyz * up + sky_ground.xyz * dn;\n"
+    "    float sg = sun_dir_ibl.w;\n"
+    "    if (sg > 0.0) {\n"
+    "        float sl = length(sun_dir_ibl.xyz);\n"
+    "        float3 sdv = (sl > 1e-8) ? (sun_dir_ibl.xyz / sl) : float3(0.0, 1.0, 0.0);\n"
+    "        float sd = max(dot(d, sdv), 0.0);\n"
+    "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += float3(1.0, 0.96, 0.85) * (g32 * sg);\n"
+    "    }\n"
+    "    return float4(saturate(col), 1.0);\n"
     "}\n";
 
 static const char *const kJonlibHlslPs =
@@ -198,6 +478,11 @@ typedef struct JonlibWinRtSlot {
     ID3D11RenderTargetView *rtv;
     ID3D11Texture2D *depth_tex;
     ID3D11DepthStencilView *dsv;
+    ID3D11Texture2D *msaa_color_tex;
+    ID3D11RenderTargetView *msaa_rtv;
+    ID3D11Texture2D *msaa_depth_tex;
+    ID3D11DepthStencilView *msaa_dsv;
+    uint32_t msaa_samples;
     uint32_t tex_slot;
     uint32_t tex_gen;
     uint32_t width;
@@ -250,19 +535,39 @@ typedef struct JonlibWinCtx {
     ID3D11VertexShader *vs2d;
     ID3D11InputLayout *il2d;
     ID3D11VertexShader *vs3d;
+    ID3D11VertexShader *vs3d_inst;
+    ID3D11VertexShader *vs_shadow;
+    ID3D11VertexShader *vs_shadow_inst;
+    ID3D11VertexShader *vs_sky;
     ID3D11InputLayout *il3d;
     ID3D11PixelShader *ps;
+    ID3D11PixelShader *ps3d;
+    ID3D11PixelShader *ps_sky;
     ID3D11Buffer *cb2d;
     ID3D11Buffer *cb3d;
+    ID3D11Buffer *cb_env;
+    ID3D11Buffer *cb_sky;
     ID3D11Buffer *cb_sh_frame;
     ID3D11Buffer *cb_sh_params;
     ID3D11RasterizerState *rs;
     ID3D11DepthStencilState *ds2d;
     ID3D11DepthStencilState *ds3d;
+    ID3D11DepthStencilState *ds_sky;
     ID3D11BlendState *blend[4];
-    ID3D11SamplerState *samplers[4];
+    ID3D11SamplerState *samplers[6];
+    ID3D11SamplerState *shadow_sampler;
     ID3D11Texture2D *white_tex;
     ID3D11ShaderResourceView *white_srv;
+    ID3D11Texture2D *dummy_shadow_tex;
+    ID3D11ShaderResourceView *dummy_shadow_srv;
+    ID3D11Texture2D *shadow_tex;
+    ID3D11DepthStencilView *shadow_dsv;
+    ID3D11ShaderResourceView *shadow_srv;
+    uint32_t shadow_size;
+    int32_t shadow_active;
+    int32_t msaa4_supported;
+    UINT msaa4_quality;
+    JonlibWinEnvShadowUniforms env3d;
 
     JonlibWinTexSlot *tex;
     size_t tex_len;
@@ -491,17 +796,39 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
 
     if (!win_create_main_targets(c, w, h)) return 0;
 
-    ID3DBlob *vs2b = NULL, *vs3b = NULL, *psb = NULL;
+    ID3DBlob *vs2b = NULL, *vs3b = NULL, *vs3ib = NULL, *vsshb = NULL, *vsshib = NULL, *vsskyb = NULL;
+    ID3DBlob *psb = NULL, *ps3b = NULL, *psskyb = NULL;
     if (!win_compile_hlsl(kJonlibHlsl2D, "vs_main", "vs_5_0", &vs2b)) return 0;
-    if (!win_compile_hlsl(kJonlibHlsl3D, "vs_main", "vs_5_0", &vs3b)) { ID3D10Blob_Release(vs2b); return 0; }
-    if (!win_compile_hlsl(kJonlibHlslPs, "ps_main", "ps_5_0", &psb)) {
-        ID3D10Blob_Release(vs2b); ID3D10Blob_Release(vs3b); return 0;
+    if (!win_compile_hlsl(kJonlibHlsl3D, "vs_main", "vs_5_0", &vs3b) ||
+        !win_compile_hlsl(kJonlibHlsl3DInst, "vs_main", "vs_5_0", &vs3ib) ||
+        !win_compile_hlsl(kJonlibHlslShadow, "vs_main", "vs_5_0", &vsshb) ||
+        !win_compile_hlsl(kJonlibHlslShadowInst, "vs_main", "vs_5_0", &vsshib) ||
+        !win_compile_hlsl(kJonlibHlslSkyboxVs, "vs_main", "vs_5_0", &vsskyb) ||
+        !win_compile_hlsl(kJonlibHlslPs, "ps_main", "ps_5_0", &psb) ||
+        !win_compile_hlsl(kJonlibHlslPs3D, "ps_main", "ps_5_0", &ps3b) ||
+        !win_compile_hlsl(kJonlibHlslSkyboxPs, "ps_main", "ps_5_0", &psskyb)) {
+        if (vs2b) ID3D10Blob_Release(vs2b);
+        if (vs3b) ID3D10Blob_Release(vs3b);
+        if (vs3ib) ID3D10Blob_Release(vs3ib);
+        if (vsshb) ID3D10Blob_Release(vsshb);
+        if (vsshib) ID3D10Blob_Release(vsshib);
+        if (vsskyb) ID3D10Blob_Release(vsskyb);
+        if (psb) ID3D10Blob_Release(psb);
+        if (ps3b) ID3D10Blob_Release(ps3b);
+        if (psskyb) ID3D10Blob_Release(psskyb);
+        return 0;
     }
 
     int ok = 1;
     ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vs2b), ID3D10Blob_GetBufferSize(vs2b), NULL, &c->vs2d));
     ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vs3b), ID3D10Blob_GetBufferSize(vs3b), NULL, &c->vs3d));
+    ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vs3ib), ID3D10Blob_GetBufferSize(vs3ib), NULL, &c->vs3d_inst));
+    ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vsshb), ID3D10Blob_GetBufferSize(vsshb), NULL, &c->vs_shadow));
+    ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vsshib), ID3D10Blob_GetBufferSize(vsshib), NULL, &c->vs_shadow_inst));
+    ok = ok && SUCCEEDED(ID3D11Device_CreateVertexShader(c->dev, ID3D10Blob_GetBufferPointer(vsskyb), ID3D10Blob_GetBufferSize(vsskyb), NULL, &c->vs_sky));
     ok = ok && SUCCEEDED(ID3D11Device_CreatePixelShader(c->dev, ID3D10Blob_GetBufferPointer(psb), ID3D10Blob_GetBufferSize(psb), NULL, &c->ps));
+    ok = ok && SUCCEEDED(ID3D11Device_CreatePixelShader(c->dev, ID3D10Blob_GetBufferPointer(ps3b), ID3D10Blob_GetBufferSize(ps3b), NULL, &c->ps3d));
+    ok = ok && SUCCEEDED(ID3D11Device_CreatePixelShader(c->dev, ID3D10Blob_GetBufferPointer(psskyb), ID3D10Blob_GetBufferSize(psskyb), NULL, &c->ps_sky));
 
     D3D11_INPUT_ELEMENT_DESC ie2[3] = {
         { "POSITION", 0u, DXGI_FORMAT_R32G32_FLOAT, 0u, 0u, D3D11_INPUT_PER_VERTEX_DATA, 0u },
@@ -516,9 +843,9 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
     };
     ok = ok && SUCCEEDED(ID3D11Device_CreateInputLayout(c->dev, ie2, 3u, ID3D10Blob_GetBufferPointer(vs2b), ID3D10Blob_GetBufferSize(vs2b), &c->il2d));
     ok = ok && SUCCEEDED(ID3D11Device_CreateInputLayout(c->dev, ie3, 4u, ID3D10Blob_GetBufferPointer(vs3b), ID3D10Blob_GetBufferSize(vs3b), &c->il3d));
-    ID3D10Blob_Release(vs2b);
-    ID3D10Blob_Release(vs3b);
-    ID3D10Blob_Release(psb);
+    ID3D10Blob_Release(vs2b); ID3D10Blob_Release(vs3b); ID3D10Blob_Release(vs3ib);
+    ID3D10Blob_Release(vsshb); ID3D10Blob_Release(vsshib); ID3D10Blob_Release(vsskyb);
+    ID3D10Blob_Release(psb); ID3D10Blob_Release(ps3b); ID3D10Blob_Release(psskyb);
     if (!ok) return 0;
 
     D3D11_BUFFER_DESC cbd;
@@ -529,6 +856,10 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb2d))) return 0;
     cbd.ByteWidth = (UINT)sizeof(JonlibWinUniforms3D);
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb3d))) return 0;
+    cbd.ByteWidth = (UINT)sizeof(JonlibWinEnvShadowUniforms);
+    if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_env))) return 0;
+    cbd.ByteWidth = (UINT)sizeof(JonlibWinSkyboxUniforms);
+    if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_sky))) return 0;
     cbd.ByteWidth = 32u;
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_sh_frame))) return 0;
     cbd.ByteWidth = 4096u;
@@ -552,6 +883,10 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
     dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     dsd.DepthFunc = D3D11_COMPARISON_LESS;
     if (FAILED(ID3D11Device_CreateDepthStencilState(c->dev, &dsd, &c->ds3d))) return 0;
+    dsd.DepthEnable = TRUE;
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dsd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    if (FAILED(ID3D11Device_CreateDepthStencilState(c->dev, &dsd, &c->ds_sky))) return 0;
 
     for (uint32_t m = 0u; m < 4u; m++) {
         D3D11_BLEND_DESC bd;
@@ -585,18 +920,52 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
         if (FAILED(ID3D11Device_CreateBlendState(c->dev, &bd, &c->blend[m]))) return 0;
     }
 
-    for (uint32_t i = 0u; i < 4u; i++) {
+    for (uint32_t fi = 0u; fi < 3u; fi++) {
+        for (uint32_t wi = 0u; wi < 2u; wi++) {
+            D3D11_SAMPLER_DESC sd;
+            memset(&sd, 0, sizeof(sd));
+            sd.Filter = (fi == 2u) ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : ((fi == 1u) ? D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_POINT);
+            D3D11_TEXTURE_ADDRESS_MODE am = (wi != 0u) ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressU = am;
+            sd.AddressV = am;
+            sd.AddressW = am;
+            sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            if (FAILED(ID3D11Device_CreateSamplerState(c->dev, &sd, &c->samplers[fi * 2u + wi]))) return 0;
+        }
+    }
+    {
         D3D11_SAMPLER_DESC sd;
         memset(&sd, 0, sizeof(sd));
-        sd.Filter = (i >= 2u) ? D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_POINT;
-        D3D11_TEXTURE_ADDRESS_MODE am = ((i & 1u) != 0u) ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.AddressU = am;
-        sd.AddressV = am;
-        sd.AddressW = am;
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-        sd.MaxLOD = D3D11_FLOAT32_MAX;
-        if (FAILED(ID3D11Device_CreateSamplerState(c->dev, &sd, &c->samplers[i]))) return 0;
+        sd.MaxLOD = 0.0f;
+        if (FAILED(ID3D11Device_CreateSamplerState(c->dev, &sd, &c->shadow_sampler))) return 0;
     }
+
+    UINT msaa_q_c = 0u;
+    UINT msaa_q_d = 0u;
+    if (SUCCEEDED(ID3D11Device_CheckMultisampleQualityLevels(c->dev, DXGI_FORMAT_R8G8B8A8_UNORM, 4u, &msaa_q_c)) &&
+        msaa_q_c > 0u &&
+        SUCCEEDED(ID3D11Device_CheckMultisampleQualityLevels(c->dev, DXGI_FORMAT_D32_FLOAT, 4u, &msaa_q_d)) &&
+        msaa_q_d > 0u) {
+        c->msaa4_supported = 1;
+        c->msaa4_quality = 0u;
+    }
+
+    float one_f = 1.0f;
+    D3D11_TEXTURE2D_DESC dsh;
+    memset(&dsh, 0, sizeof(dsh));
+    dsh.Width = 1u; dsh.Height = 1u; dsh.MipLevels = 1u; dsh.ArraySize = 1u;
+    dsh.Format = DXGI_FORMAT_R32_FLOAT; dsh.SampleDesc.Count = 1u;
+    dsh.Usage = D3D11_USAGE_IMMUTABLE; dsh.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA dsd_init;
+    dsd_init.pSysMem = &one_f; dsd_init.SysMemPitch = 4u; dsd_init.SysMemSlicePitch = 4u;
+    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &dsh, &dsd_init, &c->dummy_shadow_tex))) return 0;
+    if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)c->dummy_shadow_tex, NULL, &c->dummy_shadow_srv))) return 0;
 
     uint8_t white_px[4] = { 255u, 255u, 255u, 255u };
     D3D11_TEXTURE2D_DESC wtd;
@@ -629,8 +998,8 @@ static void win_active_target(
 ) {
     if (c->rt_depth > 0) {
         JonlibWinRtSlot *rt = &c->rt[c->rt_stack[c->rt_depth - 1]];
-        *out_rtv = rt->rtv;
-        *out_dsv = rt->dsv;
+        *out_rtv = (rt->msaa_samples > 1u && rt->msaa_rtv != NULL) ? rt->msaa_rtv : rt->rtv;
+        *out_dsv = (rt->msaa_samples > 1u && rt->msaa_dsv != NULL) ? rt->msaa_dsv : rt->dsv;
         *out_w = rt->width;
         *out_h = rt->height;
     } else {
@@ -723,6 +1092,10 @@ void jonlib_win_destroy(uint64_t handle) {
     if (c->ic != NULL) ID3D11DeviceContext_ClearState(c->ic);
     if (c->rt != NULL) {
         for (size_t i = 0u; i < c->rt_len; i++) {
+            if (c->rt[i].msaa_dsv != NULL) ID3D11DepthStencilView_Release(c->rt[i].msaa_dsv);
+            if (c->rt[i].msaa_depth_tex != NULL) ID3D11Texture2D_Release(c->rt[i].msaa_depth_tex);
+            if (c->rt[i].msaa_rtv != NULL) ID3D11RenderTargetView_Release(c->rt[i].msaa_rtv);
+            if (c->rt[i].msaa_color_tex != NULL) ID3D11Texture2D_Release(c->rt[i].msaa_color_tex);
             if (c->rt[i].dsv != NULL) ID3D11DepthStencilView_Release(c->rt[i].dsv);
             if (c->rt[i].depth_tex != NULL) ID3D11Texture2D_Release(c->rt[i].depth_tex);
             if (c->rt[i].rtv != NULL) ID3D11RenderTargetView_Release(c->rt[i].rtv);
@@ -738,12 +1111,21 @@ void jonlib_win_destroy(uint64_t handle) {
         free(c->tex);
     }
     free(c->tex_free);
+    if (c->shadow_srv != NULL) ID3D11ShaderResourceView_Release(c->shadow_srv);
+    if (c->shadow_dsv != NULL) ID3D11DepthStencilView_Release(c->shadow_dsv);
+    if (c->shadow_tex != NULL) ID3D11Texture2D_Release(c->shadow_tex);
+    if (c->dummy_shadow_srv != NULL) ID3D11ShaderResourceView_Release(c->dummy_shadow_srv);
+    if (c->dummy_shadow_tex != NULL) ID3D11Texture2D_Release(c->dummy_shadow_tex);
     if (c->white_srv != NULL) ID3D11ShaderResourceView_Release(c->white_srv);
     if (c->white_tex != NULL) ID3D11Texture2D_Release(c->white_tex);
-    for (int i = 0; i < 4; i++) {
+    if (c->shadow_sampler != NULL) ID3D11SamplerState_Release(c->shadow_sampler);
+    for (int i = 0; i < 6; i++) {
         if (c->samplers[i] != NULL) ID3D11SamplerState_Release(c->samplers[i]);
+    }
+    for (int i = 0; i < 4; i++) {
         if (c->blend[i] != NULL) ID3D11BlendState_Release(c->blend[i]);
     }
+    if (c->ds_sky != NULL) ID3D11DepthStencilState_Release(c->ds_sky);
     if (c->ds3d != NULL) ID3D11DepthStencilState_Release(c->ds3d);
     if (c->ds2d != NULL) ID3D11DepthStencilState_Release(c->ds2d);
     if (c->rs != NULL) ID3D11RasterizerState_Release(c->rs);
@@ -757,10 +1139,18 @@ void jonlib_win_destroy(uint64_t handle) {
     free(c->sh_free);
     if (c->cb_sh_params != NULL) ID3D11Buffer_Release(c->cb_sh_params);
     if (c->cb_sh_frame != NULL) ID3D11Buffer_Release(c->cb_sh_frame);
+    if (c->cb_sky != NULL) ID3D11Buffer_Release(c->cb_sky);
+    if (c->cb_env != NULL) ID3D11Buffer_Release(c->cb_env);
     if (c->cb3d != NULL) ID3D11Buffer_Release(c->cb3d);
     if (c->cb2d != NULL) ID3D11Buffer_Release(c->cb2d);
+    if (c->ps_sky != NULL) ID3D11PixelShader_Release(c->ps_sky);
+    if (c->ps3d != NULL) ID3D11PixelShader_Release(c->ps3d);
     if (c->ps != NULL) ID3D11PixelShader_Release(c->ps);
     if (c->il3d != NULL) ID3D11InputLayout_Release(c->il3d);
+    if (c->vs_sky != NULL) ID3D11VertexShader_Release(c->vs_sky);
+    if (c->vs_shadow_inst != NULL) ID3D11VertexShader_Release(c->vs_shadow_inst);
+    if (c->vs_shadow != NULL) ID3D11VertexShader_Release(c->vs_shadow);
+    if (c->vs3d_inst != NULL) ID3D11VertexShader_Release(c->vs3d_inst);
     if (c->vs3d != NULL) ID3D11VertexShader_Release(c->vs3d);
     if (c->il2d != NULL) ID3D11InputLayout_Release(c->il2d);
     if (c->vs2d != NULL) ID3D11VertexShader_Release(c->vs2d);
@@ -909,7 +1299,43 @@ void jonlib_win_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uin
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready || slot >= c->tex_len) return;
     JonlibWinTexSlot *s = &c->tex[slot];
-    if (s->alive && s->gen == gen) s->filter = (uint8_t)(filter ? 1u : 0u);
+    if (s->alive && s->gen == gen) s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
+}
+
+int32_t jonlib_win_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || slot >= c->tex_len) return 0;
+    JonlibWinTexSlot *s = &c->tex[slot];
+    if (!s->alive || s->gen != gen || s->tex == NULL) return 0;
+    if (s->width <= 1u && s->height <= 1u) return 1;
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = s->width;
+    td.Height = s->height;
+    td.MipLevels = 0u;
+    td.ArraySize = 1u;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    ID3D11Texture2D *new_tex = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &new_tex))) return 0;
+    ID3D11DeviceContext_CopySubresourceRegion(c->ic, (ID3D11Resource *)new_tex, 0u, 0u, 0u, 0u, (ID3D11Resource *)s->tex, 0u, NULL);
+    ID3D11ShaderResourceView *new_srv = NULL;
+    if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)new_tex, NULL, &new_srv))) {
+        ID3D11Texture2D_Release(new_tex);
+        return 0;
+    }
+    ID3D11DeviceContext_GenerateMips(c->ic, new_srv);
+    ID3D11ShaderResourceView *null_srv = NULL;
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
+    if (s->srv != NULL) ID3D11ShaderResourceView_Release(s->srv);
+    ID3D11Texture2D_Release(s->tex);
+    s->tex = new_tex;
+    s->srv = new_srv;
+    return 1;
 }
 
 void jonlib_win_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap) {
@@ -949,9 +1375,14 @@ int32_t jonlib_win_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
 }
 
 uint64_t jonlib_win_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
+    return jonlib_win_rt_create_msaa(handle, w, h, 1u);
+}
+
+uint64_t jonlib_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
     if (handle == 0u || w == 0u || h == 0u) return 0u;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0u;
+    uint32_t msaa = (samples >= 2u && c->msaa4_supported) ? 4u : 1u;
     uint32_t tslot = win_alloc_tex_slot(c);
     if (tslot == UINT32_MAX) return 0u;
     JonlibWinTexSlot *ts = &c->tex[tslot];
@@ -983,8 +1414,30 @@ uint64_t jonlib_win_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
     }
     JonlibWinRtSlot *rt = &c->rt[rslot];
     rt->tex_slot = tslot; rt->tex_gen = ts->gen; rt->width = w; rt->height = h;
+    rt->msaa_samples = 1u;
     if (FAILED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)ts->tex, NULL, &rt->rtv))) return 0u;
     if (!win_create_depth_pair(c, w, h, &rt->depth_tex, &rt->dsv)) return 0u;
+    if (msaa > 1u) {
+        D3D11_TEXTURE2D_DESC md;
+        memset(&md, 0, sizeof(md));
+        md.Width = w; md.Height = h; md.MipLevels = 1u; md.ArraySize = 1u;
+        md.Format = DXGI_FORMAT_R8G8B8A8_UNORM; md.SampleDesc.Count = 4u; md.SampleDesc.Quality = c->msaa4_quality;
+        md.Usage = D3D11_USAGE_DEFAULT; md.BindFlags = D3D11_BIND_RENDER_TARGET;
+        D3D11_TEXTURE2D_DESC mdd = md;
+        mdd.Format = DXGI_FORMAT_D32_FLOAT; mdd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(c->dev, &md, NULL, &rt->msaa_color_tex)) &&
+            SUCCEEDED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)rt->msaa_color_tex, NULL, &rt->msaa_rtv)) &&
+            SUCCEEDED(ID3D11Device_CreateTexture2D(c->dev, &mdd, NULL, &rt->msaa_depth_tex)) &&
+            SUCCEEDED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)rt->msaa_depth_tex, NULL, &rt->msaa_dsv))) {
+            rt->msaa_samples = 4u;
+        } else {
+            if (rt->msaa_dsv != NULL) { ID3D11DepthStencilView_Release(rt->msaa_dsv); rt->msaa_dsv = NULL; }
+            if (rt->msaa_depth_tex != NULL) { ID3D11Texture2D_Release(rt->msaa_depth_tex); rt->msaa_depth_tex = NULL; }
+            if (rt->msaa_rtv != NULL) { ID3D11RenderTargetView_Release(rt->msaa_rtv); rt->msaa_rtv = NULL; }
+            if (rt->msaa_color_tex != NULL) { ID3D11Texture2D_Release(rt->msaa_color_tex); rt->msaa_color_tex = NULL; }
+            rt->msaa_samples = 1u;
+        }
+    }
     rt->alive = 1u;
     return (uint64_t)rslot | ((uint64_t)rt->gen << 32u);
 }
@@ -1005,6 +1458,11 @@ int32_t jonlib_win_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
     JonlibWinRtSlot *rt = &c->rt[rt_slot];
     if (!rt->alive || rt->gen != rt_gen) return 0;
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
+    if (rt->msaa_dsv != NULL) { ID3D11DepthStencilView_Release(rt->msaa_dsv); rt->msaa_dsv = NULL; }
+    if (rt->msaa_depth_tex != NULL) { ID3D11Texture2D_Release(rt->msaa_depth_tex); rt->msaa_depth_tex = NULL; }
+    if (rt->msaa_rtv != NULL) { ID3D11RenderTargetView_Release(rt->msaa_rtv); rt->msaa_rtv = NULL; }
+    if (rt->msaa_color_tex != NULL) { ID3D11Texture2D_Release(rt->msaa_color_tex); rt->msaa_color_tex = NULL; }
+    rt->msaa_samples = 1u;
     if (rt->dsv != NULL) { ID3D11DepthStencilView_Release(rt->dsv); rt->dsv = NULL; }
     if (rt->depth_tex != NULL) { ID3D11Texture2D_Release(rt->depth_tex); rt->depth_tex = NULL; }
     if (rt->rtv != NULL) { ID3D11RenderTargetView_Release(rt->rtv); rt->rtv = NULL; }
@@ -1044,7 +1502,18 @@ int32_t jonlib_win_rt_end(uint64_t handle) {
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready || c->rt_depth <= 0) return 0;
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
-    c->rt_depth--;
+    int32_t rt_i = c->rt_stack[--c->rt_depth];
+    JonlibWinRtSlot *rt = &c->rt[rt_i];
+    if (rt->msaa_samples > 1u && rt->msaa_color_tex != NULL && rt->tex_slot < c->tex_len && c->tex[rt->tex_slot].tex != NULL) {
+        ID3D11DeviceContext_ResolveSubresource(
+            c->ic,
+            (ID3D11Resource *)c->tex[rt->tex_slot].tex,
+            0u,
+            (ID3D11Resource *)rt->msaa_color_tex,
+            0u,
+            DXGI_FORMAT_R8G8B8A8_UNORM
+        );
+    }
     return 1;
 }
 
@@ -1113,8 +1582,8 @@ int32_t jonlib_win_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b
     uint32_t aw = 0u, ah = 0u;
     win_active_target(c, &rtv, &dsv, &aw, &ah);
     if (rtv == NULL) return 0;
-    ID3D11ShaderResourceView *null_srv = NULL;
-    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
+    ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
     float rgba[4] = { (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, (float)a / 255.0f };
     ID3D11DeviceContext_ClearRenderTargetView(c->ic, rtv, rgba);
     if (dsv != NULL) ID3D11DeviceContext_ClearDepthStencilView(c->ic, dsv, D3D11_CLEAR_DEPTH, 1.0f, 0u);
@@ -1131,17 +1600,26 @@ static int win_submit_common(
     size_t index_count,
     const JonlibWinDrawCmd *cmds,
     size_t cmd_count,
+    const JonlibWinInstance3D *instances,
+    size_t instance_count,
     const JonlibWinUniforms3D *uniforms
 ) {
+    int depth_only = (is_3d && c->shadow_active && c->shadow_dsv != NULL && c->shadow_size > 0u) ? 1 : 0;
     ID3D11RenderTargetView *rtv = NULL;
     ID3D11DepthStencilView *dsv = NULL;
     uint32_t aw = 0u, ah = 0u;
-    win_active_target(c, &rtv, &dsv, &aw, &ah);
-    if (rtv == NULL || aw == 0u || ah == 0u) return 0;
+    if (depth_only) {
+        dsv = c->shadow_dsv;
+        aw = c->shadow_size;
+        ah = c->shadow_size;
+    } else {
+        win_active_target(c, &rtv, &dsv, &aw, &ah);
+        if (rtv == NULL || aw == 0u || ah == 0u) return 0;
+    }
 
     D3D11_RECT sc;
     sc.left = 0; sc.top = 0; sc.right = (LONG)aw; sc.bottom = (LONG)ah;
-    if (c->scissor_enabled) {
+    if (!depth_only && c->scissor_enabled) {
         int32_t x0 = c->scissor_x < 0 ? 0 : c->scissor_x;
         int32_t y0 = c->scissor_y < 0 ? 0 : c->scissor_y;
         int32_t x1 = c->scissor_x + c->scissor_w;
@@ -1174,9 +1652,41 @@ static int win_submit_common(
         ID3D11Buffer_Release(vb); return 0;
     }
 
+    int instanced = (is_3d && instances != NULL && instance_count > 0u) ? 1 : 0;
+    ID3D11Buffer *inst_buf = NULL;
+    ID3D11ShaderResourceView *inst_srv = NULL;
+    if (instanced) {
+        D3D11_BUFFER_DESC sbd;
+        memset(&sbd, 0, sizeof(sbd));
+        sbd.ByteWidth = (UINT)(instance_count * sizeof(JonlibWinInstance3D));
+        sbd.Usage = D3D11_USAGE_IMMUTABLE;
+        sbd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        sbd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        sbd.StructureByteStride = (UINT)sizeof(JonlibWinInstance3D);
+        D3D11_SUBRESOURCE_DATA ssd;
+        ssd.pSysMem = instances; ssd.SysMemPitch = 0u; ssd.SysMemSlicePitch = 0u;
+        if (FAILED(ID3D11Device_CreateBuffer(c->dev, &sbd, &ssd, &inst_buf))) {
+            ID3D11Buffer_Release(ib); ID3D11Buffer_Release(vb); return 0;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
+        memset(&srvd, 0, sizeof(srvd));
+        srvd.Format = DXGI_FORMAT_UNKNOWN;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        srvd.Buffer.FirstElement = 0u;
+        srvd.Buffer.NumElements = (UINT)instance_count;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)inst_buf, &srvd, &inst_srv))) {
+            ID3D11Buffer_Release(inst_buf); ID3D11Buffer_Release(ib); ID3D11Buffer_Release(vb); return 0;
+        }
+    }
+
+    ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
     ID3D11ShaderResourceView *null_srv = NULL;
-    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
-    ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
+    if (depth_only) {
+        ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, dsv);
+    } else {
+        ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
+    }
 
     D3D11_VIEWPORT vp;
     vp.TopLeftX = 0.0f; vp.TopLeftY = 0.0f; vp.Width = (float)aw; vp.Height = (float)ah;
@@ -1186,7 +1696,7 @@ static int win_submit_common(
     ID3D11DeviceContext_RSSetState(c->ic, c->rs);
 
     float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    uint32_t bm = c->blend_mode < 4u ? c->blend_mode : 0u;
+    uint32_t bm = (!depth_only && c->blend_mode < 4u) ? c->blend_mode : 0u;
     ID3D11DeviceContext_OMSetBlendState(c->ic, c->blend[bm], bf, 0xFFFFFFFFu);
     ID3D11DeviceContext_OMSetDepthStencilState(c->ic, is_3d ? c->ds3d : c->ds2d, 0u);
     ID3D11DeviceContext_IASetPrimitiveTopology(c->ic, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1194,37 +1704,94 @@ static int win_submit_common(
     UINT offset = 0u;
     ID3D11DeviceContext_IASetVertexBuffers(c->ic, 0u, 1u, &vb, &stride, &offset);
     ID3D11DeviceContext_IASetIndexBuffer(c->ic, ib, DXGI_FORMAT_R32_UINT, 0u);
-    ID3D11DeviceContext_VSSetShader(c->ic, is_3d ? c->vs3d : c->vs2d, NULL, 0u);
-    ID3D11DeviceContext_PSSetShader(c->ic, c->ps, NULL, 0u);
 
-    if (is_3d) {
+    if (depth_only) {
+        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, &c->env3d, 0u, 0u);
+        ID3D11DeviceContext_VSSetShader(c->ic, instanced ? c->vs_shadow_inst : c->vs_shadow, NULL, 0u);
+        ID3D11DeviceContext_PSSetShader(c->ic, NULL, NULL, 0u);
+        ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 1u, 1u, &c->cb_env);
+        if (instanced) {
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &inst_srv);
+        }
+        for (size_t i = 0u; i < cmd_count; i++) {
+            if (instanced) {
+                ID3D11DeviceContext_DrawIndexedInstanced(c->ic, cmds[i].index_count, (UINT)instance_count, cmds[i].first_index, 0, 0u);
+            } else {
+                ID3D11DeviceContext_DrawIndexed(c->ic, cmds[i].index_count, cmds[i].first_index, 0);
+            }
+        }
+        if (instanced) {
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &null_srv);
+        }
+        ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
+    } else if (is_3d) {
         ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb3d, 0u, NULL, uniforms, 0u, 0u);
-        ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 0u, 1u, &c->cb3d);
+        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, &c->env3d, 0u, 0u);
+        ID3D11Buffer *cbs[2] = { c->cb3d, c->cb_env };
+        ID3D11DeviceContext_VSSetShader(c->ic, instanced ? c->vs3d_inst : c->vs3d, NULL, 0u);
+        ID3D11DeviceContext_PSSetShader(c->ic, c->ps3d, NULL, 0u);
+        ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 0u, 2u, cbs);
+        ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 2u, cbs);
+        if (instanced) {
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &inst_srv);
+        }
+        ID3D11ShaderResourceView *sh_srv = (c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 1u, 1u, &sh_srv);
+        ID3D11DeviceContext_PSSetSamplers(c->ic, 1u, 1u, &c->shadow_sampler);
+        for (size_t i = 0u; i < cmd_count; i++) {
+            ID3D11ShaderResourceView *srv = c->white_srv;
+            uint32_t sidx = 0u;
+            uint32_t tslot = cmds[i].tex_slot;
+            uint32_t tgen = cmds[i].tex_gen;
+            if (tgen != 0u && tslot < c->tex_len) {
+                JonlibWinTexSlot *ts = &c->tex[tslot];
+                if (ts->alive && ts->gen == tgen && ts->srv != NULL) {
+                    srv = ts->srv;
+                    uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
+                    sidx = fi * 2u + (uint32_t)(ts->wrap & 1u);
+                }
+            }
+            ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &srv);
+            ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 1u, &c->samplers[sidx]);
+            if (instanced) {
+                ID3D11DeviceContext_DrawIndexedInstanced(c->ic, cmds[i].index_count, (UINT)instance_count, cmds[i].first_index, 0, 0u);
+            } else {
+                ID3D11DeviceContext_DrawIndexed(c->ic, cmds[i].index_count, cmds[i].first_index, 0);
+            }
+        }
+        if (instanced) {
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &null_srv);
+        }
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
     } else {
         JonlibWinUniforms2D u2;
         u2.viewport_w = (float)aw; u2.viewport_h = (float)ah; u2.pad0 = 0.0f; u2.pad1 = 0.0f;
         ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb2d, 0u, NULL, &u2, 0u, 0u);
+        ID3D11DeviceContext_VSSetShader(c->ic, c->vs2d, NULL, 0u);
+        ID3D11DeviceContext_PSSetShader(c->ic, c->ps, NULL, 0u);
         ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 0u, 1u, &c->cb2d);
-    }
-
-    for (size_t i = 0u; i < cmd_count; i++) {
-        ID3D11ShaderResourceView *srv = c->white_srv;
-        uint32_t sidx = 0u;
-        uint32_t tslot = cmds[i].tex_slot;
-        uint32_t tgen = cmds[i].tex_gen;
-        if (tgen != 0u && tslot < c->tex_len) {
-            JonlibWinTexSlot *ts = &c->tex[tslot];
-            if (ts->alive && ts->gen == tgen && ts->srv != NULL) {
-                srv = ts->srv;
-                sidx = (uint32_t)(ts->filter & 1u) * 2u + (uint32_t)(ts->wrap & 1u);
+        for (size_t i = 0u; i < cmd_count; i++) {
+            ID3D11ShaderResourceView *srv = c->white_srv;
+            uint32_t sidx = 0u;
+            uint32_t tslot = cmds[i].tex_slot;
+            uint32_t tgen = cmds[i].tex_gen;
+            if (tgen != 0u && tslot < c->tex_len) {
+                JonlibWinTexSlot *ts = &c->tex[tslot];
+                if (ts->alive && ts->gen == tgen && ts->srv != NULL) {
+                    srv = ts->srv;
+                    uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
+                    sidx = fi * 2u + (uint32_t)(ts->wrap & 1u);
+                }
             }
+            ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &srv);
+            ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 1u, &c->samplers[sidx]);
+            ID3D11DeviceContext_DrawIndexed(c->ic, cmds[i].index_count, cmds[i].first_index, 0);
         }
-        ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &srv);
-        ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 1u, &c->samplers[sidx]);
-        ID3D11DeviceContext_DrawIndexed(c->ic, cmds[i].index_count, cmds[i].first_index, 0);
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
     }
 
-    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
+    if (inst_srv != NULL) ID3D11ShaderResourceView_Release(inst_srv);
+    if (inst_buf != NULL) ID3D11Buffer_Release(inst_buf);
     ID3D11Buffer_Release(ib);
     ID3D11Buffer_Release(vb);
     return 1;
@@ -1251,7 +1818,7 @@ int32_t jonlib_win_submit_batch(
     if (verts == NULL || indices == NULL || cmds == NULL || !validate_cmds(index_count, cmds, cmd_count)) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
-    return win_submit_common(c, 0, verts, vert_count * sizeof(JonlibWinVertex2D), (UINT)sizeof(JonlibWinVertex2D), indices, index_count, cmds, cmd_count, NULL);
+    return win_submit_common(c, 0, verts, vert_count * sizeof(JonlibWinVertex2D), (UINT)sizeof(JonlibWinVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
 }
 
 int32_t jonlib_win_submit_batch_3d(
@@ -1269,7 +1836,152 @@ int32_t jonlib_win_submit_batch_3d(
     if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL || !validate_cmds(index_count, cmds, cmd_count)) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0;
-    return win_submit_common(c, 1, verts, vert_count * sizeof(JonlibWinVertex3D), (UINT)sizeof(JonlibWinVertex3D), indices, index_count, cmds, cmd_count, uniforms);
+    return win_submit_common(c, 1, verts, vert_count * sizeof(JonlibWinVertex3D), (UINT)sizeof(JonlibWinVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+}
+
+int32_t jonlib_win_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibWinEnvShadowUniforms *env
+) {
+    if (handle == 0u || env == NULL || map_size == 0u) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0;
+    uint32_t sz = map_size < 32u ? 32u : (map_size > 2048u ? 2048u : map_size);
+    ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
+    if (c->shadow_tex == NULL || c->shadow_size != sz) {
+        if (c->shadow_srv != NULL) { ID3D11ShaderResourceView_Release(c->shadow_srv); c->shadow_srv = NULL; }
+        if (c->shadow_dsv != NULL) { ID3D11DepthStencilView_Release(c->shadow_dsv); c->shadow_dsv = NULL; }
+        if (c->shadow_tex != NULL) { ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL; }
+        c->shadow_size = 0u;
+        D3D11_TEXTURE2D_DESC td;
+        memset(&td, 0, sizeof(td));
+        td.Width = sz; td.Height = sz; td.MipLevels = 1u; td.ArraySize = 1u;
+        td.Format = DXGI_FORMAT_R32_TYPELESS; td.SampleDesc.Count = 1u;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &c->shadow_tex))) return 0;
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd;
+        memset(&dsvd, 0, sizeof(dsvd));
+        dsvd.Format = DXGI_FORMAT_D32_FLOAT;
+        dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        if (FAILED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)c->shadow_tex, &dsvd, &c->shadow_dsv))) {
+            ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL; return 0;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd;
+        memset(&srvd, 0, sizeof(srvd));
+        srvd.Format = DXGI_FORMAT_R32_FLOAT;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvd.Texture2D.MostDetailedMip = 0u;
+        srvd.Texture2D.MipLevels = 1u;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)c->shadow_tex, &srvd, &c->shadow_srv))) {
+            ID3D11DepthStencilView_Release(c->shadow_dsv); c->shadow_dsv = NULL;
+            ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL;
+            return 0;
+        }
+        c->shadow_size = sz;
+    }
+    c->env3d = *env;
+    c->shadow_active = 1;
+    ID3D11DeviceContext_ClearDepthStencilView(c->ic, c->shadow_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0u);
+    return 1;
+}
+
+int32_t jonlib_win_shadow_end(uint64_t handle) {
+    if (handle == 0u) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0;
+    ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
+    c->shadow_active = 0;
+    return 1;
+}
+
+void jonlib_win_shadow_clear(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    c->shadow_active = 0;
+    c->env3d.shadow_params[0] = 0.0f;
+    if (c->d3d_ready && c->shadow_dsv != NULL) {
+        ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
+        ID3D11DeviceContext_ClearDepthStencilView(c->ic, c->shadow_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0u);
+    }
+}
+
+void jonlib_win_set_env_3d(uint64_t handle, const JonlibWinEnvShadowUniforms *env) {
+    if (handle == 0u || env == NULL) return;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    c->env3d = *env;
+}
+
+int32_t jonlib_win_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibWinSkyboxUniforms *sky_u,
+    const JonlibWinEnvShadowUniforms *env
+) {
+    if (handle == 0u || sky_u == NULL || env == NULL) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || c->vs_sky == NULL || c->ps_sky == NULL) return 0;
+    ID3D11RenderTargetView *rtv = NULL;
+    ID3D11DepthStencilView *dsv = NULL;
+    uint32_t aw = 0u, ah = 0u;
+    win_active_target(c, &rtv, &dsv, &aw, &ah);
+    if (rtv == NULL || aw == 0u || ah == 0u) return 0;
+
+    D3D11_RECT sc;
+    sc.left = 0; sc.top = 0; sc.right = (LONG)aw; sc.bottom = (LONG)ah;
+    if (c->scissor_enabled) {
+        int32_t x0 = c->scissor_x < 0 ? 0 : c->scissor_x;
+        int32_t y0 = c->scissor_y < 0 ? 0 : c->scissor_y;
+        int32_t x1 = c->scissor_x + c->scissor_w;
+        int32_t y1 = c->scissor_y + c->scissor_h;
+        if (x1 > (int32_t)aw) x1 = (int32_t)aw;
+        if (y1 > (int32_t)ah) y1 = (int32_t)ah;
+        if (x1 <= x0 || y1 <= y0) return 1;
+        sc.left = x0; sc.top = y0; sc.right = x1; sc.bottom = y1;
+    }
+
+    ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, env, 0u, 0u);
+    ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_sky, 0u, NULL, sky_u, 0u, 0u);
+    ID3D11DeviceContext_OMSetRenderTargets(c->ic, 1u, &rtv, dsv);
+    D3D11_VIEWPORT vp;
+    vp.TopLeftX = 0.0f; vp.TopLeftY = 0.0f; vp.Width = (float)aw; vp.Height = (float)ah;
+    vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(c->ic, 1u, &vp);
+    ID3D11DeviceContext_RSSetScissorRects(c->ic, 1u, &sc);
+    ID3D11DeviceContext_RSSetState(c->ic, c->rs);
+    float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ID3D11DeviceContext_OMSetBlendState(c->ic, c->blend[0], bf, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(c->ic, c->ds_sky, 0u);
+    ID3D11DeviceContext_IASetInputLayout(c->ic, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c->ic, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(c->ic, c->vs_sky, NULL, 0u);
+    ID3D11DeviceContext_PSSetShader(c->ic, c->ps_sky, NULL, 0u);
+    ID3D11Buffer *cbs[2] = { c->cb_env, c->cb_sky };
+    ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 1u, 2u, cbs);
+    ID3D11DeviceContext_Draw(c->ic, 3u, 0u);
+    return 1;
+}
+
+int32_t jonlib_win_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibWinVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibWinDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibWinInstance3D *instances,
+    size_t instance_count,
+    const JonlibWinUniforms3D *uniforms
+) {
+    if (handle == 0u) return 0;
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u || instance_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL || instances == NULL || uniforms == NULL || !validate_cmds(index_count, cmds, cmd_count)) return 0;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0;
+    return win_submit_common(c, 1, verts, vert_count * sizeof(JonlibWinVertex3D), (UINT)sizeof(JonlibWinVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
 }
 
 int32_t jonlib_win_end_frame(uint64_t handle) {
@@ -1444,7 +2156,8 @@ int32_t jonlib_win_shader_draw_tex(
         JonlibWinTexSlot *ts = &c->tex[tex_slot];
         if (ts->alive && ts->gen == tex_gen && ts->srv != NULL) {
             src_srv = ts->srv;
-            uint32_t sidx = (uint32_t)(ts->filter & 1u) * 2u + (uint32_t)(ts->wrap & 1u);
+            uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
+            uint32_t sidx = fi * 2u + (uint32_t)(ts->wrap & 1u);
             src_samp = c->samplers[sidx];
         }
     }
@@ -1620,9 +2333,11 @@ int32_t jonlib_win_tex_update(uint64_t h, uint32_t s, uint32_t g, const uint8_t 
 int32_t jonlib_win_tex_update_rec(uint64_t h, uint32_t s, uint32_t g, uint32_t x, uint32_t y, uint32_t w, uint32_t ht, const uint8_t *r, size_t l) { (void)h; (void)s; (void)g; (void)x; (void)y; (void)w; (void)ht; (void)r; (void)l; return 0; }
 void jonlib_win_tex_set_filter(uint64_t h, uint32_t s, uint32_t g, uint32_t f) { (void)h; (void)s; (void)g; (void)f; }
 void jonlib_win_tex_set_wrap(uint64_t h, uint32_t s, uint32_t g, uint32_t w) { (void)h; (void)s; (void)g; (void)w; }
+int32_t jonlib_win_tex_gen_mipmaps(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_tex_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_tex_valid(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 uint64_t jonlib_win_rt_create(uint64_t h, uint32_t w, uint32_t ht) { (void)h; (void)w; (void)ht; return 0u; }
+uint64_t jonlib_win_rt_create_msaa(uint64_t h, uint32_t w, uint32_t ht, uint32_t smp) { (void)h; (void)w; (void)ht; (void)smp; return 0u; }
 uint64_t jonlib_win_rt_tex_packed(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0u; }
 int32_t jonlib_win_rt_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_rt_valid(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
@@ -1642,6 +2357,12 @@ int32_t jonlib_win_shader_draw_tex(uint64_t h, uint32_t s, uint32_t g, uint32_t 
 int32_t jonlib_win_begin_frame(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
 int32_t jonlib_win_submit_batch(uint64_t h, const JonlibWinVertex2D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; return 0; }
 int32_t jonlib_win_submit_batch_3d(uint64_t h, const JonlibWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc, const JonlibWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)u; return 0; }
+int32_t jonlib_win_shadow_begin(uint64_t h, uint32_t ms, const JonlibWinEnvShadowUniforms *e) { (void)h; (void)ms; (void)e; return 0; }
+int32_t jonlib_win_shadow_end(uint64_t h) { (void)h; return 0; }
+void jonlib_win_shadow_clear(uint64_t h) { (void)h; }
+void jonlib_win_set_env_3d(uint64_t h, const JonlibWinEnvShadowUniforms *e) { (void)h; (void)e; }
+int32_t jonlib_win_draw_skybox_3d(uint64_t h, const JonlibWinSkyboxUniforms *s, const JonlibWinEnvShadowUniforms *e) { (void)h; (void)s; (void)e; return 0; }
+int32_t jonlib_win_submit_batch_3d_inst(uint64_t h, const JonlibWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc, const JonlibWinInstance3D *ins, size_t inc, const JonlibWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)ins; (void)inc; (void)u; return 0; }
 int32_t jonlib_win_end_frame(uint64_t h) { (void)h; return 0; }
 uint64_t jonlib_win_audio_create(uint32_t sr, int32_t hl) { (void)sr; (void)hl; return 0u; }
 void jonlib_win_audio_destroy(uint64_t h) { (void)h; }
