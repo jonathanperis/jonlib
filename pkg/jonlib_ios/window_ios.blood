@@ -445,8 +445,21 @@ pub fn IosContext.set_material_3d(mut ctx: IosContext, mat: jonlib.Material3D) n
     ctx.batch3d.set_material(mat)
 }
 
-priv fn pack_metal_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> IosEnvShadowUniforms {
-    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+pub fn IosContext.set_material_maps_3d(mut ctx: IosContext, maps: jonlib.PbrMaterialMaps) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material_maps(maps)
+    IosSys.set_material_maps(
+        ctx.handle,
+        maps.normal_map.id, maps.normal_map.gen,
+        maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen,
+        maps.emissive_map.id, maps.emissive_map.gen,
+    )
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, maps.occlusion_strength)
+    IosSys.set_env_3d(ctx.handle, env)
+}
+
+priv fn pack_metal_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool, occ: f32) -> IosEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack_with_occ(shadow, sky, has_ibl, occ)
     IosEnvShadowUniforms {
         light_vp_x: e.light_vp_x,
         light_vp_y: e.light_vp_y,
@@ -470,7 +483,7 @@ pub fn IosContext.begin_shadow_pass_3d(mut ctx: IosContext, config: jonlib.Shado
         strength: config.strength,
         enabled: true,
     }
-    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
     ctx.shadow_active = true
     let _ = IosSys.shadow_begin(ctx.handle, sz, env)
 }
@@ -492,7 +505,7 @@ pub fn IosContext.set_ibl_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { 
     ctx.flush_3d()
     ctx.skybox = sky
     ctx.has_ibl = sky.ibl_strength > 0.0f32
-    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
     IosSys.set_env_3d(ctx.handle, env)
 }
 
@@ -515,7 +528,7 @@ pub fn IosContext.draw_skybox_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) need
         inv_vp_w: [inv_vp.w_axis.x, inv_vp.w_axis.y, inv_vp.w_axis.z, inv_vp.w_axis.w],
         cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
     }
-    let env = pack_metal_env(ctx.shadow_cfg, sky, true)
+    let env = pack_metal_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
     let _ = IosSys.draw_skybox_3d(ctx.handle, sky_u, env)
 }
 
@@ -538,7 +551,7 @@ pub fn IosContext.draw_mesh_instanced_3d(
     }
     let aw = IosSys.width(ctx.handle)
     let ah = IosSys.height(ctx.handle)
-    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, aw, ah)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, ctx.batch3d.pbr_maps, aw, ah)
     let cmds: [IosDrawCmd; 1] = [IosDrawCmd {
         first_index: 0u32,
         index_count: mesh.indices.len().to_u32(),
@@ -614,6 +627,7 @@ priv fn uniforms_from_camera(
     cam: jonlib.Camera3D,
     rig: jonlib.LightRig,
     mat: jonlib.Material3D,
+    maps: jonlib.PbrMaterialMaps,
     w: u32,
     h: u32,
 ) -> IosUniforms3D {
@@ -628,7 +642,7 @@ priv fn uniforms_from_camera(
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, maps.flags_f32()],
         ambient: [
             rig.ambient_color.r.to_f32() / 255.0f32,
             rig.ambient_color.g.to_f32() / 255.0f32,
@@ -646,7 +660,7 @@ priv fn uniforms_from_camera(
             mat.emissive.r.to_f32() / 255.0f32,
             mat.emissive.g.to_f32() / 255.0f32,
             mat.emissive.b.to_f32() / 255.0f32,
-            0.0f32,
+            maps.normal_scale,
         ],
         l0_pos_kind: pack_light_pos_kind(l0),
         l0_dir_range: pack_light_dir_range(l0),
@@ -690,7 +704,7 @@ pub fn IosContext.flush_3d(mut ctx: IosContext) needs { IosSys } {
     }
     let aw = IosSys.width(ctx.handle)
     let ah = IosSys.height(ctx.handle)
-    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, aw, ah)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, ctx.batch3d.pbr_maps, aw, ah)
     let _ = IosSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
     ctx.batch3d.clear_geometry()
 }
@@ -889,6 +903,9 @@ pub layer jonlib_ios.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn set_material_3d(mat: jonlib.Material3D) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: jonlib.PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
     }
     fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
@@ -1098,6 +1115,9 @@ pub layer jonlib_ios.App(title: str, width: u32, height: u32): jonlib.Draw, jonl
     }
     fn set_material_3d(mat: jonlib.Material3D) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: jonlib.PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
     }
     fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }

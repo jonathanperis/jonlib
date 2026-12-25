@@ -190,8 +190,8 @@ pub struct WebM15ExtHeader {
     pub pad6: u32
 }
 
-priv fn pack_web_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> WebEnvShadowUniforms {
-    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+priv fn pack_web_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool, occ: f32) -> WebEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack_with_occ(shadow, sky, has_ibl, occ)
     WebEnvShadowUniforms {
         light_vp_x: e.light_vp_x,
         light_vp_y: e.light_vp_y,
@@ -203,6 +203,13 @@ priv fn pack_web_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has
         sky_ground: e.sky_ground,
         sun_dir_ibl: e.sun_dir_ibl,
     }
+}
+
+priv fn pack_web_pbr_slots(mut r: WebGpuRecorder) -> u32 {
+    let ns = r.map_tex_slot(r.batch3d.pbr_maps.normal_map) & 255u32
+    let ms = r.map_tex_slot(r.batch3d.pbr_maps.metallic_roughness_map) & 255u32
+    let es = r.map_tex_slot(r.batch3d.pbr_maps.emissive_map) & 255u32
+    ns | (ms << 8u32) | (es << 16u32)
 }
 
 priv fn web_blend_code(mode: jonlib.BlendMode) -> u32 {
@@ -234,11 +241,12 @@ priv fn web_inst_eq(a: WebInstance3D, b: WebInstance3D) -> bool {
         && a.tint[0] == b.tint[0] && a.tint[1] == b.tint[1] && a.tint[2] == b.tint[2] && a.tint[3] == b.tint[3]
 }
 
-/// Packed `WebUniforms3D` slot from the active camera, 4-light `LightRig`, and `Material3D`.
+/// Packed `WebUniforms3D` slot from the active camera, 4-light `LightRig`, `Material3D`, and `PbrMaterialMaps`.
 pub fn pack_web_uniforms_3d(
     cam: jonlib.Camera3D,
     rig: jonlib.LightRig,
     mat: jonlib.Material3D,
+    maps: jonlib.PbrMaterialMaps,
     aspect: f32,
 ) -> WebUniforms3D {
     let vp = cam.view_projection(aspect)
@@ -251,7 +259,7 @@ pub fn pack_web_uniforms_3d(
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, maps.flags_f32()],
         ambient: [
             rig.ambient_color.r.to_f32() / 255.0f32,
             rig.ambient_color.g.to_f32() / 255.0f32,
@@ -269,7 +277,7 @@ pub fn pack_web_uniforms_3d(
             mat.emissive.r.to_f32() / 255.0f32,
             mat.emissive.g.to_f32() / 255.0f32,
             mat.emissive.b.to_f32() / 255.0f32,
-            1.0f32,
+            maps.normal_scale,
         ],
         l0_pos_kind: web_light_pos_kind(l0),
         l0_dir_range: web_light_dir_range(l0),
@@ -329,6 +337,7 @@ pub struct WebGpuRecorder {
     pub rt_descs: Vec<WebRtDesc>
     pub postfx_cmds: Vec<WebPostFxCmd>
     pub rt_id_to_slot: Vec<(u32, u32)>
+    pub last_occ_strength: f32
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -376,6 +385,7 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         rt_descs: Vec.with_capacity(4u64),
         postfx_cmds: Vec.with_capacity(4u64),
         rt_id_to_slot: Vec.with_capacity(8u64),
+        last_occ_strength: 1.0f32,
     }
 }
 
@@ -630,7 +640,8 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
         .Some(c) => c,
         .None => return,
     }
-    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, aspect))
+    r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, r.batch3d.pbr_maps, aspect))
+    let pbr_flags = pack_web_pbr_slots(mut r)
     let v_base = r.v3.len().to_u32()
     let i_base = r.i3.len().to_u32()
     for i in 0..r.batch3d.vertices.len() {
@@ -665,7 +676,7 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
                 first_instance: 0u32,
                 instance_count: 0u32,
                 target_rt,
-                flags: 0u32,
+                flags: pbr_flags,
             })
         }
     }
@@ -894,6 +905,13 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn set_light_3d(light: jonlib.DirLight) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_light(light) } }
     fn set_light_rig_3d(rig: jonlib.LightRig) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_light_rig(rig) } }
     fn set_material_3d(mat: jonlib.Material3D) { Shared.with_mutex(state) { mut r => r.flush_3d(); r.batch3d.set_material(mat) } }
+    fn set_material_maps_3d(maps: jonlib.PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.batch3d.set_material_maps(maps)
+            if maps.has_any() { r.last_occ_strength = maps.occlusion_strength }
+        }
+    }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut r => r.batch3d.push_triangle(v0, v1, v2, texture) }
     }
@@ -1028,7 +1046,8 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             let aw = r.active_width()
             let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
             let u_idx = r.u3.len().to_u32()
-            r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, aspect))
+            r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, r.batch3d.pbr_maps, aspect))
+            let pbr_flags = pack_web_pbr_slots(mut r)
             r.d3_ex.push(WebDraw3DExItem {
                 first_index: i_base,
                 index_count: mesh.indices.len().to_u32(),
@@ -1037,7 +1056,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 first_instance: first_inst,
                 instance_count: inst_count,
                 target_rt,
-                flags: 0u32,
+                flags: pbr_flags,
             })
         }
     }
@@ -1353,7 +1372,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             for i in 0..r.d2_ex.len() { out_d2_ex[i] = r.d2_ex[i] }
             for i in 0..r.rt_descs.len() { out_rt_desc[i] = r.rt_descs[i] }
             for i in 0..r.postfx_cmds.len() { out_postfx[i] = r.postfx_cmds[i] }
-            out_env = pack_web_env(r.shadow_cfg, r.skybox, r.has_ibl)
+            out_env = pack_web_env(r.shadow_cfg, r.skybox, r.has_ibl, r.last_occ_strength)
             out_sky = r.sky_uniforms
             out_ext_hdr = WebM15ExtHeader {
                 shadow_d3_count: r.shadow_d3.len().to_u32(),

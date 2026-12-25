@@ -352,10 +352,17 @@ static const char *const kJonlibMetalShaderSource =
     "    Varyings3D in [[stage_in]],\n"
     "    texture2d<float> tex [[texture(0)]],\n"
     "    depth2d<float> shadow_tex [[texture(1)]],\n"
+    "    texture2d<float> normal_tex [[texture(2)]],\n"
+    "    texture2d<float> mr_tex [[texture(3)]],\n"
+    "    texture2d<float> em_tex [[texture(4)]],\n"
     "    sampler s [[sampler(0)]],\n"
     "    constant JonlibEnvShadowUniforms &env [[buffer(0)]],\n"
     "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
     ") {\n"
+    "    float3 dp1 = dfdx(in.wpos);\n"
+    "    float3 dp2 = dfdy(in.wpos);\n"
+    "    float2 duv1 = dfdx(in.uv);\n"
+    "    float2 duv2 = dfdy(in.uv);\n"
     "    float sh = 1.0f;\n"
     "    if (env.shadow_params.x > 0.5f) {\n"
     "        float4x4 lvp = float4x4(\n"
@@ -383,6 +390,77 @@ static const char *const kJonlibMetalShaderSource =
     "                sh = 1.0f - (occ / 9.0f) * env.shadow_params.z;\n"
     "            }\n"
     "        }\n"
+    "    }\n"
+    "    int pbr_flags = int(u.camera_pos.w + 0.5f);\n"
+    "    if (pbr_flags != 0) {\n"
+    "        float4 alb = tex.sample(s, in.uv);\n"
+    "        float3 base_rgb = in.base_rgb * alb.xyz;\n"
+    "        float nlen = length(in.wnrm);\n"
+    "        float3 nn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
+    "        if ((pbr_flags & 1) != 0) {\n"
+    "            float det = duv1.x * duv2.y - duv2.x * duv1.y;\n"
+    "            float3 t = float3(0.0f);\n"
+    "            float3 b = float3(0.0f);\n"
+    "            if (abs(det) > 1e-8f) {\n"
+    "                float inv_d = 1.0f / det;\n"
+    "                float3 tr = (dp1 * duv2.y - dp2 * duv1.y) * inv_d;\n"
+    "                float3 br = (dp2 * duv1.x - dp1 * duv2.x) * inv_d;\n"
+    "                t = tr - nn * dot(nn, tr);\n"
+    "                b = br - nn * dot(nn, br);\n"
+    "                float tl = length(t);\n"
+    "                float bl = length(b);\n"
+    "                t = (tl > 1e-8f) ? (t / tl) : float3(0.0f);\n"
+    "                b = (bl > 1e-8f) ? (b / bl) : float3(0.0f);\n"
+    "            }\n"
+    "            if (dot(t, t) <= 1e-8f || dot(b, b) <= 1e-8f) {\n"
+    "                float3 up = (abs(nn.y) < 0.999f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);\n"
+    "                t = normalize(cross(up, nn));\n"
+    "                b = cross(nn, t);\n"
+    "            }\n"
+    "            float3 nm = normal_tex.sample(s, in.uv).xyz * 2.0f - 1.0f;\n"
+    "            nm.xy *= u.mat_emissive.w;\n"
+    "            float ml = length(nm);\n"
+    "            nm = (ml > 1e-8f) ? (nm / ml) : float3(0.0f, 0.0f, 1.0f);\n"
+    "            float3 pn = t * nm.x + b * nm.y + nn * nm.z;\n"
+    "            float pl = length(pn);\n"
+    "            if (pl > 1e-8f) nn = pn / pl;\n"
+    "        }\n"
+    "        float eff_metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "        float eff_rough = clamp(u.mat_pbr.y, 0.04f, 1.0f);\n"
+    "        float ao = 1.0f;\n"
+    "        if ((pbr_flags & 2) != 0) {\n"
+    "            float3 mr = mr_tex.sample(s, in.uv).xyz;\n"
+    "            ao = 1.0f + (mr.x - 1.0f) * env.sky_ground.w;\n"
+    "            eff_rough = clamp(u.mat_pbr.y * mr.y, 0.04f, 1.0f);\n"
+    "            eff_metal = clamp(u.mat_pbr.x * mr.z, 0.0f, 1.0f);\n"
+    "        }\n"
+    "        float sm = clamp(1.0f - eff_rough, 0.0f, 1.0f);\n"
+    "        float shininess = 4.0f + 124.0f * sm * sm;\n"
+    "        float diff_f = 1.0f - 0.5f * eff_metal;\n"
+    "        float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * eff_metal;\n"
+    "        float3 vd = u.camera_pos.xyz - in.wpos;\n"
+    "        float vl = length(vd);\n"
+    "        float3 vdir = (vl > 1e-8f) ? (vd / vl) : float3(0.0f, 0.0f, 1.0f);\n"
+    "        float3 lit = base_rgb * (u.ambient.xyz * u.ambient.w * ao);\n"
+    "        lit += jonlib_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone) * sh;\n"
+    "        lit += jonlib_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "        lit += jonlib_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "        lit += jonlib_eval_light(in.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "        if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
+    "            float3 hemi = jonlib_eval_sky_rgb(nn, env);\n"
+    "            float3 refl = nn * (2.0f * dot(nn, vdir)) - vdir;\n"
+    "            float3 env_s = jonlib_eval_sky_rgb(refl, env);\n"
+    "            float sw = (0.25f + 0.75f * eff_metal) * sm;\n"
+    "            lit += (base_rgb * hemi * 0.5f * ao + env_s * sw) * env.sky_horizon.w;\n"
+    "        }\n"
+    "        float3 em = u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "        if ((pbr_flags & 4) != 0) {\n"
+    "            em *= em_tex.sample(s, in.uv).xyz;\n"
+    "        }\n"
+    "        lit += em;\n"
+    "        float4 out_pbr = float4(clamp(lit, 0.0f, 1.0f), clamp(in.alpha * alb.w, 0.0f, 1.0f));\n"
+    "        if (out_pbr.a <= 0.0f) discard_fragment();\n"
+    "        return out_pbr;\n"
     "    }\n"
     "    float3 lit = in.other + in.dir0 * sh;\n"
     "    if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
@@ -608,6 +686,12 @@ typedef struct JonlibShaderSlot {
     BOOL shadowActive;
     BOOL shadowPendingClear;
     JonlibEnvShadowUniforms env3d;
+    uint32_t pbrNormalSlot;
+    uint32_t pbrNormalGen;
+    uint32_t pbrMrSlot;
+    uint32_t pbrMrGen;
+    uint32_t pbrEmSlot;
+    uint32_t pbrEmGen;
     id<MTLTexture> offscreenTex;
     id<MTLTexture> depthTex;
     id<MTLCommandBuffer> currentCmdBuf;
@@ -3315,6 +3399,25 @@ void jonlib_ios_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env) 
     ctx->env3d = *env;
 }
 
+void jonlib_ios_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+) {
+    if (handle == 0u) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->pbrNormalSlot = normal_slot;
+    ctx->pbrNormalGen = normal_gen;
+    ctx->pbrMrSlot = mr_slot;
+    ctx->pbrMrGen = mr_gen;
+    ctx->pbrEmSlot = em_slot;
+    ctx->pbrEmGen = em_gen;
+}
+
 int32_t jonlib_ios_draw_skybox_3d(
     uint64_t handle,
     const JonlibSkyboxUniforms *sky_u,
@@ -3468,7 +3571,14 @@ static int32_t submit_batch_3d_impl(
             }
             [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:3];
             id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+            id<MTLSamplerState> dummySmp = nil;
+            id<MTLTexture> nmTex = lookup_texture_and_sampler(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen, &dummySmp);
+            id<MTLTexture> mrTex = lookup_texture_and_sampler(ctx, ctx->pbrMrSlot, ctx->pbrMrGen, &dummySmp);
+            id<MTLTexture> emTex = lookup_texture_and_sampler(ctx, ctx->pbrEmSlot, ctx->pbrEmGen, &dummySmp);
             [enc setFragmentTexture:shTex atIndex:1];
+            [enc setFragmentTexture:nmTex atIndex:2];
+            [enc setFragmentTexture:mrTex atIndex:3];
+            [enc setFragmentTexture:emTex atIndex:4];
             [enc setFragmentBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:0];
             [enc setFragmentBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
             for (size_t i = 0; i < cmd_count; i++) {

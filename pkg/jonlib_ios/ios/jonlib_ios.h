@@ -312,6 +312,15 @@ int32_t jonlib_ios_shadow_begin(
 int32_t jonlib_ios_shadow_end(uint64_t handle);
 void jonlib_ios_shadow_clear(uint64_t handle);
 void jonlib_ios_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env);
+void jonlib_ios_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+);
 typedef struct JonlibSkyboxUniforms {
     float inv_vp[16];
     float cam_pos[4];

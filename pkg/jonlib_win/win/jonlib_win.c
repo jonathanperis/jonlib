@@ -321,6 +321,9 @@ static const char *const kJonlibHlslPs3D =
     "};\n"
     "Texture2D u_tex : register(t0);\n"
     "Texture2D<float> g_shadow : register(t1);\n"
+    "Texture2D g_normal : register(t3);\n"
+    "Texture2D g_mr : register(t4);\n"
+    "Texture2D g_emissive : register(t5);\n"
     "SamplerState u_smp : register(s0);\n"
     "SamplerState g_sh_smp : register(s1);\n"
     "struct PSIn {\n"
@@ -333,6 +336,44 @@ static const char *const kJonlibHlslPs3D =
     "    float3 base_rgb : TEXCOORD5;\n"
     "    float  alpha : TEXCOORD6;\n"
     "};\n"
+    "float3 eval_light_ps(float3 wpos, float3 nn, float3 vdir, float3 base_rgb, float diff_f, float3 spec_tint, float shininess, float mat_spec, float4 pk, float4 dr, float4 ci, float4 cp) {\n"
+    "    int kind = (int)(pk.w + 0.5);\n"
+    "    if (kind == 0) return float3(0.0, 0.0, 0.0);\n"
+    "    float3 lvec = float3(0.0, 0.0, 0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : float3(0.0, 0.0, 0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        float3 to_l = pk.xyz - wpos;\n"
+    "        float dist = length(to_l);\n"
+    "        if (dist <= 0.0001) return float3(0.0, 0.0, 0.0);\n"
+    "        lvec = to_l / dist;\n"
+    "        float norm = (dr.w > 0.001) ? saturate(1.0 - dist / dr.w) : 1.0;\n"
+    "        float d_att = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            float3 axis = (al > 1e-8) ? (dr.xyz / al) : float3(0.0, 0.0, 0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = d_att * saturate((ct - cp.y) / span);\n"
+    "        } else {\n"
+    "            atten = d_att;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return float3(0.0, 0.0, 0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float spec = 0.0;\n"
+    "    if (ndl > 0.0 && mat_spec > 0.0) {\n"
+    "        float3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        float3 hn = (hl > 1e-8) ? (hv / hl) : float3(0.0, 0.0, 0.0);\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        if (ndh > 0.0) spec = pow(ndh, shininess) * mat_spec;\n"
+    "    }\n"
+    "    return (base_rgb * diff_f * ndl + spec_tint * spec) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
     "float3 eval_sky(float3 dir) {\n"
     "    float dl = length(dir);\n"
     "    float3 d = (dl > 1e-8) ? (dir / dl) : float3(0.0, 0.0, 0.0);\n"
@@ -351,6 +392,10 @@ static const char *const kJonlibHlslPs3D =
     "    return saturate(col);\n"
     "}\n"
     "float4 ps_main(PSIn i) : SV_TARGET {\n"
+    "    float3 dp1 = ddx(i.wpos);\n"
+    "    float3 dp2 = ddy(i.wpos);\n"
+    "    float2 duv1 = ddx(i.uv);\n"
+    "    float2 duv2 = ddy(i.uv);\n"
     "    float sh = 1.0;\n"
     "    if (shadow_params.x > 0.5) {\n"
     "        float4 lc = lvp_x * i.wpos.x + lvp_y * i.wpos.y + lvp_z * i.wpos.z + lvp_w;\n"
@@ -371,6 +416,77 @@ static const char *const kJonlibHlslPs3D =
     "                sh = 1.0 - (occ / 9.0) * shadow_params.z;\n"
     "            }\n"
     "        }\n"
+    "    }\n"
+    "    int pbr_flags = (int)(camera_pos.w + 0.5);\n"
+    "    if (pbr_flags != 0) {\n"
+    "        float4 alb = u_tex.Sample(u_smp, i.uv);\n"
+    "        float3 base_rgb = i.base_rgb * alb.xyz;\n"
+    "        float nl = length(i.wnrm);\n"
+    "        float3 nn = (nl > 1e-8) ? (i.wnrm / nl) : float3(0.0, 1.0, 0.0);\n"
+    "        if ((pbr_flags & 1) != 0) {\n"
+    "            float det = duv1.x * duv2.y - duv2.x * duv1.y;\n"
+    "            float3 t = float3(0.0, 0.0, 0.0);\n"
+    "            float3 b = float3(0.0, 0.0, 0.0);\n"
+    "            if (abs(det) > 1e-8) {\n"
+    "                float inv_d = 1.0 / det;\n"
+    "                float3 tr = (dp1 * duv2.y - dp2 * duv1.y) * inv_d;\n"
+    "                float3 br = (dp2 * duv1.x - dp1 * duv2.x) * inv_d;\n"
+    "                t = tr - nn * dot(nn, tr);\n"
+    "                b = br - nn * dot(nn, br);\n"
+    "                float tl = length(t);\n"
+    "                float bl = length(b);\n"
+    "                t = (tl > 1e-8) ? (t / tl) : float3(0.0, 0.0, 0.0);\n"
+    "                b = (bl > 1e-8) ? (b / bl) : float3(0.0, 0.0, 0.0);\n"
+    "            }\n"
+    "            if (dot(t, t) <= 1e-8 || dot(b, b) <= 1e-8) {\n"
+    "                float3 up = (abs(nn.y) < 0.999) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);\n"
+    "                t = normalize(cross(up, nn));\n"
+    "                b = cross(nn, t);\n"
+    "            }\n"
+    "            float3 nm = g_normal.Sample(u_smp, i.uv).xyz * 2.0 - 1.0;\n"
+    "            nm.xy *= mat_emissive.w;\n"
+    "            float ml = length(nm);\n"
+    "            nm = (ml > 1e-8) ? (nm / ml) : float3(0.0, 0.0, 1.0);\n"
+    "            float3 pn = t * nm.x + b * nm.y + nn * nm.z;\n"
+    "            float pl = length(pn);\n"
+    "            if (pl > 1e-8) nn = pn / pl;\n"
+    "        }\n"
+    "        float eff_metal = saturate(mat_pbr.x);\n"
+    "        float eff_rough = clamp(mat_pbr.y, 0.04, 1.0);\n"
+    "        float ao = 1.0;\n"
+    "        if ((pbr_flags & 2) != 0) {\n"
+    "            float3 mr = g_mr.Sample(u_smp, i.uv).xyz;\n"
+    "            ao = 1.0 + (mr.x - 1.0) * sky_ground.w;\n"
+    "            eff_rough = clamp(mat_pbr.y * mr.y, 0.04, 1.0);\n"
+    "            eff_metal = saturate(mat_pbr.x * mr.z);\n"
+    "        }\n"
+    "        float sm = saturate(1.0 - eff_rough);\n"
+    "        float shininess = 4.0 + 124.0 * sm * sm;\n"
+    "        float diff_f = 1.0 - 0.5 * eff_metal;\n"
+    "        float3 spec_tint = float3(1.0, 1.0, 1.0) + (base_rgb - float3(1.0, 1.0, 1.0)) * eff_metal;\n"
+    "        float3 vd = camera_pos.xyz - i.wpos;\n"
+    "        float vl = length(vd);\n"
+    "        float3 vdir = (vl > 1e-8) ? (vd / vl) : float3(0.0, 0.0, 1.0);\n"
+    "        float3 lit = base_rgb * (ambient.xyz * ambient.w * ao);\n"
+    "        lit += eval_light_ps(i.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, mat_pbr.z, l0_pk, l0_dr, l0_ci, l0_cp) * sh;\n"
+    "        lit += eval_light_ps(i.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, mat_pbr.z, l1_pk, l1_dr, l1_ci, l1_cp);\n"
+    "        lit += eval_light_ps(i.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, mat_pbr.z, l2_pk, l2_dr, l2_ci, l2_cp);\n"
+    "        lit += eval_light_ps(i.wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, mat_pbr.z, l3_pk, l3_dr, l3_ci, l3_cp);\n"
+    "        if (sky_zenith.w > 0.5 && sky_horizon.w > 0.0) {\n"
+    "            float3 hemi = eval_sky(nn);\n"
+    "            float3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;\n"
+    "            float3 env_s = eval_sky(refl);\n"
+    "            float sw = (0.25 + 0.75 * eff_metal) * sm;\n"
+    "            lit += (base_rgb * hemi * 0.5 * ao + env_s * sw) * sky_horizon.w;\n"
+    "        }\n"
+    "        float3 em = mat_emissive.xyz * mat_pbr.w;\n"
+    "        if ((pbr_flags & 4) != 0) {\n"
+    "            em *= g_emissive.Sample(u_smp, i.uv).xyz;\n"
+    "        }\n"
+    "        lit += em;\n"
+    "        float4 out_pbr = float4(saturate(lit), saturate(i.alpha * alb.w));\n"
+    "        clip(out_pbr.a - 0.0001);\n"
+    "        return out_pbr;\n"
     "    }\n"
     "    float3 lit = i.other + i.dir0 * sh;\n"
     "    if (sky_zenith.w > 0.5 && sky_horizon.w > 0.0) {\n"
@@ -578,6 +694,12 @@ typedef struct JonlibWinCtx {
     int32_t msaa4_supported;
     UINT msaa4_quality;
     JonlibWinEnvShadowUniforms env3d;
+    uint32_t pbr_normal_slot;
+    uint32_t pbr_normal_gen;
+    uint32_t pbr_mr_slot;
+    uint32_t pbr_mr_gen;
+    uint32_t pbr_em_slot;
+    uint32_t pbr_em_gen;
 
     JonlibWinTexSlot *tex;
     size_t tex_len;
@@ -1820,7 +1942,18 @@ static int win_submit_common(
             ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &inst_srv);
         }
         ID3D11ShaderResourceView *sh_srv = (c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
+        ID3D11ShaderResourceView *pbr_srvs[3] = { c->white_srv, c->white_srv, c->white_srv };
+        if (c->pbr_normal_gen != 0u && c->pbr_normal_slot < c->tex_len && c->tex[c->pbr_normal_slot].alive && c->tex[c->pbr_normal_slot].gen == c->pbr_normal_gen && c->tex[c->pbr_normal_slot].srv != NULL) {
+            pbr_srvs[0] = c->tex[c->pbr_normal_slot].srv;
+        }
+        if (c->pbr_mr_gen != 0u && c->pbr_mr_slot < c->tex_len && c->tex[c->pbr_mr_slot].alive && c->tex[c->pbr_mr_slot].gen == c->pbr_mr_gen && c->tex[c->pbr_mr_slot].srv != NULL) {
+            pbr_srvs[1] = c->tex[c->pbr_mr_slot].srv;
+        }
+        if (c->pbr_em_gen != 0u && c->pbr_em_slot < c->tex_len && c->tex[c->pbr_em_slot].alive && c->tex[c->pbr_em_slot].gen == c->pbr_em_gen && c->tex[c->pbr_em_slot].srv != NULL) {
+            pbr_srvs[2] = c->tex[c->pbr_em_slot].srv;
+        }
         ID3D11DeviceContext_PSSetShaderResources(c->ic, 1u, 1u, &sh_srv);
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 3u, 3u, pbr_srvs);
         ID3D11DeviceContext_PSSetSamplers(c->ic, 1u, 1u, &c->shadow_sampler);
         for (size_t i = 0u; i < cmd_count; i++) {
             ID3D11ShaderResourceView *srv = c->white_srv;
@@ -1846,6 +1979,8 @@ static int win_submit_common(
         if (instanced) {
             ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &null_srv);
         }
+        ID3D11ShaderResourceView *null_pbr[3] = { NULL, NULL, NULL };
+        ID3D11DeviceContext_PSSetShaderResources(c->ic, 3u, 3u, null_pbr);
         ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, null_srvs);
     } else {
         JonlibWinUniforms2D u2;
@@ -1993,6 +2128,25 @@ void jonlib_win_set_env_3d(uint64_t handle, const JonlibWinEnvShadowUniforms *en
     if (handle == 0u || env == NULL) return;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     c->env3d = *env;
+}
+
+void jonlib_win_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+) {
+    if (handle == 0u) return;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    c->pbr_normal_slot = normal_slot;
+    c->pbr_normal_gen = normal_gen;
+    c->pbr_mr_slot = mr_slot;
+    c->pbr_mr_gen = mr_gen;
+    c->pbr_em_slot = em_slot;
+    c->pbr_em_gen = em_gen;
 }
 
 int32_t jonlib_win_draw_skybox_3d(
@@ -2466,6 +2620,7 @@ int32_t jonlib_win_shadow_begin(uint64_t h, uint32_t ms, const JonlibWinEnvShado
 int32_t jonlib_win_shadow_end(uint64_t h) { (void)h; return 0; }
 void jonlib_win_shadow_clear(uint64_t h) { (void)h; }
 void jonlib_win_set_env_3d(uint64_t h, const JonlibWinEnvShadowUniforms *e) { (void)h; (void)e; }
+void jonlib_win_set_material_maps(uint64_t h, uint32_t ns, uint32_t ng, uint32_t ms, uint32_t mg, uint32_t es, uint32_t eg) { (void)h; (void)ns; (void)ng; (void)ms; (void)mg; (void)es; (void)eg; }
 int32_t jonlib_win_draw_skybox_3d(uint64_t h, const JonlibWinSkyboxUniforms *s, const JonlibWinEnvShadowUniforms *e) { (void)h; (void)s; (void)e; return 0; }
 int32_t jonlib_win_submit_batch_3d_inst(uint64_t h, const JonlibWinVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibWinDrawCmd *c, size_t cc, const JonlibWinInstance3D *ins, size_t inc, const JonlibWinUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)ins; (void)inc; (void)u; return 0; }
 int32_t jonlib_win_end_frame(uint64_t h) { (void)h; return 0; }

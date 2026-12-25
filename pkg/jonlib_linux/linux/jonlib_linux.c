@@ -304,6 +304,12 @@ typedef struct JonlibLinuxWindow {
     int32_t vk_shadow_active;
     int32_t vk_shadow_pending_clear;
     JonlibLinuxEnvShadowUniforms vk_env3d;
+    uint32_t pbr_normal_slot;
+    uint32_t pbr_normal_gen;
+    uint32_t pbr_mr_slot;
+    uint32_t pbr_mr_gen;
+    uint32_t pbr_em_slot;
+    uint32_t pbr_em_gen;
     VkImage vk_color_img;
     VkDeviceMemory vk_color_mem;
     VkImageView vk_color_view;
@@ -1124,6 +1130,9 @@ static const char *const kJonlibVkFs3D =
     "    vec4 sun_dir_ibl;\n"
     "} env;\n"
     "layout(set=1, binding=1) uniform sampler2D u_shadow;\n"
+    "layout(set=1, binding=4) uniform sampler2D u_normal_tex;\n"
+    "layout(set=1, binding=5) uniform sampler2D u_mr_tex;\n"
+    "layout(set=1, binding=6) uniform sampler2D u_em_tex;\n"
     "layout(location=0) in vec2 v_uv;\n"
     "layout(location=1) in vec3 v_other;\n"
     "layout(location=2) in vec3 v_dir0;\n"
@@ -1132,6 +1141,44 @@ static const char *const kJonlibVkFs3D =
     "layout(location=5) in vec3 v_base_rgb;\n"
     "layout(location=6) in float v_alpha;\n"
     "layout(location=0) out vec4 o_col;\n"
+    "vec3 evalLight(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float diffFactor, vec3 specTint, float shininess, float matSpec, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {\n"
+    "    int kind = int(pk.w + 0.5);\n"
+    "    if (kind == 0) return vec3(0.0);\n"
+    "    vec3 lvec = vec3(0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : vec3(0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        vec3 toL = pk.xyz - wpos;\n"
+    "        float dist = length(toL);\n"
+    "        if (dist <= 0.0001) return vec3(0.0);\n"
+    "        lvec = toL / dist;\n"
+    "        float norm = (dr.w > 0.001) ? clamp(1.0 - dist / dr.w, 0.0, 1.0) : 1.0;\n"
+    "        float dAtt = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            vec3 axis = (al > 1e-8) ? (dr.xyz / al) : vec3(0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = dAtt * clamp((ct - cp.y) / span, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            atten = dAtt;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return vec3(0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float spec = 0.0;\n"
+    "    if (ndl > 0.0 && matSpec > 0.0) {\n"
+    "        vec3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        vec3 hn = (hl > 1e-8) ? (hv / hl) : vec3(0.0);\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        if (ndh > 0.0) spec = pow(ndh, shininess) * matSpec;\n"
+    "    }\n"
+    "    return (baseRgb * diffFactor * ndl + specTint * spec) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
     "vec3 evalSky(vec3 dir) {\n"
     "    float dl = length(dir);\n"
     "    vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);\n"
@@ -1150,6 +1197,10 @@ static const char *const kJonlibVkFs3D =
     "    return clamp(col, 0.0, 1.0);\n"
     "}\n"
     "void main() {\n"
+    "    vec3 dp1 = dFdx(v_wpos);\n"
+    "    vec3 dp2 = dFdy(v_wpos);\n"
+    "    vec2 duv1 = dFdx(v_uv);\n"
+    "    vec2 duv2 = dFdy(v_uv);\n"
     "    float sh = 1.0;\n"
     "    if (env.shadow_params.x > 0.5) {\n"
     "        mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
@@ -1171,6 +1222,77 @@ static const char *const kJonlibVkFs3D =
     "                sh = 1.0 - (occ / 9.0) * env.shadow_params.z;\n"
     "            }\n"
     "        }\n"
+    "    }\n"
+    "    int pbr_flags = int(u.camera_pos.w + 0.5);\n"
+    "    if (pbr_flags != 0) {\n"
+    "        vec4 alb = texture(u_tex, v_uv);\n"
+    "        vec3 base_rgb = v_base_rgb * alb.rgb;\n"
+    "        float nlen = length(v_wnrm);\n"
+    "        vec3 nn = (nlen > 1e-8) ? (v_wnrm / nlen) : vec3(0.0, 1.0, 0.0);\n"
+    "        if ((pbr_flags & 1) != 0) {\n"
+    "            float det = duv1.x * duv2.y - duv2.x * duv1.y;\n"
+    "            vec3 t = vec3(0.0);\n"
+    "            vec3 b = vec3(0.0);\n"
+    "            if (abs(det) > 1e-8) {\n"
+    "                float inv_d = 1.0 / det;\n"
+    "                vec3 tr = (dp1 * duv2.y - dp2 * duv1.y) * inv_d;\n"
+    "                vec3 br = (dp2 * duv1.x - dp1 * duv2.x) * inv_d;\n"
+    "                t = tr - nn * dot(nn, tr);\n"
+    "                b = br - nn * dot(nn, br);\n"
+    "                float tl = length(t);\n"
+    "                float bl = length(b);\n"
+    "                t = (tl > 1e-8) ? (t / tl) : vec3(0.0);\n"
+    "                b = (bl > 1e-8) ? (b / bl) : vec3(0.0);\n"
+    "            }\n"
+    "            if (dot(t, t) <= 1e-8 || dot(b, b) <= 1e-8) {\n"
+    "                vec3 up = (abs(nn.y) < 0.999) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n"
+    "                t = normalize(cross(up, nn));\n"
+    "                b = cross(nn, t);\n"
+    "            }\n"
+    "            vec3 nm = texture(u_normal_tex, v_uv).rgb * 2.0 - 1.0;\n"
+    "            nm.xy *= u.mat_emissive.w;\n"
+    "            float ml = length(nm);\n"
+    "            nm = (ml > 1e-8) ? (nm / ml) : vec3(0.0, 0.0, 1.0);\n"
+    "            vec3 pn = t * nm.x + b * nm.y + nn * nm.z;\n"
+    "            float pl = length(pn);\n"
+    "            if (pl > 1e-8) nn = pn / pl;\n"
+    "        }\n"
+    "        float eff_metal = clamp(u.mat_pbr.x, 0.0, 1.0);\n"
+    "        float eff_rough = clamp(u.mat_pbr.y, 0.04, 1.0);\n"
+    "        float ao = 1.0;\n"
+    "        if ((pbr_flags & 2) != 0) {\n"
+    "            vec3 mr = texture(u_mr_tex, v_uv).rgb;\n"
+    "            ao = 1.0 + (mr.r - 1.0) * env.sky_ground.w;\n"
+    "            eff_rough = clamp(u.mat_pbr.y * mr.g, 0.04, 1.0);\n"
+    "            eff_metal = clamp(u.mat_pbr.x * mr.b, 0.0, 1.0);\n"
+    "        }\n"
+    "        float sm = clamp(1.0 - eff_rough, 0.0, 1.0);\n"
+    "        float shininess = 4.0 + 124.0 * sm * sm;\n"
+    "        float diff_f = 1.0 - 0.5 * eff_metal;\n"
+    "        vec3 spec_tint = vec3(1.0) + (base_rgb - vec3(1.0)) * eff_metal;\n"
+    "        vec3 vd = u.camera_pos.xyz - v_wpos;\n"
+    "        float vl = length(vd);\n"
+    "        vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);\n"
+    "        vec3 lit = base_rgb * (u.ambient.rgb * u.ambient.w * ao);\n"
+    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp) * sh;\n"
+    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
+    "            vec3 hemi = evalSky(nn);\n"
+    "            vec3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;\n"
+    "            vec3 env_s = evalSky(refl);\n"
+    "            float sw = (0.25 + 0.75 * eff_metal) * sm;\n"
+    "            lit += (base_rgb * hemi * 0.5 * ao + env_s * sw) * env.sky_horizon.w;\n"
+    "        }\n"
+    "        vec3 em = u.mat_emissive.rgb * u.mat_pbr.w;\n"
+    "        if ((pbr_flags & 4) != 0) {\n"
+    "            em *= texture(u_em_tex, v_uv).rgb;\n"
+    "        }\n"
+    "        lit += em;\n"
+    "        o_col = vec4(clamp(lit, 0.0, 1.0), clamp(v_alpha * alb.a, 0.0, 1.0));\n"
+    "        if (o_col.a <= 0.0) discard;\n"
+    "        return;\n"
     "    }\n"
     "    vec3 lit = v_other + v_dir0 * sh;\n"
     "    if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
@@ -2279,22 +2401,25 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &dslci, NULL, &win->vk_dsl) != VK_SUCCESS) goto fail;
 
-    VkDescriptorSetLayoutBinding env_bindings[4] = {
+    VkDescriptorSetLayoutBinding env_bindings[7] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT },
         { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 5u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 6u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo env_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 4u,
+        .bindingCount = 7u,
         .pBindings = env_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &env_dslci, NULL, &win->vk_env_dsl) != VK_SUCCESS) goto fail;
 
     VkDescriptorPoolSize pools[3] = {
         { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 528u },
-        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 528u },
+        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 544u },
         { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 16u },
     };
     VkDescriptorPoolCreateInfo dpci = {
@@ -2594,6 +2719,17 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         .pImageInfo = &sh_wii,
     };
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+    VkDescriptorImageInfo pbr_init_ii = {
+        .sampler = win->vk_samplers[0],
+        .imageView = win->vk_white.view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet pbr_init_w[3] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 3u, pbr_init_w, 0u, NULL);
     win->vk_ready = 1;
     win->pending_clear = 1;
     return 1;
@@ -2855,6 +2991,30 @@ static int vk_submit_common(
     vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
     vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
     if (is_3d) {
+        VkImageView nm_v = win->vk_white.view;
+        VkImageView mr_v = win->vk_white.view;
+        VkImageView em_v = win->vk_white.view;
+        if (win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_normal_slot];
+            if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE) nm_v = ts->view;
+        }
+        if (win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_mr_slot];
+            if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE) mr_v = ts->view;
+        }
+        if (win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_em_slot];
+            if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE) em_v = ts->view;
+        }
+        VkDescriptorImageInfo ii_n = { .sampler = win->vk_samplers[0], .imageView = nm_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_m = { .sampler = win->vk_samplers[0], .imageView = mr_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_e = { .sampler = win->vk_samplers[0], .imageView = em_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet pw[3] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_n },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_m },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_e },
+        };
+        vkUpdateDescriptorSets(win->vk_dev, 3u, pw, 0u, NULL);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 1u, 1u, &win->vk_env_desc, 0u, NULL);
     }
     uint32_t ic = (is_3d && inst_buf != VK_NULL_HANDLE) ? (uint32_t)instance_count : 1u;
@@ -3993,6 +4153,29 @@ void jonlib_linux_set_env_3d(uint64_t handle, const JonlibLinuxEnvShadowUniforms
     win->vk_env3d = *env;
 #else
     (void)handle; (void)env;
+#endif
+}
+
+void jonlib_linux_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return;
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
+    win->pbr_normal_slot = normal_slot;
+    win->pbr_normal_gen = normal_gen;
+    win->pbr_mr_slot = mr_slot;
+    win->pbr_mr_gen = mr_gen;
+    win->pbr_em_slot = em_slot;
+    win->pbr_em_gen = em_gen;
+#else
+    (void)handle; (void)normal_slot; (void)normal_gen; (void)mr_slot; (void)mr_gen; (void)em_slot; (void)em_gen;
 #endif
 }
 

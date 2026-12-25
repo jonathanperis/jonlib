@@ -275,6 +275,15 @@ extern service WinSys {
     fn shadow_end(handle: u64) -> i32 = "jonlib_win_shadow_end"
     fn shadow_clear(handle: u64) = "jonlib_win_shadow_clear"
     fn set_env_3d(handle: u64, env: WinEnvShadowUniforms) = "jonlib_win_set_env_3d"
+    fn set_material_maps(
+        handle: u64,
+        normal_slot: u32,
+        normal_gen: u32,
+        mr_slot: u32,
+        mr_gen: u32,
+        em_slot: u32,
+        em_gen: u32,
+    ) = "jonlib_win_set_material_maps"
     fn draw_skybox_3d(
         handle: u64,
         sky_u: WinSkyboxUniforms,

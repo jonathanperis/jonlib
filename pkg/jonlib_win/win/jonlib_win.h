@@ -217,6 +217,15 @@ int32_t jonlib_win_shadow_begin(
 int32_t jonlib_win_shadow_end(uint64_t handle);
 void jonlib_win_shadow_clear(uint64_t handle);
 void jonlib_win_set_env_3d(uint64_t handle, const JonlibWinEnvShadowUniforms *env);
+void jonlib_win_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+);
 int32_t jonlib_win_draw_skybox_3d(
     uint64_t handle,
     const JonlibWinSkyboxUniforms *sky_u,

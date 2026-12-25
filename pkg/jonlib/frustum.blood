@@ -1,0 +1,124 @@
+namespace jonlib
+
+/// Normalized 3D plane (`dot(normal, p) + d >= 0` defines the inside half-space).
+@derive(Copy)
+pub struct Plane3D {
+    pub normal: math.Vec3
+    pub d: f32
+}
+
+priv fn make_normalized_plane(x: f32, y: f32, z: f32, d: f32) -> Plane3D {
+    let n = math.Vec3.new(x, y, z)
+    let len = n.length()
+    if !std.f32.is_finite(len) || len <= 1e-8f32 {
+        Plane3D { normal: math.Vec3.ZERO, d: 0.0f32 }
+    } else {
+        let inv = 1.0f32 / len
+        Plane3D { normal: n.scale(inv), d: d * inv }
+    }
+}
+
+pub fn Plane3D.signed_distance(p: Plane3D, pt: math.Vec3) -> f32 {
+    p.normal.dot(pt) + p.d
+}
+
+/// Six normalized Gribb-Hartmann view-frustum planes extracted for `[0, 1]` ZO clip depth.
+/// Order: `[Left, Right, Bottom, Top, Near, Far]`.
+pub struct Frustum3D {
+    pub planes: [Plane3D; 6]
+}
+
+pub fn Frustum3D.from_view_proj(vp: math.Mat4) -> Frustum3D {
+    // Column-major `Mat4` rows: r_k = (x_axis[k], y_axis[k], z_axis[k], w_axis[k]).
+    let r0x = vp.x_axis.x; let r0y = vp.y_axis.x; let r0z = vp.z_axis.x; let r0w = vp.w_axis.x
+    let r1x = vp.x_axis.y; let r1y = vp.y_axis.y; let r1z = vp.z_axis.y; let r1w = vp.w_axis.y
+    let r2x = vp.x_axis.z; let r2y = vp.y_axis.z; let r2z = vp.z_axis.z; let r2w = vp.w_axis.z
+    let r3x = vp.x_axis.w; let r3y = vp.y_axis.w; let r3z = vp.z_axis.w; let r3w = vp.w_axis.w
+    Frustum3D {
+        planes: [
+            make_normalized_plane(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w),
+            make_normalized_plane(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w),
+            make_normalized_plane(r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w),
+            make_normalized_plane(r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w),
+            make_normalized_plane(r2x, r2y, r2z, r2w),
+            make_normalized_plane(r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w),
+        ],
+    }
+}
+
+pub fn Frustum3D.from_camera(cam: Camera3D, aspect: f32) -> Frustum3D {
+    let safe_aspect = if std.f32.is_finite(aspect) && aspect > 1e-4f32 { aspect } else { 1.0f32 }
+    Frustum3D.from_view_proj(cam.view_projection(safe_aspect))
+}
+
+pub fn Frustum3D.contains_point(f: view Frustum3D, pt: math.Vec3) -> bool {
+    if !pt.is_finite() { return false }
+    for i in 0..6u64 {
+        let p = f.planes[i]
+        if p.signed_distance(pt) < -1e-5f32 { return false }
+    }
+    true
+}
+
+pub fn Frustum3D.intersects_sphere(f: view Frustum3D, center: math.Vec3, radius: f32) -> bool {
+    if !center.is_finite() || !std.f32.is_finite(radius) { return false }
+    let r = if radius > 0.0f32 { radius } else { 0.0f32 }
+    for i in 0..6u64 {
+        let p = f.planes[i]
+        if p.signed_distance(center) < -r { return false }
+    }
+    true
+}
+
+pub fn Frustum3D.intersects_box(f: view Frustum3D, box: math.Aabb) -> bool {
+    if !box.min.is_finite() || !box.max.is_finite() { return false }
+    for i in 0..6u64 {
+        let p = f.planes[i]
+        // Positive vertex (p-vertex) along plane normal.
+        let px = if p.normal.x >= 0.0f32 { box.max.x } else { box.min.x }
+        let py = if p.normal.y >= 0.0f32 { box.max.y } else { box.min.y }
+        let pz = if p.normal.z >= 0.0f32 { box.max.z } else { box.min.z }
+        if p.signed_distance(math.Vec3.new(px, py, pz)) < -1e-5f32 {
+            return false
+        }
+    }
+    true
+}
+
+/// Zero-allocation batch AABB frustum cull storing visible flag (`1u8`/`0u8`) per box.
+pub fn cull_boxes(f: view Frustum3D, boxes: [math.Aabb], mut out_visible: [u8]) -> u32 {
+    let n = std.num.min(boxes.len(), out_visible.len())
+    let count: u32 = 0u32
+    for i in 0..n {
+        if f.intersects_box(boxes[i]) {
+            out_visible[i] = 1u8
+            count = count + 1u32
+        } else {
+            out_visible[i] = 0u8
+        }
+    }
+    count
+}
+
+/// Standalone entry point proved zero-overflow / loop-clean via `blood profile jonlib.frustum_cull_hot_bench --prove`.
+priv fn frustum_cull_hot_bench() -> u64 {
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 2.0f32, 8.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 50.0f32,
+    }
+    let fr = Frustum3D.from_camera(cam, 1.333333f32)
+    let boxes: Vec<math.Aabb> = Vec.with_capacity(64u64)
+    let vis: Vec<u8> = Vec.filled(64u64, 0u8)
+    for i in 0..64u64 {
+        let z = i.to_f32() * 1.2f32 - 30.0f32
+        let mn = math.Vec3.new(-0.5f32, -0.5f32, z - 0.5f32)
+        let mx = math.Vec3.new(0.5f32, 0.5f32, z + 0.5f32)
+        boxes.push(math.Aabb.new(mn, mx))
+    }
+    cull_boxes(fr, boxes, mut vis).to_u64()
+}

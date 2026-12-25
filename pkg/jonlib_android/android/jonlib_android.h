@@ -202,6 +202,15 @@ int32_t jonlib_android_shadow_begin(
 int32_t jonlib_android_shadow_end(uint64_t handle);
 void jonlib_android_shadow_clear(uint64_t handle);
 void jonlib_android_set_env_3d(uint64_t handle, const JonlibAndroidEnvShadowUniforms *env);
+void jonlib_android_set_material_maps(
+    uint64_t handle,
+    uint32_t normal_slot,
+    uint32_t normal_gen,
+    uint32_t mr_slot,
+    uint32_t mr_gen,
+    uint32_t em_slot,
+    uint32_t em_gen
+);
 int32_t jonlib_android_draw_skybox_3d(
     uint64_t handle,
     const JonlibAndroidSkyboxUniforms *sky_u,

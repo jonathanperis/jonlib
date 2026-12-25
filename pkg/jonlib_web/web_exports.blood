@@ -376,6 +376,44 @@ pub fn jonlib_web_build_m15_scene(
         let chk_tex = jonlib.load_texture_from_image(
             jonlib.gen_image_checked(16u32, 16u32, 4u32, 4u32, jonlib.RAYWHITE, jonlib.Rgba.rgb(120u8, 165u8, 225u8)),
         )
+        let norm_img = jonlib.gen_image_checked(16u32, 16u32, 16u32, 16u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8), jonlib.Rgba.rgb(128u8, 128u8, 255u8))
+        let mr_img = jonlib.gen_image_checked(16u32, 16u32, 16u32, 16u32, jonlib.WHITE, jonlib.WHITE)
+        let em_img = jonlib.gen_image_checked(16u32, 16u32, 16u32, 16u32, jonlib.BLACK, jonlib.BLACK)
+        for py in 0..16u64 {
+            for px in 0..16u64 {
+                let off = (py * 16u64 + px) * 4u64
+                let nx_v = std.f32.sin(px.to_f32() * 0.7853982f32) * 0.5f32
+                let ny_v = std.f32.cos(py.to_f32() * 0.7853982f32) * 0.5f32
+                norm_img.pixels[off] = (std.f32.clamp(nx_v * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+                norm_img.pixels[off + 1u64] = (std.f32.clamp(ny_v * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+                norm_img.pixels[off + 2u64] = 228u8
+                norm_img.pixels[off + 3u64] = 255u8
+                let stripe = (px + py) % 8u64
+                let ao_b: u8 = if stripe == 0u64 { 155u8 } else { 255u8 }
+                let rough_b: u8 = if stripe < 4u64 { 72u8 } else { 210u8 }
+                let metal_b: u8 = if stripe < 4u64 { 245u8 } else { 110u8 }
+                mr_img.pixels[off] = ao_b
+                mr_img.pixels[off + 1u64] = rough_b
+                mr_img.pixels[off + 2u64] = metal_b
+                mr_img.pixels[off + 3u64] = 255u8
+                if stripe == 0u64 {
+                    em_img.pixels[off] = 60u8
+                    em_img.pixels[off + 1u64] = 220u8
+                    em_img.pixels[off + 2u64] = 255u8
+                }
+                em_img.pixels[off + 3u64] = 255u8
+            }
+        }
+        let hero_norm_tex = jonlib.load_texture_from_image(norm_img)
+        let hero_mr_tex = jonlib.load_texture_from_image(mr_img)
+        let hero_em_tex = jonlib.load_texture_from_image(em_img)
+        let hero_maps = jonlib.PbrMaterialMaps {
+            normal_map: hero_norm_tex,
+            metallic_roughness_map: hero_mr_tex,
+            emissive_map: hero_em_tex,
+            normal_scale: 0.9f32,
+            occlusion_strength: 0.8f32,
+        }
         let rig = jonlib.LightRig {
             lights: [
                 jonlib.Light3D.directional(ld, jonlib.Rgba.rgb(255u8, 248u8, 232u8), 0.92f32),
@@ -410,8 +448,10 @@ pub fn jonlib_web_build_m15_scene(
         jonlib.set_ibl_3d(sky)
         jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.05f32, roughness: 0.72f32, specular: 0.35f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
         jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, chk_tex, jonlib.WHITE)
-        jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.85f32, roughness: 0.24f32, specular: 0.9f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
+        jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.85f32, roughness: 0.55f32, specular: 0.9f32, emissive: jonlib.WHITE, emissive_strength: 0.45f32 })
+        jonlib.set_material_maps_3d(hero_maps)
         jonlib.draw_mesh_3d(hero_m, hero_xf, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps.default())
         jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.25f32, roughness: 0.42f32, specular: 0.65f32, emissive: jonlib.BLACK, emissive_strength: 0.0f32 })
         jonlib.draw_mesh_instanced_3d(pillar_m, insts, jonlib.TextureId.NONE)
         jonlib.draw_skybox_3d(sky)
@@ -442,6 +482,9 @@ pub fn jonlib_web_build_m15_scene(
             mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
         )
         let _ = jonlib.unload_render_texture(rt)
+        let _ = jonlib.unload_texture(hero_em_tex)
+        let _ = jonlib.unload_texture(hero_mr_tex)
+        let _ = jonlib.unload_texture(hero_norm_tex)
         let _ = jonlib.unload_texture(chk_tex)
         if ok_base == 1u32 && ok_ext == 1u32 { 1u32 } else { 0u32 }
     }

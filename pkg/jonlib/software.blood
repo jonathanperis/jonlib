@@ -648,6 +648,11 @@ pub fn SoftwareRenderer.set_material_3d(mut r: SoftwareRenderer, mat: Material3D
     r.batch3d.set_material(mat)
 }
 
+pub fn SoftwareRenderer.set_material_maps_3d(mut r: SoftwareRenderer, maps: PbrMaterialMaps) {
+    r.flush_3d()
+    r.batch3d.set_material_maps(maps)
+}
+
 pub fn SoftwareRenderer.begin_shadow_pass_3d(mut r: SoftwareRenderer, config: ShadowConfig) {
     r.flush()
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
@@ -786,7 +791,7 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
         r.batch3d.clear_geometry()
         return
     }
-    let use_env = (r.shadow_cfg.enabled && r.shadow_size > 0u32) || r.has_ibl
+    let use_env = (r.shadow_cfg.enabled && r.shadow_size > 0u32) || r.has_ibl || r.batch3d.pbr_maps.has_any()
     if r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
@@ -1369,6 +1374,9 @@ pub layer jonlib.Headless.Software(width: u32, height: u32): Draw, Draw3D, jonli
     }
     fn set_material_3d(mat: Material3D) {
         Shared.with_mutex(state) { mut r => r.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut r => r.set_material_maps_3d(maps) }
     }
     fn begin_shadow_pass_3d(config: ShadowConfig) {
         Shared.with_mutex(state) { mut r => r.begin_shadow_pass_3d(config) }

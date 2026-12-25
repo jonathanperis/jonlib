@@ -34,9 +34,16 @@ pub enum AnimPath {
     Translation
     Rotation
     Scale
+    Weights
 }
 
-/// One glTF animation channel sampling keyframe times into TRS values on `target_node`.
+/// Per-vertex morph-target delta arrays (`POSITION` and optional `NORMAL`).
+pub struct MorphTarget {
+    pub pos_deltas: Vec<math.Vec3>
+    pub normal_deltas: Vec<math.Vec3>
+}
+
+/// One glTF animation channel sampling keyframe times into TRS or morph `weights` values on `target_node`.
 pub struct AnimChannel {
     pub target_node: u32
     pub path: AnimPath
@@ -44,6 +51,7 @@ pub struct AnimChannel {
     pub times: Vec<f32>
     pub vec_values: Vec<math.Vec3>
     pub quat_values: Vec<math.Quat>
+    pub scalar_values: Vec<f32>
 }
 
 /// Named animation clip holding one or more TRS channels.
@@ -53,11 +61,14 @@ pub struct AnimationClip {
     pub channels: Vec<AnimChannel>
 }
 
-/// Mesh primitive paired with optional skin weights and owning material/texture references.
+/// Mesh primitive paired with optional skin weights, morph targets, and owning material/texture references.
 pub struct SkinnedPart {
     pub base_mesh: Mesh3D
     pub skin: Option<SkinWeights>
+    pub morph_targets: Vec<MorphTarget>
+    pub morph_weights: Vec<f32>
     pub material: Material3D
+    pub pbr_maps: PbrMaterialMaps
     pub texture: TextureId
     pub transform: math.Mat4
     pub node_index: i32
@@ -75,8 +86,15 @@ pub struct AnimatedModel3D {
 pub struct ParsedAnimatedGlbPart {
     pub base_mesh: Mesh3D
     pub skin: Option<SkinWeights>
+    pub morph_targets: Vec<MorphTarget>
+    pub morph_weights: Vec<f32>
     pub material: Material3D
     pub image_index: Option<u64>
+    pub normal_image_index: Option<u64>
+    pub mr_image_index: Option<u64>
+    pub emissive_image_index: Option<u64>
+    pub normal_scale: f32
+    pub occlusion_strength: f32
     pub transform: math.Mat4
     pub node_index: i32
 }
@@ -178,6 +196,7 @@ pub fn evaluate_skeleton_pose(
                         local_r[ni] = math.Quat.slerp(q0, q1, a).normalize_or_identity()
                     }
                 }
+                .Weights => {}
             }
             local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
         }
@@ -284,6 +303,137 @@ priv fn skin_mesh_hot_bench() -> u64 {
     let skin = SkinWeights { joints, weights }
     let mats: [math.Mat4; 2] = [math.Mat4.IDENTITY, math.Mat4.from_rotation_z(0.75f32)]
     skin_mesh_into(mesh, skin, mats, mut dst_verts)
+    let acc: u64 = 0u64
+    for i in 0..64u64 {
+        if dst_verts[i].pos.is_finite() {
+            acc = acc + 1u64
+        }
+    }
+    acc
+}
+
+/// Evaluates morph `weights` animation channels targeting `node_index` into caller-owned `out_weights`.
+pub fn evaluate_morph_weights(
+    clip: Option<view AnimationClip>,
+    node_index: i32,
+    base_weights: [f32],
+    time_sec: f32,
+    looping: bool,
+    mut out_weights: [f32],
+) {
+    let n = out_weights.len()
+    for i in 0..n {
+        out_weights[i] = if i < base_weights.len() && std.f32.is_finite(base_weights[i]) { base_weights[i] } else { 0.0f32 }
+    }
+    let .Some(c) = clip else { return }
+    if node_index < 0 || n == 0u64 { return }
+    let t = if std.f32.is_finite(time_sec) { time_sec } else { 0.0f32 }
+    if c.duration > 1e-6f32 && std.f32.is_finite(c.duration) {
+        if looping {
+            let dur64 = c.duration.to_f64()
+            let t64 = t.to_f64()
+            let cycles = std.f64.floor(t64 / dur64)
+            let rem = t64 - cycles * dur64
+            t = if std.f64.is_finite(rem) { std.f32.clamp(rem.to_f32(), 0.0f32, c.duration) } else { 0.0f32 }
+        } else {
+            t = std.f32.clamp(t, 0.0f32, c.duration)
+        }
+    } else {
+        t = 0.0f32
+    }
+    for ci in 0..c.channels.len() {
+        let ch = c.channels[ci]
+        if ch.target_node.to_i32() != node_index || ch.times.len() == 0u64 { continue }
+        match ch.path {
+            .Weights => {
+                let kcount = ch.times.len()
+                let tcount = ch.scalar_values.len() / kcount
+                if tcount == 0u64 { continue }
+                let (i0, i1, alpha) = find_keyframe_span(ch.times, t)
+                let a = match ch.interp { .Step => 0.0f32, .Linear => alpha }
+                let lim = std.num.min(n, tcount)
+                let b0 = i0 * tcount
+                let b1 = i1 * tcount
+                for wi in 0..lim {
+                    let v0 = ch.scalar_values[b0 + wi]
+                    let v1 = ch.scalar_values[b1 + wi]
+                    let blended = v0 + (v1 - v0) * a
+                    out_weights[wi] = if std.f32.is_finite(blended) { blended } else { 0.0f32 }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Zero-allocation morph-target blender updating vertex positions and normalized normals in-place.
+pub fn blend_morph_targets_into(
+    base_mesh: view Mesh3D,
+    targets: [MorphTarget],
+    weights: [f32],
+    mut dst_verts: [Vertex3D],
+) {
+    let vcount = std.num.min(base_mesh.vertices.len(), dst_verts.len())
+    let tcount = std.num.min(targets.len(), weights.len())
+    for i in 0..vcount {
+        let bv = base_mesh.vertices[i]
+        let px = bv.pos.x
+        let py = bv.pos.y
+        let pz = bv.pos.z
+        let nx = bv.normal.x
+        let ny = bv.normal.y
+        let nz = bv.normal.z
+        for ti in 0..tcount {
+            let wt = weights[ti]
+            if !std.f32.is_finite(wt) || std.f32.abs(wt) <= 1e-6f32 { continue }
+            if i < targets[ti].pos_deltas.len() {
+                let dp = targets[ti].pos_deltas[i]
+                px = px + dp.x * wt
+                py = py + dp.y * wt
+                pz = pz + dp.z * wt
+            }
+            if i < targets[ti].normal_deltas.len() {
+                let dn = targets[ti].normal_deltas[i]
+                nx = nx + dn.x * wt
+                ny = ny + dn.y * wt
+                nz = nz + dn.z * wt
+            }
+        }
+        let n_out = math.Vec3.new(nx, ny, nz).normalize_or_zero()
+        dst_verts[i] = Vertex3D {
+            pos: math.Vec3.new(px, py, pz),
+            normal: if n_out.length_sq() > 1e-6f32 { n_out } else { bv.normal },
+            uv: bv.uv,
+            color: bv.color,
+        }
+    }
+}
+
+/// Standalone entry point proved zero-overflow / loop-clean via `blood profile jonlib.morph_mesh_hot_bench --prove`.
+priv fn morph_mesh_hot_bench() -> u64 {
+    let base_verts: Vec<Vertex3D> = []
+    let dst_verts: Vec<Vertex3D> = []
+    let dp0: Vec<math.Vec3> = []
+    let dn0: Vec<math.Vec3> = []
+    let dp1: Vec<math.Vec3> = []
+    let dn1: Vec<math.Vec3> = []
+    for i in 0..64u64 {
+        let f = i.to_f32() * 0.05f32
+        let v = Vertex3D.new(math.Vec3.new(f, 0.0f32, 0.0f32), math.Vec3.Y, math.Vec2.ZERO, WHITE)
+        base_verts.push(v)
+        dst_verts.push(v)
+        dp0.push(math.Vec3.new(0.0f32, 0.5f32, 0.0f32))
+        dn0.push(math.Vec3.new(0.1f32, 0.0f32, 0.0f32))
+        dp1.push(math.Vec3.new(0.25f32, 0.0f32, 0.1f32))
+        dn1.push(math.Vec3.new(0.0f32, 0.0f32, 0.1f32))
+    }
+    let mesh = Mesh3D { vertices: base_verts, indices: [0u32, 1u32, 2u32] }
+    let targets: Vec<MorphTarget> = [
+        MorphTarget { pos_deltas: dp0, normal_deltas: dn0 },
+        MorphTarget { pos_deltas: dp1, normal_deltas: dn1 },
+    ]
+    let wts: [f32; 2] = [0.6f32, 0.4f32]
+    blend_morph_targets_into(mesh, targets, wts, mut dst_verts)
     let acc: u64 = 0u64
     for i in 0..64u64 {
         if dst_verts[i].pos.is_finite() {

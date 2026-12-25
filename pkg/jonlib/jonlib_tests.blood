@@ -2416,3 +2416,211 @@ test "M14.1 adversarial parser, numeric, bidi, shader_cpu, and MSAA RT regressio
     assert (sp.g.to_i32() - 128).abs() <= 2
     assert (sp.b.to_i32() - 179).abs() <= 2
 }
+
+priv fn build_m16_pbr_morph_glb_fixture() -> Vec<u8> fails { image.Error } {
+    let n_img = gen_image_color(2u32, 2u32, Rgba.rgb(220u8, 128u8, 180u8))
+    let mr_img = gen_image_color(2u32, 2u32, Rgba.rgb(180u8, 64u8, 255u8))
+    let em_img = gen_image_color(2u32, 2u32, Rgba.rgb(0u8, 220u8, 160u8))
+    let n_png: Vec<u8> = image_encode_png(n_img)?
+    let mr_png: Vec<u8> = image_encode_png(mr_img)?
+    let em_png: Vec<u8> = image_encode_png(em_img)?
+
+    let bin: Vec<u8> = []
+    // acc 0: POSITION (3 x VEC3)
+    let p_off = bin.len()
+    m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  1.0f32); m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  0.0f32); m7_f32_le(mut bin,  1.0f32); m7_f32_le(mut bin, 0.0f32)
+    let p_len = bin.len() - p_off
+    // acc 1: NORMAL (3 x VEC3)
+    let n_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    let n_len = bin.len() - n_off
+    // acc 2: TEXCOORD_0 (3 x VEC2)
+    let uv_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.5f32); m7_f32_le(mut bin, 0.0f32)
+    let uv_len = bin.len() - uv_off
+    // acc 3: indices (3 x UNSIGNED_SHORT)
+    let i_off = bin.len()
+    m7_u16_le(mut bin, 0u16); m7_u16_le(mut bin, 1u16); m7_u16_le(mut bin, 2u16)
+    let i_len = bin.len() - i_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    // acc 4: morph target 0 POSITION deltas
+    let m0_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32)
+    let m0_len = bin.len() - m0_off
+    // acc 5: morph target 1 POSITION deltas
+    let m1_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 0.5f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.5f32)
+    let m1_len = bin.len() - m1_off
+    // acc 6: animation keyframe times (2 x SCALAR)
+    let kt_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    let kt_len = bin.len() - kt_off
+    // acc 7: animation morph weights (4 x SCALAR: 2 keyframes x 2 targets)
+    let kw_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32)
+    let kw_len = bin.len() - kw_off
+    // Embedded PNGs (views 8, 9, 10)
+    let img0_off = bin.len()
+    for b in n_png { bin.push(b) }
+    let img0_len = bin.len() - img0_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img1_off = bin.len()
+    for b in mr_png { bin.push(b) }
+    let img1_len = bin.len() - img1_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img2_off = bin.len()
+    for b in em_png { bin.push(b) }
+    let img2_len = bin.len() - img2_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+
+    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],\"images\":[{\"bufferView\":8,\"mimeType\":\"image/png\"},{\"bufferView\":9,\"mimeType\":\"image/png\"},{\"bufferView\":10,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":1.0,\"metallicRoughnessTexture\":{\"index\":1}},\"normalTexture\":{\"index\":0,\"scale\":1.25},\"occlusionTexture\":{\"strength\":0.8},\"emissiveFactor\":[1,1,1],\"emissiveTexture\":{\"index\":2}}],\"animations\":[{\"name\":\"morph_wave\",\"samplers\":[{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${n_off},\"byteLength\":${n_len}},{\"buffer\":0,\"byteOffset\":${uv_off},\"byteLength\":${uv_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${m0_off},\"byteLength\":${m0_len}},{\"buffer\":0,\"byteOffset\":${m1_off},\"byteLength\":${m1_len}},{\"buffer\":0,\"byteOffset\":${kt_off},\"byteLength\":${kt_len}},{\"buffer\":0,\"byteOffset\":${kw_off},\"byteLength\":${kw_len}},{\"buffer\":0,\"byteOffset\":${img0_off},\"byteLength\":${img0_len}},{\"buffer\":0,\"byteOffset\":${img1_off},\"byteLength\":${img1_len}},{\"buffer\":0,\"byteOffset\":${img2_off},\"byteLength\":${img2_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":5,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":4,\"type\":\"SCALAR\"}],\"meshes\":[{\"weights\":[0.2,0.8],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"targets\":[{\"POSITION\":4},{\"POSITION\":5}]}]}]}"
+    let jb: Vec<u8> = []
+    for i in 0..js.len() { jb.push(js.byte(i)) }
+    while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
+    let total = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32)
+    m7_u32_le(mut out, 2u32)
+    m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jb.len().to_u32())
+    m7_u32_le(mut out, 0x4E4F534Au32)
+    for b in jb { out.push(b) }
+    m7_u32_le(mut out, bin.len().to_u32())
+    m7_u32_le(mut out, 0x004E4942u32)
+    for b in bin { out.push(b) }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn morph_zero_alloc_wrapper(
+    mesh: view Mesh3D,
+    targets: [MorphTarget],
+    weights: [f32],
+    mut dst: [Vertex3D],
+) {
+    blend_morph_targets_into(mesh, targets, weights, mut dst)
+}
+
+test "M16 PBR material maps, morph targets, and frustum culling" {
+    let glb = build_m16_pbr_morph_glb_fixture()?
+    let parsed = parse_glb_animated_bytes(glb)?
+    assert parsed.parts.len() == 1u64
+    assert parsed.images.len() == 3u64
+    assert parsed.parts[0u64].normal_image_index is .Some(0u64)
+    assert parsed.parts[0u64].mr_image_index is .Some(1u64)
+    assert parsed.parts[0u64].emissive_image_index is .Some(2u64)
+    assert approx_eq(parsed.parts[0u64].normal_scale, 1.25f32, 0.01f32)
+    assert approx_eq(parsed.parts[0u64].occlusion_strength, 0.8f32, 0.01f32)
+    assert parsed.parts[0u64].morph_targets.len() == 2u64
+    assert approx_eq(parsed.parts[0u64].morph_weights[0u64], 0.2f32, 0.01f32)
+    assert approx_eq(parsed.parts[0u64].morph_weights[1u64], 0.8f32, 0.01f32)
+    assert parsed.clips.len() == 1u64
+
+    let w_out: [f32; 2] = [0.0f32, 0.0f32]
+    evaluate_morph_weights(.Some(parsed.clips[0u64]), 0, parsed.parts[0u64].morph_weights, 0.5f32, false, mut w_out)
+    assert approx_eq(w_out[0u64], 0.5f32, 0.01f32)
+    assert approx_eq(w_out[1u64], 0.5f32, 0.01f32)
+
+    let dst_v: Vec<Vertex3D> = parsed.parts[0u64].base_mesh.vertices.clone()
+    morph_zero_alloc_wrapper(parsed.parts[0u64].base_mesh, parsed.parts[0u64].morph_targets, w_out, mut dst_v)
+    // Vertex 2 base (0,1,0) + 0.5*(0,1,0) + 0.5*(0,0,0.5) = (0, 1.5, 0.25)
+    assert approx_eq(dst_v[2u64].pos.y, 1.5f32, 0.01f32)
+    assert approx_eq(dst_v[2u64].pos.z, 0.25f32, 0.01f32)
+
+    // Render comparison: PBR maps enabled vs disabled must produce clearly different pixels.
+    let img_plain = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.5f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig.from_dir_light(DirLight { dir: math.Vec3.new(0.5f32, 0.5f32, 0.8f32), color: WHITE, intensity: 0.9f32, ambient: 0.2f32 }))
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let img_pbr = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        let nm = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(230u8, 128u8, 180u8)))
+        let mr = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(180u8, 60u8, 230u8)))
+        let em = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 200u8, 140u8)))
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.5f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig.from_dir_light(DirLight { dir: math.Vec3.new(0.5f32, 0.5f32, 0.8f32), color: WHITE, intensity: 0.9f32, ambient: 0.2f32 }))
+        set_material_3d(Material3D { albedo: WHITE, metallic: 1.0f32, roughness: 1.0f32, specular: 0.85f32, emissive: WHITE, emissive_strength: 0.6f32 })
+        set_material_maps_3d(PbrMaterialMaps { normal_map: nm, metallic_roughness_map: mr, emissive_map: em, normal_scale: 1.0f32, occlusion_strength: 1.0f32 })
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        set_material_maps_3d(PbrMaterialMaps.default())
+        end_mode_3d()
+        let _ = unload_texture(nm)
+        let _ = unload_texture(mr)
+        let _ = unload_texture(em)
+        jonlib.Headless.snapshot_image()
+    }
+    let p0 = image_get_pixel(img_plain, 32u32, 24u32)
+    let p1 = image_get_pixel(img_pbr, 32u32, 24u32)
+    assert p1.g != p0.g || p1.b != p0.b || p1.r != p0.r
+
+    // Frustum3D unit check + draw_model_culled check.
+    let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.5f32, z_far: 20.0f32 }
+    let fr = Frustum3D.from_camera(cam, 1.333333f32)
+    assert fr.contains_point(math.Vec3.ZERO)
+    assert !fr.contains_point(math.Vec3.new(0.0f32, 0.0f32, 6.0f32))
+    assert !fr.contains_point(math.Vec3.new(0.0f32, 0.0f32, -25.0f32))
+    assert fr.intersects_sphere(math.Vec3.new(0.0f32, 0.0f32, -14.5f32), 1.0f32)
+    assert !fr.intersects_sphere(math.Vec3.new(0.0f32, 0.0f32, -17.0f32), 1.0f32)
+    let drawn_flags = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let model: Model3D = try { load_glb_bytes(glb)? } catch {
+            ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => Model3D { parts: [], owned_textures: [] },
+        }
+        assert model.parts.len() == 1u64
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        let d_in = draw_model_culled(model, fr, math.Vec3.ZERO, math.Vec3.Y, 0.0f32, math.Vec3.ONE, WHITE)
+        let d_out = draw_model_culled(model, fr, math.Vec3.new(0.0f32, 0.0f32, 30.0f32), math.Vec3.Y, 0.0f32, math.Vec3.ONE, WHITE)
+        end_mode_3d()
+        unload_model(model)
+        (d_in, d_out)
+    }
+    assert drawn_flags.0 && !drawn_flags.1
+}
+
+test "property: Frustum3D contains target and satisfies point-in-box implies intersects" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let cx = random.pick(20u64).to_f32() - 10.0f32
+    let cy = random.pick(20u64).to_f32() - 10.0f32
+    let cz = random.pick(20u64).to_f32() + 3.0f32
+    let cam = Camera3D {
+        position: math.Vec3.new(cx, cy, cz),
+        target: math.Vec3.new(cx * 0.25f32, cy * 0.25f32, cz - 5.0f32),
+        up: math.Vec3.Y,
+        fovy: 30.0f32 + random.pick(60u64).to_f32(),
+        projection: .Perspective,
+        z_near: 0.2f32,
+        z_far: 40.0f32,
+    }
+    let fr = Frustum3D.from_camera(cam, 1.333333f32)
+    assert fr.contains_point(cam.target)
+    // Behind camera always rejected.
+    let fwd = cam.target.sub(cam.position).normalize_or_zero()
+    assert !fr.contains_point(cam.position.sub(fwd.scale(2.0f32)))
+    // Random point inside an AABB implies intersects_box is true whenever contains_point is true.
+    let px = cam.target.x + (random.pick(10u64).to_f32() - 5.0f32) * 0.3f32
+    let py = cam.target.y + (random.pick(10u64).to_f32() - 5.0f32) * 0.3f32
+    let pz = cam.target.z + (random.pick(10u64).to_f32() - 5.0f32) * 0.3f32
+    let pt = math.Vec3.new(px, py, pz)
+    if fr.contains_point(pt) {
+        let half = 0.2f32 + random.pick(5u64).to_f32() * 0.1f32
+        let b = math.Aabb.new(pt.sub(math.Vec3.splat(half)), pt.add(math.Vec3.splat(half)))
+        assert fr.intersects_box(b)
+    }
+}
