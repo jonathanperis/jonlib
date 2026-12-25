@@ -112,6 +112,10 @@ if (nebulaPath) {
   assert.equal(okN, 1, `nebula_web_frame failed: ${okN}`);
   const hu = new Uint32Array(ne.memory.buffer, nhdr.p, 16);
   assert.ok(hu[0] > 0 && hu[2] >= 3 && hu[3] >= 3 && hu[4] > 0 && hu[6] >= 2 && hu[7] >= 2, `unexpected nebula_web_frame hdr: ${Array.from(hu).join(",")}`);
+  const nd2u = new Uint32Array(ne.memory.buffer, nd2.p, hu[6] * 4);
+  const pipOverlay = Array.from({ length: hu[6] }, (_, i) => ({ slot: nd2u[i * 4 + 2], flags: nd2u[i * 4 + 3] }))
+    .some((x) => (x.flags & 1) !== 0 && x.slot !== 0);
+  assert.ok(pipOverlay, "expected PIP radar overlay d2 item to bind a non-zero texture slot");
   const apcm = nm(256 * 2 * 4);
   const amixed = ne.nebula_web_mix_audio(st.p, 48000, apcm.p, 256 * 2) >>> 0;
   assert.equal(amixed, 256, `expected 256 nebula audio frames, got ${amixed}`);

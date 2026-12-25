@@ -660,8 +660,11 @@ pub fn AndroidContext.load_shader_wgsl(mut ctx: AndroidContext, id: str, source:
             fail jonlib.ShaderError.CompileFailed { message: "Vulkan/shaderc failed to compile transpiled GLSL 450" }
         }
         let _ = ctx.shaders.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+        sid
+    } else {
+        let _ = ctx.shaders.remove(sid)
+        fail jonlib.ShaderError.CompileFailed { message: "Vulkan renderer inactive; WGSL shaders require active GPU backend" }
     }
-    sid
 }
 
 pub fn AndroidContext.unload_shader(mut ctx: AndroidContext, id: jonlib.ShaderId) -> bool needs { AndroidSys } {

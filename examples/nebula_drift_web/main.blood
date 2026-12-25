@@ -159,11 +159,12 @@ pub fn nebula_web_frame(
     let ok = provide { jonlib_web.GpuCanvas(w, h) } {
         let assets = nebula_core.NebulaAssets.create()
         nebula_core.render_nebula_frame(g, assets, w, h)
-        assets.destroy()
-        jonlib_web.FrameControl.export_frame(
+        let exported = jonlib_web.FrameControl.export_frame(
             mut out_v3, mut out_i3, mut out_d3, mut out_u3,
             mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
         )
+        assets.destroy()
+        exported
     }
     if ok != 0u32 {
         out_hdr.score = g.score

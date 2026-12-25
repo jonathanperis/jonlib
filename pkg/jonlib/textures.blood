@@ -78,6 +78,11 @@ pub fn TextureSlotMap.is_valid(m: TextureSlotMap, id: TextureId) -> bool {
     m.slots[idx].alive && m.slots[idx].gen == id.gen
 }
 
+pub fn TextureSlotMap.get_image(m: TextureSlotMap, id: TextureId) -> Option<image.Image> {
+    if !m.is_valid(id) { return .None }
+    m.slots[id.id.to_u64()].img.clone()
+}
+
 pub fn TextureSlotMap.update(mut m: TextureSlotMap, id: TextureId, img: image.Image) -> bool {
     if !m.is_valid(id) { return false }
     let idx = id.id.to_u64()
@@ -244,6 +249,15 @@ pub fn TextureSlotMap.set_filter(mut m: TextureSlotMap, id: TextureId, filter: T
 pub fn TextureSlotMap.set_wrap(mut m: TextureSlotMap, id: TextureId, wrap: TextureWrap) {
     if !m.is_valid(id) { return }
     m.slots[id.id.to_u64()].wrap = wrap
+}
+
+/// Packed sampler flags for WebGPU/WebGL2 command streams (`bit 1 = bilinear`, `bit 2 = repeat`).
+pub fn TextureSlotMap.get_sampler_flags(m: TextureSlotMap, id: TextureId) -> u32 {
+    if !m.is_valid(id) { return 0u32 }
+    let s = m.slots[id.id.to_u64()]
+    let lin: u32 = match s.filter { .Point => 0u32, _ => 2u32 }
+    let rep: u32 = match s.wrap { .Repeat => 4u32, _ => 0u32 }
+    lin | rep
 }
 
 priv fn fetch_pixel(img: view image.Image, x: i64, y: i64, wrap: TextureWrap) -> Rgba {

@@ -840,4 +840,20 @@ test "M13.1 Metal vs Software parity for custom sample_tex WGSL shader and SDF_G
     }
     assert jonlib.image_get_pixel(rt_img, 4u32, 4u32).b > 200u8
     assert jonlib.image_get_pixel(rt_img, 24u32, 24u32).r > 200u8
+
+    // M14.2 F7 regression: custom sample_tex PostFx inside a 4x MSAA RenderTexture2D on Metal.
+    let msaa_fx = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
+        let src_t = jonlib.load_texture_from_image(jonlib.gen_image_color(8u32, 8u32, jonlib.RED))
+        let rt = jonlib.load_render_texture_msaa(32u32, 32u32, 4u32)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_postfx(jonlib.PostFxPass.passthrough(), src_t, dst, 0.0f32)
+        jonlib.end_texture_mode()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_rec(jonlib.render_texture_color(rt), dst, math.Vec2.ZERO, jonlib.WHITE)
+        assert jonlib.unload_render_texture(rt)
+        assert jonlib.unload_texture(src_t)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert jonlib.image_get_pixel(msaa_fx, 16u32, 16u32).r > 220u8
 }

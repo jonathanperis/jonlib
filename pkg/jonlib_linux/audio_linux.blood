@@ -21,6 +21,7 @@ pub fn LinuxAudioState.destroy(move s: LinuxAudioState) needs { LinuxSys } {
 
 pub service jonlib_linux.AudioControl {
     fn pump_audio(frames: u64) -> u64
+    fn pull_test_frames(frames: u64) -> Vec<f32>
     fn queued_frames() -> u32
     fn is_audio_live() -> bool
 }
@@ -130,6 +131,15 @@ pub layer jonlib_linux.AudioOutput(sample_rate: u32, headless: bool): jonlib.Aud
                 remaining = remaining - chunk
             }
             total
+        }
+    }
+    fn pull_test_frames(frames: u64) -> Vec<f32> {
+        Shared.with_mutex(state) { s =>
+            let out: Vec<f32> = Vec.filled(frames * 2u64, 0.0f32)
+            if s.handle != 0u64 {
+                let _ = LinuxSys.audio_pull_test(s.handle, mut out)
+            }
+            out
         }
     }
     fn queued_frames() -> u32 {

@@ -97,3 +97,23 @@ test "M13.2 Android Vulkan encoder parity vs Headless.Software (2D, 3D PBR, shad
     let fx_px = jonlib.image_get_pixel(fx_img, 12u32, 32u32)
     assert fx_px.r > 180u8
 }
+
+@target(os: "linux")
+test "M14.2 Android AudioOutput headless mixer and ring smoke check" {
+    provide { AndroidSys, jonlib_android.AudioOutput(48000u32, true) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.05f32, 0.4f32))
+        assert jonlib.play_sound(sid) >= 0
+        assert jonlib_android.AudioControl.pump_audio(256u64) == 256u64
+        assert jonlib_android.AudioControl.queued_frames() == 256u32
+        assert !jonlib_android.AudioControl.is_audio_live()
+        let pcm = jonlib_android.AudioControl.pull_test_frames(256u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            let a = if pcm[i] < 0.0f32 { -pcm[i] } else { pcm[i] }
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+        assert jonlib_android.AudioControl.queued_frames() == 0u32
+        assert jonlib.unload_sound(sid)
+    }
+}

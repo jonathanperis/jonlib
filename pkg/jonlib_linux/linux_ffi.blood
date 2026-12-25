@@ -281,6 +281,7 @@ extern service LinuxSys {
     fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_linux_audio_create"
     fn audio_destroy(handle: u64) = "jonlib_linux_audio_destroy"
     fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_linux_audio_push"
+    fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "jonlib_linux_audio_pull_test"
     fn audio_queued_frames(handle: u64) -> u32 = "jonlib_linux_audio_queued_frames"
     fn audio_is_live(handle: u64) -> i32 = "jonlib_linux_audio_is_live"
     fn has_wayland() -> i32 = "jonlib_linux_has_wayland"

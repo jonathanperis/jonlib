@@ -572,8 +572,11 @@ pub fn WinContext.load_shader_wgsl(mut ctx: WinContext, id: str, source: str) ->
             fail jonlib.ShaderError.CompileFailed { message: "D3D11 D3DCompile failed on transpiled HLSL 5.0" }
         }
         let _ = ctx.shaders.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+        sid
+    } else {
+        let _ = ctx.shaders.remove(sid)
+        fail jonlib.ShaderError.CompileFailed { message: "D3D11 renderer inactive; WGSL shaders require active GPU backend" }
     }
-    sid
 }
 
 pub fn WinContext.unload_shader(mut ctx: WinContext, id: jonlib.ShaderId) -> bool needs { WinSys } {

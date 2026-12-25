@@ -150,7 +150,7 @@ pub struct WebGpuRecorder {
     pub d2: Vec<WebDraw2DItem>
     pub tex_uploads: Vec<WebTexUpload>
     pub tex_pixels: Vec<u8>
-    pub tex_id_to_slot: Vec<u32>
+    pub tex_id_to_slot: Vec<(u32, u32)>
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -186,9 +186,14 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
 }
 
 priv fn WebGpuRecorder.map_tex_slot(mut r: WebGpuRecorder, id: jonlib.TextureId) -> u32 {
-    if id.is_none() { return 0u32 }
+    if id.is_none() || !r.textures.is_valid(id) { return 0u32 }
     let idx = id.id.to_u64()
-    if idx < r.tex_id_to_slot.len() { r.tex_id_to_slot[idx] } else { 0u32 }
+    if idx < r.tex_id_to_slot.len() {
+        let entry = r.tex_id_to_slot[idx]
+        if entry.0 == id.gen { entry.1 } else { 0u32 }
+    } else {
+        0u32
+    }
 }
 
 priv fn WebGpuRecorder.stage_texture(mut r: WebGpuRecorder, img: image.Image) -> u32 {
@@ -208,10 +213,10 @@ priv fn WebGpuRecorder.record_tex_id(mut r: WebGpuRecorder, id: jonlib.TextureId
         let need = idx + 1u64 - r.tex_id_to_slot.len()
         r.tex_id_to_slot.reserve(need)
         for _i in 0..need {
-            r.tex_id_to_slot.push(0u32)
+            r.tex_id_to_slot.push((0u32, 0u32))
         }
     }
-    r.tex_id_to_slot[idx] = gpu_slot
+    r.tex_id_to_slot[idx] = (id.gen, gpu_slot)
 }
 
 pub fn WebGpuRecorder.active_width(r: WebGpuRecorder) -> u32 {
@@ -269,11 +274,12 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
     for ci in 0..r.batch.commands.len() {
         let cmd = r.batch.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
+        let sflags = r.textures.get_sampler_flags(cmd.texture)
         r.d2.push(WebDraw2DItem {
             first_index: i_base + cmd.first_index,
             index_count: cmd.index_count,
             tex_slot: slot,
-            flags: overlay_bit,
+            flags: overlay_bit | sflags,
         })
     }
     r.batch.clear_geometry()
@@ -305,7 +311,9 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
     }
     r.has_3d_drawn = true
     let u_idx = r.u3.len().to_u32()
-    let aspect = if r.height > 0u32 { r.width.to_f32() / r.height.to_f32() } else { 1.0f32 }
+    let ah = r.active_height()
+    let aw = r.active_width()
+    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
     let cam = match r.batch3d.camera {
         .Some(c) => c,
         .None => return,
@@ -480,6 +488,16 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 }
             }
             r.clear_color = c
+            r.batch.clear()
+            r.batch3d.clear_geometry()
+            r.v2.clear()
+            r.i2.clear()
+            r.d2.clear()
+            r.v3.clear()
+            r.i3.clear()
+            r.d3.clear()
+            r.u3.clear()
+            r.has_3d_drawn = false
         }
     }
     fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut r => r.batch.begin_camera(camera) } }
@@ -587,7 +605,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
         Shared.with_mutex(state) { mut r =>
-            let gpu_slot = r.stage_texture(img.clone())
+            let gpu_slot = r.stage_texture(img)
             let id = r.textures.insert(img.clone())
             r.record_tex_id(id, gpu_slot)
             id
@@ -597,14 +615,23 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut r =>
             let ok = r.textures.update(id, img.clone())
             if ok {
-                let gpu_slot = r.stage_texture(img.clone())
+                let gpu_slot = r.stage_texture(img)
                 r.record_tex_id(id, gpu_slot)
             }
             ok
         }
     }
     fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
-        Shared.with_mutex(state) { mut r => r.textures.update_rec(id, rec, pixels) }
+        Shared.with_mutex(state) { mut r =>
+            let ok = r.textures.update_rec(id, rec, pixels)
+            if ok {
+                if r.textures.get_image(id) is .Some(full_img) {
+                    let gpu_slot = r.stage_texture(full_img)
+                    r.record_tex_id(id, gpu_slot)
+                }
+            }
+            ok
+        }
     }
     fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
         Shared.with_mutex(state) { mut r => r.textures.set_filter(id, filter) }
@@ -616,7 +643,16 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         Shared.with_mutex(state) { mut r => r.textures.gen_mipmaps(id) }
     }
     fn unload_texture(id: jonlib.TextureId) -> bool {
-        Shared.with_mutex(state) { mut r => r.textures.remove(id) }
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.flush_2d()
+            let idx = id.id.to_u64()
+            let ok = r.textures.remove(id)
+            if ok && idx < r.tex_id_to_slot.len() {
+                r.tex_id_to_slot[idx] = (0u32, 0u32)
+            }
+            ok
+        }
     }
     fn is_texture_valid(id: jonlib.TextureId) -> bool {
         Shared.with_mutex(state) { r => r.textures.is_valid(id) }
@@ -644,9 +680,15 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.flush_2d()
             match r.render_targets.remove(rt) {
                 .Some(tex) => {
+                    let idx = tex.id.to_u64()
                     let _ = r.textures.remove(tex)
+                    if idx < r.tex_id_to_slot.len() {
+                        r.tex_id_to_slot[idx] = (0u32, 0u32)
+                    }
                     true
                 }
                 .None => false,
@@ -703,11 +745,12 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
         Shared.with_mutex(state) { mut r =>
-            let fw = r.active_width()
-            let fh = r.active_height()
-            if fw == 0u32 || fh == 0u32 { return }
-            let fb = jonlib.Framebuffer.new(fw, fh)
-            jonlib.apply_postfx_cpu(mut fb, r.textures, tex, dst, pass, time)
+            let dw = if dst.w >= 1.0f32 { std.f32.round(dst.w).to_u32() } else { 0u32 }
+            let dh = if dst.h >= 1.0f32 { std.f32.round(dst.h).to_u32() } else { 0u32 }
+            if dw == 0u32 || dh == 0u32 { return }
+            let fb = jonlib.Framebuffer.new(dw, dh)
+            let local_dst = jonlib.RectF.new(0.0f32, 0.0f32, dw.to_f32(), dh.to_f32())
+            jonlib.apply_postfx_cpu(mut fb, r.textures, tex, local_dst, pass, time)
             let slot = r.stage_texture(fb.to_image())
             let v_base = r.v2.len().to_u32()
             let i_base = r.i2.len().to_u32()
@@ -734,10 +777,28 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
         mut out_tex_px: [u8],
         mut out_hdr: WebSceneHeader,
     ) -> u32 {
-        let snap = Shared.with_mutex(state) { mut r =>
+        Shared.with_mutex(state) { mut r =>
             r.flush_3d()
             r.flush_2d()
-            let hdr = WebSceneHeader {
+            if r.v3.len() > out_v3.len() || r.i3.len() > out_i3.len() || r.d3.len() > out_d3.len() || r.u3.len() > out_u3.len() {
+                return 0u32
+            }
+            if r.v2.len() > out_v2.len() || r.i2.len() > out_i2.len() || r.d2.len() > out_d2.len() {
+                return 0u32
+            }
+            if r.tex_uploads.len() > out_tex_desc.len() || r.tex_pixels.len() > out_tex_px.len() {
+                return 0u32
+            }
+            for i in 0..r.v3.len() { out_v3[i] = r.v3[i] }
+            for i in 0..r.i3.len() { out_i3[i] = r.i3[i] }
+            for i in 0..r.d3.len() { out_d3[i] = r.d3[i] }
+            for i in 0..r.u3.len() { out_u3[i] = r.u3[i] }
+            for i in 0..r.v2.len() { out_v2[i] = r.v2[i] }
+            for i in 0..r.i2.len() { out_i2[i] = r.i2[i] }
+            for i in 0..r.d2.len() { out_d2[i] = r.d2[i] }
+            for i in 0..r.tex_uploads.len() { out_tex_desc[i] = r.tex_uploads[i] }
+            for i in 0..r.tex_pixels.len() { out_tex_px[i] = r.tex_pixels[i] }
+            out_hdr = WebSceneHeader {
                 v3_count: r.v3.len().to_u32(),
                 i3_count: r.i3.len().to_u32(),
                 d3_count: r.d3.len().to_u32(),
@@ -755,31 +816,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                 cam_mode: 0u32,
                 dsp_preset: 0u32,
             }
-            (
-                r.v3.clone(), r.i3.clone(), r.d3.clone(), r.u3.clone(),
-                r.v2.clone(), r.i2.clone(), r.d2.clone(),
-                r.tex_uploads.clone(), r.tex_pixels.clone(), hdr,
-            )
+            1u32
         }
-        if snap.0.len() > out_v3.len() || snap.1.len() > out_i3.len() || snap.2.len() > out_d3.len() || snap.3.len() > out_u3.len() {
-            return 0u32
-        }
-        if snap.4.len() > out_v2.len() || snap.5.len() > out_i2.len() || snap.6.len() > out_d2.len() {
-            return 0u32
-        }
-        if snap.7.len() > out_tex_desc.len() || snap.8.len() > out_tex_px.len() {
-            return 0u32
-        }
-        for i in 0..snap.0.len() { out_v3[i] = snap.0[i] }
-        for i in 0..snap.1.len() { out_i3[i] = snap.1[i] }
-        for i in 0..snap.2.len() { out_d3[i] = snap.2[i] }
-        for i in 0..snap.3.len() { out_u3[i] = snap.3[i] }
-        for i in 0..snap.4.len() { out_v2[i] = snap.4[i] }
-        for i in 0..snap.5.len() { out_i2[i] = snap.5[i] }
-        for i in 0..snap.6.len() { out_d2[i] = snap.6[i] }
-        for i in 0..snap.7.len() { out_tex_desc[i] = snap.7[i] }
-        for i in 0..snap.8.len() { out_tex_px[i] = snap.8[i] }
-        out_hdr = snap.9
-        1u32
     }
 }

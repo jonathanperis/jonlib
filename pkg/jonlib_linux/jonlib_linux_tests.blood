@@ -54,6 +54,14 @@ test "Linux native window and headless audio bridge smoke check" {
         assert jonlib_linux.AudioControl.pump_audio(256u64) == 256u64
         assert jonlib_linux.AudioControl.queued_frames() == 256u32
         assert !jonlib_linux.AudioControl.is_audio_live()
+        let pcm = jonlib_linux.AudioControl.pull_test_frames(256u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            let a = if pcm[i] < 0.0f32 { -pcm[i] } else { pcm[i] }
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+        assert jonlib_linux.AudioControl.queued_frames() == 0u32
         assert jonlib.unload_sound(sid)
     }
 

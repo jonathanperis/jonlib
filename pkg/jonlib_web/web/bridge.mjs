@@ -124,7 +124,9 @@ fn eval_light(
 }
 
 @fragment fn fs_main(in: Vary) -> @location(0) vec4f {
-  return textureSample(tex, samp, in.uv) * in.col;
+  let col = textureSample(tex, samp, in.uv) * in.col;
+  if (col.a <= 0.0) { discard; }
+  return col;
 }
 `;
 
@@ -152,7 +154,9 @@ struct U2D {
 }
 
 @fragment fn fs_main(in: Vary) -> @location(0) vec4f {
-  return textureSample(tex, samp, in.uv) * in.col;
+  let col = textureSample(tex, samp, in.uv) * in.col;
+  if (col.a <= 0.0) { discard; }
+  return col;
 }
 `;
 
@@ -254,6 +258,7 @@ uniform sampler2D u_tex;
 out vec4 o_col;
 void main() {
   o_col = texture(u_tex, v_uv) * v_col;
+  if (o_col.a <= 0.0) discard;
 }`;
 
 function allocScratch(e) {
@@ -514,7 +519,7 @@ function createWebGl2Backend(canvas, width, height) {
       const c = unpackClear(d.clearRgba);
       gl.viewport(0, 0, width, height);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.clearColor(c.r, c.g, c.b, c.a);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.activeTexture(gl.TEXTURE0);
@@ -789,7 +794,9 @@ fn eval_light(
 }
 
 @fragment fn fs_main(in: Vary) -> @location(0) vec4f {
-  return textureSample(tex, samp, in.uv) * in.col;
+  let col = textureSample(tex, samp, in.uv) * in.col;
+  if (col.a <= 0.0) { discard; }
+  return col;
 }
 `;
 
@@ -913,6 +920,8 @@ async function createNebulaWebGpuBackend(canvas, width, height) {
   const depthTex = device.createTexture({ size: [width, height], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
   const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
   const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const sampNearRep = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "repeat", addressModeV: "repeat" });
+  const sampLinRep = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
 
   const whiteTex = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
   device.queue.writeBuffer(ub2, 0, new Float32Array([width, height, 0, 0]));
@@ -943,6 +952,8 @@ async function createNebulaWebGpuBackend(canvas, width, height) {
           bg3: device.createBindGroup({ layout: texBgl, entries: [{ binding: 0, resource: sampLin }, { binding: 1, resource: view }] }),
           bg2Near: device.createBindGroup({ layout: pipe2.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ub2 } }, { binding: 1, resource: sampNear }, { binding: 2, resource: view }] }),
           bg2Lin: device.createBindGroup({ layout: pipe2.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ub2 } }, { binding: 1, resource: sampLin }, { binding: 2, resource: view }] }),
+          bg2NearRep: device.createBindGroup({ layout: pipe2.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ub2 } }, { binding: 1, resource: sampNearRep }, { binding: 2, resource: view }] }),
+          bg2LinRep: device.createBindGroup({ layout: pipe2.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ub2 } }, { binding: 1, resource: sampLinRep }, { binding: 2, resource: view }] }),
         });
       }
       if (d.v3Count > 0) device.queue.writeBuffer(vb3, 0, new Uint8Array(e.memory.buffer, s.v3.p, d.v3Count * 36));
@@ -965,11 +976,14 @@ async function createNebulaWebGpuBackend(canvas, width, height) {
       passBg.setVertexBuffer(0, vb2);
       passBg.setIndexBuffer(ib2, "uint32");
       for (let i = 0; i < d.d2Count; i++) {
-        if ((d2[i * 4 + 3] & 1) !== 0) continue;
+        const flags = d2[i * 4 + 3];
+        if ((flags & 1) !== 0) continue;
         const tslot = d2[i * 4 + 2];
         const ent = texMap.get(tslot);
-        const lin = (d2[i * 4 + 3] & 2) !== 0;
-        passBg.setBindGroup(0, ent ? (lin ? ent.bg2Lin : ent.bg2Near) : whiteBg2);
+        const lin = (flags & 2) !== 0;
+        const rep = (flags & 4) !== 0;
+        const bg = ent ? (rep ? (lin ? ent.bg2LinRep : ent.bg2NearRep) : (lin ? ent.bg2Lin : ent.bg2Near)) : whiteBg2;
+        passBg.setBindGroup(0, bg);
         passBg.drawIndexed(d2[i * 4 + 1], 1, d2[i * 4], 0, 0);
       }
       passBg.end();
@@ -996,11 +1010,14 @@ async function createNebulaWebGpuBackend(canvas, width, height) {
       passHud.setVertexBuffer(0, vb2);
       passHud.setIndexBuffer(ib2, "uint32");
       for (let i = 0; i < d.d2Count; i++) {
-        if ((d2[i * 4 + 3] & 1) === 0) continue;
+        const flags = d2[i * 4 + 3];
+        if ((flags & 1) === 0) continue;
         const tslot = d2[i * 4 + 2];
         const ent = texMap.get(tslot);
-        const lin = (d2[i * 4 + 3] & 2) !== 0;
-        passHud.setBindGroup(0, ent ? (lin ? ent.bg2Lin : ent.bg2Near) : whiteBg2);
+        const lin = (flags & 2) !== 0;
+        const rep = (flags & 4) !== 0;
+        const bg = ent ? (rep ? (lin ? ent.bg2LinRep : ent.bg2NearRep) : (lin ? ent.bg2Lin : ent.bg2Near)) : whiteBg2;
+        passHud.setBindGroup(0, bg);
         passHud.drawIndexed(d2[i * 4 + 1], 1, d2[i * 4], 0, 0);
       }
       passHud.end();
@@ -1087,7 +1104,7 @@ function createNebulaWebGl2Backend(canvas, width, height) {
       const c = unpackClear(d.clearRgba);
       gl.viewport(0, 0, width, height);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.clearColor(c.r, c.g, c.b, c.a);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.activeTexture(gl.TEXTURE0);
@@ -1104,12 +1121,16 @@ function createNebulaWebGl2Backend(canvas, width, height) {
       gl.uniform1i(uTex2Loc, 0);
       gl.bindVertexArray(vao2);
       for (let i = 0; i < d.d2Count; i++) {
-        if ((d2[i * 4 + 3] & 1) !== 0) continue;
+        const flags = d2[i * 4 + 3];
+        if ((flags & 1) !== 0) continue;
         const t = texMap.get(d2[i * 4 + 2]) || whiteTex;
-        const f = (d2[i * 4 + 3] & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+        const f = (flags & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+        const wmode = (flags & 4) !== 0 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wmode);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wmode);
         gl.drawElements(gl.TRIANGLES, d2[i * 4 + 1], gl.UNSIGNED_INT, d2[i * 4] * 4);
       }
 
@@ -1136,12 +1157,16 @@ function createNebulaWebGl2Backend(canvas, width, height) {
       gl.uniform1i(uTex2Loc, 0);
       gl.bindVertexArray(vao2);
       for (let i = 0; i < d.d2Count; i++) {
-        if ((d2[i * 4 + 3] & 1) === 0) continue;
+        const flags = d2[i * 4 + 3];
+        if ((flags & 1) === 0) continue;
         const t = texMap.get(d2[i * 4 + 2]) || whiteTex;
-        const f = (d2[i * 4 + 3] & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+        const f = (flags & 2) !== 0 ? gl.LINEAR : gl.NEAREST;
+        const wmode = (flags & 4) !== 0 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wmode);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wmode);
         gl.drawElements(gl.TRIANGLES, d2[i * 4 + 1], gl.UNSIGNED_INT, d2[i * 4] * 4);
       }
       gl.bindVertexArray(null);

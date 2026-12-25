@@ -811,10 +811,19 @@ test "property: TrueType parser handles arbitrary malformed bytes without trappi
     for _i in 0..n {
         junk.push(random.pick(256u64).to_u8())
     }
-    let r1 = try parse_ttf_info(junk)
-    let r2 = try build_font_atlas_ascii(junk, 16.0f32)
-    assert (r1 is .Ok(_)) || (r1 is .Err(_))
-    assert (r2 is .Ok(_)) || (r2 is .Err(_))
+    let r1 = try {
+        let info = parse_ttf_info(junk)?
+        info.units_per_em > 0u16
+    } catch {
+        TtfError.Truncated | TtfError.BadMagic | TtfError.MissingTable | TtfError.UnsupportedFormat | TtfError.InvalidGlyph | TtfError.AtlasFull => true,
+    }
+    let r2 = try {
+        let a = build_font_atlas_ascii(junk, 16.0f32)?
+        a.size_px > 0.0f32
+    } catch {
+        TtfError.Truncated | TtfError.BadMagic | TtfError.MissingTable | TtfError.UnsupportedFormat | TtfError.InvalidGlyph | TtfError.AtlasFull => true,
+    }
+    assert r1 && r2
 }
 
 @budget(max_heap_allocs: 0)
@@ -886,8 +895,13 @@ test "property: WAV decoder handles arbitrary bytes without trapping" (seed: u64
     for _i in 0..n {
         junk.push(random.pick(256u64).to_u8())
     }
-    let res = try SoundClip.from_wav_bytes(junk)
-    assert (res is .Ok(_)) || (res is .Err(_))
+    let ok = try {
+        let c = SoundClip.from_wav_bytes(junk)?
+        c.frames() > 0u64 && c.sample_rate > 0u32
+    } catch {
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+    }
+    assert ok
 }
 
 @budget(max_heap_allocs: 0)
@@ -1175,8 +1189,12 @@ test "property: M6 2D collision helpers never trap on arbitrary coordinates" (se
     let b2 = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
     let p = math.Vec2.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32())
     let r = random.pick(50u64).to_f32()
-    let _hit = check_collision_lines(a1, a2, b1, b2)
+    let hit = check_collision_lines(a1, a2, b1, b2)
+    if hit is .Some(pt) {
+        assert std.f32.is_finite(pt.x) && std.f32.is_finite(pt.y)
+    }
     let _pl = check_collision_point_line(p, a1, a2, r)
+    assert check_collision_point_line(a1, a1, a2, r)
     let _cl = check_collision_circle_line(p, r, b1, b2)
     let poly: [math.Vec2; 4] = [a1, a2, b1, b2]
     let _pp = check_collision_point_poly(p, poly)
@@ -1473,8 +1491,14 @@ test "property: 3D ray collisions never trap on arbitrary rays" (seed: u64, mut 
     let dz = random.int_span(-10i64, 10i64).to_f32()
     let ray = math.Ray.new(math.Vec3.new(ox, oy, oz), math.Vec3.new(dx, dy, dz).normalize_or_zero())
     let r = random.pick(20u64).to_f32()
-    let _hs = check_collision_ray_sphere(ray, math.Vec3.ZERO, r)
-    let _ht = check_collision_ray_triangle(ray, math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32))
+    let hs = check_collision_ray_sphere(ray, math.Vec3.ZERO, r)
+    if hs is .Some(t) {
+        assert std.f32.is_finite(t) && t >= 0.0f32
+    }
+    let ht = check_collision_ray_triangle(ray, math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.new(0.0f32, 1.0f32, 0.0f32))
+    if ht is .Some(t) {
+        assert std.f32.is_finite(t) && t >= 0.0f32
+    }
 }
 
 test "M9 WGSL transpiler emits valid GLSL 450 and HLSL 5.0 for params and prelude shaders" {
@@ -2267,10 +2291,19 @@ test "property: GSUB/GPOS parsers handle arbitrary malformed bytes without trapp
     let n = random.pick(128u64)
     let junk: Vec<u8> = []
     for _i in 0..n { junk.push(random.pick(256u64).to_u8()) }
-    let r1 = try parse_gsub_ligatures(junk)
-    let r2 = try parse_gpos_kerning(junk, 1000u16, 16.0f32)
-    assert (r1 is .Ok(_)) || (r1 is .Err(_))
-    assert (r2 is .Ok(_)) || (r2 is .Err(_))
+    let r1 = try {
+        let rules = parse_gsub_ligatures(junk)?
+        rules.len() <= 512u64
+    } catch {
+        TtfError.Truncated | TtfError.BadMagic | TtfError.MissingTable | TtfError.UnsupportedFormat | TtfError.InvalidGlyph | TtfError.AtlasFull => true,
+    }
+    let r2 = try {
+        let pairs = parse_gpos_kerning(junk, 1000u16, 16.0f32)?
+        pairs.len() <= 1024u64
+    } catch {
+        TtfError.Truncated | TtfError.BadMagic | TtfError.MissingTable | TtfError.UnsupportedFormat | TtfError.InvalidGlyph | TtfError.AtlasFull => true,
+    }
+    assert r1 && r2
 }
 
 test "property: reorder_bidi_line preserves codepoint count for mixed scripts" (seed: u64, mut random: std.Tape) {

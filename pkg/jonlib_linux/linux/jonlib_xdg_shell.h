@@ -37,7 +37,7 @@ static const struct wl_interface jonlib_xdg_wm_base_interface;
 static const struct wl_interface jonlib_xdg_surface_interface;
 static const struct wl_interface jonlib_xdg_toplevel_interface;
 
-static const struct wl_interface *const jonlib_xdg_types[16] = {
+static const struct wl_interface *jonlib_xdg_types[16] = {
     NULL,
     NULL,
     NULL,
