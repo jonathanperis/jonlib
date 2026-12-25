@@ -8556,3 +8556,340 @@ test "property: CollisionWorld3D static BVH matches brute-force traces, overlaps
     } else { false }
     assert saw_end
 }
+
+@budget(max_heap_allocs: 0)
+priv fn collision2d_queries_zero_alloc(
+    w: view CollisionWorld2D,
+    mut out_ids: [Collider2DId],
+    mut hits: [MoveHit2D],
+) -> u64 {
+    let qf = QueryFilter2D.default()
+    let tr = w.trace_ray(math.Vec2.new(-20.0f32, 0.0f32), math.Vec2.X, 40.0f32, qf)
+    let th = w.trace_hull(.Circle { radius: 0.4f32 }, math.Vec2.new(-18.0f32, 0.0f32), 0.0f32, math.Vec2.new(36.0f32, 0.0f32), qf)
+    let (ct, _, _) = w.point_contents(math.Vec2.new(0.0f32, 0.0f32))
+    let pp = w.point_project(math.Vec2.new(-8.0f32, -4.0f32), qf)
+    let oa = w.overlap_aabb_into(math.Vec2.new(-12.0f32, -12.0f32), math.Vec2.new(12.0f32, 12.0f32), qf, mut out_ids)
+    let os = w.overlap_shape_into(.Circle { radius: 4.0f32 }, math.Vec2.ZERO, 0.0f32, qf, mut out_ids)
+    let mv = w.move_and_slide_into(.Circle { radius: 0.4f32 }, math.Vec2.new(-6.0f32, -2.0f32), 0.0f32, math.Vec2.new(20.0f32, 5.0f32), 1.0f32 / 60.0f32, .Slide, math.Vec2.new(0.0f32, -1.0f32), qf, mut hits)
+    (if tr.hit { 1u64 } else { 0u64 }) + (if th.hit { 1u64 } else { 0u64 }) + ct.to_u64() + (if pp.hit { 1u64 } else { 0u64 }) + oa + os + mv.hit_count.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn collision2d_sync_events_zero_alloc(
+    mut w: CollisionWorld2D,
+    mover: Collider2DId,
+    pos: math.Vec2,
+) -> u64 {
+    let _ = w.set_transform(mover, pos, 0.0f32)
+    w.sync_and_detect_events()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn physics2d_step_with_collision_zero_alloc(
+    mut pw: PhysicsWorld2D,
+    mut cw: CollisionWorld2D,
+    dt: f32,
+) -> u32 {
+    let s = pw.step_with_collision(mut cw, dt)
+    s.contact_count
+}
+
+test "M48 CollisionWorld2D 6 shapes, BVH parity, anti-ghost Chain2D, and one-way platform" {
+    let w = CollisionWorld2D.new(64u64)
+    let .Some(hex) = ConvexPoly2D.regular(6u32, 1.0f32, 0.15f32) else { assert false; return }
+    let .Some(box_p) = ConvexPoly2D.box_poly(1.0f32, 0.5f32, 0.0f32) else { assert false; return }
+    assert hex.is_valid() && box_p.is_valid()
+    let pid_hex = w.register_poly(move hex)
+    assert !pid_hex.is_none()
+
+    // Multi-segment flat floor Chain2D (left-to-right => outward normal (0, -1) up in Y-down).
+    let ch_pts: [math.Vec2; 5] = [
+        math.Vec2.new(-20.0f32, 10.0f32),
+        math.Vec2.new(-10.0f32, 10.0f32),
+        math.Vec2.new(0.0f32, 10.0f32),
+        math.Vec2.new(10.0f32, 10.0f32),
+        math.Vec2.new(20.0f32, 10.0f32),
+    ]
+    let .Some(ch) = Chain2D.open(ch_pts, true) else { assert false; return }
+    let ch_id = w.register_chain(move ch)
+
+    let tm = TileMap2D.new(6u32, 4u32, 2u32, 2u32)
+    tm.set_solid(4, 1, true)
+    tm.set_solid(4, 2, true)
+    tm.set_solid(5, 2, true)
+    let tg = TileGrid2D.from_tilemap(move tm, math.Vec2.new(12.0f32, -4.0f32))
+    assert tg.set_tile_surface(4, 1, SurfacePropId.ICE)
+    let tg_id = w.register_tilegrid(move tg)
+
+    let c_cir = w.spawn(Collider2DDef.static_circle(math.Vec2.new(-12.0f32, 0.0f32), 1.0f32).with_surface(SurfacePropId.METAL))
+    let c_obb = w.spawn(Collider2DDef.static_box(math.Vec2.new(-6.0f32, 0.0f32), 1.0f32, 1.5f32).with_rotation(0.4f32).with_surface(SurfacePropId.CONCRETE))
+    let c_cap = w.spawn(Collider2DDef.static_capsule(math.Vec2.new(0.0f32, 0.0f32), 0.7f32, 1.0f32).with_rotation(0.3f32).with_surface(SurfacePropId.FLESH))
+    let c_pol = w.spawn(Collider2DDef.static_poly(math.Vec2.new(6.0f32, 0.0f32), pid_hex).with_surface(SurfacePropId.RUBBER))
+    let c_chn = w.spawn(Collider2DDef.static_chain(ch_id).with_surface(SurfacePropId.DIRT))
+    let c_tgd = w.spawn(Collider2DDef.static_tilegrid(tg_id).with_surface(SurfacePropId.WOOD))
+    let c_1wy = w.spawn(Collider2DDef.one_way_box(math.Vec2.new(0.0f32, -6.0f32), 4.0f32, 0.4f32).with_surface(SurfacePropId.WOOD))
+    assert !c_cir.is_none() && !c_obb.is_none() && !c_cap.is_none() && !c_pol.is_none() && !c_chn.is_none() && !c_tgd.is_none() && !c_1wy.is_none()
+    w.sync_broadphase()
+
+    // BVH vs brute parity across 32 horizontal rays.
+    let qf = QueryFilter2D.default()
+    let hits_seen = 0u64
+    for ri in 0..32u64 {
+        let ry = -6.5f32 + ri.to_f32() * 0.45f32
+        let rb = w.trace_ray(math.Vec2.new(-20.0f32, ry), math.Vec2.X, 46.0f32, qf)
+        let rg = w.trace_ray_brute(math.Vec2.new(-20.0f32, ry), math.Vec2.X, 46.0f32, qf)
+        assert rb.hit == rg.hit
+        if rb.hit {
+            hits_seen = hits_seen + 1u64
+            assert std.f32.abs(rb.distance - rg.distance) < 1e-4f32
+            assert rb.collider == rg.collider
+            assert rb.surface == rg.surface
+        }
+    }
+    assert hits_seen >= 10u64
+
+    // Per-tile SurfacePropOverride (ICE on tile (4,1)) comes back from raycast.
+    let t_ice = w.trace_ray(math.Vec2.new(10.0f32, -1.0f32), math.Vec2.X, 20.0f32, qf)
+    assert t_ice.hit && t_ice.collider == c_tgd && t_ice.surface == SurfacePropId.ICE
+
+    // trace_ray_all_into returns sorted hits through Circle -> OBB -> Capsule -> Poly -> TileGrid.
+    let all_hits: [TraceResult2D; 8] = [TraceResult2D.miss(math.Vec2.ZERO, 0.0f32); 8]
+    let nh = w.trace_ray_all_into(math.Vec2.new(-20.0f32, 0.0f32), math.Vec2.X, 46.0f32, qf, mut all_hits)
+    assert nh >= 5u64
+    assert all_hits[0u64].collider == c_cir && all_hits[1u64].collider == c_obb
+    assert all_hits[2u64].collider == c_cap && all_hits[3u64].collider == c_pol
+    for hi in 1..nh {
+        assert all_hits[hi].distance >= all_hits[hi - 1u64].distance
+    }
+
+    // Anti-ghost horizontal slide across all 4 Chain2D seams with zero horizontal velocity loss.
+    let pos = math.Vec2.new(-16.0f32, 9.0f32)
+    let vel = math.Vec2.new(12.0f32, 1.5f32)
+    let up = math.Vec2.new(0.0f32, -1.0f32)
+    for _si in 0..140u64 {
+        let mr = w.move_and_slide(.Circle { radius: 0.99f32 }, pos, 0.0f32, vel, 1.0f32 / 60.0f32, .Slide, up, QueryFilter2D.player_solid())
+        pos = mr.position
+        vel = math.Vec2.new(mr.velocity.x, 1.5f32)
+        assert mr.velocity.x > 11.9f32
+    }
+    assert pos.x > 10.0f32 && std.f32.abs(pos.y - 9.0f32) < 0.1f32
+
+    // One-way platform: moving UP passes through; moving DOWN lands cleanly on top!
+    let up_pos = math.Vec2.new(0.0f32, -4.0f32)
+    for _ui in 0..4u64 {
+        let up_mv = w.move_and_slide(.Circle { radius: 0.5f32 }, up_pos, 0.0f32, math.Vec2.new(0.0f32, -12.0f32), 0.1f32, .Slide, up, QueryFilter2D.player_solid())
+        assert up_mv.hit_count == 0u32
+        up_pos = up_mv.position
+    }
+    assert up_pos.y < -7.0f32
+    let dn_pos = math.Vec2.new(0.0f32, -8.0f32)
+    let dn_hit = false
+    let dn_grounded = false
+    let dn_col = Collider2DId.NONE
+    for _di in 0..4u64 {
+        let dn_mv = w.move_and_slide(.Circle { radius: 0.5f32 }, dn_pos, 0.0f32, math.Vec2.new(0.0f32, 12.0f32), 0.1f32, .Slide, up, QueryFilter2D.player_solid())
+        dn_pos = dn_mv.position
+        if dn_mv.hit_count >= 1u32 { dn_hit = true }
+        if dn_mv.grounded { dn_grounded = true; dn_col = dn_mv.ground_collider }
+    }
+    assert dn_hit && dn_grounded && dn_col == c_1wy && dn_pos.y < -6.4f32
+
+    // Zero-alloc steady-state query budget check.
+    let out_ids: [Collider2DId; 8] = [Collider2DId.NONE; 8]
+    let mv_hits: [MoveHit2D; 4] = [MoveHit2D.EMPTY; 4]
+    assert collision2d_queries_zero_alloc(w, mut out_ids, mut mv_hits) > 0u64
+}
+
+test "M48 CollisionWorld2D MoveResponse2D modes, sensors, service Collision2D, and debug_draw" {
+    let w = CollisionWorld2D.new(32u64)
+    let wall = w.spawn(Collider2DDef.static_box(math.Vec2.new(5.0f32, 0.0f32), 1.0f32, 4.0f32).with_surface(SurfacePropId.RUBBER))
+    let water = w.spawn(Collider2DDef.water_box(math.Vec2.new(-6.0f32, 0.0f32), 2.0f32, 2.0f32))
+    let trig = w.spawn(Collider2DDef.trigger_circle(math.Vec2.new(-2.0f32, 0.0f32), 1.5f32))
+    let actor = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(10.0f32, 0.0f32), 0.5f32))
+    assert !wall.is_none() && !water.is_none() && !trig.is_none() && !actor.is_none()
+    w.sync_broadphase()
+
+    let up = math.Vec2.new(0.0f32, -1.0f32)
+    let qf = QueryFilter2D.default()
+    let sh: SubShape2D = .Circle { radius: 0.5f32 }
+
+    // Touch zeroes velocity; Cross passes through while reporting hit; Bounce reflects using Rubber restitution; Slide slides along wall.
+    let t_mv = w.move_and_slide(sh, math.Vec2.new(2.0f32, 0.0f32), 0.0f32, math.Vec2.new(25.0f32, 5.0f32), 0.1f32, .Touch, up, qf)
+    assert t_mv.hit_count >= 1u32 && t_mv.velocity.x == 0.0f32 && t_mv.velocity.y == 0.0f32 && t_mv.position.x < 4.0f32
+    let c_mv = w.move_and_slide(sh, math.Vec2.new(2.0f32, 0.0f32), 0.0f32, math.Vec2.new(50.0f32, 0.0f32), 0.1f32, .Cross, up, qf)
+    assert c_mv.hit_count == 1u32 && c_mv.position.x > 6.5f32
+    let b_mv = w.move_and_slide(sh, math.Vec2.new(2.0f32, 0.0f32), 0.0f32, math.Vec2.new(25.0f32, 0.0f32), 0.1f32, .Bounce, up, qf)
+    assert b_mv.hit_count >= 1u32 && b_mv.velocity.x < -12.0f32
+    let s_mv = w.move_and_slide(sh, math.Vec2.new(2.0f32, 0.0f32), 0.0f32, math.Vec2.new(25.0f32, 6.0f32), 0.1f32, .Slide, up, qf)
+    assert s_mv.hit_count >= 1u32 && std.f32.abs(s_mv.velocity.x) < 0.01f32 && s_mv.velocity.y > 5.0f32
+
+    let (wc, ws, _) = w.point_contents(math.Vec2.new(-6.0f32, 0.0f32))
+    assert (wc & CONTENTS_WATER) != 0u32 && ws == SurfacePropId.WATER
+    let pp = w.point_project(math.Vec2.new(1.0f32, 0.0f32), qf)
+    assert pp.hit && !pp.inside && std.f32.abs(pp.distance - 3.0f32) < 0.02f32 && pp.collider == wall
+
+    // Begin -> steady (0) -> End -> despawn End sensor lifecycle.
+    assert w.sync_and_detect_events() == 0u64
+    let ev1 = collision2d_sync_events_zero_alloc(mut w, actor, math.Vec2.new(-2.0f32, 0.0f32))
+    assert ev1 == 1u64
+    let .Some(e1) = w.sensor_event_at(0u64) else { assert false; return }
+    assert e1.kind == .Begin && e1.sensor == trig && e1.other == actor
+    assert collision2d_sync_events_zero_alloc(mut w, actor, math.Vec2.new(-2.0f32, 0.0f32)) == 0u64
+    let ev2 = collision2d_sync_events_zero_alloc(mut w, actor, math.Vec2.new(10.0f32, 0.0f32))
+    assert ev2 == 1u64
+    let .Some(e2) = w.sensor_event_at(0u64) else { assert false; return }
+    assert e2.kind == .End && e2.sensor == trig && e2.other == actor
+    assert collision2d_sync_events_zero_alloc(mut w, actor, math.Vec2.new(-2.0f32, 0.0f32)) == 1u64
+    assert w.despawn(actor)
+    assert w.sync_and_detect_events() == 1u64
+    let .Some(e3) = w.sensor_event_at(0u64) else { assert false; return }
+    assert e3.kind == .End && e3.sensor == trig && e3.other == actor
+
+    // Typed effect layer (`service Collision2D` + `fletch.Collision2D.World`).
+    let ok_layer = provide { fletch.Collision2D.World(32u64) } {
+        let _ = fletch.Collision2D.Control.spawn(Collider2DDef.static_box(math.Vec2.ZERO, 2.0f32, 2.0f32).with_surface(SurfacePropId.METAL))
+        let _ = fletch.Collision2D.Control.spawn(Collider2DDef.water_box(math.Vec2.new(6.0f32, 0.0f32), 2.0f32, 2.0f32))
+        Collision2D.sync_broadphase()
+        let tr = trace_ray_2d(math.Vec2.new(-8.0f32, 0.0f32), math.Vec2.X, 16.0f32, QueryFilter2D.default())
+        let (lc, _, _) = point_contents_2d(math.Vec2.new(6.0f32, 0.0f32))
+        let sp = get_surface_prop_2d(tr.surface)
+        tr.hit && tr.surface == SurfacePropId.METAL && sp.density > 5000.0f32 && (lc & CONTENTS_WATER) != 0u32 && fletch.Collision2D.Control.collider_count() == 2u64
+    }
+    assert ok_layer
+
+    // debug_draw renders solid, sensor, and water wireframes cleanly in Headless.Software.
+    let img = provide { Headless.Software(128u32, 96u32) } {
+        clear_background(BLACK)
+        let cam = Camera2D {
+            offset: math.Vec2.new(64.0f32, 48.0f32),
+            target: math.Vec2.ZERO,
+            rotation: 0.0f32,
+            zoom: 6.0f32,
+        }
+        begin_mode_2d(cam)
+        w.debug_draw(GREEN, GOLD, SKYBLUE)
+        end_mode_2d()
+        Headless.snapshot_image()
+    }
+    let lit = 0u64
+    let pi = 0u64
+    while pi + 3u64 < img.pixels.len() {
+        if img.pixels[pi] > 10u8 || img.pixels[pi + 1u64] > 10u8 || img.pixels[pi + 2u64] > 10u8 { lit = lit + 1u64 }
+        pi = pi + 4u64
+    }
+    assert lit > 40u64
+}
+
+test "M48 PhysicsWorld2D.step_with_collision unifies SurfaceProp, Chain2D, TileGrid2D, sensors, and zero-alloc" {
+    let pw = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 200.0f32), 16u64, 64u64)
+    let cw = CollisionWorld2D.new(32u64)
+
+    // Left floor = RUBBER (high bounce), right floor = DIRT Chain2D (low bounce), mid trigger checks ball passage.
+    let _ = cw.spawn(Collider2DDef.static_box(math.Vec2.new(-20.0f32, 40.0f32), 15.0f32, 4.0f32).with_surface(SurfacePropId.RUBBER))
+    let pts: [math.Vec2; 3] = [math.Vec2.new(5.0f32, 36.0f32), math.Vec2.new(25.0f32, 36.0f32), math.Vec2.new(45.0f32, 36.0f32)]
+    let .Some(ch) = Chain2D.open(pts, true) else { assert false; return }
+    let cid = cw.register_chain(move ch)
+    let _ = cw.spawn(Collider2DDef.static_chain(cid).with_surface(SurfacePropId.DIRT))
+    let trig = cw.spawn(Collider2DDef.trigger_box(math.Vec2.new(-20.0f32, 26.0f32), 6.0f32, 6.0f32))
+
+    let b_rub = pw.add_body(Body2DDef {
+        kind: .Dynamic, shape: .Circle { radius: 4.0f32 }, pos: math.Vec2.new(-20.0f32, 10.0f32),
+        vel: math.Vec2.ZERO, mass: 1.0f32, restitution: 0.0f32, friction: 0.3f32,
+        linear_damping: 0.0f32, gravity_scale: 1.0f32, layer: 1u32, mask: 0xFFFFFFFFu32, is_sensor: false,
+    })
+    let b_drt = pw.add_body(Body2DDef {
+        kind: .Dynamic, shape: .Circle { radius: 4.0f32 }, pos: math.Vec2.new(20.0f32, 10.0f32),
+        vel: math.Vec2.ZERO, mass: 1.0f32, restitution: 0.0f32, friction: 0.3f32,
+        linear_damping: 0.0f32, gravity_scale: 1.0f32, layer: 1u32, mask: 0xFFFFFFFFu32, is_sensor: false,
+    })
+    let c_rub = cw.spawn_from_body2d(pw, b_rub, CollisionFilter.prop(), SurfacePropId.FLESH)
+    let _ = cw.spawn_from_body2d(pw, b_drt, CollisionFilter.prop(), SurfacePropId.FLESH)
+    assert !trig.is_none() && !c_rub.is_none()
+
+    let saw_trig_begin = false
+    let max_rub_up_vel = 0.0f32
+    let max_drt_up_vel = 0.0f32
+    // Warm one step so scratch buffers are sized, then assert zero-alloc steady steps.
+    let _ = pw.step_with_collision(mut cw, 1.0f32 / 60.0f32)
+    for _fi in 0..45u64 {
+        let _ = physics2d_step_with_collision_zero_alloc(mut pw, mut cw, 1.0f32 / 60.0f32)
+        for ei in 0..cw.sensor_event_count() {
+            if cw.sensor_event_at(ei) is .Some(ev) {
+                if ev.kind == .Begin && ev.sensor == trig && ev.other == c_rub { saw_trig_begin = true }
+            }
+        }
+        let .Some(br) = pw.get_body(b_rub) else { assert false; return }
+        let .Some(bd) = pw.get_body(b_drt) else { assert false; return }
+        if br.vel.y < max_rub_up_vel { max_rub_up_vel = br.vel.y }
+        if bd.vel.y < max_drt_up_vel { max_drt_up_vel = bd.vel.y }
+    }
+    assert saw_trig_begin
+    // Rubber floor (restitution 0.82) bounces substantially higher than Dirt Chain2D (0.08)!
+    assert max_rub_up_vel < -45.0f32 && max_rub_up_vel < max_drt_up_vel - 25.0f32
+}
+
+test "property: CollisionWorld2D static BVH matches brute-force traces, overlaps, mover, and sensor events" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let w = CollisionWorld2D.new(48u64)
+    let .Some(tri) = ConvexPoly2D.triangle(math.Vec2.new(-0.8f32, 0.5f32), math.Vec2.new(0.8f32, 0.5f32), math.Vec2.new(0.0f32, -0.9f32), 0.1f32) else { assert false; return }
+    let tid = w.register_poly(move tri)
+    let n_static = 6u64 + random.pick(12u64)
+    for si in 0..n_static {
+        let px = (random.pick(21u64).to_f32() - 10.0f32) * 1.2f32
+        let py = (random.pick(21u64).to_f32() - 10.0f32) * 1.2f32
+        let rot = (random.pick(12u64).to_f32()) * 0.5f32
+        let def = match si % 4u64 {
+            0u64 => Collider2DDef.static_box(math.Vec2.new(px, py), 0.9f32, 0.7f32).with_rotation(rot),
+            1u64 => Collider2DDef.static_circle(math.Vec2.new(px, py), 0.85f32),
+            2u64 => Collider2DDef.static_capsule(math.Vec2.new(px, py), 0.5f32, 0.6f32).with_rotation(rot),
+            _ => Collider2DDef.static_poly(math.Vec2.new(px, py), tid).with_rotation(rot),
+        }
+        let _ = w.spawn(def)
+    }
+    let trig = w.spawn(Collider2DDef.trigger_box(math.Vec2.ZERO, 2.5f32, 2.5f32))
+    let mover = w.spawn(Collider2DDef.dynamic_circle(math.Vec2.new(25.0f32, 0.0f32), 0.6f32))
+    assert !trig.is_none() && !mover.is_none()
+    let _ = w.sync_and_detect_events()
+
+    let qf = QueryFilter2D.default()
+    for _ri in 0..6u64 {
+        let ox = (random.pick(21u64).to_f32() - 10.0f32) * 1.6f32
+        let oy = (random.pick(21u64).to_f32() - 10.0f32) * 1.6f32
+        let dx = random.pick(21u64).to_f32() - 10.0f32
+        let dy = random.pick(21u64).to_f32() - 10.0f32
+        let dir = math.Vec2.new(dx, dy)
+        let rb = w.trace_ray(math.Vec2.new(ox, oy), dir, 36.0f32, qf)
+        let rg = w.trace_ray_brute(math.Vec2.new(ox, oy), dir, 36.0f32, qf)
+        assert rb.hit == rg.hit
+        if rb.hit {
+            assert std.f32.is_finite(rb.distance) && std.f32.abs(rb.distance - rg.distance) < 1e-4f32
+            assert rb.normal.is_finite() && rb.end_pos.is_finite()
+        }
+    }
+
+    let pp = w.point_project(math.Vec2.new(0.5f32, -1.0f32), qf)
+    if pp.hit {
+        assert pp.point.is_finite() && pp.normal.is_finite() && std.f32.is_finite(pp.distance) && pp.distance >= 0.0f32
+    }
+    let tr_h = w.trace_hull(.Circle { radius: 0.4f32 }, math.Vec2.new(-15.0f32, 0.0f32), 0.0f32, math.Vec2.new(30.0f32, 0.0f32), qf)
+    assert tr_h.end_pos.is_finite() && tr_h.fraction >= 0.0f32 && tr_h.fraction <= 1.0f32
+    let mv = w.move_and_slide(.Circle { radius: 0.4f32 }, math.Vec2.new(0.0f32, -4.0f32), 0.0f32, math.Vec2.new(2.0f32, 3.0f32), 1.0f32 / 60.0f32, .Slide, math.Vec2.new(0.0f32, -1.0f32), qf)
+    assert mv.position.is_finite() && mv.velocity.is_finite()
+
+    assert w.set_transform(mover, math.Vec2.ZERO, 0.0f32)
+    let ev_in = w.sync_and_detect_events()
+    let saw_begin = for ei in 0..ev_in {
+        if w.sensor_event_at(ei) is .Some(ev) {
+            if ev.kind == .Begin && ev.sensor == trig && ev.other == mover { break true }
+        }
+    } else { false }
+    assert saw_begin
+    assert w.set_transform(mover, math.Vec2.new(35.0f32, 0.0f32), 0.0f32)
+    let ev_out = w.sync_and_detect_events()
+    let saw_end = for ei in 0..ev_out {
+        if w.sensor_event_at(ei) is .Some(ev) {
+            if ev.kind == .End && ev.sensor == trig && ev.other == mover { break true }
+        }
+    } else { false }
+    assert saw_end
+}

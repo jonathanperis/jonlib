@@ -1,5 +1,101 @@
 namespace showcase
 
+priv fn bench_collision2d_section() -> (bool, f64, f64, u64, u64, f64, u64, f64, f64) {
+    // 35. Source-inspired CollisionWorld2D: 256 static (mixed Circle/OBB/Capsule/ConvexPoly + Chain2D + TileGrid2D) + 32 dynamic.
+    let cw2 = fletch.CollisionWorld2D.new(320u64)
+    let .Some(hex_poly) = fletch.ConvexPoly2D.regular(6u32, 0.55f32, 0.08f32) else { return (false, 0.0, 0.0, 0u64, 0u64, 0.0, 0u64, 0.0, 0.0) }
+    let poly_id = cw2.register_poly(move hex_poly)
+    let chain_pts: Vec<math.Vec2> = Vec.with_capacity(17u64)
+    for cpi in 0..17u64 {
+        chain_pts.push(math.Vec2.new(-20.0f32 + cpi.to_f32() * 2.5f32, 8.0f32 + std.f32.sin(cpi.to_f32() * 0.4f32) * 0.6f32))
+    }
+    let .Some(ch2) = fletch.Chain2D.open(chain_pts, true) else { return (false, 0.0, 0.0, 0u64, 0u64, 0.0, 0u64, 0.0, 0.0) }
+    let ch2_id = cw2.register_chain(move ch2)
+    let tm2 = fletch.TileMap2D.new(16u32, 8u32, 2u32, 2u32)
+    for tx in 0..16u64 { tm2.set_solid(tx.to_i32(), 7, true) }
+    tm2.set_solid(5, 6, true)
+    tm2.set_solid(10, 6, true)
+    let tg2_id = cw2.register_tilegrid(fletch.TileGrid2D.from_tilemap(move tm2, math.Vec2.new(-16.0f32, 10.0f32)))
+    let _ = cw2.spawn(fletch.Collider2DDef.static_chain(ch2_id).with_surface(fletch.SurfacePropId.DIRT))
+    let _ = cw2.spawn(fletch.Collider2DDef.static_tilegrid(tg2_id).with_surface(fletch.SurfacePropId.CONCRETE))
+    for ci in 0..254u64 {
+        let row = (ci / 16u64).to_f32()
+        let col = (ci % 16u64).to_f32()
+        let px = -15.0f32 + col * 2.0f32
+        let py = -14.0f32 + row * 1.4f32
+        let def = match ci % 4u64 {
+            0u64 => fletch.Collider2DDef.static_box(math.Vec2.new(px, py), 0.48f32, 0.42f32).with_rotation(col * 0.1f32).with_surface(fletch.SurfacePropId.CONCRETE),
+            1u64 => fletch.Collider2DDef.static_circle(math.Vec2.new(px, py), 0.45f32).with_surface(fletch.SurfacePropId.METAL),
+            2u64 => fletch.Collider2DDef.static_capsule(math.Vec2.new(px, py), 0.25f32, 0.28f32).with_rotation(row * 0.15f32).with_surface(fletch.SurfacePropId.WOOD),
+            _ => fletch.Collider2DDef.static_poly(math.Vec2.new(px, py), poly_id).with_rotation(ci.to_f32() * 0.08f32).with_surface(fletch.SurfacePropId.RUBBER),
+        }
+        let _ = cw2.spawn(def)
+    }
+    for di in 0..32u64 {
+        let dx = -12.0f32 + (di % 8u64).to_f32() * 3.4f32
+        let dy = -10.0f32 + (di / 8u64).to_f32() * 4.0f32
+        let _ = cw2.spawn(fletch.Collider2DDef.dynamic_circle(math.Vec2.new(dx, dy), 0.4f32).with_surface(fletch.SurfacePropId.FLESH))
+    }
+    cw2.sync_broadphase()
+    let cw2_qf = fletch.QueryFilter2D.default()
+    let cw2_sink = 0.0
+    for wi in 0..16u64 {
+        let tr = cw2.trace_ray(math.Vec2.new(-20.0f32, -8.0f32 + wi.to_f32()), math.Vec2.X, 40.0f32, cw2_qf)
+        if tr.hit { cw2_sink = cw2_sink + tr.distance.to_f64() * 0.0001 }
+    }
+    let cw2_bvh_hits = 0u64
+    let t_cw2_0 = std.perf.now_ns()
+    for ri in 0..2000u64 {
+        let ry = ((ri % 100u64).to_f32() - 50.0f32) * 0.36f32
+        let tr = cw2.trace_ray(math.Vec2.new(-20.0f32, ry), math.Vec2.X, 40.0f32, cw2_qf)
+        if tr.hit {
+            cw2_bvh_hits = cw2_bvh_hits + 1u64
+            cw2_sink = cw2_sink + tr.distance.to_f64() + tr.surface.id.to_f64() * 0.01
+        }
+    }
+    let t_cw2_1 = std.perf.now_ns()
+    let cw2_brt_hits = 0u64
+    let t_cw2b_0 = std.perf.now_ns()
+    for ri in 0..2000u64 {
+        let ry = ((ri % 100u64).to_f32() - 50.0f32) * 0.36f32
+        let tr = cw2.trace_ray_brute(math.Vec2.new(-20.0f32, ry), math.Vec2.X, 40.0f32, cw2_qf)
+        if tr.hit {
+            cw2_brt_hits = cw2_brt_hits + 1u64
+            cw2_sink = cw2_sink + tr.distance.to_f64() * 0.0001
+        }
+    }
+    let t_cw2b_1 = std.perf.now_ns()
+    let cw2_hull_hits = 0u64
+    let t_cw2h_0 = std.perf.now_ns()
+    for hi in 0..500u64 {
+        let hy = ((hi % 25u64).to_f32() - 12.0f32) * 0.7f32
+        let tr = cw2.trace_hull(.Circle { radius: 0.3f32 }, math.Vec2.new(-18.0f32, hy), 0.0f32, math.Vec2.new(36.0f32, 0.0f32), cw2_qf)
+        if tr.hit { cw2_hull_hits = cw2_hull_hits + 1u64; cw2_sink = cw2_sink + tr.fraction.to_f64() }
+    }
+    let t_cw2h_1 = std.perf.now_ns()
+    let mv2_pos = math.Vec2.new(-14.0f32, 4.0f32)
+    let mv2_vel = math.Vec2.new(6.0f32, 2.5f32)
+    let t_cw2m_0 = std.perf.now_ns()
+    for _mi in 0..500u64 {
+        let mr = cw2.move_and_slide(.Circle { radius: 0.35f32 }, mv2_pos, 0.0f32, mv2_vel, 1.0f32 / 60.0f32, .Slide, math.Vec2.new(0.0f32, -1.0f32), fletch.QueryFilter2D.player_solid())
+        mv2_pos = mr.position
+        mv2_vel = mr.velocity
+        cw2_sink = cw2_sink + std.f64.abs(mv2_pos.x.to_f64()) * 0.001 + mr.hit_count.to_f64() * 0.001
+    }
+    let t_cw2m_1 = std.perf.now_ns()
+    (
+        true,
+        (t_cw2_1 - t_cw2_0).to_f64() / 1000000.0,
+        (t_cw2b_1 - t_cw2b_0).to_f64() / 1000000.0,
+        cw2_bvh_hits,
+        cw2_brt_hits,
+        (t_cw2h_1 - t_cw2h_0).to_f64() / 1000000.0,
+        cw2_hull_hits,
+        (t_cw2m_1 - t_cw2m_0).to_f64() / 1000000.0,
+        cw2_sink,
+    )
+}
+
 priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     // 1. Bvh3D.raycast vs brute-force check_collision_ray_mesh (48x24 torus, 2,000 rays).
     let torus = fletch.gen_mesh_torus(1.0f32, 0.35f32, 48u32, 24u32, fletch.WHITE)
@@ -1082,6 +1178,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_cwm1 = std.perf.now_ns()
 
+    let (cw2_ok, cw2_ms, cw2b_ms, cw2_bvh_hits, cw2_brt_hits, cw2h_ms, cw2_hull_hits, cw2m_ms, cw2_sink) = bench_collision2d_section()
+    if !cw2_ok { return 1u8 }
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -1132,6 +1231,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let cw_spd = if cw_ms > 0.0 { cwb_ms / cw_ms } else { 0.0 }
     let cwh_ms = (t_cwh1 - t_cwh0).to_f64() / 1000000.0
     let cwm_ms = (t_cwm1 - t_cwm0).to_f64() / 1000000.0
+    let cw2_spd = if cw2_ms > 0.0 { cw2b_ms / cw2_ms } else { 0.0 }
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -1167,6 +1267,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  cloth3d_16x16_100=${cloth_ms}ms particles=${cloth.particle_count()} constraints=${cloth.constraint_count()} verts=${cloth_mesh.vertices.len()} tris=${cloth_mesh.indices.len() / 3u64} sink=${cloth_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  physics3d_convex_capsule_128x100=${p3m_ms}ms warm_contacts=${p3m_warm_contacts} contacts=${p3m_contacts} sink=${p3m_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  collision3d_mixed_trace_2000=${cw_ms}ms brute=${cwb_ms}ms speedup=${cw_spd}x hits=${cw_bvh_hits}/${cw_brt_hits} hull500=${cwh_ms}ms(${cw_hull_hits}) mover200=${cwm_ms}ms sink=${cw_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  collision2d_mixed_trace_2000=${cw2_ms}ms brute=${cw2b_ms}ms speedup=${cw2_spd}x hits=${cw2_bvh_hits}/${cw2_brt_hits} hull500=${cw2h_ms}ms(${cw2_hull_hits}) mover500=${cw2m_ms}ms sink=${cw2_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

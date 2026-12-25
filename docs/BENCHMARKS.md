@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A/M45/M46/M47** — #34 `collision3d_mixed_trace_2000`, `physics3d_256x100` parity re-check, Wasm32, and `48/48` proofs measured at **M47**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A/M45/M46/M47/M48** — #35 `collision2d_mixed_trace_2000`, `physics2d_512x100` & `physics3d_256x100` parity re-checks, Wasm32, and `51/51` proofs measured at **M48**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -63,20 +63,21 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `NavMesh3D` (`NavQuery3D.find_path_into`) | 32×32 rolling terrain + 2 central obstacle walls (`932` polys) × 200 distinct cross-map A* + SSFA funnel queries (3D ridge points) | **4.773 ms** | **`23.9 µs` / query** (`200/200` reached, `wp_sum=5,058`, `sink=14,003`; `nav3d_compute_poly_bounds` `11/0` proved) |
 | `Cloth3D` (XPBD step + double-sided mesh) | 16×16 cloth patch (`256` particles, `1,378` constraints, wind + sphere collider + friction snapshot) × 100 frames + `build_mesh_into` | **47.925 ms** | **`0.479 ms` / frame** (`512` double-sided verts, `900` tris, `sink=526`; `cloth_xpbd_predict` `10/0` + `cloth_xpbd_solve_constraints` `5/0` + `cloth_solve_one_constraint` `6/0` proved) |
 | `CollisionWorld3D` (`trace_ray`/`trace_hull`/mover) | 256 static + 32 dynamic colliders (`2,000` rays BVH vs brute + `500` capsule `trace_hull` + `200` `move_and_slide_capsule`) | **2.247 ms** | **8.81× speedup** vs. brute `19.804 ms` (`842/842` exact hit parity; `hull500=176.747 ms (500/500)`, `mover200=0.960 ms` = `4.80 µs`/step, `sink=5,884`; `collision3d_bvh_ray_candidates` `13/0`, `collision3d_bvh_aabb_candidates` `13/0`, `collision3d_sap_pair_candidates` `9/0` proved) |
+| `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` rays BVH vs brute + `500` `trace_hull` + `500` `move_and_slide`) | **1.001 ms** | **33.41× speedup** vs. brute `33.450 ms` (`1,180/1,180` exact hit parity; `hull500=2.217 ms (500/500)`, `mover500=4.451 ms` = `8.90 µs`/step, `sink=8,215`; `collision2d_bvh_ray_candidates` `13/0`, `collision2d_bvh_aabb_candidates` `13/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **197,778 B** *(M47: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M47): WebGPU `235`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M47: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M47): WebGPU `479`, WebGL2 `506`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **398,171 B** *(M47: `+0 B` vs M46, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M47): WebGPU `657` (`toggleDiff=113299 reset=ok`), WebGL2 `596` (`toggleDiff=111576 reset=ok`) |
+| `fletch_web-optz.wasm` | **197,778 B** *(M48: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M48): WebGPU `259`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `505` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M48: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M48): WebGPU `476`, WebGL2 `497`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **398,171 B** *(M48: `+0 B` vs M46, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M48): WebGPU `609` (`toggleDiff=109752 reset=ok`), WebGL2 `611` (`toggleDiff=112271 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M47 (**`48/48` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M48 (**`51/51` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -130,6 +131,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.collision3d_bvh_ray_candidates` | **`100.0%` loop-proved** *(M47)* | `13 proved, 0 checked` |
 | `fletch.collision3d_bvh_aabb_candidates` | **`100.0%` loop-proved** *(M47)* | `13 proved, 0 checked` |
 | `fletch.collision3d_sap_pair_candidates` | **`100.0%` loop-proved** *(M47)* | `9 proved, 0 checked` |
+| `fletch.collision2d_bvh_ray_candidates` | **`100.0%` loop-proved** *(M48)* | `13 proved, 0 checked` |
+| `fletch.collision2d_bvh_aabb_candidates` | **`100.0%` loop-proved** *(M48)* | `13 proved, 0 checked` |
+| `fletch.collision2d_sap_pair_candidates` | **`100.0%` loop-proved** *(M48)* | `9 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -213,4 +217,7 @@ blood profile fletch.epa_vis_has_edge --prove
 blood profile fletch.collision3d_bvh_ray_candidates --prove
 blood profile fletch.collision3d_bvh_aabb_candidates --prove
 blood profile fletch.collision3d_sap_pair_candidates --prove
+blood profile fletch.collision2d_bvh_ray_candidates --prove
+blood profile fletch.collision2d_bvh_aabb_candidates --prove
+blood profile fletch.collision2d_sap_pair_candidates --prove
 ```

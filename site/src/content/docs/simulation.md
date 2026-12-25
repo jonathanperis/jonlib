@@ -1,6 +1,6 @@
 ---
 title: Simulation & Physics
-description: Fixed-step loops, scene graphs, embedded Source-inspired CollisionWorld3D, 2D/3D rigid-body physics with joints, Ragdoll3D, XPBD Cloth3D, skeletal animation, IK, particles, and trails.
+description: Fixed-step loops, scene graphs, embedded Source-inspired CollisionWorld2D/3D, 2D/3D rigid-body physics with joints, Ragdoll3D, XPBD Cloth3D, skeletal animation, IK, particles, and trails.
 section: Core Engine
 order: 4
 ---
@@ -17,6 +17,16 @@ Every simulation subsystem in `pkg/fletch` is zero-allocation in its steady-stat
 - **Fixed-capacity `PhysicsWorld2D`:** Generational `Body2DId`, 64-byte `Body2D`, `Circle`/`Box` narrowphase (SAT + interior closest-point), `Dynamic`/`Static`/`Kinematic`, sensors, layer/mask filtering, sequential impulse solver with restitution & Coulomb friction, exact `f64` Minkowski `circle_cast`, and `raycast`.
 - **Joints:** Generational `Joint2DId` supporting `Distance` and backward-Euler `Spring` joints (`physics2d_solve_joints` `17/0` proved).
 - **`SpatialGrid2D`:** Flat counting-sort CSR broadphase (`rebuild` `58/0`, `query_pairs` `36/0`, `query_active_pairs` `40/0`, `query_aabb` `25/0`, `query_radius` `25/0`). Yields **`9.26×` speedup** on 512 dynamic bodies with **bit-for-bit `3,529/3,529` contact parity** vs `O(N²)`.
+
+## Embedded 2D Collision & Unified Physics (`collision2d.blood`)
+
+Sharing `collision_common.blood` (`SurfacePropTable`, `CONTENTS_*`/`MASK_*`, `CollisionFilter`), `CollisionWorld2D` brings Box2D v3, Rapier, and `bump.lua` ergonomics into one zero-alloc 2D world:
+
+- **6 Unified Shapes:** `Circle`, rotated `Box` (OBB), rotated `Capsule`, rounded `ConvexPoly2D` (`<=8` verts via `f64` Andrew's monotone chain), anti-ghost `Chain2D` (open/closed, one-sided/two-sided), and `TileGrid2D` (`TileMap2D` with anti-internal-edge suppression and per-tile `SurfacePropId`).
+- **Broadphase & Queries:** Split preorder static BVH + dynamic SAP (`collision2d_bvh_ray_candidates` `13/0`, `collision2d_bvh_aabb_candidates` `13/0`, `collision2d_sap_pair_candidates` `9/0` proved), `trace_ray`/`trace_ray_all_into`, swept `trace_hull` (analytical Circle cast + marched/bisection fallback + one-way platforms), `point_contents`, `point_project`, `overlap_aabb_into`, `overlap_shape_into`, and decoupled Begin/End sensors.
+- **`bump`-Style Mover & Effect Layer:** `move_and_slide` (`Slide`, `Touch`, `Cross`, `Bounce`), one-way platforms (`CFLAG_ONE_WAY`), `service Collision2D` + `layer fletch.Collision2D.World(max_colliders)`.
+- **`PhysicsWorld2D` Unification:** `spawn_from_body2d`, `sync_from_physics2d`, and zero-alloc `PhysicsWorld2D.step_with_collision` solve body-body and body-vs-world static/kinematic contacts together with `SurfacePropTable` combined friction/restitution and sensor events (keeping `Body2D` at 64 bytes).
+- **Measured:** 256 static (incl. `Chain2D`/`TileGrid2D`) + 32 dynamic colliders, 2,000 rays **`1.001 ms` BVH vs `33.450 ms` brute (`33.41×` speedup, `1,180/1,180` exact parity)**; `hull500=2.217 ms`; `move_and_slide` **`8.90 µs`/step**.
 
 ## Embedded 3D Collision & Traces (`collision_common.blood`, `collision3d.blood`)
 

@@ -31,7 +31,7 @@ Blood has no ambient mutable globals. Fletch delivers immediate-mode ergonomics 
 |---|---|---|
 | Global `CORE` / `RLGL` / `AUDIO` | `service` + `layer` + `provide` | Deterministic headless testing, LIFO teardown |
 | Raw handles / pointers | `@derive(Copy)` generational IDs in slotmaps | Safe in `Vec`/game state, catches dangling reuse |
-| Function pointer callbacks | `service` hooks (`Draw`, `Draw3D`, `Input`, `Time`, `Audio`, `ReplayControl`, `Collision3D`) | Works without stored capturing closures |
+| Function pointer callbacks | `service` hooks (`Draw`, `Draw3D`, `Input`, `Time`, `Audio`, `ReplayControl`, `Collision3D`, `Collision2D`) | Works without stored capturing closures |
 | Virtual backend vtables | Tagged `enum` / static `service` dispatch | Zero indirect-call overhead, zero `dyn` |
 | Unchecked release math | Checked default + `@overflow(wrap)` + `--prove` | Memory/bounds safety without losing speed |
 
