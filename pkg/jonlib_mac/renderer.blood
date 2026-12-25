@@ -311,8 +311,12 @@ pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: jonlib.RenderTextu
 pub fn MacContext.end_texture_mode(mut ctx: MacContext) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
-    if MacSys.rt_end(ctx.handle) != 0 && ctx.rt_depth > 0u32 {
+    let ok = MacSys.rt_end(ctx.handle) != 0
+    if ctx.rt_depth > 0u32 {
         ctx.rt_depth = ctx.rt_depth - 1u32
+    }
+    if !ok {
+        ctx.frame_failed = true
     }
 }
 
@@ -621,7 +625,9 @@ pub fn MacContext.draw_mesh_instanced_3d(
         tex_slot: texture.id,
         tex_gen: texture.gen,
     }]
-    let _ = MacSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u)
+    if MacSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn MacContext.push_triangle_3d(
@@ -772,7 +778,9 @@ pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
     let ah = MacSys.height(ctx.handle)
     let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
     let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
-    let _ = MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    if MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u) == 0 {
+        ctx.frame_failed = true
+    }
     ctx.batch3d.clear_geometry()
 }
 
@@ -809,7 +817,9 @@ pub fn MacContext.push_mesh(
 pub fn MacContext.flush(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
     if ctx.handle == 0u64 || ctx.frame_failed { return }
-    let _ = MacSys.flush_2d(ctx.handle)
+    if MacSys.flush_2d(ctx.handle) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn MacContext.poll_events(mut ctx: MacContext) needs { MacSys } {
@@ -839,7 +849,12 @@ pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
         ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
     }
-    ctx.rt_depth = 0u32
+    if ctx.handle != 0u64 {
+        while ctx.rt_depth > 0u32 {
+            let _ = MacSys.rt_end(ctx.handle)
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+    }
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         MacSys.clear_2d(ctx.handle)
@@ -861,15 +876,25 @@ pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
     }
     if ctx.frame_failed {
         ctx.batch3d.clear()
-        if ctx.handle != 0u64 { MacSys.clear_2d(ctx.handle) }
-        ctx.rt_depth = 0u32
+        if ctx.handle != 0u64 {
+            MacSys.clear_2d(ctx.handle)
+            while ctx.rt_depth > 0u32 {
+                let _ = MacSys.rt_end(ctx.handle)
+                ctx.rt_depth = ctx.rt_depth - 1u32
+            }
+        }
         ctx.frame_open = false
         return
     }
     ctx.flush()
     if ctx.handle != 0u64 {
-        let _ = MacSys.end_frame(ctx.handle)
-        ctx.rt_depth = 0u32
+        while ctx.rt_depth > 0u32 {
+            let _ = MacSys.rt_end(ctx.handle)
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if MacSys.end_frame(ctx.handle) == 0 {
+            ctx.frame_failed = true
+        }
         ctx.frame_open = false
     }
 }
@@ -917,10 +942,14 @@ pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { Mac
     let pixels: Vec<u8> = Vec.filled(total, 0u8)
     if ctx.handle != 0u64 && ctx.offscreen {
         if ctx.frame_open {
-            let _ = MacSys.end_frame(ctx.handle)
+            if MacSys.end_frame(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
             ctx.frame_open = false
         }
-        let _ = MacSys.offscreen_readback(ctx.handle, mut pixels)
+        if !ctx.frame_failed {
+            let _ = MacSys.offscreen_readback(ctx.handle, mut pixels)
+        }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
 }

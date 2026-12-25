@@ -4301,6 +4301,7 @@ int32_t jonlib_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t
     if (handle == 0u) return 0;
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
 #if JONLIB_HAVE_VK_RENDER
+    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         VkImage img = VK_NULL_HANDLE;
         VkImageLayout *layout = NULL;
@@ -4428,12 +4429,14 @@ int32_t jonlib_linux_submit_batch(
     size_t cmd_count
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex2D)) return 0;
         return vk_submit_common(win, 0, verts, vert_count * sizeof(JonlibLinuxVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
@@ -4453,12 +4456,14 @@ int32_t jonlib_linux_submit_batch_3d(
     const JonlibLinuxUniforms3D *uniforms
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibLinuxVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
@@ -4718,12 +4723,14 @@ int32_t jonlib_linux_submit_batch_3d_inst(
     const JonlibLinuxUniforms3D *uniforms
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u || instance_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL || instances == NULL || uniforms == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibLinuxVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
@@ -5021,6 +5028,11 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
             win->vk_sc_dirty = 1;
             return 1;
         }
+        if (acq == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+            return 0;
+        }
         if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
             win->vk_sc_dirty = 1;
             return 0;
@@ -5069,6 +5081,11 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
                     sub = vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
                     wait_res = vkQueueWaitIdle(win->vk_queue);
                 }
+                if (sub == VK_ERROR_DEVICE_LOST || wait_res == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                    return 0;
+                }
                 if (sub != VK_SUCCESS || wait_res != VK_SUCCESS) {
                     (void)vkDeviceWaitIdle(win->vk_dev);
                     (void)vk_recreate_sc_semaphores(win);
@@ -5090,6 +5107,11 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 1;
+                }
+                if (pres == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                    return 0;
                 }
                 if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
                     (void)vkDeviceWaitIdle(win->vk_dev);
@@ -5117,6 +5139,11 @@ static void *linux_audio_worker(void *arg) {
     JonlibLinuxAudio *ac = (JonlibLinuxAudio *)arg;
     float buf[512];
     struct timespec slp = { .tv_sec = 0, .tv_nsec = 2000000L };
+#if JONLIB_HAVE_PULSE
+    int pa_has_written = 0;
+    uint32_t idle_ticks = 0u;
+    uint32_t last_lat_frames = 0u;
+#endif
     for (;;) {
         (void)pthread_mutex_lock(&ac->mu);
         if (ac->stop_req) {
@@ -5134,17 +5161,29 @@ static void *linux_audio_worker(void *arg) {
         (void)pthread_mutex_unlock(&ac->mu);
         if (take == 0u) {
 #if JONLIB_HAVE_PULSE
-            if (ac->pa != NULL) {
-                int lat_err = 0;
-                pa_usec_t lat = pa_simple_get_latency(ac->pa, &lat_err);
-                uint32_t lat_frames = 0u;
-                if (lat != (pa_usec_t)-1) {
-                    uint64_t lf = ((uint64_t)lat * (uint64_t)ac->sample_rate) / 1000000ULL;
-                    lat_frames = (lf > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)lf;
+            if (ac->pa != NULL && pa_has_written && last_lat_frames > 0u) {
+                idle_ticks += 1u;
+                if (idle_ticks >= 10u) {
+                    idle_ticks = 0u;
+                    int lat_err = 0;
+                    pa_usec_t lat = pa_simple_get_latency(ac->pa, &lat_err);
+                    if (lat == (pa_usec_t)-1 && lat_err != 0 && lat_err != PA_ERR_NODATA) {
+                        (void)pthread_mutex_lock(&ac->mu);
+                        ac->audio_live = 0;
+                        ac->pa_latency_frames = 0u;
+                        (void)pthread_mutex_unlock(&ac->mu);
+                        break;
+                    }
+                    uint32_t lat_frames = 0u;
+                    if (lat != (pa_usec_t)-1) {
+                        uint64_t lf = ((uint64_t)lat * (uint64_t)ac->sample_rate) / 1000000ULL;
+                        lat_frames = (lf > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)lf;
+                    }
+                    last_lat_frames = lat_frames;
+                    (void)pthread_mutex_lock(&ac->mu);
+                    ac->pa_latency_frames = lat_frames;
+                    (void)pthread_mutex_unlock(&ac->mu);
                 }
-                (void)pthread_mutex_lock(&ac->mu);
-                ac->pa_latency_frames = lat_frames;
-                (void)pthread_mutex_unlock(&ac->mu);
             }
 #endif
             (void)nanosleep(&slp, NULL);
@@ -5160,13 +5199,23 @@ static void *linux_audio_worker(void *arg) {
                 (void)pthread_mutex_unlock(&ac->mu);
                 break;
             }
+            pa_has_written = 1;
+            idle_ticks = 0u;
             int lat_err = 0;
             pa_usec_t lat = pa_simple_get_latency(ac->pa, &lat_err);
+            if (lat == (pa_usec_t)-1 && lat_err != 0 && lat_err != PA_ERR_NODATA) {
+                (void)pthread_mutex_lock(&ac->mu);
+                ac->audio_live = 0;
+                ac->pa_latency_frames = 0u;
+                (void)pthread_mutex_unlock(&ac->mu);
+                break;
+            }
             uint32_t lat_frames = 0u;
             if (lat != (pa_usec_t)-1) {
                 uint64_t lf = ((uint64_t)lat * (uint64_t)ac->sample_rate) / 1000000ULL;
                 lat_frames = (lf > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)lf;
             }
+            last_lat_frames = lat_frames;
             (void)pthread_mutex_lock(&ac->mu);
             ac->pa_latency_frames = lat_frames;
             (void)pthread_mutex_unlock(&ac->mu);
@@ -5183,6 +5232,13 @@ static void *linux_audio_worker(void *arg) {
                 (void)pthread_mutex_unlock(&ac->mu);
                 if (stop) break;
                 snd_pcm_sframes_t written = snd_pcm_writei(ac->alsa, buf + (size_t)off * 2u, (snd_pcm_uframes_t)(take - off));
+                if (written == -EINTR) {
+                    continue;
+                }
+                if (written == 0) {
+                    (void)nanosleep(&slp, NULL);
+                    continue;
+                }
                 if (written == -EPIPE) {
                     if (snd_pcm_prepare(ac->alsa) < 0) {
                         fatal = 1;
@@ -5354,6 +5410,10 @@ uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sampl
     uint32_t req = (req_sz > (size_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)req_sz;
     // Always stage into the ring buffer so queued_frames() is exact and live Pulse/ALSA never blocks render (H01).
     (void)pthread_mutex_lock(&ac->mu);
+    if (!ac->headless && !ac->audio_live) {
+        (void)pthread_mutex_unlock(&ac->mu);
+        return 0u;
+    }
     uint32_t space = ac->cap_frames - ac->count_frames;
     uint32_t take = (req < space) ? req : space;
     for (uint32_t i = 0u; i < take; i++) {

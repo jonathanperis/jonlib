@@ -328,7 +328,9 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
         tex_slot: texture.id,
         tex_gen: texture.gen,
     }]
-    let _ = AndroidSys.submit_batch_3d_inst(ctx.handle, ctx.v3_scratch, mesh.indices, cmds, instances, u)
+    if AndroidSys.submit_batch_3d_inst(ctx.handle, ctx.v3_scratch, mesh.indices, cmds, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 priv fn wrap_code(w: jonlib.TextureWrap) -> u32 {
@@ -438,7 +440,9 @@ pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
         l3_color_int: pack_linux_light_color_int(l3),
         l3_cone: [l3.inner_cos, l3.outer_cos, live_maps.sanitized_occlusion(), 0.0f32],
     }
-    let _ = AndroidSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    if AndroidSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u) == 0 {
+        ctx.frame_failed = true
+    }
     ctx.batch3d.clear_geometry()
 }
 
@@ -464,7 +468,9 @@ pub fn AndroidContext.flush(mut ctx: AndroidContext) needs { AndroidSys } {
             tex_gen: cmd.texture.gen,
         })
     }
-    let _ = AndroidSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch)
+    if AndroidSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch) == 0 {
+        ctx.frame_failed = true
+    }
     ctx.batch.clear_geometry()
 }
 
@@ -1099,7 +1105,9 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
                 return
             }
             ctx.flush()
-            let _ = AndroidSys.end_frame(ctx.handle)
+            if AndroidSys.end_frame(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
     fn vulkan_is_active() -> bool {
@@ -1371,7 +1379,9 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
                 return
             }
             ctx.flush()
-            let _ = AndroidSys.end_frame(ctx.handle)
+            if AndroidSys.end_frame(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
     fn window_backend() -> u32 {

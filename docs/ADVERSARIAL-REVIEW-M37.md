@@ -54,14 +54,14 @@ Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (narrowphase, te
 
 | ID | Sev | Location | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_linux.c:4300-4347`; `jonlib_android.c:4339-4386` | `clear_active` omits `if (win->vk_lost) return 0;` (fake `1` resets `frame_failed = false` in Offscreen) | Queued (M38B) |
-| `N02` | P1 | `jonlib_mac/renderer.blood:311,842,865`; `window_ios.blood:310,861,884` | `rt_depth` diverges from native `ctx->rtDepth` on `rt_end` failure and unmatched `begin_texture_mode` | Queued (M38B) |
-| `N03` | P1 | All 5 native `window_*/renderer.blood`; `terra_bot*/main.blood` | `end_frame()` / `submit_batch*` / `flush_2d` return values discarded; `last_frame_failed()` misses present/submit failures | Queued (M38B) |
-| `N04` | P1 | `jonlib_win.c:2640-2659,2697-2703,2712` | Unsynchronized `a->audio_live` and live WASAPI COM calls outside `a->mu` (direct `WinSys` data race) | Queued (M38B) |
-| `N05` | P2 | `jonlib_linux.c:5135-5173` | PulseAudio worker polls blocking `pa_simple_get_latency()` every 2 ms on empty ring and ignores `lat_err` | Queued (M38B) |
-| `N06` | P2 | `jonlib_win.c:2626-2703`; `jonlib_linux.c:5348-5368` | Transient `GetBuffer` error kills WASAPI, `destroy` skips `Stop`, dead live streams spill into orphaned ring | Queued (M38B) |
-| `N07` | P2 | `jonlib_linux.c:5208-5211` | ALSA worker treats `-EINTR` (and `0`) as fatal instead of retrying | Queued (M38B) |
-| `N08` | P2 | `jonlib_linux.c:4431,4456,4721,5025+`; `jonlib_android.c:4470+` | Empty `submit_batch*` returns `1` before `vk_lost`; `end_frame` omits `VK_ERROR_DEVICE_LOST` -> `vk_lost = 1` | Queued (M38B) |
+| `N01` | P1 | `jonlib_linux.c:4300-4347`; `jonlib_android.c:4339-4386` | `clear_active` omits `if (win->vk_lost) return 0;` (fake `1` resets `frame_failed = false` in Offscreen) | Resolved (M38B) |
+| `N02` | P1 | `jonlib_mac/renderer.blood:311,842,865`; `window_ios.blood:310,861,884` | `rt_depth` diverges from native `ctx->rtDepth` on `rt_end` failure and unmatched `begin_texture_mode` | Resolved (M38B) |
+| `N03` | P1 | All 5 native `window_*/renderer.blood`; `terra_bot*/main.blood` | `end_frame()` / `submit_batch*` / `flush_2d` return values discarded; `last_frame_failed()` misses present/submit failures | Resolved (M38B) |
+| `N04` | P1 | `jonlib_win.c:2640-2659,2697-2703,2712` | Unsynchronized `a->audio_live` and live WASAPI COM calls outside `a->mu` (direct `WinSys` data race) | Resolved (M38B) |
+| `N05` | P2 | `jonlib_linux.c:5135-5173` | PulseAudio worker polls blocking `pa_simple_get_latency()` every 2 ms on empty ring and ignores `lat_err` | Resolved (M38B) |
+| `N06` | P2 | `jonlib_win.c:2626-2703`; `jonlib_linux.c:5348-5368` | Transient `GetBuffer` error kills WASAPI, `destroy` skips `Stop`, dead live streams spill into orphaned ring | Resolved (M38B) |
+| `N07` | P2 | `jonlib_linux.c:5208-5211` | ALSA worker treats `-EINTR` (and `0`) as fatal instead of retrying | Resolved (M38B) |
+| `N08` | P2 | `jonlib_linux.c:4431,4456,4721,5025+`; `jonlib_android.c:4470+` | Empty `submit_batch*` returns `1` before `vk_lost`; `end_frame` omits `VK_ERROR_DEVICE_LOST` -> `vk_lost = 1` | Resolved (M38B) |
 
 ---
 

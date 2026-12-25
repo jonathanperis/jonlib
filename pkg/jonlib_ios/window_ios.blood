@@ -317,8 +317,12 @@ pub fn IosContext.begin_texture_mode(mut ctx: IosContext, rt: jonlib.RenderTextu
 pub fn IosContext.end_texture_mode(mut ctx: IosContext) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
-    if IosSys.rt_end(ctx.handle) != 0 && ctx.rt_depth > 0u32 {
+    let ok = IosSys.rt_end(ctx.handle) != 0
+    if ctx.rt_depth > 0u32 {
         ctx.rt_depth = ctx.rt_depth - 1u32
+    }
+    if !ok {
+        ctx.frame_failed = true
     }
 }
 
@@ -627,7 +631,9 @@ pub fn IosContext.draw_mesh_instanced_3d(
         tex_slot: texture.id,
         tex_gen: texture.gen,
     }]
-    let _ = IosSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u)
+    if IosSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn IosContext.push_triangle_3d(
@@ -778,7 +784,9 @@ pub fn IosContext.flush_3d(mut ctx: IosContext) needs { IosSys } {
     let ah = IosSys.height(ctx.handle)
     let live = live_ios_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
     let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
-    let _ = IosSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    if IosSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u) == 0 {
+        ctx.frame_failed = true
+    }
     ctx.batch3d.clear_geometry()
 }
 
@@ -815,7 +823,9 @@ pub fn IosContext.push_mesh(
 pub fn IosContext.flush(mut ctx: IosContext) needs { IosSys } {
     ctx.flush_3d()
     if ctx.handle == 0u64 || ctx.frame_failed { return }
-    let _ = IosSys.flush_2d(ctx.handle)
+    if IosSys.flush_2d(ctx.handle) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn IosContext.poll_events(mut ctx: IosContext) needs { IosSys } {
@@ -845,7 +855,12 @@ pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
         ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
     }
-    ctx.rt_depth = 0u32
+    if ctx.handle != 0u64 {
+        while ctx.rt_depth > 0u32 {
+            let _ = IosSys.rt_end(ctx.handle)
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+    }
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
         IosSys.clear_2d(ctx.handle)
@@ -867,15 +882,25 @@ pub fn IosContext.end_drawing(mut ctx: IosContext) needs { IosSys } {
     }
     if ctx.frame_failed {
         ctx.batch3d.clear()
-        if ctx.handle != 0u64 { IosSys.clear_2d(ctx.handle) }
-        ctx.rt_depth = 0u32
+        if ctx.handle != 0u64 {
+            IosSys.clear_2d(ctx.handle)
+            while ctx.rt_depth > 0u32 {
+                let _ = IosSys.rt_end(ctx.handle)
+                ctx.rt_depth = ctx.rt_depth - 1u32
+            }
+        }
         ctx.frame_open = false
         return
     }
     ctx.flush()
     if ctx.handle != 0u64 {
-        let _ = IosSys.end_frame(ctx.handle)
-        ctx.rt_depth = 0u32
+        while ctx.rt_depth > 0u32 {
+            let _ = IosSys.rt_end(ctx.handle)
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if IosSys.end_frame(ctx.handle) == 0 {
+            ctx.frame_failed = true
+        }
         ctx.frame_open = false
     }
 }
@@ -923,10 +948,14 @@ pub fn IosContext.snapshot_image(mut ctx: IosContext) -> image.Image needs { Ios
     let pixels: Vec<u8> = Vec.filled(total, 0u8)
     if ctx.handle != 0u64 && ctx.offscreen {
         if ctx.frame_open {
-            let _ = IosSys.end_frame(ctx.handle)
+            if IosSys.end_frame(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
             ctx.frame_open = false
         }
-        let _ = IosSys.offscreen_readback(ctx.handle, mut pixels)
+        if !ctx.frame_failed {
+            let _ = IosSys.offscreen_readback(ctx.handle, mut pixels)
+        }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
 }
@@ -1187,6 +1216,7 @@ pub service jonlib_ios.AppControl {
     fn set_window_title(title: str)
     fn set_window_size(w: u32, h: u32)
     fn take_screenshot_image() -> image.Image
+    fn last_frame_failed() -> bool
 }
 
 /// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, and `Time`.
@@ -1496,6 +1526,9 @@ pub layer jonlib_ios.App(title: str, width: u32, height: u32): jonlib.Draw, jonl
     fn take_screenshot_image() -> image.Image {
         Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
 }
 
 pub fn poll_events() needs { jonlib_ios.AppControl } {
@@ -1522,3 +1555,4 @@ pub fn toggle_fullscreen() needs { jonlib_ios.AppControl } { jonlib_ios.AppContr
 pub fn set_window_title(title: str) needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.set_window_title(title) }
 pub fn set_window_size(w: u32, h: u32) needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.set_window_size(w, h) }
 pub fn take_screenshot_image() -> image.Image needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.take_screenshot_image() }
+pub fn last_frame_failed() -> bool needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.last_frame_failed() }

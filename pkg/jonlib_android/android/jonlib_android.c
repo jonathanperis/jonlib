@@ -4340,6 +4340,7 @@ int32_t jonlib_android_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8
     if (handle == 0u) return 0;
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
 #if JONLIB_HAVE_VK_RENDER
+    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         VkImage img = VK_NULL_HANDLE;
         VkImageLayout *layout = NULL;
@@ -4467,12 +4468,14 @@ int32_t jonlib_android_submit_batch(
     size_t cmd_count
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex2D)) return 0;
         return vk_submit_common(win, 0, verts, vert_count * sizeof(JonlibAndroidVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
@@ -4492,12 +4495,14 @@ int32_t jonlib_android_submit_batch_3d(
     const JonlibAndroidUniforms3D *uniforms
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
@@ -4757,12 +4762,14 @@ int32_t jonlib_android_submit_batch_3d_inst(
     const JonlibAndroidUniforms3D *uniforms
 ) {
     if (handle == 0u) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_lost) return 0;
+#endif
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u || instance_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL || instances == NULL || uniforms == NULL) return 0;
     if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
 #if JONLIB_HAVE_VK_RENDER
-    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
-    if (win->vk_lost) return 0;
     if (win->vk_ready) {
         if (vert_count > SIZE_MAX / sizeof(JonlibAndroidVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
@@ -5060,6 +5067,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
             win->vk_sc_dirty = 1;
             return 1;
         }
+        if (acq == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+            return 0;
+        }
         if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
             win->vk_sc_dirty = 1;
             return 0;
@@ -5108,6 +5120,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                     sub = vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
                     wait_res = vkQueueWaitIdle(win->vk_queue);
                 }
+                if (sub == VK_ERROR_DEVICE_LOST || wait_res == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                    return 0;
+                }
                 if (sub != VK_SUCCESS || wait_res != VK_SUCCESS) {
                     (void)vkDeviceWaitIdle(win->vk_dev);
                     (void)vk_recreate_sc_semaphores(win);
@@ -5129,6 +5146,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 1;
+                }
+                if (pres == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                    return 0;
                 }
                 if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
                     (void)vkDeviceWaitIdle(win->vk_dev);
