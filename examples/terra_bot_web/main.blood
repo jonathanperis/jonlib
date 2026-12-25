@@ -1,0 +1,265 @@
+namespace terra_bot_web
+
+/// Caller-allocated flat simulation + audio state for freestanding zero-import Wasm32 (464 bytes).
+@repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct WebTerraState {
+    pub sim_time: f32
+    pub pulse_timer: f32
+    pub step_count: u32
+    pub seed: u32
+    pub walker_x: f32
+    pub walker_z: f32
+    pub walker_vx: f32
+    pub walker_vz: f32
+    pub walker_yaw: f32
+    pub body_y: f32
+    pub beacon_angle: f32
+    pub last_pulse_idx: u32
+    pub cam_mode: u32
+    pub shadows_enabled: u32
+    pub audio_phase: u32
+    pub pad0: u32
+    pub body_rot: [f32; 4]
+    pub turret_rot: [f32; 4]
+    pub foot_curr: [f32; 12]
+    pub foot_start: [f32; 12]
+    pub foot_goal: [f32; 12]
+    pub foot_swing_t: [f32; 4]
+    pub foot_swinging: [u32; 4]
+    pub boid_x: [f32; 12]
+    pub boid_z: [f32; 12]
+    pub boid_vx: [f32; 12]
+    pub boid_vz: [f32; 12]
+}
+
+priv fn pack_state(w: view terra_core.TerraWorld, seed: u32, audio_phase: u32) -> WebTerraState {
+    let fc: [f32; 12] = [0.0f32; 12]
+    let fs: [f32; 12] = [0.0f32; 12]
+    let fg: [f32; 12] = [0.0f32; 12]
+    let fst: [f32; 4] = [0.0f32; 4]
+    let fsw: [u32; 4] = [0u32; 4]
+    for i in 0..4u64 {
+        let b = i * 3u64
+        fc[b] = w.foot_curr[i].x
+        fc[b + 1u64] = w.foot_curr[i].y
+        fc[b + 2u64] = w.foot_curr[i].z
+        fs[b] = w.foot_start[i].x
+        fs[b + 1u64] = w.foot_start[i].y
+        fs[b + 2u64] = w.foot_start[i].z
+        fg[b] = w.foot_goal[i].x
+        fg[b + 1u64] = w.foot_goal[i].y
+        fg[b + 2u64] = w.foot_goal[i].z
+        fst[i] = w.foot_swing_t[i]
+        fsw[i] = if w.foot_swinging[i] { 1u32 } else { 0u32 }
+    }
+    let bx: [f32; 12] = [0.0f32; 12]
+    let bz: [f32; 12] = [0.0f32; 12]
+    let bvx: [f32; 12] = [0.0f32; 12]
+    let bvz: [f32; 12] = [0.0f32; 12]
+    let nb = std.num.min(w.boids.len(), 12u64)
+    for bi in 0..nb {
+        bx[bi] = w.boids[bi].pos.x
+        bz[bi] = w.boids[bi].pos.y
+        bvx[bi] = w.boids[bi].vel.x
+        bvz[bi] = w.boids[bi].vel.y
+    }
+    let cm: u32 = match w.cam_mode { .Follow => 0u32, .Orbital => 1u32, .Overview => 2u32 }
+    WebTerraState {
+        sim_time: w.sim_time,
+        pulse_timer: w.pulse_timer.to_f32(),
+        step_count: (w.step_count & 0xFFFFFFFFu64).to_u32(),
+        seed,
+        walker_x: w.walker_pos.x,
+        walker_z: w.walker_pos.y,
+        walker_vx: w.walker_vel.x,
+        walker_vz: w.walker_vel.y,
+        walker_yaw: w.walker_yaw,
+        body_y: w.body_y,
+        beacon_angle: w.beacon_angle,
+        last_pulse_idx: (w.last_pulse_idx & 0xFFFFFFFFu64).to_u32(),
+        cam_mode: cm,
+        shadows_enabled: if w.shadows_enabled { 1u32 } else { 0u32 },
+        audio_phase,
+        pad0: 0u32,
+        body_rot: [w.body_rot.x, w.body_rot.y, w.body_rot.z, w.body_rot.w],
+        turret_rot: [w.turret_rot.x, w.turret_rot.y, w.turret_rot.z, w.turret_rot.w],
+        foot_curr: fc,
+        foot_start: fs,
+        foot_goal: fg,
+        foot_swing_t: fst,
+        foot_swinging: fsw,
+        boid_x: bx,
+        boid_z: bz,
+        boid_vx: bvx,
+        boid_vz: bvz,
+    }
+}
+
+priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
+    let seed_u64 = if s.seed == 0u32 { 42u64 } else { s.seed.to_u64() }
+    let w = terra_core.TerraWorld.new(seed_u64)
+    w.sim_time = s.sim_time
+    w.sim_time_f64 = s.sim_time.to_f64()
+    w.pulse_timer = s.pulse_timer.to_f64()
+    w.step_count = s.step_count.to_u64()
+    w.walker_pos = math.Vec2.new(s.walker_x, s.walker_z)
+    w.walker_vel = math.Vec2.new(s.walker_vx, s.walker_vz)
+    w.walker_yaw = s.walker_yaw
+    w.body_y = s.body_y
+    w.beacon_angle = s.beacon_angle
+    w.last_pulse_idx = s.last_pulse_idx.to_u64()
+    w.cam_mode = match s.cam_mode { 1u32 => .Orbital, 2u32 => .Overview, _ => .Follow }
+    w.shadows_enabled = s.shadows_enabled != 0u32
+    w.body_rot = math.Quat.from_xyzw(s.body_rot[0u64], s.body_rot[1u64], s.body_rot[2u64], s.body_rot[3u64]).normalize_or_identity()
+    w.turret_rot = math.Quat.from_xyzw(s.turret_rot[0u64], s.turret_rot[1u64], s.turret_rot[2u64], s.turret_rot[3u64]).normalize_or_identity()
+    for i in 0..4u64 {
+        let b = i * 3u64
+        w.foot_curr[i] = math.Vec3.new(s.foot_curr[b], s.foot_curr[b + 1u64], s.foot_curr[b + 2u64])
+        w.foot_start[i] = math.Vec3.new(s.foot_start[b], s.foot_start[b + 1u64], s.foot_start[b + 2u64])
+        w.foot_goal[i] = math.Vec3.new(s.foot_goal[b], s.foot_goal[b + 1u64], s.foot_goal[b + 2u64])
+        w.foot_swing_t[i] = s.foot_swing_t[i]
+        w.foot_swinging[i] = s.foot_swinging[i] != 0u32
+    }
+    let nb = std.num.min(w.boids.len(), 12u64)
+    for bi in 0..nb {
+        w.boids[bi].pos = math.Vec2.new(s.boid_x[bi], s.boid_z[bi])
+        w.boids[bi].vel = math.Vec2.new(s.boid_vx[bi], s.boid_vz[bi])
+    }
+    // Rebuild deterministic short beacon trail arc matching current beacon_angle for crisp stateless visual continuity.
+    w.beacon_trail.clear()
+    for ti in 0..24u64 {
+        let back = (23u64 - ti).to_f32() * 0.06f32
+        let ang = w.beacon_angle - back
+        let bx = std.f32.clamp(w.walker_pos.x + std.f32.cos(ang) * 2.15f32, -10.5f32, 10.5f32)
+        let bz = std.f32.clamp(w.walker_pos.y + std.f32.sin(ang) * 2.15f32, -10.5f32, 10.5f32)
+        let ty = w.terrain.sample_height_clamped(bx, bz)
+        let p = math.Vec3.new(bx, ty + 1.85f32 + std.f32.sin(ang * 2.1f32) * 0.35f32, bz)
+        let _ = w.beacon_trail.push(p, 0.22f32, jonlib.GOLD)
+        w.beacon_trail.update(0.03f32)
+    }
+    w
+}
+
+@export("terra_web_state_bytes")
+pub fn terra_web_state_bytes() -> u32 {
+    464u32
+}
+
+@export("terra_web_init")
+pub fn terra_web_init(seed: u32, mut out_state: WebTerraState) {
+    let s = if seed == 0u32 { 42u32 } else { seed }
+    let w = terra_core.TerraWorld.new(s.to_u64())
+    for _i in 0..36u64 {
+        let _ = w.step_fixed(0.28f32, -0.76f32, 0.24f32, 1.0f32 / 60.0f32)
+    }
+    out_state = pack_state(w, s, 0u32)
+}
+
+// Key bits: 0=A/Left, 1=D/Right, 2=W/Up, 3=S/Down, 4=Q, 5=E, 6=C/Cam, 7=H/Shadows, 8=R/Reset.
+@export("terra_web_frame")
+pub fn terra_web_frame(
+    mut state: WebTerraState,
+    input: jonlib_web.WebInputPacket,
+    dt: f32,
+    w: u32,
+    h: u32,
+    mut out_v3: [jonlib_web.WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [jonlib_web.WebDraw3DItem],
+    mut out_u3: [jonlib_web.WebUniforms3D],
+    mut out_v2: [jonlib_web.WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [jonlib_web.WebDraw2DItem],
+    mut out_tex_desc: [jonlib_web.WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: jonlib_web.WebSceneHeader,
+    mut out_shadow_d3: [jonlib_web.WebDraw3DExItem],
+    mut out_d3_ex: [jonlib_web.WebDraw3DExItem],
+    mut out_inst: [jonlib_web.WebInstance3D],
+    mut out_d2_ex: [jonlib_web.WebDraw2DExItem],
+    mut out_rt_desc: [jonlib_web.WebRtDesc],
+    mut out_postfx: [jonlib_web.WebPostFxCmd],
+    mut out_env: jonlib_web.WebEnvShadowUniforms,
+    mut out_sky: jonlib_web.WebSkyboxUniforms,
+    mut out_ext_hdr: jonlib_web.WebM15ExtHeader,
+) -> u32 {
+    if w == 0u32 || h == 0u32 { return 0u32 }
+    let world = unpack_state(state)
+    let mx: f32 = input.gp_axes_x
+    let mz: f32 = input.gp_axes_y
+    let turn: f32 = 0.0f32
+    if (input.key_mask & 1u32) != 0u32 { mx = mx - 1.0f32 }
+    if (input.key_mask & 2u32) != 0u32 { mx = mx + 1.0f32 }
+    if (input.key_mask & 4u32) != 0u32 { mz = mz - 1.0f32 }
+    if (input.key_mask & 8u32) != 0u32 { mz = mz + 1.0f32 }
+    if (input.key_mask & 16u32) != 0u32 { turn = turn + 1.0f32 }
+    if (input.key_mask & 32u32) != 0u32 { turn = turn - 1.0f32 }
+    if (input.key_pressed_mask & 64u32) != 0u32 { world.cycle_camera() }
+    if (input.key_pressed_mask & 128u32) != 0u32 { world.toggle_shadows() }
+    if (input.key_pressed_mask & 256u32) != 0u32 {
+        world = terra_core.TerraWorld.new(if state.seed == 0u32 { 42u64 } else { state.seed.to_u64() })
+    }
+    let safe_dt = if std.f32.is_finite(dt) && dt > 0.0f32 { std.f32.clamp(dt, 0.0f32, 0.05f32) } else { 1.0f32 / 60.0f32 }
+    let _ = world.step_fixed(mx, mz, turn, safe_dt)
+    if w >= 16u32 && h >= 16u32 {
+        world.push_hud_trail_for_screen(w, h, safe_dt)
+    }
+    state = pack_state(world, state.seed, state.audio_phase)
+
+    let (ok, vis_chunks) = provide { jonlib_web.GpuPassCanvas(w, h) } {
+        let assets = terra_core.TerraAssets.create(world)
+        let vc = terra_core.render_terra_frame(world, mut assets, w, h)
+        let ok_base = jonlib_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = if ok_base != 0u32 {
+            jonlib_web.FrameControl.export_m15_ext(
+                mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+                mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+            )
+        } else {
+            0u32
+        }
+        assets.destroy()
+        (if ok_base != 0u32 && ok_ext != 0u32 { 1u32 } else { 0u32 }, vc)
+    }
+    if ok != 0u32 {
+        out_hdr.score = vis_chunks
+        out_hdr.shield_pct = if world.arm_result.reached { 100u32 } else { 50u32 }
+        out_hdr.cam_mode = state.cam_mode
+        out_hdr.dsp_preset = state.shadows_enabled
+    }
+    ok
+}
+
+/// Mixes gentle stereo `f32` ambient horizon drone + beacon pulse synced to `WebTerraState`.
+@export("terra_web_mix_audio")
+pub fn terra_web_mix_audio(
+    mut state: WebTerraState,
+    sample_rate: u32,
+    mut out_pcm: [f32],
+) -> u32 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { std.num.clamp(sample_rate, 8000u32, 192000u32) }
+    let frames = out_pcm.len() / 2u64
+    if frames == 0u64 { return 0u32 }
+    let cycle = sr * 4u32
+    let phase = state.audio_phase % cycle
+    let pulse_freq = if state.shadows_enabled != 0u32 { 220.0f32 } else { 196.0f32 }
+    for fi in 0..frames {
+        let p = phase
+        phase = phase + 1u32
+        if phase >= cycle { phase = 0u32 }
+        let t = (p % sr).to_f32() / sr.to_f32()
+        let lfo = 0.5f32 + 0.5f32 * std.f32.sin(6.2831853f32 * 0.5f32 * t)
+        let l = (0.12f32 + 0.05f32 * lfo) * std.f32.sin(6.2831853f32 * pulse_freq * t)
+        let r = (0.12f32 + 0.05f32 * lfo) * std.f32.sin(6.2831853f32 * (pulse_freq * 1.498f32) * t)
+        out_pcm[fi * 2u64] = l
+        out_pcm[fi * 2u64 + 1u64] = r
+    }
+    state.audio_phase = phase
+    frames.to_u32()
+}
+
+pub fn root() {}

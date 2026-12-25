@@ -1,0 +1,149 @@
+namespace terra_bot_win
+
+priv fn parse_smoke_frames() -> Option<u64> needs { std.sys.Env, std.sys.Stdio } {
+    match std.sys.Env.var_non_empty("TERRA_SMOKE_FRAMES") {
+        .Some(raw) => match terra_core.parse_u64_ascii(raw) {
+            .Some(v) => .Some(v),
+            .None => {
+                std.sys.Stdio.eprintln("terra_bot_win: invalid TERRA_SMOKE_FRAMES '${raw}'")
+                .None
+            }
+        },
+        .None => .Some(0u64),
+    }
+}
+
+priv fn parse_max_mismatch() -> Option<u64> needs { std.sys.Env, std.sys.Stdio } {
+    match std.sys.Env.var_non_empty("TERRA_MAX_MISMATCH") {
+        .Some(raw) => match terra_core.parse_u64_ascii(raw) {
+            .Some(v) => .Some(v),
+            .None => {
+                std.sys.Stdio.eprintln("terra_bot_win: invalid TERRA_MAX_MISMATCH '${raw}'")
+                .None
+            }
+        },
+        .None => .Some(512u64),
+    }
+}
+
+priv fn write_parity_pngs(
+    backend_tag: str,
+    gpu_path: str,
+    gpu_img: image.Image,
+    gpu_vc: u32,
+    sw_img: image.Image,
+    sw_vc: u32,
+    max_mismatch: u64,
+) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let sw_path = std.sys.Env.var_non_empty("TERRA_SW_PNG") ?? "${gpu_path}.sw.png"
+    try {
+        let diff_rep = image.diff(sw_img, gpu_img, image.DiffOptions.within(3u8))?
+        let gpu_png = jonlib.image_encode_png(gpu_img)?
+        let sw_png = jonlib.image_encode_png(sw_img)?
+        std.sys.Fs.write_atomic(gpu_path, gpu_png)?
+        std.sys.Fs.write_atomic(sw_path, sw_png)?
+        std.sys.Stdio.write_out(
+            "terra_bot_win snapshots: ${backend_tag}=${gpu_png.len()}B (${gpu_path}) sw=${sw_png.len()}B (${sw_path}) vis_chunks=${gpu_vc}/${sw_vc} mismatched=${diff_rep.mismatched}\n",
+        )?
+        if gpu_vc != sw_vc || gpu_vc == 0u32 {
+            std.sys.Stdio.eprintln("terra_bot_win: visible chunk mismatch (${gpu_vc} vs ${sw_vc})")
+            return 1u8
+        }
+        if diff_rep.mismatched > max_mismatch {
+            std.sys.Stdio.eprintln("terra_bot_win: ${backend_tag}/SW mismatch ${diff_rep.mismatched} > ${max_mismatch}")
+            return 1u8
+        }
+        0u8
+    } catch {
+        image.Error.Malformed => {
+            std.sys.Stdio.eprintln("terra_bot_win: PNG/diff failed (Malformed)")
+            1u8
+        }
+        image.Error.Unsupported => {
+            std.sys.Stdio.eprintln("terra_bot_win: PNG/diff failed (Unsupported)")
+            1u8
+        }
+        image.Error.PixelLimit { .. } => {
+            std.sys.Stdio.eprintln("terra_bot_win: PNG/diff failed (PixelLimit)")
+            1u8
+        }
+        e => {
+            std.sys.Stdio.eprintln("terra_bot_win: snapshot write failed: ${e}")
+            1u8
+        }
+    }
+}
+
+priv fn top_up_audio(target_q: u32) needs { jonlib_win.AudioControl } {
+    let cur_q = jonlib_win.AudioControl.queued_frames()
+    if cur_q < target_q {
+        let _ = jonlib_win.AudioControl.pump_audio((target_q - cur_q).to_u64())
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("TERRA_HEADLESS_PNG") is .Some(d3d_path) {
+        let .Some(max_mismatch) = parse_max_mismatch() else { return 1u8 }
+        let d3d_res = provide { jonlib_win.WinSys, jonlib_win.Offscreen(640u32, 480u32) } {
+            let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
+            let assets = terra_core.TerraAssets.create(w)
+            let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
+            let img = jonlib_win.OffscreenControl.snapshot_image()
+            assets.destroy()
+            (img, vc)
+        }
+        let sw_res = provide { jonlib.Headless.Software(640u32, 480u32) } {
+            let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
+            let assets = terra_core.TerraAssets.create(w)
+            let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
+            let img = jonlib.Headless.snapshot_image()
+            assets.destroy()
+            (img, vc)
+        }
+        return write_parity_pngs("d3d11", d3d_path, d3d_res.0, d3d_res.1, sw_res.0, sw_res.1, max_mismatch)
+    }
+
+    let .Some(smoke_frames) = parse_smoke_frames() else { return 1u8 }
+    let result = provide {
+        jonlib_win.WinSys,
+        jonlib_win.Window("Terra Bot — Jonlib M33", 960u32, 640u32),
+        jonlib_win.WasapiAudio(48000u32, false),
+    } {
+        jonlib.set_gamepad_deadzone(0.15f32)
+        let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
+        let pulse_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
+        let w = terra_core.TerraWorld.new(42u64)
+        let assets = terra_core.TerraAssets.create(w)
+        let frames: u64 = 0u64
+        let vis_last: u32 = 0u32
+
+        while !jonlib.window_should_close() {
+            jonlib_win.WindowControl.begin_drawing()
+            if jonlib.window_should_close() { break }
+            let (should_quit, sw, sh) = terra_core.step_terra_host_frame(mut w, step_sfx, pulse_sfx, smoke_frames, frames)
+            if should_quit { break }
+            top_up_audio(4608u32)
+            vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
+            jonlib_win.WindowControl.end_drawing()
+            frames = frames + 1u64
+            if smoke_frames > 0u64 && frames >= smoke_frames { break }
+        }
+        let live = jonlib_win.AudioControl.is_audio_live()
+        let sw_f = jonlib.screen_width()
+        let sh_f = jonlib.screen_height()
+        assets.destroy()
+        let _ = jonlib.unload_sound(step_sfx)
+        let _ = jonlib.unload_sound(pulse_sfx)
+        (sw_f, sh_f, frames, live, vis_last, w.step_count)
+    }
+    if smoke_frames > 0u64 {
+        try {
+            std.sys.Stdio.write_out(
+                "terra_bot_win live smoke: ${result.0}x${result.1} frames=${result.2} steps=${result.5} vis=${result.4} audio_live=${result.3}\n",
+            )?
+        } catch {
+            std.sys.IoError { .. } => return 1u8,
+        }
+    }
+    0u8
+}

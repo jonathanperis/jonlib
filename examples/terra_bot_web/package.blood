@@ -1,0 +1,16 @@
+Package {
+    name: "terra_bot_web"
+    version: "0.1.0"
+    entry: "terra_bot_web.root"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "jonlib" },
+        Dep { name: "jonlib_web" },
+        Dep { name: "terra_core" },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "materials", source: .Blood },
+    ]
+    ffi: Ffi { symbols: ["terra_web_*"] }
+}

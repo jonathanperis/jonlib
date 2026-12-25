@@ -1164,13 +1164,216 @@ export async function mountNebulaWeb({
   };
 }
 
+function allocTerraScratch(e) {
+  const allocated = [];
+  const must = (bytes) => {
+    const p = e.blood_alloc(bytes, 16) >>> 0;
+    if (!p) {
+      for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+      throw new Error(`blood_alloc(${bytes}) failed`);
+    }
+    allocated.push({ p, bytes });
+    return { p, bytes };
+  };
+  try {
+    const stateBytes = e.terra_web_state_bytes() >>> 0;
+    const state = must(stateBytes);
+    const input = must(NEB_INPUT_BYTES);
+    const m15 = allocM15Scratch(e);
+    return { state, input, ...m15 };
+  } catch (err) {
+    for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
+    throw err;
+  }
+}
+
+function callTerraFrame(e, s, dt, width, height) {
+  return e.terra_web_frame(
+    s.state.p, s.input.p, dt, width >>> 0, height >>> 0,
+    s.v3.p, M15_MAX_V3, s.i3.p, M15_MAX_I3, s.d3.p, M15_MAX_D3, s.u3.p, M15_MAX_U3,
+    s.v2.p, M15_MAX_V2, s.i2.p, M15_MAX_I2, s.d2.p, M15_MAX_D2,
+    s.td.p, M15_MAX_TD, s.tp.p, M15_MAX_TP, s.hdr.p,
+    s.sd3.p, M15_MAX_SD3, s.d3x.p, M15_MAX_D3X, s.inst.p, M15_MAX_INST,
+    s.d2x.p, M15_MAX_D2X, s.rtd.p, M15_MAX_RTD, s.pfx.p, M15_MAX_PFX,
+    s.env.p, s.sky.p, s.ehdr.p,
+  ) >>> 0;
+}
+
+export async function mountTerraWeb({
+  wasmUrl,
+  canvas,
+  width = 640,
+  height = 480,
+  preferredBackend = "auto",
+  onFrame = null,
+}) {
+  const res = await fetch(wasmUrl);
+  const bytes = await res.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const e = instance.exports;
+  if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+
+  canvas.width = width;
+  canvas.height = height;
+  const s = allocTerraScratch(e);
+  e.terra_web_init(42, s.state.p);
+
+  let backend = null;
+  try {
+    if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+      backend = await createM15WebGpuBackend(canvas, width, height);
+      if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for terra_bot_web");
+    }
+    if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
+      backend = createM15WebGl2Backend(canvas, width, height);
+      if (!backend && preferredBackend === "webgl2") throw new Error("WebGL2 requested but unavailable for terra_bot_web");
+    }
+    if (!backend) throw new Error("neither WebGPU nor WebGL2 available for terra_bot_web");
+  } catch (err) {
+    freeNebulaScratch(e, s);
+    throw err;
+  }
+
+  let keyMask = 0;
+  let pressedMask = 0;
+  const keyBit = (code) => {
+    switch (code) {
+      case "KeyA": case "ArrowLeft": return 1;
+      case "KeyD": case "ArrowRight": return 2;
+      case "KeyW": case "ArrowUp": return 4;
+      case "KeyS": case "ArrowDown": return 8;
+      case "KeyQ": return 16;
+      case "KeyE": return 32;
+      case "KeyC": return 64;
+      case "KeyH": return 128;
+      case "KeyR": return 256;
+      default: return 0;
+    }
+  };
+  const onKeyDown = (ev) => {
+    const b = keyBit(ev.code);
+    if (b) {
+      if ((keyMask & b) === 0) pressedMask |= b;
+      keyMask |= b;
+      if (ev.code.startsWith("Arrow") || ev.code === "Space") ev.preventDefault();
+    }
+  };
+  const onKeyUp = (ev) => {
+    const b = keyBit(ev.code);
+    if (b) keyMask &= ~b;
+  };
+  const onBlur = () => {
+    keyMask = 0;
+    pressedMask = 0;
+  };
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", onBlur);
+
+  let lastTs = performance.now();
+  let rafId = 0;
+  let audioCtx = null;
+  let getInputViews = null;
+  let disposed = false;
+
+  function stepFrame(ts) {
+    if (disposed) return;
+    const dt = Math.min(Math.max((ts - lastTs) / 1000, 0.004), 0.05);
+    lastTs = ts;
+    let gpX = 0, gpY = 0, gpBtns = 0;
+    if (typeof navigator.getGamepads === "function") {
+      const pads = navigator.getGamepads();
+      const pad = pads ? Array.from(pads).find((p) => p && p.connected !== false) : null;
+      if (pad) {
+        gpX = Math.abs(pad.axes[0] || 0) > 0.15 ? pad.axes[0] : 0;
+        gpY = Math.abs(pad.axes[1] || 0) > 0.15 ? pad.axes[1] : 0;
+        if (pad.buttons[0] && pad.buttons[0].pressed) gpBtns |= 1;
+      }
+    }
+    if (!getInputViews) getInputViews = makeMemViews(e.memory);
+    const mv = getInputViews();
+    const io = s.input.p >>> 2;
+    mv.u32[io + 0] = keyMask;
+    mv.u32[io + 1] = pressedMask;
+    mv.f32[io + 2] = 0; mv.f32[io + 3] = 0;
+    mv.u32[io + 4] = 0;
+    mv.f32[io + 5] = gpX; mv.f32[io + 6] = gpY;
+    mv.u32[io + 7] = gpBtns;
+    pressedMask = 0;
+
+    if (callTerraFrame(e, s, dt, width, height)) {
+      const out = backend.renderPrepared(e, s);
+      if (out && onFrame) onFrame(out.d);
+    }
+    if (disposed) return;
+    rafId = requestAnimationFrame(stepFrame);
+  }
+
+  function mixTerraInterleaved(frames = 4096, sampleRate = 48000) {
+    if (disposed) return null;
+    const floats = frames * 2;
+    const pcmBytes = floats * 4;
+    const ptr = e.blood_alloc(pcmBytes, 16) >>> 0;
+    if (!ptr) return null;
+    try {
+      e.terra_web_mix_audio(s.state.p, sampleRate, ptr, floats);
+      return new Float32Array(new Float32Array(e.memory.buffer, ptr, floats));
+    } finally {
+      e.blood_free(ptr, pcmBytes);
+    }
+  }
+
+  function playTerraSlice(frames = 24000, sampleRate = 48000) {
+    if (disposed) return;
+    if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
+    const pcm = mixTerraInterleaved(frames, sampleRate);
+    if (!pcm) return;
+    const buf = audioCtx.createBuffer(2, frames, sampleRate);
+    const l = buf.getChannelData(0), r = buf.getChannelData(1);
+    for (let i = 0; i < frames; i++) { l[i] = pcm[i * 2]; r[i] = pcm[i * 2 + 1]; }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audioCtx.destination);
+    src.start();
+  }
+
+  const audioStreamer = createAudioStreamer(
+    (sr) => {
+      if (!audioCtx) audioCtx = new AudioContext({ sampleRate: sr });
+      return audioCtx;
+    },
+    (frames, sr) => mixTerraInterleaved(frames, sr),
+    (sr) => playTerraSlice(24000, sr),
+  );
+
+  stepFrame(lastTs);
+  return {
+    backend: backend.name,
+    playMusicSlice: playTerraSlice,
+    startAudioStream: (sr = 48000) => audioStreamer.start(sr),
+    stopAudioStream: () => audioStreamer.stop(),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      audioStreamer.stop(true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      backend.dispose();
+      freeNebulaScratch(e, s);
+      if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
+    },
+  };
+}
+
 // =====================================================================
 // M15 Full Modern GPU Parity (PCF Shadows, IBL, Skybox, Instancing,
 // Offscreen GPU RenderTexture2D, Blend/Scissor, and 7 GPU PostFX Presets)
 // =====================================================================
 
-const M15_MAX_V3 = 8192;
-const M15_MAX_I3 = 24576;
+const M15_MAX_V3 = 16384;
+const M15_MAX_I3 = 49152;
 const M15_MAX_D3 = 64;
 const M15_MAX_U3 = 64;
 const M15_U3_STRIDE = 512;

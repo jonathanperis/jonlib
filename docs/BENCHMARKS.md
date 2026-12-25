@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M32B**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated through **M33**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -55,8 +55,9 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **198,581 B** *(M32B: `+2,332 B` for dense `draw_seq`/`rt_pass_seq` compaction, nested RT re-stamping, and `retire_rt_slot` safety)* | **0** | Strict backend: WebGPU `235`, WebGL2 `256`, Canvas2D `213`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **176,682 B** *(M32B: `+2,331 B`; `-75.4%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `543`, WebGL2 `521`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **198,581 B** *(M32B: `+2,332 B` for dense `draw_seq`/`rt_pass_seq` compaction, nested RT re-stamping, and `retire_rt_slot` safety)* | **0** | Strict backend (M33): WebGPU `235`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **176,682 B** *(M32B: `+2,331 B`; `-75.4%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M33): WebGPU `524`, WebGL2 `518`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `terra_bot_web-optz.wasm` | **248,831 B** *(M33: `st=464 B`, `6149v3/24084i3/2sd3/7d3x/1d2x/2tex`, `audio_peak=0.145`, `stable30=ok` after frame-1 warmup at `3,866,624 B`)* | **0** | Strict backend (M33): WebGPU `336`, WebGL2 `335` (`KeyW`/`KeyC`/`KeyH` -> `cam=1`, `dsp=0`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
@@ -124,8 +125,10 @@ BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
   blood build jonlib_web.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/jonlib_web-optz.wasm
 BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
   blood build nebula_drift_web.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/nebula_drift_web-optz.wasm
-node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm
-node pkg/jonlib_web/web/verify_browser.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm /tmp
+BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
+  blood build terra_bot_web.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/terra_bot_web-optz.wasm
+node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm --terra /tmp/terra_bot_web-optz.wasm
+node pkg/jonlib_web/web/verify_browser.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm --terra /tmp/terra_bot_web-optz.wasm /tmp
 
 blood profile jonlib.Bvh3D.raycast --prove
 blood profile jonlib.ParticleEmitter2D.update --prove

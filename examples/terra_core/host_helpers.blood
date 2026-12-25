@@ -1,0 +1,90 @@
+namespace terra_core
+
+pub fn parse_u64_ascii(s: str) -> Option<u64> {
+    let bytes: [u8] = s
+    if bytes.len() == 0u64 { return .None }
+    let acc: u64 = 0u64
+    let max_u64: u64 = 0xFFFFFFFFFFFFFFFFu64
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 48u8 || b > 57u8 { return .None }
+        let d = (b - 48u8).to_u64()
+        if acc > (max_u64 - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc)
+}
+
+pub fn make_demo_world(seed: u64, screen_w: u32, screen_h: u32) -> TerraWorld {
+    let w = TerraWorld.new(seed)
+    for i in 0..56u64 {
+        let _ = w.step_fixed(0.28f32, -0.76f32, 0.24f32, 1.0f32 / 60.0f32)
+        if (i % 2u64) == 0u64 {
+            w.push_hud_trail_for_screen(screen_w, screen_h, 2.0f32 / 60.0f32)
+        }
+    }
+    w
+}
+
+pub fn step_terra_host_frame(
+    mut w: TerraWorld,
+    step_sfx: jonlib.SoundId,
+    pulse_sfx: jonlib.SoundId,
+    smoke_frames: u64,
+    frames: u64,
+) -> (bool, u32, u32) needs { jonlib.Draw, jonlib.Input, jonlib.Time, jonlib.Audio } {
+    let dt = jonlib.get_frame_time()
+    let step_dt = if std.f32.is_finite(dt) && dt > 0.0f32 {
+        std.f32.clamp(dt, 0.0f32, 0.25f32)
+    } else {
+        1.0f32 / 60.0f32
+    }
+    let mx: f32 = 0.0f32
+    let mz: f32 = 0.0f32
+    let turn: f32 = 0.0f32
+    if smoke_frames > 0u64 {
+        mz = -0.8f32
+        turn = if (frames % 20u64) < 10u64 { 0.35f32 } else { -0.35f32 }
+        if frames == 10u64 { w.cycle_camera() }
+    } else {
+        if jonlib.is_key_pressed(.Escape) { return (true, 0u32, 0u32) }
+        if jonlib.is_key_pressed(.R) { w = TerraWorld.new(42u64 + frames) }
+        if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { mx = mx - 1.0f32 }
+        if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { mx = mx + 1.0f32 }
+        if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { mz = mz - 1.0f32 }
+        if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { mz = mz + 1.0f32 }
+        if jonlib.is_key_down(.Q) { turn = turn + 1.0f32 }
+        if jonlib.is_key_down(.E) { turn = turn - 1.0f32 }
+        if jonlib.is_key_pressed(.C) { w.cycle_camera() }
+        if jonlib.is_key_pressed(.H) { w.toggle_shadows() }
+        if jonlib.is_gamepad_available(0u32) {
+            mx = mx + jonlib.get_gamepad_axis_movement(0u32, .LeftX)
+            mz = mz + jonlib.get_gamepad_axis_movement(0u32, .LeftY)
+            turn = turn - jonlib.get_gamepad_axis_movement(0u32, .RightX)
+            if jonlib.is_gamepad_button_pressed(0u32, .FaceUp) { w.cycle_camera() }
+            if jonlib.is_gamepad_button_pressed(0u32, .FaceRight) { w.toggle_shadows() }
+        }
+    }
+    let (steps, ev) = w.advance(mx, mz, turn, step_dt)
+    let sw = jonlib.screen_width()
+    let sh = jonlib.screen_height()
+    if steps > 0u32 && sw >= 16u32 && sh >= 16u32 {
+        w.push_hud_trail_for_screen(sw, sh, steps.to_f32() * w.loop_state.fixed_dt)
+    }
+    let cam = w.active_camera()
+    let fwd = cam.target.sub(cam.position).normalize_or_zero()
+    jonlib.set_listener_3d(jonlib.AudioListener3D {
+        position: cam.position,
+        forward: fwd,
+        up: math.Vec3.Y,
+        velocity: math.Vec3.ZERO,
+        speed_of_sound: 343.0f32,
+    })
+    if ev.footstep_planted {
+        let _ = jonlib.play_sound_3d(step_sfx, jonlib.AudioSource3D.at(ev.footstep_pos), 0.35f32, false)
+    }
+    if ev.beacon_pulse {
+        let _ = jonlib.play_sound_3d(pulse_sfx, jonlib.AudioSource3D.at(ev.beacon_pos), 0.25f32, false)
+    }
+    (false, sw, sh)
+}

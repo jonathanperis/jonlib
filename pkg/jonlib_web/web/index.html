@@ -20,10 +20,10 @@
     </div>
   </main>
   <script type="module">
-    import { mountJonlibWeb, mountNebulaWeb, mountM15Web } from "./bridge.mjs";
+    import { mountJonlibWeb, mountNebulaWeb, mountTerraWeb, mountM15Web } from "./bridge.mjs";
     const params = new URLSearchParams(location.search);
     const mode = params.get("mode") || "demo";
-    const wasmUrl = params.get("wasm") || (mode === "nebula" ? "./nebula_drift_web.wasm" : "./jonlib_web.wasm");
+    const wasmUrl = params.get("wasm") || (mode === "nebula" ? "./nebula_drift_web.wasm" : mode === "terra" ? "./terra_bot_web.wasm" : "./jonlib_web.wasm");
     const preferredBackend = params.get("backend") || "auto";
     const status = document.getElementById("status");
     const state = { ready: false, mode, backend: null, preferredBackend, frames: 0, camMode: 0, dspPreset: 0, score: 0, error: null };
@@ -43,6 +43,20 @@
               state.score = hdr.score;
             },
           })
+        : mode === "terra"
+          ? await mountTerraWeb({
+              wasmUrl,
+              canvas: document.getElementById("screen"),
+              width: 640,
+              height: 480,
+              preferredBackend,
+              onFrame(hdr) {
+                state.frames += 1;
+                state.camMode = hdr.camMode;
+                state.dspPreset = hdr.dspPreset;
+                state.score = hdr.score;
+              },
+            })
         : mode === "m15"
           ? await mountM15Web({
               wasmUrl,
@@ -70,6 +84,8 @@
       }
       status.textContent = mode === "nebula"
         ? `Nebula Drift (${mount.backend}) — WASD/Arrows steer, Space boost, C camera, F DSP`
+        : mode === "terra"
+          ? `Terra Bot (${mount.backend}) — WASD move, Q/E turn, C camera, H shadows, R reset`
         : mode === "m15"
           ? `M15 Modern GPU (${mount.backend}) — PCF shadows, IBL, instancing, RT + Bloom, blend/scissor`
           : `Backend: ${mount.backend} (0-import Wasm32)`;

@@ -3,7 +3,7 @@
 Four-axis read-only audit covering `examples/terra_core/`, `examples/terra_bot/`, M30B native/web/benchmark/CI changes, and workspace docs/boundaries.
 
 **Summary:** `46` raw findings across 4 axes (**`0` P0**, **`19` P1**, **`27` P2**; `Q01`≡`N01`, `R13`≡`S04`≡`Q02` overlapping).
-**Remediation Status:** **`45/46` resolved** across **M32A** (`d30e50d`) and **M32B** (`Q05` cross-OS live desktop host + `terra_bot_web` queued for **M33**).
+**Remediation Status:** **`46/46` resolved** across **M32A** (`d30e50d`), **M32B** (`e33cca1`), and **M33** (`Q05` resolved via dedicated `examples/terra_bot_linux/` + `examples/terra_bot_win/` entry packages and `examples/terra_bot_web/`).
 
 ---
 
@@ -66,14 +66,14 @@ Four-axis read-only audit covering `examples/terra_core/`, `examples/terra_bot/`
 | `Q02` | P1 | `terra_core/sim_tests.blood` | Property test skips `NaN`/`±Inf`/extreme inputs, trails/dust/graph/`bend_normal`/`scan_hit.t`, `advance()`, and `push_hud_trail_for_screen` | Resolved (M32A) |
 | `Q03` | P1 | `terra_core/sim_tests.blood` | Weak M31 assertions (1-step zero-alloc wrapper, hardcoded audio event, unchecked camera/shadow image deltas, incomplete `state_hash`) | Resolved (M32A) |
 | `Q04` | P1 | `jonlib_web_tests.blood` / `verify.mjs` | M30B test doesn't sample `rt_p` in `rt_c`, re-allocate retired slot, or verify `passOrder` in `verify.mjs` / `verify_browser.mjs` | Resolved (M32B) |
-| `Q05` | P1 | `.github/workflows/ci.yml` / `terra_bot` | Linux/Windows CI don't build native game binaries; `terra_bot`/`nebula_drift` `main.blood` are macOS-only | Queued (M33) |
+| `Q05` | P1 | `.github/workflows/ci.yml` / `terra_bot` | Linux/Windows CI don't build native game binaries; `terra_bot`/`nebula_drift` `main.blood` are macOS-only | Resolved (M33) |
 | `Q06` | P2 | `jonlib_mac_tests.blood` | M29 test leaves `t3` `fade_alpha = false`, weak cull/coverage checks, discarded `solve_fabrik_3d` / `push` results | Resolved (M32A) |
 | `Q07` | P2 | `terra_bot_tests.blood` | Only tests `Follow` + shadows-on; add `Overview` + shadows-off parity check | Resolved (M32A) |
 | `Q08` | P2 | `README.md` | 6 stale benchmark figures contradicting `docs/BENCHMARKS.md` Section 2 | Resolved (M32B) |
 | `Q09` | P2 | `docs/BENCHMARKS.md` | Section 2 lines 46–48 carry M27 proof counts (`25/117/20`) contradicting Section 4 (`27/122/22`) | Resolved (M32B) |
 | `Q10` | P2 | `docs/BENCHMARKS.md` | Stale M22/M24B Wasm32 notes/timing mixed into M30B header | Resolved (M32B) |
 | `Q11` | P2 | `README.md` / `ADVERSARIAL-REVIEW-M29.md` | Scope phrasing for `terra_bot`/`nebula_drift` desktop windows; note `W03`/`W11` follow-ups resolved in M32 | Resolved (M32B) |
-| `Q12` | P2 | `.github/workflows/ci.yml` | Explicit `set -euo pipefail` on bash test steps; check pure `terra_core` on `wasm32-unknown-unknown` | Resolved (M32B; Wasm32 `terra_bot_web` in M33) |
+| `Q12` | P2 | `.github/workflows/ci.yml` | Explicit `set -euo pipefail` on bash test steps; check pure `terra_core` on `wasm32-unknown-unknown` | Resolved (M32B; `terra_bot_web` Wasm32 in M33) |
 
 ---
 

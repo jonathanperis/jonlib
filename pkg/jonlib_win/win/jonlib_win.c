@@ -19,6 +19,7 @@
 #include <mmdeviceapi.h>
 #include <objbase.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <xinput.h>

@@ -8,15 +8,17 @@ import { spawn } from "node:child_process";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
-  console.error("usage: node verify_browser.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>] [out-dir]");
+  console.error("usage: node verify_browser.mjs <jonlib_web.wasm> [--nebula <nebula_drift_web.wasm>] [--terra <terra_bot_web.wasm>] [out-dir]");
   process.exit(2);
 }
 
 const wasmPath = path.resolve(args[0]);
 let nebulaPath = null;
+let terraPath = null;
 let outDir = "/tmp";
 for (let i = 1; i < args.length; i++) {
   if (args[i] === "--nebula" && args[i + 1]) nebulaPath = path.resolve(args[++i]);
+  else if (args[i] === "--terra" && args[i + 1]) terraPath = path.resolve(args[++i]);
   else outDir = path.resolve(args[i]);
 }
 
@@ -41,6 +43,7 @@ const server = http.createServer((req, res) => {
   let filePath = null;
   if (urlPath === "/jonlib_web.wasm") filePath = wasmPath;
   else if (urlPath === "/nebula_drift_web.wasm" && nebulaPath) filePath = nebulaPath;
+  else if (urlPath === "/terra_bot_web.wasm" && terraPath) filePath = terraPath;
   else filePath = path.join(webDir, urlPath === "/" ? "index.html" : urlPath.slice(1));
   if (!filePath || !fs.existsSync(filePath)) { res.writeHead(404); res.end("not found"); return; }
   res.writeHead(200, { "content-type": mime[path.extname(filePath)] || "application/octet-stream" });
@@ -176,7 +179,8 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
   if (sendKeys) {
     const beforeCam = st.camMode;
     const beforeDsp = st.dspPreset;
-    for (const code of ["KeyD", "KeyC", "KeyF"]) {
+    const keys = Array.isArray(sendKeys) ? sendKeys : ["KeyD", "KeyC", "KeyF"];
+    for (const code of keys) {
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", code, key: code.slice(3).toLowerCase(), windowsVirtualKeyCode: code.charCodeAt(3) });
       await new Promise((r) => setTimeout(r, 80));
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", code, key: code.slice(3).toLowerCase(), windowsVirtualKeyCode: code.charCodeAt(3) });
@@ -321,6 +325,10 @@ try {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);
     await runAudioWorkletCase();
+  }
+  if (terraPath) {
+    await runCase("terra-webgpu", "mode=terra&backend=webgpu", "terra-web-webgpu.png", ["KeyW", "KeyC", "KeyH"], 40);
+    await runCase("terra-webgl2", "mode=terra&backend=webgl2", "terra-web-webgl2.png", ["KeyW", "KeyC", "KeyH"], 40);
   }
 } finally {
   chrome.kill("SIGKILL");

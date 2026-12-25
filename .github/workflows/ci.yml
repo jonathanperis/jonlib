@@ -114,6 +114,7 @@ jobs:
           trap - EXIT
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
+          blood build terra_bot_linux.main --dev && rm -f ./terra_bot_linux
 
       - name: Build and verify Wasm32 release ThinLTO
         run: |
@@ -130,8 +131,12 @@ jobs:
             blood build nebula_drift_web.root \
               --target wasm32-unknown-unknown --emit cdylib --release --opt z \
               -o /tmp/nebula_drift_web-optz.wasm
-          node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm
-          rm -f /tmp/jonlib_web-optz.wasm /tmp/nebula_drift_web-optz.wasm
+          BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
+            blood build terra_bot_web.root \
+              --target wasm32-unknown-unknown --emit cdylib --release --opt z \
+              -o /tmp/terra_bot_web-optz.wasm
+          node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm --terra /tmp/terra_bot_web-optz.wasm
+          rm -f /tmp/jonlib_web-optz.wasm /tmp/nebula_drift_web-optz.wasm /tmp/terra_bot_web-optz.wasm
 
   macos:
     runs-on: macos-15
@@ -210,6 +215,7 @@ jobs:
           blood build showcase.main --dev
           blood build nebula_drift.main --dev
           blood build terra_bot.main --dev
+          rm -f ./terra_bot ./hello_mac ./star_runner ./showcase ./nebula_drift
 
       - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib
         run: |
@@ -271,6 +277,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "blood run hello_frame.main failed ($LASTEXITCODE)" }
           blood test --seeds 0:64 -k property:
           if ($LASTEXITCODE -ne 0) { throw "blood test properties failed ($LASTEXITCODE)" }
+          blood build terra_bot_win.main --dev
+          if ($LASTEXITCODE -ne 0) { throw "blood build terra_bot_win.main failed ($LASTEXITCODE)" }
+          Remove-Item -Force -ErrorAction SilentlyContinue terra_bot_win.exe, terra_bot_win
           $kernels = @(
             'jonlib.Bvh3D.raycast',
             'jonlib.ParticleEmitter2D.update',
