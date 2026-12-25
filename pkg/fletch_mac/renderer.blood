@@ -761,6 +761,7 @@ pub fn MacContext.draw_mesh_gpu_instanced(
     texture: fletch.TextureId,
 ) needs { MacSys } {
     if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || id.gen == 0u32 || instances.len() == 0u64 { return }
+    if MacSys.mesh_valid(ctx.handle, id.id, id.gen) == 0 { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },

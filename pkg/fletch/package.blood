@@ -1,7 +1,8 @@
 Package {
     name: "fletch"
-    version: "0.1.0-alpha.3"
+    version: "0.1.0-alpha.4"
     caps: []
+    test_caps: []
     deps: [
         Dep { name: "math", source: .Blood },
         Dep { name: "color", source: .Blood },

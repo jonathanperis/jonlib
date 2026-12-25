@@ -556,7 +556,7 @@ pub struct SoftwareRenderer {
     pub batch: Batcher
     pub batch3d: Batcher3D
     pub textures: TextureSlotMap
-    pub gpu_meshes: GpuMeshSlotMap
+    gpu_meshes: GpuMeshSlotMap
     pub render_targets: RenderTextureSlotMap
     pub target_stack: Vec<RenderTextureId>
     pub shaders: ShaderSlotMap
@@ -803,16 +803,7 @@ pub fn SoftwareRenderer.draw_mesh_gpu(
     texture: TextureId,
     tint: Rgba,
 ) {
-    if !r.gpu_meshes.is_valid(id) { return }
-    let idx = id.id.to_u64()
-    let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
-    match prev {
-        .Some(m) => {
-            r.batch3d.push_mesh(m, transform, texture, tint)
-            r.gpu_meshes.slots[idx].mesh = .Some(move m)
-        }
-        .None => {}
-    }
+    r.gpu_meshes.push_to_batch(id, mut r.batch3d, transform, texture, tint)
 }
 
 pub fn SoftwareRenderer.draw_mesh_gpu_instanced(
@@ -821,16 +812,19 @@ pub fn SoftwareRenderer.draw_mesh_gpu_instanced(
     instances: [Instance3D],
     texture: TextureId,
 ) {
-    if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) { return }
-    let idx = id.id.to_u64()
-    let prev = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
-    match prev {
-        .Some(m) => {
-            r.draw_mesh_instanced_3d(m, instances, texture)
-            r.gpu_meshes.slots[idx].mesh = .Some(move m)
+    if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) || id.index_count == 0u32 { return }
+    r.flush_3d()
+    let saved_mat = r.batch3d.material
+    for i in 0..instances.len() {
+        let m = instances[i].to_mat4()
+        let t = instances[i].to_tint()
+        r.gpu_meshes.push_to_batch(id, mut r.batch3d, m, texture, t)
+        if r.batch3d.vertex_count() > 16384u64 {
+            r.flush_3d()
         }
-        .None => {}
     }
+    r.batch3d.set_material(saved_mat)
+    r.flush_3d()
 }
 
 pub fn SoftwareRenderer.push_triangle_3d(

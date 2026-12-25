@@ -452,6 +452,16 @@ test "M54 retained GpuMeshId parity vs Headless.Software on iOS Metal encoder" {
         assert !fletch_ios.Offscreen.last_frame_failed()
         assert fletch.unload_mesh_gpu(g_cube)
         assert !fletch.is_mesh_gpu_valid(g_cube)
+        // Stale unloaded GpuMeshId draw must be a safe no-op without poisoning frame_failed.
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.RED)
+        fletch.draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        let stale_snap = fletch_ios.Offscreen.snapshot_image()
+        assert !fletch_ios.Offscreen.last_frame_failed()
+        let sp = fletch.image_get_pixel(stale_snap, 64u32, 60u32)
+        assert sp.r > 40u8 || sp.g > 40u8 || sp.b > 40u8
         assert fletch.unload_mesh_gpu(g_floor)
         snap
     }

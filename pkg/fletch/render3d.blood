@@ -1139,7 +1139,7 @@ pub fn Batcher3D.push_mesh(
     let i_len = mesh.indices.len()
     if v_len == 0u64 || i_len < 3u64 || i_len % 3u64 != 0u64 { return }
     let base_u64 = b.vertices.len()
-    if base_u64 + v_len > 0xFFFFFFFFu64 { return }
+    if base_u64 + v_len > 0xFFFFFFFFu64 || b.indices.len() + i_len > 0xFFFFFFFFu64 { return }
     for k in 0..i_len {
         if mesh.indices[k].to_u64() >= v_len { return }
     }
@@ -1566,17 +1566,17 @@ pub fn Mesh3D.is_valid_gpu_mesh(mesh: view Mesh3D) -> bool {
     validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len())
 }
 
-pub struct GpuMeshSlot {
-    pub gen: u32
-    pub alive: bool
-    pub mesh: Option<Mesh3D>
+priv struct GpuMeshSlot {
+    gen: u32
+    alive: bool
+    mesh: Option<Mesh3D>
 }
 
 /// Generational slotmap retaining CPU-owned `Mesh3D` copies for `Headless.Software` and `fletch_web`.
 pub struct GpuMeshSlotMap {
-    pub slots: Vec<GpuMeshSlot>
-    pub free_list: Vec<u32>
-    pub live_count: u64
+    slots: Vec<GpuMeshSlot>
+    free_list: Vec<u32>
+    live_count: u64
 }
 
 pub fn GpuMeshSlotMap.new() -> GpuMeshSlotMap {
@@ -1615,7 +1615,7 @@ pub fn GpuMeshSlotMap.insert(mut map: GpuMeshSlotMap, mesh: Mesh3D) -> GpuMeshId
         s
     }
     let idx = slot_idx.to_u64()
-    if idx >= map.slots.len() { return GpuMeshId.NONE }
+    if idx >= map.slots.len() || map.slots[idx].alive { return GpuMeshId.NONE }
     let gen = if map.slots[idx].gen == 0u32 { 1u32 } else { map.slots[idx].gen }
     map.slots[idx].gen = gen
     map.slots[idx].alive = true
@@ -1652,6 +1652,72 @@ pub fn GpuMeshSlotMap.remove(mut map: GpuMeshSlotMap, id: GpuMeshId) -> bool {
 
 pub fn GpuMeshSlotMap.live_count(map: view GpuMeshSlotMap) -> u64 {
     map.live_count
+}
+
+pub fn GpuMeshSlotMap.slot_count(map: GpuMeshSlotMap) -> u64 {
+    map.slots.len()
+}
+
+pub fn GpuMeshSlotMap.slot_is_alive(map: GpuMeshSlotMap, idx: u64) -> bool {
+    idx < map.slots.len() && map.slots[idx].alive
+}
+
+pub fn GpuMeshSlotMap.slot_gen(map: GpuMeshSlotMap, idx: u64) -> u32 {
+    if idx < map.slots.len() { map.slots[idx].gen } else { 0u32 }
+}
+
+pub fn GpuMeshSlotMap.slot_counts(map: GpuMeshSlotMap, idx: u64) -> (u64, u64) {
+    if idx >= map.slots.len() || !map.slots[idx].alive { return (0u64, 0u64) }
+    match map.slots[idx].mesh {
+        .Some(ref_m) => (ref_m.vertices.len(), ref_m.indices.len()),
+        .None => (0u64, 0u64),
+    }
+}
+
+pub fn GpuMeshSlotMap.slot_vertex(map: GpuMeshSlotMap, idx: u64, vi: u64) -> Vertex3D {
+    if idx < map.slots.len() && map.slots[idx].alive {
+        match map.slots[idx].mesh {
+            .Some(ref_m) => {
+                if vi < ref_m.vertices.len() {
+                    return ref_m.vertices[vi]
+                }
+            }
+            .None => {}
+        }
+    }
+    Vertex3D.new(math.Vec3.ZERO, math.Vec3.ZERO, math.Vec2.ZERO, BLANK)
+}
+
+pub fn GpuMeshSlotMap.slot_index(map: GpuMeshSlotMap, idx: u64, ki: u64) -> u32 {
+    if idx < map.slots.len() && map.slots[idx].alive {
+        match map.slots[idx].mesh {
+            .Some(ref_m) => {
+                if ki < ref_m.indices.len() {
+                    return ref_m.indices[ki]
+                }
+            }
+            .None => {}
+        }
+    }
+    0u32
+}
+
+pub fn GpuMeshSlotMap.push_to_batch(
+    map: GpuMeshSlotMap,
+    id: GpuMeshId,
+    mut b: Batcher3D,
+    transform: math.Mat4,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    if !map.is_valid(id) { return }
+    let idx = id.id.to_u64()
+    match map.slots[idx].mesh {
+        .Some(ref_m) => {
+            b.push_mesh(ref_m, transform, texture, tint)
+        }
+        .None => {}
+    }
 }
 
 /// Immediate-mode 3D drawing contract implemented by `Headless.Software` and GPU backends.

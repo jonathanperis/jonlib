@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M44A–M51** — #36 `world_synergy_3d_64x100`, Wasm32 re-check, Chrome 159 CDP, and **`52/52`** proofs re-verified at **M51**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2 & 5 at **M44A–M55** — #36 `world_synergy_3d_64x100`, unbiased `FLETCH_BENCH_GPUMESH=1`, Wasm32 re-check, Chrome 159 CDP `12/12`, and **`53/53`** proofs re-verified at **M55**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -65,15 +65,20 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `CollisionWorld3D` (`trace_ray`/`trace_hull`/mover) | 256 rotated static + 32 dynamic colliders (`2,000` distinct multi-angle rays BVH vs brute + `500` distinct capsule `trace_hull` + `200` `move_and_slide_capsule`, warmed, parity asserted) | **1.971 ms** | **11.10× speedup** vs. brute `21.879 ms` (`655/655` exact hit parity; `hull500=3.043 ms (372/500)` — **`58.08×` faster** than M47 `176.747 ms` via exact `f64` GJK-Raycast, `mover200=1.519 ms` = `7.60 µs`/step, `sink=4,013`; `collision3d_bvh_ray_candidates` `16/0`, `collision3d_bvh_aabb_candidates` `16/0`, `collision3d_sap_pair_candidates` `9/0` proved) |
 | `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` distinct multi-angle rays hitting `TileGrid2D` BVH vs brute + `500` distinct `trace_hull` + `500` `move_and_slide`, warmed, parity asserted) | **1.201 ms** | **28.02× speedup** vs. brute `33.653 ms` (`902/902` exact hit parity; `hull500=0.615 ms (482/500)`, `mover500=0.711 ms` = `1.42 µs`/step, `sink=6,377`; `collision2d_bvh_ray_candidates` `16/0`, `collision2d_bvh_aabb_candidates` `16/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
 | `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/close wood & ice pillars/ramp/adjacent ridged heightfield/live trigger crossings) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` + `Cloth3D.step_in_world` + `spawn_decal_from_trace3d` × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms` / frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`; `world3d_count_body_contacts` `15/0` proved) |
-| `gpumesh_307k` (M54 Apple M1 Metal `--release`) | `100×` `2,560`-tri torus static color + `20×` shadow pass (`256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600`, 3-slot warmed, 30 frames) | **1.182 ms** | **`845 fps`** (`1.19×` faster vs `1.406 ms` streaming `draw_mesh_instanced_3d`, `ck=15187576802535352865`; `validate_gpu_mesh_indices` `3/0` proved) |
+
+### Retained 3D GPU Meshes (`FLETCH_BENCH_GPUMESH=1`, Apple M1 Metal `--release`)
+
+| Workload | Scene | `stream` (ms) | `retained` (ms) | FPS | Speedup / Note |
+|---|---|---:|---:|---:|---|
+| `gpumesh_307k` (M55 unbiased) | `100×` `2,560`-tri torus static color + `20×` shadow pass (`256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600`, both paths 3-slot warmed, 30 frames) | 1.367 ms | **1.176 ms** | **850** | **`1.16×` faster** (`stream_ck == ret_ck == 15187576802535352865`, `!last_frame_failed()`; `validate_gpu_mesh_indices` `3/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **198,672 B** *(M54: `+82 B` vs M53 from `GpuMeshId`, `0` imports)* | **0** | Strict backend (M54): WebGPU `242`, WebGL2 `256`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `505` |
-| `nebula_drift_web-optz.wasm` | **177,578 B** *(M54: `+160 B` vs M53, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M54): WebGPU `511`, WebGL2 `495`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **398,320 B** *(M54: `+98 B` vs M53, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M54): WebGPU `618` (`toggleDiff=107804 reset=ok`), WebGL2 `598` (`toggleDiff=106101 reset=ok`) |
+| `fletch_web-optz.wasm` | **235,278 B** *(M55: includes `fletch_web_build_gpumesh_frame` retained-mesh demo export, `0` imports)* | **0** | Strict backend (M55): WebGPU `242`, WebGL2 `256`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `505`, **Retained `GpuMeshId` WebGPU `82` / WebGL2 `82`** (`c0=2/28/42/2`, `c1=2/0/0/2`, `v3=0`) |
+| `nebula_drift_web-optz.wasm` | **179,388 B** *(M55: `-75.0%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M55): WebGPU `563`, WebGL2 `488`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **400,419 B** *(M55: `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M55): WebGPU `604` (`toggleDiff=111199 reset=ok`), WebGL2 `591` (`toggleDiff=106031 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
@@ -137,6 +142,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.collision2d_bvh_aabb_candidates` | **`100.0%` loop-proved** *(M49B)* | `16 proved, 0 checked` |
 | `fletch.collision2d_sap_pair_candidates` | **`100.0%` loop-proved** *(M49B)* | `9 proved, 0 checked` |
 | `fletch.world3d_count_body_contacts` | **`100.0%` loop-proved** *(M50)* | `15 proved, 0 checked` |
+| `fletch.validate_gpu_mesh_indices` | **`100.0%` loop-proved** *(M54)* | `3 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -162,9 +168,10 @@ FLETCH_BENCH_BUNNIES=50000 /tmp/showcase_rel
 FLETCH_BENCH_BUNNIES=100000 /tmp/showcase_rel
 FLETCH_BENCH_BUNNIES=250000 /tmp/showcase_rel
 FLETCH_BENCH_ENGINE=1 /tmp/showcase_rel
+FLETCH_BENCH_GPUMESH=1 /tmp/showcase_rel
 
 BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
-  blood build fletch_web.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/fletch_web-optz.wasm
+  blood build fletch_web_demo.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/fletch_web-optz.wasm
 BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
   blood build nebula_drift_web.root --target wasm32-unknown-unknown --emit cdylib --release --opt z -o /tmp/nebula_drift_web-optz.wasm
 BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
@@ -224,4 +231,5 @@ blood profile fletch.collision2d_bvh_ray_candidates --prove
 blood profile fletch.collision2d_bvh_aabb_candidates --prove
 blood profile fletch.collision2d_sap_pair_candidates --prove
 blood profile fletch.world3d_count_body_contacts --prove
+blood profile fletch.validate_gpu_mesh_indices --prove
 ```

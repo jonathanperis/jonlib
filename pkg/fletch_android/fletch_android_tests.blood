@@ -489,3 +489,69 @@ test "M20B Android Vulkan mip-after-update, 2D blend/scissor/wrap, sample_tex WG
     let cpx = fletch.image_get_pixel(clr_img, 32u32, 24u32)
     assert cpx.r == 42u8 && cpx.g == 128u8 && cpx.b == 210u8 && cpx.a == 255u8
 }
+
+@target(os: "linux")
+test "M55 retained GpuMeshId lifecycle, parity, and stale-handle safety on Android backend" {
+    let floor_m = fletch.gen_mesh_plane(16.0f32, 16.0f32, fletch.Rgba.rgb(210u8, 210u8, 210u8))
+    let cube_m = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.Rgba.rgb(225u8, 120u8, 75u8))
+    let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+    let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+    let sc = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+    let insts: Vec<fletch.Instance3D> = [
+        fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), fletch.SKYBLUE),
+        fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), fletch.GOLD),
+    ]
+    let sw = provide { fletch.Headless.Software(128u32, 96u32) } {
+        let g_floor = fletch.load_mesh_gpu(floor_m)
+        let g_cube = fletch.load_mesh_gpu(cube_m)
+        fletch.clear_background(fletch.BLACK)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        fletch.begin_shadow_pass_3d(sc)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_gpu_instanced(g_cube, insts, fletch.TextureId.NONE)
+        fletch.end_mode_3d()
+        assert fletch.unload_mesh_gpu(g_cube)
+        assert fletch.unload_mesh_gpu(g_floor)
+        fletch.Headless.snapshot_image()
+    }
+    let (and_img, stale_img, is_vk) = provide { AndroidSys, fletch_android.Offscreen(128u32, 96u32) } {
+        let vk_on = fletch_android.OffscreenControl.vulkan_is_active()
+        let g_floor = fletch.load_mesh_gpu(floor_m)
+        let g_cube = fletch.load_mesh_gpu(cube_m)
+        assert fletch.is_mesh_gpu_valid(g_floor) && fletch.is_mesh_gpu_valid(g_cube)
+        fletch.clear_background(fletch.BLACK)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        fletch.begin_shadow_pass_3d(sc)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_gpu_instanced(g_cube, insts, fletch.TextureId.NONE)
+        fletch.end_mode_3d()
+        let snap = fletch_android.OffscreenControl.snapshot_image()
+        assert !fletch_android.OffscreenControl.last_frame_failed()
+        assert fletch.unload_mesh_gpu(g_cube)
+        assert !fletch.is_mesh_gpu_valid(g_cube)
+        // Stale unloaded GpuMeshId draw must be a safe no-op without poisoning frame_failed.
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_gpu(g_cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.RED)
+        fletch.draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        let s_snap = fletch_android.OffscreenControl.snapshot_image()
+        assert !fletch_android.OffscreenControl.last_frame_failed()
+        assert fletch.unload_mesh_gpu(g_floor)
+        (snap, s_snap, vk_on)
+    }
+    if is_vk {
+        let rep = image.diff(sw, and_img, image.DiffOptions.within(4u8))?
+        assert rep.mismatched <= 350u64
+        let sp = fletch.image_get_pixel(stale_img, 64u32, 60u32)
+        assert sp.r > 40u8 || sp.g > 40u8 || sp.b > 40u8
+    }
+}

@@ -402,12 +402,119 @@ async function runAudioWorkletCase() {
   console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} need=${v.needCount} nebulaStarted=${v.nebulaStarted} terraStarted=${v.terraStarted} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
 }
 
+async function runGpuMeshCase(label, backendName, outName) {
+  const targets = await waitForPort(`http://127.0.0.1:${dbgPort}/json/list`);
+  const page = targets.find((t) => t.type === "page");
+  const cdp = makeCdp(page.webSocketDebuggerUrl);
+  await cdp.open;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 240, deviceScaleFactor: 1, mobile: false });
+  const loaded = cdp.onceEvent("Page.loadEventFired");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?mode=demo&backend=canvas2d` });
+  await loaded;
+  for (let i = 0; i < 60; i++) {
+    const rs = await cdp.send("Runtime.evaluate", { expression: "window.__fletchStatus", returnByValue: true });
+    if (rs.result.value && rs.result.value.ready) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const expr = `(async () => {
+    const { createM15WebRenderer, allocM15Scratch, freeM15Scratch, readM15MeshDescs } = await import("./bridge.mjs");
+    document.body.innerHTML = "";
+    document.body.style.margin = "0";
+    document.body.style.background = "#000";
+    const canvas = document.createElement("canvas");
+    canvas.style.display = "block";
+    canvas.style.width = "320px";
+    canvas.style.height = "240px";
+    canvas.style.border = "0";
+    canvas.style.borderRadius = "0";
+    document.body.appendChild(canvas);
+    const res = await fetch("./fletch_web.wasm");
+    const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+    const e = instance.exports;
+    if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+    const s = allocM15Scratch(e);
+    const must = (n) => { const p = e.blood_alloc(n, 16) >>> 0; if (!p) throw new Error("blood_alloc failed"); return { p, n }; };
+    const md = must(8 * 32), mv = must(512 * 36), mi = must(1024 * 4), mc = must(4 * 4);
+    const renderer = await createM15WebRenderer({ canvas, width: 320, height: 240, preferredBackend: "${backendName}" });
+    const cleanup = () => {
+      renderer.dispose();
+      freeM15Scratch(e, s);
+      for (const b of [md, mv, mi, mc]) e.blood_free(b.p, b.n);
+    };
+    window.__gpumeshCleanup = cleanup;
+    try {
+      const run = (cleanFlag, tick) => {
+        const ok = e.fletch_web_build_gpumesh_frame(
+          320, 240, tick, cleanFlag,
+          s.v3.p, s.lim.maxV3, s.i3.p, s.lim.maxI3, s.d3.p, s.lim.maxD3, s.u3.p, s.lim.maxU3,
+          s.v2.p, s.lim.maxV2, s.i2.p, s.lim.maxI2, s.d2.p, s.lim.maxD2, s.td.p, s.lim.maxTd, s.tp.p, s.lim.maxTp, s.hdr.p,
+          s.sd3.p, s.lim.maxSd3, s.d3x.p, s.lim.maxD3x, s.inst.p, s.lim.maxInst, s.d2x.p, s.lim.maxD2x,
+          s.rtd.p, s.lim.maxRtd, s.pfx.p, s.lim.maxPfx, s.env.p, s.sky.p, s.ehdr.p,
+          md.p, 8, mv.p, 512, mi.p, 1024, mc.p, 4,
+        ) >>> 0;
+        if (ok !== 1) throw new Error("fletch_web_build_gpumesh_frame failed");
+        const counts = Array.from(new Uint32Array(e.memory.buffer, mc.p, 4));
+        const descs = readM15MeshDescs(e.memory, md.p, counts[0]);
+        return { counts, descs };
+      };
+      // Frame 0: dirty upload (flags=3).
+      const f0 = run(0, 0);
+      renderer.syncMeshes(f0.descs, new Uint8Array(e.memory.buffer, mv.p, f0.counts[1] * 36), new Uint8Array(e.memory.buffer, mi.p, f0.counts[2] * 4));
+      const r0 = renderer.renderPrepared(e, s);
+      // Frame 1: clean retain (flags=2, 0 geometry bytes).
+      const f1 = run(1, 4);
+      renderer.syncMeshes(f1.descs, new Uint8Array(0), new Uint8Array(0));
+      const r1 = renderer.renderPrepared(e, s);
+      // Bounds-invalid syncMeshes must safely evict without throwing or crashing subsequent re-upload.
+      renderer.syncMeshes([{ meshSlot: 1, gen: 99, vertOff: 9999, vertCount: 100, idxOff: 0, idxCount: 100, flags: 3, pad0: 0 }], new Uint8Array(4), new Uint8Array(4));
+      // Re-upload valid dirty descriptors and render final frame for visual capture.
+      const f2 = run(0, 8);
+      renderer.syncMeshes(f2.descs, new Uint8Array(e.memory.buffer, mv.p, f2.counts[1] * 36), new Uint8Array(e.memory.buffer, mi.p, f2.counts[2] * 4));
+      const r2 = renderer.renderPrepared(e, s);
+      // Wait for compositor to present before screenshot (dispose happens afterward).
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      return { backend: renderer.backend, c0: f0.counts, c1: f1.counts, v3: r2?.d?.v3Count, sh: r2?.ex?.shadowD3Count, d3x: r2?.ex?.d3ExCount, r0ok: Boolean(r0), r1ok: Boolean(r1) };
+    } catch (err) {
+      cleanup();
+      window.__gpumeshCleanup = null;
+      throw err;
+    }
+  })()`;
+  const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) {
+    cdp.close();
+    throw new Error(`${label} exception: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+  }
+  const v = r.result.value;
+  if (!v || v.backend !== backendName || v.v3 !== 0 || v.sh !== 1 || v.d3x !== 2 || !v.r0ok || !v.r1ok) {
+    await cdp.send("Runtime.evaluate", { expression: "window.__gpumeshCleanup && window.__gpumeshCleanup()" });
+    cdp.close();
+    throw new Error(`${label} unexpected result: ${JSON.stringify(v)}`);
+  }
+  const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+  await cdp.send("Runtime.evaluate", { expression: "window.__gpumeshCleanup && window.__gpumeshCleanup()" });
+  const pngBuf = Buffer.from(shot.data, "base64");
+  const outPng = path.join(outDir, outName);
+  fs.writeFileSync(outPng, pngBuf);
+  const stats = countCenterColorBuckets(pngBuf);
+  const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
+  cdp.close();
+  if (filteredIssues.length > 0) throw new Error(`${label}: browser issues: ${filteredIssues.join(" | ")}`);
+  if (stats.buckets < 20) throw new Error(`${label}: center canvas looks flat (${stats.buckets} color buckets)`);
+  console.log(`OK ${label}: actual=${v.backend} c0=${v.c0.join("/")} c1=${v.c1.join("/")} v3=${v.v3} sh=${v.sh} d3x=${v.d3x} centerColorBuckets=${stats.buckets} png=${outPng}`);
+}
+
 try {
   await runCase("webgpu", "mode=demo&backend=webgpu", "fletch-web-webgpu.png", false, 40);
   await runCase("webgl2", "mode=demo&backend=webgl2", "fletch-web-webgl2.png", false, 40);
   await runCase("canvas2d", "mode=demo&backend=canvas2d", "fletch-web-canvas2d.png", false, 4);
   await runCase("m15-webgpu", "mode=m15&backend=webgpu", "m15-webgpu.png", false, 40);
   await runCase("m15-webgl2", "mode=m15&backend=webgl2", "m15-webgl2.png", false, 40);
+  await runGpuMeshCase("gpumesh-webgpu", "webgpu", "gpumesh-webgpu.png");
+  await runGpuMeshCase("gpumesh-webgl2", "webgl2", "gpumesh-webgl2.png");
   if (nebulaPath) {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);

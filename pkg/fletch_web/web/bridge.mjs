@@ -2417,10 +2417,19 @@ const M15_DEFAULT_LIMITS = {
 };
 
 function resolveM15Limits(overrides = null) {
-  return overrides ? { ...M15_DEFAULT_LIMITS, ...overrides } : M15_DEFAULT_LIMITS;
+  if (!overrides || typeof overrides !== "object") return M15_DEFAULT_LIMITS;
+  const out = { ...M15_DEFAULT_LIMITS };
+  for (const k of Object.keys(M15_DEFAULT_LIMITS)) {
+    const v = overrides[k];
+    if (typeof v === "number" && Number.isFinite(v)) {
+      const iv = Math.floor(v);
+      if (iv >= 1) out[k] = k === "maxRtd" ? Math.min(64, iv) : iv;
+    }
+  }
+  return out;
 }
 
-function allocM15Scratch(e, limitsOverride = null) {
+export function allocM15Scratch(e, limitsOverride = null) {
   const lim = resolveM15Limits(limitsOverride);
   const allocated = [];
   const must = (bytes) => {
@@ -2456,7 +2465,7 @@ function allocM15Scratch(e, limitsOverride = null) {
   };
 }
 
-function freeM15Scratch(e, s) {
+export function freeM15Scratch(e, s) {
   for (const k of Object.keys(s)) {
     if (k === "lim") continue;
     if (s[k] && s[k].p) e.blood_free(s[k].p, s[k].bytes);
@@ -2483,6 +2492,26 @@ function readM15ExtHdr(memory, ptr) {
     rtCount: u[4], postfxCount: u[5], hasSkybox: u[6], hasShadow: u[7],
     shadowMapSize: u[8],
   };
+}
+
+export function readM15MeshDescs(memory, ptr, count) {
+  const n = count >>> 0;
+  const u = new Uint32Array(memory.buffer, ptr, n * 8);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const b = i * 8;
+    out.push({
+      meshSlot: u[b],
+      gen: u[b + 1],
+      vertOff: u[b + 2],
+      vertCount: u[b + 3],
+      idxOff: u[b + 4],
+      idxCount: u[b + 5],
+      flags: u[b + 6],
+      pad0: u[b + 7],
+    });
+  }
+  return out;
 }
 
 function readM15D3Ex(memory, ptr, count) {
@@ -2767,7 +2796,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
     bg2NearRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNearRep }, { binding: 2, resource: view }] }),
     bg2LinRep: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampLinRep }, { binding: 2, resource: view }] }),
   });
-  const whiteEnt = makeTexEntries(whiteView, 0);
+  let whiteEnt = makeTexEntries(whiteView, 0);
   let u3Staging = new Uint8Array(M15_MAX_U3 * M15_U3_STRIDE);
   let vpStaging = new Float32Array(((1 + M15_MAX_RTD) * M15_VP_STRIDE) / 4);
   let pfxVStaging = new Float32Array(M15_MAX_PFX * 6 * 4);
@@ -2785,23 +2814,45 @@ async function createM15WebGpuBackend(canvas, width, height) {
     for (const m of descs) {
       if ((m.flags & 2) === 0 || !m.meshSlot) continue;
       alive.add(m.meshSlot);
-      let entry = meshCache.get(m.meshSlot);
+      const entry = meshCache.get(m.meshSlot);
       const dirty = (m.flags & 1) !== 0;
       if (dirty || !entry || entry.gen !== m.gen) {
-        if (entry) { entry.vbuf.destroy(); entry.ibuf.destroy(); }
-        const vOff = m.vertOff * 36;
-        const vBytes = m.vertCount * 36;
-        const iOff = m.idxOff * 4;
-        const iBytes = m.idxCount * 4;
-        if (vBytes === 0 || iBytes === 0 || !vertsBytes || !indicesBytes) {
-          meshCache.delete(m.meshSlot);
+        const vOff = (m.vertOff >>> 0) * 36;
+        const vBytes = (m.vertCount >>> 0) * 36;
+        const iOff = (m.idxOff >>> 0) * 4;
+        const iBytes = (m.idxCount >>> 0) * 4;
+        const valid =
+          vBytes > 0 &&
+          iBytes > 0 &&
+          vertsBytes instanceof Uint8Array &&
+          indicesBytes instanceof Uint8Array &&
+          inRange(vOff, vBytes, vertsBytes.byteLength) &&
+          inRange(iOff, iBytes, indicesBytes.byteLength);
+        if (!valid) {
+          if (entry) {
+            entry.vbuf.destroy();
+            entry.ibuf.destroy();
+            meshCache.delete(m.meshSlot);
+          }
           continue;
         }
-        const vbuf = device.createBuffer({ size: Math.max(4, vBytes), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-        const ibuf = device.createBuffer({ size: Math.max(4, iBytes), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(vbuf, 0, vertsBytes, vOff, vBytes);
-        device.queue.writeBuffer(ibuf, 0, indicesBytes, iOff, iBytes);
-        meshCache.set(m.meshSlot, { vbuf, ibuf, vertCount: m.vertCount, indexCount: m.idxCount, gen: m.gen });
+        let vbuf = null;
+        let ibuf = null;
+        try {
+          vbuf = device.createBuffer({ size: Math.max(4, vBytes), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+          ibuf = device.createBuffer({ size: Math.max(4, iBytes), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+          device.queue.writeBuffer(vbuf, 0, vertsBytes, vOff, vBytes);
+          device.queue.writeBuffer(ibuf, 0, indicesBytes, iOff, iBytes);
+        } catch (err) {
+          if (vbuf) vbuf.destroy();
+          if (ibuf) ibuf.destroy();
+          throw err;
+        }
+        if (entry) {
+          entry.vbuf.destroy();
+          entry.ibuf.destroy();
+        }
+        meshCache.set(m.meshSlot, { vbuf, ibuf, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
       }
     }
     for (const [slot, entry] of meshCache.entries()) {
@@ -2862,7 +2913,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
         if (!cached || cached.w !== tw || cached.h !== th) {
           if (cached) cached.tex.destroy();
           const t = device.createTexture({ size: [tw, th], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-          cached = { tex: t, w: tw, h: th, ent: makeTexEntries(t.createView()) };
+          const tv = t.createView();
+          cached = { tex: t, view: tv, w: tw, h: th, ent: makeTexEntries(tv) };
           texCache.set(slot, cached);
           invalidatePbr = true;
         }
@@ -2877,11 +2929,14 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       }
 
+      const maxRtd = Math.max(M15_MAX_RTD, (lim && lim.maxRtd) || M15_MAX_RTD);
+      const needVp = ((1 + maxRtd) * M15_VP_STRIDE) / 4;
+      if (needVp > vpStaging.length) vpStaging = new Float32Array(needVp);
       const seenRtSlots = new Set();
       const rtMap = new Map();
       vpStaging[0] = width; vpStaging[1] = height;
       for (const rt of rtds) {
-        if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
+        if (rt.rtSlot < 1 || rt.rtSlot > maxRtd || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
         seenRtSlots.add(rt.rtSlot);
         let cached = rtCache.get(rt.rtSlot);
         if (!cached || cached.w !== rt.width || cached.h !== rt.height || cached.texSlot !== rt.texSlot) {
@@ -2937,7 +2992,22 @@ async function createM15WebGpuBackend(canvas, width, height) {
         ib2 = ensureGpuBuf(ib2, d.i2Count * 4, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST).buf;
         device.queue.writeBuffer(ib2, 0, mv.u8.subarray(s.i2.p, s.i2.p + d.i2Count * 4));
       }
-      ub2 = ensureGpuBuf(ub2, vpStaging.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST).buf;
+      const g2 = ensureGpuBuf(ub2, vpStaging.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+      ub2 = g2.buf;
+      if (g2.grown) {
+        whiteEnt = makeTexEntries(whiteView, 0);
+        for (const [slot, c] of texCache.entries()) {
+          c.ent = makeTexEntries(c.view);
+          if (texMap.has(slot)) texMap.set(slot, c.ent);
+        }
+        for (const [rtSlot, c] of rtCache.entries()) {
+          c.ent = makeTexEntries(c.colorView);
+          const rm = rtMap.get(rtSlot);
+          if (rm) rm.ent = c.ent;
+        }
+        invalidatePbr = true;
+        pbrBgCache.clear();
+      }
       device.queue.writeBuffer(ub2, 0, vpStaging);
       envStaging.set(mv.u8.subarray(s.env.p, s.env.p + M15_ENV_BYTES), 0);
       device.queue.writeBuffer(ubEnv, 0, envStaging);
@@ -3344,52 +3414,78 @@ function createM15WebGl2Backend(canvas, width, height) {
     for (const m of descs) {
       if ((m.flags & 2) === 0 || !m.meshSlot) continue;
       alive.add(m.meshSlot);
-      let entry = meshCache.get(m.meshSlot);
+      const entry = meshCache.get(m.meshSlot);
       const dirty = (m.flags & 1) !== 0;
       if (dirty || !entry || entry.gen !== m.gen) {
+        const vOff = (m.vertOff >>> 0) * 36;
+        const vBytes = (m.vertCount >>> 0) * 36;
+        const iOff = (m.idxOff >>> 0) * 4;
+        const iBytes = (m.idxCount >>> 0) * 4;
+        const valid =
+          vBytes > 0 &&
+          iBytes > 0 &&
+          vertsBytes instanceof Uint8Array &&
+          indicesBytes instanceof Uint8Array &&
+          inRange(vOff, vBytes, vertsBytes.byteLength) &&
+          inRange(iOff, iBytes, indicesBytes.byteLength);
+        if (!valid) {
+          if (entry) {
+            gl.deleteVertexArray(entry.vao3);
+            gl.deleteVertexArray(entry.vao3Inst);
+            gl.deleteBuffer(entry.vbuf);
+            gl.deleteBuffer(entry.ibuf);
+            meshCache.delete(m.meshSlot);
+          }
+          continue;
+        }
+        let mvbuf = null;
+        let mibuf = null;
+        let mvao3 = null;
+        let mvao3Inst = null;
+        try {
+          mvbuf = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+          gl.bufferData(gl.ARRAY_BUFFER, vertsBytes.subarray(vOff, vOff + vBytes), gl.STATIC_DRAW);
+          mibuf = gl.createBuffer();
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indicesBytes.subarray(iOff, iOff + iBytes), gl.STATIC_DRAW);
+          mvao3 = gl.createVertexArray();
+          gl.bindVertexArray(mvao3);
+          gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+          gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+          gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+          gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+          gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+          mvao3Inst = gl.createVertexArray();
+          gl.bindVertexArray(mvao3Inst);
+          gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
+          gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+          gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+          gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+          gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
+          gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+          for (let i = 0; i < 5; i++) {
+            gl.enableVertexAttribArray(4 + i);
+            gl.vertexAttribDivisor(4 + i, 1);
+          }
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
+          gl.bindVertexArray(null);
+        } catch (err) {
+          gl.bindVertexArray(null);
+          if (mvao3) gl.deleteVertexArray(mvao3);
+          if (mvao3Inst) gl.deleteVertexArray(mvao3Inst);
+          if (mvbuf) gl.deleteBuffer(mvbuf);
+          if (mibuf) gl.deleteBuffer(mibuf);
+          throw err;
+        }
         if (entry) {
           gl.deleteVertexArray(entry.vao3);
           gl.deleteVertexArray(entry.vao3Inst);
           gl.deleteBuffer(entry.vbuf);
           gl.deleteBuffer(entry.ibuf);
         }
-        const vOff = m.vertOff * 36;
-        const vBytes = m.vertCount * 36;
-        const iOff = m.idxOff * 4;
-        const iBytes = m.idxCount * 4;
-        if (vBytes === 0 || iBytes === 0 || !vertsBytes || !indicesBytes) {
-          meshCache.delete(m.meshSlot);
-          continue;
-        }
-        const mvbuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
-        gl.bufferData(gl.ARRAY_BUFFER, vertsBytes.subarray(vOff, vOff + vBytes), gl.STATIC_DRAW);
-        const mibuf = gl.createBuffer();
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indicesBytes.subarray(iOff, iOff + iBytes), gl.STATIC_DRAW);
-        const mvao3 = gl.createVertexArray();
-        gl.bindVertexArray(mvao3);
-        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
-        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
-        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
-        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
-        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
-        const mvao3Inst = gl.createVertexArray();
-        gl.bindVertexArray(mvao3Inst);
-        gl.bindBuffer(gl.ARRAY_BUFFER, mvbuf);
-        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
-        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
-        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
-        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 36, 32);
-        gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-        for (let i = 0; i < 5; i++) {
-          gl.enableVertexAttribArray(4 + i);
-          gl.vertexAttribDivisor(4 + i, 1);
-        }
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mibuf);
-        gl.bindVertexArray(null);
-        meshCache.set(m.meshSlot, { vbuf: mvbuf, ibuf: mibuf, vao3: mvao3, vao3Inst: mvao3Inst, vertCount: m.vertCount, indexCount: m.idxCount, gen: m.gen });
+        meshCache.set(m.meshSlot, { vbuf: mvbuf, ibuf: mibuf, vao3: mvao3, vao3Inst: mvao3Inst, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
       }
     }
     for (const [slot, entry] of meshCache.entries()) {
@@ -3482,9 +3578,10 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       }
 
+      const maxRtd = Math.max(M15_MAX_RTD, (lim && lim.maxRtd) || M15_MAX_RTD);
       const rtSelfTex = new Map();
       for (const rt of rtds) {
-        if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
+        if (rt.rtSlot < 1 || rt.rtSlot > maxRtd || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
         rtSelfTex.set(rt.rtSlot, rt.texSlot);
       }
 
@@ -3722,7 +3819,7 @@ function createM15WebGl2Backend(canvas, width, height) {
       // 2. Allocate RT FBOs & evict stale RTs; publish each RT to texMap only after rendering it (X07).
       const seenRtSlots = new Set();
       for (const rt of rtds) {
-        if (rt.rtSlot < 1 || rt.rtSlot > M15_MAX_RTD || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
+        if (rt.rtSlot < 1 || rt.rtSlot > maxRtd || rt.width < 1 || rt.height < 1 || rt.width > 4096 || rt.height > 4096) continue;
         seenRtSlots.add(rt.rtSlot);
         let cached = rtCache.get(rt.rtSlot);
         if (!cached || cached.w !== rt.width || cached.h !== rt.height) {
@@ -3824,10 +3921,20 @@ export function createWebHostHelpers() {
       try { return globalThis.localStorage?.getItem(key) ?? null; } catch { return null; }
     },
     storageSet(key, value) {
-      try { globalThis.localStorage?.setItem(key, String(value)); return true; } catch { return false; }
+      try {
+        const ls = globalThis.localStorage;
+        if (!ls) return false;
+        ls.setItem(key, String(value));
+        return true;
+      } catch { return false; }
     },
     storageRemove(key) {
-      try { globalThis.localStorage?.removeItem(key); return true; } catch { return false; }
+      try {
+        const ls = globalThis.localStorage;
+        if (!ls) return false;
+        ls.removeItem(key);
+        return true;
+      } catch { return false; }
     },
     urlParams() {
       return new URLSearchParams(globalThis.location?.search || "");
@@ -3841,19 +3948,55 @@ export function createWebHostHelpers() {
       try { await globalThis.navigator.clipboard.writeText(String(text)); return true; } catch { return false; }
     },
     downloadBlob(filename, bytes, mime = "application/octet-stream") {
-      if (typeof document === "undefined" || typeof Blob === "undefined") return false;
+      if (typeof document === "undefined" || !document.body || typeof Blob === "undefined" || typeof URL?.createObjectURL !== "function") return false;
       const blob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mime });
       const url = URL.createObjectURL(blob);
+      let removed = false;
       const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      try {
+        a.href = url;
+        a.download = filename;
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+      } catch {
+        try { URL.revokeObjectURL(url); } catch {}
+        return false;
+      } finally {
+        try { a.remove(); removed = true; } catch {}
+      }
+      if (removed) {
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 15000);
+      }
       return true;
     },
+  };
+}
+
+export async function createM15WebRenderer({
+  canvas,
+  width = 640,
+  height = 480,
+  preferredBackend = "auto",
+}) {
+  canvas.width = width;
+  canvas.height = height;
+  let backend = null;
+  if (preferredBackend === "auto" || preferredBackend === "webgpu") {
+    backend = await createM15WebGpuBackend(canvas, width, height);
+    if (!backend && preferredBackend === "webgpu") throw new Error("WebGPU requested but unavailable for M15");
+  }
+  if (!backend && (preferredBackend === "auto" || preferredBackend === "webgl2")) {
+    backend = createM15WebGl2Backend(canvas, width, height);
+    if (!backend && preferredBackend === "webgl2") throw new Error("WebGL2 requested but unavailable for M15");
+  }
+  if (!backend) throw new Error("neither WebGPU nor WebGL2 available for M15");
+  return {
+    backend: backend.name,
+    syncMeshes: backend.syncMeshes,
+    renderPrepared: backend.renderPrepared,
+    render: backend.render,
+    dispose: backend.dispose,
   };
 }
 
@@ -3864,6 +4007,7 @@ export async function mountM15Web({
   height = 480,
   preferredBackend = "auto",
   limits = null,
+  onBeforeRender = null,
   onFrame = null,
 }) {
   const res = await fetch(wasmUrl);
@@ -3898,6 +4042,7 @@ export async function mountM15Web({
   let disposed = false;
   function stepFrame() {
     if (disposed) return;
+    if (onBeforeRender) onBeforeRender(e, s, backend, tick >>> 0);
     const out = backend.render(e, s, tick >>> 0);
     if (out && onFrame) onFrame(out);
     if (disposed) return;
@@ -3920,6 +4065,7 @@ export async function mountM15Web({
 
   return {
     backend: backend.name,
+    syncMeshes: backend.syncMeshes,
     dispose,
   };
 }

@@ -96,7 +96,7 @@ pkg/
     renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
     audio_mac.blood # CoreAudio AudioQueue layer (zero pkg/audio dep; pure-Blood decoder path)
     fletch_mac_tests.blood
-  fletch_web/      # freestanding zero-import Wasm32 cdylib + GpuCanvas/GpuPassCanvas + lazy ShaderSlotMap + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
+  fletch_web/      # pure zero-ffi Wasm32 library (caps: [], test_caps: [], abi.Wgsl) + GpuCanvas/GpuPassCanvas + WebGPU/WebGL2/Canvas2D + WebAudio; demos live in examples/fletch_web_demo/
     web_exports.blood
     runtime_web.blood
     web/{audio_worklet.js,bridge.mjs,index.html,verify.mjs,verify_browser.mjs}

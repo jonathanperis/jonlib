@@ -55,6 +55,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
             let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 9.0f32, 16.0f32), target: math.Vec3.ZERO, fovy: 45.0f32 }
             let sc = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 12.0f32, 0.5f32, 40.0f32, 512u32, 0.006f32, 0.65f32)
+            // Warm up all 3 Metal ring slots for BOTH streaming and retained paths before timing.
+            for _w in 0..3u64 {
+                fletch.clear_background(fletch.SLATE)
+                fletch.begin_shadow_pass_3d(sc)
+                fletch.draw_mesh_instanced_3d(torus, sh_insts, fletch.TextureId.NONE)
+                fletch.end_shadow_pass_3d()
+                fletch.begin_mode_3d(cam)
+                fletch.draw_mesh_instanced_3d(torus, color_insts, fletch.TextureId.NONE)
+                fletch.end_mode_3d()
+                fletch_mac.Offscreen.present()
+            }
+            let stream_ck = fletch_mac.Offscreen.checksum()
+            assert !fletch_mac.Offscreen.last_frame_failed()
             for _w in 0..3u64 {
                 fletch.clear_background(fletch.SLATE)
                 fletch.begin_shadow_pass_3d(sc)
@@ -65,6 +78,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 fletch.end_mode_3d()
                 fletch_mac.Offscreen.present()
             }
+            let ret_ck = fletch_mac.Offscreen.checksum()
+            assert !fletch_mac.Offscreen.last_frame_failed()
+            assert stream_ck == ret_ck
             let s0 = std.perf.now_ns()
             for _f in 0..30u64 {
                 fletch.clear_background(fletch.SLATE)
@@ -89,7 +105,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 fletch_mac.Offscreen.present()
             }
             let r1 = std.perf.now_ns()
+            assert !fletch_mac.Offscreen.last_frame_failed()
             let ck = fletch_mac.Offscreen.checksum()
+            assert ck == stream_ck
             let _ = fletch.unload_mesh_gpu(g_torus)
             (s1 - s0, r1 - r0, tris_per * 100u64, tris_per * 20u64, ck)
         }

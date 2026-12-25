@@ -2,6 +2,51 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.4] - 2026-12-25
+
+Resolves all **17 Review #18 findings** across `GpuMeshId`, `pkg/fletch_web/web/bridge.mjs`, all 6 hardware backends, and `pkg/fletch` manifests, and adds end-to-end WebGPU/WebGL2 retained-mesh browser verification.
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.4 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Pure-Blood Core & Package Hygiene (`pkg/fletch`, `examples/fletch_web_demo`):**
+  - Added `test_caps: []` to `pkg/fletch/package.blood` (all 7 `pkg/*` manifests bumped to `0.1.0-alpha.4`) and normalized `examples/fletch_web_demo/package.blood` to `0.1.0`.
+  - Privatized `GpuMeshSlot`, `GpuMeshSlotMap` internals, and `SoftwareRenderer.gpu_meshes` with read-only/view accessors (`slot_count`, `slot_is_alive`, `slot_gen`, `slot_counts`, `slot_vertex`, `slot_index`, `push_to_batch`), guarded free-list reuse with `!alive`, and eliminated `std.mem.replace` in `software.blood`.
+  - Added index overflow guard in `Batcher3D.push_mesh` and widened/bounded `fletch_web_build_m15_scene` + `fletch_web_measure_ascii` against untrusted Wasm inputs.
+- **Native Hardware Backends (Metal, Vulkan, D3D11):**
+  - Guarded stale/unloaded `GpuMeshId` draws with `mesh_valid` / `is_mesh_gpu_valid` across macOS, iOS, Linux, Android, and Windows (after device-loss checks on Vulkan/D3D11) and returned `1` (no-op) in C/ObjC `*_submit_mesh_3d` so stale handles never poison `frame_failed`.
+  - Reordered empty `(NULL, 0)` instance-slice validation across all 5 C/ObjC `*_submit_mesh_3d` entrypoints plus `fletch_{mac,ios}_submit_batch_3d_inst`.
+  - Hardened Vulkan `*_mesh_destroy` (`vk_ready = 0` on `VK_ERROR_DEVICE_LOST`, return `0` on any `vkDeviceWaitIdle` error) and `*_vk_is_active`, added headless `GpuMeshSlotMap` fallback on Linux/Android when `!ctx.vk_active`, and guarded `UINT32_MAX`/`SIZE_MAX` before `realloc` on Linux/Android/Windows.
+- **Wasm32 Runtime & `bridge.mjs`:**
+  - Masked `target_rt & 0xFFu32` across all 5 clear/retire loops and rewrote `compact_v3_after_clear` to preserve retained `GpuMeshId` draws (`first_index = 0`) and compact uniforms/instances on retained-only and mixed frames.
+  - Added `PendingRetireWebMesh` deferred retirement for mid-frame `unload_mesh_gpu`, guarded camera before staging, added `touch_active_rt_if_resumed()` to `GpuCanvas.clear`, and removed dead `WebGpuRecorder.export_gpu_meshes`.
+  - Exported `readM15MeshDescs`, `allocM15Scratch`, `freeM15Scratch`, and `createM15WebRenderer` (plus `syncMeshes` / `onBeforeRender` on `mountM15Web`), made `syncMeshes` bounds-validated and exception-safe on WebGPU & WebGL2, sanitized `resolveM15Limits` + `maxRtd` + `ub2` bind-group rebuild, and hardened `createWebHostHelpers()` (`localStorage` absent check, `downloadBlob` `try/finally` + `15s` revoke).
+- **Tests, Benchmark & Docs:**
+  - Fixed `FLETCH_BENCH_GPUMESH=1` warmup bias (both streaming and retained paths 3-slot warmed, `stream_ck == ret_ck` asserted): `256,000` static + `51,200` shadow = **`307,200` tris/frame** in `stream=1.367 ms` vs **`retained=1.176 ms` (`850 fps`, `1.16×` faster)**.
+  - Added `fletch_web_build_gpumesh_frame`, `verify.mjs` (`gpumesh=ok, helpers=ok`), Chrome 159 CDP `12/12` (incl. `gpumesh-webgpu` & `gpumesh-webgl2`), stale-handle draw checks on macOS/iOS/Linux/Windows, `fletch_android` `GpuMeshId` test, and `fletch_web` `size=32` ABI + `GpuCanvas` tests.
+
+### Verified Snapshot (`v0.1.0-alpha.4`)
+
+- `NODE_OK=4`, `C_OK=6`, `blood check`: `ok: check`, `blood lint pkg/ examples/`: `0` findings.
+- `blood test --skip-tag display`: `209/209` passed, `0` failed, `29` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `56/56` passed.
+- Standalone `--prove`: `53/53` heavy kernels at `0 checked`.
+- macOS `--asan`: `8/8` suites clean (`fletch_mac` `26/26`, `fletch_ios` `7/7`, `showcase` `7/7`, `nebula_drift` `1/1`, `nebula_core` `1/1`, `terra_bot` `1/1`, `terra_core` `4/4`, `terra_bot_web` `1/1`).
+- `hello_frame.main`: `fnv1a=14484642444526898942`.
+- Wasm32 `--release --opt z`: `fletch_web` `235,278 B` (incl. `fletch_web_build_gpumesh_frame`), `nebula_drift_web` `179,388 B`, `terra_bot_web` `400,419 B` — all `0` imports, `stable30=ok`, Chrome 159 CDP `12/12` green.
+
 ## [0.1.0-alpha.3] - 2026-12-25
 
 Adds **retained GPU static meshes (`GpuMeshId`)** across all 7 rendering backends plus **dynamic growable WebGPU/WebGL2 buffers, retained `meshCache`, and browser host helpers** in `pkg/fletch_web/web/bridge.mjs`.

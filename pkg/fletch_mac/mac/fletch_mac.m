@@ -3763,6 +3763,9 @@ int32_t fletch_mac_submit_batch_3d_inst(
     size_t instance_count,
     const FletchUniforms3D *uniforms
 ) {
+    if (handle == 0u) return 0;
+    if (instance_count == 0u) return 1;
+    if (instances == NULL) return 0;
     return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, instances, instance_count, uniforms, nil, nil);
 }
 
@@ -3870,17 +3873,19 @@ int32_t fletch_mac_submit_mesh_3d(
     size_t instance_count,
     const FletchUniforms3D *uniforms
 ) {
-    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
+    if (handle == 0u || uniforms == NULL) return 0;
     if (instance_count == 0u) return 1;
+    if (instances == NULL) return 0;
     id<MTLBuffer> vbuf = nil;
     id<MTLBuffer> ibuf = nil;
     uint32_t vcount = 0u;
     uint32_t icount = 0u;
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
-        if ((size_t)mesh_slot >= ctx->meshLen) return 0;
+        if (!ctx) return 0;
+        if (mesh_gen == 0u || (size_t)mesh_slot >= ctx->meshLen) return 1;
         FletchMeshSlot *s = &ctx->meshSlots[mesh_slot];
-        if (!s->alive || s->gen != mesh_gen || s->vbuf == nil || s->ibuf == nil) return 0;
+        if (!s->alive || s->gen != mesh_gen || s->vbuf == nil || s->ibuf == nil) return 1;
         vbuf = s->vbuf;
         ibuf = s->ibuf;
         vcount = s->vertCount;

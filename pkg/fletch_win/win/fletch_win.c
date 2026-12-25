@@ -2454,8 +2454,23 @@ uint64_t fletch_win_mesh_create(
     if (c->mesh_free_len > 0u) {
         slot = c->mesh_free[--c->mesh_free_len];
     } else {
+        if (c->mesh_len >= UINT32_MAX) {
+            ID3D11Buffer_Release(ib);
+            ID3D11Buffer_Release(vb);
+            return 0u;
+        }
         if (c->mesh_len == c->mesh_cap) {
+            if (c->mesh_cap > SIZE_MAX / 2u) {
+                ID3D11Buffer_Release(ib);
+                ID3D11Buffer_Release(vb);
+                return 0u;
+            }
             size_t nc = c->mesh_cap == 0u ? 16u : c->mesh_cap * 2u;
+            if (nc > SIZE_MAX / sizeof(FletchWinMeshSlot)) {
+                ID3D11Buffer_Release(ib);
+                ID3D11Buffer_Release(vb);
+                return 0u;
+            }
             FletchWinMeshSlot *nm = (FletchWinMeshSlot *)realloc(c->meshes, nc * sizeof(FletchWinMeshSlot));
             if (nm == NULL) {
                 ID3D11Buffer_Release(ib);
@@ -2465,11 +2480,6 @@ uint64_t fletch_win_mesh_create(
             memset(nm + c->mesh_cap, 0, (nc - c->mesh_cap) * sizeof(FletchWinMeshSlot));
             c->meshes = nm;
             c->mesh_cap = nc;
-        }
-        if (c->mesh_len >= UINT32_MAX) {
-            ID3D11Buffer_Release(ib);
-            ID3D11Buffer_Release(vb);
-            return 0u;
         }
         slot = (uint32_t)c->mesh_len++;
         c->meshes[slot].gen = 1u;
@@ -2497,7 +2507,9 @@ int32_t fletch_win_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
     ms->alive = 0u;
     ms->gen = (ms->gen == 0xFFFFFFFFu) ? 1u : (ms->gen + 1u);
     if (c->mesh_free_len == c->mesh_free_cap) {
+        if (c->mesh_free_cap > SIZE_MAX / 2u) return 1;
         size_t nc = c->mesh_free_cap == 0u ? 16u : c->mesh_free_cap * 2u;
+        if (nc > SIZE_MAX / sizeof(uint32_t)) return 1;
         uint32_t *nf = (uint32_t *)realloc(c->mesh_free, nc * sizeof(uint32_t));
         if (nf == NULL) return 1;
         c->mesh_free = nf;
@@ -2525,12 +2537,14 @@ int32_t fletch_win_submit_mesh_3d(
     size_t instance_count,
     const FletchWinUniforms3D *uniforms
 ) {
-    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
-    if (instance_count == 0u) return 1;
+    if (handle == 0u || uniforms == NULL) return 0;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
-    if (!c->d3d_ready || mesh_slot >= c->mesh_len) return 0;
+    if (!c->d3d_ready) return 0;
+    if (instance_count == 0u) return 1;
+    if (instances == NULL) return 0;
+    if (mesh_gen == 0u || mesh_slot >= c->mesh_len) return 1;
     FletchWinMeshSlot *ms = &c->meshes[mesh_slot];
-    if (!ms->alive || ms->gen != mesh_gen || ms->vb == NULL || ms->ib == NULL) return 0;
+    if (!ms->alive || ms->gen != mesh_gen || ms->vb == NULL || ms->ib == NULL) return 1;
     FletchWinDrawCmd cmd = { 0u, ms->index_count, tex_slot, tex_gen };
     return win_submit_common(c, 1, NULL, (size_t)ms->vert_count * sizeof(FletchWinVertex3D), (UINT)sizeof(FletchWinVertex3D), NULL, ms->index_count, &cmd, 1u, instances, instance_count, uniforms, ms->vb, ms->ib);
 }

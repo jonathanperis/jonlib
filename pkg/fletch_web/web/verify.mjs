@@ -1,6 +1,7 @@
 // Zero-dependency Node verifier for freestanding zero-import fletch_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import { readM15MeshDescs, createWebHostHelpers } from "./bridge.mjs";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
@@ -155,7 +156,53 @@ for (let i = 0; i < d2xC; i++) {
 assert.ok(hasAdd && hasMul && hasSc, `expected Additive/Multiply/Scissor in d2_ex (${hasAdd}/${hasMul}/${hasSc})`);
 for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, minst, md2x, mrtd, mpfx, menv, msky, mehdr]) e.blood_free(b.p, b.n);
 
-console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx)`);
+// 6. Verify retained GpuMeshId Wasm32 export (dirty -> clean), readM15MeshDescs, and createWebHostHelpers.
+{
+  const gv3 = must(256 * 36), gi3 = must(512 * 4), gd3 = must(32 * 16), gu3 = must(16 * 400);
+  const gv2 = must(2048 * 20), gi2 = must(4096 * 4), gd2 = must(32 * 16), gtd = must(8 * 16), gtp = must(4096), ghdr = must(64);
+  const gsd3 = must(16 * 32), gd3x = must(16 * 32), ginst = must(16 * 80), gd2x = must(64 * 32);
+  const grtd = must(4 * 32), gpfx = must(4 * 64), genv = must(144), gsky = must(80), gehdr = must(64);
+  const gmd = must(8 * 32), gmv = must(512 * 36), gmi = must(1024 * 4), gmc = must(4 * 4);
+  const runGm = (cleanFlag) => e.fletch_web_build_gpumesh_frame(
+    320, 240, 1, cleanFlag,
+    gv3.p, 256, gi3.p, 512, gd3.p, 32, gu3.p, 16,
+    gv2.p, 2048, gi2.p, 4096, gd2.p, 32, gtd.p, 8, gtp.p, 4096, ghdr.p,
+    gsd3.p, 16, gd3x.p, 16, ginst.p, 16, gd2x.p, 64, grtd.p, 4, gpfx.p, 4,
+    genv.p, gsky.p, gehdr.p,
+    gmd.p, 8, gmv.p, 512, gmi.p, 1024, gmc.p, 4,
+  ) >>> 0;
+  assert.equal(runGm(0), 1, "fletch_web_build_gpumesh_frame(0) failed");
+  const gh = new Uint32Array(e.memory.buffer, ghdr.p, 16);
+  const geh = new Uint32Array(e.memory.buffer, gehdr.p, 16);
+  const mc0 = new Uint32Array(e.memory.buffer, gmc.p, 4);
+  assert.equal(gh[0], 0, `expected v3_count == 0 in retained mode, got ${gh[0]}`);
+  assert.equal(gh[1], 0, `expected i3_count == 0 in retained mode, got ${gh[1]}`);
+  assert.equal(geh[0], 1, `expected 1 retained shadow draw, got ${geh[0]}`);
+  assert.equal(geh[1], 2, `expected 2 retained color draws, got ${geh[1]}`);
+  assert.equal(mc0[0], 2, `expected 2 mesh descriptors, got ${mc0[0]}`);
+  assert.ok(mc0[1] > 0 && mc0[2] > 0, `expected dirty geometry counts, got ${mc0[1]}/${mc0[2]}`);
+  const d0 = readM15MeshDescs(e.memory, gmd.p, mc0[0]);
+  assert.equal(d0.length, 2);
+  assert.ok(d0[0].flags === 3 && d0[0].vertCount > 0 && d0[0].idxCount > 0);
+  const d3xGm = new Uint32Array(e.memory.buffer, gd3x.p, geh[1] * 8);
+  assert.ok((d3xGm[6] >>> 16) > 0 && (d3xGm[14] >>> 16) > 0, "expected packed meshSlot in target_rt upper 16 bits");
+  assert.equal(runGm(1), 1, "fletch_web_build_gpumesh_frame(1) failed");
+  const mc1 = new Uint32Array(e.memory.buffer, gmc.p, 4);
+  assert.equal(mc1[0], 2);
+  assert.equal(mc1[1], 0, `expected 0 dirty verts on clean export, got ${mc1[1]}`);
+  assert.equal(mc1[2], 0, `expected 0 dirty indices on clean export, got ${mc1[2]}`);
+  const d1 = readM15MeshDescs(e.memory, gmd.p, mc1[0]);
+  assert.ok(d1[0].flags === 2 && d1[0].vertCount === 0 && d1[0].idxCount === 0);
+  for (const b of [gv3, gi3, gd3, gu3, gv2, gi2, gd2, gtd, gtp, ghdr, gsd3, gd3x, ginst, gd2x, grtd, gpfx, genv, gsky, gehdr, gmd, gmv, gmi, gmc]) e.blood_free(b.p, b.n);
+
+  const helpers = createWebHostHelpers();
+  assert.equal(helpers.storageGet("k"), null);
+  assert.equal(helpers.storageSet("k", "v"), false, "storageSet must return false when localStorage is absent");
+  assert.equal(helpers.storageRemove("k"), false, "storageRemove must return false when localStorage is absent");
+  assert.equal(helpers.downloadBlob("a.bin", new Uint8Array([1, 2, 3])), false, "downloadBlob must return false when document is absent");
+}
+
+console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx, gpumesh=ok, helpers=ok)`);
 
 if (nebulaPath) {
   const nb = fs.readFileSync(nebulaPath);

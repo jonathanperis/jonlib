@@ -1,25 +1,25 @@
 ---
 title: Verification & Benchmarks
-description: Canonical v0.1.0-alpha.3 verification snapshot — 53/53 loop-proved kernels, 208 tests, 56 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical v0.1.0-alpha.4 verification snapshot — 53/53 loop-proved kernels, 209 tests, 56 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-25` (`v0.1.0-alpha.3`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
+Measured on **`2026-12-25` (`v0.1.0-alpha.4`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
 
-## Verification Summary (`v0.1.0-alpha.3`)
+## Verification Summary (`v0.1.0-alpha.4`)
 
 | Gate | Result |
 |---|---|
 | `blood check` & `blood lint pkg/ examples/` | `ok: check`, `0` lint findings |
-| `blood test --skip-tag display` | **`208/208` passed**, `0` failed, `28` cross-OS skipped |
+| `blood test --skip-tag display` | **`209/209` passed**, `0` failed, `29` cross-OS skipped |
 | `blood test --seeds 0:64 -k property:` | **`56/56` passed** (VM `std.Tape` shrinking fuzzers) |
 | Standalone `--prove` kernels | **`53/53` at `0 checked`** (strict regex `'(^|[^0-9])0 checked([^0-9]|$)'` across Linux, macOS, Windows CI) |
 | macOS ASan suites | **`8/8` passed** (`fletch_mac` `26`, `fletch_ios` `7`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
 | Bare C23 / ObjC-ARC `-Wall -Wextra -Werror` | `6/6` syntax/object checks clean (incl. `iphoneos` & `iphonesimulator`) |
 | Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
-| Wasm32 `--release --opt z` | `fletch_web` `198,672 B`, `nebula_drift_web` `177,578 B`, `terra_bot_web` `398,320 B` — all **`0` imports**, `stable30=ok` |
-| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `484`/`505`, Nebula `511`/`495`, Terra `618`/`598`, AudioWorklet `4096`) |
+| Wasm32 `--release --opt z` | `fletch_web` `235,278 B` (incl. retained-mesh demo), `nebula_drift_web` `179,388 B`, `terra_bot_web` `400,419 B` — all **`0` imports**, `stable30=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`12/12` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `484`/`505`, Retained `GpuMeshId` `82`/`82`, Nebula `563`/`488`, Terra `604`/`591`, AudioWorklet `4096`) |
 
 ## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed)
 
@@ -75,7 +75,12 @@ All timed loops are warmed and include printed checksum sinks so LLVM cannot dea
 | `CollisionWorld3D` (mixed traces) | 256 rotated static + 32 dynamic (2k distinct rays, 500 distinct GJK-cast hulls, 200 movers) | **1.971 ms** | **11.10× speedup** (`655/655` parity, `hull500=3.043 ms` — **`58×` faster**, `7.60 µs`/mover) |
 | `CollisionWorld2D` (mixed traces) | 256 static (incl. `Chain2D`/`TileGrid2D`) + 32 dyn (2k distinct rays, 500 distinct CA hulls, 500 movers) | **1.201 ms** | **28.02× speedup** (`902/902` parity, `hull500=0.615 ms`, `1.42 µs`/mover) |
 | `world_synergy_3d_64x100` (unified world) | 64 staggered mixed dynamic bodies + 4 joints + mover + 3D particles + cloth + decals × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms`/frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`) |
-| `gpumesh_307k` (`GpuMeshId` static 3D) | `256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600` Metal `--release` | **1.182 ms** | **`845 fps`** (`1.19×` faster vs `1.406 ms` streaming) |
+
+## Retained 3D GPU Meshes (`FLETCH_BENCH_GPUMESH=1`, Apple M1 Metal `--release`)
+
+| Workload | Scene | `stream` | `retained` | FPS | Note |
+|---|---|---:|---:|---:|---|
+| `gpumesh_307k` | `256,000` static + `51,200` shadow = `307,200` tris/frame, `800×600` (both paths 3-slot warmed, parity asserted) | 1.367 ms | **1.176 ms** | **850** | **`1.16×` faster** (`stream_ck == ret_ck`) |
 
 ## All 53 Statically Proved Kernels (`0 checked`)
 
@@ -113,5 +118,6 @@ Every kernel below is verified in `linux`, `macos`, and `windows` CI jobs agains
 blood build showcase.main --release -o /tmp/showcase_rel
 FLETCH_BENCH_BUNNIES=250000 /tmp/showcase_rel
 FLETCH_BENCH_ENGINE=1 /tmp/showcase_rel
+FLETCH_BENCH_GPUMESH=1 /tmp/showcase_rel
 rm -f /tmp/showcase_rel
 ```

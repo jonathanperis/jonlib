@@ -22,7 +22,7 @@ pub fn fletch_web_build_gpu_scene(
     mut out_tex: [u8],
     mut out_desc: fletch_web.WebGpuFrameDesc,
 ) -> u32 {
-    if w == 0u32 || h == 0u32 { return 0u32 }
+    if w == 0u32 || h == 0u32 || w > 16384u32 || h > 16384u32 { return 0u32 }
     let tex_w: u32 = 16u32
     let tex_h: u32 = 16u32
     let tex_bytes = tex_w.to_u64() * tex_h.to_u64() * 4u64
@@ -203,7 +203,7 @@ pub fn fletch_web_build_m15_scene(
     mut out_sky: fletch_web.WebSkyboxUniforms,
     mut out_ext_hdr: fletch_web.WebM15ExtHeader,
 ) -> u32 {
-    if w == 0u32 || h == 0u32 { return 0u32 }
+    if w == 0u32 || h == 0u32 || w > 16384u32 || h > 16384u32 { return 0u32 }
     provide { fletch_web.GpuPassCanvas(w, h) } {
         let t = tick.to_f32() * 0.025f32
         let sc_t = std.f32.sin_cos(t * 0.6f32)
@@ -473,5 +473,105 @@ pub fn fletch_web_measure_ascii(utf8: [u8], font_size: i32) -> i32 {
         }
     }
     if cur > max_cols { max_cols = cur }
-    max_cols * fletch.FONT_GLYPH_W * scale
+    let wide = max_cols.to_i64() * fletch.FONT_GLYPH_W.to_i64() * scale.to_i64()
+    if wide <= 0i64 { 0 } else if wide > 2147483647i64 { 2147483647 } else { wide.to_i32() }
+}
+
+/// Builds a retained `GpuMeshId` shadow + instanced 3D frame into caller-owned Wasm buffers.
+/// `clean_pass == 0` exports dirty geometry (`flags=3`); `clean_pass != 0` exports clean retained descriptors (`flags=2`, 0 bytes).
+@export("fletch_web_build_gpumesh_frame")
+pub fn fletch_web_build_gpumesh_frame(
+    w: u32,
+    h: u32,
+    tick: u32,
+    clean_pass: u32,
+    mut out_v3: [fletch_web.WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [fletch_web.WebDraw3DItem],
+    mut out_u3: [fletch_web.WebUniforms3D],
+    mut out_v2: [fletch_web.WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [fletch_web.WebDraw2DItem],
+    mut out_tex_desc: [fletch_web.WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: fletch_web.WebSceneHeader,
+    mut out_shadow_d3: [fletch_web.WebDraw3DExItem],
+    mut out_d3_ex: [fletch_web.WebDraw3DExItem],
+    mut out_inst: [fletch_web.WebInstance3D],
+    mut out_d2_ex: [fletch_web.WebDraw2DExItem],
+    mut out_rt_desc: [fletch_web.WebRtDesc],
+    mut out_postfx: [fletch_web.WebPostFxCmd],
+    mut out_env: fletch_web.WebEnvShadowUniforms,
+    mut out_sky: fletch_web.WebSkyboxUniforms,
+    mut out_ext_hdr: fletch_web.WebM15ExtHeader,
+    mut out_mdesc: [fletch_web.WebMeshDesc],
+    mut out_mverts: [fletch_web.WebVertex3D],
+    mut out_midx: [u32],
+    mut out_mcounts: [u32],
+) -> u32 {
+    if w == 0u32 || h == 0u32 || w > 16384u32 || h > 16384u32 { return 0u32 }
+    provide { fletch_web.GpuPassCanvas(w, h) } {
+        fletch_web.FrameControl.enable_gpu_meshes()
+        let t = tick.to_f32() * 0.04f32
+        let sc_t = std.f32.sin_cos(t * 0.6f32)
+        let ld = math.Vec3.new(0.45f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let sky = fletch.Skybox3D {
+            zenith: fletch.Rgba.rgb(20u8, 44u8, 128u8),
+            horizon: fletch.Rgba.rgb(168u8, 198u8, 240u8),
+            ground: fletch.Rgba.rgb(42u8, 40u8, 52u8),
+            sun_dir: ld,
+            ibl_strength: 0.3f32,
+            sun_glow: 0.6f32,
+        }
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(sc_t.0 * 7.2f32, 3.8f32, sc_t.1 * 7.2f32),
+            target: math.Vec3.new(0.0f32, 0.7f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 46.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 60.0f32,
+        }
+        let shadow_cfg = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.5f32, 0.5f32, 22.0f32, 256u32, 0.008f32, 0.65f32)
+        let floor_m = fletch.gen_mesh_plane(12.0f32, 12.0f32, fletch.Rgba.rgb(188u8, 200u8, 220u8))
+        let cube_m = fletch.gen_mesh_cube(1.1f32, 1.1f32, 1.1f32, fletch.GOLD)
+        let g_floor = fletch.load_mesh_gpu(floor_m)
+        let g_cube = fletch.load_mesh_gpu(cube_m)
+        if !fletch.is_mesh_gpu_valid(g_floor) || !fletch.is_mesh_gpu_valid(g_cube) { return 0u32 }
+        let insts: Vec<fletch.Instance3D> = [
+            fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(-1.8f32, 0.65f32, -1.2f32)), fletch.SKYBLUE),
+            fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(1.8f32, 0.65f32, -1.2f32)), fletch.ORANGE),
+            fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(-1.8f32, 0.65f32, 1.2f32)), fletch.LIME),
+            fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(1.8f32, 0.65f32, 1.2f32)), fletch.GOLD),
+        ]
+        fletch.clear_background(fletch.Rgba.rgb(16u8, 22u8, 38u8))
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.25f32, intensity: 0.9f32 })
+        fletch.begin_shadow_pass_3d(shadow_cfg)
+        fletch.draw_mesh_gpu_instanced(g_cube, insts, fletch.TextureId.NONE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_mode_3d(cam)
+        fletch.set_ibl_3d(sky)
+        fletch.draw_mesh_gpu(g_floor, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_gpu_instanced(g_cube, insts, fletch.TextureId.NONE)
+        fletch.draw_skybox_3d(sky)
+        fletch.end_mode_3d()
+        fletch.draw_text("RETAINED GPUMESH", 10, 10, 8, fletch.RAYWHITE)
+        let ok_base = fletch_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = fletch_web.FrameControl.export_m15_ext(
+            mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+            mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+        )
+        let ok_m1 = fletch_web.FrameControl.export_gpu_meshes(mut out_mdesc, mut out_mverts, mut out_midx, mut out_mcounts)
+        let ok_m = if clean_pass != 0u32 && ok_m1 == 1u32 {
+            fletch_web.FrameControl.export_gpu_meshes(mut out_mdesc, mut out_mverts, mut out_midx, mut out_mcounts)
+        } else {
+            ok_m1
+        }
+        let _ = fletch.unload_mesh_gpu(g_cube)
+        let _ = fletch.unload_mesh_gpu(g_floor)
+        if ok_base == 1u32 && ok_ext == 1u32 && ok_m == 1u32 { 1u32 } else { 0u32 }
+    }
 }

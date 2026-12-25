@@ -3864,7 +3864,8 @@ uint32_t fletch_android_poll_events(uint64_t handle, FletchAndroidEvent *out_eve
 int32_t fletch_android_vk_is_active(uint64_t handle) {
 #if FLETCH_HAVE_VK_RENDER
     if (handle == 0u) return 0;
-    return ((FletchAndroidWindow *)(uintptr_t)handle)->vk_ready;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    return (win->vk_ready && !win->vk_lost) ? 1 : 0;
 #else
     (void)handle;
     return 0;
@@ -4948,8 +4949,29 @@ uint64_t fletch_android_mesh_create(
     if (win->vk_mesh_free_len > 0u) {
         slot = win->vk_mesh_free[--win->vk_mesh_free_len];
     } else {
+        if (win->vk_mesh_len >= UINT32_MAX) {
+            vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+            vkFreeMemory(win->vk_dev, imem, NULL);
+            vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+            vkFreeMemory(win->vk_dev, vmem, NULL);
+            return 0u;
+        }
         if (win->vk_mesh_len == win->vk_mesh_cap) {
+            if (win->vk_mesh_cap > SIZE_MAX / 2u) {
+                vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+                vkFreeMemory(win->vk_dev, imem, NULL);
+                vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+                vkFreeMemory(win->vk_dev, vmem, NULL);
+                return 0u;
+            }
             size_t nc = win->vk_mesh_cap == 0u ? 16u : win->vk_mesh_cap * 2u;
+            if (nc > SIZE_MAX / sizeof(FletchVkMeshSlot)) {
+                vkDestroyBuffer(win->vk_dev, ibuf, NULL);
+                vkFreeMemory(win->vk_dev, imem, NULL);
+                vkDestroyBuffer(win->vk_dev, vbuf, NULL);
+                vkFreeMemory(win->vk_dev, vmem, NULL);
+                return 0u;
+            }
             FletchVkMeshSlot *nm = realloc(win->vk_meshes, nc * sizeof(FletchVkMeshSlot));
             if (nm == NULL) {
                 vkDestroyBuffer(win->vk_dev, ibuf, NULL);
@@ -4961,13 +4983,6 @@ uint64_t fletch_android_mesh_create(
             memset(nm + win->vk_mesh_cap, 0, (nc - win->vk_mesh_cap) * sizeof(FletchVkMeshSlot));
             win->vk_meshes = nm;
             win->vk_mesh_cap = nc;
-        }
-        if (win->vk_mesh_len >= UINT32_MAX) {
-            vkDestroyBuffer(win->vk_dev, ibuf, NULL);
-            vkFreeMemory(win->vk_dev, imem, NULL);
-            vkDestroyBuffer(win->vk_dev, vbuf, NULL);
-            vkFreeMemory(win->vk_dev, vmem, NULL);
-            return 0u;
         }
         slot = (uint32_t)win->vk_mesh_len++;
         win->vk_meshes[slot].gen = 1u;
@@ -4995,8 +5010,12 @@ int32_t fletch_android_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen
     if (!win->vk_ready || win->vk_lost || slot >= win->vk_mesh_len) return 0;
     FletchVkMeshSlot *ms = &win->vk_meshes[slot];
     if (!ms->alive || ms->gen != gen) return 0;
-    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
-        win->vk_lost = 1;
+    VkResult wr = vkDeviceWaitIdle(win->vk_dev);
+    if (wr != VK_SUCCESS) {
+        if (wr == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+        }
         return 0;
     }
     if (ms->ibuf != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, ms->ibuf, NULL); ms->ibuf = VK_NULL_HANDLE; }
@@ -5008,7 +5027,9 @@ int32_t fletch_android_mesh_destroy(uint64_t handle, uint32_t slot, uint32_t gen
     ms->alive = 0u;
     ms->gen = (ms->gen == 0xFFFFFFFFu) ? 1u : (ms->gen + 1u);
     if (win->vk_mesh_free_len == win->vk_mesh_free_cap) {
+        if (win->vk_mesh_free_cap > SIZE_MAX / 2u) return 1;
         size_t nc = win->vk_mesh_free_cap == 0u ? 16u : win->vk_mesh_free_cap * 2u;
+        if (nc > SIZE_MAX / sizeof(uint32_t)) return 1;
         uint32_t *nf = realloc(win->vk_mesh_free, nc * sizeof(uint32_t));
         if (nf == NULL) return 1;
         win->vk_mesh_free = nf;
@@ -5046,12 +5067,14 @@ int32_t fletch_android_submit_mesh_3d(
     const FletchAndroidUniforms3D *uniforms
 ) {
 #if FLETCH_HAVE_VK_RENDER
-    if (handle == 0u || mesh_gen == 0u || instances == NULL || uniforms == NULL) return 0;
-    if (instance_count == 0u) return 1;
+    if (handle == 0u || uniforms == NULL) return 0;
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
-    if (!win->vk_ready || win->vk_lost || mesh_slot >= win->vk_mesh_len) return 0;
+    if (!win->vk_ready || win->vk_lost) return 0;
+    if (instance_count == 0u) return 1;
+    if (instances == NULL) return 0;
+    if (mesh_gen == 0u || mesh_slot >= win->vk_mesh_len) return 1;
     FletchVkMeshSlot *ms = &win->vk_meshes[mesh_slot];
-    if (!ms->alive || ms->gen != mesh_gen || ms->vbuf == VK_NULL_HANDLE || ms->ibuf == VK_NULL_HANDLE) return 0;
+    if (!ms->alive || ms->gen != mesh_gen || ms->vbuf == VK_NULL_HANDLE || ms->ibuf == VK_NULL_HANDLE) return 1;
     FletchAndroidDrawCmd cmd = { 0u, ms->index_count, tex_slot, tex_gen };
     return vk_submit_common(win, 1, NULL, (size_t)ms->vert_count * sizeof(FletchAndroidVertex3D), NULL, ms->index_count, &cmd, 1u, instances, instance_count, uniforms, ms->vbuf, ms->ibuf);
 #else

@@ -10,6 +10,7 @@ pub struct AndroidContext {
     pub batch: fletch.Batcher
     pub batch3d: fletch.Batcher3D
     pub textures: fletch.TextureSlotMap
+    pub gpu_meshes: fletch.GpuMeshSlotMap
     pub render_targets: fletch.RenderTextureSlotMap
     pub target_stack: Vec<fletch.RenderTextureId>
     pub shaders: fletch.ShaderSlotMap
@@ -51,6 +52,7 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         batch: fletch.Batcher.new(),
         batch3d: fletch.Batcher3D.new(),
         textures: fletch.TextureSlotMap.new(),
+        gpu_meshes: fletch.GpuMeshSlotMap.new(),
         render_targets: fletch.RenderTextureSlotMap.new(),
         target_stack,
         shaders: fletch.ShaderSlotMap.new(),
@@ -372,6 +374,9 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
 }
 
 pub fn AndroidContext.load_mesh_gpu(mut ctx: AndroidContext, mesh: fletch.Mesh3D) -> fletch.GpuMeshId needs { AndroidSys } {
+    if !ctx.vk_active {
+        return ctx.gpu_meshes.insert(mesh)
+    }
     if !is_vk_live(ctx) || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
         return fletch.GpuMeshId.NONE
     }
@@ -399,11 +404,17 @@ pub fn AndroidContext.load_mesh_gpu(mut ctx: AndroidContext, mesh: fletch.Mesh3D
 }
 
 pub fn AndroidContext.unload_mesh_gpu(mut ctx: AndroidContext, id: fletch.GpuMeshId) -> bool needs { AndroidSys } {
+    if !ctx.vk_active {
+        return ctx.gpu_meshes.remove(id)
+    }
     if !is_vk_live(ctx) || id.gen == 0u32 { return false }
     AndroidSys.mesh_destroy(ctx.handle, id.id, id.gen) != 0
 }
 
 pub fn AndroidContext.is_mesh_gpu_valid(ctx: view AndroidContext, id: fletch.GpuMeshId) -> bool needs { AndroidSys } {
+    if !ctx.vk_active {
+        return ctx.gpu_meshes.is_valid(id)
+    }
     if !is_vk_live(ctx) || id.gen == 0u32 { return false }
     AndroidSys.mesh_valid(ctx.handle, id.id, id.gen) != 0
 }
@@ -430,6 +441,7 @@ pub fn AndroidContext.draw_mesh_gpu_instanced(
         if ctx.vk_active { ctx.frame_failed = true }
         return
     }
+    if !ctx.is_mesh_gpu_valid(id) { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
