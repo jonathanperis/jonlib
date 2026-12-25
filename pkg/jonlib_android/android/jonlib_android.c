@@ -4384,6 +4384,12 @@ int32_t jonlib_android_offscreen_readback(uint64_t handle, uint8_t *out_rgba, si
 int32_t jonlib_android_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (handle == 0u) return 0;
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+#if JONLIB_HAVE_VK_RENDER
+    if (win->vk_ready && win->vk_rt_depth == 0 && win->width > 0u && win->height > 0u &&
+        (win->vk_color_w != win->width || win->vk_color_h != win->height)) {
+        (void)vk_resize_main_target(win, win->width, win->height);
+    }
+#endif
     win->clear_rgba[0] = r;
     win->clear_rgba[1] = g;
     win->clear_rgba[2] = b;
