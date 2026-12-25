@@ -37,19 +37,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         let bench = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(800u32, 600u32) } {
             let tex = jonlib.load_texture_from_image(make_bunny_image())
             let state = BunnyMarkState.new(count, 800.0f32, 600.0f32, 42u64)
-            // Warmup frame
-            jonlib.clear_background(jonlib.SLATE)
-            state.render_bulk(tex)
-            jonlib_mac.Offscreen.present()
+            // Warm up all 3 Metal ring buffer slots so timed iterations never pay buffer-growth reallocs.
+            for _w in 0..3u64 {
+                jonlib.clear_background(jonlib.SLATE)
+                state.render_bulk(tex)
+                jonlib_mac.Offscreen.present()
+            }
 
             let t0 = std.perf.now_ns()
-            for _i in 0..10u64 {
+            for _i in 0..20u64 {
                 state.step(0.016f32, 800.0f32, 600.0f32)
             }
             let t1 = std.perf.now_ns()
 
             let p0 = std.perf.now_ns()
-            for _i in 0..5u64 {
+            for _i in 0..20u64 {
                 jonlib.clear_background(jonlib.SLATE)
                 state.render_per_quad(tex)
                 jonlib_mac.Offscreen.present()
@@ -57,7 +59,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let p1 = std.perf.now_ns()
 
             let b0 = std.perf.now_ns()
-            for _i in 0..5u64 {
+            for _i in 0..20u64 {
                 jonlib.clear_background(jonlib.SLATE)
                 state.render_bulk(tex)
                 jonlib_mac.Offscreen.present()
@@ -66,9 +68,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let _ = jonlib.unload_texture(tex)
             (t1 - t0, p1 - p0, b1 - b0, count)
         }
-        let step_ms = bench.0.to_f64() / 10000000.0
-        let per_quad_ms = bench.1.to_f64() / 5000000.0
-        let bulk_ms = bench.2.to_f64() / 5000000.0
+        let step_ms = bench.0.to_f64() / 20000000.0
+        let per_quad_ms = bench.1.to_f64() / 20000000.0
+        let bulk_ms = bench.2.to_f64() / 20000000.0
         let bulk_fps = if bulk_ms > 0.0 { 1000.0 / bulk_ms } else { 0.0 }
         try {
             std.sys.Stdio.write_out(

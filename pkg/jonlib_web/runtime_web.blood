@@ -216,6 +216,15 @@ priv fn pack_web_pbr_slots(mut r: WebGpuRecorder, maps: jonlib.PbrMaterialMaps, 
     ns | (ms << 10u32) | (es << 20u32) | blend_bits
 }
 
+priv fn WebGpuRecorder.pack_d3_tex_slot(r: WebGpuRecorder, slot: u32, tex: jonlib.TextureId, maps: jonlib.PbrMaterialMaps) -> u32 {
+    if slot > 65535u32 { return 0u32 }
+    let a_sf = (r.textures.get_sampler_flags(tex) >> 1u32) & 3u32
+    let n_sf = (r.textures.get_sampler_flags(maps.normal_map) >> 1u32) & 3u32
+    let m_sf = (r.textures.get_sampler_flags(maps.metallic_roughness_map) >> 1u32) & 3u32
+    let e_sf = (r.textures.get_sampler_flags(maps.emissive_map) >> 1u32) & 3u32
+    slot | (a_sf << 16u32) | (n_sf << 18u32) | (m_sf << 20u32) | (e_sf << 22u32)
+}
+
 priv fn web_blend_code(mode: jonlib.BlendMode) -> u32 {
     match mode {
         .Alpha => 0u32,
@@ -694,8 +703,7 @@ pub fn WebGpuRecorder.flush_3d(mut r: WebGpuRecorder) {
     for ci in 0..r.batch3d.commands.len() {
         let cmd = r.batch3d.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
-        let sflags = r.textures.get_sampler_flags(cmd.texture) & 3u32
-        let packed_slot = if slot <= 65535u32 { slot | (sflags << 16u32) } else { 0u32 }
+        let packed_slot = r.pack_d3_tex_slot(slot, cmd.texture, live_maps)
         if target_rt == 0u32 {
             r.d3.push(WebDraw3DItem {
                 first_index: i_base + cmd.first_index,
@@ -1066,8 +1074,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             let live_maps = r.live_pbr_maps()
             r.u3.push(pack_web_uniforms_3d(cam, r.batch3d.light_rig, r.batch3d.material, live_maps, aspect))
             let pbr_flags = pack_web_pbr_slots(mut r, live_maps, r.blend_mode)
-            let sflags = r.textures.get_sampler_flags(texture) & 3u32
-            let packed_slot = if tex_slot <= 65535u32 { tex_slot | (sflags << 16u32) } else { 0u32 }
+            let packed_slot = r.pack_d3_tex_slot(tex_slot, texture, live_maps)
             r.d3_ex.push(WebDraw3DExItem {
                 first_index: i_base,
                 index_count: mesh.indices.len().to_u32(),

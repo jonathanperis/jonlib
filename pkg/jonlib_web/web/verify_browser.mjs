@@ -124,17 +124,19 @@ function makeCdp(wsUrl) {
 }
 
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "jonlib-chrome-"));
-const chrome = spawn(chromePath, [
+const chromeArgs = [
   "--headless=new",
   "--no-sandbox",
   "--disable-gpu-sandbox",
   "--enable-unsafe-webgpu",
-  "--use-angle=metal",
+  "--autoplay-policy=no-user-gesture-required",
+  ...(process.platform === "darwin" ? ["--use-angle=metal"] : []),
   "--ignore-gpu-blocklist",
   "--remote-debugging-port=0",
   `--user-data-dir=${userDataDir}`,
   "about:blank",
-], { stdio: ["ignore", "pipe", "pipe"] });
+];
+const chrome = spawn(chromePath, chromeArgs, { stdio: ["ignore", "pipe", "pipe"] });
 
 let dbgPort = 0;
 await new Promise((resolve, reject) => {
@@ -207,11 +209,20 @@ async function runAudioWorkletCase() {
   await cdp.send("Runtime.enable");
   await cdp.send("Log.enable");
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?mode=demo&backend=canvas2d` });
-  await new Promise((r) => setTimeout(r, 250));
+  let readySt = null;
+  for (let i = 0; i < 60; i++) {
+    const rs = await cdp.send("Runtime.evaluate", { expression: "window.__jonlibStatus", returnByValue: true });
+    readySt = rs.result.value;
+    if (readySt && readySt.error) throw new Error(`audio-worklet page error: ${readySt.error}`);
+    if (readySt && readySt.ready) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!readySt || !readySt.ready) throw new Error("audio-worklet: timed out waiting for page ready");
   const expr = `(async () => {
     const res = await fetch("./nebula_drift_web.wasm");
     const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     const e = instance.exports;
+    if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
     const stateBytes = e.nebula_web_state_bytes() >>> 0;
     const statePtr = e.blood_alloc(stateBytes, 16) >>> 0;
     if (!statePtr) throw new Error("blood_alloc failed for nebula state");
@@ -246,14 +257,23 @@ async function runAudioWorkletCase() {
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
+    let procErr = null;
+    node.onprocessorerror = (ev) => { procErr = String(ev?.message || "processorerror"); };
     node.connect(ctx.destination);
-    const queued = await new Promise((resolve) => {
+    let needCount = 0;
+    const queued = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("audio-worklet ack timeout")), 5000);
       node.port.onmessage = (ev) => {
-        if (ev.data && ev.data.type === "ack") resolve(ev.data.queued);
+        if (ev.data && ev.data.type === "need") needCount += 1;
+        if (ev.data && ev.data.type === "ack") { clearTimeout(timer); resolve(ev.data.queued); }
       };
       node.port.postMessage({ type: "push", left, right, ack: true }, [left.buffer, right.buffer]);
     });
+    node.port.postMessage({ type: "nack" });
     const rendered = await ctx.startRendering();
+    node.port.postMessage({ type: "stop" });
+    node.disconnect();
+    if (procErr) throw new Error("audio-worklet processorerror: " + procErr);
     let peak = 0;
     const ol = rendered.getChannelData(0);
     const or = rendered.getChannelData(1);
@@ -261,7 +281,17 @@ async function runAudioWorkletCase() {
       const a = Math.max(Math.abs(ol[i]), Math.abs(or[i]));
       if (a > peak) peak = a;
     }
-    return { frames: rendered.length, channels: rendered.numberOfChannels, queued, srcPeak, peak };
+    const { mountNebulaWeb } = await import("./bridge.mjs");
+    const offCanvas = document.createElement("canvas");
+    offCanvas.width = 160; offCanvas.height = 120;
+    const nm = await mountNebulaWeb({ wasmUrl: "./nebula_drift_web.wasm", canvas: offCanvas, width: 160, height: 120, preferredBackend: "webgl2" });
+    const started = await Promise.race([
+      nm.startAudioStream(48000),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("mountNebulaWeb.startAudioStream timeout")), 5000)),
+    ]);
+    nm.stopAudioStream();
+    nm.dispose();
+    return { frames: rendered.length, channels: rendered.numberOfChannels, queued, needCount, srcPeak, peak, nebulaStarted: started };
   })()`;
   const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
   const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
@@ -271,10 +301,10 @@ async function runAudioWorkletCase() {
   }
   const v = r.result.value;
   if (filteredIssues.length > 0) throw new Error(`audio-worklet issues: ${filteredIssues.join(" | ")}`);
-  if (!v || v.frames !== 4096 || v.channels !== 2 || !(v.peak > 0.05)) {
+  if (!v || v.frames !== 4096 || v.channels !== 2 || !(v.peak > 0.05) || v.needCount < 1 || typeof v.nebulaStarted !== "boolean") {
     throw new Error(`audio-worklet unexpected output: ${JSON.stringify(v)}`);
   }
-  console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
+  console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} need=${v.needCount} nebulaStarted=${v.nebulaStarted} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
 }
 
 try {

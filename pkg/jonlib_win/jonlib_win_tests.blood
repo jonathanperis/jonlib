@@ -341,7 +341,7 @@ test "M11.2 Windows D3D11 parity for shadows, skybox IBL, instancing, mipmaps, a
         )
         let msaa_snap = jonlib_win.OffscreenControl.snapshot_image()
         let mip_px = jonlib.image_get_pixel(msaa_snap, 6u32, 6u32)
-        assert mip_px.g > 150u8 && mip_px.r < 40u8
+        assert mip_px.g > 150u8 && mip_px.r < 40u8 && mip_px.b > 120u8
         let edge_px = jonlib.image_get_pixel(msaa_snap, 35u32, 17u32)
         assert edge_px.r > 0u8 && edge_px.r < 255u8
         assert jonlib.unload_texture(ftex)
@@ -442,4 +442,99 @@ test "M16 Windows D3D11 PBR material maps match Headless.Software" {
     assert c0.r != c1.r || c0.g != c1.g || c0.b != c1.b
     let rep = image.diff(sw, d3d, image.DiffOptions.within(3u8))?
     assert rep.mismatched <= 32u64
+}
+
+priv fn render_m20b_d3d_pbr_samplers_and_ao(use_ao: bool, unload_stale: bool) needs { jonlib.Draw, jonlib.Draw3D } {
+    let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 2.5f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.0f32, 0.0f32, 1.0f32), jonlib.WHITE, 0.8f32),
+            jonlib.Light3D.off(),
+            jonlib.Light3D.off(),
+            jonlib.Light3D.off(),
+        ],
+        ambient_color: jonlib.WHITE,
+        ambient_strength: 0.5f32,
+    }
+    let alb = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(60u8, 60u8, 60u8)))
+    jonlib.set_texture_wrap(alb, .Clamp)
+    let em_img = jonlib.gen_image_color(8u32, 8u32, jonlib.BLACK)
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            if px < 4u64 {
+                em_img.pixels[off] = 0u8
+                em_img.pixels[off + 1u64] = 255u8
+                em_img.pixels[off + 2u64] = 255u8
+            }
+            em_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let em = jonlib.load_texture_from_image(em_img)
+    jonlib.set_texture_wrap(em, .Repeat)
+    jonlib.set_texture_filter(em, .Point)
+    let mr = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8)))
+    let nm = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8)))
+    let quad = jonlib.Mesh3D {
+        vertices: [
+            jonlib.Vertex3D.new(math.Vec3.new(-1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 0.0f32), jonlib.WHITE),
+            jonlib.Vertex3D.new(math.Vec3.new(1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(2.0f32, 0.0f32), jonlib.WHITE),
+            jonlib.Vertex3D.new(math.Vec3.new(1.5f32, 1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(2.0f32, 1.0f32), jonlib.WHITE),
+            jonlib.Vertex3D.new(math.Vec3.new(-1.5f32, 1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 1.0f32), jonlib.WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    if unload_stale {
+        let _ = jonlib.unload_texture(nm)
+    }
+    jonlib.clear_background(jonlib.BLACK)
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_rig_3d(rig)
+    jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.2f32, roughness: 0.9f32, specular: 0.2f32, emissive: jonlib.WHITE, emissive_strength: 1.0f32 })
+    jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps {
+        normal_map: nm,
+        metallic_roughness_map: mr,
+        emissive_map: em,
+        normal_scale: 1.0f32,
+        occlusion_strength: 0.9f32,
+        use_mr_ao: use_ao,
+    })
+    jonlib.draw_mesh_3d(quad, math.Mat4.IDENTITY, alb, jonlib.WHITE)
+    jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps.default())
+    jonlib.end_mode_3d()
+    let _ = jonlib.unload_texture(em)
+    let _ = jonlib.unload_texture(mr)
+    if !unload_stale {
+        let _ = jonlib.unload_texture(nm)
+    }
+    let _ = jonlib.unload_texture(alb)
+}
+
+@target(os: "windows")
+test "M20B Windows D3D11 PBR samplers, use_mr_ao=false, and stale PBR fallback" {
+    let sw_no_ao = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m20b_d3d_pbr_samplers_and_ao(false, false)
+        jonlib.Headless.snapshot_image()
+    }
+    let d3d_no_ao = provide { WinSys, jonlib_win.Offscreen(64u32, 48u32) } {
+        render_m20b_d3d_pbr_samplers_and_ao(false, false)
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    let d3d_ao = provide { WinSys, jonlib_win.Offscreen(64u32, 48u32) } {
+        render_m20b_d3d_pbr_samplers_and_ao(true, false)
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    let d3d_stale = provide { WinSys, jonlib_win.Offscreen(64u32, 48u32) } {
+        render_m20b_d3d_pbr_samplers_and_ao(false, true)
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    let rep = image.diff(sw_no_ao, d3d_no_ao, image.DiffOptions.within(4u8))?
+    assert rep.mismatched <= 32u64
+    let p_rep = jonlib.image_get_pixel(d3d_no_ao, 36u32, 24u32)
+    assert p_rep.r < 160u8 && p_rep.g > 220u8 && p_rep.b > 220u8 && p_rep.b > p_rep.r + 80u8
+    let p_no_ao = jonlib.image_get_pixel(d3d_no_ao, 24u32, 24u32)
+    let p_ao = jonlib.image_get_pixel(d3d_ao, 24u32, 24u32)
+    assert p_no_ao.r > p_ao.r
+    let rep_s = image.diff(d3d_no_ao, d3d_stale, image.DiffOptions.within(4u8))?
+    assert rep_s.mismatched <= 32u64
 }

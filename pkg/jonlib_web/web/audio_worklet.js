@@ -12,13 +12,26 @@ class JonlibAudioProcessor extends AudioWorkletProcessor {
     this.writePos = 0;
     this.queued = 0;
     this.needPending = false;
+    this.stopped = false;
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
+      if (msg.type === "stop") {
+        this.readPos = 0;
+        this.writePos = 0;
+        this.queued = 0;
+        this.needPending = false;
+        this.stopped = true;
+        return;
+      }
       if (msg.type === "clear") {
         this.readPos = 0;
         this.writePos = 0;
         this.queued = 0;
+        this.needPending = false;
+        return;
+      }
+      if (msg.type === "nack") {
         this.needPending = false;
         return;
       }
@@ -40,6 +53,7 @@ class JonlibAudioProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs, outputs) {
+    if (this.stopped) return false;
     const out = outputs[0];
     if (!out || out.length === 0) return true;
     const outL = out[0];

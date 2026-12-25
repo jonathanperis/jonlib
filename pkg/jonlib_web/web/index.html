@@ -75,16 +75,34 @@
           : `Backend: ${mount.backend} (0-import Wasm32)`;
       const audioBtn = document.getElementById("audio");
       let audioOn = false;
+      let audioBusy = false;
       audioBtn.addEventListener("click", async () => {
-        if (typeof mount.startAudioStream !== "function") return;
-        if (audioOn) {
-          mount.stopAudioStream();
+        if (audioBusy || typeof mount.startAudioStream !== "function") return;
+        audioBusy = true;
+        audioBtn.disabled = true;
+        try {
+          if (audioOn) {
+            mount.stopAudioStream();
+            audioOn = false;
+            audioBtn.textContent = "Play Audio";
+          } else {
+            const ok = await mount.startAudioStream(48000);
+            if (ok) {
+              audioOn = true;
+              audioBtn.textContent = "Stop Audio";
+            } else {
+              audioOn = false;
+              audioBtn.textContent = "Play Audio";
+            }
+          }
+        } catch (err) {
           audioOn = false;
           audioBtn.textContent = "Play Audio";
-        } else {
-          await mount.startAudioStream(48000);
-          audioOn = true;
-          audioBtn.textContent = "Stop Audio";
+          state.error = String(err);
+          status.textContent = `Audio Error: ${err}`;
+        } finally {
+          audioBusy = false;
+          audioBtn.disabled = false;
         }
       });
     } catch (err) {

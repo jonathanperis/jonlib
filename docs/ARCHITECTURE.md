@@ -97,12 +97,14 @@ pkg/
     ios_ffi.blood
     root.blood
     window_ios.blood
+    audio_ios.blood
     jonlib_ios_tests.blood
   jonlib_android/  # ANativeWindow/AInputEvent/AAudio + full Vulkan 1.0/1.1 + shaderc 2D/3D/PBR/shadows/IBL/MSAA/post-FX
     android/jonlib_android.{h,c}
     android_ffi.blood
     root.blood
     window_android.blood
+    audio_android.blood
     jonlib_android_tests.blood
 ci/
   lsan_lavapipe.supp # targeted Mesa Lavapipe init leak suppression for Linux --asan CI
@@ -115,7 +117,8 @@ examples/
   nebula_drift/    # M9 flagship native 3D game
   nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
 docs/
-  BENCHMARKS.md    # M18 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, --prove)
+  BENCHMARKS.md    # M20B release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, true kernel --prove)
+  ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
@@ -123,10 +126,10 @@ docs/
 ## 4. Dual Rendering Architecture
 
 - **Headless Software (`Headless.Software`):** Pure-Blood RGBA8 `Framebuffer` (compatible with `pkg/image` `png_encode` and SIMD `image.diff`). Runs everywhere in `blood test` without a window or GPU driver.
-- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web` / `jonlib_ios` / `jonlib_android`):** All hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos` with `w = pbr_flags`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive` with `w = normal_scale`, 4× `Light3D` structs), 20-byte `Vertex2D`, 36-byte `Vertex3D`, 16-byte `DrawCmd`, 144-byte `EnvShadowUniforms` (`sky_ground.w = occlusion_strength`), 80-byte `SkyboxUniforms`, and 80-byte `Instance3D`. All 7 backends implement identical `PbrMaterialMaps` shading (cotangent TBN + glTF MR/AO + emissive map) when `pbr_flags != 0` while preserving the untextured vertex-lit fast path when `pbr_flags == 0`: Metal (`texture(2..4)`), Vulkan (`set=1 binding=4..6`), D3D11 (PS `t3..t5`, keeping VS `t2` for `g_insts`), WebGPU (`bglTex3` bindings 0..4), and WebGL2 (`TEXTURE2..4`). `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI) with Wayland/X11 `VkSurfaceKHR`/`VkSwapchainKHR` blit presentation, `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits zero-import Wasm32 command streams (including M15 opt-in `export_m15_ext` with shadow passes, skybox/IBL, instancing, GPU offscreen RTs, blend/scissor, and 7 `PostFxKind` presets) rendered by WebGPU, WebGL2, or Canvas2D in the browser (verified in live Chrome 159 via `verify_browser.mjs`). Custom `pkg/shader` WGSL fragment shaders run across CPU (`Headless.Software`), Metal (MSL 3.x), Vulkan (`shader_transpile.blood` -> GLSL 450 + `shaderc`), and D3D11 (`shader_transpile.blood` -> HLSL 5.0 + `D3DCompile`).
+- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web` / `jonlib_ios` / `jonlib_android`):** All hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos` with `w = pbr_flags`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive` with `w = normal_scale`, 4× `Light3D` structs with `l3_cone[2] = occlusion_strength`), 20-byte `Vertex2D`, 36-byte `Vertex3D`, 16-byte `DrawCmd`, 144-byte `EnvShadowUniforms`, 80-byte `SkyboxUniforms`, and 80-byte `Instance3D`. All 7 backends implement identical `PbrMaterialMaps` shading (cotangent TBN + glTF MR/AO + emissive map) with **dedicated per-map samplers (`G27`, M20B)** when `pbr_flags != 0` while preserving the untextured vertex-lit fast path when `pbr_flags == 0`: Metal/iOS (`texture(2..4)` + `sampler(1..3)`), Vulkan (`set=1 binding=4..6` with dirty-tracked `bound_pbr_*_samp`), D3D11 (PS `t3..t5` + `s2..s4`, keeping VS `t2` for `g_insts`), WebGPU (`bglTex3` bindings `0..7` with string cache key), and WebGL2 (`TEXTURE2..4` + `glSamplers[0..3]`). `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI) with persistent staging/dynamic buffers, reusable `vk_once_cb` + `VkFence`, and Wayland/X11 `VkSurfaceKHR`/`VkSwapchainKHR` blit presentation, `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits zero-import Wasm32 command streams (including M15 opt-in `export_m15_ext` with shadow passes, skybox/IBL, instancing, GPU offscreen RTs, blend/scissor, and 7 `PostFxKind` presets) rendered by WebGPU, WebGL2, or Canvas2D in the browser (verified in live Chrome 159 via `verify_browser.mjs`). Custom `pkg/shader` WGSL fragment shaders run across CPU (`Headless.Software`), Metal (MSL 3.x), Vulkan (`shader_transpile.blood` -> GLSL 450 + `shaderc`), and D3D11 (`shader_transpile.blood` -> HLSL 5.0 + `D3DCompile`).
 
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `210,950` B raw for `jonlib_web` including M15–M19 and `491,639` B raw for playable `nebula_drift_web` at `--opt z` with zero imports after lazy shader codegen; see [BENCHMARKS.md](BENCHMARKS.md)).
-- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `199,073` B raw for `jonlib_web` and `482,430` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs ASan for macOS/iOS/showcase/nebula_drift; `ubuntu-24.04` runs ASan for Linux/Android/nebula_drift under Lavapipe; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan in `.github/workflows/ci.yml`).

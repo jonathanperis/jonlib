@@ -1,50 +1,69 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` at milestone **M19** (release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` at milestone **M20B** (release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
 - **Machine:** Apple M1 (`arm64`, 8 cores, 16 GB RAM)
 - **OS:** Darwin `27.3.0` (`xnu-13432.61.2~6/RELEASE_ARM64_T8103`)
 - **Compiler:** `blood 0.0.22 (#609f4152, store vintage #97d9c993)`
-- **GPU backend:** macOS Metal Offscreen (`800×600`, zero-mutex direct-to-Metal 2D ring staging fast path from `cf67498`)
+- **GPU backend:** macOS Metal Offscreen (`800×600`, zero-mutex direct-to-Metal 2D ring staging fast path from `cf67498`, all 3 ring slots warmed prior to timing, 20 timed iterations per mode)
 
 ## 1. Metal 2D Throughput — BunnyMark (`--release`)
 
 | Bunnies | Vertices | `step` (ms) | `per_quad` (ms) | `bulk` (ms) | `bulk` FPS | `cf67498` `per_quad` | `cf67498` `bulk` |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 50,000 | 200,000 | 0.142 | 3.963 | 2.849 | 350 | — | — |
-| 100,000 | 400,000 | 0.276 | 7.817 | 5.509 | 181 | — | — |
-| 250,000 | 1,000,000 | 0.811 | **17.179** | **10.658** | **93** | 16.17 | 10.83 |
+| 50,000 | 200,000 | 0.138 | 2.733 | 2.199 | 454 | — | — |
+| 100,000 | 400,000 | 0.299 | 4.664 | 4.048 | 247 | — | — |
+| 250,000 | 1,000,000 | 0.832 | **10.702** | **9.933** | **100** | 16.17 *(1-slot warmup)* | 10.83 *(1-slot warmup)* |
 
-Zero regression vs. `cf67498` (slightly faster on both `per_quad` and `bulk` at 1M vertices/frame).
+M18–M19 only warmed 1 of the 3 Metal ring slots, charging `per_quad` for 2 buffer-growth reallocations (~6.5 ms). Warming all 3 slots in M20B exposes the true zero-mutex throughput: **250,000 bunnies / 1M vertices in `9.933 ms` (`100 fps` bulk) and `10.702 ms` (`per_quad`)** — `1.70×` faster than official Raylib `v6.2` (`16.86 ms` / `59 fps`).
 
 ## 2. Pure-Blood CPU Engine Subsystems (`JONLIB_BENCH_ENGINE=1`, `--release`)
 
+All timed loops include pre-timing warmups and printed checksum sinks so LLVM cannot dead-code-eliminate work. Particle emitters run `life_min=0.4 / life_max=1.2` with re-bursting to exercise swap-remove churn; `move_and_slide` bounces inside the 64×64 maze interior for `100,000` steps; `InputReplay` averages `200` encode/decode iterations.
+
 | Subsystem | Workload | Time | Throughput / Note |
 |---|---|---:|---|
-| `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 0.597 ms | Flat iterative stack, zero recursion |
-| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **3.153 ms** | **15.98× speedup** vs. brute-force `50.388 ms` (`2000/2000` hits match) |
-| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.160 ms** | `0.062 ms` / 10k-box pass (`visible_sum=324,800`) |
-| `ParticleEmitter2D.update` | 4,096 active × 100 ticks | **0.695 ms** | `6.95 µs` / tick (swap-remove, zero alloc) |
-| `ParticleEmitter3D.update` | 4,096 active × 100 ticks | **0.776 ms** | `7.76 µs` / tick (swap-remove, zero alloc) |
-| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **5.134 ms** | `25.67 µs` / mesh |
-| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.549 ms** | `12.74 µs` / mesh |
-| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **2.093 ms** | **477.8× realtime** (`qoa_bytes=46,568` for 1.2s stereo) |
-| `InputReplay.to_bytes` | 1,000 frames (`44,020` B) | **0.015 ms** | Little-endian `"JRPL"` v1 |
-| `InputReplay.from_bytes` | 1,000 frames (`44,020` B) | **0.014 ms** | Full bounds/NaN/version validation |
-| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **35.500 ms** | `0.178 ms` / search (`path_sum=15,800`, zero alloc) |
-| `SpringVec3.step` + `ease` | 4,096 springs × 100 ticks | **8.653 ms** | `86.5 µs` / 4,096 springs |
-| `TileMap2D.move_and_slide` | 1,000 swept AABB moves | **0.025 ms** | `25 ns` / move (`hits=769`) |
+| `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 0.730 ms | Flat iterative stack, zero recursion |
+| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **2.187 ms** | **25.43× speedup** vs. brute-force `55.607 ms` (`2000/2000` hits match) |
+| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.274 ms** | `0.063 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
+| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.140 ms** | `11.40 µs` / tick (`active=4096`, zero alloc) |
+| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.447 ms** | `14.47 µs` / tick (`active=4096`, zero alloc) |
+| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **5.125 ms** | `25.62 µs` / mesh (`sink=327` incl. morph) |
+| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.524 ms** | `12.62 µs` / mesh |
+| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **2.103 ms** | **476.8× realtime** (`(48128/48)/2.103`, `qoa_bytes=46,568`) |
+| `InputReplay.to_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.012 ms** | Little-endian `"JRPL"` v1 (`enc_sum=8,804,000`) |
+| `InputReplay.from_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.014 ms** | Full bounds/NaN/version validation (`dec_sum=200,000`) |
+| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **31.339 ms** | `0.157 ms` / search (`path_sum=15,800`, indexed binary heap) |
+| `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.668 ms** | `86.7 µs` / 4,096 springs (`acc=11,857,648`) |
+| `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.696 ms** | `17.0 ns` / move (`hits=2,082`, `sink=43,415,280`) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **210,950 B** | **0** | WebGPU `255`, WebGL2 `246`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **491,639 B** *(down `-226,605 B` / `-31.5%` from M18 `718,244 B`)* | **0** | WebGPU `400`, WebGL2 `392`, `AudioWorklet` `4096` frames (`srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **199,073 B** *(down `-11,877 B` from M19 `210,950 B`)* | **0** | WebGPU `255`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **482,430 B** *(down `-235,814 B` / `-32.8%` from M18 `718,244 B`)* | **0** | WebGPU `389`, WebGL2 `403`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
+
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M20A/M20B.
+
+### True Engine Kernels
+
+| Kernel Function | Result | Checks |
+|---|---|---:|
+| `jonlib.ParticleEmitter2D.update` | `100.0%` loop-proved | `9 proved, 0 checked` |
+| `jonlib.skin_mesh_into` | `87.0%` loop-proved | `20 proved, 3 checked` |
+| `jonlib.cull_boxes` | `80.0%` loop-proved | `4 proved, 1 checked` |
+| `jonlib.blend_morph_targets_into` | `76.9%` loop-proved | `10 proved, 3 checked` |
+| `jonlib.Bvh3D.raycast` | `66.7%` loop-proved | `20 proved, 11 checked` |
+| `jonlib.GridAStar.find_path` | `25.8%` loop-proved | `9 proved, 26 checked` |
+| `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
+| `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
+
+### Driver Harness Wrappers
 
 | Entry Point | Result | Proved Checks |
 |---|---|---:|
@@ -74,12 +93,10 @@ BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
 node pkg/jonlib_web/web/verify.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm
 node pkg/jonlib_web/web/verify_browser.mjs /tmp/jonlib_web-optz.wasm --nebula /tmp/nebula_drift_web-optz.wasm /tmp
 
-blood profile jonlib.bvh_raycast_hot_bench --prove
-blood profile jonlib.particles_update_hot_bench --prove
-blood profile jonlib.skin_mesh_hot_bench --prove
-blood profile jonlib.spatial_mix_hot_bench --prove
-blood profile jonlib.morph_mesh_hot_bench --prove
-blood profile jonlib.frustum_cull_hot_bench --prove
-blood profile jonlib.tween_spring_hot_bench --prove
-blood profile jonlib.astar_hot_bench --prove
+blood profile jonlib.Bvh3D.raycast --prove
+blood profile jonlib.ParticleEmitter2D.update --prove
+blood profile jonlib.skin_mesh_into --prove
+blood profile jonlib.blend_morph_targets_into --prove
+blood profile jonlib.cull_boxes --prove
+blood profile jonlib.GridAStar.find_path --prove
 ```

@@ -53,7 +53,7 @@ Five parallel read-only audits covering:
 ### P2 — Minor Hardening & Tracked Follow-Ups
 
 - **G26:** Signed `int32_t` scissor overflow & float-to-`int32_t` UB in Linux/Android/Win/Mac/iOS (`int64_t` clamp + `isfinite`). *(Fixed M17A)*
-- **G27:** PBR map samplers currently inherit albedo sampler (Metal/D3D11/Web) or `samplers[0]` (Vulkan); documented and deferred unless dedicated per-map sampler bindings are needed. *(Tracked M18)*
+- **G27:** PBR map samplers previously inherited albedo sampler (Metal/D3D11/Web) or `samplers[0]` (Vulkan). *(Fixed M20B across all 6 GPU backends: Metal/iOS `sampler(1..3)`, Vulkan `bound_pbr_*_samp`, D3D11 `s2..s4`, WebGPU `bglTex3` bindings `5..7`, WebGL2 `glSamplers[0..3]`)*
 - **G28:** Non-PBR vertex HDR clamping aligned across all 6 GPU backends to match CPU `use_env` (clamp iff both shadows and IBL are off; unclamped when IBL or shadows are enabled). *(Fixed M17A)*
 - **G29:** `JointNode` (`~112B`) cloned per frame at `anim.blood:149` -> borrow `view JointNode`; `blend_morph_targets_into` / `evaluate_morph_weights` / `find_keyframe_span` finiteness & `% kcount` guards; `Frustum3D` empty-box / negative-sphere-radius checks; `normalTexture.scale` negative range alignment; node self/2-cycle guard. *(Fixed M17A)*
 - **G30:** Persistent Vulkan VB/IB/instance staging ring buffer, cached `win->vk_shaderc` reuse, and mip-level regeneration after `tex_update` on mipmapped textures. *(Fixed M18 across CPU, Metal macOS/iOS including `MTLStorageModePrivate` staging, Vulkan Linux/Android, and D3D11)*

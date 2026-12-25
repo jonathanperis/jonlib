@@ -340,6 +340,9 @@ static const char *const kJonlibHlslPs3D =
     "Texture2D g_emissive : register(t5);\n"
     "SamplerState u_smp : register(s0);\n"
     "SamplerState g_sh_smp : register(s1);\n"
+    "SamplerState g_norm_smp : register(s2);\n"
+    "SamplerState g_mr_smp : register(s3);\n"
+    "SamplerState g_em_smp : register(s4);\n"
     "struct PSIn {\n"
     "    float4 pos   : SV_POSITION;\n"
     "    float2 uv    : TEXCOORD0;\n"
@@ -457,7 +460,7 @@ static const char *const kJonlibHlslPs3D =
     "                t = normalize(cross(up, nn));\n"
     "                b = cross(nn, t);\n"
     "            }\n"
-    "            float3 nm = g_normal.Sample(u_smp, i.uv).xyz * 2.0 - 1.0;\n"
+    "            float3 nm = g_normal.Sample(g_norm_smp, i.uv).xyz * 2.0 - 1.0;\n"
     "            nm.xy *= mat_emissive.w;\n"
     "            float ml = length(nm);\n"
     "            nm = (ml > 1e-8) ? (nm / ml) : float3(0.0, 0.0, 1.0);\n"
@@ -469,7 +472,7 @@ static const char *const kJonlibHlslPs3D =
     "        float eff_rough = clamp(mat_pbr.y, 0.04, 1.0);\n"
     "        float ao = 1.0;\n"
     "        if ((pbr_flags & 2) != 0) {\n"
-    "            float3 mr = g_mr.Sample(u_smp, i.uv).xyz;\n"
+    "            float3 mr = g_mr.Sample(g_mr_smp, i.uv).xyz;\n"
     "            if ((pbr_flags & 8) != 0) {\n"
     "                ao = 1.0 + (mr.x - 1.0) * saturate(l3_cp.z);\n"
     "            }\n"
@@ -497,7 +500,7 @@ static const char *const kJonlibHlslPs3D =
     "        }\n"
     "        float3 em = mat_emissive.xyz * mat_pbr.w;\n"
     "        if ((pbr_flags & 4) != 0) {\n"
-    "            em *= g_emissive.Sample(u_smp, i.uv).xyz;\n"
+    "            em *= g_emissive.Sample(g_em_smp, i.uv).xyz;\n"
     "        }\n"
     "        lit += em;\n"
     "        float4 out_pbr = float4(saturate(lit), saturate(i.alpha * alb.w));\n"
@@ -1524,6 +1527,7 @@ static int32_t win_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t
     ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 1u, &null_srv);
     if (s->srv != NULL) { ID3D11ShaderResourceView_Release(s->srv); s->srv = NULL; }
     if (s->tex != NULL) { ID3D11Texture2D_Release(s->tex); s->tex = NULL; }
+    s->mip_levels = 0u;
     s->alive = 0u;
     s->rt_owned = 0u;
     s->gen = (s->gen == 0xFFFFFFFFu) ? 1u : s->gen + 1u;
@@ -1574,7 +1578,7 @@ uint64_t jonlib_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
         if (c->tex_free_len < c->tex_free_cap) c->tex_free[c->tex_free_len++] = tslot;
         return 0u;
     }
-    ts->width = w; ts->height = h; ts->filter = 0u; ts->wrap = 0u; ts->rt_owned = 1u; ts->alive = 1u;
+    ts->width = w; ts->height = h; ts->filter = 0u; ts->wrap = 0u; ts->mip_levels = 1u; ts->rt_owned = 1u; ts->alive = 1u;
 
     uint32_t rslot = 0u;
     if (c->rt_free_len > 0u) {
@@ -1976,22 +1980,33 @@ static int win_submit_common(
         ID3D11DeviceContext_PSSetShaderResources(c->ic, 1u, 1u, &sh_srv);
         if (pbr_flags != 0) {
             ID3D11ShaderResourceView *pbr_srvs[3] = { c->white_srv, c->white_srv, c->white_srv };
+            ID3D11SamplerState *pbr_smps[3] = { c->samplers[0], c->samplers[0], c->samplers[0] };
             if ((pbr_flags & 1) != 0 && c->pbr_normal_gen != 0u && c->pbr_normal_slot < c->tex_len &&
                 !(has_act_rt && c->rt[active_rt_i].tex_slot == c->pbr_normal_slot && c->rt[active_rt_i].tex_gen == c->pbr_normal_gen) &&
                 c->tex[c->pbr_normal_slot].alive && c->tex[c->pbr_normal_slot].gen == c->pbr_normal_gen && c->tex[c->pbr_normal_slot].srv != NULL) {
-                pbr_srvs[0] = c->tex[c->pbr_normal_slot].srv;
+                JonlibWinTexSlot *pts = &c->tex[c->pbr_normal_slot];
+                uint32_t fi = pts->filter <= 2u ? (uint32_t)pts->filter : 1u;
+                pbr_srvs[0] = pts->srv;
+                pbr_smps[0] = c->samplers[fi * 2u + (uint32_t)(pts->wrap & 1u)];
             }
             if ((pbr_flags & 2) != 0 && c->pbr_mr_gen != 0u && c->pbr_mr_slot < c->tex_len &&
                 !(has_act_rt && c->rt[active_rt_i].tex_slot == c->pbr_mr_slot && c->rt[active_rt_i].tex_gen == c->pbr_mr_gen) &&
                 c->tex[c->pbr_mr_slot].alive && c->tex[c->pbr_mr_slot].gen == c->pbr_mr_gen && c->tex[c->pbr_mr_slot].srv != NULL) {
-                pbr_srvs[1] = c->tex[c->pbr_mr_slot].srv;
+                JonlibWinTexSlot *pts = &c->tex[c->pbr_mr_slot];
+                uint32_t fi = pts->filter <= 2u ? (uint32_t)pts->filter : 1u;
+                pbr_srvs[1] = pts->srv;
+                pbr_smps[1] = c->samplers[fi * 2u + (uint32_t)(pts->wrap & 1u)];
             }
             if ((pbr_flags & 4) != 0 && c->pbr_em_gen != 0u && c->pbr_em_slot < c->tex_len &&
                 !(has_act_rt && c->rt[active_rt_i].tex_slot == c->pbr_em_slot && c->rt[active_rt_i].tex_gen == c->pbr_em_gen) &&
                 c->tex[c->pbr_em_slot].alive && c->tex[c->pbr_em_slot].gen == c->pbr_em_gen && c->tex[c->pbr_em_slot].srv != NULL) {
-                pbr_srvs[2] = c->tex[c->pbr_em_slot].srv;
+                JonlibWinTexSlot *pts = &c->tex[c->pbr_em_slot];
+                uint32_t fi = pts->filter <= 2u ? (uint32_t)pts->filter : 1u;
+                pbr_srvs[2] = pts->srv;
+                pbr_smps[2] = c->samplers[fi * 2u + (uint32_t)(pts->wrap & 1u)];
             }
             ID3D11DeviceContext_PSSetShaderResources(c->ic, 3u, 3u, pbr_srvs);
+            ID3D11DeviceContext_PSSetSamplers(c->ic, 2u, 3u, pbr_smps);
         }
         ID3D11DeviceContext_PSSetSamplers(c->ic, 1u, 1u, &c->shadow_sampler);
         for (size_t i = 0u; i < cmd_count; i++) {

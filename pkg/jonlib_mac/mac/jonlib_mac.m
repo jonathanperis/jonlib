@@ -357,6 +357,9 @@ static const char *const kJonlibMetalShaderSource =
     "    texture2d<float> mr_tex [[texture(3)]],\n"
     "    texture2d<float> em_tex [[texture(4)]],\n"
     "    sampler s [[sampler(0)]],\n"
+    "    sampler s_norm [[sampler(1)]],\n"
+    "    sampler s_mr [[sampler(2)]],\n"
+    "    sampler s_em [[sampler(3)]],\n"
     "    constant JonlibEnvShadowUniforms &env [[buffer(0)]],\n"
     "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
     ") {\n"
@@ -418,7 +421,7 @@ static const char *const kJonlibMetalShaderSource =
     "                t = normalize(cross(up, nn));\n"
     "                b = cross(nn, t);\n"
     "            }\n"
-    "            float3 nm = normal_tex.sample(s, in.uv).xyz * 2.0f - 1.0f;\n"
+    "            float3 nm = normal_tex.sample(s_norm, in.uv).xyz * 2.0f - 1.0f;\n"
     "            nm.xy *= u.mat_emissive.w;\n"
     "            float ml = length(nm);\n"
     "            nm = (ml > 1e-8f) ? (nm / ml) : float3(0.0f, 0.0f, 1.0f);\n"
@@ -430,7 +433,7 @@ static const char *const kJonlibMetalShaderSource =
     "        float eff_rough = clamp(u.mat_pbr.y, 0.04f, 1.0f);\n"
     "        float ao = 1.0f;\n"
     "        if ((pbr_flags & 2) != 0) {\n"
-    "            float3 mr = mr_tex.sample(s, in.uv).xyz;\n"
+    "            float3 mr = mr_tex.sample(s_mr, in.uv).xyz;\n"
     "            if ((pbr_flags & 8) != 0) {\n"
     "                ao = 1.0f + (mr.x - 1.0f) * clamp(u.l3_cone.z, 0.0f, 1.0f);\n"
     "            }\n"
@@ -458,7 +461,7 @@ static const char *const kJonlibMetalShaderSource =
     "        }\n"
     "        float3 em = u.mat_emissive.xyz * u.mat_pbr.w;\n"
     "        if ((pbr_flags & 4) != 0) {\n"
-    "            em *= em_tex.sample(s, in.uv).xyz;\n"
+    "            em *= em_tex.sample(s_em, in.uv).xyz;\n"
     "        }\n"
     "        lit += em;\n"
     "        float4 out_pbr = float4(clamp(lit, 0.0f, 1.0f), clamp(in.alpha * alb.w, 0.0f, 1.0f));\n"
@@ -1946,7 +1949,9 @@ static int32_t metal_upload_tex_region_and_regen_mips(
         id<MTLBuffer> stg = [ctx->device newBufferWithBytes:rgba length:needed options:MTLResourceStorageModeShared];
         if (stg == nil) return 0;
         id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        if (cb == nil) return 0;
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit == nil) return 0;
         [blit copyFromBuffer:stg
                 sourceOffset:0u
            sourceBytesPerRow:bpr
@@ -1962,7 +1967,7 @@ static int32_t metal_upload_tex_region_and_regen_mips(
         [blit endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        return 1;
+        return (cb.status == MTLCommandBufferStatusCompleted) ? 1 : 0;
     }
     [tex replaceRegion:MTLRegionMake2D(x, y, w, h)
            mipmapLevel:0
@@ -1970,11 +1975,14 @@ static int32_t metal_upload_tex_region_and_regen_mips(
            bytesPerRow:bpr];
     if (tex.mipmapLevelCount > 1u) {
         id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        if (cb == nil) return 0;
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit == nil) return 0;
         [blit generateMipmapsForTexture:tex];
         [blit endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
+        return (cb.status == MTLCommandBufferStatusCompleted) ? 1 : 0;
     }
     return 1;
 }
@@ -2063,7 +2071,9 @@ int32_t jonlib_mac_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
             target = [ctx->device newTextureWithDescriptor:md];
             if (target == nil) return 0;
             id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+            if (cb == nil) return 0;
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            if (blit == nil) return 0;
             [blit copyFromTexture:src
                       sourceSlice:0
                       sourceLevel:0
@@ -2077,16 +2087,19 @@ int32_t jonlib_mac_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
             [blit endEncoding];
             [cb commit];
             [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted) return 0;
             s->tex = target;
             return 1;
         }
         id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        if (cb == nil) return 0;
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit == nil) return 0;
         [blit generateMipmapsForTexture:target];
         [blit endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        return 1;
+        return (cb.status == MTLCommandBufferStatusCompleted) ? 1 : 0;
     }
 }
 
@@ -3479,22 +3492,27 @@ static int32_t submit_batch_3d_impl(
             id<MTLTexture> nmTex = ctx->whiteTex;
             id<MTLTexture> mrTex = ctx->whiteTex;
             id<MTLTexture> emTex = ctx->whiteTex;
+            id<MTLSamplerState> nmSmp = ctx->samplers[0];
+            id<MTLSamplerState> mrSmp = ctx->samplers[0];
+            id<MTLSamplerState> emSmp = ctx->samplers[0];
             if (pbrFlags != 0) {
-                id<MTLSamplerState> dummySmp = nil;
                 if ((pbrFlags & 1) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen)) {
-                    nmTex = lookup_texture_and_sampler(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen, &dummySmp);
+                    nmTex = lookup_texture_and_sampler(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen, &nmSmp);
                 }
                 if ((pbrFlags & 2) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrMrSlot, ctx->pbrMrGen)) {
-                    mrTex = lookup_texture_and_sampler(ctx, ctx->pbrMrSlot, ctx->pbrMrGen, &dummySmp);
+                    mrTex = lookup_texture_and_sampler(ctx, ctx->pbrMrSlot, ctx->pbrMrGen, &mrSmp);
                 }
                 if ((pbrFlags & 4) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrEmSlot, ctx->pbrEmGen)) {
-                    emTex = lookup_texture_and_sampler(ctx, ctx->pbrEmSlot, ctx->pbrEmGen, &dummySmp);
+                    emTex = lookup_texture_and_sampler(ctx, ctx->pbrEmSlot, ctx->pbrEmGen, &emSmp);
                 }
             }
             [enc setFragmentTexture:shTex atIndex:1];
             [enc setFragmentTexture:nmTex atIndex:2];
             [enc setFragmentTexture:mrTex atIndex:3];
             [enc setFragmentTexture:emTex atIndex:4];
+            [enc setFragmentSamplerState:nmSmp atIndex:1];
+            [enc setFragmentSamplerState:mrSmp atIndex:2];
+            [enc setFragmentSamplerState:emSmp atIndex:3];
             [enc setFragmentBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:0];
             [enc setFragmentBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
             for (size_t i = 0; i < cmd_count; i++) {

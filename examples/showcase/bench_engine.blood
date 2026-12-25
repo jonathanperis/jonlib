@@ -18,6 +18,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
 
     let bvh_hits: u64 = 0u64
+    for i in 0..64u64 { let _ = bvh.raycast(rays[i], 20.0f32) }
     let t_bvh0 = std.perf.now_ns()
     for i in 0..rays.len() {
         let h = bvh.raycast(rays[i], 20.0f32)
@@ -56,29 +57,40 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         ))
     }
     let culled_vis: u64 = 0u64
+    let vis_sink: u64 = 0u64
+    let _ = jonlib.cull_boxes(fr, boxes, mut vis)
     let t_fr0 = std.perf.now_ns()
-    for _it in 0..100u64 {
+    for it in 0..100u64 {
         culled_vis = culled_vis + jonlib.cull_boxes(fr, boxes, mut vis).to_u64()
+        vis_sink = vis_sink + vis[(it * 97u64) % 10000u64].to_u64()
     }
     let t_fr1 = std.perf.now_ns()
 
-    // 3. ParticleEmitter2D and ParticleEmitter3D update (4,096 active x 100 iterations).
+    // 3. ParticleEmitter2D and ParticleEmitter3D update (4,096 cap, active churn exercising swap-remove x 100 ticks).
     let cfg2 = jonlib.Emitter2DConfig.default()
-    cfg2.life_min = 10.0f32
-    cfg2.life_max = 12.0f32
+    cfg2.life_min = 0.4f32
+    cfg2.life_max = 1.2f32
     let e2 = jonlib.ParticleEmitter2D.with_capacity(4096u64, 12345u64, cfg2)
     let _ = e2.emit_burst(4096u32)
     let t_p20 = std.perf.now_ns()
-    for _it in 0..100u64 { e2.update(0.016f32) }
+    for _it in 0..100u64 {
+        e2.update(0.016f32)
+        let deficit2 = 4096u64 - e2.active_count()
+        if deficit2 > 0u64 { let _ = e2.emit_burst(deficit2.to_u32()) }
+    }
     let t_p21 = std.perf.now_ns()
 
     let cfg3 = jonlib.Emitter3DConfig.default()
-    cfg3.life_min = 10.0f32
-    cfg3.life_max = 12.0f32
+    cfg3.life_min = 0.4f32
+    cfg3.life_max = 1.2f32
     let e3 = jonlib.ParticleEmitter3D.with_capacity(4096u64, 67890u64, cfg3)
     let _ = e3.emit_burst(4096u32)
     let t_p30 = std.perf.now_ns()
-    for _it in 0..100u64 { e3.update(0.016f32) }
+    for _it in 0..100u64 {
+        e3.update(0.016f32)
+        let deficit3 = 4096u64 - e3.active_count()
+        if deficit3 > 0u64 { let _ = e3.emit_burst(deficit3.to_u32()) }
+    }
     let t_p31 = std.perf.now_ns()
 
     // 4. skin_mesh_into and blend_morph_targets_into (1,024 verts x 200 iterations).
@@ -110,9 +122,12 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         math.Mat4.from_rotation_y(0.7f32),
         math.Mat4.from_rotation_z(-0.5f32),
     ]
+    let skin_sink = 0.0f32
+    jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
     let t_sk0 = std.perf.now_ns()
-    for _it in 0..200u64 {
+    for it in 0..200u64 {
         jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
+        skin_sink = skin_sink + dverts[it % 1024u64].pos.x
     }
     let t_sk1 = std.perf.now_ns()
 
@@ -121,9 +136,12 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         jonlib.MorphTarget { pos_deltas: dp1, normal_deltas: dn1 },
     ]
     let mw: [f32; 2] = [0.6f32, 0.35f32]
+    let morph_sink = 0.0f32
+    jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
     let t_mo0 = std.perf.now_ns()
-    for _it in 0..200u64 {
+    for it in 0..200u64 {
         jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
+        morph_sink = morph_sink + dverts[it % 1024u64].pos.y
     }
     let t_mo1 = std.perf.now_ns()
 
@@ -150,15 +168,17 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     mix.play_music(music_id)
     let pcm_chunk: Vec<f32> = Vec.filled(1024u64, 0.0f32)
     let mixed_frames: u64 = 0u64
+    let pcm_sink = 0.0f32
     let t_au0 = std.perf.now_ns()
     while mixed_frames < 48000u64 {
         mix.update_music_stream(music_id)
         let got = mix.render_interleaved(mut pcm_chunk)
         mixed_frames = mixed_frames + got
+        pcm_sink = pcm_sink + pcm_chunk[0u64]
     }
     let t_au1 = std.perf.now_ns()
 
-    // 6. InputReplay binary round-trip (1,000 frames).
+    // 6. InputReplay binary round-trip (1,000 frames x 200 iterations).
     let rec = jonlib.InputRecorder.new(2026u64)
     for i in 0..1000u64 {
         let fr_in = jonlib.ReplayFrame.zero(0.016f32)
@@ -169,17 +189,27 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         rec.record_frame(fr_in)
     }
     let replay = rec.finish()
+    let encoded_sample = replay.to_bytes()
+    let enc_bytes_sum: u64 = 0u64
     let t_re0 = std.perf.now_ns()
-    let encoded = replay.to_bytes()
+    for _it in 0..200u64 {
+        let eb = replay.to_bytes()
+        enc_bytes_sum = enc_bytes_sum + eb.len()
+    }
     let t_re1 = std.perf.now_ns()
-    let decoded_len: u64 = try {
-        let dec = jonlib.InputReplay.from_bytes(encoded)?
-        dec.frames.len()
-    } catch {
-        err => {
-            std.sys.Stdio.eprintln("bench_engine: replay decode failed (${err})")
-            return 1u8
+    let decoded_len: u64 = 0u64
+    let t_re2_start = std.perf.now_ns()
+    for _it in 0..200u64 {
+        let got_len: u64 = try {
+            let dec = jonlib.InputReplay.from_bytes(encoded_sample)?
+            dec.frames.len()
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("bench_engine: replay decode failed (${err})")
+                return 1u8
+            }
         }
+        decoded_len = decoded_len + got_len
     }
     let t_re2 = std.perf.now_ns()
 
@@ -189,6 +219,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     for y in 6..60 { maze.set_solid(42, y.to_i32(), true) }
     let astar = jonlib.GridAStar.new(64u32, 64u32)
     let a_path: Vec<jonlib.GridCell> = Vec.with_capacity(4096u64)
+    let _ = astar.find_path(maze, jonlib.GridCell.new(2, 32), jonlib.GridCell.new(61, 32), .Diagonal, mut a_path)
     let a_len_sum: u64 = 0u64
     let t_as0 = std.perf.now_ns()
     for _it in 0..200u64 {
@@ -216,15 +247,19 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_sp1 = std.perf.now_ns()
 
-    // 9. M19 TileMap2D.move_and_slide 1,000 steps.
+    // 9. M19 TileMap2D.move_and_slide 100,000 interior bouncing steps.
     let box_r = jonlib.RectF.new(40.0f32, 100.0f32, 14.0f32, 14.0f32)
+    let svx = 6.0f32
+    let svy = 3.5f32
     let slide_hits: u64 = 0u64
+    let slide_sink = 0.0f32
     let t_sl0 = std.perf.now_ns()
-    for i in 0..1000u64 {
-        let dx = if (i & 1u64) == 0u64 { 6.0f32 } else { -2.0f32 }
-        let sr = maze.move_and_slide(box_r, math.Vec2.new(dx, 3.0f32))
+    for _i in 0..100000u64 {
+        let sr = maze.move_and_slide(box_r, math.Vec2.new(svx, svy))
         box_r = sr.rect
-        if sr.hit_x || sr.hit_y { slide_hits = slide_hits + 1u64 }
+        if sr.hit_x { svx = -svx; slide_hits = slide_hits + 1u64 }
+        if sr.hit_y { svy = -svy; slide_hits = slide_hits + 1u64 }
+        slide_sink = slide_sink + box_r.x
     }
     let t_sl1 = std.perf.now_ns()
 
@@ -238,9 +273,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let sk_ms = (t_sk1 - t_sk0).to_f64() / 1000000.0
     let mo_ms = (t_mo1 - t_mo0).to_f64() / 1000000.0
     let au_ms = (t_au1 - t_au0).to_f64() / 1000000.0
-    let au_xrt = if au_ms > 0.0 { 1000.0 / au_ms } else { 0.0 }
-    let re_enc_ms = (t_re1 - t_re0).to_f64() / 1000000.0
-    let re_dec_ms = (t_re2 - t_re1).to_f64() / 1000000.0
+    let au_xrt = if au_ms > 0.0 { (mixed_frames.to_f64() / 48.0) / au_ms } else { 0.0 }
+    let re_enc_ms = (t_re1 - t_re0).to_f64() / 200000000.0
+    let re_dec_ms = (t_re2 - t_re2_start).to_f64() / 200000000.0
     let as_ms = (t_as1 - t_as0).to_f64() / 1000000.0
     let sp_ms = (t_sp1 - t_sp0).to_f64() / 1000000.0
     let sl_ms = (t_sl1 - t_sl0).to_f64() / 1000000.0
@@ -248,13 +283,13 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
         std.sys.Stdio.write_out("  bvh_raycast_2000=${bvh_ms}ms brute=${brute_ms}ms speedup=${speedup}x hits=${bvh_hits}/${brute_hits}\n")?
-        std.sys.Stdio.write_out("  frustum_cull_10kx100=${fr_ms}ms per_pass_ms=${fr_ms / 100.0} visible_sum=${culled_vis}\n")?
+        std.sys.Stdio.write_out("  frustum_cull_10kx100=${fr_ms}ms per_pass_ms=${fr_ms / 100.0} visible_sum=${culled_vis} sink=${vis_sink}\n")?
         std.sys.Stdio.write_out("  particles_2d_4096x100=${p2_ms}ms active=${e2.active_count()} particles_3d_4096x100=${p3_ms}ms active=${e3.active_count()}\n")?
-        std.sys.Stdio.write_out("  skin_1024x200=${sk_ms}ms morph_1024x200=${mo_ms}ms\n")?
-        std.sys.Stdio.write_out("  mixer_8x3d_qoa_48k=${au_ms}ms realtime_x=${au_xrt}x frames=${mixed_frames} qoa_bytes=${qoa_bytes.len()}\n")?
-        std.sys.Stdio.write_out("  replay_1000_enc=${re_enc_ms}ms dec=${re_dec_ms}ms bytes=${encoded.len()} frames=${decoded_len}\n")?
+        std.sys.Stdio.write_out("  skin_1024x200=${sk_ms}ms morph_1024x200=${mo_ms}ms sink=${(skin_sink + morph_sink).to_i32()}\n")?
+        std.sys.Stdio.write_out("  mixer_8x3d_qoa_48k=${au_ms}ms realtime_x=${au_xrt}x frames=${mixed_frames} qoa_bytes=${qoa_bytes.len()} sink=${pcm_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  replay_1000_enc=${re_enc_ms}ms dec=${re_dec_ms}ms bytes=${encoded_sample.len()} enc_sum=${enc_bytes_sum} dec_sum=${decoded_len}\n")?
         std.sys.Stdio.write_out("  astar_64x64_200=${as_ms}ms per_search_ms=${as_ms / 200.0} path_sum=${a_len_sum}\n")?
-        std.sys.Stdio.write_out("  springs_4096x100=${sp_ms}ms acc=${sp_acc.to_i32()} slide_1000=${sl_ms}ms hits=${slide_hits}\n")?
+        std.sys.Stdio.write_out("  springs_4096x100=${sp_ms}ms acc=${sp_acc.to_i32()} slide_100k=${sl_ms}ms hits=${slide_hits} sink=${slide_sink.to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }
