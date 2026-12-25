@@ -1,0 +1,212 @@
+namespace showcase
+
+priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
+    // 1. Bvh3D.raycast vs brute-force check_collision_ray_mesh (48x24 torus, 2,000 rays).
+    let torus = jonlib.gen_mesh_torus(1.0f32, 0.35f32, 48u32, 24u32, jonlib.WHITE)
+    let tri_count = torus.indices.len() / 3u64
+    let tb0 = std.perf.now_ns()
+    let bvh = jonlib.Bvh3D.build_mesh(torus)
+    let tb1 = std.perf.now_ns()
+
+    let rays: Vec<math.Ray> = Vec.with_capacity(2000u64)
+    for i in 0..2000u64 {
+        let a = i.to_f32() * 0.01731f32
+        let y = (i % 40u64).to_f32() * 0.04f32 - 0.8f32
+        let orig = math.Vec3.new(std.f32.cos(a) * 3.5f32, y, std.f32.sin(a) * 3.5f32)
+        let dir = math.Vec3.new(-std.f32.cos(a), -y * 0.15f32, -std.f32.sin(a)).normalize_or_zero()
+        rays.push(math.Ray.new(orig, dir))
+    }
+
+    let bvh_hits: u64 = 0u64
+    let t_bvh0 = std.perf.now_ns()
+    for i in 0..rays.len() {
+        let h = bvh.raycast(rays[i], 20.0f32)
+        if h.hit { bvh_hits = bvh_hits + 1u64 }
+    }
+    let t_bvh1 = std.perf.now_ns()
+
+    let brute_hits: u64 = 0u64
+    let t_brute0 = std.perf.now_ns()
+    for i in 0..rays.len() {
+        if jonlib.check_collision_ray_mesh(rays[i], torus, math.Mat4.IDENTITY) is .Some(_) {
+            brute_hits = brute_hits + 1u64
+        }
+    }
+    let t_brute1 = std.perf.now_ns()
+
+    // 2. Frustum3D.cull_boxes (10,000 boxes x 100 iterations).
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 6.0f32, 24.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 55.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 120.0f32,
+    }
+    let fr = jonlib.Frustum3D.from_camera(cam, 1.333333f32)
+    let boxes: Vec<math.Aabb> = Vec.with_capacity(10000u64)
+    let vis: Vec<u8> = Vec.filled(10000u64, 0u8)
+    for i in 0..10000u64 {
+        let x = (i % 100u64).to_f32() * 1.4f32 - 70.0f32
+        let z = (i / 100u64).to_f32() * 1.4f32 - 70.0f32
+        boxes.push(math.Aabb.new(
+            math.Vec3.new(x - 0.5f32, -0.5f32, z - 0.5f32),
+            math.Vec3.new(x + 0.5f32, 0.5f32, z + 0.5f32),
+        ))
+    }
+    let culled_vis: u64 = 0u64
+    let t_fr0 = std.perf.now_ns()
+    for _it in 0..100u64 {
+        culled_vis = culled_vis + jonlib.cull_boxes(fr, boxes, mut vis).to_u64()
+    }
+    let t_fr1 = std.perf.now_ns()
+
+    // 3. ParticleEmitter2D and ParticleEmitter3D update (4,096 active x 100 iterations).
+    let cfg2 = jonlib.Emitter2DConfig.default()
+    cfg2.life_min = 10.0f32
+    cfg2.life_max = 12.0f32
+    let e2 = jonlib.ParticleEmitter2D.with_capacity(4096u64, 12345u64, cfg2)
+    let _ = e2.emit_burst(4096u32)
+    let t_p20 = std.perf.now_ns()
+    for _it in 0..100u64 { e2.update(0.016f32) }
+    let t_p21 = std.perf.now_ns()
+
+    let cfg3 = jonlib.Emitter3DConfig.default()
+    cfg3.life_min = 10.0f32
+    cfg3.life_max = 12.0f32
+    let e3 = jonlib.ParticleEmitter3D.with_capacity(4096u64, 67890u64, cfg3)
+    let _ = e3.emit_burst(4096u32)
+    let t_p30 = std.perf.now_ns()
+    for _it in 0..100u64 { e3.update(0.016f32) }
+    let t_p31 = std.perf.now_ns()
+
+    // 4. skin_mesh_into and blend_morph_targets_into (1,024 verts x 200 iterations).
+    let bverts: Vec<jonlib.Vertex3D> = Vec.with_capacity(1024u64)
+    let dverts: Vec<jonlib.Vertex3D> = Vec.with_capacity(1024u64)
+    let joints: Vec<[u16; 4]> = Vec.with_capacity(1024u64)
+    let weights: Vec<[f32; 4]> = Vec.with_capacity(1024u64)
+    let dp0: Vec<math.Vec3> = Vec.with_capacity(1024u64)
+    let dn0: Vec<math.Vec3> = Vec.with_capacity(1024u64)
+    let dp1: Vec<math.Vec3> = Vec.with_capacity(1024u64)
+    let dn1: Vec<math.Vec3> = Vec.with_capacity(1024u64)
+    for i in 0..1024u64 {
+        let f = i.to_f32() * 0.01f32
+        let v = jonlib.Vertex3D.new(math.Vec3.new(f, 0.5f32, 0.0f32), math.Vec3.Y, math.Vec2.ZERO, jonlib.WHITE)
+        bverts.push(v)
+        dverts.push(v)
+        joints.push([0u16, 1u16, 2u16, 3u16])
+        weights.push([0.4f32, 0.3f32, 0.2f32, 0.1f32])
+        dp0.push(math.Vec3.new(0.0f32, 0.3f32, 0.0f32))
+        dn0.push(math.Vec3.new(0.1f32, 0.0f32, 0.0f32))
+        dp1.push(math.Vec3.new(0.2f32, 0.0f32, 0.1f32))
+        dn1.push(math.Vec3.new(0.0f32, 0.0f32, 0.1f32))
+    }
+    let m1024 = jonlib.Mesh3D { vertices: bverts, indices: [0u32, 1u32, 2u32] }
+    let skin = jonlib.SkinWeights { joints, weights }
+    let mats: [math.Mat4; 4] = [
+        math.Mat4.IDENTITY,
+        math.Mat4.from_rotation_x(0.4f32),
+        math.Mat4.from_rotation_y(0.7f32),
+        math.Mat4.from_rotation_z(-0.5f32),
+    ]
+    let t_sk0 = std.perf.now_ns()
+    for _it in 0..200u64 {
+        jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
+    }
+    let t_sk1 = std.perf.now_ns()
+
+    let targets: Vec<jonlib.MorphTarget> = [
+        jonlib.MorphTarget { pos_deltas: dp0, normal_deltas: dn0 },
+        jonlib.MorphTarget { pos_deltas: dp1, normal_deltas: dn1 },
+    ]
+    let mw: [f32; 2] = [0.6f32, 0.35f32]
+    let t_mo0 = std.perf.now_ns()
+    for _it in 0..200u64 {
+        jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
+    }
+    let t_mo1 = std.perf.now_ns()
+
+    // 5. Mixer.render_interleaved (8 spatial 3D voices + QOA streaming music, 48,000 stereo frames).
+    let mix = jonlib.Mixer.new(48000u32)
+    mix.set_listener_3d(jonlib.AudioListener3D.default())
+    let clip = jonlib.SoundClip.sine(48000u32, 330.0f32, 1.0f32, 0.12f32)
+    let sid = mix.load_sound(move clip)
+    for i in 0..8u64 {
+        let ang = i.to_f32() * 0.785398f32
+        let src = jonlib.AudioSource3D.at(math.Vec3.new(std.f32.cos(ang) * 4.0f32, 0.0f32, std.f32.sin(ang) * 4.0f32))
+        let _ = mix.play_3d(sid, src, 0.25f32, true)
+    }
+    let song_clip = jonlib.SoundClip.sine(48000u32, 220.0f32, 1.2f32, 0.18f32)
+    let qoa_bytes = jonlib.qoa_encode_stereo_f32(48000u32, song_clip.samples)
+    let music_id: jonlib.MusicId = try {
+        mix.load_music_qoa(qoa_bytes)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bench_engine: qoa music load failed (${err})")
+            return 1u8
+        }
+    }
+    mix.play_music(music_id)
+    let pcm_chunk: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let mixed_frames: u64 = 0u64
+    let t_au0 = std.perf.now_ns()
+    while mixed_frames < 48000u64 {
+        mix.update_music_stream(music_id)
+        let got = mix.render_interleaved(mut pcm_chunk)
+        mixed_frames = mixed_frames + got
+    }
+    let t_au1 = std.perf.now_ns()
+
+    // 6. InputReplay binary round-trip (1,000 frames).
+    let rec = jonlib.InputRecorder.new(2026u64)
+    for i in 0..1000u64 {
+        let fr_in = jonlib.ReplayFrame.zero(0.016f32)
+        if (i % 3u64) == 0u64 { fr_in.press_key(.W) }
+        if (i % 5u64) == 0u64 { fr_in.press_key(.D) }
+        fr_in.mouse_x = i.to_f32() * 0.5f32
+        fr_in.mouse_y = (i % 600u64).to_f32()
+        rec.record_frame(fr_in)
+    }
+    let replay = rec.finish()
+    let t_re0 = std.perf.now_ns()
+    let encoded = replay.to_bytes()
+    let t_re1 = std.perf.now_ns()
+    let decoded_len: u64 = try {
+        let dec = jonlib.InputReplay.from_bytes(encoded)?
+        dec.frames.len()
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bench_engine: replay decode failed (${err})")
+            return 1u8
+        }
+    }
+    let t_re2 = std.perf.now_ns()
+
+    let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
+    let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
+    let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
+    let speedup = if bvh_ms > 0.0 { brute_ms / bvh_ms } else { 0.0 }
+    let fr_ms = (t_fr1 - t_fr0).to_f64() / 1000000.0
+    let p2_ms = (t_p21 - t_p20).to_f64() / 1000000.0
+    let p3_ms = (t_p31 - t_p30).to_f64() / 1000000.0
+    let sk_ms = (t_sk1 - t_sk0).to_f64() / 1000000.0
+    let mo_ms = (t_mo1 - t_mo0).to_f64() / 1000000.0
+    let au_ms = (t_au1 - t_au0).to_f64() / 1000000.0
+    let au_xrt = if au_ms > 0.0 { 1000.0 / au_ms } else { 0.0 }
+    let re_enc_ms = (t_re1 - t_re0).to_f64() / 1000000.0
+    let re_dec_ms = (t_re2 - t_re1).to_f64() / 1000000.0
+
+    try {
+        std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
+        std.sys.Stdio.write_out("  bvh_raycast_2000=${bvh_ms}ms brute=${brute_ms}ms speedup=${speedup}x hits=${bvh_hits}/${brute_hits}\n")?
+        std.sys.Stdio.write_out("  frustum_cull_10kx100=${fr_ms}ms per_pass_ms=${fr_ms / 100.0} visible_sum=${culled_vis}\n")?
+        std.sys.Stdio.write_out("  particles_2d_4096x100=${p2_ms}ms active=${e2.active_count()} particles_3d_4096x100=${p3_ms}ms active=${e3.active_count()}\n")?
+        std.sys.Stdio.write_out("  skin_1024x200=${sk_ms}ms morph_1024x200=${mo_ms}ms\n")?
+        std.sys.Stdio.write_out("  mixer_8x3d_qoa_48k=${au_ms}ms realtime_x=${au_xrt}x frames=${mixed_frames} qoa_bytes=${qoa_bytes.len()}\n")?
+        std.sys.Stdio.write_out("  replay_1000_enc=${re_enc_ms}ms dec=${re_dec_ms}ms bytes=${encoded.len()} frames=${decoded_len}\n")?
+    } catch {
+        std.sys.IoError { .. } => return 1u8,
+    }
+    0u8
+}

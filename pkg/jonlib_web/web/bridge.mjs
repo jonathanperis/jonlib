@@ -609,6 +609,66 @@ function createCanvas2dBackend(canvas, width, height, e) {
   };
 }
 
+function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
+  let node = null;
+  let loaded = false;
+  let active = false;
+  const chunkFrames = 4096;
+
+  function pushChunk(sampleRate) {
+    if (!node || !active) return;
+    const interleaved = renderInterleavedFn(chunkFrames, sampleRate);
+    if (!interleaved) return;
+    const left = new Float32Array(chunkFrames);
+    const right = new Float32Array(chunkFrames);
+    for (let i = 0; i < chunkFrames; i++) {
+      left[i] = interleaved[i * 2];
+      right[i] = interleaved[i * 2 + 1];
+    }
+    node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
+  }
+
+  return {
+    isStreaming: () => active,
+    async start(sampleRate = 48000) {
+      if (active) return true;
+      const ctx = getAudioCtx(sampleRate);
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        await ctx.resume();
+      }
+      if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") {
+        fallbackFn(sampleRate);
+        return false;
+      }
+      if (!loaded) {
+        await ctx.audioWorklet.addModule(new URL("./audio_worklet.js", import.meta.url).href);
+        loaded = true;
+      }
+      node = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      active = true;
+      node.port.onmessage = (ev) => {
+        if (ev.data && ev.data.type === "need" && active) pushChunk(sampleRate);
+      };
+      node.connect(ctx.destination);
+      pushChunk(sampleRate);
+      pushChunk(sampleRate);
+      return true;
+    },
+    stop() {
+      active = false;
+      if (node) {
+        node.port.postMessage({ type: "clear" });
+        node.disconnect();
+        node = null;
+      }
+    },
+  };
+}
+
 export async function mountJonlibWeb({
   wasmUrl,
   canvas,
@@ -666,14 +726,22 @@ export async function mountJonlibWeb({
     rafId = requestAnimationFrame(renderFrame);
   }
 
-  function playTestTone(freqHz = 440, sampleRate = 48000, frames = 4800) {
-    if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
+  function mixTestToneInterleaved(frames = 4096, sampleRate = 48000, freqHz = 440) {
     const floats = frames * 2;
     const pcmBytes = floats * 4;
     const pcmPtr = e.blood_alloc(pcmBytes, 16) >>> 0;
     if (!pcmPtr) throw new Error("blood_alloc failed for PCM buffer");
-    e.jonlib_web_mix_sine_stereo(sampleRate, freqHz, pcmPtr, floats);
-    const interleaved = new Float32Array(e.memory.buffer, pcmPtr, floats);
+    try {
+      e.jonlib_web_mix_sine_stereo(sampleRate, freqHz, pcmPtr, floats);
+      return new Float32Array(new Float32Array(e.memory.buffer, pcmPtr, floats));
+    } finally {
+      e.blood_free(pcmPtr, pcmBytes);
+    }
+  }
+
+  function playTestTone(freqHz = 440, sampleRate = 48000, frames = 4800) {
+    if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
+    const interleaved = mixTestToneInterleaved(frames, sampleRate, freqHz);
     const buf = audioCtx.createBuffer(2, frames, sampleRate);
     const left = buf.getChannelData(0);
     const right = buf.getChannelData(1);
@@ -681,20 +749,31 @@ export async function mountJonlibWeb({
       left[i] = interleaved[i * 2];
       right[i] = interleaved[i * 2 + 1];
     }
-    e.blood_free(pcmPtr, pcmBytes);
     const src = audioCtx.createBufferSource();
     src.buffer = buf;
     src.connect(audioCtx.destination);
     src.start();
   }
 
+  const audioStreamer = createAudioStreamer(
+    (sr) => {
+      if (!audioCtx) audioCtx = new AudioContext({ sampleRate: sr });
+      return audioCtx;
+    },
+    (frames, sr) => mixTestToneInterleaved(frames, sr, 440),
+    (sr) => playTestTone(440, sr, 4800),
+  );
+
   renderFrame();
   return {
     backend: backend.name,
     input: inputState,
     playTestTone,
+    startAudioStream: (sr = 48000) => audioStreamer.start(sr),
+    stopAudioStream: () => audioStreamer.stop(),
     dispose() {
       cancelAnimationFrame(rafId);
+      audioStreamer.stop();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       canvas.removeEventListener("mousemove", onMouseMove);
@@ -1337,33 +1416,50 @@ export async function mountNebulaWeb({
     rafId = requestAnimationFrame(stepFrame);
   }
 
-  function playMusicSlice(frames = 24000, sampleRate = 48000) {
-    if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
+  function mixMusicInterleaved(frames = 4096, sampleRate = 48000) {
     const floats = frames * 2;
     const pcmBytes = floats * 4;
     const ptr = e.blood_alloc(pcmBytes, 16) >>> 0;
-    if (!ptr) return;
+    if (!ptr) return null;
     try {
       e.nebula_web_mix_audio(s.state.p, sampleRate, ptr, floats);
-      const pcm = new Float32Array(e.memory.buffer, ptr, floats);
-      const buf = audioCtx.createBuffer(2, frames, sampleRate);
-      const l = buf.getChannelData(0), r = buf.getChannelData(1);
-      for (let i = 0; i < frames; i++) { l[i] = pcm[i * 2]; r[i] = pcm[i * 2 + 1]; }
-      const src = audioCtx.createBufferSource();
-      src.buffer = buf;
-      src.connect(audioCtx.destination);
-      src.start();
+      return new Float32Array(new Float32Array(e.memory.buffer, ptr, floats));
     } finally {
       e.blood_free(ptr, pcmBytes);
     }
   }
 
+  function playMusicSlice(frames = 24000, sampleRate = 48000) {
+    if (!audioCtx) audioCtx = new AudioContext({ sampleRate });
+    const pcm = mixMusicInterleaved(frames, sampleRate);
+    if (!pcm) return;
+    const buf = audioCtx.createBuffer(2, frames, sampleRate);
+    const l = buf.getChannelData(0), r = buf.getChannelData(1);
+    for (let i = 0; i < frames; i++) { l[i] = pcm[i * 2]; r[i] = pcm[i * 2 + 1]; }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audioCtx.destination);
+    src.start();
+  }
+
+  const audioStreamer = createAudioStreamer(
+    (sr) => {
+      if (!audioCtx) audioCtx = new AudioContext({ sampleRate: sr });
+      return audioCtx;
+    },
+    (frames, sr) => mixMusicInterleaved(frames, sr),
+    (sr) => playMusicSlice(24000, sr),
+  );
+
   stepFrame(lastTs);
   return {
     backend: backend.name,
     playMusicSlice,
+    startAudioStream: (sr = 48000) => audioStreamer.start(sr),
+    stopAudioStream: () => audioStreamer.stop(),
     dispose() {
       cancelAnimationFrame(rafId);
+      audioStreamer.stop();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       backend.dispose();

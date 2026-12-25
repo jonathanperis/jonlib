@@ -360,6 +360,9 @@ test "M11.2 Linux Vulkan parity for shadows, skybox IBL, instancing, mipmaps, an
         let chk = jonlib.gen_image_checked(16u32, 16u32, 4u32, 4u32, jonlib.WHITE, jonlib.BLACK)
         let ftex = jonlib.load_texture_from_image(chk)
         assert jonlib.gen_texture_mipmaps(ftex)
+        assert jonlib.update_texture(ftex, jonlib.gen_image_color(16u32, 16u32, jonlib.Rgba.rgb(0u8, 220u8, 40u8)))
+        let cyan_patch = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 240u8))
+        assert jonlib.update_texture_rec(ftex, jonlib.Rect { x: 4, y: 4, w: 8, h: 8 }, cyan_patch.pixels)
         jonlib.set_texture_filter(ftex, .Trilinear)
         jonlib.draw_texture_pro(
             ftex,
@@ -382,6 +385,8 @@ test "M11.2 Linux Vulkan parity for shadows, skybox IBL, instancing, mipmaps, an
             jonlib.WHITE,
         )
         let msaa_snap = jonlib_linux.OffscreenControl.snapshot_image()
+        let mip_px = jonlib.image_get_pixel(msaa_snap, 6u32, 6u32)
+        assert mip_px.g > 150u8 && mip_px.r < 40u8
         let edge_px = jonlib.image_get_pixel(msaa_snap, 35u32, 17u32)
         assert edge_px.r > 0u8 && edge_px.r < 255u8
         assert jonlib.unload_texture(ftex)

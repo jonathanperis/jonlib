@@ -75,9 +75,9 @@ pkg/
   jonlib_web/      # freestanding zero-import Wasm32 cdylib + reusable GpuCanvas + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
     web_exports.blood
     runtime_web.blood
-    web/{bridge.mjs,index.html,verify.mjs,verify_browser.mjs}
+    web/{audio_worklet.js,bridge.mjs,index.html,verify.mjs,verify_browser.mjs}
     jonlib_web_tests.blood
-  jonlib_linux/    # Wayland xdg-shell/X11 + live Vulkan 1.0/shaderc 2D/3D + custom WGSL + shadows/IBL/MSAA + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
+  jonlib_linux/    # Wayland xdg-shell/X11 + live Vulkan 1.0/shaderc 2D/3D (persistent dynamic VB/IB/inst buffers + cached shaderc) + custom WGSL + shadows/IBL/MSAA + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
     linux/{jonlib_linux.h,jonlib_xdg_shell.h,jonlib_linux.c}
     linux_ffi.blood
     window_linux.blood
@@ -111,6 +111,8 @@ examples/
   nebula_core/     # shared pure-Blood Nebula Drift sim/renderer (caps: [], 100% --prove loop-proved)
   nebula_drift/    # M9 flagship native 3D game
   nebula_drift_web/ # M10 playable zero-import Wasm32 web build of Nebula Drift
+docs/
+  BENCHMARKS.md    # M18 release benchmarks (Metal BunnyMark, pure-Blood engine subsystems, Wasm32 opt-z, --prove)
 ```
 
 **Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
@@ -123,5 +125,5 @@ examples/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `206,315` B raw for `jonlib_web` including M15/M16 and `712,903` B raw for playable `nebula_drift_web` at `--opt z` with zero imports).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `211,044` B raw for `jonlib_web` including M15–M18 and `718,244` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).

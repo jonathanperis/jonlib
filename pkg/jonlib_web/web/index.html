@@ -73,9 +73,19 @@
         : mode === "m15"
           ? `M15 Modern GPU (${mount.backend}) — PCF shadows, IBL, instancing, RT + Bloom, blend/scissor`
           : `Backend: ${mount.backend} (0-import Wasm32)`;
-      document.getElementById("audio").addEventListener("click", () => {
-        if (mode === "nebula") mount.playMusicSlice();
-        else if (mode === "demo") mount.playTestTone(440);
+      const audioBtn = document.getElementById("audio");
+      let audioOn = false;
+      audioBtn.addEventListener("click", async () => {
+        if (typeof mount.startAudioStream !== "function") return;
+        if (audioOn) {
+          mount.stopAudioStream();
+          audioOn = false;
+          audioBtn.textContent = "Play Audio";
+        } else {
+          await mount.startAudioStream(48000);
+          audioOn = true;
+          audioBtn.textContent = "Stop Audio";
+        }
       });
     } catch (err) {
       state.error = String(err);

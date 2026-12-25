@@ -198,6 +198,85 @@ async function runCase(label, query, outName, sendKeys = false, minBuckets = 4) 
   console.log(`OK ${label}: actual=${st.backend} frames=${st.frames} cam=${st.camMode} dsp=${st.dspPreset} size=${stats.w}x${stats.h} centerColorBuckets=${stats.buckets} png=${outPng}`);
 }
 
+async function runAudioWorkletCase() {
+  const targets = await waitForPort(`http://127.0.0.1:${dbgPort}/json/list`);
+  const page = targets.find((t) => t.type === "page");
+  const cdp = makeCdp(page.webSocketDebuggerUrl);
+  await cdp.open;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/index.html?mode=demo&backend=canvas2d` });
+  await new Promise((r) => setTimeout(r, 250));
+  const expr = `(async () => {
+    const res = await fetch("./nebula_drift_web.wasm");
+    const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+    const e = instance.exports;
+    const stateBytes = e.nebula_web_state_bytes() >>> 0;
+    const statePtr = e.blood_alloc(stateBytes, 16) >>> 0;
+    if (!statePtr) throw new Error("blood_alloc failed for nebula state");
+    const frames = 4096;
+    const floats = frames * 2;
+    const pcmBytes = floats * 4;
+    const pcmPtr = e.blood_alloc(pcmBytes, 16) >>> 0;
+    if (!pcmPtr) { e.blood_free(statePtr, stateBytes); throw new Error("blood_alloc failed for pcm"); }
+    let left, right, srcPeak = 0;
+    try {
+      e.nebula_web_init(42, statePtr);
+      e.nebula_web_mix_audio(statePtr, 48000, pcmPtr, floats);
+      const pcm = new Float32Array(e.memory.buffer, pcmPtr, floats);
+      left = new Float32Array(frames);
+      right = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const l = pcm[i * 2];
+        const r = pcm[i * 2 + 1];
+        left[i] = l;
+        right[i] = r;
+        const a = Math.max(Math.abs(l), Math.abs(r));
+        if (a > srcPeak) srcPeak = a;
+      }
+    } finally {
+      e.blood_free(pcmPtr, pcmBytes);
+      e.blood_free(statePtr, stateBytes);
+    }
+    const ctx = new OfflineAudioContext(2, frames, 48000);
+    await ctx.audioWorklet.addModule("./audio_worklet.js");
+    const node = new AudioWorkletNode(ctx, "jonlib-audio-processor", {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    node.connect(ctx.destination);
+    const queued = await new Promise((resolve) => {
+      node.port.onmessage = (ev) => {
+        if (ev.data && ev.data.type === "ack") resolve(ev.data.queued);
+      };
+      node.port.postMessage({ type: "push", left, right, ack: true }, [left.buffer, right.buffer]);
+    });
+    const rendered = await ctx.startRendering();
+    let peak = 0;
+    const ol = rendered.getChannelData(0);
+    const or = rendered.getChannelData(1);
+    for (let i = 0; i < ol.length; i++) {
+      const a = Math.max(Math.abs(ol[i]), Math.abs(or[i]));
+      if (a > peak) peak = a;
+    }
+    return { frames: rendered.length, channels: rendered.numberOfChannels, queued, srcPeak, peak };
+  })()`;
+  const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  const filteredIssues = cdp.issues.filter((s) => !s.includes("favicon.ico"));
+  cdp.close();
+  if (r.exceptionDetails) {
+    throw new Error(`audio-worklet exception: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+  }
+  const v = r.result.value;
+  if (filteredIssues.length > 0) throw new Error(`audio-worklet issues: ${filteredIssues.join(" | ")}`);
+  if (!v || v.frames !== 4096 || v.channels !== 2 || !(v.peak > 0.05)) {
+    throw new Error(`audio-worklet unexpected output: ${JSON.stringify(v)}`);
+  }
+  console.log(`OK audio-worklet: frames=${v.frames} channels=${v.channels} queued=${v.queued} srcPeak=${v.srcPeak.toFixed(4)} peak=${v.peak.toFixed(4)}`);
+}
+
 try {
   await runCase("webgpu", "mode=demo&backend=webgpu", "jonlib-web-webgpu.png", false, 40);
   await runCase("webgl2", "mode=demo&backend=webgl2", "jonlib-web-webgl2.png", false, 40);
@@ -207,9 +286,11 @@ try {
   if (nebulaPath) {
     await runCase("nebula-webgpu", "mode=nebula&backend=webgpu", "nebula-web-webgpu.png", true, 40);
     await runCase("nebula-webgl2", "mode=nebula&backend=webgl2", "nebula-web-webgl2.png", true, 40);
+    await runAudioWorkletCase();
   }
 } finally {
   chrome.kill("SIGKILL");
   server.close();
-  fs.rmSync(userDataDir, { recursive: true, force: true });
+  await new Promise((r) => setTimeout(r, 200));
+  try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
 }

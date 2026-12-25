@@ -606,7 +606,7 @@ typedef struct JonlibWinTexSlot {
     uint8_t filter;
     uint8_t wrap;
     uint8_t rt_owned;
-    uint8_t pad1;
+    uint8_t mip_levels;
 } JonlibWinTexSlot;
 
 typedef struct JonlibWinRtSlot {
@@ -1426,7 +1426,7 @@ uint64_t jonlib_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const ui
     if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)s->tex, NULL, &s->srv))) {
         ID3D11Texture2D_Release(s->tex); s->tex = NULL; return 0u;
     }
-    s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u; s->alive = 1u;
+    s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u; s->mip_levels = 1u; s->alive = 1u;
     return (uint64_t)slot | ((uint64_t)s->gen << 32u);
 }
 
@@ -1437,6 +1437,7 @@ int32_t jonlib_win_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, cons
     JonlibWinTexSlot *s = &c->tex[slot];
     if (!s->alive || s->gen != gen || s->rt_owned || s->tex == NULL || len < (size_t)s->width * (size_t)s->height * 4u) return 0;
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)s->tex, 0u, NULL, rgba, s->width * 4u, 0u);
+    if (s->mip_levels > 1u && s->srv != NULL) ID3D11DeviceContext_GenerateMips(c->ic, s->srv);
     return 1;
 }
 
@@ -1451,6 +1452,7 @@ int32_t jonlib_win_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, 
     box.left = x; box.top = y; box.front = 0u;
     box.right = x + w; box.bottom = y + h; box.back = 1u;
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)s->tex, 0u, &box, rgba, w * 4u, 0u);
+    if (s->mip_levels > 1u && s->srv != NULL) ID3D11DeviceContext_GenerateMips(c->ic, s->srv);
     return 1;
 }
 
@@ -1495,6 +1497,12 @@ int32_t jonlib_win_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
     ID3D11Texture2D_Release(s->tex);
     s->tex = new_tex;
     s->srv = new_srv;
+    {
+        uint32_t max_dim = s->width > s->height ? s->width : s->height;
+        uint8_t mips = 1u;
+        while (max_dim > 1u && mips < 255u) { max_dim >>= 1u; mips += 1u; }
+        s->mip_levels = mips;
+    }
     return 1;
 }
 

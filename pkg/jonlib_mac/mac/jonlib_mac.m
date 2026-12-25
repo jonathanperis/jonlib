@@ -1931,6 +1931,54 @@ uint64_t jonlib_mac_tex_create(
     }
 }
 
+static int32_t metal_upload_tex_region_and_regen_mips(
+    JonlibMacCtx *ctx,
+    id<MTLTexture> tex,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t needed
+) {
+    NSUInteger bpr = (NSUInteger)w * 4u;
+    if (tex.storageMode == MTLStorageModePrivate) {
+        id<MTLBuffer> stg = [ctx->device newBufferWithBytes:rgba length:needed options:MTLResourceStorageModeShared];
+        if (stg == nil) return 0;
+        id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromBuffer:stg
+                sourceOffset:0u
+           sourceBytesPerRow:bpr
+         sourceBytesPerImage:needed
+                  sourceSize:MTLSizeMake(w, h, 1)
+                   toTexture:tex
+            destinationSlice:0u
+            destinationLevel:0u
+           destinationOrigin:MTLOriginMake(x, y, 0)];
+        if (tex.mipmapLevelCount > 1u) {
+            [blit generateMipmapsForTexture:tex];
+        }
+        [blit endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        return 1;
+    }
+    [tex replaceRegion:MTLRegionMake2D(x, y, w, h)
+           mipmapLevel:0
+             withBytes:rgba
+           bytesPerRow:bpr];
+    if (tex.mipmapLevelCount > 1u) {
+        id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit generateMipmapsForTexture:tex];
+        [blit endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    return 1;
+}
+
 int32_t jonlib_mac_tex_update(
     uint64_t handle,
     uint32_t slot,
@@ -1948,11 +1996,7 @@ int32_t jonlib_mac_tex_update(
         size_t needed = (size_t)s->width * (size_t)s->height * 4u;
         if (len < needed) return 0;
         sync_gpu_before_tex_mutate(ctx);
-        [s->tex replaceRegion:MTLRegionMake2D(0, 0, s->width, s->height)
-                  mipmapLevel:0
-                    withBytes:rgba
-                  bytesPerRow:(size_t)s->width * 4u];
-        return 1;
+        return metal_upload_tex_region_and_regen_mips(ctx, s->tex, 0u, 0u, s->width, s->height, rgba, needed);
     }
 }
 
@@ -1978,11 +2022,7 @@ int32_t jonlib_mac_tex_update_rec(
         size_t needed = (size_t)w * (size_t)h * 4u;
         if (len < needed) return 0;
         sync_gpu_before_tex_mutate(ctx);
-        [s->tex replaceRegion:MTLRegionMake2D(x, y, w, h)
-                  mipmapLevel:0
-                    withBytes:rgba
-                  bytesPerRow:(size_t)w * 4u];
-        return 1;
+        return metal_upload_tex_region_and_regen_mips(ctx, s->tex, x, y, w, h, rgba, needed);
     }
 }
 

@@ -89,7 +89,9 @@ pub fn TextureSlotMap.update(mut m: TextureSlotMap, id: TextureId, img: image.Im
     if img.w != id.width || img.h != id.height { return false }
     if img.pixels.len() < img.w.to_u64() * img.h.to_u64() * 4u64 { return false }
     m.slots[idx].img = .Some(img.clone())
-    m.slots[idx].mipmaps = []
+    if m.slots[idx].mipmaps.len() > 0u64 {
+        m.slots[idx].mipmaps = gen_image_mipmaps(img)
+    }
     true
 }
 
@@ -117,6 +119,10 @@ pub fn TextureSlotMap.update_rec(mut m: TextureSlotMap, id: TextureId, rec: Rect
                         img.pixels[dst_i + 3u64] = pixels[src_i + 3u64]
                     }
                 }
+            }
+            let regen = m.slots[idx].mipmaps.len() > 0u64
+            if regen {
+                m.slots[idx].mipmaps = gen_image_mipmaps(img)
             }
             m.slots[idx].img = .Some(move img)
             true

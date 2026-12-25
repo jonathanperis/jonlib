@@ -26,6 +26,11 @@ priv fn write_png_file(path: str, img: image.Image) -> u64 needs { std.sys.Fs } 
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    // 0. Headless CPU engine subsystem benchmark mode (BVH, frustum, particles, skin/morph, mixer+QOA, replay).
+    if std.sys.Env.var_non_empty("JONLIB_BENCH_ENGINE") is .Some(_) {
+        return run_engine_benchmarks()
+    }
+
     // 1. Throughput benchmark mode (Metal Offscreen + std.perf.now_ns).
     if std.sys.Env.var_non_empty("JONLIB_BENCH_BUNNIES") is .Some(raw_n) {
         let count = std.num.max(parse_u64_ascii(raw_n), 100u64)

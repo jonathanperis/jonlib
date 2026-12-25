@@ -1689,6 +1689,15 @@ test "M11.2 cubemap, mipmaps, shadow map PCF, skybox IBL, instancing, and MSAA r
     tm.set_filter(tid, .Trilinear)
     let mid_s = tm.sample_lod(tid, 0.5f32, 0.5f32, 2.5f32)
     assert mid_s.r >= 115u8 && mid_s.r <= 140u8
+    assert tm.update(tid, gen_image_color(8u32, 8u32, Rgba.rgb(0u8, 220u8, 40u8)))
+    assert tm.mipmap_count(tid) == 4u32
+    let upd_s = tm.sample_lod(tid, 0.5f32, 0.5f32, 2.5f32)
+    assert upd_s.g > 190u8 && upd_s.r < 20u8
+    let cyan_patch = gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 220u8, 240u8))
+    assert tm.update_rec(tid, Rect { x: 2, y: 2, w: 4, h: 4 }, cyan_patch.pixels)
+    assert tm.mipmap_count(tid) == 4u32
+    let rec_s = tm.sample_lod(tid, 0.5f32, 0.5f32, 2.5f32)
+    assert rec_s.g > 190u8 && rec_s.b > 70u8 && rec_s.r < 20u8
 
     // Shadow map PCF, skybox, IBL, instancing, and MSAA resolve via Headless.Software
     let floor_mesh = gen_mesh_plane(16.0f32, 16.0f32, Rgba.rgb(210u8, 210u8, 210u8))

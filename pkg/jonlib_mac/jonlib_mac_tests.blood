@@ -763,6 +763,30 @@ test "M11.2 Metal vs Software parity for shadows, skybox IBL, instancing, mipmap
     }
     let edge_px = jonlib.image_get_pixel(msaa_img, 15u32, 15u32)
     assert edge_px.r > 0u8 && edge_px.r < 255u8
+
+    // Mipmapped texture update + sub-rect update regenerates mips on MTLStorageModePrivate storage.
+    let mip_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(16u32, 16u32) } {
+        let mtex = jonlib.load_texture_from_image(jonlib.gen_image_color(16u32, 16u32, jonlib.Rgba.rgb(220u8, 20u8, 20u8)))
+        assert jonlib.gen_texture_mipmaps(mtex)
+        jonlib.set_texture_filter(mtex, .Trilinear)
+        assert jonlib.update_texture(mtex, jonlib.gen_image_color(16u32, 16u32, jonlib.Rgba.rgb(0u8, 220u8, 40u8)))
+        let cyan_patch = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 240u8))
+        assert jonlib.update_texture_rec(mtex, jonlib.Rect { x: 4, y: 4, w: 8, h: 8 }, cyan_patch.pixels)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_pro(
+            mtex,
+            jonlib.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32),
+            jonlib.RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32),
+            math.Vec2.ZERO,
+            0.0f32,
+            jonlib.WHITE,
+        )
+        let snap = jonlib_mac.Offscreen.snapshot_image()
+        assert jonlib.unload_texture(mtex)
+        snap
+    }
+    let mip_px = jonlib.image_get_pixel(mip_img, 1u32, 1u32)
+    assert mip_px.g > 150u8 && mip_px.r < 40u8
 }
 
 @target(os: "macos")
