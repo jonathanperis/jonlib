@@ -16,7 +16,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwayland-dev libx11-dev libxkbcommon-dev \
-            libvulkan-dev libpulse-dev libasound2-dev \
+            libvulkan-dev libshaderc-dev mesa-vulkan-drivers \
+            libpulse-dev libasound2-dev \
             clang lld
 
       - name: Install Blood 0.0.22
@@ -95,3 +96,41 @@ jobs:
           blood build hello_mac.main --dev
           blood build star_runner.main --dev
           blood build showcase.main --dev
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.22
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip"
+          $expected = "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff"
+          $zip = "$env:TEMP\blood.zip"
+          $ext = "$env:TEMP\blood-extract"
+          $dst = "$HOME\.blood\toolchains\v0.0.22"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+          if ($actual -ne $expected) {
+            throw "SHA256 mismatch: expected $expected, got $actual"
+          }
+          New-Item -ItemType Directory -Force -Path $dst, $ext | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $exe = Get-ChildItem -Path $ext -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "blood.exe not found in archive" }
+          Copy-Item -Path (Join-Path $exe.Directory.FullName "*") -Destination $dst -Recurse -Force
+          Remove-Item -Recurse -Force $zip, $ext
+          Add-Content -Path $env:GITHUB_PATH -Value $dst
+          & (Join-Path $dst "blood.exe") --version
+
+      - name: Fetch deps, check, lint, and run tests (D3D11 WARP + WASAPI + XInput)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood pkg fetch
+          blood check
+          blood lint pkg/ examples/
+          blood test
+          blood run hello_frame.main

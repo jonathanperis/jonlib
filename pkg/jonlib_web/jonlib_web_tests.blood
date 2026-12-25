@@ -1,10 +1,46 @@
 namespace jonlib_web
 
-test "abi.Wgsl generates valid storage-buffer declarations for WebVertex2D and WebVertex3D" {
+test "abi.Wgsl generates valid storage-buffer declarations for WebGPU and WebGL2 structs" {
     let v2 = abi.Wgsl.wgsl_decl(Option<WebVertex2D>.None)
     let v3 = abi.Wgsl.wgsl_decl(Option<WebVertex3D>.None)
-    assert v2.contains("struct WebVertex2D") && v2.contains("u32")
-    assert v3.contains("struct WebVertex3D") && v3.contains("f32")
+    let cmd = abi.Wgsl.wgsl_decl(Option<WebDrawCmd>.None)
+    let uni = abi.Wgsl.wgsl_decl(Option<WebUniforms3D>.None)
+    let desc = abi.Wgsl.wgsl_decl(Option<WebGpuFrameDesc>.None)
+    assert v2.contains("struct WebVertex2D") && v2.contains("20")
+    assert v3.contains("struct WebVertex3D") && v3.contains("36")
+    assert cmd.contains("struct WebDrawCmd") && cmd.contains("16")
+    assert uni.contains("struct WebUniforms3D") && uni.contains("400")
+    assert desc.contains("struct WebGpuFrameDesc") && desc.contains("48")
+    assert jonlib_web_pack_uniforms_3d_size() == 400u32
+}
+
+test "jonlib_web_build_gpu_scene emits deterministic 3D PBR and 2D HUD command buffers" {
+    let v3: Vec<WebVertex3D> = Vec.filled(4096u64, WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+    let i3: Vec<u32> = Vec.filled(8192u64, 0u32)
+    let c3: Vec<WebDrawCmd> = Vec.filled(64u64, WebDrawCmd { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, tex_gen: 0u32 })
+    let u3 = WebUniforms3D {
+        mvp_x: [0.0f32; 4], mvp_y: [0.0f32; 4], mvp_z: [0.0f32; 4], mvp_w: [0.0f32; 4],
+        camera_pos: [0.0f32; 4], ambient: [0.0f32; 4], mat_albedo: [0.0f32; 4], mat_pbr: [0.0f32; 4], mat_emissive: [0.0f32; 4],
+        l0_pos_kind: [0.0f32; 4], l0_dir_range: [0.0f32; 4], l0_color_int: [0.0f32; 4], l0_cone: [0.0f32; 4],
+        l1_pos_kind: [0.0f32; 4], l1_dir_range: [0.0f32; 4], l1_color_int: [0.0f32; 4], l1_cone: [0.0f32; 4],
+        l2_pos_kind: [0.0f32; 4], l2_dir_range: [0.0f32; 4], l2_color_int: [0.0f32; 4], l2_cone: [0.0f32; 4],
+        l3_pos_kind: [0.0f32; 4], l3_dir_range: [0.0f32; 4], l3_color_int: [0.0f32; 4], l3_cone: [0.0f32; 4],
+    }
+    let v2: Vec<WebVertex2D> = Vec.filled(4096u64, WebVertex2D { px: 0.0f32, py: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
+    let i2: Vec<u32> = Vec.filled(8192u64, 0u32)
+    let c2: Vec<WebDrawCmd> = Vec.filled(64u64, WebDrawCmd { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, tex_gen: 0u32 })
+    let tex: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let desc = WebGpuFrameDesc {
+        v2_count: 0u32, i2_count: 0u32, c2_count: 0u32,
+        v3_count: 0u32, i3_count: 0u32, c3_count: 0u32,
+        tex_w: 0u32, tex_h: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, pad: 0u32,
+    }
+    assert jonlib_web_build_gpu_scene(320u32, 240u32, 0u32, mut v3, mut i3, mut c3, mut u3, mut v2, mut i2, mut c2, mut tex, mut desc) == 1u32
+    assert desc.v3_count > 100u32 && desc.i3_count > 100u32 && desc.c3_count == 3u32
+    assert desc.v2_count > 16u32 && desc.i2_count > 16u32 && desc.c2_count >= 2u32
+    assert desc.tex_w == 16u32 && desc.tex_h == 16u32
+    assert u3.l0_pos_kind[3] == 1.0f32 && u3.l1_pos_kind[3] == 2.0f32 && u3.l2_pos_kind[3] == 3.0f32
+    assert desc.clear_rgba != 0u32
 }
 
 test "Web exports produce deterministic RGBA8 frames, stereo PCM, and ASCII widths" {

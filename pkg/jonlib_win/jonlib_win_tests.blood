@@ -1,0 +1,171 @@
+namespace jonlib_win
+
+test "Windows C and HLSL ABI layouts and VK key mapping" {
+    let v2 = abi.Hlsl.hlsl_decl(Option<WinVertex2D>.None)
+    let v3 = abi.Hlsl.hlsl_decl(Option<WinVertex3D>.None)
+    let u2 = abi.Hlsl.hlsl_decl(Option<WinUniforms2D>.None)
+    let cmd = abi.C.c_decl(Option<WinDrawCmd>.None)
+    let uni = abi.C.c_decl(Option<WinUniforms3D>.None)
+    let gp = abi.C.c_decl(Option<WinGamepad>.None)
+    assert v2.contains("WinVertex2D") && v2.contains("20")
+    assert v3.contains("WinVertex3D") && v3.contains("36")
+    assert u2.contains("WinUniforms2D") && u2.contains("16")
+    assert cmd.contains("WinDrawCmd") && cmd.contains("16")
+    assert uni.contains("WinUniforms3D") && uni.contains("400")
+    assert gp.contains("WinGamepad") && gp.contains("108")
+
+    assert win_vk_to_key(0x1Bu32) == .Some(.Escape)
+    assert win_vk_to_key(0x57u32) == .Some(.W)
+    assert win_vk_to_key(0x41u32) == .Some(.A)
+    assert win_vk_to_key(0x53u32) == .Some(.S)
+    assert win_vk_to_key(0x44u32) == .Some(.D)
+    assert win_vk_to_key(0x20u32) == .Some(.Space)
+    assert win_vk_to_key(0x26u32) == .Some(.Up)
+    assert win_vk_to_key(0xFFu32) == .None
+    assert pack_rgba_u32(jonlib.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
+}
+
+priv fn draw_d3d_2d_parity_scene() needs { jonlib.Draw } {
+    jonlib.clear_background(jonlib.Rgba.rgb(20u8, 24u8, 36u8))
+
+    let rt = jonlib.load_render_texture(32u32, 32u32)
+    jonlib.begin_texture_mode(rt)
+    jonlib.clear_background(jonlib.Rgba.rgb(0u8, 40u8, 80u8))
+    jonlib.draw_rectangle(4, 4, 24, 24, jonlib.RED)
+    jonlib.draw_rectangle(10, 10, 12, 12, jonlib.YELLOW)
+    jonlib.end_texture_mode()
+    jonlib.draw_texture(jonlib.render_texture_color(rt), 4, 4, jonlib.WHITE)
+
+    let tex = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.SKYBLUE))
+    jonlib.draw_texture_pro(tex, jonlib.RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32), jonlib.RectF.new(44.0f32, 4.0f32, 16.0f32, 16.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+    let green_patch: Vec<u8> = Vec.with_capacity_u8(16u64)
+    for _i in 0..4 {
+        green_patch.push(0u8); green_patch.push(255u8); green_patch.push(0u8); green_patch.push(255u8)
+    }
+    assert jonlib.update_texture_rec(tex, jonlib.Rect { x: 1, y: 1, w: 2, h: 2 }, green_patch)
+    jonlib.set_texture_filter(tex, .Point)
+    jonlib.set_texture_wrap(tex, .Repeat)
+    jonlib.draw_texture_pro(tex, jonlib.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), jonlib.RectF.new(66.0f32, 4.0f32, 24.0f32, 24.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+
+    jonlib.begin_scissor_mode(44, 24, 20, 12)
+    jonlib.draw_rectangle(36, 18, 48, 24, jonlib.GOLD)
+    jonlib.end_scissor_mode()
+
+    jonlib.draw_rectangle(8, 40, 80, 20, jonlib.Rgba.rgb(80u8, 120u8, 200u8))
+    jonlib.begin_blend_mode(.Additive)
+    jonlib.draw_rectangle(12, 42, 20, 16, jonlib.Rgba.new(120u8, 60u8, 30u8, 255u8))
+    jonlib.end_blend_mode()
+    jonlib.begin_blend_mode(.Multiply)
+    jonlib.draw_rectangle(38, 42, 20, 16, jonlib.Rgba.new(128u8, 255u8, 128u8, 255u8))
+    jonlib.end_blend_mode()
+    jonlib.begin_blend_mode(.Premultiplied)
+    jonlib.draw_rectangle(64, 42, 20, 16, jonlib.Rgba.new(100u8, 40u8, 20u8, 128u8))
+    jonlib.end_blend_mode()
+
+    assert jonlib.unload_texture(tex)
+    assert jonlib.unload_render_texture(rt)
+}
+
+priv fn draw_d3d_3d_pbr_parity_scene() needs { jonlib.Draw, jonlib.Draw3D } {
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 30u8))
+    let cam = jonlib.Camera3D {
+        position: math.Vec3.new(0.0f32, 1.8f32, 5.2f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 48.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 100.0f32,
+    }
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.4f32, 0.8f32, 0.5f32), jonlib.WHITE, 0.65f32),
+            jonlib.Light3D.point(math.Vec3.new(-2.0f32, 1.4f32, 2.2f32), jonlib.Rgba.rgb(255u8, 130u8, 80u8), 1.2f32, 10.0f32),
+            jonlib.Light3D.spot(math.Vec3.new(2.2f32, 2.4f32, 2.0f32), math.Vec3.new(-0.5f32, -0.6f32, -0.5f32), jonlib.SKYBLUE, 1.3f32, 12.0f32, 20.0f32, 42.0f32),
+            jonlib.Light3D.off(),
+        ],
+        ambient_color: jonlib.Rgba.rgb(140u8, 160u8, 200u8),
+        ambient_strength: 0.25f32,
+    }
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_rig_3d(rig)
+    jonlib.set_material_3d(jonlib.Material3D {
+        albedo: jonlib.GOLD,
+        metallic: 0.7f32,
+        roughness: 0.32f32,
+        specular: 0.85f32,
+        emissive: jonlib.BLACK,
+        emissive_strength: 0.0f32,
+    })
+    jonlib.draw_cube(math.Vec3.new(-1.1f32, 0.0f32, 0.0f32), 1.2f32, 1.2f32, 1.2f32, jonlib.WHITE)
+    jonlib.set_material_3d(jonlib.Material3D {
+        albedo: jonlib.SKYBLUE,
+        metallic: 0.1f32,
+        roughness: 0.5f32,
+        specular: 0.4f32,
+        emissive: jonlib.Rgba.rgb(10u8, 30u8, 45u8),
+        emissive_strength: 0.5f32,
+    })
+    jonlib.draw_sphere(math.Vec3.new(1.1f32, 0.0f32, 0.0f32), 0.75f32, 12u32, 16u32, jonlib.WHITE)
+    jonlib.end_mode_3d()
+}
+
+@target(os: "windows")
+test "M8 D3D11 2D RenderTexture, Scissor, BlendModes, and TextureUpdate match Headless.Software" {
+    let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        draw_d3d_2d_parity_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let d3d = provide { WinSys, jonlib_win.Offscreen(96u32, 64u32) } {
+        assert jonlib_win.OffscreenControl.d3d_is_active()
+        draw_d3d_2d_parity_scene()
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    assert jonlib.image_get_pixel(d3d, 52u32, 12u32) == jonlib.SKYBLUE
+    let report = image.diff(sw, d3d, image.DiffOptions.within(2u8))?
+    assert report.passed()
+}
+
+@target(os: "windows")
+test "M8 D3D11 3D depth occlusion and multi-light PBR match Headless.Software" {
+    let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        draw_d3d_3d_pbr_parity_scene()
+        jonlib.Headless.snapshot_image()
+    }
+    let d3d = provide { WinSys, jonlib_win.Offscreen(96u32, 64u32) } {
+        assert jonlib_win.OffscreenControl.d3d_is_active()
+        draw_d3d_3d_pbr_parity_scene()
+        jonlib_win.OffscreenControl.snapshot_image()
+    }
+    let report = image.diff(sw, d3d, image.DiffOptions.within(3u8))?
+    assert report.mismatched <= 32u64
+}
+
+@target(os: "windows")
+test "M8 WASAPI headless ring and XInput polling smoke check" {
+    provide { WinSys, jonlib_win.WasapiAudio(48000u32, true) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.02f32, 0.5f32))
+        assert jonlib.play_sound(sid) >= 0
+        assert jonlib_win.AudioControl.pump_audio(512u64) == 512u64
+        assert jonlib_win.AudioControl.queued_frames() == 512u32
+        let pulled = jonlib_win.AudioControl.pull_test_frames(512u64)
+        assert pulled.len() == 1024u64
+        assert jonlib_win.AudioControl.queued_frames() == 0u32
+        assert !jonlib_win.AudioControl.is_audio_live()
+        assert jonlib.unload_sound(sid)
+    }
+    provide { WinSys, jonlib_win.WasapiAudio(48000u32, false) } {
+        let sid = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 523.25f32, 0.02f32, 0.25f32))
+        assert jonlib.play_sound(sid) >= 0
+        let _ = jonlib_win.AudioControl.pump_audio(128u64)
+        let _ = jonlib_win.AudioControl.is_audio_live()
+        assert jonlib.unload_sound(sid)
+    }
+    provide { WinSys } {
+        let pads: Vec<WinGamepad> = []
+        for _i in 0..4u64 {
+            pads.push(WinGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+        }
+        assert jonlib_win.WinSys.poll_gamepads(mut pads) <= 4u32
+    }
+}

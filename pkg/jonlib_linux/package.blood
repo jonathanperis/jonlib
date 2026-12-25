@@ -21,6 +21,7 @@ Package {
                 "optional=X11",
                 "optional=xkbcommon",
                 "optional=vulkan",
+                "optional=shaderc_shared",
                 "optional=pulse-simple",
                 "optional=pulse",
                 "optional=asound",

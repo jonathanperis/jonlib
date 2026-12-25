@@ -77,6 +77,7 @@ typedef struct JonlibLinuxEvent {
 
 _Static_assert(sizeof(JonlibLinuxEvent) == 16, "JonlibLinuxEvent must be 16 bytes");
 
+uint64_t jonlib_linux_offscreen_create(uint32_t w, uint32_t h);
 uint64_t jonlib_linux_window_create(const char *title, uint32_t w, uint32_t h);
 void jonlib_linux_window_destroy(uint64_t handle);
 uint32_t jonlib_linux_width(uint64_t handle);
@@ -93,6 +94,24 @@ _Static_assert(sizeof(JonlibLinuxGamepad) == 108, "JonlibLinuxGamepad must be 10
 
 uint32_t jonlib_linux_poll_events(uint64_t handle, JonlibLinuxEvent *out_events, size_t cap);
 uint32_t jonlib_linux_poll_gamepads(uint64_t handle, JonlibLinuxGamepad *out_pads, size_t cap);
+int32_t jonlib_linux_vk_is_active(uint64_t handle);
+uint64_t jonlib_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
+int32_t jonlib_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, const uint8_t *rgba, size_t len);
+int32_t jonlib_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
+void jonlib_linux_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
+void jonlib_linux_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
+int32_t jonlib_linux_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t jonlib_linux_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
+uint64_t jonlib_linux_rt_create(uint64_t handle, uint32_t w, uint32_t h);
+uint64_t jonlib_linux_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_linux_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_linux_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_linux_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t jonlib_linux_rt_end(uint64_t handle);
+void jonlib_linux_set_blend_mode(uint64_t handle, uint32_t mode);
+void jonlib_linux_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
+int32_t jonlib_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+int32_t jonlib_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
 int32_t jonlib_linux_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t jonlib_linux_submit_batch(
     uint64_t handle,

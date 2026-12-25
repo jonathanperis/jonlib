@@ -2,20 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Jonlib Web (Wasm32)</title>
+  <title>Jonlib Web (WebGPU / WebGL2 / Wasm32)</title>
   <style>
     body { background: #181c24; color: #f5f5f5; font-family: monospace; display: grid; place-items: center; min-height: 100vh; margin: 0; gap: 12px; }
     canvas { border: 1px solid #66bfff; image-rendering: pixelated; width: 640px; height: 480px; }
-    button { background: #0079f1; color: #f5f5f5; border: 0; padding: 8px 16px; font: inherit; cursor: pointer; }
+    .bar { display: flex; align-items: center; gap: 12px; }
+    button, select { background: #0079f1; color: #f5f5f5; border: 0; padding: 8px 14px; font: inherit; cursor: pointer; }
+    .badge { border: 1px solid #66bfff; padding: 6px 10px; color: #9ad4ff; }
   </style>
 </head>
 <body>
   <canvas id="screen"></canvas>
-  <button id="tone">Play 440Hz Tone (WebAudio)</button>
+  <div class="bar">
+    <span class="badge">Backend: <strong id="backend">loading...</strong></span>
+    <select id="picker">
+      <option value="auto">auto (WebGPU -&gt; WebGL2 -&gt; Canvas2D)</option>
+      <option value="webgpu">webgpu</option>
+      <option value="webgl2">webgl2</option>
+      <option value="canvas2d">canvas2d</option>
+    </select>
+    <button id="tone">Play 440Hz Tone (WebAudio)</button>
+  </div>
   <script type="module">
     import { mountJonlibWeb } from "./bridge.mjs";
-    const app = await mountJonlibWeb({ wasmUrl: "./jonlib_web.wasm", canvas: document.getElementById("screen") });
-    document.getElementById("tone").addEventListener("click", () => app.playTestTone(440));
+    const canvas = document.getElementById("screen");
+    const badge = document.getElementById("backend");
+    const picker = document.getElementById("picker");
+    let app = null;
+    async function boot(mode) {
+      if (app) app.dispose();
+      app = await mountJonlibWeb({ wasmUrl: "./jonlib_web.wasm", canvas, preferredBackend: mode });
+      badge.textContent = app.backend;
+    }
+    picker.addEventListener("change", () => boot(picker.value));
+    document.getElementById("tone").addEventListener("click", () => app && app.playTestTone(440));
+    await boot("auto");
   </script>
 </body>
 </html>

@@ -1,0 +1,223 @@
+namespace jonlib_win
+
+/// C + HLSL layout-verified 20-byte 2D vertex matching `jonlib.Vertex2D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Hlsl, Copy, Eq)
+pub struct WinVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// C + HLSL layout-verified 36-byte 3D vertex matching `jonlib.Vertex3D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Hlsl, Copy, Eq)
+pub struct WinVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Hlsl, Copy, Eq)
+pub struct WinDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Hlsl, Copy, Eq)
+pub struct WinUniforms2D {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub pad0: f32
+    pub pad1: f32
+}
+
+/// Universal 400-byte 3D uniform block shared across Metal, Vulkan, WebGPU, and D3D11.
+@repr(C)
+@derive(abi.C, abi.Hlsl, Eq)
+pub struct WinUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct WinEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+@repr(C)
+@derive(abi.C, Eq)
+pub struct WinGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
+}
+
+pub const EV_KEY_DOWN: u32 = 1u32
+pub const EV_KEY_UP: u32 = 2u32
+pub const EV_KEY_REPEAT: u32 = 3u32
+pub const EV_CHAR: u32 = 4u32
+pub const EV_MOUSE_DOWN: u32 = 5u32
+pub const EV_MOUSE_UP: u32 = 6u32
+pub const EV_MOUSE_MOVE: u32 = 7u32
+pub const EV_MOUSE_WHEEL: u32 = 8u32
+pub const EV_RESIZE: u32 = 9u32
+pub const EV_CLOSE: u32 = 10u32
+
+pub fn win_mouse_button_from_code(code: u32) -> jonlib.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
+}
+
+pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
+    c.r.to_u32() |
+        (c.g.to_u32() << 8u32) |
+        (c.b.to_u32() << 16u32) |
+        (c.a.to_u32() << 24u32)
+}
+
+/// Maps Win32 virtual-key codes (`VK_*`) to `jonlib.Key`.
+pub fn win_vk_to_key(vk: u32) -> Option<jonlib.Key> {
+    match vk {
+        0x08u32 => .Some(.Backspace),
+        0x09u32 => .Some(.Tab),
+        0x0Du32 => .Some(.Enter),
+        0x10u32 => .Some(.LeftShift),
+        0x11u32 => .Some(.LeftControl),
+        0x12u32 => .Some(.LeftAlt),
+        0x1Bu32 => .Some(.Escape),
+        0x20u32 => .Some(.Space),
+        0x25u32 => .Some(.Left),
+        0x26u32 => .Some(.Up),
+        0x27u32 => .Some(.Right),
+        0x28u32 => .Some(.Down),
+        0x2Eu32 => .Some(.Delete),
+        0x30u32 => .Some(.Key0), 0x31u32 => .Some(.Key1), 0x32u32 => .Some(.Key2),
+        0x33u32 => .Some(.Key3), 0x34u32 => .Some(.Key4), 0x35u32 => .Some(.Key5),
+        0x36u32 => .Some(.Key6), 0x37u32 => .Some(.Key7), 0x38u32 => .Some(.Key8),
+        0x39u32 => .Some(.Key9),
+        0x41u32 => .Some(.A), 0x42u32 => .Some(.B), 0x43u32 => .Some(.C), 0x44u32 => .Some(.D),
+        0x45u32 => .Some(.E), 0x46u32 => .Some(.F), 0x47u32 => .Some(.G), 0x48u32 => .Some(.H),
+        0x49u32 => .Some(.I), 0x4Au32 => .Some(.J), 0x4Bu32 => .Some(.K), 0x4Cu32 => .Some(.L),
+        0x4Du32 => .Some(.M), 0x4Eu32 => .Some(.N), 0x4Fu32 => .Some(.O), 0x50u32 => .Some(.P),
+        0x51u32 => .Some(.Q), 0x52u32 => .Some(.R), 0x53u32 => .Some(.S), 0x54u32 => .Some(.T),
+        0x55u32 => .Some(.U), 0x56u32 => .Some(.V), 0x57u32 => .Some(.W), 0x58u32 => .Some(.X),
+        0x59u32 => .Some(.Y), 0x5Au32 => .Some(.Z),
+        0x5Bu32 => .Some(.LeftSuper), 0x5Cu32 => .Some(.RightSuper),
+        0x70u32 => .Some(.F1), 0x71u32 => .Some(.F2), 0x72u32 => .Some(.F3), 0x73u32 => .Some(.F4),
+        0x74u32 => .Some(.F5), 0x75u32 => .Some(.F6), 0x76u32 => .Some(.F7), 0x77u32 => .Some(.F8),
+        0x78u32 => .Some(.F9), 0x79u32 => .Some(.F10), 0x7Au32 => .Some(.F11), 0x7Bu32 => .Some(.F12),
+        0xA0u32 => .Some(.LeftShift), 0xA1u32 => .Some(.RightShift),
+        0xA2u32 => .Some(.LeftControl), 0xA3u32 => .Some(.RightControl),
+        0xA4u32 => .Some(.LeftAlt), 0xA5u32 => .Some(.RightAlt),
+        _ => .None,
+    }
+}
+
+extern service WinSys {
+    fn offscreen_create(w: u32, h: u32) -> u64 = "jonlib_win_offscreen_create"
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "jonlib_win_window_create"
+    fn destroy(handle: u64) = "jonlib_win_destroy"
+    fn width(handle: u64) -> u32 = "jonlib_win_width"
+    fn height(handle: u64) -> u32 = "jonlib_win_height"
+    fn now_ns() -> u64 = "jonlib_win_now_ns"
+    fn d3d_is_active(handle: u64) -> i32 = "jonlib_win_d3d_is_active"
+    fn d3d_is_warp(handle: u64) -> i32 = "jonlib_win_d3d_is_warp"
+    fn poll_events(handle: u64, mut out_events: [WinEvent]) -> u32 = "jonlib_win_poll_events"
+    fn poll_gamepads(mut out_pads: [WinGamepad]) -> u32 = "jonlib_win_poll_gamepads"
+    fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "jonlib_win_tex_create"
+    fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "jonlib_win_tex_update"
+    fn tex_update_rec(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: [u8],
+    ) -> i32 = "jonlib_win_tex_update_rec"
+    fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "jonlib_win_tex_set_filter"
+    fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "jonlib_win_tex_set_wrap"
+    fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_tex_destroy"
+    fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_win_tex_valid"
+    fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "jonlib_win_rt_create"
+    fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "jonlib_win_rt_tex_packed"
+    fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_destroy"
+    fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_valid"
+    fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_begin"
+    fn rt_end(handle: u64) -> i32 = "jonlib_win_rt_end"
+    fn set_blend_mode(handle: u64, mode: u32) = "jonlib_win_set_blend_mode"
+    fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "jonlib_win_set_scissor"
+    fn set_cursor_visible(handle: u64, visible: i32) = "jonlib_win_set_cursor_visible"
+    fn set_title(handle: u64, title: std.ffi.CStr) = "jonlib_win_set_title"
+    fn toggle_fullscreen(handle: u64) = "jonlib_win_toggle_fullscreen"
+    fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_win_clear_active"
+    fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_win_offscreen_readback"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_win_begin_frame"
+    fn submit_batch(
+        handle: u64,
+        verts: [WinVertex2D],
+        indices: [u32],
+        cmds: [WinDrawCmd],
+    ) -> i32 = "jonlib_win_submit_batch"
+    fn submit_batch_3d(
+        handle: u64,
+        verts: [WinVertex3D],
+        indices: [u32],
+        cmds: [WinDrawCmd],
+        uniforms: WinUniforms3D,
+    ) -> i32 = "jonlib_win_submit_batch_3d"
+    fn end_frame(handle: u64) -> i32 = "jonlib_win_end_frame"
+    fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_win_audio_create"
+    fn audio_destroy(handle: u64) = "jonlib_win_audio_destroy"
+    fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_win_audio_push"
+    fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "jonlib_win_audio_pull_test"
+    fn audio_queued_frames(handle: u64) -> u32 = "jonlib_win_audio_queued_frames"
+    fn audio_is_live(handle: u64) -> i32 = "jonlib_win_audio_is_live"
+}

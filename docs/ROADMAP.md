@@ -62,7 +62,8 @@
 - Pure-Blood `QOA` encoder + zero-alloc streaming frame decoder, `FLAC` decoding via `pkg/flac`, `MusicStream`, live per-voice controls, and zero-alloc master DSP (`Gain`, `LowPass`, `HighPass`, `Delay`).
 - Cross-platform gamepad input (`GameController` on macOS, `evdev` joystick on Linux) and showcase `studio_m7` scene verification.
 
-## M8 — Cross-Platform Hardware GPU *(Future)*
-- Live Vulkan 2D/3D rasterizer in `pkg/jonlib_linux`.
-- WebGPU/WebGL2 browser backend in `pkg/jonlib_web`.
-- Native Windows backend (`pkg/jonlib_win`: Win32 + D3D11 + WASAPI).
+## M8 — Cross-Platform Hardware GPU *(Done)*
+- **Linux Vulkan (`pkg/jonlib_linux`):** Live Vulkan 1.0 + `shaderc` GLSL 450 2D/3D offscreen rasterizer (discrete/integrated/virtual/CPU Lavapipe device selection), 4-light `LightRig` + `Material3D` 400B UBO, nested `RenderTextureId` targets, `BlendMode`, dynamic scissor/viewport, texture slotmap with `update_rec` + 4 sampler combos, offscreen readback, and LIFO teardown (`@target(os: "linux")` `image.diff` parity tests against `Headless.Software`).
+- **WebGPU & WebGL2 (`pkg/jonlib_web`):** Shared 400B `WebUniforms3D` + `WebDrawCmd` (16B) + `WebGpuFrameDesc` (48B) GPU command stream (`jonlib_web_build_gpu_scene`) keeping `caps: []` and `0` Wasm imports (`--opt z`: `69,276` B raw); browser host (`web/bridge.mjs`, `web/index.html`) supports WebGPU (WGSL 4-light PBR + `depth24plus`), WebGL2 (GLSL ES 3.00 4-light PBR + `DEPTH_TEST`), and Canvas2D fallback with keyboard/mouse/gamepad and WebAudio.
+- **Windows (`pkg/jonlib_win`):** Native Win32 + D3D11 (auto `HARDWARE` -> `WARP` fallback) + HLSL 5.0 2D/3D multi-light PBR renderer + WASAPI audio bridge + XInput gamepad polling (`abi.C` + `abi.Hlsl` 20/36/16/16/400/16/108B layout checks and `@target(os: "windows")` `image.diff` parity + WASAPI/XInput smoke tests).
+- **CI Matrix (`.github/workflows/ci.yml`):** Automated verification across `ubuntu-24.04` (Lavapipe Vulkan + ASan + Wasm32 `--opt z`), `macos-15` (Metal + ASan), and `windows-2022` (D3D11 WARP + WASAPI + XInput).

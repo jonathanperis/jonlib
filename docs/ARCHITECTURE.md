@@ -58,16 +58,22 @@ pkg/
     renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
     audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
     jonlib_mac_tests.blood
-  jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebAudio/Canvas bridge (caps: [], abi.Wgsl)
+  jonlib_web/      # freestanding zero-import Wasm32 cdylib + WebGPU/WebGL2/Canvas2D + WebAudio bridge (caps: [], abi.Wgsl)
     web_exports.blood
     web/{bridge.mjs,index.html,verify.mjs}
     jonlib_web_tests.blood
-  jonlib_linux/    # Wayland/X11 + Vulkan probe + Pulse/ALSA + evdev joystick backend (caps: [], abi.C/abi.Wgsl)
+  jonlib_linux/    # Wayland/X11 + live Vulkan 1.0/shaderc 2D/3D + Pulse/ALSA + evdev joystick backend (caps: [], abi.C/abi.Wgsl)
     linux/jonlib_linux.{h,c}
     linux_ffi.blood
     window_linux.blood
     audio_linux.blood
     jonlib_linux_tests.blood
+  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + WASAPI + XInput backend (caps: [], abi.C/abi.Hlsl)
+    win/jonlib_win.{h,c}
+    win_ffi.blood
+    window_win.blood
+    audio_win.blood
+    jonlib_win_tests.blood
 examples/
   hello_frame/     # M0/M1 headless software demo
   hello_mac/       # M2/M3 interactive macOS Metal + CoreAudio demo
@@ -80,10 +86,10 @@ examples/
 ## 4. Dual Rendering Architecture
 
 - **Headless Software (`Headless.Software`):** Pure-Blood RGBA8 `Framebuffer` (compatible with `pkg/image` `png_encode` and SIMD `image.diff`). Runs everywhere in `blood test` without a window or GPU driver.
-- **Native Hardware (`jonlib_mac` → Metal first):** Matches Blood's own `pkg/ui/mac/` build model (`.m` compiled with `-std=c23 -fobjc-arc` and Apple frameworks directly via `package.blood` — zero CMake). Shares `@repr(C)` vertex/uniform layouts via `@derive(abi.Metal)` and avoids deprecated macOS OpenGL 4.1.
+- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web`):** All four hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive`, 4× `Light3D` structs), 20-byte `Vertex2D`, 36-byte `Vertex3D`, and 16-byte `DrawCmd`. `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI), `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits a zero-import Wasm32 GPU command stream rendered by WebGPU, WebGL2, or Canvas2D in the browser.
 
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `31,583` B raw / `14,114` B gzip at `--opt z` with zero imports).
-- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across macOS and Linux in `.github/workflows/ci.yml`).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `69,276` B raw at `--opt z` with zero imports including the WebGPU/WebGL2 3D PBR scene builder).
+- Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).
