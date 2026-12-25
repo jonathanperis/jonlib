@@ -14,9 +14,10 @@ pub struct FixedStepLoop {
 
 pub fn FixedStepLoop.new(hz: f32) -> FixedStepLoop {
     let safe_hz = if std.f32.is_finite(hz) { std.f32.clamp(hz, 1.0f32, 1000.0f32) } else { 60.0f32 }
+    let fdt = 1.0f32 / safe_hz
     FixedStepLoop {
-        fixed_dt: 1.0f32 / safe_hz,
-        max_frame_dt: 0.25f32,
+        fixed_dt: fdt,
+        max_frame_dt: std.num.max(0.25f32, fdt),
         max_substeps: 8u32,
         accumulator: 0.0f32,
         total_steps: 0u64,
@@ -25,7 +26,7 @@ pub fn FixedStepLoop.new(hz: f32) -> FixedStepLoop {
 
 pub fn FixedStepLoop.with_limits(fixed_dt: f32, max_frame_dt: f32, max_substeps: u32) -> FixedStepLoop {
     let fdt = if std.f32.is_finite(fixed_dt) { std.f32.clamp(fixed_dt, 0.001f32, 1.0f32) } else { 1.0f32 / 60.0f32 }
-    let mf = if std.f32.is_finite(max_frame_dt) { std.f32.clamp(max_frame_dt, fdt, 5.0f32) } else { 0.25f32 }
+    let mf = if std.f32.is_finite(max_frame_dt) { std.f32.clamp(max_frame_dt, fdt, 5.0f32) } else { std.num.max(0.25f32, fdt) }
     let ms = std.num.clamp(max_substeps, 1u32, 64u32)
     FixedStepLoop {
         fixed_dt: fdt,
@@ -38,12 +39,15 @@ pub fn FixedStepLoop.with_limits(fixed_dt: f32, max_frame_dt: f32, max_substeps:
 
 /// Feeds `raw_dt` into the accumulator and returns how many fixed simulation steps should run this frame.
 pub fn FixedStepLoop.advance(mut l: FixedStepLoop, raw_dt: f32) -> u32 {
+    if !std.f32.is_finite(l.accumulator) || l.accumulator < 0.0f32 {
+        l.accumulator = 0.0f32
+    }
     if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return 0u32 }
-    let fdt = if std.f32.is_finite(l.fixed_dt) && l.fixed_dt >= 0.001f32 { l.fixed_dt } else { 1.0f32 / 60.0f32 }
-    let mf = if std.f32.is_finite(l.max_frame_dt) && l.max_frame_dt >= fdt { l.max_frame_dt } else { fdt }
+    let fdt = if std.f32.is_finite(l.fixed_dt) { std.f32.clamp(l.fixed_dt, 0.001f32, 1.0f32) } else { 1.0f32 / 60.0f32 }
+    let mf = if std.f32.is_finite(l.max_frame_dt) { std.f32.clamp(l.max_frame_dt, fdt, 5.0f32) } else { std.num.max(0.25f32, fdt) }
     let ms = std.num.clamp(l.max_substeps, 1u32, 64u32)
     let dt = std.f32.clamp(raw_dt, 0.0f32, mf)
-    let acc = if std.f32.is_finite(l.accumulator) && l.accumulator >= 0.0f32 { l.accumulator + dt } else { dt }
+    let acc = l.accumulator + dt
     let steps: u32 = 0u32
     while acc >= fdt && steps < ms {
         acc = acc - fdt
@@ -54,7 +58,8 @@ pub fn FixedStepLoop.advance(mut l: FixedStepLoop, raw_dt: f32) -> u32 {
         acc = 0.0f32
     }
     l.accumulator = if std.f32.is_finite(acc) && acc >= 0.0f32 { acc } else { 0.0f32 }
-    l.total_steps = l.total_steps + steps.to_u64()
+    let s64 = steps.to_u64()
+    l.total_steps = if l.total_steps <= 0xFFFFFFFFFFFFFFFFu64 - s64 { l.total_steps + s64 } else { 0xFFFFFFFFFFFFFFFFu64 }
     steps
 }
 
@@ -124,6 +129,7 @@ priv struct SceneNode {
     gen: u32
     alive: bool
     dirty: bool
+    subtree_dirty: bool
     parent: NodeId
     first_child: NodeId
     next_sibling: NodeId
@@ -197,6 +203,21 @@ priv fn graph_ensure_scratch(mut g: TransformGraph3D, needed: u64) {
     }
 }
 
+priv fn graph_mark_ancestors_dirty(mut g: TransformGraph3D, start_idx: u64) {
+    if start_idx >= g.nodes.len() { return }
+    let cur = g.nodes[start_idx].parent
+    let steps: u64 = 0u64
+    let limit = g.nodes.len()
+    while cur.gen != 0u32 && steps < limit {
+        let pi = cur.id.to_u64()
+        if pi >= g.nodes.len() || !g.nodes[pi].alive || g.nodes[pi].gen != cur.gen { break }
+        if g.nodes[pi].subtree_dirty { break }
+        g.nodes[pi].subtree_dirty = true
+        cur = g.nodes[pi].parent
+        steps = steps + 1u64
+    }
+}
+
 priv fn graph_detach_from_parent(mut g: TransformGraph3D, child_idx: u64) {
     if child_idx >= g.nodes.len() { return }
     let p = g.nodes[child_idx].parent
@@ -245,12 +266,10 @@ priv fn graph_attach_to_parent(mut g: TransformGraph3D, child_idx: u64, parent: 
 }
 
 pub fn TransformGraph3D.spawn(mut g: TransformGraph3D, local: Transform3D) -> NodeId {
-    let safe_local = if local.pos.is_finite() && local.rot.is_finite() && local.scale.is_finite() {
-        local
-    } else {
-        Transform3D.IDENTITY
+    if !local.pos.is_finite() || !local.rot.is_finite() || !local.scale.is_finite() {
+        return NodeId.NONE
     }
-    let wm = safe_local.to_mat4()
+    let wm = local.to_mat4()
     if g.free_list.len() > 0u64 {
         let idx = g.free_list.try_pop() ?? 0u32
         let slot = idx.to_u64()
@@ -260,10 +279,11 @@ pub fn TransformGraph3D.spawn(mut g: TransformGraph3D, local: Transform3D) -> No
                 gen,
                 alive: true,
                 dirty: true,
+                subtree_dirty: false,
                 parent: NodeId.NONE,
                 first_child: NodeId.NONE,
                 next_sibling: NodeId.NONE,
-                local: safe_local,
+                local,
                 world: wm,
             }
             g.live_count = g.live_count + 1u64
@@ -278,10 +298,11 @@ pub fn TransformGraph3D.spawn(mut g: TransformGraph3D, local: Transform3D) -> No
         gen,
         alive: true,
         dirty: true,
+        subtree_dirty: false,
         parent: NodeId.NONE,
         first_child: NodeId.NONE,
         next_sibling: NodeId.NONE,
-        local: safe_local,
+        local,
         world: wm,
     })
     graph_ensure_scratch(mut g, g.nodes.len())
@@ -295,6 +316,7 @@ pub fn TransformGraph3D.spawn_child(mut g: TransformGraph3D, parent: NodeId, loc
     let id = g.spawn(local)
     if id.is_none() { return NodeId.NONE }
     graph_attach_to_parent(mut g, id.id.to_u64(), parent)
+    graph_mark_ancestors_dirty(mut g, id.id.to_u64())
     g.dirty_any = true
     id
 }
@@ -318,10 +340,11 @@ pub fn TransformGraph3D.set_parent(mut g: TransformGraph3D, child: NodeId, new_p
         if steps >= limit && cur.gen != 0u32 { return false }
     }
     let cidx = child.id.to_u64()
-    if g.nodes[cidx].parent == new_parent { return true }
+    if (g.nodes[cidx].parent.gen == 0u32 && new_parent.gen == 0u32) || g.nodes[cidx].parent == new_parent { return true }
     graph_detach_from_parent(mut g, cidx)
     graph_attach_to_parent(mut g, cidx, new_parent)
     g.nodes[cidx].dirty = true
+    graph_mark_ancestors_dirty(mut g, cidx)
     g.dirty_any = true
     true
 }
@@ -330,11 +353,17 @@ priv fn graph_retire_slot(mut g: TransformGraph3D, idx: u64) {
     if idx >= g.nodes.len() || !g.nodes[idx].alive { return }
     g.nodes[idx].alive = false
     g.nodes[idx].dirty = false
+    g.nodes[idx].subtree_dirty = false
     g.nodes[idx].parent = NodeId.NONE
     g.nodes[idx].first_child = NodeId.NONE
     g.nodes[idx].next_sibling = NodeId.NONE
-    g.nodes[idx].gen = next_node_gen(g.nodes[idx].gen)
-    g.free_list.push(idx.to_u32())
+    // Retire exhausted generation slots permanently so stale handles never alias after u32 wraparound.
+    if g.nodes[idx].gen == 0xFFFFFFFFu32 {
+        g.nodes[idx].gen = 0u32
+    } else {
+        g.nodes[idx].gen = next_node_gen(g.nodes[idx].gen)
+        g.free_list.push(idx.to_u32())
+    }
     if g.live_count > 0u64 { g.live_count = g.live_count - 1u64 }
 }
 
@@ -374,8 +403,8 @@ pub fn TransformGraph3D.despawn_subtree(mut g: TransformGraph3D, id: NodeId) -> 
         g.visit_gen
     }
     let root_idx = id.id.to_u64()
-    graph_detach_from_parent(mut g, root_idx)
     if g.stack.len() == 0u64 || root_idx >= g.visit_stamp.len() { return 0u32 }
+    graph_detach_from_parent(mut g, root_idx)
     let sp: u64 = 1u64
     g.stack[0u64] = id.id
     g.visit_stamp[root_idx] = gen
@@ -411,6 +440,7 @@ pub fn TransformGraph3D.set_local(mut g: TransformGraph3D, id: NodeId, tr: Trans
     let idx = id.id.to_u64()
     g.nodes[idx].local = tr
     g.nodes[idx].dirty = true
+    graph_mark_ancestors_dirty(mut g, idx)
     g.dirty_any = true
     true
 }
@@ -420,6 +450,7 @@ pub fn TransformGraph3D.set_local_pos(mut g: TransformGraph3D, id: NodeId, pos: 
     let idx = id.id.to_u64()
     g.nodes[idx].local.pos = pos
     g.nodes[idx].dirty = true
+    graph_mark_ancestors_dirty(mut g, idx)
     g.dirty_any = true
     true
 }
@@ -429,6 +460,7 @@ pub fn TransformGraph3D.set_local_rot(mut g: TransformGraph3D, id: NodeId, rot: 
     let idx = id.id.to_u64()
     g.nodes[idx].local.rot = rot
     g.nodes[idx].dirty = true
+    graph_mark_ancestors_dirty(mut g, idx)
     g.dirty_any = true
     true
 }
@@ -438,6 +470,7 @@ pub fn TransformGraph3D.set_local_scale(mut g: TransformGraph3D, id: NodeId, sca
     let idx = id.id.to_u64()
     g.nodes[idx].local.scale = scale
     g.nodes[idx].dirty = true
+    graph_mark_ancestors_dirty(mut g, idx)
     g.dirty_any = true
     true
 }
@@ -465,12 +498,14 @@ pub fn TransformGraph3D.world_position(g: view TransformGraph3D, id: NodeId) -> 
 
 pub fn TransformGraph3D.mark_dirty(mut g: TransformGraph3D, id: NodeId) {
     if !g.is_valid(id) { return }
-    g.nodes[id.id.to_u64()].dirty = true
+    let idx = id.id.to_u64()
+    g.nodes[idx].dirty = true
+    graph_mark_ancestors_dirty(mut g, idx)
     g.dirty_any = true
 }
 
 /// Propagates local TRS transforms root-to-leaf with zero heap allocations once sized.
-/// Dirty flags cascade down to descendants; returns the count of world matrices updated.
+/// Skips clean subtrees via `subtree_dirty`, cascades dirty flags down, and returns world matrices updated.
 pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 {
     if !g.dirty_any { return 0u32 }
     let n_nodes = g.nodes.len()
@@ -493,7 +528,7 @@ pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 
     for root_i in 0..n_nodes {
         if root_i >= g.nodes.len() { break }
         let rn = g.nodes[root_i]
-        if !rn.alive || rn.parent.gen != 0u32 { continue }
+        if !rn.alive || rn.parent.gen != 0u32 || (!rn.dirty && !rn.subtree_dirty) { continue }
         if root_i >= g.visit_stamp.len() || g.visit_stamp[root_i] == gen { continue }
         if g.stack.len() == 0u64 { break }
         let sp: u64 = 1u64
@@ -507,6 +542,7 @@ pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 
             let nd = g.nodes[idx]
             if !nd.alive { continue }
             let node_dirty = nd.dirty
+            let sub_dirty = nd.subtree_dirty
             if node_dirty {
                 let lm = nd.local.to_mat4()
                 let wm = if nd.parent.gen == 0u32 {
@@ -514,8 +550,10 @@ pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 
                 } else {
                     let pi = nd.parent.id.to_u64()
                     if pi < g.nodes.len() && g.nodes[pi].alive && g.nodes[pi].gen == nd.parent.gen {
-                        let res = g.nodes[pi].world.mul(lm)
-                        if res.is_finite() { res } else { lm }
+                        let pw = g.nodes[pi].world
+                        let res = pw.mul(lm)
+                        // Preserve parent-anchored finite matrix on overflow instead of teleporting to root.
+                        if res.is_finite() { res } else { pw }
                     } else {
                         lm
                     }
@@ -523,8 +561,13 @@ pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 
                 if idx < g.nodes.len() {
                     g.nodes[idx].world = wm
                     g.nodes[idx].dirty = false
+                    g.nodes[idx].subtree_dirty = false
                 }
                 if updated < 0xFFFFFFFFu32 { updated = updated + 1u32 }
+            } else if sub_dirty {
+                g.nodes[idx].subtree_dirty = false
+            } else {
+                continue
             }
             let ch = nd.first_child
             let sib_steps: u64 = 0u64
@@ -536,7 +579,7 @@ pub fn TransformGraph3D.update_world_transforms(mut g: TransformGraph3D) -> u32 
                 if node_dirty {
                     g.nodes[ci].dirty = true
                 }
-                if ci < g.visit_stamp.len() && g.visit_stamp[ci] != gen && sp < g.stack.len() {
+                if (node_dirty || cnd.dirty || cnd.subtree_dirty) && ci < g.visit_stamp.len() && g.visit_stamp[ci] != gen && sp < g.stack.len() {
                     g.visit_stamp[ci] = gen
                     g.stack[sp] = ch.id
                     sp = sp + 1u64

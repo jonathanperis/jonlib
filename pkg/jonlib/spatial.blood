@@ -360,6 +360,19 @@ pub fn SpatialGrid2D.query_aabb(
         let cy0 = mapped.2.to_u64()
         let cx1 = mapped.3.to_u64()
         let cy1 = mapped.4.to_u64()
+        let span_x = if cx1 >= cx0 { cx1 - cx0 + 1u64 } else { 0u64 }
+        let span_y = if cy1 >= cy0 { cy1 - cy0 + 1u64 } else { 0u64 }
+        if span_x > 0u64 && span_y > 0u64 && span_x > g.item_count / span_y {
+            let n_it = std.num.min(g.item_count, g.items.len())
+            for slot in 0..n_it {
+                if out_ids.len() >= max_out || slot >= g.items.len() { break }
+                let it = g.items[slot]
+                if spatial_aabb_overlap_raw(it, min_x, min_y, max_x, max_y) {
+                    out_ids.push(it.id)
+                }
+            }
+            return if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+        }
         let cy = cy0
         while cy <= cy1 && cy < rows_u64 && out_ids.len() < max_out {
             let row_off = cy * cols_u64
@@ -448,6 +461,23 @@ pub fn SpatialGrid2D.query_radius(
         let cy0 = mapped.2.to_u64()
         let cx1 = mapped.3.to_u64()
         let cy1 = mapped.4.to_u64()
+        let span_x = if cx1 >= cx0 { cx1 - cx0 + 1u64 } else { 0u64 }
+        let span_y = if cy1 >= cy0 { cy1 - cy0 + 1u64 } else { 0u64 }
+        if span_x > 0u64 && span_y > 0u64 && span_x > g.item_count / span_y {
+            let n_it = std.num.min(g.item_count, g.items.len())
+            for slot in 0..n_it {
+                if out_ids.len() >= max_out || slot >= g.items.len() { break }
+                let it = g.items[slot]
+                let qx = std.f64.clamp(cx64, it.min_x.to_f64(), it.max_x.to_f64())
+                let qy = std.f64.clamp(cy64, it.min_y.to_f64(), it.max_y.to_f64())
+                let dx = cx64 - qx
+                let dy = cy64 - qy
+                if dx * dx + dy * dy <= r_sq {
+                    out_ids.push(it.id)
+                }
+            }
+            return if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+        }
         let cy = cy0
         while cy <= cy1 && cy < rows_u64 && out_ids.len() < max_out {
             let row_off = cy * cols_u64

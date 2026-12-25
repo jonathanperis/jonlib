@@ -4672,10 +4672,12 @@ test "M27 FlowField2D steering, zero-alloc flocking, Physics2D joints, and circl
     assert std.f32.abs(dist_ab - 40.0f32) < 1.5f32
     let .Some(sb1) = pw.get_body(s_bob) else { assert false; return }
     assert sb1.pos.y < 70.0f32 && sb1.pos.is_finite()
-    // Removing an endpoint must not trap during subsequent steps.
+    // Removing an endpoint automatically reaps attached joints (P06) and never traps.
     assert pw.remove_body(s_bob)
+    assert !pw.is_joint_valid(js) && pw.joint_count() == 1u64
+    assert !pw.remove_joint(js)
     let _ = budget_physics_joints_step(mut pw)
-    assert pw.remove_joint(js) && !pw.is_joint_valid(js)
+    assert pw.remove_joint(jd) && !pw.is_joint_valid(jd) && pw.joint_count() == 0u64
 
     // circle_cast against circle, box face, rounded box corner, and initial overlap.
     let cw = PhysicsWorld2D.with_capacity(math.Vec2.ZERO, 8u64, 16u64)
@@ -4720,9 +4722,19 @@ test "property: TransformGraph3D world matrices equal recursive local products a
             p = parents[p.to_u64()]
         }
         let .Some(got) = g.world_matrix(ids[i]) else { assert false; return }
+        assert std.f32.abs(got.x_axis.x - expected.x_axis.x) < 1e-3f32
+        assert std.f32.abs(got.x_axis.y - expected.x_axis.y) < 1e-3f32
+        assert std.f32.abs(got.x_axis.z - expected.x_axis.z) < 1e-3f32
+        assert std.f32.abs(got.y_axis.x - expected.y_axis.x) < 1e-3f32
+        assert std.f32.abs(got.y_axis.y - expected.y_axis.y) < 1e-3f32
+        assert std.f32.abs(got.y_axis.z - expected.y_axis.z) < 1e-3f32
+        assert std.f32.abs(got.z_axis.x - expected.z_axis.x) < 1e-3f32
+        assert std.f32.abs(got.z_axis.y - expected.z_axis.y) < 1e-3f32
+        assert std.f32.abs(got.z_axis.z - expected.z_axis.z) < 1e-3f32
         assert std.f32.abs(got.w_axis.x - expected.w_axis.x) < 1e-3f32
         assert std.f32.abs(got.w_axis.y - expected.w_axis.y) < 1e-3f32
         assert std.f32.abs(got.w_axis.z - expected.w_axis.z) < 1e-3f32
+        assert std.f32.abs(got.w_axis.w - expected.w_axis.w) < 1e-3f32
         // Ancestor reparented beneath descendant must always be rejected.
         let anc = parents[i]
         if anc >= 0 {
@@ -4815,4 +4827,89 @@ test "property: PhysicsWorld2D circle_cast matches discrete sampling and rounded
             assert std.f32.sqrt(sdx * sdx + sdy * sdy) >= rad - 0.05f32
         }
     }
+}
+
+test "M28A Review #6 regressions (S01-S10, N01-N15, P01-P12)" {
+    // S01-S03: FixedStepLoop saturates total_steps, clamps mutated fields, keeps max_frame_dt >= fixed_dt.
+    let fsl_low = FixedStepLoop.new(1.0f32)
+    assert fsl_low.max_frame_dt >= fsl_low.fixed_dt
+    let fsl_lim = FixedStepLoop.with_limits(0.5f32, 0.0f32 / 0.0f32, 4u32)
+    assert fsl_lim.max_frame_dt >= fsl_lim.fixed_dt
+    fsl_lim.accumulator = 0.0f32 / 0.0f32
+    assert fsl_lim.advance(-1.0f32) == 0u32 && fsl_lim.accumulator == 0.0f32
+    fsl_lim.total_steps = 0xFFFFFFFFFFFFFFFFu64
+    assert fsl_lim.advance(0.6f32) == 1u32
+    assert fsl_lim.total_steps == 0xFFFFFFFFFFFFFFFFu64
+
+    // S04-S09: non-finite spawn rejected, non-canonical none no-op, scratch growth past cap, free-list reuse, subtree_dirty skip.
+    let g = TransformGraph3D.with_capacity(2u64)
+    assert g.spawn(Transform3D.from_pos(math.Vec3.new(0.0f32 / 0.0f32, 0.0f32, 0.0f32))).is_none()
+    let r = g.spawn(Transform3D.from_pos(math.Vec3.new(1.0f32, 0.0f32, 0.0f32)))
+    let c1 = g.spawn_child(r, Transform3D.from_pos(math.Vec3.new(2.0f32, 0.0f32, 0.0f32)))
+    let c2 = g.spawn_child(r, Transform3D.from_pos(math.Vec3.new(3.0f32, 0.0f32, 0.0f32)))
+    let c3 = g.spawn_child(r, Transform3D.from_pos(math.Vec3.new(4.0f32, 0.0f32, 0.0f32)))
+    let r2 = g.spawn(Transform3D.from_pos(math.Vec3.new(20.0f32, 0.0f32, 0.0f32)))
+    assert g.capacity() >= 5u64
+    assert budget_scene_graph_update(mut g) == 5u32
+    assert g.set_parent(r, NodeId { id: 99u32, gen: 0u32 })
+    assert budget_scene_graph_update(mut g) == 0u32
+    // Updating only leaf c2 updates only c2 (skips clean root r2 and siblings c1/c3).
+    assert g.set_local_scale(c2, math.Vec3.new(2.0f32, 2.0f32, 2.0f32))
+    assert budget_scene_graph_update(mut g) == 1u32
+    // Despawn middle sibling c2 and reuse slot; old handle must remain invalid.
+    assert g.despawn(c2) && !g.is_valid(c2)
+    let c2_re = g.spawn_child(r2, Transform3D.from_pos(math.Vec3.new(1.0f32, 2.0f32, 0.0f32)))
+    assert c2_re.id == c2.id && c2_re.gen != c2.gen && !g.is_valid(c2)
+    let _ = budget_scene_graph_update(mut g)
+    assert g.local_transform(c1) is .Some(_) && g.is_valid(c3)
+    // S05: Mat4 overflow preserves parent-anchored finite matrix instead of teleporting to root.
+    let big_p = g.spawn(Transform3D.from_trs(math.Vec3.new(5.0f32, 6.0f32, 7.0f32), math.Quat.IDENTITY, math.Vec3.new(1e25f32, 1e25f32, 1e25f32)))
+    let big_c = g.spawn_child(big_p, Transform3D.from_trs(math.Vec3.new(10.0f32, 0.0f32, 0.0f32), math.Quat.IDENTITY, math.Vec3.new(1e25f32, 1e25f32, 1e25f32)))
+    let _ = budget_scene_graph_update(mut g)
+    let .Some(bcw) = g.world_position(big_c) else { assert false; return }
+    assert std.f32.abs(bcw.x - 5.0f32) < 1e-2f32 && std.f32.abs(bcw.y - 6.0f32) < 1e-2f32
+
+    // N01-N08, N11-N12: FlowField2D stale clear & origin, pursue zero lookahead, dense FlockWorkspace2D zero-alloc.
+    let m1 = TileMap2D.new(6u32, 6u32, 16u32, 16u32)
+    let ff = FlowField2D.with_origin(6u32, 6u32, math.Vec2.new(-32.0f32, -32.0f32))
+    assert ff.build(m1, GridCell.new(5, 3)) > 0u32
+    assert ff.sample_world(math.Vec2.new(-24.0f32, -24.0f32), 16.0f32, 16.0f32).length() > 0.5f32
+    let m2 = TileMap2D.new(8u32, 6u32, 16u32, 16u32)
+    assert ff.build(m2, GridCell.new(1, 1)) == 0u32
+    assert ff.cost_at(5, 3) == FLOW_UNREACHABLE
+    assert pursue_2d(math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.new(10.0f32, 0.0f32), math.Vec2.new(0.0f32, 100.0f32), 10.0f32, 50.0f32, 0.0f32).y == 0.0f32
+    let stacked: Vec<Boid2D> = Vec.filled(20u64, Boid2D { pos: math.Vec2.new(40.0f32, 40.0f32), vel: math.Vec2.ZERO })
+    let fws = FlockWorkspace2D.new(math.Vec2.ZERO, 8u32, 8u32, 16.0f32, 32u64, 4u64)
+    let fcfg = FlockConfig2D { align_radius: 0.0f32, coh_radius: 0.0f32, max_neighbors: 24u32, ..FlockConfig2D.default() }
+    assert budget_flock_step(mut stacked, fcfg, ff, mut fws) == 80u32
+    assert stacked[0u64].pos.is_finite() && stacked[0u64].pos.x != stacked[19u64].pos.x
+
+    // P01-P05, P07-P12: Backward-Euler stiff spring stability, joint_cap, circle_cast f64 corners & negative radius.
+    let sw = PhysicsWorld2D.with_capacities(math.Vec2.ZERO, 8u64, 16u64, 2u64)
+    let sa = sw.add_body(Body2DDef.static_circle(math.Vec2.new(0.0f32, 0.0f32), 4.0f32))
+    let sb = sw.add_body(Body2DDef.circle(math.Vec2.new(50.0f32, 0.0f32), 4.0f32, 0.01f32))
+    let sj1 = sw.add_spring_joint(sa, sb, 10.0f32, 10000.0f32, 1000.0f32)
+    let sj2 = sw.add_distance_joint(sa, sb, 10.0f32)
+    let sj3 = sw.add_distance_joint(sa, sb, 10.0f32)
+    assert sw.is_joint_valid(sj1) && sw.is_joint_valid(sj2) && sj3.is_none()
+    assert sw.remove_joint(sj2)
+    for _i in 0..40u64 { let _ = budget_physics_joints_step(mut sw) }
+    let .Some(sbd) = sw.get_body(sb) else { assert false; return }
+    assert sbd.pos.is_finite() && sbd.vel.is_finite() && std.f32.abs(sbd.pos.x) < 200.0f32
+
+    // P02-P04, P12: circle_cast rejects negative radius and hits exact f64 corner at large coords.
+    let cw = PhysicsWorld2D.with_capacity(math.Vec2.ZERO, 4u64, 8u64)
+    let _ = cw.add_body(Body2DDef.static_box(math.Vec2.new(16777216.0f32, 0.0f32), 1.0f32, 1.0f32))
+    assert !cw.circle_cast(math.Vec2.new(16777210.0f32, 0.0f32), math.Vec2.new(1.0f32, 0.0f32), -1.0f32, 20.0f32, 0xFFFFFFFFu32).hit
+    let hc = cw.circle_cast(math.Vec2.new(16777217.0f32, 3.0f32), math.Vec2.new(0.0f32, -1.0f32), 0.5f32, 10.0f32, 0xFFFFFFFFu32)
+    assert hc.hit && std.f32.abs(hc.distance - 1.5f32) < 0.05f32
+    // P10: static wall generates a resolving contact when a joint pulls a body into it (joints run before narrowphase).
+    let ww = PhysicsWorld2D.with_capacity(math.Vec2.ZERO, 8u64, 16u64)
+    let wa = ww.add_body(Body2DDef.static_circle(math.Vec2.new(140.0f32, 50.0f32), 4.0f32))
+    let _ = ww.add_body(Body2DDef.static_box(math.Vec2.new(120.0f32, 50.0f32), 30.0f32, 40.0f32))
+    let wb = ww.add_body(Body2DDef.circle(math.Vec2.new(85.0f32, 50.0f32), 5.0f32, 1.0f32))
+    let _ = ww.add_distance_joint(wa, wb, 36.0f32)
+    let wstats = ww.step(0.016f32)
+    let .Some(wbd) = ww.get_body(wb) else { assert false; return }
+    assert wstats.contact_count >= 1u32 && wbd.pos.x < 100.0f32
 }
