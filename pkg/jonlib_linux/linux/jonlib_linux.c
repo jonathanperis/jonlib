@@ -310,6 +310,12 @@ typedef struct JonlibLinuxWindow {
     uint32_t pbr_mr_gen;
     uint32_t pbr_em_slot;
     uint32_t pbr_em_gen;
+#if JONLIB_HAVE_VK_RENDER
+    VkImageView bound_pbr_normal_view;
+    VkImageView bound_pbr_mr_view;
+    VkImageView bound_pbr_em_view;
+    VkImageView bound_sh_view;
+#endif
     VkImage vk_color_img;
     VkDeviceMemory vk_color_mem;
     VkImageView vk_color_view;
@@ -974,18 +980,25 @@ static const char *const kJonlibVkVs3D =
     "    float shininess = 4.0 + 124.0 * sm * sm;\n"
     "    float diffFactor = 1.0 - 0.5 * metal;\n"
     "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
-    "    vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
-    "    vec3 dir0 = evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
-    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
-    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
-    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
-    "    other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
-    "    if (env.shadow_params.x < 0.5) {\n"
-    "        v_other = clamp(other + dir0, 0.0, 1.0);\n"
+    "    int vs_pbr_flags = int(u.camera_pos.w + 0.5);\n"
+    "    if (vs_pbr_flags != 0) {\n"
+    "        v_other = vec3(0.0);\n"
     "        v_dir0 = vec3(0.0);\n"
     "    } else {\n"
-    "        v_other = other;\n"
-    "        v_dir0 = dir0;\n"
+    "        vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
+    "        vec3 dir0 = evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
+    "        other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "        other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "        other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
+    "        if (env.shadow_params.x < 0.5) {\n"
+    "            vec3 sum = other + dir0;\n"
+    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, 1.0);\n"
+    "            v_dir0 = vec3(0.0);\n"
+    "        } else {\n"
+    "            v_other = other;\n"
+    "            v_dir0 = dir0;\n"
+    "        }\n"
     "    }\n"
     "    v_base_rgb = baseRgb;\n"
     "    v_alpha = clamp(baseA, 0.0, 1.0);\n"
@@ -1089,18 +1102,25 @@ static const char *const kJonlibVkVs3DInst =
     "    float shininess = 4.0 + 124.0 * sm * sm;\n"
     "    float diffFactor = 1.0 - 0.5 * metal;\n"
     "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
-    "    vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
-    "    vec3 dir0 = evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
-    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
-    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
-    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
-    "    other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
-    "    if (env.shadow_params.x < 0.5) {\n"
-    "        v_other = clamp(other + dir0, 0.0, 1.0);\n"
+    "    int vs_pbr_flags = int(u.camera_pos.w + 0.5);\n"
+    "    if (vs_pbr_flags != 0) {\n"
+    "        v_other = vec3(0.0);\n"
     "        v_dir0 = vec3(0.0);\n"
     "    } else {\n"
-    "        v_other = other;\n"
-    "        v_dir0 = dir0;\n"
+    "        vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
+    "        vec3 dir0 = evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
+    "        other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "        other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "        other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
+    "        if (env.shadow_params.x < 0.5) {\n"
+    "            vec3 sum = other + dir0;\n"
+    "            v_other = (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) ? sum : clamp(sum, 0.0, 1.0);\n"
+    "            v_dir0 = vec3(0.0);\n"
+    "        } else {\n"
+    "            v_other = other;\n"
+    "            v_dir0 = dir0;\n"
+    "        }\n"
     "    }\n"
     "    v_base_rgb = baseRgb;\n"
     "    v_alpha = clamp(baseA, 0.0, 1.0);\n"
@@ -1197,10 +1217,6 @@ static const char *const kJonlibVkFs3D =
     "    return clamp(col, 0.0, 1.0);\n"
     "}\n"
     "void main() {\n"
-    "    vec3 dp1 = dFdx(v_wpos);\n"
-    "    vec3 dp2 = dFdy(v_wpos);\n"
-    "    vec2 duv1 = dFdx(v_uv);\n"
-    "    vec2 duv2 = dFdy(v_uv);\n"
     "    float sh = 1.0;\n"
     "    if (env.shadow_params.x > 0.5) {\n"
     "        mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
@@ -1230,6 +1246,10 @@ static const char *const kJonlibVkFs3D =
     "        float nlen = length(v_wnrm);\n"
     "        vec3 nn = (nlen > 1e-8) ? (v_wnrm / nlen) : vec3(0.0, 1.0, 0.0);\n"
     "        if ((pbr_flags & 1) != 0) {\n"
+    "            vec3 dp1 = dFdx(v_wpos);\n"
+    "            vec3 dp2 = dFdy(v_wpos);\n"
+    "            vec2 duv1 = dFdx(v_uv);\n"
+    "            vec2 duv2 = dFdy(v_uv);\n"
     "            float det = duv1.x * duv2.y - duv2.x * duv1.y;\n"
     "            vec3 t = vec3(0.0);\n"
     "            vec3 b = vec3(0.0);\n"
@@ -1262,7 +1282,9 @@ static const char *const kJonlibVkFs3D =
     "        float ao = 1.0;\n"
     "        if ((pbr_flags & 2) != 0) {\n"
     "            vec3 mr = texture(u_mr_tex, v_uv).rgb;\n"
-    "            ao = 1.0 + (mr.r - 1.0) * env.sky_ground.w;\n"
+    "            if ((pbr_flags & 8) != 0) {\n"
+    "                ao = 1.0 + (mr.r - 1.0) * clamp(u.l3_cp.z, 0.0, 1.0);\n"
+    "            }\n"
     "            eff_rough = clamp(u.mat_pbr.y * mr.g, 0.04, 1.0);\n"
     "            eff_metal = clamp(u.mat_pbr.x * mr.b, 0.0, 1.0);\n"
     "        }\n"
@@ -2177,7 +2199,7 @@ static VkPipeline vk_create_shader_pipe(JonlibLinuxWindow *win, VkShaderModule f
     };
     VkPipelineMultisampleStateCreateInfo ms = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = is_msaa ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = is_msaa ? win->vk_msaa_max : VK_SAMPLE_COUNT_1_BIT,
     };
     VkPipelineDepthStencilStateCreateInfo ds = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -2719,6 +2741,7 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         .pImageInfo = &sh_wii,
     };
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+    win->bound_sh_view = src_view;
     VkDescriptorImageInfo pbr_init_ii = {
         .sampler = win->vk_samplers[0],
         .imageView = win->vk_white.view,
@@ -2730,6 +2753,10 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
     };
     vkUpdateDescriptorSets(win->vk_dev, 3u, pbr_init_w, 0u, NULL);
+    win->bound_pbr_normal_view = win->vk_white.view;
+    win->bound_pbr_mr_view = win->vk_white.view;
+    win->bound_pbr_em_view = win->vk_white.view;
+    win->bound_sh_view = win->vk_white.view;
     win->vk_ready = 1;
     win->pending_clear = 1;
     return 1;
@@ -2872,15 +2899,15 @@ static int vk_submit_common(
 
     VkRect2D sc = { .offset = { .x = 0, .y = 0 }, .extent = { .width = aw, .height = ah } };
     if (win->scissor_enabled) {
-        int32_t x0 = win->scissor_x < 0 ? 0 : win->scissor_x;
-        int32_t y0 = win->scissor_y < 0 ? 0 : win->scissor_y;
-        int32_t x1 = win->scissor_x + win->scissor_w;
-        int32_t y1 = win->scissor_y + win->scissor_h;
-        if (x1 > (int32_t)aw) x1 = (int32_t)aw;
-        if (y1 > (int32_t)ah) y1 = (int32_t)ah;
+        int64_t x0 = win->scissor_x < 0 ? 0 : (int64_t)win->scissor_x;
+        int64_t y0 = win->scissor_y < 0 ? 0 : (int64_t)win->scissor_y;
+        int64_t x1 = (int64_t)win->scissor_x + (int64_t)win->scissor_w;
+        int64_t y1 = (int64_t)win->scissor_y + (int64_t)win->scissor_h;
+        if (x1 > (int64_t)aw) x1 = (int64_t)aw;
+        if (y1 > (int64_t)ah) y1 = (int64_t)ah;
         if (x1 <= x0 || y1 <= y0) return 1;
-        sc.offset.x = x0;
-        sc.offset.y = y0;
+        sc.offset.x = (int32_t)x0;
+        sc.offset.y = (int32_t)y0;
         sc.extent.width = (uint32_t)(x1 - x0);
         sc.extent.height = (uint32_t)(y1 - y0);
     }
@@ -2968,6 +2995,42 @@ static int vk_submit_common(
         .clearValueCount = do_clear ? 2u : 0u,
         .pClearValues = do_clear ? clears : NULL,
     };
+    if (is_3d) {
+        int pbr_flags = (uniforms != NULL) ? (int)(uniforms->camera_pos[3] + 0.5f) : 0;
+        VkImageView nm_v = win->vk_white.view;
+        VkImageView mr_v = win->vk_white.view;
+        VkImageView em_v = win->vk_white.view;
+        if ((pbr_flags & 1) != 0 && win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_normal_slot];
+            if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) nm_v = ts->view;
+        }
+        if ((pbr_flags & 2) != 0 && win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_mr_slot];
+            if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) mr_v = ts->view;
+        }
+        if ((pbr_flags & 4) != 0 && win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_em_slot];
+            if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) em_v = ts->view;
+        }
+        VkDescriptorImageInfo ii_n = { .sampler = win->vk_samplers[0], .imageView = nm_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_m = { .sampler = win->vk_samplers[0], .imageView = mr_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_e = { .sampler = win->vk_samplers[0], .imageView = em_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet pw[3];
+        uint32_t pw_n = 0u;
+        if (nm_v != win->bound_pbr_normal_view) {
+            pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_n };
+            win->bound_pbr_normal_view = nm_v;
+        }
+        if (mr_v != win->bound_pbr_mr_view) {
+            pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_m };
+            win->bound_pbr_mr_view = mr_v;
+        }
+        if (em_v != win->bound_pbr_em_view) {
+            pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_e };
+            win->bound_pbr_em_view = em_v;
+        }
+        if (pw_n > 0u) vkUpdateDescriptorSets(win->vk_dev, pw_n, pw, 0u, NULL);
+    }
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
     VkPipeline pipe = VK_NULL_HANDLE;
@@ -2991,35 +3054,17 @@ static int vk_submit_common(
     vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
     vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
     if (is_3d) {
-        VkImageView nm_v = win->vk_white.view;
-        VkImageView mr_v = win->vk_white.view;
-        VkImageView em_v = win->vk_white.view;
-        if (win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
-            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_normal_slot];
-            if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE) nm_v = ts->view;
-        }
-        if (win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
-            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_mr_slot];
-            if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE) mr_v = ts->view;
-        }
-        if (win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
-            JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_em_slot];
-            if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE) em_v = ts->view;
-        }
-        VkDescriptorImageInfo ii_n = { .sampler = win->vk_samplers[0], .imageView = nm_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkDescriptorImageInfo ii_m = { .sampler = win->vk_samplers[0], .imageView = mr_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkDescriptorImageInfo ii_e = { .sampler = win->vk_samplers[0], .imageView = em_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkWriteDescriptorSet pw[3] = {
-            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_n },
-            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_m },
-            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_e },
-        };
-        vkUpdateDescriptorSets(win->vk_dev, 3u, pw, 0u, NULL);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 1u, 1u, &win->vk_env_desc, 0u, NULL);
     }
     uint32_t ic = (is_3d && inst_buf != VK_NULL_HANDLE) ? (uint32_t)instance_count : 1u;
     for (size_t i = 0u; i < cmd_count; i++) {
-        VkDescriptorSet ds = vk_lookup_desc(win, cmds[i].tex_slot, cmds[i].tex_gen);
+        VkDescriptorSet ds = win->vk_white.desc;
+        if (cmds[i].tex_gen != 0u && cmds[i].tex_slot < win->vk_tex_len) {
+            JonlibVkTexSlot *ts = &win->vk_tex[cmds[i].tex_slot];
+            if (ts->alive && ts->gen == cmds[i].tex_gen && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                ds = vk_lookup_desc(win, cmds[i].tex_slot, cmds[i].tex_gen);
+            }
+        }
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 0u, 1u, &ds, 0u, NULL);
         vkCmdDrawIndexed(cb, cmds[i].index_count, ic, cmds[i].first_index, 0, 0u);
     }
@@ -3458,13 +3503,45 @@ uint64_t jonlib_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const 
 #endif
 }
 
+#if JONLIB_HAVE_VK_RENDER
+static void vk_unbind_view_from_shared_descs(JonlibLinuxWindow *win, VkImageView old_view) {
+    if (old_view == VK_NULL_HANDLE || win->vk_white.view == VK_NULL_HANDLE) return;
+    VkDescriptorImageInfo wi = {
+        .sampler = win->vk_samplers[0],
+        .imageView = win->vk_white.view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet ws[4];
+    uint32_t wn = 0u;
+    if (win->vk_env_desc != VK_NULL_HANDLE) {
+        if (win->bound_pbr_normal_view == old_view) {
+            ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
+            win->bound_pbr_normal_view = win->vk_white.view;
+        }
+        if (win->bound_pbr_mr_view == old_view) {
+            ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
+            win->bound_pbr_mr_view = win->vk_white.view;
+        }
+        if (win->bound_pbr_em_view == old_view) {
+            ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
+            win->bound_pbr_em_view = win->vk_white.view;
+        }
+    }
+    if (win->vk_sh_desc != VK_NULL_HANDLE && win->bound_sh_view == old_view) {
+        ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
+        win->bound_sh_view = win->vk_white.view;
+    }
+    if (wn > 0u) vkUpdateDescriptorSets(win->vk_dev, wn, ws, 0u, NULL);
+}
+#endif
+
 int32_t jonlib_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, const uint8_t *rgba, size_t len) {
 #if JONLIB_HAVE_VK_RENDER
     if (handle == 0u || gen == 0u || rgba == NULL) return 0;
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     JonlibVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned) return 0;
     return vk_upload_tex_region(win, s, 0u, 0u, s->width, s->height, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)rgba; (void)len;
@@ -3478,7 +3555,7 @@ int32_t jonlib_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     JonlibVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned) return 0;
     return vk_upload_tex_region(win, s, x, y, w, h, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)x; (void)y; (void)w; (void)h; (void)rgba; (void)len;
@@ -3554,6 +3631,7 @@ int32_t jonlib_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t ge
     }
     vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk_end_once(win, cb);
+    vk_unbind_view_from_shared_descs(win, s->view);
     vkDestroyImageView(win->vk_dev, s->view, NULL);
     vkDestroyImage(win->vk_dev, s->image, NULL);
     vkFreeMemory(win->vk_dev, s->memory, NULL);
@@ -3590,6 +3668,10 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
     JonlibVkTexSlot *s = &win->vk_tex[slot];
     if (!s->alive || s->gen != gen || (!allow_rt_owned && s->rt_owned)) return 0;
     vkDeviceWaitIdle(win->vk_dev);
+    vk_unbind_view_from_shared_descs(win, s->view);
+    if (win->pbr_normal_slot == slot && win->pbr_normal_gen == gen) { win->pbr_normal_slot = 0u; win->pbr_normal_gen = 0u; }
+    if (win->pbr_mr_slot == slot && win->pbr_mr_gen == gen) { win->pbr_mr_slot = 0u; win->pbr_mr_gen = 0u; }
+    if (win->pbr_em_slot == slot && win->pbr_em_gen == gen) { win->pbr_em_slot = 0u; win->pbr_em_gen = 0u; }
     if (s->desc != VK_NULL_HANDLE) { vkFreeDescriptorSets(win->vk_dev, win->vk_desc_pool, 1u, &s->desc); s->desc = VK_NULL_HANDLE; }
     if (s->view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, s->view, NULL); s->view = VK_NULL_HANDLE; }
     if (s->image != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, s->image, NULL); s->image = VK_NULL_HANDLE; }
@@ -4018,6 +4100,7 @@ int32_t jonlib_linux_submit_batch(
 #if JONLIB_HAVE_VK_RENDER
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     if (win->vk_ready) {
+        if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex2D)) return 0;
         return vk_submit_common(win, 0, verts, vert_count * sizeof(JonlibLinuxVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
     }
 #endif
@@ -4041,6 +4124,7 @@ int32_t jonlib_linux_submit_batch_3d(
 #if JONLIB_HAVE_VK_RENDER
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     if (win->vk_ready) {
+        if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibLinuxVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
     }
 #endif
@@ -4222,17 +4306,17 @@ int32_t jonlib_linux_draw_skybox_3d(
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
-    int32_t sx0 = 0, sy0 = 0, sx1 = (int32_t)aw, sy1 = (int32_t)ah;
+    int64_t sx0 = 0, sy0 = 0, sx1 = (int64_t)aw, sy1 = (int64_t)ah;
     if (win->scissor_enabled) {
-        int32_t rx0 = win->scissor_x, ry0 = win->scissor_y;
-        int32_t rx1 = rx0 + win->scissor_w, ry1 = ry0 + win->scissor_h;
+        int64_t rx0 = (int64_t)win->scissor_x, ry0 = (int64_t)win->scissor_y;
+        int64_t rx1 = rx0 + (int64_t)win->scissor_w, ry1 = ry0 + (int64_t)win->scissor_h;
         if (rx0 > sx0) sx0 = rx0;
         if (ry0 > sy0) sy0 = ry0;
         if (rx1 < sx1) sx1 = rx1;
         if (ry1 < sy1) sy1 = ry1;
     }
     VkRect2D sc = {
-        .offset = { sx0, sy0 },
+        .offset = { (int32_t)sx0, (int32_t)sy0 },
         .extent = { (sx1 > sx0) ? (uint32_t)(sx1 - sx0) : 0u, (sy1 > sy0) ? (uint32_t)(sy1 - sy0) : 0u },
     };
     vkCmdSetViewport(cb, 0u, 1u, &vp);
@@ -4270,6 +4354,7 @@ int32_t jonlib_linux_submit_batch_3d_inst(
 #if JONLIB_HAVE_VK_RENDER
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     if (win->vk_ready) {
+        if (vert_count > SIZE_MAX / sizeof(JonlibLinuxVertex3D)) return 0;
         return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibLinuxVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
     }
 #endif
@@ -4403,25 +4488,32 @@ int32_t jonlib_linux_shader_draw_tex(
     vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
     if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
 
-    int32_t x0 = 0, y0 = 0, x1 = (int32_t)aw, y1 = (int32_t)ah;
+    int64_t x0 = 0, y0 = 0, x1 = (int64_t)aw, y1 = (int64_t)ah;
     if (win->scissor_enabled) {
-        if (win->scissor_x > x0) x0 = win->scissor_x;
-        if (win->scissor_y > y0) y0 = win->scissor_y;
-        if (win->scissor_x + win->scissor_w < x1) x1 = win->scissor_x + win->scissor_w;
-        if (win->scissor_y + win->scissor_h < y1) y1 = win->scissor_y + win->scissor_h;
+        int64_t sx0 = (int64_t)win->scissor_x, sy0 = (int64_t)win->scissor_y;
+        int64_t sx1 = sx0 + (int64_t)win->scissor_w, sy1 = sy0 + (int64_t)win->scissor_h;
+        if (sx0 > x0) x0 = sx0;
+        if (sy0 > y0) y0 = sy0;
+        if (sx1 < x1) x1 = sx1;
+        if (sy1 < y1) y1 = sy1;
     }
     if (has_dst) {
-        int32_t dx0 = (int32_t)dst_x;
-        int32_t dy0 = (int32_t)dst_y;
-        int32_t dx1 = (int32_t)(dst_x + dst_w + 0.5f);
-        int32_t dy1 = (int32_t)(dst_y + dst_h + 0.5f);
+        if (!isfinite(dst_x) || !isfinite(dst_y) || !isfinite(dst_w) || !isfinite(dst_h) || dst_w <= 0.0f || dst_h <= 0.0f) return 1;
+        double clx = fmax(-1000000.0, fmin(1000000.0, (double)dst_x));
+        double cly = fmax(-1000000.0, fmin(1000000.0, (double)dst_y));
+        double clw = fmin(1000000.0, (double)dst_w);
+        double clh = fmin(1000000.0, (double)dst_h);
+        int64_t dx0 = (int64_t)clx;
+        int64_t dy0 = (int64_t)cly;
+        int64_t dx1 = (int64_t)(clx + clw + 0.5);
+        int64_t dy1 = (int64_t)(cly + clh + 0.5);
         if (dx0 > x0) x0 = dx0;
         if (dy0 > y0) y0 = dy0;
         if (dx1 < x1) x1 = dx1;
         if (dy1 < y1) y1 = dy1;
     }
     if (x1 <= x0 || y1 <= y0) return 1;
-    VkRect2D sc = { .offset = { .x = x0, .y = y0 }, .extent = { .width = (uint32_t)(x1 - x0), .height = (uint32_t)(y1 - y0) } };
+    VkRect2D sc = { .offset = { .x = (int32_t)x0, .y = (int32_t)y0 }, .extent = { .width = (uint32_t)(x1 - x0), .height = (uint32_t)(y1 - y0) } };
 
     VkImageView src_view = win->vk_white.view;
     VkSampler src_samp = win->vk_samplers[0];
@@ -4450,6 +4542,7 @@ int32_t jonlib_linux_shader_draw_tex(
         .pImageInfo = &sh_ii,
     };
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+    win->bound_sh_view = src_view;
 
     memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
     size_t copy_n = (params_bytes != NULL && params_len > 0u) ? (params_len < 4096u ? params_len : 4096u) : 0u;
@@ -4476,7 +4569,8 @@ int32_t jonlib_linux_shader_draw_tex(
     clears[0].color.float32[3] = (float)clr[3] / 255.0f;
     clears[1].depthStencil.depth = 1.0f;
     clears[1].depthStencil.stencil = 0u;
-    int is_msaa = (win->vk_rt_depth > 0 && win->vk_rt[win->vk_rt_stack[win->vk_rt_depth - 1]].msaa_samples > 1u);
+    uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
+    int is_msaa = (vk_active_msaa(win) > 1u && ss->pipes_msaa[bm] != VK_NULL_HANDLE);
     VkRenderPass sh_rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
     VkRenderPassBeginInfo rpbi = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -4487,7 +4581,6 @@ int32_t jonlib_linux_shader_draw_tex(
         .pClearValues = do_clear ? clears : NULL,
     };
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? ss->pipes_msaa[bm] : ss->pipes[bm]);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
     vkCmdSetViewport(cb, 0u, 1u, &vp);

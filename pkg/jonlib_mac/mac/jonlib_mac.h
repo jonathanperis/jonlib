@@ -307,6 +307,7 @@ int32_t jonlib_mac_shadow_begin(
 int32_t jonlib_mac_shadow_end(uint64_t handle);
 void jonlib_mac_shadow_clear(uint64_t handle);
 void jonlib_mac_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env);
+int32_t jonlib_mac_tex_is_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 void jonlib_mac_set_material_maps(
     uint64_t handle,
     uint32_t normal_slot,

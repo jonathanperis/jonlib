@@ -114,5 +114,39 @@ test "M15 extended GPU protocol ABI layouts and scene export" {
     assert ehdr.has_skybox == 1u32
     assert ehdr.has_shadow == 1u32
     assert ehdr.shadow_map_size == 512u32
+    assert hdr.tex_count >= 4u32
     assert pfx[0u64].kind == 1u32 && pfx[0u64].src_tex_slot != 0u32
+    // Verify M16/M17A per-draw PBR flags, use_mr_ao bit 8, normal_scale, occlusion_strength, and zero leak after reset.
+    let found_pbr = false
+    let found_reset = false
+    for di in 0..ehdr.d3_ex_count.to_u64() {
+        let item = d3x[di]
+        let u = u3[item.uniform_idx.to_u64()]
+        if (item.flags & 0x3FFFFFFFu32) != 0u32 {
+            assert u.camera_pos[3] == 15.0f32
+            assert std.f32.abs(u.mat_emissive[3] - 0.9f32) < 0.001f32
+            assert std.f32.abs(u.l3_cone[2] - 0.8f32) < 0.001f32
+            let ns = item.flags & 1023u32
+            let ms = (item.flags >> 10u32) & 1023u32
+            let es = (item.flags >> 20u32) & 1023u32
+            assert ns != 0u32 && ms != 0u32 && es != 0u32
+            found_pbr = true
+        } else {
+            assert u.camera_pos[3] == 0.0f32
+            found_reset = true
+        }
+    }
+    assert found_pbr && found_reset
+    // Verify d2_ex carries Additive, Multiply, and Scissor flags.
+    let has_add = false
+    let has_mul = false
+    let has_sc = false
+    for di in 0..ehdr.d2_ex_count.to_u64() {
+        let fl = d2x[di].flags
+        let bm = (fl >> 3u32) & 3u32
+        if bm == 1u32 { has_add = true }
+        if bm == 2u32 { has_mul = true }
+        if (fl & 32u32) != 0u32 { has_sc = true }
+    }
+    assert has_add && has_mul && has_sc
 }

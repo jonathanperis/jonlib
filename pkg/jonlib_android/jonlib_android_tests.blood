@@ -117,3 +117,123 @@ test "M14.2 Android AudioOutput headless mixer and ring smoke check" {
         assert jonlib.unload_sound(sid)
     }
 }
+
+priv fn render_m16_android_pbr(use_maps: bool) needs { jonlib.Draw, jonlib.Draw3D } {
+    let sky = jonlib.Skybox3D { ibl_strength: 0.25f32, sun_glow: 0.5f32 }
+    let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 0.6f32, 3.8f32), target: math.Vec3.ZERO, fovy: 46.0f32 }
+    let rig = jonlib.LightRig {
+        lights: [
+            jonlib.Light3D.directional(math.Vec3.new(0.5f32, 0.6f32, 0.8f32), jonlib.Rgba.rgb(255u8, 248u8, 232u8), 0.9f32),
+            jonlib.Light3D.point(math.Vec3.new(-2.0f32, 1.5f32, 2.0f32), jonlib.ORANGE, 0.9f32, 10.0f32),
+            jonlib.Light3D.off(),
+            jonlib.Light3D.off(),
+        ],
+        ambient_color: jonlib.Rgba.rgb(130u8, 150u8, 200u8),
+        ambient_strength: 0.22f32,
+    }
+    let alb_tex = jonlib.load_texture_from_image(jonlib.gen_image_checked(8u32, 8u32, 2u32, 2u32, jonlib.RAYWHITE, jonlib.Rgba.rgb(180u8, 195u8, 225u8)))
+    let nm_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8))
+    let mr_img = jonlib.gen_image_color(8u32, 8u32, jonlib.WHITE)
+    let em_img = jonlib.gen_image_color(8u32, 8u32, jonlib.BLACK)
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            nm_img.pixels[off] = if px < 4u64 { 210u8 } else { 52u8 }
+            nm_img.pixels[off + 1u64] = if py < 4u64 { 195u8 } else { 65u8 }
+            nm_img.pixels[off + 2u64] = 220u8
+            nm_img.pixels[off + 3u64] = 255u8
+            let hi = ((px + py) & 1u64) == 0u64
+            mr_img.pixels[off] = if hi { 150u8 } else { 255u8 }
+            mr_img.pixels[off + 1u64] = if hi { 68u8 } else { 215u8 }
+            mr_img.pixels[off + 2u64] = if hi { 240u8 } else { 90u8 }
+            mr_img.pixels[off + 3u64] = 255u8
+            if px == py {
+                em_img.pixels[off] = 0u8
+                em_img.pixels[off + 1u64] = 190u8
+                em_img.pixels[off + 2u64] = 255u8
+            }
+            em_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let nm_tex = jonlib.load_texture_from_image(nm_img)
+    let mr_tex = jonlib.load_texture_from_image(mr_img)
+    let em_tex = jonlib.load_texture_from_image(em_img)
+    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 38u8))
+    jonlib.begin_mode_3d(cam)
+    jonlib.set_light_rig_3d(rig)
+    jonlib.set_ibl_3d(sky)
+    jonlib.set_material_3d(jonlib.Material3D { albedo: jonlib.WHITE, metallic: 0.9f32, roughness: 0.9f32, specular: 0.85f32, emissive: jonlib.WHITE, emissive_strength: if use_maps { 0.35f32 } else { 0.0f32 } })
+    if use_maps {
+        jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps { normal_map: nm_tex, metallic_roughness_map: mr_tex, emissive_map: em_tex, normal_scale: 1.0f32, occlusion_strength: 0.9f32, use_mr_ao: true })
+    } else {
+        jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps.default())
+    }
+    jonlib.draw_mesh_3d(jonlib.gen_mesh_plane(2.6f32, 2.6f32, jonlib.WHITE), math.Mat4.from_rotation_x(1.5707963f32), alb_tex, jonlib.WHITE)
+    jonlib.set_material_maps_3d(jonlib.PbrMaterialMaps.default())
+    jonlib.end_mode_3d()
+    let _ = jonlib.unload_texture(em_tex)
+    let _ = jonlib.unload_texture(mr_tex)
+    let _ = jonlib.unload_texture(nm_tex)
+    let _ = jonlib.unload_texture(alb_tex)
+}
+
+@target(os: "linux")
+test "M16 Android Vulkan PBR material maps and all 6 PostFX presets match Headless.Software" {
+    let sw_plain = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m16_android_pbr(false)
+        jonlib.Headless.snapshot_image()
+    }
+    let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m16_android_pbr(true)
+        jonlib.Headless.snapshot_image()
+    }
+    let and_img = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
+        render_m16_android_pbr(true)
+        jonlib_android.OffscreenControl.snapshot_image()
+    }
+    let c0 = jonlib.image_get_pixel(sw_plain, 32u32, 24u32)
+    let c1 = jonlib.image_get_pixel(sw, 32u32, 24u32)
+    assert c0.r != c1.r || c0.g != c1.g || c0.b != c1.b
+    let rep = image.diff(sw, and_img, image.DiffOptions.within(3u8))?
+    assert rep.mismatched <= 32u64
+
+    let passes: [jonlib.PostFxPass; 6] = [
+        jonlib.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32),
+        jonlib.PostFxPass.crt(0.35f32, 0.12f32, 0.35f32),
+        jonlib.PostFxPass.chromatic_aberration(2.0f32),
+        jonlib.PostFxPass.vignette_grade(1.1f32, 1.15f32, 1.05f32, 0.4f32, jonlib.WHITE),
+        jonlib.PostFxPass.water_ripple(0.02f32, 12.0f32, 2.5f32),
+        jonlib.PostFxPass.edge_detect(1.2f32, jonlib.WHITE),
+    ]
+    for pi in 0..6u64 {
+        let p = passes[pi]
+        let pfx_sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
+            let rt = jonlib.load_render_texture(64u32, 48u32)
+            jonlib.begin_texture_mode(rt)
+            jonlib.clear_background(jonlib.Rgba.rgb(16u8, 24u8, 40u8))
+            jonlib.draw_rectangle(8, 8, 24, 24, jonlib.Rgba.rgb(240u8, 120u8, 60u8))
+            jonlib.draw_rectangle(30, 14, 26, 26, jonlib.Rgba.rgb(80u8, 220u8, 255u8))
+            jonlib.draw_rectangle(22, 20, 14, 14, jonlib.WHITE)
+            jonlib.end_texture_mode()
+            jonlib.clear_background(jonlib.BLACK)
+            jonlib.draw_postfx(p, jonlib.render_texture_color(rt), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.5f32)
+            assert jonlib.unload_render_texture(rt)
+            jonlib.Headless.snapshot_image()
+        }
+        let pfx_and = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
+            let rt = jonlib.load_render_texture(64u32, 48u32)
+            jonlib.begin_texture_mode(rt)
+            jonlib.clear_background(jonlib.Rgba.rgb(16u8, 24u8, 40u8))
+            jonlib.draw_rectangle(8, 8, 24, 24, jonlib.Rgba.rgb(240u8, 120u8, 60u8))
+            jonlib.draw_rectangle(30, 14, 26, 26, jonlib.Rgba.rgb(80u8, 220u8, 255u8))
+            jonlib.draw_rectangle(22, 20, 14, 14, jonlib.WHITE)
+            jonlib.end_texture_mode()
+            jonlib.clear_background(jonlib.BLACK)
+            jonlib.draw_postfx(p, jonlib.render_texture_color(rt), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.5f32)
+            assert jonlib.unload_render_texture(rt)
+            jonlib_android.OffscreenControl.snapshot_image()
+        }
+        let pr = image.diff(pfx_sw, pfx_and, image.DiffOptions.within(3u8))?
+        assert pr.mismatched <= 16u64
+    }
+}

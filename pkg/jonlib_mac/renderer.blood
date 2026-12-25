@@ -421,6 +421,9 @@ pub fn MacContext.begin_mode_3d(mut ctx: MacContext, cam: jonlib.Camera3D) needs
 
 pub fn MacContext.end_mode_3d(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
+    ctx.batch3d.set_material_maps(jonlib.PbrMaterialMaps.default())
+    ctx.batch3d.set_material(jonlib.Material3D.default())
+    MacSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
     ctx.batch3d.end_camera()
 }
 
@@ -439,16 +442,29 @@ pub fn MacContext.set_material_3d(mut ctx: MacContext, mat: jonlib.Material3D) n
     ctx.batch3d.set_material(mat)
 }
 
+priv fn live_metal_pbr_maps(handle: u64, maps: jonlib.PbrMaterialMaps) -> jonlib.PbrMaterialMaps needs { MacSys } {
+    if !maps.has_any() {
+        return maps.mask_flags(0u32)
+    }
+    let mask: u32 =
+        (if !maps.normal_map.is_none() && MacSys.tex_is_valid(handle, maps.normal_map.id, maps.normal_map.gen) != 0 { 1u32 } else { 0u32 }) |
+        (if !maps.metallic_roughness_map.is_none() && MacSys.tex_is_valid(handle, maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen) != 0 { 2u32 } else { 0u32 }) |
+        (if !maps.emissive_map.is_none() && MacSys.tex_is_valid(handle, maps.emissive_map.id, maps.emissive_map.gen) != 0 { 4u32 } else { 0u32 })
+    maps.mask_flags(mask)
+}
+
 pub fn MacContext.set_material_maps_3d(mut ctx: MacContext, maps: jonlib.PbrMaterialMaps) needs { MacSys } {
+    if maps == ctx.batch3d.pbr_maps { return }
     ctx.flush_3d()
     ctx.batch3d.set_material_maps(maps)
+    let live = live_metal_pbr_maps(ctx.handle, maps)
     MacSys.set_material_maps(
         ctx.handle,
-        maps.normal_map.id, maps.normal_map.gen,
-        maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen,
-        maps.emissive_map.id, maps.emissive_map.gen,
+        live.normal_map.id, live.normal_map.gen,
+        live.metallic_roughness_map.id, live.metallic_roughness_map.gen,
+        live.emissive_map.id, live.emissive_map.gen,
     )
-    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, maps.occlusion_strength)
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, live.sanitized_occlusion())
     MacSys.set_env_3d(ctx.handle, env)
 }
 
@@ -545,7 +561,8 @@ pub fn MacContext.draw_mesh_instanced_3d(
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
-    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, ctx.batch3d.pbr_maps, aw, ah)
+    let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
     let cmds: [MetalDrawCmd; 1] = [MetalDrawCmd {
         first_index: 0u32,
         index_count: mesh.indices.len().to_u32(),
@@ -654,7 +671,7 @@ priv fn uniforms_from_camera(
             mat.emissive.r.to_f32() / 255.0f32,
             mat.emissive.g.to_f32() / 255.0f32,
             mat.emissive.b.to_f32() / 255.0f32,
-            maps.normal_scale,
+            maps.sanitized_normal_scale(),
         ],
         l0_pos_kind: pack_light_pos_kind(l0),
         l0_dir_range: pack_light_dir_range(l0),
@@ -671,7 +688,7 @@ priv fn uniforms_from_camera(
         l3_pos_kind: pack_light_pos_kind(l3),
         l3_dir_range: pack_light_dir_range(l3),
         l3_color_int: pack_light_color_int(l3),
-        l3_cone: pack_light_cone(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, maps.sanitized_occlusion(), 0.0f32],
     }
 }
 
@@ -698,7 +715,8 @@ pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
-    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, ctx.batch3d.pbr_maps, aw, ah)
+    let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
     let _ = MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
     ctx.batch3d.clear_geometry()
 }

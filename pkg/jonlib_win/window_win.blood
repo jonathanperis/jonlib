@@ -128,6 +128,17 @@ priv fn filter_code(f: jonlib.TextureFilter) -> u32 {
     }
 }
 
+priv fn live_win_pbr_maps(handle: u64, d3d_active: bool, maps: jonlib.PbrMaterialMaps) -> jonlib.PbrMaterialMaps needs { WinSys } {
+    if !d3d_active || !maps.has_any() {
+        return maps.mask_flags(0u32)
+    }
+    let mask: u32 =
+        (if !maps.normal_map.is_none() && WinSys.tex_valid(handle, maps.normal_map.id, maps.normal_map.gen) != 0 { 1u32 } else { 0u32 }) |
+        (if !maps.metallic_roughness_map.is_none() && WinSys.tex_valid(handle, maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen) != 0 { 2u32 } else { 0u32 }) |
+        (if !maps.emissive_map.is_none() && WinSys.tex_valid(handle, maps.emissive_map.id, maps.emissive_map.gen) != 0 { 4u32 } else { 0u32 })
+    maps.mask_flags(mask)
+}
+
 priv fn pack_win_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool, occ: f32) -> WinEnvShadowUniforms {
     let e = jonlib.EnvShadowUniforms.pack_with_occ(shadow, sky, has_ibl, occ)
     WinEnvShadowUniforms {
@@ -236,12 +247,13 @@ pub fn WinContext.draw_mesh_instanced_3d(
     let l1 = rig.lights[1u64]
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
+    let live_maps = live_win_pbr_maps(ctx.handle, ctx.d3d_active, ctx.batch3d.pbr_maps)
     let u = WinUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        camera_pos: [cam.position.x, cam.position.y, cam.position.z, ctx.batch3d.pbr_maps.flags_f32()],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, live_maps.flags_f32()],
         ambient: [
             rig.ambient_color.r.to_f32() / 255.0f32,
             rig.ambient_color.g.to_f32() / 255.0f32,
@@ -259,7 +271,7 @@ pub fn WinContext.draw_mesh_instanced_3d(
             mat.emissive.r.to_f32() / 255.0f32,
             mat.emissive.g.to_f32() / 255.0f32,
             mat.emissive.b.to_f32() / 255.0f32,
-            ctx.batch3d.pbr_maps.normal_scale,
+            live_maps.sanitized_normal_scale(),
         ],
         l0_pos_kind: pack_win_light_pos_kind(l0),
         l0_dir_range: pack_win_light_dir_range(l0),
@@ -276,7 +288,7 @@ pub fn WinContext.draw_mesh_instanced_3d(
         l3_pos_kind: pack_win_light_pos_kind(l3),
         l3_dir_range: pack_win_light_dir_range(l3),
         l3_color_int: pack_win_light_color_int(l3),
-        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
+        l3_cone: [l3.inner_cos, l3.outer_cos, live_maps.sanitized_occlusion(), 0.0f32],
     }
     let cmds: [WinDrawCmd; 1] = [WinDrawCmd {
         first_index: 0u32,
@@ -347,12 +359,13 @@ pub fn WinContext.flush_3d(mut ctx: WinContext) needs { WinSys } {
     let l1 = rig.lights[1u64]
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
+    let live_maps = live_win_pbr_maps(ctx.handle, ctx.d3d_active, ctx.batch3d.pbr_maps)
     let u = WinUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
         mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
         mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
-        camera_pos: [cam.position.x, cam.position.y, cam.position.z, ctx.batch3d.pbr_maps.flags_f32()],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, live_maps.flags_f32()],
         ambient: [
             rig.ambient_color.r.to_f32() / 255.0f32,
             rig.ambient_color.g.to_f32() / 255.0f32,
@@ -370,7 +383,7 @@ pub fn WinContext.flush_3d(mut ctx: WinContext) needs { WinSys } {
             mat.emissive.r.to_f32() / 255.0f32,
             mat.emissive.g.to_f32() / 255.0f32,
             mat.emissive.b.to_f32() / 255.0f32,
-            ctx.batch3d.pbr_maps.normal_scale,
+            live_maps.sanitized_normal_scale(),
         ],
         l0_pos_kind: pack_win_light_pos_kind(l0),
         l0_dir_range: pack_win_light_dir_range(l0),
@@ -387,7 +400,7 @@ pub fn WinContext.flush_3d(mut ctx: WinContext) needs { WinSys } {
         l3_pos_kind: pack_win_light_pos_kind(l3),
         l3_dir_range: pack_win_light_dir_range(l3),
         l3_color_int: pack_win_light_color_int(l3),
-        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
+        l3_cone: [l3.inner_cos, l3.outer_cos, live_maps.sanitized_occlusion(), 0.0f32],
     }
     let _ = WinSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u)
     ctx.batch3d.clear_geometry()
@@ -768,6 +781,11 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn end_mode_3d() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush_3d()
+            ctx.batch3d.set_material_maps(jonlib.PbrMaterialMaps.default())
+            ctx.batch3d.set_material(jonlib.Material3D.default())
+            if ctx.d3d_active {
+                WinSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+            }
             ctx.batch3d.end_camera()
         }
     }
@@ -791,16 +809,18 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     }
     fn set_material_maps_3d(maps: jonlib.PbrMaterialMaps) {
         Shared.with_mutex(state) { mut ctx =>
+            if maps == ctx.batch3d.pbr_maps { return }
             ctx.flush_3d()
             ctx.batch3d.set_material_maps(maps)
             if ctx.d3d_active {
+                let live = live_win_pbr_maps(ctx.handle, ctx.d3d_active, maps)
                 WinSys.set_material_maps(
                     ctx.handle,
-                    maps.normal_map.id, maps.normal_map.gen,
-                    maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen,
-                    maps.emissive_map.id, maps.emissive_map.gen,
+                    live.normal_map.id, live.normal_map.gen,
+                    live.metallic_roughness_map.id, live.metallic_roughness_map.gen,
+                    live.emissive_map.id, live.emissive_map.gen,
                 )
-                let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, maps.occlusion_strength)
+                let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, live.sanitized_occlusion())
                 WinSys.set_env_3d(ctx.handle, env)
             }
         }
@@ -958,6 +978,11 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     fn end_mode_3d() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush_3d()
+            ctx.batch3d.set_material_maps(jonlib.PbrMaterialMaps.default())
+            ctx.batch3d.set_material(jonlib.Material3D.default())
+            if ctx.d3d_active {
+                WinSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+            }
             ctx.batch3d.end_camera()
         }
     }
@@ -981,16 +1006,18 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
     }
     fn set_material_maps_3d(maps: jonlib.PbrMaterialMaps) {
         Shared.with_mutex(state) { mut ctx =>
+            if maps == ctx.batch3d.pbr_maps { return }
             ctx.flush_3d()
             ctx.batch3d.set_material_maps(maps)
             if ctx.d3d_active {
+                let live = live_win_pbr_maps(ctx.handle, ctx.d3d_active, maps)
                 WinSys.set_material_maps(
                     ctx.handle,
-                    maps.normal_map.id, maps.normal_map.gen,
-                    maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen,
-                    maps.emissive_map.id, maps.emissive_map.gen,
+                    live.normal_map.id, live.normal_map.gen,
+                    live.metallic_roughness_map.id, live.metallic_roughness_map.gen,
+                    live.emissive_map.id, live.emissive_map.gen,
                 )
-                let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, maps.occlusion_strength)
+                let env = pack_win_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, live.sanitized_occlusion())
                 WinSys.set_env_3d(ctx.handle, env)
             }
         }

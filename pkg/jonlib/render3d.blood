@@ -42,13 +42,18 @@ pub fn Camera3D.view_matrix(cam: Camera3D) -> math.Mat4 {
 }
 
 pub fn Camera3D.projection_matrix(cam: Camera3D, aspect: f32) -> math.Mat4 {
-    let safe_aspect = if aspect <= 0.0001f32 { 1.0f32 } else { aspect }
-    let z_near = std.f32.max(cam.z_near, 0.001f32)
-    let z_far = std.f32.max(cam.z_far, z_near + 0.1f32)
+    let safe_aspect = if std.f32.is_finite(aspect) && aspect > 0.0001f32 { aspect } else { 1.0f32 }
+    let z_near = if std.f32.is_finite(cam.z_near) { std.f32.max(cam.z_near, 0.001f32) } else { 0.1f32 }
+    let raw_far = if std.f32.is_finite(cam.z_far) { cam.z_far } else { z_near + 1000.0f32 }
+    let z_far = std.f32.max(raw_far, z_near + 0.1f32)
     match cam.projection {
-        .Perspective => math.Mat4.perspective_rh_zo(cam.fovy * DEG_TO_RAD, safe_aspect, z_near, z_far),
+        .Perspective => {
+            let fov = if std.f32.is_finite(cam.fovy) { std.f32.clamp(cam.fovy, 1.0f32, 179.0f32) } else { 45.0f32 }
+            math.Mat4.perspective_rh_zo(fov * DEG_TO_RAD, safe_aspect, z_near, z_far)
+        }
         .Orthographic => {
-            let half_h = std.f32.max(cam.fovy * 0.5f32, 0.01f32)
+            let fov = if std.f32.is_finite(cam.fovy) { std.f32.max(cam.fovy, 0.02f32) } else { 10.0f32 }
+            let half_h = fov * 0.5f32
             let half_w = half_h * safe_aspect
             math.Mat4.orthographic_rh_zo(-half_w, half_w, -half_h, half_h, z_near, z_far)
         }
@@ -238,8 +243,9 @@ pub fn Material3D.default() -> Material3D {
     Material3D {}
 }
 
-/// Optional PBR texture maps paired with `Material3D` (56 bytes, stays within 64B `Copy` budget).
+/// Optional PBR texture maps paired with `Material3D` (60 bytes, stays within 64B `Copy` budget).
 /// Bound via `set_material_maps_3d`; unused slots stay `TextureId.NONE` with zero shader overhead.
+/// Set `use_mr_ao: true` only when `metallic_roughness_map.r` holds glTF-packed ambient occlusion.
 @derive(Copy, Eq)
 pub struct PbrMaterialMaps {
     pub normal_map: TextureId = TextureId.NONE
@@ -247,6 +253,7 @@ pub struct PbrMaterialMaps {
     pub emissive_map: TextureId = TextureId.NONE
     pub normal_scale: f32 = 1.0f32
     pub occlusion_strength: f32 = 1.0f32
+    pub use_mr_ao: bool = false
 }
 
 pub fn PbrMaterialMaps.default() -> PbrMaterialMaps {
@@ -260,13 +267,38 @@ pub fn PbrMaterialMaps.has_any(maps: PbrMaterialMaps) -> bool {
 pub fn PbrMaterialMaps.flags_u32(maps: PbrMaterialMaps) -> u32 {
     let f: u32 = 0u32
     if !maps.normal_map.is_none() { f = f | 1u32 }
-    if !maps.metallic_roughness_map.is_none() { f = f | 2u32 }
+    if !maps.metallic_roughness_map.is_none() {
+        f = f | 2u32
+        if maps.use_mr_ao { f = f | 8u32 }
+    }
     if !maps.emissive_map.is_none() { f = f | 4u32 }
     f
 }
 
 pub fn PbrMaterialMaps.flags_f32(maps: PbrMaterialMaps) -> f32 {
     maps.flags_u32().to_f32()
+}
+
+pub fn PbrMaterialMaps.sanitized_normal_scale(maps: PbrMaterialMaps) -> f32 {
+    if std.f32.is_finite(maps.normal_scale) { std.f32.clamp(maps.normal_scale, -4.0f32, 4.0f32) } else { 1.0f32 }
+}
+
+pub fn PbrMaterialMaps.sanitized_occlusion(maps: PbrMaterialMaps) -> f32 {
+    if std.f32.is_finite(maps.occlusion_strength) { std.f32.clamp(maps.occlusion_strength, 0.0f32, 1.0f32) } else { 1.0f32 }
+}
+
+pub fn PbrMaterialMaps.mask_flags(maps: PbrMaterialMaps, live_mask: u32) -> PbrMaterialMaps {
+    let nm_ok = (live_mask & 1u32) != 0u32
+    let mr_ok = (live_mask & 2u32) != 0u32
+    let em_ok = (live_mask & 4u32) != 0u32
+    PbrMaterialMaps {
+        normal_map: if nm_ok { maps.normal_map } else { TextureId.NONE },
+        metallic_roughness_map: if mr_ok { maps.metallic_roughness_map } else { TextureId.NONE },
+        emissive_map: if em_ok { maps.emissive_map } else { TextureId.NONE },
+        normal_scale: maps.sanitized_normal_scale(),
+        occlusion_strength: maps.sanitized_occlusion(),
+        use_mr_ao: mr_ok && maps.use_mr_ao,
+    }
 }
 
 priv fn unit_to_u8(v: f32) -> u8 {
@@ -520,6 +552,10 @@ pub fn EnvShadowUniforms.pack_with_occ(
     let inv_sz = if shadow.map_size > 0u32 { 1.0f32 / shadow.map_size.to_f32() } else { 0.0f32 }
     let sd = sky.sun_dir.normalize_or_zero()
     let occ = if std.f32.is_finite(occlusion_strength) { std.f32.clamp(occlusion_strength, 0.0f32, 1.0f32) } else { 1.0f32 }
+    let s_bias = if std.f32.is_finite(shadow.bias) { std.f32.clamp(shadow.bias, 0.0f32, 1.0f32) } else { 0.005f32 }
+    let s_str = if std.f32.is_finite(shadow.strength) { std.f32.clamp(shadow.strength, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let ibl_str = if std.f32.is_finite(sky.ibl_strength) { std.f32.max(sky.ibl_strength, 0.0f32) } else { 0.0f32 }
+    let sun_glow = if std.f32.is_finite(sky.sun_glow) { std.f32.max(sky.sun_glow, 0.0f32) } else { 0.0f32 }
     EnvShadowUniforms {
         light_vp_x: [m.x_axis.x, m.x_axis.y, m.x_axis.z, m.x_axis.w],
         light_vp_y: [m.y_axis.x, m.y_axis.y, m.y_axis.z, m.y_axis.w],
@@ -527,8 +563,8 @@ pub fn EnvShadowUniforms.pack_with_occ(
         light_vp_w: [m.w_axis.x, m.w_axis.y, m.w_axis.z, m.w_axis.w],
         shadow_params: [
             if shadow.enabled { 1.0f32 } else { 0.0f32 },
-            shadow.bias,
-            shadow.strength,
+            s_bias,
+            s_str,
             inv_sz,
         ],
         sky_zenith: [
@@ -541,7 +577,7 @@ pub fn EnvShadowUniforms.pack_with_occ(
             sky.horizon.r.to_f32() / 255.0f32,
             sky.horizon.g.to_f32() / 255.0f32,
             sky.horizon.b.to_f32() / 255.0f32,
-            if has_ibl { sky.ibl_strength } else { 0.0f32 },
+            if has_ibl { ibl_str } else { 0.0f32 },
         ],
         sky_ground: [
             sky.ground.r.to_f32() / 255.0f32,
@@ -549,7 +585,7 @@ pub fn EnvShadowUniforms.pack_with_occ(
             sky.ground.b.to_f32() / 255.0f32,
             occ,
         ],
-        sun_dir_ibl: [sd.x, sd.y, sd.z, sky.sun_glow],
+        sun_dir_ibl: [sd.x, sd.y, sd.z, sun_glow],
     }
 }
 
@@ -1873,6 +1909,21 @@ priv struct EnvClipVert {
     a: f32
 }
 
+priv fn zero_env_clip_vert() -> EnvClipVert {
+    EnvClipVert {
+        clip: math.Vec4.ZERO, wpos: math.Vec3.ZERO, wnrm: math.Vec3.ZERO,
+        uv: math.Vec2.ZERO, other: math.Vec3.ZERO, dir0: math.Vec3.ZERO,
+        base_rgb: math.Vec3.ZERO, a: 0.0f32,
+    }
+}
+
+priv fn copy_env_clip_vert(v: view EnvClipVert) -> EnvClipVert {
+    EnvClipVert {
+        clip: v.clip, wpos: v.wpos, wnrm: v.wnrm, uv: v.uv,
+        other: v.other, dir0: v.dir0, base_rgb: v.base_rgb, a: v.a,
+    }
+}
+
 priv fn lerp_env_clip(a: view EnvClipVert, b: view EnvClipVert, t: f32) -> EnvClipVert {
     EnvClipVert {
         clip: math.Vec4.lerp(a.clip, b.clip, t),
@@ -1886,35 +1937,28 @@ priv fn lerp_env_clip(a: view EnvClipVert, b: view EnvClipVert, t: f32) -> EnvCl
     }
 }
 
-priv fn clip_env_poly_plane(in_v: [EnvClipVert], in_count: u64, use_z: bool) -> (Vec<EnvClipVert>, u64) {
-    let out: Vec<EnvClipVert> = []
-    let empty = EnvClipVert {
-        clip: math.Vec4.ZERO, wpos: math.Vec3.ZERO, wnrm: math.Vec3.ZERO,
-        uv: math.Vec2.ZERO, other: math.Vec3.ZERO, dir0: math.Vec3.ZERO,
-        base_rgb: math.Vec3.ZERO, a: 0.0f32,
-    }
-    for _k in 0..6u64 { out.push(empty.clone()) }
+priv fn clip_env_poly_plane(in_v: [EnvClipVert], in_count: u64, use_z: bool, mut out: [EnvClipVert]) -> u64 {
     let out_count: u64 = 0u64
-    if in_count == 0u64 { return (out, 0u64) }
+    if in_count == 0u64 { return 0u64 }
     for i in 0..in_count {
-        let a = in_v[i].clone()
-        let b = in_v[(i + 1u64) % in_count].clone()
+        let a: view EnvClipVert = in_v[i]
+        let b: view EnvClipVert = in_v[(i + 1u64) % in_count]
         let da = if use_z { a.clip.z } else { a.clip.w - 0.001f32 }
         let db = if use_z { b.clip.z } else { b.clip.w - 0.001f32 }
         let a_in = da >= 0.0f32
         let b_in = db >= 0.0f32
         if a_in && b_in {
-            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+            if out_count < 6u64 { out[out_count] = copy_env_clip_vert(b); out_count += 1u64 }
         } else if a_in && !b_in {
             let t = da / (da - db)
             if out_count < 6u64 { out[out_count] = lerp_env_clip(a, b, t); out_count += 1u64 }
         } else if !a_in && b_in {
             let t = da / (da - db)
             if out_count < 6u64 { out[out_count] = lerp_env_clip(a, b, t); out_count += 1u64 }
-            if out_count < 6u64 { out[out_count] = b; out_count += 1u64 }
+            if out_count < 6u64 { out[out_count] = copy_env_clip_vert(b); out_count += 1u64 }
         }
     }
-    (out, out_count)
+    out_count
 }
 
 priv struct EnvScreenVert {
@@ -2092,17 +2136,17 @@ priv fn eval_light_pbr(
         .Point => {
             let to_l = lt.position.sub(wpos)
             let dist = to_l.length()
-            if dist <= 0.0001f32 { return math.Vec3.ZERO }
+            if !std.f32.is_finite(dist) || dist <= 0.0001f32 || dist > 1e18f32 { return math.Vec3.ZERO }
             lvec = to_l.scale(1.0f32 / dist)
-            let norm = if lt.range > 0.001f32 { std.f32.clamp(1.0f32 - dist / lt.range, 0.0f32, 1.0f32) } else { 1.0f32 }
+            let norm = if std.f32.is_finite(lt.range) && lt.range > 0.001f32 { std.f32.clamp(1.0f32 - dist / lt.range, 0.0f32, 1.0f32) } else { 1.0f32 }
             atten = (norm * norm) / (1.0f32 + 0.09f32 * dist + 0.032f32 * dist * dist)
         }
         .Spot => {
             let to_l = lt.position.sub(wpos)
             let dist = to_l.length()
-            if dist <= 0.0001f32 { return math.Vec3.ZERO }
+            if !std.f32.is_finite(dist) || dist <= 0.0001f32 || dist > 1e18f32 { return math.Vec3.ZERO }
             lvec = to_l.scale(1.0f32 / dist)
-            let norm = if lt.range > 0.001f32 { std.f32.clamp(1.0f32 - dist / lt.range, 0.0f32, 1.0f32) } else { 1.0f32 }
+            let norm = if std.f32.is_finite(lt.range) && lt.range > 0.001f32 { std.f32.clamp(1.0f32 - dist / lt.range, 0.0f32, 1.0f32) } else { 1.0f32 }
             let d_att = (norm * norm) / (1.0f32 + 0.09f32 * dist + 0.032f32 * dist * dist)
             let axis = lt.dir.normalize_or_zero()
             let ct = lvec.scale(-1.0f32).dot(axis)
@@ -2110,7 +2154,7 @@ priv fn eval_light_pbr(
             atten = d_att * std.f32.clamp((ct - lt.outer_cos) / span, 0.0f32, 1.0f32)
         }
     }
-    if atten <= 0.0f32 { return math.Vec3.ZERO }
+    if !std.f32.is_finite(atten) || atten <= 0.0f32 || !std.f32.is_finite(lt.intensity) { return math.Vec3.ZERO }
     let ndl = std.f32.max(nn.dot(lvec), 0.0f32)
     let spec: f32 = 0.0f32
     if ndl > 0.0f32 && mat_spec > 0.0f32 {
@@ -2142,41 +2186,43 @@ priv fn compute_tri_tbn(
     let du2 = uv2.x - uv0.x
     let dv2 = uv2.y - uv0.y
     let det = du1 * dv2 - du2 * dv1
-    if std.f32.abs(det) <= 1e-8f32 { return (false, math.Vec3.ZERO, math.Vec3.ZERO) }
+    if !std.f32.is_finite(det) || std.f32.abs(det) <= 1e-8f32 { return (false, math.Vec3.ZERO, math.Vec3.ZERO) }
     let inv = 1.0f32 / det
     let tr = dp1.scale(dv2).sub(dp2.scale(dv1)).scale(inv)
     let br = dp2.scale(du1).sub(dp1.scale(du2)).scale(inv)
+    if !tr.is_finite() || !br.is_finite() { return (false, math.Vec3.ZERO, math.Vec3.ZERO) }
     (true, tr, br)
 }
 
 priv fn apply_normal_map(
-    n_in: math.Vec3,
+    nn_unit: math.Vec3,
     has_tb: bool,
     t_raw: math.Vec3,
     b_raw: math.Vec3,
     nm_rgba: Rgba,
     normal_scale: f32,
 ) -> math.Vec3 {
-    let n = n_in.normalize_or_zero()
-    let nn = if n.length_sq() > 1e-8f32 { n } else { math.Vec3.Y }
+    let nn = if nn_unit.is_finite() && nn_unit.length_sq() > 1e-8f32 { nn_unit } else { math.Vec3.Y }
     let t = math.Vec3.ZERO
     let b = math.Vec3.ZERO
     if has_tb {
         t = t_raw.sub(nn.scale(nn.dot(t_raw))).normalize_or_zero()
         b = b_raw.sub(nn.scale(nn.dot(b_raw))).normalize_or_zero()
     }
-    if t.length_sq() <= 1e-8f32 || b.length_sq() <= 1e-8f32 {
+    let t_sq = t.length_sq()
+    let b_sq = b.length_sq()
+    if !std.f32.is_finite(t_sq) || !std.f32.is_finite(b_sq) || t_sq <= 1e-8f32 || b_sq <= 1e-8f32 {
         let up = if std.f32.abs(nn.y) < 0.999f32 { math.Vec3.Y } else { math.Vec3.X }
         t = up.cross(nn).normalize_or_zero()
         b = nn.cross(t)
     }
-    let ns = if std.f32.is_finite(normal_scale) { normal_scale } else { 1.0f32 }
+    let ns = if std.f32.is_finite(normal_scale) { std.f32.clamp(normal_scale, -4.0f32, 4.0f32) } else { 1.0f32 }
     let mx = ((nm_rgba.r.to_f32() / 255.0f32) * 2.0f32 - 1.0f32) * ns
     let my = ((nm_rgba.g.to_f32() / 255.0f32) * 2.0f32 - 1.0f32) * ns
     let mz = (nm_rgba.b.to_f32() / 255.0f32) * 2.0f32 - 1.0f32
     let nm = math.Vec3.new(mx, my, mz).normalize_or_zero()
     let out = t.scale(nm.x).add(b.scale(nm.y)).add(nn.scale(nm.z)).normalize_or_zero()
-    if out.length_sq() > 1e-8f32 { out } else { nn }
+    if out.is_finite() && out.length_sq() > 1e-8f32 { out } else { nn }
 }
 
 priv fn rasterize_env_screen_tri(
@@ -2196,11 +2242,11 @@ priv fn rasterize_env_screen_tri(
     mat: Material3D,
     pbr_maps: PbrMaterialMaps,
 ) {
-    let a = v0.clone()
-    let b = v1.clone()
-    let c = v2.clone()
+    let a = v0
+    let b = v1
+    let c = v2
     let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
-    if std.f32.abs(area) < 0.000001f32 { return }
+    if !std.f32.is_finite(area) || std.f32.abs(area) < 0.000001f32 { return }
     if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
     let fw = fb.width.to_f32()
     let fh = fb.height.to_f32()
@@ -2219,11 +2265,13 @@ priv fn rasterize_env_screen_tri(
     let metal = std.f32.clamp(mat.metallic, 0.0f32, 1.0f32)
     let smooth = std.f32.clamp(1.0f32 - mat.roughness, 0.0f32, 1.0f32)
     let spec_weight = (0.25f32 + 0.75f32 * metal) * smooth
-    let has_pbr = pbr_maps.has_any()
-    let has_nm = !pbr_maps.normal_map.is_none()
-    let has_mr = !pbr_maps.metallic_roughness_map.is_none()
-    let has_em = !pbr_maps.emissive_map.is_none()
-    let occ_str = if std.f32.is_finite(pbr_maps.occlusion_strength) { std.f32.clamp(pbr_maps.occlusion_strength, 0.0f32, 1.0f32) } else { 1.0f32 }
+    let has_nm = textures.is_valid(pbr_maps.normal_map)
+    let has_mr = textures.is_valid(pbr_maps.metallic_roughness_map)
+    let has_em = textures.is_valid(pbr_maps.emissive_map)
+    let has_pbr = has_nm || has_mr || has_em
+    let use_mr_ao = has_mr && pbr_maps.use_mr_ao
+    let occ_str = pbr_maps.sanitized_occlusion()
+    let norm_scale = pbr_maps.sanitized_normal_scale()
     let tbn = if has_nm { compute_tri_tbn(a.wpos, b.wpos, c.wpos, a.uv, b.uv, c.uv) } else { (false, math.Vec3.ZERO, math.Vec3.ZERO) }
 
     let y = y0
@@ -2273,7 +2321,7 @@ priv fn rasterize_env_screen_tri(
                                 a.wnrm.z * pc0 + b.wnrm.z * pc1 + c.wnrm.z * pc2,
                             ).normalize_or_zero()
                             let wn = if has_nm {
-                                apply_normal_map(wn_interp, tbn.0, tbn.1, tbn.2, textures.sample(pbr_maps.normal_map, u, v), pbr_maps.normal_scale)
+                                apply_normal_map(wn_interp, tbn.0, tbn.1, tbn.2, textures.sample(pbr_maps.normal_map, u, v), norm_scale)
                             } else {
                                 if wn_interp.length_sq() > 1e-8f32 { wn_interp } else { math.Vec3.Y }
                             }
@@ -2282,7 +2330,9 @@ priv fn rasterize_env_screen_tri(
                             let ao: f32 = 1.0f32
                             if has_mr {
                                 let mr = textures.sample(pbr_maps.metallic_roughness_map, u, v)
-                                ao = 1.0f32 + ((mr.r.to_f32() / 255.0f32) - 1.0f32) * occ_str
+                                if use_mr_ao {
+                                    ao = 1.0f32 + ((mr.r.to_f32() / 255.0f32) - 1.0f32) * occ_str
+                                }
                                 eff_rough = std.f32.clamp(mat.roughness * (mr.g.to_f32() / 255.0f32), 0.04f32, 1.0f32)
                                 eff_metal = std.f32.clamp(mat.metallic * (mr.b.to_f32() / 255.0f32), 0.0f32, 1.0f32)
                             }
@@ -2423,20 +2473,31 @@ pub fn Framebuffer.rasterize_batch_3d_env(
                 let va = batch.vertices[i0]
                 let vb = batch.vertices[i1]
                 let vc = batch.vertices[i2]
-                if va.pos.is_finite() && vb.pos.is_finite() && vc.pos.is_finite() {
-                    let poly: Vec<EnvClipVert> = [
+                if va.pos.is_finite() && vb.pos.is_finite() && vc.pos.is_finite() &&
+                   va.normal.is_finite() && vb.normal.is_finite() && vc.normal.is_finite() &&
+                   va.uv.is_finite() && vb.uv.is_finite() && vc.uv.is_finite() {
+                    let poly: [EnvClipVert; 6] = [
                         to_env_clip_vert(va, vp, batch.light_rig, cam.position, batch.material),
                         to_env_clip_vert(vb, vp, batch.light_rig, cam.position, batch.material),
                         to_env_clip_vert(vc, vp, batch.light_rig, cam.position, batch.material),
+                        zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
                     ]
-                    let c1 = clip_env_poly_plane(poly, 3u64, false)
-                    if c1.1 >= 3u64 {
-                        let c2 = clip_env_poly_plane(c1.0, c1.1, true)
-                        if c2.1 >= 3u64 {
-                            let p0 = project_env_vert(c2.0[0u64], fw, fh)
-                            for k in 1u64..(c2.1 - 1u64) {
-                                let p1 = project_env_vert(c2.0[k], fw, fh)
-                                let p2 = project_env_vert(c2.0[k + 1u64], fw, fh)
+                    let buf1: [EnvClipVert; 6] = [
+                        zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
+                        zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
+                    ]
+                    let c1_n = clip_env_poly_plane(poly, 3u64, false, mut buf1)
+                    if c1_n >= 3u64 {
+                        let buf2: [EnvClipVert; 6] = [
+                            zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
+                            zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
+                        ]
+                        let c2_n = clip_env_poly_plane(buf1, c1_n, true, mut buf2)
+                        if c2_n >= 3u64 {
+                            let p0 = project_env_vert(buf2[0u64], fw, fh)
+                            for k in 1u64..(c2_n - 1u64) {
+                                let p1 = project_env_vert(buf2[k], fw, fh)
+                                let p2 = project_env_vert(buf2[k + 1u64], fw, fh)
                                 rasterize_env_screen_tri(
                                     mut fb, p0, p1, p2, textures, cmd.texture,
                                     shadow_map, shadow_size, shadow_cfg, sky, has_ibl,

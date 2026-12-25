@@ -297,18 +297,25 @@ static const char *const kJonlibMetalShaderSource =
     "    float shininess = 4.0f + 124.0f * smooth * smooth;\n"
     "    float diff_factor = 1.0f - 0.5f * metal;\n"
     "    float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * metal;\n"
-    "    float3 other = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
-    "    float3 dir0 = jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
-    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
-    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
-    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
-    "    other += u.mat_emissive.xyz * u.mat_pbr.w;\n"
-    "    if (env.shadow_params.x < 0.5f) {\n"
-    "        out.other = clamp(other + dir0, 0.0f, 1.0f);\n"
+    "    int vs_pbr_flags = int(u.camera_pos.w + 0.5f);\n"
+    "    if (vs_pbr_flags != 0) {\n"
+    "        out.other = float3(0.0f);\n"
     "        out.dir0 = float3(0.0f);\n"
     "    } else {\n"
-    "        out.other = other;\n"
-    "        out.dir0 = dir0;\n"
+    "        float3 other = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
+    "        float3 dir0 = jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
+    "        other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "        other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "        other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "        other += u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "        if (env.shadow_params.x < 0.5f) {\n"
+    "            float3 sum = other + dir0;\n"
+    "            out.other = (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) ? sum : clamp(sum, 0.0f, 1.0f);\n"
+    "            out.dir0 = float3(0.0f);\n"
+    "        } else {\n"
+    "            out.other = other;\n"
+    "            out.dir0 = dir0;\n"
+    "        }\n"
     "    }\n"
     "    out.base_rgb = base_rgb;\n"
     "    out.alpha = clamp(base_a, 0.0f, 1.0f);\n"
@@ -359,10 +366,6 @@ static const char *const kJonlibMetalShaderSource =
     "    constant JonlibEnvShadowUniforms &env [[buffer(0)]],\n"
     "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
     ") {\n"
-    "    float3 dp1 = dfdx(in.wpos);\n"
-    "    float3 dp2 = dfdy(in.wpos);\n"
-    "    float2 duv1 = dfdx(in.uv);\n"
-    "    float2 duv2 = dfdy(in.uv);\n"
     "    float sh = 1.0f;\n"
     "    if (env.shadow_params.x > 0.5f) {\n"
     "        float4x4 lvp = float4x4(\n"
@@ -398,6 +401,10 @@ static const char *const kJonlibMetalShaderSource =
     "        float nlen = length(in.wnrm);\n"
     "        float3 nn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
     "        if ((pbr_flags & 1) != 0) {\n"
+    "            float3 dp1 = dfdx(in.wpos);\n"
+    "            float3 dp2 = dfdy(in.wpos);\n"
+    "            float2 duv1 = dfdx(in.uv);\n"
+    "            float2 duv2 = dfdy(in.uv);\n"
     "            float det = duv1.x * duv2.y - duv2.x * duv1.y;\n"
     "            float3 t = float3(0.0f);\n"
     "            float3 b = float3(0.0f);\n"
@@ -430,7 +437,9 @@ static const char *const kJonlibMetalShaderSource =
     "        float ao = 1.0f;\n"
     "        if ((pbr_flags & 2) != 0) {\n"
     "            float3 mr = mr_tex.sample(s, in.uv).xyz;\n"
-    "            ao = 1.0f + (mr.x - 1.0f) * env.sky_ground.w;\n"
+    "            if ((pbr_flags & 8) != 0) {\n"
+    "                ao = 1.0f + (mr.x - 1.0f) * clamp(u.l3_cone.z, 0.0f, 1.0f);\n"
+    "            }\n"
     "            eff_rough = clamp(u.mat_pbr.y * mr.y, 0.04f, 1.0f);\n"
     "            eff_metal = clamp(u.mat_pbr.x * mr.z, 0.0f, 1.0f);\n"
     "        }\n"
@@ -1548,6 +1557,15 @@ static void mark_active_cleared(JonlibIosCtx *ctx) {
     ctx->hasSubmitted = YES;
 }
 
+static BOOL is_active_rt_tex_slot(JonlibIosCtx *ctx, uint32_t slot, uint32_t gen) {
+    if (gen == 0u || ctx->rtDepth <= 0) return NO;
+    int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+    if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+        return (ctx->rtSlots[rti].tex_slot == slot && ctx->rtSlots[rti].tex_gen == gen) ? YES : NO;
+    }
+    return NO;
+}
+
 static BOOL apply_scissor_rect(
     JonlibIosCtx *ctx,
     id<MTLRenderCommandEncoder> enc,
@@ -1558,28 +1576,28 @@ static BOOL apply_scissor_rect(
     int32_t ew,
     int32_t eh
 ) {
-    int32_t tw = (int32_t)target.width;
-    int32_t th = (int32_t)target.height;
-    int32_t x0 = 0;
-    int32_t y0 = 0;
-    int32_t x1 = tw;
-    int32_t y1 = th;
+    int64_t tw = (int64_t)target.width;
+    int64_t th = (int64_t)target.height;
+    int64_t x0 = 0;
+    int64_t y0 = 0;
+    int64_t x1 = tw;
+    int64_t y1 = th;
     float s = active_backing_scale(ctx);
     if (ctx->scissorEnabled) {
-        int32_t sx0 = (int32_t)((float)ctx->scissorX * s);
-        int32_t sy0 = (int32_t)((float)ctx->scissorY * s);
-        int32_t sx1 = (int32_t)((float)(ctx->scissorX + ctx->scissorW) * s);
-        int32_t sy1 = (int32_t)((float)(ctx->scissorY + ctx->scissorH) * s);
+        int64_t sx0 = (int64_t)((double)ctx->scissorX * (double)s);
+        int64_t sy0 = (int64_t)((double)ctx->scissorY * (double)s);
+        int64_t sx1 = (int64_t)(((double)ctx->scissorX + (double)ctx->scissorW) * (double)s);
+        int64_t sy1 = (int64_t)(((double)ctx->scissorY + (double)ctx->scissorH) * (double)s);
         if (sx0 > x0) x0 = sx0;
         if (sy0 > y0) y0 = sy0;
         if (sx1 < x1) x1 = sx1;
         if (sy1 < y1) y1 = sy1;
     }
     if (hasExtra) {
-        int32_t dx0 = (int32_t)((float)ex * s);
-        int32_t dy0 = (int32_t)((float)ey * s);
-        int32_t dx1 = (int32_t)((float)(ex + ew) * s);
-        int32_t dy1 = (int32_t)((float)(ey + eh) * s);
+        int64_t dx0 = (int64_t)((double)ex * (double)s);
+        int64_t dy0 = (int64_t)((double)ey * (double)s);
+        int64_t dx1 = (int64_t)(((double)ex + (double)ew) * (double)s);
+        int64_t dy1 = (int64_t)(((double)ey + (double)eh) * (double)s);
         if (dx0 > x0) x0 = dx0;
         if (dy0 > y0) y0 = dy0;
         if (dx1 < x1) x1 = dx1;
@@ -2471,19 +2489,18 @@ uint64_t jonlib_ios_shader_create(uint64_t handle, const uint8_t *msl_src, size_
                 }
             }
         }
-        id<MTLRenderPipelineState> psosMsaa[4];
-        for (uint32_t b = 0u; b < 4u; b++) {
-            MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
-            desc.vertexFunction = vs;
-            desc.fragmentFunction = fs;
-            desc.rasterSampleCount = 4u;
-            desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
-            att.pixelFormat = MTLPixelFormatRGBA8Unorm;
-            configure_blend(att, b);
-            psosMsaa[b] = [ctx->device newRenderPipelineStateWithDescriptor:desc error:&err];
-            if (psosMsaa[b] == nil) {
-                return 0u;
+        id<MTLRenderPipelineState> psosMsaa[4] = { nil, nil, nil, nil };
+        if ([ctx->device supportsTextureSampleCount:4]) {
+            for (uint32_t b = 0u; b < 4u; b++) {
+                MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+                desc.vertexFunction = vs;
+                desc.fragmentFunction = fs;
+                desc.rasterSampleCount = 4u;
+                desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+                MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
+                att.pixelFormat = MTLPixelFormatRGBA8Unorm;
+                configure_blend(att, b);
+                psosMsaa[b] = [ctx->device newRenderPipelineStateWithDescriptor:desc error:&err];
             }
         }
         uint32_t slot = 0u;
@@ -2607,21 +2624,26 @@ int32_t jonlib_ios_shader_draw_tex(
         [enc setRenderPipelineState:shPso];
         [enc setDepthStencilState:ctx->depthState2d];
         [enc setCullMode:MTLCullModeNone];
-        BOOL drawOk = apply_scissor_rect(
-            ctx,
-            enc,
-            target,
-            has_dst != 0,
-            (int32_t)dst_x,
-            (int32_t)dst_y,
-            (int32_t)(dst_w + 0.5f),
-            (int32_t)(dst_h + 0.5f)
-        );
+        BOOL useExtra = (has_dst != 0);
+        int32_t ex = 0, ey = 0, ew = 0, eh = 0;
+        if (useExtra) {
+            if (!isfinite(dst_x) || !isfinite(dst_y) || !isfinite(dst_w) || !isfinite(dst_h) || dst_w <= 0.0f || dst_h <= 0.0f) {
+                [enc endEncoding];
+                return 1;
+            }
+            float clx = fmaxf(-1000000.0f, fminf(1000000.0f, dst_x));
+            float cly = fmaxf(-1000000.0f, fminf(1000000.0f, dst_y));
+            float clw = fminf(1000000.0f, dst_w);
+            float clh = fminf(1000000.0f, dst_h);
+            ex = (int32_t)clx; ey = (int32_t)cly;
+            ew = (int32_t)(clw + 0.5f); eh = (int32_t)(clh + 0.5f);
+        }
+        BOOL drawOk = apply_scissor_rect(ctx, enc, target, useExtra, ex, ey, ew, eh);
         if (drawOk) {
             uint8_t dummyParams[16] = {0};
             id<MTLSamplerState> srcSamp = nil;
             id<MTLTexture> srcTex = lookup_texture_and_sampler(ctx, tex_slot, tex_gen, &srcSamp);
-            if (srcTex == target) {
+            if (srcTex == target || is_active_rt_tex_slot(ctx, tex_slot, tex_gen)) {
                 srcTex = ctx->whiteTex;
                 srcSamp = ctx->samplers[0];
             }
@@ -3215,6 +3237,10 @@ int32_t jonlib_ios_flush_2d(uint64_t handle) {
                 }
                 id<MTLSamplerState> smp = nil;
                 id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                if (is_active_rt_tex_slot(ctx, cmd.tex_slot, cmd.tex_gen)) {
+                    tex = ctx->whiteTex;
+                    smp = ctx->samplers[0];
+                }
                 [enc setFragmentTexture:tex atIndex:0];
                 [enc setFragmentSamplerState:smp atIndex:0];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -3319,6 +3345,10 @@ int32_t jonlib_ios_submit_batch(
                 }
                 id<MTLSamplerState> smp = nil;
                 id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                if (is_active_rt_tex_slot(ctx, cmd.tex_slot, cmd.tex_gen)) {
+                    tex = ctx->whiteTex;
+                    smp = ctx->samplers[0];
+                }
                 [enc setFragmentTexture:tex atIndex:0];
                 [enc setFragmentSamplerState:smp atIndex:0];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -3397,6 +3427,14 @@ void jonlib_ios_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env) 
     if (handle == 0u || env == NULL) return;
     JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
     ctx->env3d = *env;
+}
+
+int32_t jonlib_ios_tex_is_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) return 0;
+    JonlibTexSlot *ts = &ctx->texSlots[slot];
+    return (ts->alive && ts->gen == gen && ts->tex != nil) ? 1 : 0;
 }
 
 void jonlib_ios_set_material_maps(
@@ -3571,10 +3609,22 @@ static int32_t submit_batch_3d_impl(
             }
             [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:3];
             id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
-            id<MTLSamplerState> dummySmp = nil;
-            id<MTLTexture> nmTex = lookup_texture_and_sampler(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen, &dummySmp);
-            id<MTLTexture> mrTex = lookup_texture_and_sampler(ctx, ctx->pbrMrSlot, ctx->pbrMrGen, &dummySmp);
-            id<MTLTexture> emTex = lookup_texture_and_sampler(ctx, ctx->pbrEmSlot, ctx->pbrEmGen, &dummySmp);
+            int pbrFlags = (int)(uniforms->camera_pos[3] + 0.5f);
+            id<MTLTexture> nmTex = ctx->whiteTex;
+            id<MTLTexture> mrTex = ctx->whiteTex;
+            id<MTLTexture> emTex = ctx->whiteTex;
+            if (pbrFlags != 0) {
+                id<MTLSamplerState> dummySmp = nil;
+                if ((pbrFlags & 1) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen)) {
+                    nmTex = lookup_texture_and_sampler(ctx, ctx->pbrNormalSlot, ctx->pbrNormalGen, &dummySmp);
+                }
+                if ((pbrFlags & 2) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrMrSlot, ctx->pbrMrGen)) {
+                    mrTex = lookup_texture_and_sampler(ctx, ctx->pbrMrSlot, ctx->pbrMrGen, &dummySmp);
+                }
+                if ((pbrFlags & 4) != 0 && !is_active_rt_tex_slot(ctx, ctx->pbrEmSlot, ctx->pbrEmGen)) {
+                    emTex = lookup_texture_and_sampler(ctx, ctx->pbrEmSlot, ctx->pbrEmGen, &dummySmp);
+                }
+            }
             [enc setFragmentTexture:shTex atIndex:1];
             [enc setFragmentTexture:nmTex atIndex:2];
             [enc setFragmentTexture:mrTex atIndex:3];
@@ -3587,6 +3637,10 @@ static int32_t submit_batch_3d_impl(
                     (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) continue;
                 id<MTLSamplerState> smp = nil;
                 id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                if (is_active_rt_tex_slot(ctx, cmd.tex_slot, cmd.tex_gen)) {
+                    tex = ctx->whiteTex;
+                    smp = ctx->samplers[0];
+                }
                 [enc setFragmentTexture:tex atIndex:0];
                 [enc setFragmentSamplerState:smp atIndex:0];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle

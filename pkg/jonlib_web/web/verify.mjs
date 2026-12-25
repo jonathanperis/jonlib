@@ -110,6 +110,39 @@ assert.equal(shSize, 512, `expected shadow_map_size == 512, got ${shSize}`);
 const pfx0 = new Uint32Array(e.memory.buffer, mpfx.p, 4);
 assert.equal(pfx0[0], 1, `expected PostFxKind.Bloom (1), got ${pfx0[0]}`);
 assert.ok(pfx0[1] !== 0, "expected non-zero PostFX source RT texture slot");
+const mh = new Uint32Array(e.memory.buffer, mhdr.p, 16);
+assert.ok(mh[7] >= 4, `expected texCount >= 4, got ${mh[7]}`);
+const md3xu = new Uint32Array(e.memory.buffer, md3x.p, d3xC * 8);
+const mu3f = new Float32Array(e.memory.buffer, mu3.p, 32 * 100);
+let foundPbr = false, foundReset = false;
+for (let i = 0; i < d3xC; i++) {
+  const ui = md3xu[i * 8 + 2];
+  const flags = md3xu[i * 8 + 7];
+  const pbrMask = flags & 0x3FFFFFFF;
+  const ub = ui * 100;
+  if (pbrMask !== 0) {
+    const ns = pbrMask & 1023, ms = (pbrMask >>> 10) & 1023, es = (pbrMask >>> 20) & 1023;
+    assert.ok(ns !== 0 && ms !== 0 && es !== 0, `expected all 3 10-bit PBR slots, got ${ns}/${ms}/${es}`);
+    assert.equal(mu3f[ub + 19], 15.0, `expected camera_pos.w == 15.0 (1|2|4|8), got ${mu3f[ub + 19]}`);
+    assert.ok(Math.abs(mu3f[ub + 35] - 0.9) < 0.001, `expected mat_emissive.w == 0.9, got ${mu3f[ub + 35]}`);
+    assert.ok(Math.abs(mu3f[ub + 98] - 0.8) < 0.001, `expected l3_cone.z == 0.8, got ${mu3f[ub + 98]}`);
+    foundPbr = true;
+  } else {
+    assert.equal(mu3f[ub + 19], 0.0, `expected non-PBR draw camera_pos.w == 0.0, got ${mu3f[ub + 19]}`);
+    foundReset = true;
+  }
+}
+assert.ok(foundPbr && foundReset, `expected both PBR and reset draws (foundPbr=${foundPbr}, foundReset=${foundReset})`);
+const md2xu = new Uint32Array(e.memory.buffer, md2x.p, d2xC * 8);
+let hasAdd = false, hasMul = false, hasSc = false;
+for (let i = 0; i < d2xC; i++) {
+  const fl = md2xu[i * 8 + 3];
+  const bm = (fl >>> 3) & 3;
+  if (bm === 1) hasAdd = true;
+  if (bm === 2) hasMul = true;
+  if ((fl & 32) !== 0) hasSc = true;
+}
+assert.ok(hasAdd && hasMul && hasSc, `expected Additive/Multiply/Scissor in d2_ex (${hasAdd}/${hasMul}/${hasSc})`);
 for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, minst, md2x, mrtd, mpfx, menv, msky, mehdr]) e.blood_free(b.p, b.n);
 
 console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx)`);

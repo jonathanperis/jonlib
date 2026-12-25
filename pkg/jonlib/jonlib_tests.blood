@@ -2484,7 +2484,7 @@ priv fn build_m16_pbr_morph_glb_fixture() -> Vec<u8> fails { image.Error } {
     let img2_len = bin.len() - img2_off
     while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
 
-    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],\"images\":[{\"bufferView\":8,\"mimeType\":\"image/png\"},{\"bufferView\":9,\"mimeType\":\"image/png\"},{\"bufferView\":10,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":1.0,\"metallicRoughnessTexture\":{\"index\":1}},\"normalTexture\":{\"index\":0,\"scale\":1.25},\"occlusionTexture\":{\"strength\":0.8},\"emissiveFactor\":[1,1,1],\"emissiveTexture\":{\"index\":2}}],\"animations\":[{\"name\":\"morph_wave\",\"samplers\":[{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${n_off},\"byteLength\":${n_len}},{\"buffer\":0,\"byteOffset\":${uv_off},\"byteLength\":${uv_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${m0_off},\"byteLength\":${m0_len}},{\"buffer\":0,\"byteOffset\":${m1_off},\"byteLength\":${m1_len}},{\"buffer\":0,\"byteOffset\":${kt_off},\"byteLength\":${kt_len}},{\"buffer\":0,\"byteOffset\":${kw_off},\"byteLength\":${kw_len}},{\"buffer\":0,\"byteOffset\":${img0_off},\"byteLength\":${img0_len}},{\"buffer\":0,\"byteOffset\":${img1_off},\"byteLength\":${img1_len}},{\"buffer\":0,\"byteOffset\":${img2_off},\"byteLength\":${img2_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":5,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":4,\"type\":\"SCALAR\"}],\"meshes\":[{\"weights\":[0.2,0.8],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"targets\":[{\"POSITION\":4},{\"POSITION\":5}]}]}]}"
+    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],\"images\":[{\"bufferView\":8,\"mimeType\":\"image/png\"},{\"bufferView\":9,\"mimeType\":\"image/png\"},{\"bufferView\":10,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":1.0,\"roughnessFactor\":1.0,\"metallicRoughnessTexture\":{\"index\":1}},\"normalTexture\":{\"index\":0,\"scale\":1.25},\"occlusionTexture\":{\"index\":1,\"strength\":0.8},\"emissiveFactor\":[1,1,1],\"emissiveTexture\":{\"index\":2}}],\"animations\":[{\"name\":\"morph_wave\",\"samplers\":[{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"weights\"}}]}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${n_off},\"byteLength\":${n_len}},{\"buffer\":0,\"byteOffset\":${uv_off},\"byteLength\":${uv_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${m0_off},\"byteLength\":${m0_len}},{\"buffer\":0,\"byteOffset\":${m1_off},\"byteLength\":${m1_len}},{\"buffer\":0,\"byteOffset\":${kt_off},\"byteLength\":${kt_len}},{\"buffer\":0,\"byteOffset\":${kw_off},\"byteLength\":${kw_len}},{\"buffer\":0,\"byteOffset\":${img0_off},\"byteLength\":${img0_len}},{\"buffer\":0,\"byteOffset\":${img1_off},\"byteLength\":${img1_len}},{\"buffer\":0,\"byteOffset\":${img2_off},\"byteLength\":${img2_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":5,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":6,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":4,\"type\":\"SCALAR\"}],\"meshes\":[{\"weights\":[0.2,0.8],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"targets\":[{\"POSITION\":4},{\"POSITION\":5}]}]}]}"
     let jb: Vec<u8> = []
     for i in 0..js.len() { jb.push(js.byte(i)) }
     while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
@@ -2522,6 +2522,7 @@ test "M16 PBR material maps, morph targets, and frustum culling" {
     assert parsed.parts[0u64].emissive_image_index is .Some(2u64)
     assert approx_eq(parsed.parts[0u64].normal_scale, 1.25f32, 0.01f32)
     assert approx_eq(parsed.parts[0u64].occlusion_strength, 0.8f32, 0.01f32)
+    assert parsed.parts[0u64].use_mr_ao
     assert parsed.parts[0u64].morph_targets.len() == 2u64
     assert approx_eq(parsed.parts[0u64].morph_weights[0u64], 0.2f32, 0.01f32)
     assert approx_eq(parsed.parts[0u64].morph_weights[1u64], 0.8f32, 0.01f32)
@@ -2557,7 +2558,7 @@ test "M16 PBR material maps, morph targets, and frustum culling" {
         begin_mode_3d(cam)
         set_light_rig_3d(LightRig.from_dir_light(DirLight { dir: math.Vec3.new(0.5f32, 0.5f32, 0.8f32), color: WHITE, intensity: 0.9f32, ambient: 0.2f32 }))
         set_material_3d(Material3D { albedo: WHITE, metallic: 1.0f32, roughness: 1.0f32, specular: 0.85f32, emissive: WHITE, emissive_strength: 0.6f32 })
-        set_material_maps_3d(PbrMaterialMaps { normal_map: nm, metallic_roughness_map: mr, emissive_map: em, normal_scale: 1.0f32, occlusion_strength: 1.0f32 })
+        set_material_maps_3d(PbrMaterialMaps { normal_map: nm, metallic_roughness_map: mr, emissive_map: em, normal_scale: 1.0f32, occlusion_strength: 1.0f32, use_mr_ao: true })
         draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
         set_material_maps_3d(PbrMaterialMaps.default())
         end_mode_3d()
@@ -2578,20 +2579,181 @@ test "M16 PBR material maps, morph targets, and frustum culling" {
     assert !fr.contains_point(math.Vec3.new(0.0f32, 0.0f32, -25.0f32))
     assert fr.intersects_sphere(math.Vec3.new(0.0f32, 0.0f32, -14.5f32), 1.0f32)
     assert !fr.intersects_sphere(math.Vec3.new(0.0f32, 0.0f32, -17.0f32), 1.0f32)
-    let drawn_flags = provide { jonlib.Headless.Software(32u32, 32u32) } {
-        let model: Model3D = try { load_glb_bytes(glb)? } catch {
-            ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => Model3D { parts: [], owned_textures: [] },
-        }
+    let culled_res = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let model = load_glb_bytes(glb)?
         assert model.parts.len() == 1u64
         clear_background(BLACK)
         begin_mode_3d(cam)
-        let d_in = draw_model_culled(model, fr, math.Vec3.ZERO, math.Vec3.Y, 0.0f32, math.Vec3.ONE, WHITE)
         let d_out = draw_model_culled(model, fr, math.Vec3.new(0.0f32, 0.0f32, 30.0f32), math.Vec3.Y, 0.0f32, math.Vec3.ONE, WHITE)
         end_mode_3d()
+        let img_out = jonlib.Headless.snapshot_image()
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        let d_in = draw_model_culled(model, fr, math.Vec3.ZERO, math.Vec3.Y, 0.0f32, math.Vec3.ONE, WHITE)
+        end_mode_3d()
+        let img_in = jonlib.Headless.snapshot_image()
         unload_model(model)
-        (d_in, d_out)
+        (d_in, d_out, img_in, img_out)
     }
-    assert drawn_flags.0 && !drawn_flags.1
+    assert culled_res.0 && !culled_res.1
+    assert image_get_pixel(culled_res.3, 16u32, 16u32) == BLACK
+    let hit_px = image_get_pixel(culled_res.2, 16u32, 16u32)
+    assert hit_px.r > 0u8 || hit_px.g > 0u8 || hit_px.b > 0u8
+}
+
+priv fn pack_json_glb(js: str) -> Vec<u8> {
+    let jb: Vec<u8> = []
+    for i in 0..js.len() { jb.push(js.byte(i)) }
+    while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
+    let bin: Vec<u8> = Vec.filled(64u64, 0u8)
+    let total = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32)
+    m7_u32_le(mut out, 2u32)
+    m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jb.len().to_u32())
+    m7_u32_le(mut out, 0x4E4F534Au32)
+    for b in jb { out.push(b) }
+    m7_u32_le(mut out, bin.len().to_u32())
+    m7_u32_le(mut out, 0x004E4942u32)
+    for b in bin { out.push(b) }
+    out
+}
+
+test "M17A.1 PBR AO flag, stale handles, frustum edge cases, morph safety, and glTF rejections" {
+    // 1. MR-only texture with R=0 does NOT black out ambient when use_mr_ao=false.
+    let img_no_ao = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let mr = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 255u8, 0u8)))
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig { lights: [Light3D.off(); 4], ambient_color: WHITE, ambient_strength: 0.5f32 })
+        set_material_3d(Material3D { albedo: WHITE, metallic: 1.0f32, roughness: 1.0f32, specular: 0.0f32, emissive: BLACK, emissive_strength: 0.0f32 })
+        set_material_maps_3d(PbrMaterialMaps { metallic_roughness_map: mr, occlusion_strength: 1.0f32, use_mr_ao: false })
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        end_mode_3d()
+        let _ = unload_texture(mr)
+        jonlib.Headless.snapshot_image()
+    }
+    let img_with_ao = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let mr = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 255u8, 0u8)))
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig { lights: [Light3D.off(); 4], ambient_color: WHITE, ambient_strength: 0.5f32 })
+        set_material_3d(Material3D { albedo: WHITE, metallic: 1.0f32, roughness: 1.0f32, specular: 0.0f32, emissive: BLACK, emissive_strength: 0.0f32 })
+        set_material_maps_3d(PbrMaterialMaps { metallic_roughness_map: mr, occlusion_strength: 1.0f32, use_mr_ao: true })
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        end_mode_3d()
+        let _ = unload_texture(mr)
+        jonlib.Headless.snapshot_image()
+    }
+    assert image_get_pixel(img_no_ao, 16u32, 16u32).r > 100u8
+    assert image_get_pixel(img_with_ao, 16u32, 16u32).r == 0u8
+
+    // 2. Stale PBR handles behave identically to PbrMaterialMaps.default().
+    let img_def = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig.from_dir_light(DirLight { dir: math.Vec3.new(0.3f32, 0.6f32, 0.8f32), color: WHITE, intensity: 0.8f32, ambient: 0.25f32 }))
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let img_stale = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let nm = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(255u8, 0u8, 128u8)))
+        let mr = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 0u8, 0u8)))
+        let em = load_texture_from_image(gen_image_color(4u32, 4u32, RED))
+        let _ = unload_texture(nm)
+        let _ = unload_texture(mr)
+        let _ = unload_texture(em)
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_light_rig_3d(LightRig.from_dir_light(DirLight { dir: math.Vec3.new(0.3f32, 0.6f32, 0.8f32), color: WHITE, intensity: 0.8f32, ambient: 0.25f32 }))
+        set_material_maps_3d(PbrMaterialMaps { normal_map: nm, metallic_roughness_map: mr, emissive_map: em, normal_scale: 2.0f32, occlusion_strength: 1.0f32, use_mr_ao: true })
+        draw_mesh_3d(gen_mesh_plane(2.5f32, 2.5f32, WHITE), math.Mat4.from_rotation_x(1.5707963f32), TextureId.NONE, WHITE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    let sdiff = image.diff(img_def, img_stale, image.DiffOptions.within(0u8))?
+    assert sdiff.mismatched == 0u64
+
+    // 3. Frustum3D ortho, degenerate matrix fail-closed, empty box, negative radius.
+    let ocam = Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 6.0f32, projection: .Orthographic, z_near: 0.5f32, z_far: 15.0f32 }
+    let ofr = Frustum3D.from_camera(ocam, 1.0f32)
+    assert ofr.valid
+    assert ofr.contains_point(math.Vec3.new(2.5f32, 2.5f32, 0.0f32))
+    assert !ofr.contains_point(math.Vec3.new(3.5f32, 0.0f32, 0.0f32))
+    assert !ofr.intersects_sphere(math.Vec3.ZERO, -0.5f32)
+    assert !ofr.intersects_box(math.Aabb.EMPTY)
+    assert !ofr.intersects_box(math.Aabb.new(math.Vec3.ONE, math.Vec3.ZERO))
+    let bad_fr = Frustum3D.from_view_proj(math.Mat4.ZERO)
+    assert !bad_fr.valid
+    assert !bad_fr.contains_point(math.Vec3.ZERO)
+    assert !bad_fr.intersects_sphere(math.Vec3.ZERO, 100.0f32)
+    assert !bad_fr.intersects_box(math.Aabb.new(math.Vec3.splat(-1.0f32), math.Vec3.splat(1.0f32)))
+
+    // 4. Morph target edge cases + .Weights does not clobber has_matrix node.
+    let m_verts: Vec<Vertex3D> = [Vertex3D.new(math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, WHITE)]
+    let m_mesh = Mesh3D { vertices: m_verts, indices: [0u32, 0u32, 0u32] }
+    let nan_v = 0.0f32 / 0.0f32
+    let targets: Vec<MorphTarget> = [
+        MorphTarget { pos_deltas: [math.Vec3.new(0.0f32, 2.0f32, 0.0f32)], normal_deltas: [math.Vec3.new(1.0f32, 0.0f32, 0.0f32)] },
+        MorphTarget { pos_deltas: [math.Vec3.new(nan_v, 0.0f32, 0.0f32)], normal_deltas: [] },
+    ]
+    let dst_m: Vec<Vertex3D> = [Vertex3D.new(math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, WHITE)]
+    blend_morph_targets_into(m_mesh, targets, [-0.5f32, 1.0f32, 5.0f32], mut dst_m)
+    assert dst_m[0u64].pos.is_finite()
+    assert approx_eq(dst_m[0u64].pos.y, -1.0f32, 0.01f32)
+    assert dst_m[0u64].normal.x < 0.0f32
+    let clip = AnimationClip {
+        name: "m", duration: 1.0f32,
+        channels: [AnimChannel {
+            target_node: 0u32, path: .Weights, interp: .Step,
+            times: [0.0f32, 1.0f32], vec_values: [], quat_values: [],
+            scalar_values: [0.25f32, 0.75f32],
+        }],
+    }
+    let mw_out: [f32; 2] = [0.0f32, 0.0f32]
+    evaluate_morph_weights(.Some(clip), -1, [0.5f32, 0.5f32], 0.5f32, false, mut mw_out)
+    assert approx_eq(mw_out[0u64], 0.5f32, 0.01f32)
+    evaluate_morph_weights(.Some(clip), 0, [0.0f32, 0.0f32], 2.5f32, true, mut mw_out)
+    assert approx_eq(mw_out[0u64], 0.25f32, 0.01f32)
+    let custom_mat = math.Mat4.from_translation(math.Vec3.new(3.0f32, 4.0f32, 5.0f32))
+    let skel = Skeleton {
+        nodes: [JointNode { parent: -1, translation: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: true, local_matrix: custom_mat }],
+        joint_nodes: [], inverse_bind_matrices: [],
+    }
+    let lt: [math.Vec3; 1] = [math.Vec3.ZERO]
+    let lr: [math.Quat; 1] = [math.Quat.IDENTITY]
+    let ls: [math.Vec3; 1] = [math.Vec3.ONE]
+    let lm: [math.Mat4; 1] = [math.Mat4.IDENTITY]
+    let wm: [math.Mat4; 1] = [math.Mat4.IDENTITY]
+    let sm: [math.Mat4; 1] = [math.Mat4.IDENTITY]
+    evaluate_skeleton_pose(skel, .Some(clip), 0.2f32, false, mut lt, mut lr, mut ls, mut lm, mut wm, mut sm)
+    assert approx_eq(wm[0u64].w_axis.x, 3.0f32, 0.01f32)
+
+    // 5. Malformed glTF rejections: sparse, missing bufferView, wrapping componentType.
+    let sparse_glb = pack_json_glb("{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1}}],\"meshes\":[]}")
+    let sparse_err = try { let _ = parse_glb_bytes(sparse_glb)?; false } catch {
+        ModelError.UnsupportedFormat => true,
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => false,
+    }
+    assert sparse_err
+    let nobv_glb = pack_json_glb("{\"asset\":{\"version\":\"2.0\"},\"accessors\":[{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[]}")
+    let nobv_err = try { let _ = parse_glb_bytes(nobv_glb)?; false } catch {
+        ModelError.UnsupportedFormat => true,
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => false,
+    }
+    assert nobv_err
+    let wrap_glb = pack_json_glb("{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":4294972422,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[]}")
+    let wrap_err = try { let _ = parse_glb_bytes(wrap_glb)?; false } catch {
+        ModelError.UnsupportedFormat => true,
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => false,
+    }
+    assert wrap_err
 }
 
 test "property: Frustum3D contains target and satisfies point-in-box implies intersects" (seed: u64, mut random: std.Tape) {

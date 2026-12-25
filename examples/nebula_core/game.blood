@@ -299,6 +299,7 @@ pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
                 transform: math.Mat4.IDENTITY,
             }],
             owned_textures: [],
+            bounds: math.Aabb.EMPTY,
         }
     }
 

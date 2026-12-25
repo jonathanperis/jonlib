@@ -95,6 +95,7 @@ pub struct ParsedAnimatedGlbPart {
     pub emissive_image_index: Option<u64>
     pub normal_scale: f32
     pub occlusion_strength: f32
+    pub use_mr_ao: bool = false
     pub transform: math.Mat4
     pub node_index: i32
 }
@@ -117,8 +118,9 @@ priv fn find_keyframe_span(times: [f32], t: f32) -> (u64, u64, f32) {
         let t1 = times[i + 1u64]
         if t >= t0 && t <= t1 {
             let span = t1 - t0
-            let alpha = if span > 1e-6f32 { (t - t0) / span } else { 0.0f32 }
-            return (i, i + 1u64, std.f32.clamp(alpha, 0.0f32, 1.0f32))
+            let alpha = if std.f32.is_finite(span) && span > 1e-6f32 { (t - t0) / span } else { 0.0f32 }
+            let safe_a = if std.f32.is_finite(alpha) { std.f32.clamp(alpha, 0.0f32, 1.0f32) } else { 0.0f32 }
+            return (i, i + 1u64, safe_a)
         }
         i = i + 1u64
     }
@@ -146,7 +148,7 @@ pub fn evaluate_skeleton_pose(
         return
     }
     for i in 0..node_count {
-        let nd = skel.nodes[i].clone()
+        let nd: view JointNode = skel.nodes[i]
         local_t[i] = nd.translation
         local_r[i] = nd.rotation
         local_s[i] = nd.scale
@@ -182,11 +184,13 @@ pub fn evaluate_skeleton_pose(
                 .Translation => {
                     if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
                         local_t[ni] = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                        local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
                     }
                 }
                 .Scale => {
                     if i0 < ch.vec_values.len() && i1 < ch.vec_values.len() {
                         local_s[ni] = math.Vec3.lerp(ch.vec_values[i0], ch.vec_values[i1], a)
+                        local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
                     }
                 }
                 .Rotation => {
@@ -194,11 +198,11 @@ pub fn evaluate_skeleton_pose(
                         let q0 = ch.quat_values[i0].normalize_or_identity()
                         let q1 = ch.quat_values[i1].normalize_or_identity()
                         local_r[ni] = math.Quat.slerp(q0, q1, a).normalize_or_identity()
+                        local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
                     }
                 }
                 .Weights => {}
             }
-            local_mats[ni] = math.Mat4.from_scale_rotation_translation(local_s[ni], local_r[ni], local_t[ni])
         }
     }
 
@@ -347,6 +351,7 @@ pub fn evaluate_morph_weights(
         match ch.path {
             .Weights => {
                 let kcount = ch.times.len()
+                if ch.scalar_values.len() % kcount != 0u64 { continue }
                 let tcount = ch.scalar_values.len() / kcount
                 if tcount == 0u64 { continue }
                 let (i0, i1, alpha) = find_keyframe_span(ch.times, t)
@@ -357,7 +362,13 @@ pub fn evaluate_morph_weights(
                 for wi in 0..lim {
                     let v0 = ch.scalar_values[b0 + wi]
                     let v1 = ch.scalar_values[b1 + wi]
-                    let blended = v0 + (v1 - v0) * a
+                    let blended = if a == 0.0f32 {
+                        v0
+                    } else if a == 1.0f32 {
+                        v1
+                    } else {
+                        v0 * (1.0f32 - a) + v1 * a
+                    }
                     out_weights[wi] = if std.f32.is_finite(blended) { blended } else { 0.0f32 }
                 }
             }
@@ -388,21 +399,26 @@ pub fn blend_morph_targets_into(
             if !std.f32.is_finite(wt) || std.f32.abs(wt) <= 1e-6f32 { continue }
             if i < targets[ti].pos_deltas.len() {
                 let dp = targets[ti].pos_deltas[i]
-                px = px + dp.x * wt
-                py = py + dp.y * wt
-                pz = pz + dp.z * wt
+                if dp.is_finite() {
+                    px = px + dp.x * wt
+                    py = py + dp.y * wt
+                    pz = pz + dp.z * wt
+                }
             }
             if i < targets[ti].normal_deltas.len() {
                 let dn = targets[ti].normal_deltas[i]
-                nx = nx + dn.x * wt
-                ny = ny + dn.y * wt
-                nz = nz + dn.z * wt
+                if dn.is_finite() {
+                    nx = nx + dn.x * wt
+                    ny = ny + dn.y * wt
+                    nz = nz + dn.z * wt
+                }
             }
         }
+        let out_pos = math.Vec3.new(px, py, pz)
         let n_out = math.Vec3.new(nx, ny, nz).normalize_or_zero()
         dst_verts[i] = Vertex3D {
-            pos: math.Vec3.new(px, py, pz),
-            normal: if n_out.length_sq() > 1e-6f32 { n_out } else { bv.normal },
+            pos: if out_pos.is_finite() { out_pos } else { bv.pos },
+            normal: if n_out.is_finite() && n_out.length_sq() > 1e-6f32 { n_out } else { bv.normal },
             uv: bv.uv,
             color: bv.color,
         }

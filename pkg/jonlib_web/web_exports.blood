@@ -413,6 +413,7 @@ pub fn jonlib_web_build_m15_scene(
             emissive_map: hero_em_tex,
             normal_scale: 0.9f32,
             occlusion_strength: 0.8f32,
+            use_mr_ao: true,
         }
         let rig = jonlib.LightRig {
             lights: [

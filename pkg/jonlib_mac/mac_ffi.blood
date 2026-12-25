@@ -284,6 +284,7 @@ extern service MacSys {
     fn shadow_end(handle: u64) -> i32 = "jonlib_mac_shadow_end"
     fn shadow_clear(handle: u64) = "jonlib_mac_shadow_clear"
     fn set_env_3d(handle: u64, env: MetalEnvShadowUniforms) = "jonlib_mac_set_env_3d"
+    fn tex_is_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_mac_tex_is_valid"
     fn set_material_maps(
         handle: u64,
         normal_slot: u32,
