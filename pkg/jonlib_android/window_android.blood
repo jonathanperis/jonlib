@@ -1,16 +1,23 @@
 namespace jonlib_android
 
-/// Android ANativeActivity/Vulkan/AAudio application state foundation.
+/// Linux window or offscreen Vulkan/headless context owning reusable zero-alloc batch buffers.
 pub struct AndroidContext {
     pub handle: u64
+    pub offscreen: bool
+    pub vk_active: bool
     pub width: u32
     pub height: u32
-    pub clear_color: jonlib.Rgba
     pub batch: jonlib.Batcher
     pub batch3d: jonlib.Batcher3D
     pub textures: jonlib.TextureSlotMap
     pub render_targets: jonlib.RenderTextureSlotMap
+    pub target_stack: Vec<jonlib.RenderTextureId>
     pub shaders: jonlib.ShaderSlotMap
+    pub postfx_cache: [jonlib.ShaderId; 7]
+    pub shadow_cfg: jonlib.ShadowConfig
+    pub shadow_active: bool = false
+    pub skybox: jonlib.Skybox3D
+    pub has_ibl: bool = false
     pub v2_scratch: Vec<AndroidVertex2D>
     pub v3_scratch: Vec<AndroidVertex3D>
     pub cmd_scratch: Vec<AndroidDrawCmd>
@@ -19,73 +26,770 @@ pub struct AndroidContext {
     pub input: jonlib.InputState
     pub clock: jonlib.FrameClock
     pub last_ns: u64
+    pub clear_color: jonlib.Rgba
 }
 
-pub fn AndroidContext.new(width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
+priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
+    let v2_scratch: Vec<AndroidVertex2D> = Vec.with_capacity(4096u64)
+    let v3_scratch: Vec<AndroidVertex3D> = Vec.with_capacity(4096u64)
+    let cmd_scratch: Vec<AndroidDrawCmd> = Vec.with_capacity(256u64)
     let event_scratch: Vec<AndroidEvent> = Vec.filled(64u64, AndroidEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 })
     let gamepad_scratch: Vec<AndroidGamepad> = Vec.with_capacity(jonlib.MAX_GAMEPADS)
     for _i in 0..jonlib.MAX_GAMEPADS {
         gamepad_scratch.push(AndroidGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
     }
-    let handle = AndroidSys.app_create(width, height)
+    let target_stack: Vec<jonlib.RenderTextureId> = Vec.with_capacity(4u64)
+    let vk_active = handle != 0u64 && AndroidSys.vk_is_active(handle) != 0
     AndroidContext {
         handle,
+        offscreen,
+        vk_active,
         width,
         height,
-        clear_color: jonlib.BLACK,
         batch: jonlib.Batcher.new(),
         batch3d: jonlib.Batcher3D.new(),
         textures: jonlib.TextureSlotMap.new(),
         render_targets: jonlib.RenderTextureSlotMap.new(),
+        target_stack,
         shaders: jonlib.ShaderSlotMap.new(),
-        v2_scratch: Vec.with_capacity(1024u64),
-        v3_scratch: Vec.with_capacity(1024u64),
-        cmd_scratch: Vec.with_capacity(64u64),
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
+        shadow_cfg: jonlib.ShadowConfig.default(),
+        shadow_active: false,
+        skybox: jonlib.Skybox3D.default(),
+        has_ibl: false,
+        v2_scratch,
+        v3_scratch,
+        cmd_scratch,
         event_scratch,
         gamepad_scratch,
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: AndroidSys.now_ns(),
+        clear_color: jonlib.BLACK,
     }
+}
+
+pub fn AndroidContext.new(title: str, width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
+    let handle = provide { std.mem.Arena } {
+        let cs = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"jonlib" }
+        AndroidSys.window_create(cs, width, height)
+    }
+    build_linux_context(handle, false, width, height)
+}
+
+pub fn AndroidContext.new_offscreen(width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
+    let handle = AndroidSys.offscreen_create(width, height)
+    let ctx = build_linux_context(handle, true, width, height)
+    if handle != 0u64 {
+        let _ = AndroidSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
+    }
+    ctx
 }
 
 pub fn AndroidContext.destroy(move ctx: AndroidContext) needs { AndroidSys } {
     if ctx.handle != 0u64 {
-        AndroidSys.app_destroy(ctx.handle)
+        AndroidSys.window_destroy(ctx.handle)
     }
 }
 
-priv fn drain_android_events(mut ctx: AndroidContext) needs { AndroidSys } {
+priv fn pack_linux_light_pos_kind(lt: jonlib.Light3D) -> [f32; 4] {
+    let k = match lt.kind {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+    [lt.position.x, lt.position.y, lt.position.z, k]
+}
+
+priv fn pack_linux_light_dir_range(lt: jonlib.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn pack_linux_light_color_int(lt: jonlib.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
+}
+
+priv fn blend_mode_code(mode: jonlib.BlendMode) -> u32 {
+    match mode {
+        .Alpha => 0u32,
+        .Additive => 1u32,
+        .Multiply => 2u32,
+        .Premultiplied => 3u32,
+    }
+}
+
+priv fn filter_code(f: jonlib.TextureFilter) -> u32 {
+    match f {
+        .Point => 0u32,
+        .Bilinear => 1u32,
+        .Trilinear => 2u32,
+    }
+}
+
+priv fn pack_linux_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> AndroidEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+    AndroidEnvShadowUniforms {
+        light_vp_x: e.light_vp_x,
+        light_vp_y: e.light_vp_y,
+        light_vp_z: e.light_vp_z,
+        light_vp_w: e.light_vp_w,
+        shadow_params: e.shadow_params,
+        sky_zenith: e.sky_zenith,
+        sky_horizon: e.sky_horizon,
+        sky_ground: e.sky_ground,
+        sun_dir_ibl: e.sun_dir_ibl,
+    }
+}
+
+pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: jonlib.ShadowConfig) needs { AndroidSys } {
+    ctx.flush()
+    let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
+    ctx.shadow_cfg = jonlib.ShadowConfig {
+        light_vp: config.light_vp,
+        map_size: sz,
+        bias: config.bias,
+        strength: config.strength,
+        enabled: true,
+    }
+    ctx.shadow_active = true
+    if ctx.vk_active {
+        let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+        let _ = AndroidSys.shadow_begin(ctx.handle, sz, env)
+    }
+}
+
+pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    if ctx.vk_active {
+        let _ = AndroidSys.shadow_end(ctx.handle)
+    }
+}
+
+pub fn AndroidContext.clear_shadow_map_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    ctx.shadow_cfg.enabled = false
+    if ctx.vk_active {
+        AndroidSys.shadow_clear(ctx.handle)
+    }
+}
+
+pub fn AndroidContext.set_ibl_3d(mut ctx: AndroidContext, sky: jonlib.Skybox3D) needs { AndroidSys } {
+    ctx.flush_3d()
+    ctx.skybox = sky
+    ctx.has_ibl = sky.ibl_strength > 0.0f32
+    if ctx.vk_active {
+        let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+        AndroidSys.set_env_3d(ctx.handle, env)
+    }
+}
+
+pub fn AndroidContext.draw_skybox_3d(mut ctx: AndroidContext, sky: jonlib.Skybox3D) needs { AndroidSys } {
+    ctx.flush_3d()
+    if !ctx.vk_active || ctx.handle == 0u64 { return }
+    let .Some(cam) = ctx.batch3d.camera else { return }
+    let sz = ctx.active_size()
+    if sz.0 == 0u32 || sz.1 == 0u32 { return }
+    let .Some(inv_vp) = cam.view_projection(sz.0.to_f32() / sz.1.to_f32()).try_inverse() else { return }
+    let sky_u = AndroidSkyboxUniforms {
+        inv_vp_x: [inv_vp.x_axis.x, inv_vp.x_axis.y, inv_vp.x_axis.z, inv_vp.x_axis.w],
+        inv_vp_y: [inv_vp.y_axis.x, inv_vp.y_axis.y, inv_vp.y_axis.z, inv_vp.y_axis.w],
+        inv_vp_z: [inv_vp.z_axis.x, inv_vp.z_axis.y, inv_vp.z_axis.z, inv_vp.z_axis.w],
+        inv_vp_w: [inv_vp.w_axis.x, inv_vp.w_axis.y, inv_vp.w_axis.z, inv_vp.w_axis.w],
+        cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+    }
+    let env = pack_linux_env(ctx.shadow_cfg, sky, true)
+    let _ = AndroidSys.draw_skybox_3d(ctx.handle, sky_u, env)
+}
+
+pub fn AndroidContext.draw_mesh_instanced_3d(
+    mut ctx: AndroidContext,
+    mesh: jonlib.Mesh3D,
+    instances: [jonlib.Instance3D],
+    texture: jonlib.TextureId,
+) needs { AndroidSys } {
+    if !ctx.vk_active || ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush_3d()
+    ctx.v3_scratch.clear()
+    for i in 0..mesh.vertices.len() {
+        let v = mesh.vertices[i]
+        ctx.v3_scratch.push(AndroidVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    let sz = ctx.active_size()
+    let aspect = if sz.1 > 0u32 { sz.0.to_f32() / sz.1.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let rig = ctx.batch3d.light_rig
+    let mat = ctx.batch3d.material
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    let u = AndroidUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_linux_light_pos_kind(l0),
+        l0_dir_range: pack_linux_light_dir_range(l0),
+        l0_color_int: pack_linux_light_color_int(l0),
+        l0_cone: [l0.inner_cos, l0.outer_cos, 0.0f32, 0.0f32],
+        l1_pos_kind: pack_linux_light_pos_kind(l1),
+        l1_dir_range: pack_linux_light_dir_range(l1),
+        l1_color_int: pack_linux_light_color_int(l1),
+        l1_cone: [l1.inner_cos, l1.outer_cos, 0.0f32, 0.0f32],
+        l2_pos_kind: pack_linux_light_pos_kind(l2),
+        l2_dir_range: pack_linux_light_dir_range(l2),
+        l2_color_int: pack_linux_light_color_int(l2),
+        l2_cone: [l2.inner_cos, l2.outer_cos, 0.0f32, 0.0f32],
+        l3_pos_kind: pack_linux_light_pos_kind(l3),
+        l3_dir_range: pack_linux_light_dir_range(l3),
+        l3_color_int: pack_linux_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
+    }
+    let cmds: [AndroidDrawCmd; 1] = [AndroidDrawCmd {
+        first_index: 0u32,
+        index_count: mesh.indices.len().to_u32(),
+        tex_slot: texture.id,
+        tex_gen: texture.gen,
+    }]
+    let _ = AndroidSys.submit_batch_3d_inst(ctx.handle, ctx.v3_scratch, mesh.indices, cmds, instances, u)
+}
+
+priv fn wrap_code(w: jonlib.TextureWrap) -> u32 {
+    match w {
+        .Clamp => 0u32,
+        .Repeat => 1u32,
+    }
+}
+
+@overflow(wrap)
+priv fn fnv1a_bytes(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+pub fn AndroidContext.clear(mut ctx: AndroidContext, c: jonlib.Rgba) needs { AndroidSys } {
+    ctx.batch.clear()
+    ctx.batch3d.clear()
+    ctx.clear_color = c
+    if ctx.handle == 0u64 { return }
+    if ctx.vk_active {
+        let _ = AndroidSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
+    } else {
+        let _ = AndroidSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+    }
+}
+
+pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.v3_scratch.clear()
+    for i in 0..ctx.batch3d.vertices.len() {
+        let v = ctx.batch3d.vertices[i]
+        ctx.v3_scratch.push(AndroidVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch3d.commands.len() {
+        let cmd = ctx.batch3d.commands[i]
+        ctx.cmd_scratch.push(AndroidDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let aspect = if ctx.height > 0u32 { ctx.width.to_f32() / ctx.height.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let rig = ctx.batch3d.light_rig
+    let mat = ctx.batch3d.material
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    let u = AndroidUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_linux_light_pos_kind(l0),
+        l0_dir_range: pack_linux_light_dir_range(l0),
+        l0_color_int: pack_linux_light_color_int(l0),
+        l0_cone: [l0.inner_cos, l0.outer_cos, 0.0f32, 0.0f32],
+        l1_pos_kind: pack_linux_light_pos_kind(l1),
+        l1_dir_range: pack_linux_light_dir_range(l1),
+        l1_color_int: pack_linux_light_color_int(l1),
+        l1_cone: [l1.inner_cos, l1.outer_cos, 0.0f32, 0.0f32],
+        l2_pos_kind: pack_linux_light_pos_kind(l2),
+        l2_dir_range: pack_linux_light_dir_range(l2),
+        l2_color_int: pack_linux_light_color_int(l2),
+        l2_cone: [l2.inner_cos, l2.outer_cos, 0.0f32, 0.0f32],
+        l3_pos_kind: pack_linux_light_pos_kind(l3),
+        l3_dir_range: pack_linux_light_dir_range(l3),
+        l3_color_int: pack_linux_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, 0.0f32, 0.0f32],
+    }
+    let _ = AndroidSys.submit_batch_3d(ctx.handle, ctx.v3_scratch, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    ctx.batch3d.clear_geometry()
+}
+
+pub fn AndroidContext.flush(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
+    ctx.v2_scratch.clear()
+    for i in 0..ctx.batch.vertices.len() {
+        let v = ctx.batch.vertices[i]
+        ctx.v2_scratch.push(AndroidVertex2D {
+            px: v.pos.x, py: v.pos.y,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch.commands.len() {
+        let cmd = ctx.batch.commands[i]
+        ctx.cmd_scratch.push(AndroidDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let _ = AndroidSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch)
+    ctx.batch.clear_geometry()
+}
+
+pub fn AndroidContext.load_texture(mut ctx: AndroidContext, img: image.Image) -> jonlib.TextureId needs { AndroidSys } {
+    if ctx.vk_active {
+        if img.w == 0u32 || img.h == 0u32 { return jonlib.TextureId.NONE }
+        let packed = AndroidSys.tex_create(ctx.handle, img.w, img.h, img.pixels)
+        if packed == 0u64 { return jonlib.TextureId.NONE }
+        jonlib.TextureId {
+            id: (packed & 0xFFFFFFFFu64).to_u32(),
+            gen: (packed >> 32u64).to_u32(),
+            width: img.w,
+            height: img.h,
+        }
+    } else {
+        ctx.textures.insert_clone(img)
+    }
+}
+
+pub fn AndroidContext.update_texture(mut ctx: AndroidContext, id: jonlib.TextureId, img: image.Image) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() || img.w != id.width || img.h != id.height { return false }
+        ctx.flush()
+        AndroidSys.tex_update(ctx.handle, id.id, id.gen, img.pixels) != 0
+    } else {
+        ctx.textures.update(id, img)
+    }
+}
+
+pub fn AndroidContext.update_texture_rec(mut ctx: AndroidContext, id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() || rec.x < 0 || rec.y < 0 || rec.w <= 0 || rec.h <= 0 { return false }
+        ctx.flush()
+        AndroidSys.tex_update_rec(
+            ctx.handle,
+            id.id,
+            id.gen,
+            rec.x.to_u32(),
+            rec.y.to_u32(),
+            rec.w.to_u32(),
+            rec.h.to_u32(),
+            pixels,
+        ) != 0
+    } else {
+        ctx.textures.update_rec(id, rec, pixels)
+    }
+}
+
+pub fn AndroidContext.set_texture_filter(mut ctx: AndroidContext, id: jonlib.TextureId, filter: jonlib.TextureFilter) needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return }
+        ctx.flush()
+        AndroidSys.tex_set_filter(ctx.handle, id.id, id.gen, filter_code(filter))
+    } else {
+        ctx.textures.set_filter(id, filter)
+    }
+}
+
+pub fn AndroidContext.set_texture_wrap(mut ctx: AndroidContext, id: jonlib.TextureId, wrap: jonlib.TextureWrap) needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return }
+        ctx.flush()
+        AndroidSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
+    } else {
+        ctx.textures.set_wrap(id, wrap)
+    }
+}
+
+pub fn AndroidContext.gen_texture_mipmaps(mut ctx: AndroidContext, id: jonlib.TextureId) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return false }
+        ctx.flush()
+        AndroidSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
+    } else {
+        ctx.textures.gen_mipmaps(id)
+    }
+}
+
+pub fn AndroidContext.unload_texture(mut ctx: AndroidContext, id: jonlib.TextureId) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return false }
+        ctx.flush()
+        AndroidSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
+    } else {
+        ctx.textures.remove(id)
+    }
+}
+
+pub fn AndroidContext.is_texture_valid(ctx: AndroidContext, id: jonlib.TextureId) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return false }
+        AndroidSys.tex_valid(ctx.handle, id.id, id.gen) != 0
+    } else {
+        ctx.textures.is_valid(id)
+    }
+}
+
+pub fn AndroidContext.begin_blend_mode(mut ctx: AndroidContext, mode: jonlib.BlendMode) needs { AndroidSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
+    }
+}
+
+pub fn AndroidContext.end_blend_mode(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_blend_mode(ctx.handle, 0u32)
+    }
+}
+
+pub fn AndroidContext.begin_scissor_mode(mut ctx: AndroidContext, x: i32, y: i32, w: i32, h: i32) needs { AndroidSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_scissor(ctx.handle, 1, x, y, w, h)
+    }
+}
+
+pub fn AndroidContext.end_scissor_mode(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_scissor(ctx.handle, 0, 0, 0, 0, 0)
+    }
+}
+
+pub fn AndroidContext.load_render_texture(mut ctx: AndroidContext, rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId needs { AndroidSys } {
+    ctx.load_render_texture_msaa(rt_w, rt_h, 1u32)
+}
+
+pub fn AndroidContext.load_render_texture_msaa(mut ctx: AndroidContext, rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId needs { AndroidSys } {
+    if rt_w == 0u32 || rt_h == 0u32 { return jonlib.RenderTextureId.NONE }
+    if ctx.vk_active {
+        let packed = AndroidSys.rt_create_msaa(ctx.handle, rt_w, rt_h, samples)
+        if packed == 0u64 { return jonlib.RenderTextureId.NONE }
+        let slot = (packed & 0xFFFFFFFFu64).to_u32()
+        let gen = (packed >> 32u64).to_u32()
+        let tpacked = AndroidSys.rt_tex_packed(ctx.handle, slot, gen)
+        let ts = (tpacked & 0xFFFFFFFFu64).to_u32()
+        let tg = (tpacked >> 32u64).to_u32()
+        jonlib.RenderTextureId {
+            id: slot,
+            gen,
+            width: rt_w,
+            height: rt_h,
+            texture: jonlib.TextureId { id: ts, gen: tg, width: rt_w, height: rt_h },
+        }
+    } else {
+        let tex = ctx.textures.insert(image.Image {
+            w: rt_w,
+            h: rt_h,
+            pixels: Vec.filled(rt_w.to_u64() * rt_h.to_u64() * 4u64, 0u8),
+        })
+        ctx.render_targets.insert(rt_w, rt_h, tex)
+    }
+}
+
+pub fn AndroidContext.unload_render_texture(mut ctx: AndroidContext, rt: jonlib.RenderTextureId) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if rt.is_none() { return false }
+        ctx.flush()
+        AndroidSys.rt_destroy(ctx.handle, rt.id, rt.gen) != 0
+    } else {
+        match ctx.render_targets.remove(rt) {
+            .Some(tex) => {
+                let _ = ctx.textures.remove(tex)
+                true
+            }
+            .None => false,
+        }
+    }
+}
+
+pub fn AndroidContext.is_render_texture_valid(ctx: AndroidContext, rt: jonlib.RenderTextureId) -> bool needs { AndroidSys } {
+    if ctx.vk_active {
+        if rt.is_none() { return false }
+        AndroidSys.rt_valid(ctx.handle, rt.id, rt.gen) != 0
+    } else {
+        ctx.render_targets.is_valid(rt)
+    }
+}
+
+pub fn AndroidContext.begin_texture_mode(mut ctx: AndroidContext, rt: jonlib.RenderTextureId) needs { AndroidSys } {
+    if ctx.vk_active {
+        if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
+        ctx.flush()
+        if AndroidSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
+            ctx.target_stack.push(rt)
+        }
+    } else if ctx.render_targets.is_valid(rt) && ctx.target_stack.len() < 4u64 {
+        ctx.flush()
+        ctx.target_stack.push(rt)
+    }
+}
+
+pub fn AndroidContext.end_texture_mode(mut ctx: AndroidContext) needs { AndroidSys } {
+    if ctx.vk_active {
+        if ctx.target_stack.len() > 0u64 {
+            ctx.flush()
+            let _ = AndroidSys.rt_end(ctx.handle)
+            let _ = ctx.target_stack.try_pop()
+        }
+    } else if ctx.target_stack.len() > 0u64 {
+        ctx.flush()
+        let _ = ctx.target_stack.try_pop()
+    }
+}
+
+priv fn str_to_bytes_linux(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+pub fn AndroidContext.active_size(ctx: AndroidContext) -> (u32, u32) {
+    let n = ctx.target_stack.len()
+    if n > 0u64 {
+        let rt = ctx.target_stack[n - 1u64]
+        (rt.width, rt.height)
+    } else {
+        (ctx.width, ctx.height)
+    }
+}
+
+pub fn AndroidContext.load_shader_wgsl(mut ctx: AndroidContext, id: str, source: str) -> jonlib.ShaderId needs { AndroidSys } fails { jonlib.ShaderError } {
+    let sid = ctx.shaders.load_wgsl(id, source)?
+    if ctx.vk_active {
+        let .Some(glsl) = ctx.shaders.glsl450_source(sid) else {
+            let _ = ctx.shaders.remove(sid)
+            fail jonlib.ShaderError.CompileFailed { message: "missing transpiled GLSL 450 source" }
+        }
+        let packed = AndroidSys.shader_create(ctx.handle, str_to_bytes_linux(glsl))
+        if packed == 0u64 {
+            let _ = ctx.shaders.remove(sid)
+            fail jonlib.ShaderError.CompileFailed { message: "Vulkan/shaderc failed to compile transpiled GLSL 450" }
+        }
+        let _ = ctx.shaders.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+    }
+    sid
+}
+
+pub fn AndroidContext.unload_shader(mut ctx: AndroidContext, id: jonlib.ShaderId) -> bool needs { AndroidSys } {
+    if ctx.vk_active && !id.is_none() {
+        ctx.flush()
+        match ctx.shaders.backend_handle(id) {
+            .Some((bslot, bgen)) => {
+                let _ = AndroidSys.shader_destroy(ctx.handle, bslot, bgen)
+            }
+            .None => {}
+        }
+    }
+    ctx.shaders.remove(id)
+}
+
+pub fn AndroidContext.draw_shader_impl(
+    mut ctx: AndroidContext,
+    id: jonlib.ShaderId,
+    dst: Option<jonlib.RectF>,
+    time: f32,
+    seed: f32,
+) needs { AndroidSys } {
+    if !ctx.vk_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let sz = ctx.active_size()
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    match dst {
+        .Some(r) => {
+            let _ = AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h)
+        }
+        .None => {
+            let _ = AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        }
+    }
+}
+
+pub fn AndroidContext.draw_shader_texture_impl(
+    mut ctx: AndroidContext,
+    id: jonlib.ShaderId,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+    seed: f32,
+) needs { AndroidSys } {
+    if !ctx.vk_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let sz = ctx.active_size()
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    let _ = AndroidSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h)
+}
+
+pub fn AndroidContext.draw_postfx_impl(
+    mut ctx: AndroidContext,
+    pass: jonlib.PostFxPass,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+) needs { AndroidSys } {
+    if !ctx.vk_active || ctx.handle == 0u64 { return }
+    let idx = pass.kind.code().to_u64()
+    if idx >= jonlib.POSTFX_KIND_COUNT { return }
+    let sid = ctx.postfx_cache[idx]
+    if sid.is_none() || !ctx.shaders.is_valid(sid) {
+        let src = jonlib.postfx_wgsl_source(pass.kind)
+        sid = try {
+            ctx.load_shader_wgsl("postfx_$idx", src)?
+        } catch {
+            jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        }
+        ctx.postfx_cache[idx] = sid
+    }
+    if sid.is_none() { return }
+    let _ = jonlib.bind_postfx_params(mut ctx.shaders, sid, pass)
+    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
+}
+
+pub fn AndroidContext.snapshot_image(mut ctx: AndroidContext) -> image.Image needs { AndroidSys } {
+    ctx.flush()
+    let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(n, 0u8)
+    if ctx.handle != 0u64 && ctx.vk_active {
+        let _ = AndroidSys.offscreen_readback(ctx.handle, mut pixels)
+    }
+    image.Image { w: ctx.width, h: ctx.height, pixels }
+}
+
+priv fn drain_linux_events(mut ctx: AndroidContext) needs { AndroidSys } {
     ctx.input.begin_frame()
     if ctx.handle == 0u64 { return }
     let n = AndroidSys.poll_events(ctx.handle, mut ctx.event_scratch)
     for i in 0..n.to_u64() {
         let ev = ctx.event_scratch[i]
         if ev.kind == EV_KEY_DOWN {
-            if android_keycode_to_key(ev.code) is .Some(k) {
+            if linux_evdev_to_key(ev.code) is .Some(k) {
                 ctx.input.set_key(k, true)
             }
         } else if ev.kind == EV_KEY_UP {
-            if android_keycode_to_key(ev.code) is .Some(k) {
+            if linux_evdev_to_key(ev.code) is .Some(k) {
                 ctx.input.set_key(k, false)
             }
+        } else if ev.kind == EV_MOUSE_DOWN {
+            ctx.input.set_mouse_button(linux_mouse_button_from_code(ev.code), true)
+        } else if ev.kind == EV_MOUSE_UP {
+            ctx.input.set_mouse_button(linux_mouse_button_from_code(ev.code), false)
+        } else if ev.kind == EV_MOUSE_MOVE {
+            ctx.input.set_mouse_position(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_MOUSE_WHEEL {
+            ctx.input.add_mouse_wheel(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_RESIZE {
+            ctx.width = ev.a.to_u32_sat()
+            ctx.height = ev.b.to_u32_sat()
+        } else if ev.kind == EV_CLOSE {
+            ctx.input.request_close(true)
+        } else if ev.kind == EV_CHAR {
+            ctx.input.push_char(ev.code)
         } else if ev.kind == EV_TOUCH_DOWN || ev.kind == EV_TOUCH_MOVE {
             ctx.input.set_touch_point(ev.code.to_i32(), math.Vec2.new(ev.a, ev.b))
         } else if ev.kind == EV_TOUCH_UP {
             ctx.input.clear_touch_point(ev.code.to_i32())
         } else if ev.kind == EV_TOUCH_CANCEL {
             ctx.input.clear_all_touches()
-        } else if ev.kind == EV_RESIZE {
-            ctx.width = ev.a.to_u32_sat()
-            ctx.height = ev.b.to_u32_sat()
-        } else if ev.kind == EV_CLOSE {
-            ctx.input.request_close(true)
         }
     }
-    let _ = AndroidSys.poll_gamepads(mut ctx.gamepad_scratch)
+    let _ = AndroidSys.poll_gamepads(ctx.handle, mut ctx.gamepad_scratch)
     for gi in 0..jonlib.MAX_GAMEPADS {
         if ctx.gamepad_scratch[gi].connected != 0u32 {
-            ctx.input.set_gamepad_connected(gi.to_u32(), true, "AndroidGamepad")
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, "evdev-js")
             for bi in 0..jonlib.GAMEPAD_BUTTON_COUNT {
                 ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
             }
@@ -101,32 +805,45 @@ priv fn drain_android_events(mut ctx: AndroidContext) needs { AndroidSys } {
 pub service jonlib_android.AppControl {
     fn begin_drawing()
     fn end_drawing()
-    fn backing_scale() -> f32
+    fn window_backend() -> u32
+    fn vulkan_devices() -> u32
+    fn has_swapchain() -> bool
 }
 
-priv fn new_android_state(width: u32, height: u32) -> Shared<Mutex<AndroidContext>> needs { AndroidSys } {
-    Shared.new_mutex(AndroidContext.new(width, height))
+pub service jonlib_android.OffscreenControl {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn present()
+    fn vulkan_is_active() -> bool
 }
 
-priv fn release_android_state(move s: Shared<Mutex<AndroidContext>>) needs { AndroidSys } {
+priv fn new_linux_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<AndroidContext>> needs { AndroidSys } {
+    Shared.new_mutex(AndroidContext.new(title, width, height))
+}
+
+priv fn new_linux_offscreen_state(width: u32, height: u32) -> Shared<Mutex<AndroidContext>> needs { AndroidSys } {
+    Shared.new_mutex(AndroidContext.new_offscreen(width, height))
+}
+
+priv fn release_linux_window_state(move s: Shared<Mutex<AndroidContext>>) needs { AndroidSys } {
     Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
 }
 
-pub layer jonlib_android.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_android.AppControl needs { AndroidSys } {
-    let state: Shared<Mutex<AndroidContext>> = new_android_state(width, height)
-    defer release_android_state(move state)
-
+/// Offscreen Vulkan 1.0 renderer (Lavapipe CPU fallback on headless Linux) implementing `Draw` + `Draw3D`.
+pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_android.OffscreenControl needs { AndroidSys } {
+    let state: Shared<Mutex<AndroidContext>> = new_linux_offscreen_state(width, height)
+    defer release_linux_window_state(move state)
     fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
     fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
     fn clear(c: jonlib.Rgba) {
-        Shared.with_mutex(state) { mut ctx =>
-            ctx.batch.clear()
-            ctx.batch3d.clear()
-            ctx.clear_color = c
-        }
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
     }
-    fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) } }
-    fn end_mode_2d() { Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() } }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() }
+    }
     fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch.push_triangle(v0, v1, v2, texture) }
     }
@@ -137,68 +854,56 @@ pub layer jonlib_android.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3
         Shared.with_mutex(state) { mut ctx => ctx.batch.push_mesh(vertices, indices, texture) }
     }
     fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
         Shared.with_mutex(state) { mut ctx =>
-            if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
-            ctx.v2_scratch.clear()
-            for i in 0..ctx.batch.vertices.len() {
-                let v = ctx.batch.vertices[i]
-                ctx.v2_scratch.push(AndroidVertex2D { px: v.pos.x, py: v.pos.y, u: v.uv.x, v: v.uv.y, rgba: pack_rgba_u32(v.color) })
-            }
-            ctx.cmd_scratch.clear()
-            for i in 0..ctx.batch.commands.len() {
-                let cmd = ctx.batch.commands[i]
-                ctx.cmd_scratch.push(AndroidDrawCmd { first_index: cmd.first_index, index_count: cmd.index_count, tex_slot: cmd.texture.id, tex_gen: cmd.texture.gen })
-            }
-            let _ = AndroidSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch)
-            ctx.batch.clear_geometry()
+            ctx.flush()
+            ctx.batch3d.begin_camera(camera)
         }
     }
-    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId { Shared.with_mutex(state) { mut ctx => ctx.textures.insert(img.clone()) } }
-    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.update(id, img) } }
-    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.update_rec(id, rec, pixels) } }
-    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) { Shared.with_mutex(state) { mut ctx => ctx.textures.set_filter(id, filter) } }
-    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) { Shared.with_mutex(state) { mut ctx => ctx.textures.set_wrap(id, wrap) } }
-    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.gen_mipmaps(id) } }
-    fn unload_texture(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.remove(id) } }
-    fn is_texture_valid(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { ctx => ctx.textures.is_valid(id) } }
-    fn begin_blend_mode(_mode: jonlib.BlendMode) {}
-    fn end_blend_mode() {}
-    fn begin_scissor_mode(_x: i32, _y: i32, _w: i32, _h: i32) {}
-    fn end_scissor_mode() {}
-    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+    fn end_mode_3d() {
         Shared.with_mutex(state) { mut ctx =>
-            let tex = ctx.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            ctx.render_targets.insert(rt_w, rt_h, tex)
+            ctx.flush_3d()
+            ctx.batch3d.end_camera()
         }
     }
-    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, _samples: u32) -> jonlib.RenderTextureId {
+    fn set_light_3d(light: jonlib.DirLight) {
         Shared.with_mutex(state) { mut ctx =>
-            let tex = ctx.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            ctx.render_targets.insert(rt_w, rt_h, tex)
+            ctx.flush_3d()
+            ctx.batch3d.set_light(light)
         }
     }
-    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.render_targets.remove(rt).is_some() } }
-    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool { Shared.with_mutex(state) { ctx => ctx.render_targets.is_valid(rt) } }
-    fn begin_texture_mode(_rt: jonlib.RenderTextureId) {}
-    fn end_texture_mode() {}
-    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } { Shared.with_mutex(state) { mut ctx => ctx.shaders.load_wgsl(id, source)? } }
-    fn unload_shader(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.remove(id) } }
-    fn is_shader_valid(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) } }
-    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) } }
-    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) } }
-    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) } }
-    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) } }
-    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) } }
-    fn draw_shader(_id: jonlib.ShaderId, _time: f32, _seed: f32) {}
-    fn draw_shader_quad(_id: jonlib.ShaderId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
-    fn draw_shader_texture(_id: jonlib.ShaderId, _tex: jonlib.TextureId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
-    fn draw_postfx(_pass: jonlib.PostFxPass, _tex: jonlib.TextureId, _dst: jonlib.RectF, _time: f32) {}
-
-    fn begin_mode_3d(camera: jonlib.Camera3D) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.begin_camera(camera) } }
-    fn end_mode_3d() { Shared.with_mutex(state) { mut ctx => ctx.batch3d.end_camera() } }
-    fn set_light_3d(light: jonlib.DirLight) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light(light) } }
-    fn set_light_rig_3d(rig: jonlib.LightRig) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light_rig(rig) } }
-    fn set_material_3d(mat: jonlib.Material3D) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_material(mat) } }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_light_rig(rig)
+        }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_material(mat)
+        }
+    }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
     }
@@ -208,14 +913,294 @@ pub layer jonlib_android.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3
     fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
     }
-    fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.batch3d.clear_geometry() } }
-    fn begin_shadow_pass_3d(_config: jonlib.ShadowConfig) {}
-    fn end_shadow_pass_3d() {}
-    fn clear_shadow_map_3d() {}
-    fn set_ibl_3d(_sky: jonlib.Skybox3D) {}
-    fn draw_skybox_3d(_sky: jonlib.Skybox3D) {}
-    fn draw_mesh_instanced_3d(_mesh: jonlib.Mesh3D, _instances: [jonlib.Instance3D], _texture: jonlib.TextureId) {}
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
+    }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: jonlib.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        let img = Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+        fnv1a_bytes(img.pixels)
+    }
+    fn present() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush()
+            let _ = AndroidSys.end_frame(ctx.handle)
+        }
+    }
+    fn vulkan_is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.vk_active }
+    }
+}
 
+/// Linux Wayland/X11 + Vulkan window provider mirroring `jonlib_mac.Window` contracts.
+pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_android.AppControl needs { AndroidSys } {
+    let state: Shared<Mutex<AndroidContext>> = new_linux_window_state(title, width, height)
+    defer release_linux_window_state(move state)
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() }
+    }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush()
+            ctx.batch3d.begin_camera(camera)
+        }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.end_camera()
+        }
+    }
+    fn set_light_3d(light: jonlib.DirLight) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_light(light)
+        }
+    }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_light_rig(rig)
+        }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_material(mat)
+        }
+    }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, v3: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
+    }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: jonlib.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
     fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
     fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }
     fn is_key_pressed_repeat(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) } }
@@ -248,20 +1233,35 @@ pub layer jonlib_android.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3
     fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx =>
-            drain_android_events(mut ctx)
+            drain_linux_events(mut ctx)
             let now = AndroidSys.now_ns()
             let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
             ctx.last_ns = now
             ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            ctx.batch.clear()
+            ctx.batch3d.clear()
             let _ = AndroidSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a)
         }
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            ctx.flush()
             let _ = AndroidSys.end_frame(ctx.handle)
         }
     }
-    fn backing_scale() -> f32 {
-        Shared.with_mutex(state) { ctx => if ctx.handle != 0u64 { AndroidSys.scale(ctx.handle) } else { 1.0f32 } }
+    fn window_backend() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { AndroidSys.window_backend(ctx.handle) } else { 0u32 }
+        }
+    }
+    fn vulkan_devices() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { AndroidSys.vulkan_devices(ctx.handle) } else { 0u32 }
+        }
+    }
+    fn has_swapchain() -> bool {
+        Shared.with_mutex(state) { ctx =>
+            ctx.handle != 0u64 && AndroidSys.has_swapchain(ctx.handle) != 0
+        }
     }
 }

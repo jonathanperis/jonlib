@@ -16,7 +16,11 @@ Package {
             c_sources: ["android/jonlib_android.c"]
             include_dirs: ["android"]
             c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
-            libs: ["m"]
+            libs: [
+                "m",
+                "optional=vulkan",
+                "optional=shaderc",
+            ]
         }
     }
 }

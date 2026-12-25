@@ -48,6 +48,11 @@ jobs:
           blood lint pkg/ examples/
           blood test
           LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_linux/
+          LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_android/
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ]; then
+            NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+            "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=aarch64-linux-android28 -std=c23 -Wall -Wextra -Werror -fsyntax-only -I pkg/jonlib_android/android pkg/jonlib_android/android/jonlib_android.c
+          fi
           xvfb-run -a blood test pkg/jonlib_linux/ -k 'M9 Linux X11 Vulkan swapchain'
           WL_RT=$(mktemp -d)
           XDG_RUNTIME_DIR="$WL_RT" weston --backend=headless --socket=jonlib-wl --width=320 --height=240 >"$WL_RT/weston.log" 2>&1 &
@@ -121,9 +126,14 @@ jobs:
 
       - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib
         run: |
-          xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -std=c23 -fobjc-arc -Wall -Wextra -Werror -fsyntax-only -I pkg/jonlib_ios/ios pkg/jonlib_ios/ios/jonlib_ios.m
-          blood build jonlib_ios.root --target ios-arm64 --emit staticlib --emit-header /tmp/jonlib_ios.h -o /tmp/libjonlib_ios.a
-          rm -f /tmp/libjonlib_ios.a /tmp/jonlib_ios.h
+          xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -std=c23 -fobjc-arc -Wall -Wextra -Werror -c pkg/jonlib_ios/ios/jonlib_ios.m -o /tmp/jonlib_ios_dev.o
+          xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -std=c23 -fobjc-arc -Wall -Wextra -Werror -c pkg/jonlib_ios/ios/jonlib_ios.m -o /tmp/jonlib_ios_sim.o
+          blood test --asan pkg/jonlib_ios/
+          blood build jonlib_ios.root --target ios-arm64 --emit staticlib --emit-header /tmp/jonlib_ios_blood.h -o /tmp/libjonlib_ios.a
+          blood build jonlib_ios.root --target ios-sim-arm64 --emit staticlib --emit-header /tmp/jonlib_ios_sim_blood.h -o /tmp/libjonlib_ios_sim.a
+          printf '#import <UIKit/UIKit.h>\n#include "jonlib_ios.h"\n#include "jonlib_ios_sim_blood.h"\nint main(void){uint64_t h=jonlib_ios_offscreen_create(32u,32u);jonlib_ios_destroy(h);return (int)(jonlib_ios_abi_version()+jonlib_ios_touch_slots());}\n' > /tmp/ios_link_smoke.m
+          xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -fobjc-arc -I pkg/jonlib_ios/ios -I /tmp /tmp/ios_link_smoke.m /tmp/jonlib_ios_sim.o /tmp/libjonlib_ios_sim.a -framework Metal -framework UIKit -framework QuartzCore -framework GameController -framework AudioToolbox -framework Foundation -o /tmp/ios_link_smoke
+          rm -f /tmp/jonlib_ios_dev.o /tmp/jonlib_ios_sim.o /tmp/jonlib_ios_blood.h /tmp/libjonlib_ios.a /tmp/jonlib_ios_sim_blood.h /tmp/libjonlib_ios_sim.a /tmp/ios_link_smoke.m /tmp/ios_link_smoke
 
   windows:
     runs-on: windows-2022

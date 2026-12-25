@@ -44,14 +44,19 @@ pkg/
     text.blood     # embedded 8x8 ASCII bitmap font
     textures.blood # generational TextureSlotMap, in-place updates, filter/wrap, NPatch, pkg/noise generators, Fs loader
     shader_bridge.blood # pkg/shader WGSL -> CPU interpreter, MSL 3.x & GLSL 450/HLSL 5.0 uniform packing bridge
+    shader_cpu.blood # bounded WGSL sample_tex(uv) CPU evaluator matching WGSL_ENTRY UV semantics
     shader_transpile.blood # pure-Blood WGSL/MSL -> GLSL 450 & HLSL SM 5.0 transpiler (caps: [])
     postfx.blood     # 7 built-in PostFxKind WGSL presets + CPU evaluators
     camera.blood     # rcamera-style CameraMode (Free/Orbital/FirstPerson/ThirdPerson) with gimbal clamp
     gestures.blood   # pure-Blood multi-touch GestureDetector (Tap/DoubleTap/Hold/Drag/Swipe/Pinch)
     ttf.blood        # pure-Blood TTF parser + strict UTF-8 + multi-page/SDF atlas + FontStack fallback
+    text_layout.blood # OpenType GSUB/GPOS parsers, ligatures, combining marks, bidi reorder, wrap/align/justify
     qoa.blood        # pure-Blood QOA encoder & zero-alloc streaming frame decoder
     ogg_vorbis.blood # pure-Blood Ogg Vorbis I streaming decoder (Floor 1, Residue 0/1/2, FFT IMDCT)
-    audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg decode, MusicStream, live voice controls, zero-alloc master DSP
+    mp3_tables.blood # ISO/IEC 11172-3 & 13818-3 numeric tables for pure-Blood MP3 decoding
+    mp3.blood        # pure-Blood MPEG-1/2/2.5 Layer III decoder with bit reservoir & ID3 skipping
+    spatial_audio.blood # pure-Blood 3D attenuation, equal-power pan, Doppler, and occlusion LPF math
+    audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg/MP3 decode, MusicStream, 3D spatial voices, zero-alloc master DSP
     render3d.blood   # Camera3D, 4-light LightRig, Material3D (pkg/materials), shadows, IBL skybox, instancing, Draw3D
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader
     anim.blood       # glTF 2.0 skeletal animation, TRS sampling, zero-alloc linear-blend skinning
@@ -80,13 +85,13 @@ pkg/
     window_win.blood
     audio_win.blood
     jonlib_win_tests.blood
-  jonlib_ios/      # Foundation: UIKit + CAMetalLayer + ARC touch slots + GCController + AudioQueue (ios-arm64 staticlib)
+  jonlib_ios/      # UIKit + CAMetalLayer + full Metal 2D/3D/PBR/shadows/IBL/MSAA/post-FX + GCController + AudioQueue
     ios/jonlib_ios.{h,m}
     ios_ffi.blood
     root.blood
     window_ios.blood
     jonlib_ios_tests.blood
-  jonlib_android/  # Foundation: ANativeActivity + VK_KHR_android_surface + AAudio + AMotionEvent/AKeyEvent
+  jonlib_android/  # ANativeWindow/AInputEvent/AAudio + full Vulkan 1.0/1.1 + shaderc 2D/3D/PBR/shadows/IBL/MSAA/post-FX
     android/jonlib_android.{h,c}
     android_ffi.blood
     root.blood
@@ -114,5 +119,5 @@ examples/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `69,663` B raw for `jonlib_web` and `705,518` B raw for playable `nebula_drift_web` at `--opt z` with zero imports).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `69,936` B raw for `jonlib_web` and `734,785` B raw for playable `nebula_drift_web` at `--opt z` with zero imports).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).

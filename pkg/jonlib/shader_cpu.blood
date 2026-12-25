@@ -1,0 +1,1198 @@
+namespace jonlib
+
+// Bounded pure-Blood WGSL fragment interpreter supporting `sample_tex(uv: vec2f) -> vec4f`
+// so arbitrary custom textured shaders execute identically on `Headless.Software` and GPUs.
+
+priv const TSW_MAX_STEPS: u64 = 65536u64
+priv const TSW_MAX_LOOP: u64 = 256u64
+priv const TSW_MAX_DEPTH: u64 = 64u64
+priv const TSW_NONE: u32 = 0xFFFFFFFFu32
+
+priv const TSW_E_LIT: u8 = 0u8
+priv const TSW_E_IDENT: u8 = 1u8
+priv const TSW_E_MEMBER: u8 = 2u8
+priv const TSW_E_UNARY: u8 = 3u8
+priv const TSW_E_BIN: u8 = 4u8
+priv const TSW_E_CALL: u8 = 5u8
+
+priv const TSW_S_LET: u8 = 0u8
+priv const TSW_S_ASSIGN: u8 = 1u8
+priv const TSW_S_IF: u8 = 2u8
+priv const TSW_S_LOOP: u8 = 3u8
+priv const TSW_S_BREAK: u8 = 4u8
+priv const TSW_S_CONT: u8 = 5u8
+priv const TSW_S_RET: u8 = 6u8
+priv const TSW_S_EXPR: u8 = 7u8
+priv const TSW_S_BLOCK: u8 = 8u8
+
+priv const TSW_FLOW_NEXT: u8 = 0u8
+priv const TSW_FLOW_BREAK: u8 = 1u8
+priv const TSW_FLOW_CONT: u8 = 2u8
+priv const TSW_FLOW_RET: u8 = 3u8
+
+@derive(Copy)
+priv struct TswExpr {
+    op: u8
+    a: u32
+    b: u32
+    c: u32
+    n: u32
+}
+
+@derive(Copy)
+priv struct TswStmt {
+    op: u8
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+    n: u32
+}
+
+priv struct TswFunc {
+    name: str
+    params: Vec<str>
+    body: u32
+}
+
+priv struct TswConst {
+    name: str
+    expr: u32
+}
+
+/// Parsed textured WGSL fragment program (`sample_tex` + `shade(uv, px) -> vec4f`).
+pub struct TexShaderProg {
+    exprs: Vec<TswExpr>
+    lits: Vec<shader.V>
+    args: Vec<u32>
+    stmts: Vec<TswStmt>
+    list: Vec<u32>
+    names: Vec<str>
+    funcs: Vec<TswFunc>
+    consts: Vec<TswConst>
+    entry_idx: u32
+}
+
+priv struct TswParser {
+    src: str
+    toks: Vec<shader.Tok>
+    pos: u64
+    exprs: Vec<TswExpr>
+    lits: Vec<shader.V>
+    args: Vec<u32>
+    stmts: Vec<TswStmt>
+    list: Vec<u32>
+    names: Vec<str>
+    funcs: Vec<TswFunc>
+    consts: Vec<TswConst>
+}
+
+priv fn TswParser.intern_name(mut p: TswParser, move s: str) -> u32 {
+    let idx = p.names.len().to_u32()
+    p.names.push(move s)
+    idx
+}
+
+priv fn TswParser.add_lit_expr(mut p: TswParser, v: shader.V) -> u32 {
+    let li = p.lits.len().to_u32()
+    p.lits.push(v)
+    p.add_expr(TswExpr { op: TSW_E_LIT, a: li, b: 0u32, c: 0u32, n: 0u32 })
+}
+
+priv fn TswParser.add_expr(mut p: TswParser, e: TswExpr) -> u32 {
+    let idx = p.exprs.len().to_u32()
+    p.exprs.push(e)
+    idx
+}
+
+priv fn TswParser.add_stmt(mut p: TswParser, s: TswStmt) -> u32 {
+    let idx = p.stmts.len().to_u32()
+    p.stmts.push(s)
+    idx
+}
+
+priv fn TswParser.cur(p: TswParser) -> shader.Tok {
+    if p.pos < p.toks.len() {
+        p.toks[p.pos]
+    } else {
+        shader.Tok { kind: shader.T_EOF, a: 0u64, b: 0u64, line: 0u64, fv: 0.0, iv: 0u64, ik: 0u8 }
+    }
+}
+
+priv fn TswParser.tok_text(p: TswParser, t: shader.Tok) -> str {
+    if t.a <= t.b && t.b <= p.src.len() {
+        p.src[t.a..t.b].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn TswParser.is_punct(p: TswParser, s: str) -> bool {
+    let t = p.cur()
+    t.kind == shader.T_PUNCT && p.tok_text(t) == s
+}
+
+priv fn TswParser.is_kw(p: TswParser, s: str) -> bool {
+    let t = p.cur()
+    t.kind == shader.T_IDENT && p.tok_text(t) == s
+}
+
+priv fn TswParser.eat_punct(mut p: TswParser, s: str) -> bool {
+    if p.is_punct(s) {
+        p.pos += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+priv fn TswParser.expect_punct(mut p: TswParser, s: str) fails { ShaderError } {
+    if !p.eat_punct(s) {
+        fail ShaderError.CompileFailed { message: "expected '${s}' in textured WGSL shader" }
+    }
+}
+
+priv fn TswParser.expect_ident(mut p: TswParser) -> str fails { ShaderError } {
+    let t = p.cur()
+    if t.kind != shader.T_IDENT {
+        fail ShaderError.CompileFailed { message: "expected identifier in textured WGSL shader" }
+    }
+    p.pos += 1u64
+    p.tok_text(t)
+}
+
+priv fn TswParser.skip_type(mut p: TswParser) {
+    if p.cur().kind == shader.T_IDENT {
+        p.pos += 1u64
+        if p.eat_punct("<") {
+            let depth: u32 = 1u32
+            while depth > 0u32 && p.cur().kind != shader.T_EOF {
+                if p.eat_punct("<") { depth += 1u32 }
+                else if p.eat_punct(">") { depth -= 1u32 }
+                else { p.pos += 1u64 }
+            }
+        }
+    }
+}
+
+priv fn TswParser.skip_attrs(mut p: TswParser) {
+    while p.eat_punct("@") {
+        if p.cur().kind == shader.T_IDENT { p.pos += 1u64 }
+        if p.eat_punct("(") {
+            let depth: u32 = 1u32
+            while depth > 0u32 && p.cur().kind != shader.T_EOF {
+                if p.eat_punct("(") { depth += 1u32 }
+                else if p.eat_punct(")") { depth -= 1u32 }
+                else { p.pos += 1u64 }
+            }
+        }
+    }
+}
+
+priv fn TswParser.parse_primary(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    if depth > 48u32 { fail ShaderError.CompileFailed { message: "expression nesting too deep" } }
+    let t = p.cur()
+    if t.kind == shader.T_FLOAT {
+        p.pos += 1u64
+        return p.add_lit_expr(shader.vf1(t.fv.to_f32()))
+    }
+    if t.kind == shader.T_INT {
+        p.pos += 1u64
+        let v = if t.ik == shader.K_U {
+            shader.vint(shader.K_U, 1u8, t.iv.to_u32(), 0u32, 0u32, 0u32)
+        } else if t.ik == shader.K_I {
+            shader.vint(shader.K_I, 1u8, t.iv.to_u32(), 0u32, 0u32, 0u32)
+        } else {
+            shader.vabs_i(t.iv.to_i64())
+        }
+        return p.add_lit_expr(v)
+    }
+    if t.kind == shader.T_IDENT {
+        let name = p.tok_text(t)
+        p.pos += 1u64
+        if name == "true" {
+            return p.add_lit_expr(shader.vb1(true))
+        }
+        if name == "false" {
+            return p.add_lit_expr(shader.vb1(false))
+        }
+        // Handle generic vector constructors like `vec3<f32>(...)`.
+        let call_name = name.clone()
+        if (name == "vec2" || name == "vec3" || name == "vec4") && p.eat_punct("<") {
+            let elem = if p.cur().kind == shader.T_IDENT { p.tok_text(p.cur()) } else { "f32" }
+            if p.cur().kind == shader.T_IDENT { p.pos += 1u64 }
+            p.expect_punct(">")?
+            let suffix = if elem == "u32" { "u" } else if elem == "i32" { "i" } else { "f" }
+            call_name = "${name}${suffix}"
+        }
+        if p.eat_punct("(") {
+            let tmp_args: Vec<u32> = []
+            if !p.is_punct(")") {
+                loop {
+                    let arg_e = p.parse_expr(depth + 1u32)?
+                    tmp_args.push(arg_e)
+                    if !p.eat_punct(",") { break }
+                    if p.is_punct(")") { break }
+                }
+            }
+            p.expect_punct(")")?
+            let base = p.args.len().to_u32()
+            for ai in 0..tmp_args.len() { p.args.push(tmp_args[ai]) }
+            let ni = p.intern_name(move call_name)
+            return p.add_expr(TswExpr { op: TSW_E_CALL, a: ni, b: base, c: 0u32, n: tmp_args.len().to_u32() })
+        }
+        let ni = p.intern_name(move name)
+        return p.add_expr(TswExpr { op: TSW_E_IDENT, a: ni, b: 0u32, c: 0u32, n: 0u32 })
+    }
+    if p.eat_punct("(") {
+        let e = p.parse_expr(depth + 1u32)?
+        p.expect_punct(")")?
+        return e
+    }
+    fail ShaderError.CompileFailed { message: "unexpected token in textured WGSL expression" }
+}
+
+priv fn TswParser.parse_postfix(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    let e = p.parse_primary(depth)?
+    while p.eat_punct(".") {
+        let field = p.expect_ident()?
+        let ni = p.intern_name(move field)
+        e = p.add_expr(TswExpr { op: TSW_E_MEMBER, a: e, b: ni, c: 0u32, n: 0u32 })
+    }
+    e
+}
+
+priv fn TswParser.parse_unary(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    if depth > 48u32 { fail ShaderError.CompileFailed { message: "expression nesting too deep" } }
+    if p.eat_punct("-") {
+        let e = p.parse_unary(depth + 1u32)?
+        let ni = p.intern_name("-")
+        return p.add_expr(TswExpr { op: TSW_E_UNARY, a: ni, b: e, c: 0u32, n: 0u32 })
+    }
+    if p.eat_punct("!") {
+        let e = p.parse_unary(depth + 1u32)?
+        let ni = p.intern_name("!")
+        return p.add_expr(TswExpr { op: TSW_E_UNARY, a: ni, b: e, c: 0u32, n: 0u32 })
+    }
+    if p.eat_punct("~") {
+        let e = p.parse_unary(depth + 1u32)?
+        let ni = p.intern_name("~")
+        return p.add_expr(TswExpr { op: TSW_E_UNARY, a: ni, b: e, c: 0u32, n: 0u32 })
+    }
+    p.parse_postfix(depth)?
+}
+
+priv fn tsw_prec(op: str) -> u32 {
+    if op == "||" { return 1u32 }
+    if op == "&&" { return 2u32 }
+    if op == "|" { return 3u32 }
+    if op == "^" { return 4u32 }
+    if op == "&" { return 5u32 }
+    if op == "==" || op == "!=" { return 6u32 }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" { return 7u32 }
+    if op == "<<" || op == ">>" { return 8u32 }
+    if op == "+" || op == "-" { return 9u32 }
+    if op == "*" || op == "/" || op == "%" { return 10u32 }
+    0u32
+}
+
+priv fn TswParser.parse_bin(mut p: TswParser, min_prec: u32, depth: u32) -> u32 fails { ShaderError } {
+    if depth > 48u32 { fail ShaderError.CompileFailed { message: "expression nesting too deep" } }
+    let lhs = p.parse_unary(depth + 1u32)?
+    loop {
+        let t = p.cur()
+        if t.kind != shader.T_PUNCT { break }
+        let op = p.tok_text(t)
+        let prec = tsw_prec(op)
+        if prec == 0u32 || prec < min_prec { break }
+        p.pos += 1u64
+        let rhs = p.parse_bin(prec + 1u32, depth + 1u32)?
+        let oi = p.intern_name(move op)
+        lhs = p.add_expr(TswExpr { op: TSW_E_BIN, a: oi, b: lhs, c: rhs, n: 0u32 })
+    }
+    lhs
+}
+
+priv fn TswParser.parse_expr(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    p.parse_bin(1u32, depth)?
+}
+
+priv fn TswParser.parse_assign_or_expr_stmt(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    let t = p.cur()
+    if t.kind == shader.T_IDENT {
+        let name = p.tok_text(t)
+        let next_pos = p.pos + 1u64
+        if next_pos < p.toks.len() {
+            let nt = p.toks[next_pos]
+            if nt.kind == shader.T_PUNCT {
+                let ntxt = p.tok_text(nt)
+                if ntxt == "=" || ntxt == "+=" || ntxt == "-=" || ntxt == "*=" || ntxt == "/=" || ntxt == "%=" {
+                    p.pos += 2u64
+                    let rhs = p.parse_expr(depth + 1u32)?
+                    let ni = p.intern_name(move name)
+                    let oi = p.intern_name(move ntxt)
+                    return p.add_stmt(TswStmt { op: TSW_S_ASSIGN, a: ni, b: oi, c: TSW_NONE, d: rhs, n: 0u32 })
+                }
+                if ntxt == "++" || ntxt == "--" {
+                    p.pos += 2u64
+                    let one = p.add_lit_expr(shader.vabs_i(1i64))
+                    let ni = p.intern_name(move name)
+                    let oi = p.intern_name(if ntxt == "++" { "+=" } else { "-=" })
+                    return p.add_stmt(TswStmt { op: TSW_S_ASSIGN, a: ni, b: oi, c: TSW_NONE, d: one, n: 0u32 })
+                }
+                if ntxt == "." && next_pos + 2u64 < p.toks.len() {
+                    let ft = p.toks[next_pos + 1u64]
+                    let eq_t = p.toks[next_pos + 2u64]
+                    if ft.kind == shader.T_IDENT && eq_t.kind == shader.T_PUNCT {
+                        let etxt = p.tok_text(eq_t)
+                        if etxt == "=" || etxt == "+=" || etxt == "-=" || etxt == "*=" || etxt == "/=" || etxt == "%=" {
+                            let swz = p.tok_text(ft)
+                            p.pos += 4u64
+                            let rhs = p.parse_expr(depth + 1u32)?
+                            let ni = p.intern_name(move name)
+                            let oi = p.intern_name(move etxt)
+                            let si = p.intern_name(move swz)
+                            return p.add_stmt(TswStmt { op: TSW_S_ASSIGN, a: ni, b: oi, c: si, d: rhs, n: 0u32 })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let e = p.parse_expr(depth + 1u32)?
+    p.add_stmt(TswStmt { op: TSW_S_EXPR, a: e, b: 0u32, c: 0u32, d: 0u32, n: 0u32 })
+}
+
+priv fn TswParser.parse_stmt(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    if depth > 48u32 { fail ShaderError.CompileFailed { message: "statement nesting too deep" } }
+    if p.is_punct("{") {
+        return p.parse_block(depth + 1u32)?
+    }
+    if p.is_kw("let") || p.is_kw("var") || p.is_kw("const") {
+        p.pos += 1u64
+        let name = p.expect_ident()?
+        if p.eat_punct(":") { p.skip_type() }
+        let init_e = if p.eat_punct("=") {
+            p.parse_expr(depth + 1u32)?
+        } else {
+            p.add_lit_expr(shader.vzero())
+        }
+        let _ = p.eat_punct(";")
+        let ni = p.intern_name(move name)
+        return p.add_stmt(TswStmt { op: TSW_S_LET, a: ni, b: init_e, c: 0u32, d: 0u32, n: 0u32 })
+    }
+    if p.is_kw("return") {
+        p.pos += 1u64
+        let e = if !p.is_punct(";") && !p.is_punct("}") {
+            p.parse_expr(depth + 1u32)?
+        } else {
+            TSW_NONE
+        }
+        let _ = p.eat_punct(";")
+        return p.add_stmt(TswStmt { op: TSW_S_RET, a: e, b: 0u32, c: 0u32, d: 0u32, n: 0u32 })
+    }
+    if p.is_kw("break") {
+        p.pos += 1u64
+        let _ = p.eat_punct(";")
+        return p.add_stmt(TswStmt { op: TSW_S_BREAK, a: 0u32, b: 0u32, c: 0u32, d: 0u32, n: 0u32 })
+    }
+    if p.is_kw("continue") {
+        p.pos += 1u64
+        let _ = p.eat_punct(";")
+        return p.add_stmt(TswStmt { op: TSW_S_CONT, a: 0u32, b: 0u32, c: 0u32, d: 0u32, n: 0u32 })
+    }
+    if p.is_kw("if") {
+        p.pos += 1u64
+        let has_p = p.eat_punct("(")
+        let cond = p.parse_expr(depth + 1u32)?
+        if has_p { p.expect_punct(")")? }
+        let then_b = p.parse_block(depth + 1u32)?
+        let else_b = if p.is_kw("else") {
+            p.pos += 1u64
+            if p.is_kw("if") { p.parse_stmt(depth + 1u32)? } else { p.parse_block(depth + 1u32)? }
+        } else {
+            TSW_NONE
+        }
+        return p.add_stmt(TswStmt { op: TSW_S_IF, a: cond, b: then_b, c: else_b, d: 0u32, n: 0u32 })
+    }
+    if p.is_kw("while") {
+        p.pos += 1u64
+        let has_p = p.eat_punct("(")
+        let cond = p.parse_expr(depth + 1u32)?
+        if has_p { p.expect_punct(")")? }
+        let body = p.parse_block(depth + 1u32)?
+        return p.add_stmt(TswStmt { op: TSW_S_LOOP, a: cond, b: body, c: TSW_NONE, d: TSW_NONE, n: 0u32 })
+    }
+    if p.is_kw("loop") {
+        p.pos += 1u64
+        let body = p.parse_block(depth + 1u32)?
+        return p.add_stmt(TswStmt { op: TSW_S_LOOP, a: TSW_NONE, b: body, c: TSW_NONE, d: TSW_NONE, n: 0u32 })
+    }
+    if p.is_kw("for") {
+        p.pos += 1u64
+        p.expect_punct("(")?
+        let init_s = if !p.is_punct(";") {
+            p.parse_stmt(depth + 1u32)?
+        } else {
+            p.pos += 1u64
+            TSW_NONE
+        }
+        let cond_e = if !p.is_punct(";") {
+            p.parse_expr(depth + 1u32)?
+        } else {
+            TSW_NONE
+        }
+        p.expect_punct(";")?
+        let upd_s = if !p.is_punct(")") {
+            p.parse_assign_or_expr_stmt(depth + 1u32)?
+        } else {
+            TSW_NONE
+        }
+        p.expect_punct(")")?
+        let body = p.parse_block(depth + 1u32)?
+        return p.add_stmt(TswStmt { op: TSW_S_LOOP, a: cond_e, b: body, c: upd_s, d: init_s, n: 0u32 })
+    }
+    let st = p.parse_assign_or_expr_stmt(depth)?
+    let _ = p.eat_punct(";")
+    st
+}
+
+priv fn TswParser.parse_block(mut p: TswParser, depth: u32) -> u32 fails { ShaderError } {
+    p.expect_punct("{")?
+    let items: Vec<u32> = []
+    while !p.is_punct("}") && p.cur().kind != shader.T_EOF {
+        if p.eat_punct(";") { continue }
+        let st = p.parse_stmt(depth + 1u32)?
+        items.push(st)
+    }
+    p.expect_punct("}")?
+    let base = p.list.len().to_u32()
+    for i in 0..items.len() { p.list.push(items[i]) }
+    p.add_stmt(TswStmt { op: TSW_S_BLOCK, a: base, b: 0u32, c: 0u32, d: 0u32, n: items.len().to_u32() })
+}
+
+/// Parses a user WGSL source string containing `sample_tex(uv)` for deterministic CPU evaluation.
+pub fn parse_textured_wgsl(source: str) -> TexShaderProg fails { ShaderError } {
+    let toks = try { shader.lex(source)? } catch {
+        e => fail ShaderError.CompileFailed { message: e.text() }
+    }
+    let p = TswParser {
+        src: source.clone(),
+        toks,
+        pos: 0u64,
+        exprs: [],
+        lits: [],
+        args: [],
+        stmts: [],
+        list: [],
+        names: [],
+        funcs: [],
+        consts: [],
+    }
+    while p.cur().kind != shader.T_EOF {
+        p.skip_attrs()
+        if p.is_kw("struct") {
+            p.pos += 1u64
+            let _ = p.expect_ident()?
+            p.expect_punct("{")?
+            let depth: u32 = 1u32
+            while depth > 0u32 && p.cur().kind != shader.T_EOF {
+                if p.eat_punct("{") { depth += 1u32 }
+                else if p.eat_punct("}") { depth -= 1u32 }
+                else { p.pos += 1u64 }
+            }
+            let _ = p.eat_punct(";")
+        } else if p.is_kw("const") {
+            p.pos += 1u64
+            let name = p.expect_ident()?
+            if p.eat_punct(":") { p.skip_type() }
+            p.expect_punct("=")?
+            let expr = p.parse_expr(0u32)?
+            let _ = p.eat_punct(";")
+            p.consts.push(TswConst { name, expr })
+        } else if p.is_kw("fn") {
+            p.pos += 1u64
+            let name = p.expect_ident()?
+            p.expect_punct("(")?
+            let params: Vec<str> = []
+            if !p.is_punct(")") {
+                loop {
+                    p.skip_attrs()
+                    let pn = p.expect_ident()?
+                    p.expect_punct(":")?
+                    p.skip_type()
+                    params.push(move pn)
+                    if !p.eat_punct(",") { break }
+                    if p.is_punct(")") { break }
+                }
+            }
+            p.expect_punct(")")?
+            if p.eat_punct("->") {
+                p.skip_attrs()
+                p.skip_type()
+            }
+            let body = p.parse_block(0u32)?
+            p.funcs.push(TswFunc { name, params, body })
+        } else if p.eat_punct(";") {
+            continue
+        } else {
+            p.pos += 1u64
+        }
+    }
+    let entry_idx: u32 = TSW_NONE
+    for i in 0..p.funcs.len() {
+        if p.funcs[i].name == "shade" {
+            entry_idx = i.to_u32()
+            break
+        }
+    }
+    if entry_idx == TSW_NONE {
+        fail ShaderError.CompileFailed { message: "textured WGSL shader missing fn shade(uv, px)" }
+    }
+    TexShaderProg {
+        exprs: p.exprs,
+        lits: p.lits,
+        args: p.args,
+        stmts: p.stmts,
+        list: p.list,
+        names: p.names,
+        funcs: p.funcs,
+        consts: p.consts,
+        entry_idx,
+    }
+}
+
+priv struct TswLocal {
+    name: str
+    val: shader.V
+}
+
+priv struct TswVm {
+    steps: u64
+    loop_iters: u64
+    depth: u64
+    ret_val: shader.V
+    locals: Vec<TswLocal>
+    const_vals: Vec<shader.V>
+}
+
+priv fn TswVm.enter(mut vm: TswVm) -> bool {
+    if vm.steps >= TSW_MAX_STEPS || vm.depth >= TSW_MAX_DEPTH { return false }
+    vm.steps += 1u64
+    vm.depth += 1u64
+    true
+}
+
+priv fn TswVm.find_local(vm: TswVm, base: u64, name: str) -> Option<u64> {
+    let i = vm.locals.len()
+    while i > base {
+        i -= 1u64
+        if vm.locals[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn tsw_lane_idx(ch: u8) -> Option<u8> {
+    if ch == 'x' || ch == 'r' { return .Some(0u8) }
+    if ch == 'y' || ch == 'g' { return .Some(1u8) }
+    if ch == 'z' || ch == 'b' { return .Some(2u8) }
+    if ch == 'w' || ch == 'a' { return .Some(3u8) }
+    .None
+}
+
+priv fn tsw_swizzle(v: shader.V, field: str) -> shader.V {
+    let n = field.len()
+    if n == 0u64 || n > 4u64 { return v }
+    if n == 1u64 {
+        let .Some(li) = tsw_lane_idx(field.byte(0u64)) else { return v }
+        return if v.k == shader.K_F || v.k == shader.K_AF || v.k == shader.K_A {
+            shader.vf1(v.as_f(li))
+        } else {
+            shader.vint(v.k, 1u8, v.u(li), 0u32, 0u32, 0u32)
+        }
+    }
+    let out = shader.vf(n.to_u8(), 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..n {
+        let .Some(li) = tsw_lane_idx(field.byte(i)) else { return v }
+        out.set_f(i.to_u8(), v.as_f(li))
+    }
+    out
+}
+
+priv fn tsw_abs_f(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
+priv fn tsw_clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if lo <= hi { std.f32.clamp(x, lo, hi) } else { x }
+}
+
+priv fn tsw_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let span = e1 - e0
+    if tsw_abs_f(span) < 1e-8f32 {
+        return if x < e0 { 0.0f32 } else { 1.0f32 }
+    }
+    let t = tsw_clamp_f((x - e0) / span, 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn tsw_truthy(v: shader.V, i: u8) -> bool {
+    if v.k == shader.K_B || v.k == shader.K_I || v.k == shader.K_U {
+        v.u(i) != 0u32
+    } else if v.k == shader.K_A {
+        v.ai != 0i64
+    } else if v.k == shader.K_AF {
+        v.af != 0.0
+    } else {
+        v.f(i) != 0.0f32
+    }
+}
+
+priv fn tsw_safe_div(a: f32, b: f32) -> f32 {
+    if b == 0.0f32 { 0.0f32 } else { a / b }
+}
+
+priv fn tsw_eval_vec_ctor(lanes: u8, args: [shader.V]) -> shader.V {
+    let out = shader.vf(lanes, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    if args.len() == 0u64 { return out }
+    if args.len() == 1u64 && args[0u64].n == 1u8 {
+        let s = args[0u64].as_f(0u8)
+        for i in 0..lanes { out.set_f(i, s) }
+        return out
+    }
+    let dst_i: u8 = 0u8
+    for ai in 0..args.len() {
+        let a = args[ai]
+        for li in 0..a.n {
+            if dst_i < lanes {
+                out.set_f(dst_i, a.as_f(li))
+                dst_i += 1u8
+            }
+        }
+    }
+    out
+}
+
+priv fn tsw_eval_builtin(
+    name: str,
+    args: [shader.V],
+    textures: TextureSlotMap,
+    tex: TextureId,
+) -> shader.V {
+    if name == "sample_tex" {
+        let uv = if args.len() > 0u64 { args[0u64] } else { shader.vf(2u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+        let u = tsw_clamp_f(uv.as_f(0u8), 0.0f32, 1.0f32)
+        let v = tsw_clamp_f(uv.as_f(1u8), 0.0f32, 1.0f32)
+        let c = textures.sample_tex_clamped(tex, u, v)
+        return shader.vf(4u8, c.r.to_f32() / 255.0f32, c.g.to_f32() / 255.0f32, c.b.to_f32() / 255.0f32, c.a.to_f32() / 255.0f32)
+    }
+    if name == "vec2f" { return tsw_eval_vec_ctor(2u8, args) }
+    if name == "vec3f" { return tsw_eval_vec_ctor(3u8, args) }
+    if name == "vec4f" { return tsw_eval_vec_ctor(4u8, args) }
+    if name == "vec2i" || name == "vec2u" {
+        let v = tsw_eval_vec_ctor(2u8, args)
+        let k = if name == "vec2u" { shader.K_U } else { shader.K_I }
+        return v.to_kind(k)
+    }
+    if name == "vec3i" || name == "vec3u" {
+        let v = tsw_eval_vec_ctor(3u8, args)
+        let k = if name == "vec3u" { shader.K_U } else { shader.K_I }
+        return v.to_kind(k)
+    }
+    if name == "vec4i" || name == "vec4u" {
+        let v = tsw_eval_vec_ctor(4u8, args)
+        let k = if name == "vec4u" { shader.K_U } else { shader.K_I }
+        return v.to_kind(k)
+    }
+    if name == "f32" { return shader.vf1(if args.len() > 0u64 { args[0u64].as_f(0u8) } else { 0.0f32 }) }
+    if name == "i32" { return (if args.len() > 0u64 { args[0u64] } else { shader.vzero() }).to_kind(shader.K_I) }
+    if name == "u32" { return (if args.len() > 0u64 { args[0u64] } else { shader.vzero() }).to_kind(shader.K_U) }
+    if name == "bool" { return (if args.len() > 0u64 { args[0u64] } else { shader.vzero() }).to_kind(shader.K_B) }
+    if name == "select" && args.len() >= 3u64 {
+        let f_v = args[0u64]
+        let t_v = args[1u64]
+        let c_v = args[2u64]
+        let n = std.num.max(std.num.max(f_v.n, t_v.n), c_v.n)
+        let out = shader.vf(n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for i in 0..n {
+            out.set_f(i, if tsw_truthy(c_v, i) { t_v.as_f(i) } else { f_v.as_f(i) })
+        }
+        return out
+    }
+    if name == "dot" && args.len() >= 2u64 {
+        let a = args[0u64]
+        let b = args[1u64]
+        let n = std.num.max(a.n, b.n)
+        let acc = 0.0f32
+        for i in 0..n { acc = acc + a.as_f(i) * b.as_f(i) }
+        return shader.vf1(acc)
+    }
+    if name == "length" && args.len() >= 1u64 {
+        let a = args[0u64]
+        let acc = 0.0f32
+        for i in 0..a.n { let x = a.as_f(i); acc = acc + x * x }
+        return shader.vf1(std.f32.sqrt(acc))
+    }
+    if name == "distance" && args.len() >= 2u64 {
+        let a = args[0u64]
+        let b = args[1u64]
+        let n = std.num.max(a.n, b.n)
+        let acc = 0.0f32
+        for i in 0..n { let d = a.as_f(i) - b.as_f(i); acc = acc + d * d }
+        return shader.vf1(std.f32.sqrt(acc))
+    }
+    if name == "normalize" && args.len() >= 1u64 {
+        let a = args[0u64]
+        let acc = 0.0f32
+        for i in 0..a.n { let x = a.as_f(i); acc = acc + x * x }
+        let len = std.f32.sqrt(acc)
+        let out = shader.vf(a.n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        if len > 1e-12f32 {
+            for i in 0..a.n { out.set_f(i, a.as_f(i) / len) }
+        }
+        return out
+    }
+    if name == "cross" && args.len() >= 2u64 {
+        let a = args[0u64]
+        let b = args[1u64]
+        return shader.vf(
+            3u8,
+            a.as_f(1u8) * b.as_f(2u8) - a.as_f(2u8) * b.as_f(1u8),
+            a.as_f(2u8) * b.as_f(0u8) - a.as_f(0u8) * b.as_f(2u8),
+            a.as_f(0u8) * b.as_f(1u8) - a.as_f(1u8) * b.as_f(0u8),
+            0.0f32,
+        )
+    }
+    if name == "reflect" && args.len() >= 2u64 {
+        let iv = args[0u64]
+        let nv = args[1u64]
+        let n = std.num.max(iv.n, nv.n)
+        let d = 0.0f32
+        for i in 0..n { d = d + iv.as_f(i) * nv.as_f(i) }
+        let out = shader.vf(n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for i in 0..n { out.set_f(i, iv.as_f(i) - 2.0f32 * d * nv.as_f(i)) }
+        return out
+    }
+    if name == "all" && args.len() >= 1u64 {
+        let a = args[0u64]
+        for i in 0..a.n { if !tsw_truthy(a, i) { return shader.vb1(false) } }
+        return shader.vb1(true)
+    }
+    if name == "any" && args.len() >= 1u64 {
+        let a = args[0u64]
+        for i in 0..a.n { if tsw_truthy(a, i) { return shader.vb1(true) } }
+        return shader.vb1(false)
+    }
+    if args.len() == 0u64 { return shader.vzero() }
+    let a = args[0u64]
+    let n = a.n
+    if args.len() >= 2u64 { n = std.num.max(n, args[1u64].n) }
+    if args.len() >= 3u64 { n = std.num.max(n, args[2u64].n) }
+    let out = shader.vf(n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..n {
+        let x = a.as_f(i)
+        let y = if args.len() >= 2u64 { args[1u64].as_f(i) } else { 0.0f32 }
+        let z = if args.len() >= 3u64 { args[2u64].as_f(i) } else { 0.0f32 }
+        let r: f32 = if name == "abs" { tsw_abs_f(x) }
+            else if name == "saturate" { tsw_clamp_f(x, 0.0f32, 1.0f32) }
+            else if name == "floor" { std.f32.floor(x) }
+            else if name == "ceil" { std.f32.ceil(x) }
+            else if name == "fract" { std.f32.fract(x) }
+            else if name == "round" { std.f32.round(x) }
+            else if name == "trunc" { std.f32.trunc(x) }
+            else if name == "sqrt" { if x >= 0.0f32 { std.f32.sqrt(x) } else { 0.0f32 } }
+            else if name == "inverseSqrt" || name == "inversesqrt" {
+                if x > 1e-12f32 { 1.0f32 / std.f32.sqrt(x) } else { 0.0f32 }
+            }
+            else if name == "exp" { std.f32.exp(tsw_clamp_f(x, -80.0f32, 80.0f32)) }
+            else if name == "exp2" { std.f32.exp2(tsw_clamp_f(x, -80.0f32, 80.0f32)) }
+            else if name == "log" { if x > 1e-12f32 { std.f32.ln(x) } else { -27.0f32 } }
+            else if name == "log2" { if x > 1e-12f32 { std.f32.log2(x) } else { -40.0f32 } }
+            else if name == "sin" { std.f32.sin(x) }
+            else if name == "cos" { std.f32.cos(x) }
+            else if name == "tan" { tsw_safe_div(std.f32.sin(x), std.f32.cos(x)) }
+            else if name == "asin" { std.f32.asin(tsw_clamp_f(x, -1.0f32, 1.0f32)) }
+            else if name == "acos" { std.f32.acos(tsw_clamp_f(x, -1.0f32, 1.0f32)) }
+            else if name == "atan" { std.f32.atan(x) }
+            else if name == "atan2" { std.f32.atan2(x, y) }
+            else if name == "sign" { if x > 0.0f32 { 1.0f32 } else if x < 0.0f32 { -1.0f32 } else { 0.0f32 } }
+            else if name == "radians" { x * (std.f32.PI / 180.0f32) }
+            else if name == "degrees" { x * (180.0f32 / std.f32.PI) }
+            else if name == "min" { std.f32.min(x, y) }
+            else if name == "max" { std.f32.max(x, y) }
+            else if name == "pow" {
+                if x > 0.0f32 { std.f32.pow(x, y) } else if x == 0.0f32 && y > 0.0f32 { 0.0f32 } else { 0.0f32 }
+            }
+            else if name == "step" { if y < x { 0.0f32 } else { 1.0f32 } }
+            else if name == "clamp" { tsw_clamp_f(x, y, z) }
+            else if name == "mix" { std.f32.lerp(x, y, z) }
+            else if name == "smoothstep" { tsw_smoothstep(x, y, z) }
+            else if name == "fma" { std.f32.fma(x, y, z) }
+            else { 0.0f32 }
+        out.set_f(i, r)
+    }
+    out
+}
+
+priv fn tsw_eval_bin(op: str, a: shader.V, b: shader.V) -> shader.V {
+    let n = std.num.max(a.n, b.n)
+    if op == "&&" {
+        return shader.vb1(tsw_truthy(a, 0u8) && tsw_truthy(b, 0u8))
+    }
+    if op == "||" {
+        return shader.vb1(tsw_truthy(a, 0u8) || tsw_truthy(b, 0u8))
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" || op == "==" || op == "!=" {
+        let out = shader.vint(shader.K_B, n, 0u32, 0u32, 0u32, 0u32)
+        for i in 0..n {
+            let x = a.as_f(i)
+            let y = b.as_f(i)
+            let hit = if op == "<" { x < y }
+                else if op == "<=" { x <= y }
+                else if op == ">" { x > y }
+                else if op == ">=" { x >= y }
+                else if op == "==" { x == y }
+                else { x != y }
+            out.set_u(i, if hit { 1u32 } else { 0u32 })
+        }
+        return out
+    }
+    if op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
+        let out = shader.vint(shader.K_U, n, 0u32, 0u32, 0u32, 0u32)
+        for i in 0..n {
+            let x = a.to_kind(shader.K_U).u(i)
+            let y = b.to_kind(shader.K_U).u(i)
+            let sh = y & 31u32
+            let r = if op == "&" { x & y }
+                else if op == "|" { x | y }
+                else if op == "^" { x ^ y }
+                else if op == "<<" { x << sh }
+                else { x >> sh }
+            out.set_u(i, r)
+        }
+        return out
+    }
+    let out = shader.vf(n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..n {
+        let x = a.as_f(i)
+        let y = b.as_f(i)
+        let r = if op == "+" { x + y }
+            else if op == "-" { x - y }
+            else if op == "*" { x * y }
+            else if op == "/" { tsw_safe_div(x, y) }
+            else if op == "%" { if y != 0.0f32 { x - y * std.f32.trunc(x / y) } else { 0.0f32 } }
+            else { 0.0f32 }
+        out.set_f(i, r)
+    }
+    out
+}
+
+priv fn tsw_eval_expr(
+    prog: TexShaderProg,
+    mut vm: TswVm,
+    local_base: u64,
+    expr_idx: u32,
+    frame: [shader.V],
+    schema: shader.Schema,
+    params: [shader.V],
+    textures: TextureSlotMap,
+    tex: TextureId,
+) -> shader.V {
+    if expr_idx == TSW_NONE || expr_idx.to_u64() >= prog.exprs.len() { return shader.vzero() }
+    if !vm.enter() { return shader.vzero() }
+    let e = prog.exprs[expr_idx.to_u64()]
+    let res = shader.vzero()
+    if e.op == TSW_E_LIT {
+        let li = e.a.to_u64()
+        res = if li < prog.lits.len() { prog.lits[li] } else { shader.vzero() }
+    } else if e.op == TSW_E_IDENT {
+        let name = prog.names[e.a.to_u64()]
+        if vm.find_local(local_base, name) is .Some(li) {
+            res = vm.locals[li].val
+        } else {
+            for ci in 0..prog.consts.len() {
+                if prog.consts[ci].name == name && ci < vm.const_vals.len() {
+                    res = vm.const_vals[ci]
+                    break
+                }
+            }
+        }
+    } else if e.op == TSW_E_MEMBER {
+        let field = prog.names[e.b.to_u64()]
+        if e.a.to_u64() < prog.exprs.len() && prog.exprs[e.a.to_u64()].op == TSW_E_IDENT {
+            let root = prog.names[prog.exprs[e.a.to_u64()].a.to_u64()]
+            if root == "frame" {
+                let fi: u64 = if field == "resolution" { 0u64 }
+                    else if field == "time" { 1u64 }
+                    else if field == "dpr" { 2u64 }
+                    else if field == "pointer" { 3u64 }
+                    else if field == "seed" { 4u64 }
+                    else { 5u64 }
+                res = if fi < frame.len() { frame[fi] } else { shader.vzero() }
+                vm.depth -= 1u64
+                return res
+            }
+            if root == "params" {
+                if schema.find(field) is .Some(pi) {
+                    if pi < params.len() {
+                        res = params[pi]
+                    }
+                }
+                vm.depth -= 1u64
+                return res
+            }
+        }
+        let base_v = tsw_eval_expr(prog, mut vm, local_base, e.a, frame, schema, params, textures, tex)
+        res = tsw_swizzle(base_v, field)
+    } else if e.op == TSW_E_UNARY {
+        let op = prog.names[e.a.to_u64()]
+        let v = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex)
+        if op == "-" {
+            let out = shader.vf(v.n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            for i in 0..v.n { out.set_f(i, -v.as_f(i)) }
+            res = out
+        } else if op == "!" {
+            let out = shader.vint(shader.K_B, v.n, 0u32, 0u32, 0u32, 0u32)
+            for i in 0..v.n { out.set_u(i, if tsw_truthy(v, i) { 0u32 } else { 1u32 }) }
+            res = out
+        } else {
+            let out = shader.vint(shader.K_U, v.n, 0u32, 0u32, 0u32, 0u32)
+            for i in 0..v.n { out.set_u(i, ~v.to_kind(shader.K_U).u(i)) }
+            res = out
+        }
+    } else if e.op == TSW_E_BIN {
+        let op = prog.names[e.a.to_u64()]
+        let lv = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex)
+        if op == "&&" && !tsw_truthy(lv, 0u8) {
+            res = shader.vb1(false)
+        } else if op == "||" && tsw_truthy(lv, 0u8) {
+            res = shader.vb1(true)
+        } else {
+            let rv = tsw_eval_expr(prog, mut vm, local_base, e.c, frame, schema, params, textures, tex)
+            res = tsw_eval_bin(op, lv, rv)
+        }
+    } else if e.op == TSW_E_CALL {
+        let fname = prog.names[e.a.to_u64()]
+        let arg_vals: Vec<shader.V> = Vec.with_capacity(e.n.to_u64())
+        for ai in 0..e.n.to_u64() {
+            let idx = e.b.to_u64() + ai
+            let ae = if idx < prog.args.len() { prog.args[idx] } else { TSW_NONE }
+            arg_vals.push(tsw_eval_expr(prog, mut vm, local_base, ae, frame, schema, params, textures, tex))
+        }
+        let user_fi: u32 = TSW_NONE
+        for fi in 0..prog.funcs.len() {
+            if prog.funcs[fi].name == fname {
+                user_fi = fi.to_u32()
+                break
+            }
+        }
+        if user_fi != TSW_NONE {
+            let saved_len = vm.locals.len()
+            let saved_ret = vm.ret_val
+            let fn_def = prog.funcs[user_fi.to_u64()]
+            for pi in 0..fn_def.params.len() {
+                let pv = if pi < arg_vals.len() { arg_vals[pi] } else { shader.vzero() }
+                vm.locals.push(TswLocal { name: fn_def.params[pi].clone(), val: pv })
+            }
+            vm.ret_val = shader.vzero()
+            let _ = tsw_exec_stmt(prog, mut vm, saved_len, fn_def.body, frame, schema, params, textures, tex)
+            res = vm.ret_val
+            vm.ret_val = saved_ret
+            while vm.locals.len() > saved_len {
+                let _ = vm.locals.try_pop()
+            }
+        } else {
+            res = tsw_eval_builtin(fname, arg_vals, textures, tex)
+        }
+    }
+    vm.depth -= 1u64
+    res
+}
+
+priv fn tsw_apply_assign(
+    mut vm: TswVm,
+    local_base: u64,
+    name: str,
+    op: str,
+    swz: str,
+    rhs: shader.V,
+) {
+    let .Some(li) = vm.find_local(local_base, name) else { return }
+    let cur = vm.locals[li].val
+    let eff = if op == "=" {
+        rhs
+    } else if op == "+=" {
+        tsw_eval_bin("+", cur, rhs)
+    } else if op == "-=" {
+        tsw_eval_bin("-", cur, rhs)
+    } else if op == "*=" {
+        tsw_eval_bin("*", cur, rhs)
+    } else if op == "/=" {
+        tsw_eval_bin("/", cur, rhs)
+    } else {
+        tsw_eval_bin("%", cur, rhs)
+    }
+    if swz.len() == 0u64 {
+        vm.locals[li].val = eff
+    } else {
+        let updated = shader.vf(std.num.max(cur.n, 1u8), cur.as_f(0u8), cur.as_f(1u8), cur.as_f(2u8), cur.as_f(3u8))
+        for si in 0..swz.len() {
+            if tsw_lane_idx(swz.byte(si)) is .Some(dst_lane) {
+                let src_val = if op == "=" { rhs.as_f(si.to_u8()) } else { eff.as_f(dst_lane) }
+                updated.set_f(dst_lane, src_val)
+            }
+        }
+        vm.locals[li].val = updated
+    }
+}
+
+priv fn tsw_exec_stmt(
+    prog: TexShaderProg,
+    mut vm: TswVm,
+    local_base: u64,
+    stmt_idx: u32,
+    frame: [shader.V],
+    schema: shader.Schema,
+    params: [shader.V],
+    textures: TextureSlotMap,
+    tex: TextureId,
+) -> u8 {
+    if stmt_idx == TSW_NONE || stmt_idx.to_u64() >= prog.stmts.len() { return TSW_FLOW_NEXT }
+    if !vm.enter() { return TSW_FLOW_RET }
+    let st = prog.stmts[stmt_idx.to_u64()]
+    let flow: u8 = TSW_FLOW_NEXT
+    if st.op == TSW_S_LET {
+        let name = prog.names[st.a.to_u64()]
+        let v = tsw_eval_expr(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex)
+        vm.locals.push(TswLocal { name: name.clone(), val: v })
+    } else if st.op == TSW_S_ASSIGN {
+        let name = prog.names[st.a.to_u64()]
+        let op = prog.names[st.b.to_u64()]
+        let swz = if st.c != TSW_NONE { prog.names[st.c.to_u64()] } else { "" }
+        let rhs = tsw_eval_expr(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex)
+        tsw_apply_assign(mut vm, local_base, name, op, swz, rhs)
+    } else if st.op == TSW_S_EXPR {
+        let _ = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex)
+    } else if st.op == TSW_S_RET {
+        if st.a != TSW_NONE {
+            vm.ret_val = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex)
+        }
+        flow = TSW_FLOW_RET
+    } else if st.op == TSW_S_BREAK {
+        flow = TSW_FLOW_BREAK
+    } else if st.op == TSW_S_CONT {
+        flow = TSW_FLOW_CONT
+    } else if st.op == TSW_S_BLOCK {
+        let saved = vm.locals.len()
+        for i in 0..st.n.to_u64() {
+            let idx = st.a.to_u64() + i
+            let child = if idx < prog.list.len() { prog.list[idx] } else { TSW_NONE }
+            flow = tsw_exec_stmt(prog, mut vm, local_base, child, frame, schema, params, textures, tex)
+            if flow != TSW_FLOW_NEXT { break }
+        }
+        while vm.locals.len() > saved {
+            let _ = vm.locals.try_pop()
+        }
+    } else if st.op == TSW_S_IF {
+        let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex)
+        if tsw_truthy(cv, 0u8) {
+            flow = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex)
+        } else if st.c != TSW_NONE {
+            flow = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex)
+        }
+    } else if st.op == TSW_S_LOOP {
+        let saved = vm.locals.len()
+        if st.d != TSW_NONE {
+            let _ = tsw_exec_stmt(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex)
+        }
+        while vm.loop_iters < TSW_MAX_LOOP && vm.steps < TSW_MAX_STEPS {
+            if st.a != TSW_NONE {
+                let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex)
+                if !tsw_truthy(cv, 0u8) { break }
+            }
+            vm.loop_iters += 1u64
+            let bf = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex)
+            if bf == TSW_FLOW_RET {
+                flow = TSW_FLOW_RET
+                break
+            }
+            if bf == TSW_FLOW_BREAK { break }
+            if st.c != TSW_NONE {
+                let _ = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex)
+            }
+        }
+        while vm.locals.len() > saved {
+            let _ = vm.locals.try_pop()
+        }
+    }
+    vm.depth -= 1u64
+    flow
+}
+
+/// Evaluates `prog` across `dst` writing straight-alpha blended/scissored pixels into `fb`.
+pub fn eval_textured_wgsl_to_fb(
+    prog: TexShaderProg,
+    schema: shader.Schema,
+    params: [shader.V],
+    textures: TextureSlotMap,
+    tex: TextureId,
+    dst: RectF,
+    time: f32,
+    dpr: f32,
+    ptr: math.Vec2,
+    seed: f32,
+    mut fb: Framebuffer,
+) {
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    if fw <= 0.0f32 || fh <= 0.0f32 || dst.w <= 0.0f32 || dst.h <= 0.0f32 { return }
+    let frame = shader.frame_values(fb.width.to_u64(), fb.height.to_u64(), time, dpr, ptr.x, ptr.y, seed)
+    let const_vals: Vec<shader.V> = []
+    let vm = TswVm {
+        steps: 0u64,
+        loop_iters: 0u64,
+        depth: 0u64,
+        ret_val: shader.vzero(),
+        locals: [],
+        const_vals,
+    }
+    for ci in 0..prog.consts.len() {
+        let cv = tsw_eval_expr(prog, mut vm, 0u64, prog.consts[ci].expr, frame, schema, params, textures, tex)
+        vm.const_vals.push(cv)
+    }
+    let entry = prog.funcs[prog.entry_idx.to_u64()]
+    let p0_name = if entry.params.len() > 0u64 { entry.params[0u64] } else { "uv" }
+    let p1_name = if entry.params.len() > 1u64 { entry.params[1u64] } else { "px" }
+    let min_x = std.num.max(std.f32.floor(dst.x).to_i32(), 0)
+    let min_y = std.num.max(std.f32.floor(dst.y).to_i32(), 0)
+    let max_x = std.num.min(std.f32.ceil(dst.x + dst.w).to_i32(), fb.width.to_i32())
+    let max_y = std.num.min(std.f32.ceil(dst.y + dst.h).to_i32(), fb.height.to_i32())
+    let y = min_y
+    while y < max_y {
+        let py = y.to_f32() + 0.5f32
+        let v = py / fh
+        let x = min_x
+        while x < max_x {
+            let px = x.to_f32() + 0.5f32
+            let u = px / fw
+            vm.steps = 0u64
+            vm.loop_iters = 0u64
+            vm.depth = 0u64
+            vm.ret_val = shader.vzero()
+            vm.locals.clear()
+            vm.locals.push(TswLocal { name: p0_name.clone(), val: shader.vf(2u8, u, v, 0.0f32, 0.0f32) })
+            vm.locals.push(TswLocal { name: p1_name.clone(), val: shader.vf(2u8, px, py, 0.0f32, 0.0f32) })
+            let _ = tsw_exec_stmt(prog, mut vm, 0u64, entry.body, frame, schema, params, textures, tex)
+            let c = vm.ret_val
+            let r = shader.q8(tsw_clamp_f(c.as_f(0u8), 0.0f32, 1.0f32))
+            let g = shader.q8(tsw_clamp_f(c.as_f(1u8), 0.0f32, 1.0f32))
+            let b = shader.q8(tsw_clamp_f(c.as_f(2u8), 0.0f32, 1.0f32))
+            let a = shader.q8(tsw_clamp_f(c.as_f(3u8), 0.0f32, 1.0f32))
+            fb.set_pixel(x, y, Rgba.new(r, g, b, a))
+            x += 1
+        }
+        y += 1
+    }
+}

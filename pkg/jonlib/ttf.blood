@@ -89,7 +89,7 @@ pub fn FontStack.unload_all(mut stack: FontStack) needs { Draw } {
 }
 
 /// WGSL fragment shader rendering crisp thresholded glyphs from an SDF atlas texture.
-pub const SDF_GLYPH_WGSL: str = "struct Params {\n  uv_rect: vec4f,\n  tint: vec4f,\n  edge: vec4f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let tuv = params.uv_rect.xy + uv * params.uv_rect.zw;\n  let d = sample_tex(tuv).a;\n  let lo = max(params.edge.x - params.edge.y, 0.0);\n  let hi = min(params.edge.x + params.edge.y, 1.0);\n  let cov = smoothstep(lo, max(hi, lo + 0.0001), d);\n  return vec4f(params.tint.rgb + vec3f(k), params.tint.a * cov);\n}\n"
+pub const SDF_GLYPH_WGSL: str = "struct Params {\n  uv_rect: vec4f,\n  dst_rect: vec4f,\n  tint: vec4f,\n  edge: vec4f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = uv.x * 0.0;\n  let luv = (px - params.dst_rect.xy) / max(params.dst_rect.zw, vec2f(1.0, 1.0));\n  let tuv = params.uv_rect.xy + clamp(luv, vec2f(0.0), vec2f(1.0)) * params.uv_rect.zw;\n  let d = sample_tex(tuv).a;\n  let lo = max(params.edge.x - params.edge.y, 0.0);\n  let hi = min(params.edge.x + params.edge.y, 1.0);\n  let cov = smoothstep(lo, max(hi, lo + 0.0001), d);\n  return vec4f(params.tint.rgb + vec3f(k), params.tint.a * cov);\n}\n"
 
 priv const TTF_NO_GLYPH: u32 = 0xFFFFFFFFu32
 priv const MAX_COMPOUND_DEPTH: u32 = 8u32
@@ -1520,6 +1520,7 @@ pub fn draw_text_sdf_gpu(
                         g.width.to_f32() * s,
                         g.height.to_f32() * s,
                     )
+                    let _ = set_shader_vec4(sdf_shader, "dst_rect", math.Vec4.new(dst.x, dst.y, dst.w, dst.h))
                     draw_shader_texture(sdf_shader, ptex, dst, 0.0f32, 0.0f32)
                 }
                 pen_x = pen_x + g.advance * s

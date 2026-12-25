@@ -1,0 +1,139 @@
+namespace jonlib
+
+/// Distance attenuation curve for 3D spatialized voices (`caps: []`).
+@derive(Copy, Eq, Show)
+pub enum AttenuationModel {
+    None
+    Linear
+    Inverse
+    Exponential
+}
+
+/// Listener position, orientation, and velocity in right-handed world space.
+@derive(Copy)
+pub struct AudioListener3D {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub forward: math.Vec3 = math.Vec3.NEG_Z
+    pub up: math.Vec3 = math.Vec3.Y
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    pub speed_of_sound: f32 = 343.0f32
+}
+
+pub fn AudioListener3D.default() -> AudioListener3D {
+    AudioListener3D {}
+}
+
+/// 3D point source parameters feeding `compute_spatial_params`.
+@derive(Copy)
+pub struct AudioSource3D {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    pub min_distance: f32 = 1.0f32
+    pub max_distance: f32 = 50.0f32
+    pub rolloff: f32 = 1.0f32
+    pub doppler_factor: f32 = 1.0f32
+    pub occlusion: f32 = 0.0f32
+    pub attenuation: AttenuationModel = .Inverse
+}
+
+pub fn AudioSource3D.at(position: math.Vec3) -> AudioSource3D {
+    AudioSource3D { position }
+}
+
+/// Computed stereo mix parameters matching `Mixer`'s `pan` range `[-1.0, 1.0]`.
+@derive(Copy)
+pub struct SpatialMix {
+    pub gain: f32
+    pub pan: f32
+    pub pitch_scale: f32
+    pub lpf_alpha: f32
+}
+
+priv fn safe_vec3_finite(v: math.Vec3, fallback: math.Vec3) -> math.Vec3 {
+    if std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z) {
+        v
+    } else {
+        fallback
+    }
+}
+
+priv fn safe_f32_clamp(x: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(x) { return fallback }
+    std.f32.clamp(x, lo, hi)
+}
+
+/// Computes finite, bounded gain, stereo pan (`[-1, 1]`), Doppler pitch scale (`[0.25, 4]`),
+/// and one-pole lowpass occlusion factor (`(0, 1]`, where `1.0` = unfiltered).
+pub fn compute_spatial_params(listener: AudioListener3D, source: AudioSource3D) -> SpatialMix {
+    let lpos = safe_vec3_finite(listener.position, math.Vec3.ZERO)
+    let spos = safe_vec3_finite(source.position, math.Vec3.ZERO)
+    let lvel = safe_vec3_finite(listener.velocity, math.Vec3.ZERO)
+    let svel = safe_vec3_finite(source.velocity, math.Vec3.ZERO)
+    let fwd_raw = safe_vec3_finite(listener.forward, math.Vec3.NEG_Z)
+    let up_raw = safe_vec3_finite(listener.up, math.Vec3.Y)
+
+    let fwd_len = fwd_raw.length()
+    let fwd = if fwd_len > 1e-6f32 && std.f32.is_finite(fwd_len) { fwd_raw.scale(1.0f32 / fwd_len) } else { math.Vec3.NEG_Z }
+    let right_raw = fwd.cross(up_raw)
+    let right_len = right_raw.length()
+    let right = if right_len > 1e-6f32 && std.f32.is_finite(right_len) { right_raw.scale(1.0f32 / right_len) } else { math.Vec3.X }
+
+    let delta = math.Vec3.new(spos.x - lpos.x, spos.y - lpos.y, spos.z - lpos.z)
+    let dist_sq = delta.dot(delta)
+    let dist = if dist_sq > 0.0f32 && std.f32.is_finite(dist_sq) { std.f32.sqrt(dist_sq) } else { 0.0f32 }
+    let dir = if dist > 1e-5f32 { delta.scale(1.0f32 / dist) } else { math.Vec3.ZERO }
+
+    let min_d = safe_f32_clamp(source.min_distance, 0.01f32, 100000.0f32, 1.0f32)
+    let max_d = std.f32.max(safe_f32_clamp(source.max_distance, 0.01f32, 100000.0f32, 50.0f32), min_d + 0.001f32)
+    let rolloff = safe_f32_clamp(source.rolloff, 0.0f32, 32.0f32, 1.0f32)
+    let atten: f32 = match source.attenuation {
+        .None => 1.0f32,
+        .Linear => {
+            let t = std.f32.clamp((dist - min_d) / (max_d - min_d), 0.0f32, 1.0f32)
+            1.0f32 - rolloff * t
+        }
+        .Inverse => {
+            let d = std.f32.max(dist, min_d)
+            min_d / (min_d + rolloff * (d - min_d))
+        }
+        .Exponential => {
+            let d = std.f32.max(dist, min_d)
+            std.f32.pow(d / min_d, -rolloff)
+        }
+    }
+    let occ = safe_f32_clamp(source.occlusion, 0.0f32, 1.0f32, 0.0f32)
+    let gain = safe_f32_clamp(atten * (1.0f32 - occ * 0.65f32), 0.0f32, 1.0f32, 0.0f32)
+    let pan = safe_f32_clamp(dir.dot(right), -1.0f32, 1.0f32, 0.0f32)
+
+    let sos = safe_f32_clamp(listener.speed_of_sound, 10.0f32, 10000.0f32, 343.0f32)
+    let doppler = safe_f32_clamp(source.doppler_factor, 0.0f32, 8.0f32, 1.0f32)
+    let pitch: f32 = if dist > 1e-5f32 && doppler > 0.0f32 {
+        let vl = lvel.dot(dir) * doppler
+        let vs = svel.dot(dir) * doppler
+        let denom = std.f32.max(sos + vs, sos * 0.25f32)
+        let numer = std.f32.max(sos + vl, sos * 0.25f32)
+        safe_f32_clamp(numer / denom, 0.25f32, 4.0f32, 1.0f32)
+    } else {
+        1.0f32
+    }
+    let lpf_alpha = safe_f32_clamp(1.0f32 - occ * 0.9f32, 0.05f32, 1.0f32, 1.0f32)
+    SpatialMix { gain, pan, pitch_scale: pitch, lpf_alpha }
+}
+
+/// Hot-loop proof kernel for 3D spatial parameter evaluation (`--prove` target).
+pub fn spatial_mix_hot_bench(n: u64) -> f32 {
+    let listener = AudioListener3D.default()
+    let acc = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        let fx = (i & 63u64).to_f32() - 32.0f32
+        let src = AudioSource3D {
+            position: math.Vec3.new(fx, 0.0f32, -8.0f32),
+            velocity: math.Vec3.new(0.0f32, 0.0f32, 12.0f32),
+        }
+        let mix = compute_spatial_params(listener, src)
+        acc = acc + mix.gain + mix.pan + mix.pitch_scale
+        i += 1u64
+    }
+    acc
+}

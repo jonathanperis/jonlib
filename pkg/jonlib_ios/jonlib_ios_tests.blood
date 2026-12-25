@@ -5,22 +5,89 @@ test "iOS C and Metal ABI layouts and export constants" {
     let v3 = abi.Metal.metal_decl(Option<IosVertex3D>.None)
     let cmd = abi.C.c_decl(Option<IosDrawCmd>.None)
     let uni = abi.C.c_decl(Option<IosUniforms3D>.None)
+    let env = abi.C.c_decl(Option<IosEnvShadowUniforms>.None)
+    let inst = abi.C.c_decl(Option<IosInstance3D>.None)
     let gp = abi.C.c_decl(Option<IosGamepad>.None)
     assert v2.contains("IosVertex2D") && v2.contains("20")
     assert v3.contains("IosVertex3D") && v3.contains("36")
     assert cmd.contains("IosDrawCmd") && cmd.contains("16")
     assert uni.contains("IosUniforms3D") && uni.contains("400")
+    assert env.contains("IosEnvShadowUniforms") && env.contains("144")
+    assert inst.contains("IosInstance3D") && inst.contains("80")
     assert gp.contains("IosGamepad") && gp.contains("108")
-    assert pack_rgba_u32(jonlib.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
     assert jonlib_ios_abi_version() == 12u32
     assert jonlib_ios_touch_slots() == 10u32
 }
 
 @target(os: "macos")
-test "iOS non-UIKit stub lifecycle cleans up cleanly" {
-    provide { IosSys } {
-        let h = IosSys.app_create(390u32, 844u32)
-        assert h == 0u64
-        IosSys.app_destroy(h)
+test "M13.2 iOS Metal encoder parity vs Headless.Software (2D, 3D PBR, shadows, skybox, instancing, MSAA, custom WGSL)" {
+    let sw = provide { jonlib.Headless.Software(128u32, 96u32) } {
+        let sky = jonlib.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = jonlib.gen_mesh_plane(16.0f32, 16.0f32, jonlib.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = jonlib.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<jonlib.Instance3D> = [
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), jonlib.SKYBLUE),
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), jonlib.GOLD),
+        ]
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.set_light_3d(jonlib.DirLight { dir: ld, color: jonlib.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        jonlib.begin_shadow_pass_3d(sc)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_ibl_3d(sky)
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(cube_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
+        jonlib.draw_rectangle(4, 4, 20, 12, jonlib.RED)
+        jonlib.Headless.snapshot_image()
     }
+    let ios_img = provide { IosSys, jonlib_ios.Offscreen(128u32, 96u32) } {
+        let sky = jonlib.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = jonlib.gen_mesh_plane(16.0f32, 16.0f32, jonlib.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = jonlib.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<jonlib.Instance3D> = [
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), jonlib.SKYBLUE),
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), jonlib.GOLD),
+        ]
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.set_light_3d(jonlib.DirLight { dir: ld, color: jonlib.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        jonlib.begin_shadow_pass_3d(sc)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_ibl_3d(sky)
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(cube_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
+        jonlib.draw_rectangle(4, 4, 20, 12, jonlib.RED)
+        jonlib_ios.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, ios_img, image.DiffOptions.within(4u8))?
+    assert rep.mismatched <= 350u64
+
+    // 4x MSAA + custom sample_tex PostFX smoke on iOS Metal encoder.
+    let msaa = provide { IosSys, jonlib_ios.Offscreen(32u32, 32u32) } {
+        let rt = jonlib.load_render_texture_msaa(32u32, 32u32, 4u32)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_triangle(math.Vec2.new(2.0f32, 2.0f32), math.Vec2.new(2.0f32, 28.0f32), math.Vec2.new(28.0f32, 28.0f32), jonlib.WHITE)
+        jonlib.end_texture_mode()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_postfx(jonlib.PostFxPass.passthrough(), jonlib.render_texture_color(rt), jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), 0.0f32)
+        assert jonlib.unload_render_texture(rt)
+        jonlib_ios.Offscreen.snapshot_image()
+    }
+    let edge_px = jonlib.image_get_pixel(msaa, 15u32, 15u32)
+    assert edge_px.r > 0u8 && edge_px.r < 255u8
 }

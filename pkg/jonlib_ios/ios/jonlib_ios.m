@@ -1,409 +1,3802 @@
-// iOS native backend shim foundation: UIKit + CAMetalLayer + CADisplayLink + UITouch + GCController + AudioQueue.
-#include "jonlib_ios.h"
-
-#ifdef __APPLE__
-#include <TargetConditionals.h>
+#if !__has_feature(objc_arc)
+#error "pkg/jonlib_ios requires -fobjc-arc"
 #endif
 
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#import <QuartzCore/CADisplayLink.h>
+#else
+#import <AppKit/AppKit.h>
+#endif
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
-#import <QuartzCore/CADisplayLink.h>
-#import <UIKit/UIKit.h>
+#include <dispatch/dispatch.h>
+#include <mach/mach_time.h>
+#include <os/lock.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+
+#include "jonlib_ios.h"
 
 #define JONLIB_IOS_EV_CAP 512u
-#define JONLIB_IOS_EV_RESIZE 7u
-#define JONLIB_IOS_EV_CLOSE 8u
-#define JONLIB_IOS_EV_TOUCH_DOWN 10u
-#define JONLIB_IOS_EV_TOUCH_UP 11u
-#define JONLIB_IOS_EV_TOUCH_MOVE 12u
-#define JONLIB_IOS_EV_TOUCH_CANCEL 13u
+#define JONLIB_TEX_INIT_CAP 32u
+#define JONLIB_RING_SLOTS 3
 
-typedef struct JonlibIosCtx {
+static const char *const kJonlibMetalShaderSource =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "\n"
+    "struct JonlibVertex2D {\n"
+    "    float px;\n"
+    "    float py;\n"
+    "    float u;\n"
+    "    float v;\n"
+    "    uchar r;\n"
+    "    uchar g;\n"
+    "    uchar b;\n"
+    "    uchar a;\n"
+    "};\n"
+    "\n"
+    "struct JonlibUniforms {\n"
+    "    float viewport_w;\n"
+    "    float viewport_h;\n"
+    "    float pad0;\n"
+    "    float pad1;\n"
+    "};\n"
+    "\n"
+    "struct JonlibVertex3D {\n"
+    "    float px;\n"
+    "    float py;\n"
+    "    float pz;\n"
+    "    float nx;\n"
+    "    float ny;\n"
+    "    float nz;\n"
+    "    float u;\n"
+    "    float v;\n"
+    "    uchar r;\n"
+    "    uchar g;\n"
+    "    uchar b;\n"
+    "    uchar a;\n"
+    "};\n"
+    "\n"
+    "struct JonlibUniforms3D {\n"
+    "    float mvp[16];\n"
+    "    float4 camera_pos;\n"
+    "    float4 ambient;\n"
+    "    float4 mat_albedo;\n"
+    "    float4 mat_pbr;\n"
+    "    float4 mat_emissive;\n"
+    "    float4 l0_pos_kind;\n"
+    "    float4 l0_dir_range;\n"
+    "    float4 l0_color_int;\n"
+    "    float4 l0_cone;\n"
+    "    float4 l1_pos_kind;\n"
+    "    float4 l1_dir_range;\n"
+    "    float4 l1_color_int;\n"
+    "    float4 l1_cone;\n"
+    "    float4 l2_pos_kind;\n"
+    "    float4 l2_dir_range;\n"
+    "    float4 l2_color_int;\n"
+    "    float4 l2_cone;\n"
+    "    float4 l3_pos_kind;\n"
+    "    float4 l3_dir_range;\n"
+    "    float4 l3_color_int;\n"
+    "    float4 l3_cone;\n"
+    "};\n"
+    "\n"
+    "struct JonlibEnvShadowUniforms {\n"
+    "    float light_vp[16];\n"
+    "    float4 shadow_params;\n"
+    "    float4 sky_zenith;\n"
+    "    float4 sky_horizon;\n"
+    "    float4 sky_ground;\n"
+    "    float4 sun_dir_ibl;\n"
+    "};\n"
+    "\n"
+    "struct JonlibInstance3D {\n"
+    "    float model[16];\n"
+    "    float4 tint;\n"
+    "};\n"
+    "\n"
+    "struct JonlibSkyboxUniforms {\n"
+    "    float inv_vp[16];\n"
+    "    float4 cam_pos;\n"
+    "};\n"
+    "\n"
+    "struct Varyings {\n"
+    "    float4 position [[position]];\n"
+    "    float2 uv;\n"
+    "    float4 color;\n"
+    "};\n"
+    "\n"
+    "struct Varyings3D {\n"
+    "    float4 position [[position]];\n"
+    "    float3 wpos;\n"
+    "    float3 wnrm;\n"
+    "    float2 uv;\n"
+    "    float3 other;\n"
+    "    float3 dir0;\n"
+    "    float3 base_rgb;\n"
+    "    float alpha;\n"
+    "};\n"
+    "\n"
+    "struct VaryingsSky {\n"
+    "    float4 position [[position]];\n"
+    "    float2 ndc;\n"
+    "};\n"
+    "\n"
+    "static inline float3 jonlib_eval_sky_rgb(float3 dir, constant JonlibEnvShadowUniforms &env) {\n"
+    "    float dl = length(dir);\n"
+    "    float3 d = (dl > 1e-8f) ? (dir / dl) : float3(0.0f);\n"
+    "    float up = clamp(d.y, 0.0f, 1.0f);\n"
+    "    float dn = clamp(-d.y, 0.0f, 1.0f);\n"
+    "    float mid = 1.0f - up - dn;\n"
+    "    float3 col = env.sky_horizon.xyz * mid + env.sky_zenith.xyz * up + env.sky_ground.xyz * dn;\n"
+    "    float sun_glow = env.sun_dir_ibl.w;\n"
+    "    if (sun_glow > 0.0f) {\n"
+    "        float sl = length(env.sun_dir_ibl.xyz);\n"
+    "        float3 sdir = (sl > 1e-8f) ? (env.sun_dir_ibl.xyz / sl) : float3(0.0f, 1.0f, 0.0f);\n"
+    "        float sd = max(dot(d, sdir), 0.0f);\n"
+    "        float g2 = sd * sd;\n"
+    "        float g8 = g2 * g2 * g2 * g2;\n"
+    "        float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += float3(1.0f, 0.96f, 0.85f) * (g32 * sun_glow);\n"
+    "    }\n"
+    "    return clamp(col, 0.0f, 1.0f);\n"
+    "}\n"
+    "\n"
+    "static inline float3 jonlib_eval_light(\n"
+    "    float3 wpos,\n"
+    "    float3 nn,\n"
+    "    float3 vdir,\n"
+    "    float3 base_rgb,\n"
+    "    float diff_factor,\n"
+    "    float3 spec_tint,\n"
+    "    float shininess,\n"
+    "    float mat_spec,\n"
+    "    float4 pos_kind,\n"
+    "    float4 dir_range,\n"
+    "    float4 color_int,\n"
+    "    float4 cone_p\n"
+    ") {\n"
+    "    int kind = int(pos_kind.w + 0.5f);\n"
+    "    if (kind == 0) return float3(0.0f);\n"
+    "    float3 lvec = float3(0.0f);\n"
+    "    float atten = 0.0f;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dir_range.xyz);\n"
+    "        lvec = (ll > 1e-8f) ? (dir_range.xyz / ll) : float3(0.0f);\n"
+    "        atten = 1.0f;\n"
+    "    } else {\n"
+    "        float3 to_l = pos_kind.xyz - wpos;\n"
+    "        float dist = length(to_l);\n"
+    "        if (dist <= 0.0001f) return float3(0.0f);\n"
+    "        lvec = to_l / dist;\n"
+    "        float norm = (dir_range.w > 0.001f) ? clamp(1.0f - dist / dir_range.w, 0.0f, 1.0f) : 1.0f;\n"
+    "        float d_att = (norm * norm) / (1.0f + 0.09f * dist + 0.032f * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dir_range.xyz);\n"
+    "            float3 axis = (al > 1e-8f) ? (dir_range.xyz / al) : float3(0.0f);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cone_p.x - cone_p.y, 0.0001f);\n"
+    "            float c_att = clamp((ct - cone_p.y) / span, 0.0f, 1.0f);\n"
+    "            atten = d_att * c_att;\n"
+    "        } else {\n"
+    "            atten = d_att;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0f) return float3(0.0f);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0f);\n"
+    "    float spec = 0.0f;\n"
+    "    if (ndl > 0.0f && mat_spec > 0.0f) {\n"
+    "        float3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        float3 hn = (hl > 1e-8f) ? (hv / hl) : float3(0.0f);\n"
+    "        float ndh = max(dot(nn, hn), 0.0f);\n"
+    "        if (ndh > 0.0f) spec = pow(ndh, shininess) * mat_spec;\n"
+    "    }\n"
+    "    return (base_rgb * diff_factor * ndl + spec_tint * spec) * color_int.xyz * (color_int.w * atten);\n"
+    "}\n"
+    "\n"
+    "vertex Varyings jonlib_vs(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex2D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms &u [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex2D v = verts[vid];\n"
+    "    Varyings out;\n"
+    "    float nx = (v.px / u.viewport_w) * 2.0f - 1.0f;\n"
+    "    float ny = 1.0f - (v.py / u.viewport_h) * 2.0f;\n"
+    "    out.position = float4(nx, ny, 0.0f, 1.0f);\n"
+    "    out.uv = float2(v.u, v.v);\n"
+    "    out.color = float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "vertex Varyings jonlib_vs_3d(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4x4 mvp = float4x4(\n"
+    "        float4(u.mvp[0], u.mvp[1], u.mvp[2], u.mvp[3]),\n"
+    "        float4(u.mvp[4], u.mvp[5], u.mvp[6], u.mvp[7]),\n"
+    "        float4(u.mvp[8], u.mvp[9], u.mvp[10], u.mvp[11]),\n"
+    "        float4(u.mvp[12], u.mvp[13], u.mvp[14], u.mvp[15])\n"
+    "    );\n"
+    "    Varyings out;\n"
+    "    float3 wpos = float3(v.px, v.py, v.pz);\n"
+    "    out.position = mvp * float4(wpos, 1.0f);\n"
+    "    out.uv = float2(v.u, v.v);\n"
+    "    float3 n = float3(v.nx, v.ny, v.nz);\n"
+    "    float nlen = length(n);\n"
+    "    float3 nn = (nlen > 1e-8f) ? (n / nlen) : float3(0.0f);\n"
+    "    float3 vd = u.camera_pos.xyz - wpos;\n"
+    "    float vlen = length(vd);\n"
+    "    float3 vdir = (vlen > 1e-8f) ? (vd / vlen) : float3(0.0f);\n"
+    "    float3 base_rgb = (float3(float(v.r), float(v.g), float(v.b)) * (1.0f / 255.0f)) * u.mat_albedo.xyz;\n"
+    "    float base_a = (float(v.a) * (1.0f / 255.0f)) * u.mat_albedo.w;\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "    float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "    float shininess = 4.0f + 124.0f * smooth * smooth;\n"
+    "    float diff_factor = 1.0f - 0.5f * metal;\n"
+    "    float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * metal;\n"
+    "    float3 lit = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "    lit += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "    lit += u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "    out.color = float4(clamp(lit, 0.0f, 1.0f), clamp(base_a, 0.0f, 1.0f));\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs(\n"
+    "    Varyings in [[stage_in]],\n"
+    "    texture2d<float> tex [[texture(0)]],\n"
+    "    sampler s [[sampler(0)]]\n"
+    ") {\n"
+    "    return tex.sample(s, in.uv) * in.color;\n"
+    "}\n"
+    "\n"
+    "static inline Varyings3D jonlib_shade_3d_vert(\n"
+    "    float3 wpos,\n"
+    "    float3 n,\n"
+    "    float2 uv,\n"
+    "    float4 vcol,\n"
+    "    constant JonlibUniforms3D &u,\n"
+    "    constant JonlibEnvShadowUniforms &env\n"
+    ") {\n"
+    "    float4x4 mvp = float4x4(\n"
+    "        float4(u.mvp[0], u.mvp[1], u.mvp[2], u.mvp[3]),\n"
+    "        float4(u.mvp[4], u.mvp[5], u.mvp[6], u.mvp[7]),\n"
+    "        float4(u.mvp[8], u.mvp[9], u.mvp[10], u.mvp[11]),\n"
+    "        float4(u.mvp[12], u.mvp[13], u.mvp[14], u.mvp[15])\n"
+    "    );\n"
+    "    Varyings3D out;\n"
+    "    out.position = mvp * float4(wpos, 1.0f);\n"
+    "    out.wpos = wpos;\n"
+    "    float nlen = length(n);\n"
+    "    float3 nn = (nlen > 1e-8f) ? (n / nlen) : float3(0.0f);\n"
+    "    out.wnrm = nn;\n"
+    "    out.uv = uv;\n"
+    "    float3 vd = u.camera_pos.xyz - wpos;\n"
+    "    float vlen = length(vd);\n"
+    "    float3 vdir = (vlen > 1e-8f) ? (vd / vlen) : float3(0.0f);\n"
+    "    float3 base_rgb = vcol.xyz * u.mat_albedo.xyz;\n"
+    "    float base_a = vcol.w * u.mat_albedo.w;\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "    float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "    float shininess = 4.0f + 124.0f * smooth * smooth;\n"
+    "    float diff_factor = 1.0f - 0.5f * metal;\n"
+    "    float3 spec_tint = float3(1.0f) + (base_rgb - float3(1.0f)) * metal;\n"
+    "    float3 other = base_rgb * (u.ambient.xyz * u.ambient.w);\n"
+    "    float3 dir0 = jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l0_pos_kind, u.l0_dir_range, u.l0_color_int, u.l0_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l1_pos_kind, u.l1_dir_range, u.l1_color_int, u.l1_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l2_pos_kind, u.l2_dir_range, u.l2_color_int, u.l2_cone);\n"
+    "    other += jonlib_eval_light(wpos, nn, vdir, base_rgb, diff_factor, spec_tint, shininess, u.mat_pbr.z, u.l3_pos_kind, u.l3_dir_range, u.l3_color_int, u.l3_cone);\n"
+    "    other += u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "    if (env.shadow_params.x < 0.5f) {\n"
+    "        out.other = clamp(other + dir0, 0.0f, 1.0f);\n"
+    "        out.dir0 = float3(0.0f);\n"
+    "    } else {\n"
+    "        out.other = other;\n"
+    "        out.dir0 = dir0;\n"
+    "    }\n"
+    "    out.base_rgb = base_rgb;\n"
+    "    out.alpha = clamp(base_a, 0.0f, 1.0f);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "vertex Varyings3D jonlib_vs_3d_env(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(3)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4 vcol = float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f);\n"
+    "    return jonlib_shade_3d_vert(float3(v.px, v.py, v.pz), float3(v.nx, v.ny, v.nz), float2(v.u, v.v), vcol, u, env);\n"
+    "}\n"
+    "\n"
+    "vertex Varyings3D jonlib_vs_3d_inst(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    uint iid [[instance_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]],\n"
+    "    device const JonlibInstance3D *insts [[buffer(2)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(3)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    JonlibInstance3D ins = insts[iid];\n"
+    "    float4x4 mod = float4x4(\n"
+    "        float4(ins.model[0], ins.model[1], ins.model[2], ins.model[3]),\n"
+    "        float4(ins.model[4], ins.model[5], ins.model[6], ins.model[7]),\n"
+    "        float4(ins.model[8], ins.model[9], ins.model[10], ins.model[11]),\n"
+    "        float4(ins.model[12], ins.model[13], ins.model[14], ins.model[15])\n"
+    "    );\n"
+    "    float3 wpos = (mod * float4(v.px, v.py, v.pz, 1.0f)).xyz;\n"
+    "    float3 wn = (mod * float4(v.nx, v.ny, v.nz, 0.0f)).xyz;\n"
+    "    float4 vcol = (float4(float(v.r), float(v.g), float(v.b), float(v.a)) * (1.0f / 255.0f)) * ins.tint;\n"
+    "    return jonlib_shade_3d_vert(wpos, wn, float2(v.u, v.v), vcol, u, env);\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs_3d(\n"
+    "    Varyings3D in [[stage_in]],\n"
+    "    texture2d<float> tex [[texture(0)]],\n"
+    "    depth2d<float> shadow_tex [[texture(1)]],\n"
+    "    sampler s [[sampler(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(0)]],\n"
+    "    constant JonlibUniforms3D &u [[buffer(1)]]\n"
+    ") {\n"
+    "    float sh = 1.0f;\n"
+    "    if (env.shadow_params.x > 0.5f) {\n"
+    "        float4x4 lvp = float4x4(\n"
+    "            float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "            float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "            float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "            float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "        );\n"
+    "        float4 lc = lvp * float4(in.wpos, 1.0f);\n"
+    "        if (lc.w > 1e-6f) {\n"
+    "            float3 ndc = lc.xyz / lc.w;\n"
+    "            float uvx = ndc.x * 0.5f + 0.5f;\n"
+    "            float uvy = 0.5f - ndc.y * 0.5f;\n"
+    "            if (ndc.z >= 0.0f && ndc.z <= 1.0f && uvx >= 0.0f && uvx <= 1.0f && uvy >= 0.0f && uvy <= 1.0f) {\n"
+    "                constexpr sampler sh_s(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
+    "                float inv_sz = env.shadow_params.w;\n"
+    "                float bias = env.shadow_params.y;\n"
+    "                float occ = 0.0f;\n"
+    "                for (int dy = -1; dy <= 1; dy++) {\n"
+    "                    for (int dx = -1; dx <= 1; dx++) {\n"
+    "                        float md = shadow_tex.sample(sh_s, float2(uvx + float(dx) * inv_sz, uvy + float(dy) * inv_sz));\n"
+    "                        if (ndc.z - bias > md) occ += 1.0f;\n"
+    "                    }\n"
+    "                }\n"
+    "                sh = 1.0f - (occ / 9.0f) * env.shadow_params.z;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    float3 lit = in.other + in.dir0 * sh;\n"
+    "    if (env.sky_zenith.w > 0.5f && env.sky_horizon.w > 0.0f) {\n"
+    "        float nlen = length(in.wnrm);\n"
+    "        float3 wn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
+    "        float3 hemi = jonlib_eval_sky_rgb(wn, env);\n"
+    "        float3 vd = u.camera_pos.xyz - in.wpos;\n"
+    "        float vl = length(vd);\n"
+    "        float3 vdir = (vl > 1e-8f) ? (vd / vl) : float3(0.0f, 0.0f, 1.0f);\n"
+    "        float3 refl = wn * (2.0f * dot(wn, vdir)) - vdir;\n"
+    "        float3 env_s = jonlib_eval_sky_rgb(refl, env);\n"
+    "        float metal = clamp(u.mat_pbr.x, 0.0f, 1.0f);\n"
+    "        float smooth = clamp(1.0f - u.mat_pbr.y, 0.0f, 1.0f);\n"
+    "        float spec_w = (0.25f + 0.75f * metal) * smooth;\n"
+    "        lit += (in.base_rgb * hemi * 0.5f + env_s * spec_w) * env.sky_horizon.w;\n"
+    "    }\n"
+    "    return tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "}\n"
+    "\n"
+    "vertex float4 jonlib_vs_shadow(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    float4x4 lvp = float4x4(\n"
+    "        float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "        float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "        float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "        float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "    );\n"
+    "    return lvp * float4(v.px, v.py, v.pz, 1.0f);\n"
+    "}\n"
+    "\n"
+    "vertex float4 jonlib_vs_shadow_inst(\n"
+    "    uint vid [[vertex_id]],\n"
+    "    uint iid [[instance_id]],\n"
+    "    device const JonlibVertex3D *verts [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]],\n"
+    "    device const JonlibInstance3D *insts [[buffer(2)]]\n"
+    ") {\n"
+    "    JonlibVertex3D v = verts[vid];\n"
+    "    JonlibInstance3D ins = insts[iid];\n"
+    "    float4x4 mod = float4x4(\n"
+    "        float4(ins.model[0], ins.model[1], ins.model[2], ins.model[3]),\n"
+    "        float4(ins.model[4], ins.model[5], ins.model[6], ins.model[7]),\n"
+    "        float4(ins.model[8], ins.model[9], ins.model[10], ins.model[11]),\n"
+    "        float4(ins.model[12], ins.model[13], ins.model[14], ins.model[15])\n"
+    "    );\n"
+    "    float4x4 lvp = float4x4(\n"
+    "        float4(env.light_vp[0], env.light_vp[1], env.light_vp[2], env.light_vp[3]),\n"
+    "        float4(env.light_vp[4], env.light_vp[5], env.light_vp[6], env.light_vp[7]),\n"
+    "        float4(env.light_vp[8], env.light_vp[9], env.light_vp[10], env.light_vp[11]),\n"
+    "        float4(env.light_vp[12], env.light_vp[13], env.light_vp[14], env.light_vp[15])\n"
+    "    );\n"
+    "    return lvp * (mod * float4(v.px, v.py, v.pz, 1.0f));\n"
+    "}\n"
+    "\n"
+    "vertex VaryingsSky jonlib_vs_skybox(uint vid [[vertex_id]]) {\n"
+    "    float x = (vid == 1u) ? 3.0f : -1.0f;\n"
+    "    float y = (vid == 2u) ? 3.0f : -1.0f;\n"
+    "    VaryingsSky out;\n"
+    "    out.position = float4(x, y, 1.0f, 1.0f);\n"
+    "    out.ndc = float2(x, y);\n"
+    "    return out;\n"
+    "}\n"
+    "\n"
+    "fragment float4 jonlib_fs_skybox(\n"
+    "    VaryingsSky in [[stage_in]],\n"
+    "    constant JonlibSkyboxUniforms &su [[buffer(0)]],\n"
+    "    constant JonlibEnvShadowUniforms &env [[buffer(1)]]\n"
+    ") {\n"
+    "    float4x4 inv_vp = float4x4(\n"
+    "        float4(su.inv_vp[0], su.inv_vp[1], su.inv_vp[2], su.inv_vp[3]),\n"
+    "        float4(su.inv_vp[4], su.inv_vp[5], su.inv_vp[6], su.inv_vp[7]),\n"
+    "        float4(su.inv_vp[8], su.inv_vp[9], su.inv_vp[10], su.inv_vp[11]),\n"
+    "        float4(su.inv_vp[12], su.inv_vp[13], su.inv_vp[14], su.inv_vp[15])\n"
+    "    );\n"
+    "    float4 far_h = inv_vp * float4(in.ndc.x, in.ndc.y, 1.0f, 1.0f);\n"
+    "    float3 far_p = (abs(far_h.w) > 1e-6f) ? (far_h.xyz / far_h.w) : float3(0.0f, 1.0f, 0.0f);\n"
+    "    float3 dir = far_p - su.cam_pos.xyz;\n"
+    "    return float4(jonlib_eval_sky_rgb(dir, env), 1.0f);\n"
+    "}\n";
+
+#if !TARGET_OS_IPHONE
+static int32_t map_mac_keycode(unsigned short keycode) {
+    switch (keycode) {
+        case 0: return 0;     // A
+        case 11: return 1;    // B
+        case 8: return 2;     // C
+        case 2: return 3;     // D
+        case 14: return 4;    // E
+        case 3: return 5;     // F
+        case 5: return 6;     // G
+        case 4: return 7;     // H
+        case 34: return 8;    // I
+        case 38: return 9;    // J
+        case 40: return 10;   // K
+        case 37: return 11;   // L
+        case 46: return 12;   // M
+        case 45: return 13;   // N
+        case 31: return 14;   // O
+        case 35: return 15;   // P
+        case 12: return 16;   // Q
+        case 15: return 17;   // R
+        case 1: return 18;    // S
+        case 17: return 19;   // T
+        case 32: return 20;   // U
+        case 9: return 21;    // V
+        case 13: return 22;   // W
+        case 7: return 23;    // X
+        case 16: return 24;   // Y
+        case 6: return 25;    // Z
+        case 29: return 26;   // 0
+        case 18: return 27;   // 1
+        case 19: return 28;   // 2
+        case 20: return 29;   // 3
+        case 21: return 30;   // 4
+        case 23: return 31;   // 5
+        case 22: return 32;   // 6
+        case 26: return 33;   // 7
+        case 28: return 34;   // 8
+        case 25: return 35;   // 9
+        case 126: return 36;  // Up
+        case 125: return 37;  // Down
+        case 123: return 38;  // Left
+        case 124: return 39;  // Right
+        case 49: return 40;   // Space
+        case 36: return 41;   // Enter
+        case 53: return 42;   // Escape
+        case 48: return 43;   // Tab
+        case 51: return 44;   // Backspace
+        case 117: return 45;  // Delete
+        case 56: return 46;   // LeftShift
+        case 60: return 47;   // RightShift
+        case 59: return 48;   // LeftControl
+        case 62: return 49;   // RightControl
+        case 58: return 50;   // LeftAlt
+        case 61: return 51;   // RightAlt
+        case 55: return 52;   // LeftSuper
+        case 54: return 53;   // RightSuper
+        case 122: return 54;  // F1
+        case 120: return 55;  // F2
+        case 99: return 56;   // F3
+        case 118: return 57;  // F4
+        case 96: return 58;   // F5
+        case 97: return 59;   // F6
+        case 98: return 60;   // F7
+        case 100: return 61;  // F8
+        case 101: return 62;  // F9
+        case 109: return 63;  // F10
+        case 103: return 64;  // F11
+        case 111: return 65;  // F12
+        default: return -1;
+    }
+}
+
+#endif
+
+typedef struct JonlibTexSlot {
+    __strong id<MTLTexture> tex;
+    uint32_t gen;
+    uint32_t alive;
+    uint32_t width;
+    uint32_t height;
+    uint8_t filter; // 0=Point, 1=Bilinear
+    uint8_t wrap;   // 0=Clamp, 1=Repeat
+    uint8_t pad0;
+    uint8_t pad1;
+} JonlibTexSlot;
+
+typedef struct JonlibRtSlot {
+    __strong id<MTLTexture> depthTex;
+    __strong id<MTLTexture> msaaColorTex;
+    __strong id<MTLTexture> msaaDepthTex;
+    uint32_t msaaSamples;
+    uint32_t tex_slot;
+    uint32_t tex_gen;
+    uint32_t gen;
+    uint32_t alive;
+    uint32_t width;
+    uint32_t height;
+    BOOL pendingClear;
+    BOOL pendingDepthClear;
+    MTLClearColor clearColor;
+} JonlibRtSlot;
+
+typedef struct JonlibShaderSlot {
+    __strong id<MTLRenderPipelineState> pso[2][4];
+    uint32_t gen;
+    uint32_t alive;
+} JonlibShaderSlot;
+
+#if TARGET_OS_IPHONE
+@interface JonlibIosCtx : NSObject {
+#else
+@interface JonlibIosCtx : NSObject <NSWindowDelegate> {
+#endif
+@public
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLRenderPipelineState> pipeline2d[2][4];
+    id<MTLRenderPipelineState> pipeline3d[2][4];
+    id<MTLRenderPipelineState> pipeline3dInst[2][4];
+    id<MTLRenderPipelineState> pipeline2dMsaa[4];
+    id<MTLRenderPipelineState> pipeline3dMsaa[4];
+    id<MTLRenderPipelineState> pipeline3dInstMsaa[4];
+    id<MTLRenderPipelineState> pipelineShadow;
+    id<MTLRenderPipelineState> pipelineShadowInst;
+    id<MTLRenderPipelineState> pipelineSkybox[2];
+    id<MTLRenderPipelineState> pipelineSkyboxMsaa;
+    id<MTLSamplerState> samplers[6];
+    id<MTLDepthStencilState> depthState2d;
+    id<MTLDepthStencilState> depthState3d;
+    id<MTLDepthStencilState> depthStateSkybox;
+    id<MTLTexture> whiteTex;
+    id<MTLTexture> dummyShadowTex;
+    id<MTLTexture> shadowTex;
+    uint32_t shadowSize;
+    BOOL shadowActive;
+    BOOL shadowPendingClear;
+    JonlibEnvShadowUniforms env3d;
+    id<MTLTexture> offscreenTex;
+    id<MTLTexture> depthTex;
+    id<MTLCommandBuffer> currentCmdBuf;
+    id<MTLCommandBuffer> lastSubmittedCmdBuf;
+    id<CAMetalDrawable> currentDrawable;
+    dispatch_semaphore_t frameSem;
+    uint32_t ringIndex;
+
+#if TARGET_OS_IPHONE
+    UIView *metalView;
+    CADisplayLink *displayLink;
+#else
+    NSWindow *window;
+    NSView *metalView;
+#endif
+    CAMetalLayer *metalLayer;
+
+    BOOL offscreen;
+    BOOL frameOpen;
+    BOOL pendingClear;
+    BOOL pendingDepthClear;
+    BOOL hasSubmitted;
+    BOOL semAcquired;
+    BOOL cursorHidden;
+    BOOL cursorLocked;
     uint32_t width;
     uint32_t height;
     float scale;
-    uint8_t clear_rgba[4];
-    JonlibIosEvent events[JONLIB_IOS_EV_CAP];
-    uint32_t ev_head;
-    uint32_t ev_tail;
-    uint32_t ev_count;
-    id<MTLDevice> device;
-    id<MTLCommandQueue> queue;
-    id<MTLCommandBuffer> cmd_buf;
-    CAMetalLayer *metal_layer;
-    id<CAMetalDrawable> drawable;
-    UIView *view;
-    CADisplayLink *display_link;
-} JonlibIosCtx;
+    uint32_t blendMode;
+    BOOL scissorEnabled;
+    int32_t scissorX;
+    int32_t scissorY;
+    int32_t scissorW;
+    int32_t scissorH;
+    MTLClearColor clearColor;
+#if !TARGET_OS_IPHONE
+    NSEventModifierFlags prevMods;
+#endif
 
-typedef struct JonlibIosAudio {
-    AudioQueueRef queue;
+    id<MTLBuffer> vbuf[JONLIB_RING_SLOTS];
+    uint8_t *vbufPtr[JONLIB_RING_SLOTS];
+    size_t vbufCap[JONLIB_RING_SLOTS];
+    size_t vbufOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> ibuf[JONLIB_RING_SLOTS];
+    uint8_t *ibufPtr[JONLIB_RING_SLOTS];
+    size_t ibufCap[JONLIB_RING_SLOTS];
+    size_t ibufOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> vbuf3d[JONLIB_RING_SLOTS];
+    size_t vbuf3dCap[JONLIB_RING_SLOTS];
+    size_t vbuf3dOff[JONLIB_RING_SLOTS];
+    id<MTLBuffer> ibuf3d[JONLIB_RING_SLOTS];
+    size_t ibuf3dCap[JONLIB_RING_SLOTS];
+    size_t ibuf3dOff[JONLIB_RING_SLOTS];
+
+    size_t stagedVStart;
+    size_t stagedIStart;
+    uint32_t stagedVertCount;
+    uint32_t stagedIndexCount;
+    JonlibDrawCmd *stagedCmds;
+    size_t stagedCmdLen;
+    size_t stagedCmdCap;
+
+    BOOL cam2dActive;
+    float cam2dTargetX;
+    float cam2dTargetY;
+    float cam2dOffsetX;
+    float cam2dOffsetY;
+    float cam2dZoom;
+    float cam2dSin;
+    float cam2dCos;
+
+    JonlibTexSlot *texSlots;
+    size_t texLen;
+    size_t texCap;
+    uint32_t *texFree;
+    size_t texFreeLen;
+    size_t texFreeCap;
+
+    JonlibRtSlot *rtSlots;
+    size_t rtLen;
+    size_t rtCap;
+    uint32_t *rtFree;
+    size_t rtFreeLen;
+    size_t rtFreeCap;
+    int32_t rtStack[4];
+    int32_t rtDepth;
+
+    JonlibShaderSlot *shaderSlots;
+    size_t shaderLen;
+    size_t shaderCap;
+    uint32_t *shaderFree;
+    size_t shaderFreeLen;
+    size_t shaderFreeCap;
+
+    JonlibIosEvent events[JONLIB_IOS_EV_CAP];
+    uint32_t evHead;
+    uint32_t evTail;
+    uint32_t evCount;
+}
+- (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b;
+@end
+
+#if TARGET_OS_IPHONE
+@interface JonlibMetalView : UIView {
+@public
+    __weak JonlibIosCtx *ctx;
+}
+@property (nonatomic, strong) NSMutableArray *touchSlots;
+@end
+#else
+@interface JonlibMetalView : NSView {
+@public
+    __weak JonlibIosCtx *ctx;
+}
+@end
+#endif
+
+@implementation JonlibIosCtx
+
+- (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b {
+    if (evCount >= JONLIB_IOS_EV_CAP) {
+        return;
+    }
+    JonlibIosEvent ev;
+    ev.kind = kind;
+    ev.code = code;
+    ev.a = a;
+    ev.b = b;
+    events[evTail] = ev;
+    evTail = (evTail + 1u) % JONLIB_IOS_EV_CAP;
+    evCount += 1u;
+}
+
+#if !TARGET_OS_IPHONE
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    [self pushEventKind:JONLIB_IOS_EV_CLOSE code:0u a:0.0f b:0.0f];
+    return NO;
+}
+
+- (void)windowDidResize:(NSNotification *)notification {
+    (void)notification;
+    if (metalView == nil || metalLayer == nil || window == nil) {
+        return;
+    }
+    CGFloat s = window.backingScaleFactor;
+    if (s <= 0.0) {
+        s = 1.0;
+    }
+    NSRect bounds = metalView.bounds;
+    uint32_t newW = (uint32_t)(bounds.size.width > 1.0 ? bounds.size.width : 1.0);
+    uint32_t newH = (uint32_t)(bounds.size.height > 1.0 ? bounds.size.height : 1.0);
+    width = newW;
+    height = newH;
+    scale = (float)s;
+    metalLayer.contentsScale = s;
+    metalLayer.drawableSize = CGSizeMake((CGFloat)newW * s, (CGFloat)newH * s);
+    [self pushEventKind:JONLIB_IOS_EV_RESIZE code:0u a:(float)newW b:(float)newH];
+}
+
+- (void)dealloc {
+    if (texSlots != NULL) {
+        for (size_t i = 0; i < texLen; i++) {
+            texSlots[i].tex = nil;
+        }
+        free(texSlots);
+        texSlots = NULL;
+    }
+    free(texFree);
+    texFree = NULL;
+    if (rtSlots != NULL) {
+        for (size_t i = 0; i < rtLen; i++) {
+            rtSlots[i].depthTex = nil;
+            rtSlots[i].msaaColorTex = nil;
+            rtSlots[i].msaaDepthTex = nil;
+        }
+        free(rtSlots);
+        rtSlots = NULL;
+    }
+    free(rtFree);
+    rtFree = NULL;
+    if (shaderSlots != NULL) {
+        for (size_t i = 0; i < shaderLen; i++) {
+            for (int f = 0; f < 2; f++) {
+                for (int b = 0; b < 4; b++) {
+                    shaderSlots[i].pso[f][b] = nil;
+                }
+            }
+        }
+        free(shaderSlots);
+        shaderSlots = NULL;
+    }
+    free(shaderFree);
+    shaderFree = NULL;
+    free(stagedCmds);
+    stagedCmds = NULL;
+}
+
+#endif
+@end
+
+#if TARGET_OS_IPHONE
+@implementation JonlibMetalView
++ (Class)layerClass { return [CAMetalLayer class]; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self != nil) {
+        self.multipleTouchEnabled = YES;
+        _touchSlots = [NSMutableArray arrayWithCapacity:10u];
+        for (NSUInteger i = 0u; i < 10u; i++) { [_touchSlots addObject:[NSNull null]]; }
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    JonlibIosCtx *c = ctx;
+    if (c == nil || c->metalLayer == nil) return;
+    CGFloat s = (self.window != nil && self.window.screen != nil && self.window.screen.scale > 0.0)
+        ? self.window.screen.scale : 1.0;
+    uint32_t nw = (uint32_t)(self.bounds.size.width * s);
+    uint32_t nh = (uint32_t)(self.bounds.size.height * s);
+    if (nw > 0u && nh > 0u && (nw != c->width || nh != c->height)) {
+        c->width = nw; c->height = nh; c->scale = (float)s;
+        c->metalLayer.contentsScale = s;
+        c->metalLayer.drawableSize = CGSizeMake((CGFloat)nw, (CGFloat)nh);
+        [c pushEventKind:JONLIB_IOS_EV_RESIZE code:0u a:(float)nw b:(float)nh];
+    }
+}
+- (uint32_t)slotForTouch:(UITouch *)t assign:(BOOL)assign remove:(BOOL)remove {
+    NSUInteger idx = [_touchSlots indexOfObjectIdenticalTo:t];
+    if (idx == NSNotFound && assign) {
+        for (NSUInteger i = 0u; i < _touchSlots.count; i++) {
+            if (_touchSlots[i] == [NSNull null]) { _touchSlots[i] = t; idx = i; break; }
+        }
+    }
+    if (idx == NSNotFound) return 0u;
+    if (remove) _touchSlots[idx] = [NSNull null];
+    return (uint32_t)(idx + 1u);
+}
+- (void)pushTouches:(NSSet<UITouch *> *)touches kind:(uint32_t)kind {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    BOOL assign = (kind == JONLIB_IOS_EV_TOUCH_DOWN || kind == JONLIB_IOS_EV_TOUCH_MOVE);
+    BOOL rem = (kind == JONLIB_IOS_EV_TOUCH_UP);
+    for (UITouch *t in touches) {
+        CGPoint p = [t locationInView:self];
+        uint32_t tid = [self slotForTouch:t assign:assign remove:rem];
+        if (tid != 0u) [c pushEventKind:kind code:tid a:(float)p.x b:(float)p.y];
+    }
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_DOWN]; }
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_MOVE]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { (void)event; [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_UP]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event; (void)touches;
+    for (NSUInteger i = 0u; i < _touchSlots.count; i++) _touchSlots[i] = [NSNull null];
+    JonlibIosCtx *c = ctx;
+    if (c != nil) [c pushEventKind:JONLIB_IOS_EV_TOUCH_CANCEL code:0u a:0.0f b:0.0f];
+}
+@end
+#else
+@implementation JonlibMetalView
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
+}
+
+- (CALayer *)makeBackingLayer {
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.framebufferOnly = NO;
+    return layer;
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (NSPoint)toTopLeft:(NSEvent *)event {
+    NSPoint loc = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect bounds = self.bounds;
+    return NSMakePoint(loc.x, bounds.size.height - loc.y);
+}
+
+- (void)keyDown:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key >= 0) {
+        if (event.isARepeat) {
+            [c pushEventKind:JONLIB_IOS_EV_KEY_REPEAT code:(uint32_t)key a:0.0f b:0.0f];
+        } else {
+            [c pushEventKind:JONLIB_IOS_EV_KEY_DOWN code:(uint32_t)key a:0.0f b:0.0f];
+        }
+    }
+    NSString *chars = event.characters;
+    if (chars != nil && chars.length > 0u) {
+        for (NSUInteger i = 0u; i < chars.length; i++) {
+            unichar ch = [chars characterAtIndex:i];
+            if (ch >= 32u && ch != 127u && (ch < 0xF700u || ch > 0xF8FFu)) {
+                [c pushEventKind:JONLIB_IOS_EV_CHAR code:(uint32_t)ch a:0.0f b:0.0f];
+            }
+        }
+    }
+}
+
+- (void)keyUp:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key >= 0) {
+        [c pushEventKind:JONLIB_IOS_EV_KEY_UP code:(uint32_t)key a:0.0f b:0.0f];
+    }
+}
+
+- (void)flagsChanged:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) {
+        return;
+    }
+    NSEventModifierFlags mods = event.modifierFlags;
+    NSEventModifierFlags diff = mods ^ c->prevMods;
+    c->prevMods = mods;
+    if (diff == 0) {
+        return;
+    }
+    int32_t key = map_mac_keycode(event.keyCode);
+    if (key < 0) {
+        return;
+    }
+    BOOL down = NO;
+    if (diff & NSEventModifierFlagShift) {
+        down = (mods & NSEventModifierFlagShift) != 0;
+    } else if (diff & NSEventModifierFlagControl) {
+        down = (mods & NSEventModifierFlagControl) != 0;
+    } else if (diff & NSEventModifierFlagOption) {
+        down = (mods & NSEventModifierFlagOption) != 0;
+    } else if (diff & NSEventModifierFlagCommand) {
+        down = (mods & NSEventModifierFlagCommand) != 0;
+    } else {
+        return;
+    }
+    [c pushEventKind:(down ? JONLIB_IOS_EV_KEY_DOWN : JONLIB_IOS_EV_KEY_UP) code:(uint32_t)key a:0.0f b:0.0f];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_DOWN code:0u a:(float)p.x b:(float)p.y];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_UP code:0u a:(float)p.x b:(float)p.y];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_DOWN code:1u a:(float)p.x b:(float)p.y];
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_UP code:1u a:(float)p.x b:(float)p.y];
+}
+
+- (void)otherMouseDown:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    uint32_t btn = (uint32_t)(event.buttonNumber < 5 ? event.buttonNumber : 4);
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_DOWN code:btn a:(float)p.x b:(float)p.y];
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    NSPoint p = [self toTopLeft:event];
+    uint32_t btn = (uint32_t)(event.buttonNumber < 5 ? event.buttonNumber : 4);
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_UP code:btn a:(float)p.x b:(float)p.y];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    if (c->cursorLocked) {
+        [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:1u a:(float)event.deltaX b:(float)event.deltaY];
+    } else {
+        NSPoint p = [self toTopLeft:event];
+        [c pushEventKind:JONLIB_IOS_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    }
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)rightMouseDragged:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    JonlibIosCtx *c = ctx;
+    if (c == nil) return;
+    [c pushEventKind:JONLIB_IOS_EV_MOUSE_WHEEL
+                code:0u
+                   a:(float)event.scrollingDeltaX
+                   b:(float)event.scrollingDeltaY];
+}
+
+@end
+
+#endif
+
+static void configure_blend(MTLRenderPipelineColorAttachmentDescriptor *att, uint32_t blendMode) {
+    att.blendingEnabled = YES;
+    att.rgbBlendOperation = MTLBlendOperationAdd;
+    att.alphaBlendOperation = MTLBlendOperationAdd;
+    switch (blendMode) {
+        case 1u: // Additive
+            att.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            att.destinationRGBBlendFactor = MTLBlendFactorOne;
+            att.sourceAlphaBlendFactor = MTLBlendFactorZero;
+            att.destinationAlphaBlendFactor = MTLBlendFactorOne;
+            break;
+        case 2u: // Multiply
+            att.sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
+            att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            att.sourceAlphaBlendFactor = MTLBlendFactorZero;
+            att.destinationAlphaBlendFactor = MTLBlendFactorOne;
+            break;
+        case 3u: // Premultiplied
+            att.sourceRGBBlendFactor = MTLBlendFactorOne;
+            att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            break;
+        default: // Straight-alpha src-over matching jonlib.Framebuffer.set_pixel.
+            att.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            att.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            break;
+    }
+}
+
+static BOOL init_metal_common(JonlibIosCtx *ctx, MTLPixelFormat colorFormat) {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (dev == nil) {
+        return NO;
+    }
+    id<MTLCommandQueue> q = [dev newCommandQueue];
+    if (q == nil) {
+        return NO;
+    }
+    NSError *err = nil;
+    NSString *src = [NSString stringWithUTF8String:kJonlibMetalShaderSource];
+    MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+    if (lib == nil) {
+        return NO;
+    }
+    id<MTLFunction> vs = [lib newFunctionWithName:@"jonlib_vs"];
+    id<MTLFunction> vs3d = [lib newFunctionWithName:@"jonlib_vs_3d_env"];
+    id<MTLFunction> vs3dInst = [lib newFunctionWithName:@"jonlib_vs_3d_inst"];
+    id<MTLFunction> vsShadow = [lib newFunctionWithName:@"jonlib_vs_shadow"];
+    id<MTLFunction> vsShadowInst = [lib newFunctionWithName:@"jonlib_vs_shadow_inst"];
+    id<MTLFunction> vsSky = [lib newFunctionWithName:@"jonlib_vs_skybox"];
+    id<MTLFunction> fs = [lib newFunctionWithName:@"jonlib_fs"];
+    id<MTLFunction> fs3d = [lib newFunctionWithName:@"jonlib_fs_3d"];
+    id<MTLFunction> fsSky = [lib newFunctionWithName:@"jonlib_fs_skybox"];
+    if (vs == nil || vs3d == nil || vs3dInst == nil || vsShadow == nil || vsShadowInst == nil ||
+        vsSky == nil || fs == nil || fs3d == nil || fsSky == nil) {
+        return NO;
+    }
+
+    MTLPixelFormat fmts[2] = { colorFormat, MTLPixelFormatRGBA8Unorm };
+    for (int f = 0; f < 2; f++) {
+        for (uint32_t b = 0u; b < 4u; b++) {
+            MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+            desc.vertexFunction = vs;
+            desc.fragmentFunction = fs;
+            desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
+            att.pixelFormat = fmts[f];
+            configure_blend(att, b);
+            ctx->pipeline2d[f][b] = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+            if (ctx->pipeline2d[f][b] == nil) return NO;
+
+            MTLRenderPipelineDescriptor *desc3d = [[MTLRenderPipelineDescriptor alloc] init];
+            desc3d.vertexFunction = vs3d;
+            desc3d.fragmentFunction = fs3d;
+            desc3d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            MTLRenderPipelineColorAttachmentDescriptor *att3d = desc3d.colorAttachments[0];
+            att3d.pixelFormat = fmts[f];
+            configure_blend(att3d, b);
+            ctx->pipeline3d[f][b] = [dev newRenderPipelineStateWithDescriptor:desc3d error:&err];
+            if (ctx->pipeline3d[f][b] == nil) return NO;
+
+            MTLRenderPipelineDescriptor *desc3dI = [[MTLRenderPipelineDescriptor alloc] init];
+            desc3dI.vertexFunction = vs3dInst;
+            desc3dI.fragmentFunction = fs3d;
+            desc3dI.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            MTLRenderPipelineColorAttachmentDescriptor *att3dI = desc3dI.colorAttachments[0];
+            att3dI.pixelFormat = fmts[f];
+            configure_blend(att3dI, b);
+            ctx->pipeline3dInst[f][b] = [dev newRenderPipelineStateWithDescriptor:desc3dI error:&err];
+            if (ctx->pipeline3dInst[f][b] == nil) return NO;
+        }
+        MTLRenderPipelineDescriptor *skyDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        skyDesc.vertexFunction = vsSky;
+        skyDesc.fragmentFunction = fsSky;
+        skyDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        skyDesc.colorAttachments[0].pixelFormat = fmts[f];
+        ctx->pipelineSkybox[f] = [dev newRenderPipelineStateWithDescriptor:skyDesc error:&err];
+        if (ctx->pipelineSkybox[f] == nil) return NO;
+    }
+
+    if ([dev supportsTextureSampleCount:4]) {
+        for (uint32_t b = 0u; b < 4u; b++) {
+            MTLRenderPipelineDescriptor *d2 = [[MTLRenderPipelineDescriptor alloc] init];
+            d2.rasterSampleCount = 4;
+            d2.vertexFunction = vs;
+            d2.fragmentFunction = fs;
+            d2.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d2.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d2.colorAttachments[0], b);
+            ctx->pipeline2dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d2 error:&err];
+
+            MTLRenderPipelineDescriptor *d3 = [[MTLRenderPipelineDescriptor alloc] init];
+            d3.rasterSampleCount = 4;
+            d3.vertexFunction = vs3d;
+            d3.fragmentFunction = fs3d;
+            d3.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d3.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d3.colorAttachments[0], b);
+            ctx->pipeline3dMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3 error:&err];
+
+            MTLRenderPipelineDescriptor *d3i = [[MTLRenderPipelineDescriptor alloc] init];
+            d3i.rasterSampleCount = 4;
+            d3i.vertexFunction = vs3dInst;
+            d3i.fragmentFunction = fs3d;
+            d3i.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d3i.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            configure_blend(d3i.colorAttachments[0], b);
+            ctx->pipeline3dInstMsaa[b] = [dev newRenderPipelineStateWithDescriptor:d3i error:&err];
+        }
+        MTLRenderPipelineDescriptor *ds = [[MTLRenderPipelineDescriptor alloc] init];
+        ds.rasterSampleCount = 4;
+        ds.vertexFunction = vsSky;
+        ds.fragmentFunction = fsSky;
+        ds.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        ds.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        ctx->pipelineSkyboxMsaa = [dev newRenderPipelineStateWithDescriptor:ds error:&err];
+    }
+
+    MTLRenderPipelineDescriptor *shd = [[MTLRenderPipelineDescriptor alloc] init];
+    shd.vertexFunction = vsShadow;
+    shd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    ctx->pipelineShadow = [dev newRenderPipelineStateWithDescriptor:shd error:&err];
+    if (ctx->pipelineShadow == nil) return NO;
+
+    MTLRenderPipelineDescriptor *shdi = [[MTLRenderPipelineDescriptor alloc] init];
+    shdi.vertexFunction = vsShadowInst;
+    shdi.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    ctx->pipelineShadowInst = [dev newRenderPipelineStateWithDescriptor:shdi error:&err];
+    if (ctx->pipelineShadowInst == nil) return NO;
+
+    for (uint32_t fi = 0u; fi < 3u; fi++) {
+        for (uint32_t wi = 0u; wi < 2u; wi++) {
+            MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+            sd.minFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+            sd.magFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+            sd.mipFilter = (fi == 2u) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
+            sd.sAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+            sd.tAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+            sd.normalizedCoordinates = YES;
+            ctx->samplers[fi * 2u + wi] = [dev newSamplerStateWithDescriptor:sd];
+            if (ctx->samplers[fi * 2u + wi] == nil) {
+                return NO;
+            }
+        }
+    }
+
+    MTLDepthStencilDescriptor *ds2 = [[MTLDepthStencilDescriptor alloc] init];
+    ds2.depthCompareFunction = MTLCompareFunctionAlways;
+    ds2.depthWriteEnabled = NO;
+    id<MTLDepthStencilState> dss2 = [dev newDepthStencilStateWithDescriptor:ds2];
+
+    MTLDepthStencilDescriptor *ds3 = [[MTLDepthStencilDescriptor alloc] init];
+    ds3.depthCompareFunction = MTLCompareFunctionLess;
+    ds3.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> dss3 = [dev newDepthStencilStateWithDescriptor:ds3];
+
+    MTLDepthStencilDescriptor *dsskyd = [[MTLDepthStencilDescriptor alloc] init];
+    dsskyd.depthCompareFunction = MTLCompareFunctionLessEqual;
+    dsskyd.depthWriteEnabled = NO;
+    id<MTLDepthStencilState> dssSky = [dev newDepthStencilStateWithDescriptor:dsskyd];
+    if (dss2 == nil || dss3 == nil || dssSky == nil) {
+        return NO;
+    }
+
+    MTLTextureDescriptor *dsh =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                         width:1
+                                                        height:1
+                                                     mipmapped:NO];
+    dsh.storageMode = MTLStorageModePrivate;
+    dsh.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> dst = [dev newTextureWithDescriptor:dsh];
+    if (dst == nil) return NO;
+    id<MTLCommandBuffer> initCb = [q commandBuffer];
+    MTLRenderPassDescriptor *initRp = [MTLRenderPassDescriptor renderPassDescriptor];
+    initRp.depthAttachment.texture = dst;
+    initRp.depthAttachment.loadAction = MTLLoadActionClear;
+    initRp.depthAttachment.storeAction = MTLStoreActionStore;
+    initRp.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> initEnc = [initCb renderCommandEncoderWithDescriptor:initRp];
+    [initEnc endEncoding];
+    [initCb commit];
+    [initCb waitUntilCompleted];
+
+    MTLTextureDescriptor *wdesc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                         width:1
+                                                        height:1
+                                                     mipmapped:NO];
+    wdesc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> wt = [dev newTextureWithDescriptor:wdesc];
+    if (wt == nil) {
+        return NO;
+    }
+    uint8_t whitePx[4] = {255u, 255u, 255u, 255u};
+    [wt replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:whitePx bytesPerRow:4];
+
+    ctx->device = dev;
+    ctx->queue = q;
+    ctx->depthState2d = dss2;
+    ctx->depthState3d = dss3;
+    ctx->depthStateSkybox = dssSky;
+    ctx->whiteTex = wt;
+    ctx->dummyShadowTex = dst;
+    memset(&ctx->env3d, 0, sizeof(ctx->env3d));
+    ctx->frameSem = dispatch_semaphore_create(JONLIB_RING_SLOTS);
+    ctx->ringIndex = 0u;
+    ctx->clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+    ctx->blendMode = 0u;
+    ctx->scissorEnabled = NO;
+    ctx->rtDepth = 0;
+    ctx->texCap = JONLIB_TEX_INIT_CAP;
+    ctx->texSlots = calloc(ctx->texCap, sizeof(JonlibTexSlot));
+    ctx->texFreeCap = JONLIB_TEX_INIT_CAP;
+    ctx->texFree = calloc(ctx->texFreeCap, sizeof(uint32_t));
+    ctx->rtCap = 16u;
+    ctx->rtSlots = calloc(ctx->rtCap, sizeof(JonlibRtSlot));
+    ctx->rtFreeCap = 16u;
+    ctx->rtFree = calloc(ctx->rtFreeCap, sizeof(uint32_t));
+    ctx->shaderCap = 16u;
+    ctx->shaderSlots = calloc(ctx->shaderCap, sizeof(JonlibShaderSlot));
+    ctx->shaderFreeCap = 16u;
+    ctx->shaderFree = calloc(ctx->shaderFreeCap, sizeof(uint32_t));
+    ctx->stagedCmdCap = 256u;
+    ctx->stagedCmds = calloc(ctx->stagedCmdCap, sizeof(JonlibDrawCmd));
+    if (ctx->texSlots == NULL || ctx->texFree == NULL ||
+        ctx->rtSlots == NULL || ctx->rtFree == NULL ||
+        ctx->shaderSlots == NULL || ctx->shaderFree == NULL ||
+        ctx->stagedCmds == NULL) {
+        return NO;
+    }
+    return YES;
+}
+
+static id<MTLTexture> lookup_texture_and_sampler(
+    JonlibIosCtx *ctx,
+    uint32_t slot,
+    uint32_t gen,
+    id<MTLSamplerState> __autoreleasing *outSampler
+) {
+    if (gen == 0u || (size_t)slot >= ctx->texLen) {
+        if (outSampler != NULL) *outSampler = ctx->samplers[0];
+        return ctx->whiteTex;
+    }
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    if (!s->alive || s->gen != gen || s->tex == nil) {
+        if (outSampler != NULL) *outSampler = ctx->samplers[0];
+        return ctx->whiteTex;
+    }
+    if (outSampler != NULL) {
+        uint32_t fi = (s->filter <= 2u) ? (uint32_t)s->filter : 1u;
+        uint32_t si = fi * 2u + (uint32_t)(s->wrap & 1u);
+        *outSampler = ctx->samplers[si];
+    }
+    return s->tex;
+}
+
+static uint32_t active_msaa_samples(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            return ctx->rtSlots[rti].msaaSamples > 1u ? ctx->rtSlots[rti].msaaSamples : 1u;
+        }
+    }
+    return 1u;
+}
+
+static id<MTLTexture> active_target_texture(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            if (rt->msaaSamples > 1u && rt->msaaColorTex != nil) {
+                return rt->msaaColorTex;
+            }
+            if ((size_t)rt->tex_slot < ctx->texLen && ctx->texSlots[rt->tex_slot].alive) {
+                return ctx->texSlots[rt->tex_slot].tex;
+            }
+        }
+        return nil;
+    }
+    if (ctx->offscreen) {
+        return ctx->offscreenTex;
+    }
+    if (ctx->currentDrawable == nil && ctx->metalLayer != nil) {
+        ctx->currentDrawable = [ctx->metalLayer nextDrawable];
+    }
+    return ctx->currentDrawable != nil ? ctx->currentDrawable.texture : nil;
+}
+
+static id<MTLTexture> ensure_depth_texture(JonlibIosCtx *ctx, id<MTLTexture> target) {
+    if (target == nil) {
+        return nil;
+    }
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            return (rt->msaaSamples > 1u && rt->msaaDepthTex != nil) ? rt->msaaDepthTex : rt->depthTex;
+        }
+        return nil;
+    }
+    if (ctx->depthTex != nil &&
+        ctx->depthTex.width == target.width &&
+        ctx->depthTex.height == target.height) {
+        return ctx->depthTex;
+    }
+    MTLTextureDescriptor *dd =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                         width:target.width
+                                                        height:target.height
+                                                     mipmapped:NO];
+    dd.storageMode = MTLStorageModePrivate;
+    dd.usage = MTLTextureUsageRenderTarget;
+    ctx->depthTex = [ctx->device newTextureWithDescriptor:dd];
+    ctx->pendingDepthClear = YES;
+    return ctx->depthTex;
+}
+
+static uint32_t active_format_index(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0 || ctx->offscreen) {
+        return 1u;
+    }
+    return 0u;
+}
+
+static float active_viewport_w(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            return (float)(ctx->rtSlots[rti].width > 0u ? ctx->rtSlots[rti].width : 1u);
+        }
+    }
+    return (float)(ctx->width > 0u ? ctx->width : 1u);
+}
+
+static float active_viewport_h(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+        if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+            return (float)(ctx->rtSlots[rti].height > 0u ? ctx->rtSlots[rti].height : 1u);
+        }
+    }
+    return (float)(ctx->height > 0u ? ctx->height : 1u);
+}
+
+static float active_backing_scale(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0 || ctx->offscreen) {
+        return 1.0f;
+    }
+    return ctx->scale > 0.0f ? ctx->scale : 1.0f;
+}
+
+static BOOL active_pending_clear(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        return ctx->rtSlots[ctx->rtStack[ctx->rtDepth - 1]].pendingClear;
+    }
+    return ctx->pendingClear;
+}
+
+static BOOL active_pending_depth_clear(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        return ctx->rtSlots[ctx->rtStack[ctx->rtDepth - 1]].pendingDepthClear;
+    }
+    return ctx->pendingDepthClear;
+}
+
+static MTLClearColor active_clear_color(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        return ctx->rtSlots[ctx->rtStack[ctx->rtDepth - 1]].clearColor;
+    }
+    return ctx->clearColor;
+}
+
+static void mark_active_cleared(JonlibIosCtx *ctx) {
+    if (ctx->rtDepth > 0) {
+        JonlibRtSlot *rt = &ctx->rtSlots[ctx->rtStack[ctx->rtDepth - 1]];
+        rt->pendingClear = NO;
+        rt->pendingDepthClear = NO;
+    } else {
+        ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
+    }
+    ctx->hasSubmitted = YES;
+}
+
+static BOOL apply_scissor_rect(
+    JonlibIosCtx *ctx,
+    id<MTLRenderCommandEncoder> enc,
+    id<MTLTexture> target,
+    BOOL hasExtra,
+    int32_t ex,
+    int32_t ey,
+    int32_t ew,
+    int32_t eh
+) {
+    int32_t tw = (int32_t)target.width;
+    int32_t th = (int32_t)target.height;
+    int32_t x0 = 0;
+    int32_t y0 = 0;
+    int32_t x1 = tw;
+    int32_t y1 = th;
+    float s = active_backing_scale(ctx);
+    if (ctx->scissorEnabled) {
+        int32_t sx0 = (int32_t)((float)ctx->scissorX * s);
+        int32_t sy0 = (int32_t)((float)ctx->scissorY * s);
+        int32_t sx1 = (int32_t)((float)(ctx->scissorX + ctx->scissorW) * s);
+        int32_t sy1 = (int32_t)((float)(ctx->scissorY + ctx->scissorH) * s);
+        if (sx0 > x0) x0 = sx0;
+        if (sy0 > y0) y0 = sy0;
+        if (sx1 < x1) x1 = sx1;
+        if (sy1 < y1) y1 = sy1;
+    }
+    if (hasExtra) {
+        int32_t dx0 = (int32_t)((float)ex * s);
+        int32_t dy0 = (int32_t)((float)ey * s);
+        int32_t dx1 = (int32_t)((float)(ex + ew) * s);
+        int32_t dy1 = (int32_t)((float)(ey + eh) * s);
+        if (dx0 > x0) x0 = dx0;
+        if (dy0 > y0) y0 = dy0;
+        if (dx1 < x1) x1 = dx1;
+        if (dy1 < y1) y1 = dy1;
+    }
+    if (x0 >= x1 || y0 >= y1) {
+        return NO;
+    }
+    if (ctx->scissorEnabled || hasExtra) {
+        MTLScissorRect sr = {
+            .x = (NSUInteger)x0,
+            .y = (NSUInteger)y0,
+            .width = (NSUInteger)(x1 - x0),
+            .height = (NSUInteger)(y1 - y0),
+        };
+        [enc setScissorRect:sr];
+    }
+    return YES;
+}
+
+static void encode_empty_clear(JonlibIosCtx *ctx) {
+    id<MTLTexture> target = active_target_texture(ctx);
+    id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+    if (target == nil || depth == nil) {
+        return;
+    }
+    if (ctx->currentCmdBuf == nil) {
+        ctx->currentCmdBuf = [ctx->queue commandBuffer];
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+    rp.depthAttachment.texture = depth;
+    rp.depthAttachment.loadAction = MTLLoadActionClear;
+    rp.depthAttachment.storeAction = MTLStoreActionStore;
+    rp.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+    [enc endEncoding];
+    mark_active_cleared(ctx);
+}
+
+uint64_t jonlib_ios_offscreen_create(uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = [[JonlibIosCtx alloc] init];
+        if (!init_metal_common(ctx, MTLPixelFormatRGBA8Unorm)) {
+            return 0u;
+        }
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> target = [ctx->device newTextureWithDescriptor:td];
+        if (target == nil) {
+            return 0u;
+        }
+        ctx->offscreen = YES;
+        ctx->offscreenTex = target;
+        ctx->width = w;
+        ctx->height = h;
+        ctx->scale = 1.0f;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(ctx);
+    }
+}
+
+uint64_t jonlib_ios_app_create(uint32_t w, uint32_t h) {
+    return jonlib_ios_window_create("jonlib_ios", w, h);
+}
+
+#if TARGET_OS_IPHONE
+uint64_t jonlib_ios_window_create(const char *title, uint32_t w, uint32_t h) {
+    (void)title;
+    if (w == 0u || h == 0u) return 0u;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = [[JonlibIosCtx alloc] init];
+        if (!init_metal_common(ctx, MTLPixelFormatBGRA8Unorm)) return 0u;
+        CGRect rect = CGRectMake(0.0, 0.0, (CGFloat)w, (CGFloat)h);
+        JonlibMetalView *view = [[JonlibMetalView alloc] initWithFrame:rect];
+        view->ctx = ctx;
+        CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+        layer.device = ctx->device;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = YES;
+        layer.contentsScale = 1.0;
+        layer.drawableSize = CGSizeMake((CGFloat)w, (CGFloat)h);
+        ctx->offscreen = NO;
+        ctx->metalView = view;
+        ctx->metalLayer = layer;
+        ctx->width = w;
+        ctx->height = h;
+        ctx->scale = 1.0f;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(ctx);
+    }
+}
+#else
+uint64_t jonlib_ios_window_create(const char *title, uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        static BOOL s_app_launched = NO;
+        if (!s_app_launched) {
+            [NSApp finishLaunching];
+            s_app_launched = YES;
+        }
+
+        JonlibIosCtx *ctx = [[JonlibIosCtx alloc] init];
+        if (!init_metal_common(ctx, MTLPixelFormatBGRA8Unorm)) {
+            return 0u;
+        }
+
+        NSRect rect = NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h);
+        NSWindowStyleMask style =
+            NSWindowStyleMaskTitled |
+            NSWindowStyleMaskClosable |
+            NSWindowStyleMaskMiniaturizable |
+            NSWindowStyleMaskResizable;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
+                                                    styleMask:style
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.releasedWhenClosed = NO;
+        NSString *nsTitle = (title != NULL) ? [NSString stringWithUTF8String:title] : @"jonlib";
+        win.title = nsTitle != nil ? nsTitle : @"jonlib";
+        win.acceptsMouseMovedEvents = YES;
+        win.delegate = ctx;
+
+        JonlibMetalView *view = [[JonlibMetalView alloc] initWithFrame:rect];
+        view.wantsLayer = YES;
+        view->ctx = ctx;
+        CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+        layer.device = ctx->device;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.displaySyncEnabled = YES;
+        CGFloat s = win.backingScaleFactor;
+        if (s <= 0.0) {
+            s = 1.0;
+        }
+        layer.contentsScale = s;
+        layer.drawableSize = CGSizeMake((CGFloat)w * s, (CGFloat)h * s);
+        win.contentView = view;
+        [win center];
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:view];
+        [NSApp activateIgnoringOtherApps:YES];
+
+        ctx->offscreen = NO;
+        ctx->window = win;
+        ctx->metalView = view;
+        ctx->metalLayer = layer;
+        ctx->width = w;
+        ctx->height = h;
+        ctx->scale = (float)s;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(ctx);
+    }
+}
+
+#endif
+
+void jonlib_ios_destroy(uint64_t handle) {
+    if (handle == 0u) {
+        return;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge_transfer JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        }
+        if (ctx->lastSubmittedCmdBuf != nil) {
+            [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+            ctx->lastSubmittedCmdBuf = nil;
+        }
+        if (ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_signal(ctx->frameSem);
+            ctx->semAcquired = NO;
+        }
+        ctx->currentDrawable = nil;
+#if TARGET_OS_IPHONE
+        if (ctx->displayLink != nil) {
+            [ctx->displayLink invalidate];
+            ctx->displayLink = nil;
+        }
+#else
+        if (ctx->window != nil) {
+            ctx->window.delegate = nil;
+            [ctx->window close];
+            ctx->window = nil;
+        }
+#endif
+        if (ctx->metalView != nil) {
+            ((JonlibMetalView *)ctx->metalView)->ctx = nil;
+            ctx->metalView = nil;
+        }
+        ctx->metalLayer = nil;
+        ctx->offscreenTex = nil;
+        ctx->depthTex = nil;
+        ctx->whiteTex = nil;
+        for (int i = 0; i < JONLIB_RING_SLOTS; i++) {
+            ctx->vbuf[i] = nil;
+            ctx->vbufPtr[i] = NULL;
+            ctx->ibuf[i] = nil;
+            ctx->ibufPtr[i] = NULL;
+            ctx->vbuf3d[i] = nil;
+            ctx->ibuf3d[i] = nil;
+        }
+        ctx->depthState2d = nil;
+        ctx->depthState3d = nil;
+        for (int f = 0; f < 2; f++) {
+            for (int b = 0; b < 4; b++) {
+                ctx->pipeline2d[f][b] = nil;
+                ctx->pipeline3d[f][b] = nil;
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            ctx->samplers[i] = nil;
+        }
+#if !TARGET_OS_IPHONE
+        if (ctx->cursorLocked) {
+            CGAssociateMouseAndMouseCursorPosition(true);
+            ctx->cursorLocked = NO;
+        }
+        if (ctx->cursorHidden) {
+            [NSCursor unhide];
+            ctx->cursorHidden = NO;
+        }
+#endif
+        ctx->queue = nil;
+        ctx->device = nil;
+    }
+}
+
+uint32_t jonlib_ios_width(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    return (uint32_t)active_viewport_w(ctx);
+}
+
+uint32_t jonlib_ios_height(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    return (uint32_t)active_viewport_h(ctx);
+}
+
+float jonlib_ios_scale(uint64_t handle) {
+    if (handle == 0u) return 1.0f;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    return ctx->scale;
+}
+
+#if TARGET_OS_IPHONE
+void jonlib_ios_set_cursor_hidden(uint64_t handle, int32_t hidden) { (void)handle; (void)hidden; }
+#else
+void jonlib_ios_set_cursor_hidden(uint64_t handle, int32_t hidden) {
+    if (handle == 0u) return;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->offscreen) return;
+        BOOL want = hidden != 0;
+        if (want && !ctx->cursorHidden) {
+            [NSCursor hide];
+            ctx->cursorHidden = YES;
+        } else if (!want && ctx->cursorHidden) {
+            [NSCursor unhide];
+            ctx->cursorHidden = NO;
+        }
+    }
+}
+#endif
+
+#if TARGET_OS_IPHONE
+void jonlib_ios_set_cursor_locked(uint64_t handle, int32_t locked) { (void)handle; (void)locked; }
+#else
+void jonlib_ios_set_cursor_locked(uint64_t handle, int32_t locked) {
+    if (handle == 0u) return;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->offscreen) return;
+        BOOL want = locked != 0;
+        if (want != ctx->cursorLocked) {
+            ctx->cursorLocked = want;
+            CGAssociateMouseAndMouseCursorPosition(!want);
+            if (want) {
+                jonlib_ios_set_cursor_hidden(handle, 1);
+            } else {
+                jonlib_ios_set_cursor_hidden(handle, 0);
+            }
+        }
+    }
+}
+#endif
+
+#if TARGET_OS_IPHONE
+void jonlib_ios_toggle_fullscreen(uint64_t handle) { (void)handle; }
+#else
+void jonlib_ios_toggle_fullscreen(uint64_t handle) {
+    if (handle == 0u) return;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->window != nil) {
+            [ctx->window toggleFullScreen:nil];
+        }
+    }
+}
+#endif
+
+#if TARGET_OS_IPHONE
+void jonlib_ios_set_title(uint64_t handle, const char *title) { (void)handle; (void)title; }
+#else
+void jonlib_ios_set_title(uint64_t handle, const char *title) {
+    if (handle == 0u || title == NULL) return;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->window != nil) {
+            NSString *ns = [NSString stringWithUTF8String:title];
+            if (ns != nil) {
+                ctx->window.title = ns;
+            }
+        }
+    }
+}
+#endif
+
+#if TARGET_OS_IPHONE
+void jonlib_ios_set_size(uint64_t handle, uint32_t w, uint32_t h) { (void)handle; (void)w; (void)h; }
+#else
+void jonlib_ios_set_size(uint64_t handle, uint32_t w, uint32_t h) {
+    if (handle == 0u || w == 0u || h == 0u) return;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->window != nil) {
+            [ctx->window setContentSize:NSMakeSize((CGFloat)w, (CGFloat)h)];
+            ctx->width = w;
+            ctx->height = h;
+            if (ctx->metalLayer != nil) {
+                CGFloat s = ctx->window.backingScaleFactor;
+                if (s <= 0.0) s = 1.0;
+                ctx->scale = (float)s;
+                ctx->metalLayer.drawableSize = CGSizeMake((CGFloat)w * s, (CGFloat)h * s);
+            }
+        }
+    }
+}
+#endif
+
+uint64_t jonlib_ios_now_ns(void) {
+    static mach_timebase_info_data_t info = {0, 0};
+    if (info.denom == 0u) {
+        mach_timebase_info(&info);
+    }
+    uint64_t ticks = mach_absolute_time();
+    return (uint64_t)(((__uint128_t)ticks * info.numer) / info.denom);
+}
+
+uint32_t jonlib_ios_poll_events(uint64_t handle, JonlibIosEvent *out_events, size_t cap) {
+    if (handle == 0u) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+#if !TARGET_OS_IPHONE
+        if (!ctx->offscreen) {
+            NSEvent *ev = nil;
+            while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate distantPast]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES]) != nil) {
+                [NSApp sendEvent:ev];
+            }
+            [NSApp updateWindows];
+        }
+#endif
+        if (out_events == NULL || cap == 0u) {
+            return 0u;
+        }
+        uint32_t n = 0u;
+        while (ctx->evCount > 0u && (size_t)n < cap) {
+            out_events[n] = ctx->events[ctx->evHead];
+            ctx->evHead = (ctx->evHead + 1u) % JONLIB_IOS_EV_CAP;
+            ctx->evCount -= 1u;
+            n += 1u;
+        }
+        return n;
+    }
+}
+
+static uint64_t alloc_tex_slot(JonlibIosCtx *ctx, id<MTLTexture> tex, uint32_t w, uint32_t h) {
+    uint32_t slot = 0u;
+    uint32_t gen = 1u;
+    if (ctx->texFreeLen > 0u) {
+        ctx->texFreeLen -= 1u;
+        slot = ctx->texFree[ctx->texFreeLen];
+        gen = ctx->texSlots[slot].gen;
+        ctx->texSlots[slot].tex = tex;
+        ctx->texSlots[slot].alive = 1u;
+        ctx->texSlots[slot].width = w;
+        ctx->texSlots[slot].height = h;
+        ctx->texSlots[slot].filter = 0u;
+        ctx->texSlots[slot].wrap = 0u;
+    } else {
+        if (ctx->texLen >= ctx->texCap) {
+            size_t newCap = ctx->texCap * 2u;
+            JonlibTexSlot *next = calloc(newCap, sizeof(JonlibTexSlot));
+            if (next == NULL) {
+                return 0u;
+            }
+            for (size_t i = 0; i < ctx->texCap; i++) {
+                next[i].tex = ctx->texSlots[i].tex;
+                next[i].gen = ctx->texSlots[i].gen;
+                next[i].alive = ctx->texSlots[i].alive;
+                next[i].width = ctx->texSlots[i].width;
+                next[i].height = ctx->texSlots[i].height;
+                next[i].filter = ctx->texSlots[i].filter;
+                next[i].wrap = ctx->texSlots[i].wrap;
+                ctx->texSlots[i].tex = nil;
+            }
+            free(ctx->texSlots);
+            ctx->texSlots = next;
+            ctx->texCap = newCap;
+        }
+        slot = (uint32_t)ctx->texLen;
+        ctx->texLen += 1u;
+        ctx->texSlots[slot].tex = tex;
+        ctx->texSlots[slot].gen = 1u;
+        ctx->texSlots[slot].alive = 1u;
+        ctx->texSlots[slot].width = w;
+        ctx->texSlots[slot].height = h;
+        ctx->texSlots[slot].filter = 0u;
+        ctx->texSlots[slot].wrap = 0u;
+    }
+    return ((uint64_t)gen << 32) | (uint64_t)slot;
+}
+
+static void sync_gpu_before_tex_mutate(JonlibIosCtx *ctx) {
+    if (ctx->currentCmdBuf != nil) {
+        [ctx->currentCmdBuf commit];
+        [ctx->currentCmdBuf waitUntilCompleted];
+        ctx->currentCmdBuf = nil;
+    }
+    if (ctx->lastSubmittedCmdBuf != nil) {
+        [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+        ctx->lastSubmittedCmdBuf = nil;
+    }
+}
+
+uint64_t jonlib_ios_tex_create(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    if (handle == 0u || w == 0u || h == 0u || rgba == NULL) {
+        return 0u;
+    }
+    size_t needed = (size_t)w * (size_t)h * 4u;
+    if (len < needed) {
+        return 0u;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = [ctx->device newTextureWithDescriptor:td];
+        if (tex == nil) {
+            return 0u;
+        }
+        [tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+               mipmapLevel:0
+                 withBytes:rgba
+               bytesPerRow:(size_t)w * 4u];
+        return alloc_tex_slot(ctx, tex, w, h);
+    }
+}
+
+int32_t jonlib_ios_tex_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *rgba,
+    size_t len
+) {
+    if (handle == 0u || gen == 0u || rgba == NULL) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) return 0;
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen || s->tex == nil) return 0;
+        size_t needed = (size_t)s->width * (size_t)s->height * 4u;
+        if (len < needed) return 0;
+        sync_gpu_before_tex_mutate(ctx);
+        [s->tex replaceRegion:MTLRegionMake2D(0, 0, s->width, s->height)
+                  mipmapLevel:0
+                    withBytes:rgba
+                  bytesPerRow:(size_t)s->width * 4u];
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_tex_update_rec(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    if (handle == 0u || gen == 0u || rgba == NULL || w == 0u || h == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) return 0;
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen || s->tex == nil) return 0;
+        if (x > s->width || w > s->width - x || y > s->height || h > s->height - y) return 0;
+        size_t needed = (size_t)w * (size_t)h * 4u;
+        if (len < needed) return 0;
+        sync_gpu_before_tex_mutate(ctx);
+        [s->tex replaceRegion:MTLRegionMake2D(x, y, w, h)
+                  mipmapLevel:0
+                    withBytes:rgba
+                  bytesPerRow:(size_t)w * 4u];
+        return 1;
+    }
+}
+
+void jonlib_ios_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter) {
+    if (handle == 0u || gen == 0u) return;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) return;
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    if (!s->alive || s->gen != gen) return;
+    s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
+}
+
+int32_t jonlib_ios_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) return 0;
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen || s->tex == nil) return 0;
+        if (s->width <= 1u && s->height <= 1u) return 1;
+        sync_gpu_before_tex_mutate(ctx);
+        id<MTLTexture> src = s->tex;
+        id<MTLTexture> target = src;
+        if (src.mipmapLevelCount <= 1u) {
+            uint32_t maxDim = (s->width > s->height) ? s->width : s->height;
+            NSUInteger mips = 1u;
+            while (maxDim > 1u) { maxDim >>= 1u; mips += 1u; }
+            MTLTextureDescriptor *md =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
+                                                                 width:s->width
+                                                                height:s->height
+                                                             mipmapped:YES];
+            md.mipmapLevelCount = mips;
+            md.storageMode = MTLStorageModePrivate;
+            md.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            target = [ctx->device newTextureWithDescriptor:md];
+            if (target == nil) return 0;
+            id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit copyFromTexture:src
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(s->width, s->height, 1)
+                        toTexture:target
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit generateMipmapsForTexture:target];
+            [blit endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            s->tex = target;
+            return 1;
+        }
+        id<MTLCommandBuffer> cb = [ctx->queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit generateMipmapsForTexture:target];
+        [blit endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        return 1;
+    }
+}
+
+void jonlib_ios_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap) {
+    if (handle == 0u || gen == 0u) return;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) return;
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    if (!s->alive || s->gen != gen) return;
+    s->wrap = (uint8_t)(wrap & 1u);
+}
+
+uint64_t jonlib_ios_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
+    return jonlib_ios_rt_create_msaa(handle, w, h, 1u);
+}
+
+uint64_t jonlib_ios_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
+    if (handle == 0u || w == 0u || h == 0u) return 0u;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        uint32_t msaa = (samples >= 2u && [ctx->device supportsTextureSampleCount:4] && ctx->pipeline2dMsaa[0] != nil) ? 4u : 1u;
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> colorTex = [ctx->device newTextureWithDescriptor:td];
+        if (colorTex == nil) return 0u;
+
+        MTLTextureDescriptor *dd =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:NO];
+        dd.storageMode = MTLStorageModePrivate;
+        dd.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> depthTex = [ctx->device newTextureWithDescriptor:dd];
+        if (depthTex == nil) return 0u;
+
+        id<MTLTexture> msaaColor = nil;
+        id<MTLTexture> msaaDepth = nil;
+        if (msaa > 1u) {
+            MTLTextureDescriptor *mc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                 width:w
+                                                                height:h
+                                                             mipmapped:NO];
+            mc.textureType = MTLTextureType2DMultisample;
+            mc.sampleCount = msaa;
+            mc.storageMode = MTLStorageModePrivate;
+            mc.usage = MTLTextureUsageRenderTarget;
+            msaaColor = [ctx->device newTextureWithDescriptor:mc];
+
+            MTLTextureDescriptor *md =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                 width:w
+                                                                height:h
+                                                             mipmapped:NO];
+            md.textureType = MTLTextureType2DMultisample;
+            md.sampleCount = msaa;
+            md.storageMode = MTLStorageModePrivate;
+            md.usage = MTLTextureUsageRenderTarget;
+            msaaDepth = [ctx->device newTextureWithDescriptor:md];
+            if (msaaColor == nil || msaaDepth == nil) {
+                msaa = 1u;
+                msaaColor = nil;
+                msaaDepth = nil;
+            }
+        }
+
+        uint64_t packedTex = alloc_tex_slot(ctx, colorTex, w, h);
+        if (packedTex == 0u) return 0u;
+        uint32_t ts = (uint32_t)(packedTex & 0xFFFFFFFFu);
+        uint32_t tg = (uint32_t)(packedTex >> 32);
+
+        uint32_t rtSlot = 0u;
+        uint32_t rtGen = 1u;
+        if (ctx->rtFreeLen > 0u) {
+            ctx->rtFreeLen -= 1u;
+            rtSlot = ctx->rtFree[ctx->rtFreeLen];
+            rtGen = ctx->rtSlots[rtSlot].gen;
+        } else {
+            if (ctx->rtLen >= ctx->rtCap) {
+                size_t newCap = ctx->rtCap * 2u;
+                JonlibRtSlot *next = calloc(newCap, sizeof(JonlibRtSlot));
+                if (next == NULL) {
+                    (void)jonlib_ios_tex_destroy(handle, ts, tg);
+                    return 0u;
+                }
+                for (size_t i = 0; i < ctx->rtCap; i++) {
+                    next[i] = ctx->rtSlots[i];
+                    ctx->rtSlots[i].depthTex = nil;
+                    ctx->rtSlots[i].msaaColorTex = nil;
+                    ctx->rtSlots[i].msaaDepthTex = nil;
+                }
+                free(ctx->rtSlots);
+                ctx->rtSlots = next;
+                ctx->rtCap = newCap;
+            }
+            rtSlot = (uint32_t)ctx->rtLen;
+            ctx->rtLen += 1u;
+            rtGen = 1u;
+        }
+        ctx->rtSlots[rtSlot].depthTex = depthTex;
+        ctx->rtSlots[rtSlot].msaaColorTex = msaaColor;
+        ctx->rtSlots[rtSlot].msaaDepthTex = msaaDepth;
+        ctx->rtSlots[rtSlot].msaaSamples = msaa;
+        ctx->rtSlots[rtSlot].tex_slot = ts;
+        ctx->rtSlots[rtSlot].tex_gen = tg;
+        ctx->rtSlots[rtSlot].gen = rtGen;
+        ctx->rtSlots[rtSlot].alive = 1u;
+        ctx->rtSlots[rtSlot].width = w;
+        ctx->rtSlots[rtSlot].height = h;
+        ctx->rtSlots[rtSlot].pendingClear = YES;
+        ctx->rtSlots[rtSlot].pendingDepthClear = YES;
+        ctx->rtSlots[rtSlot].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        return ((uint64_t)rtGen << 32) | (uint64_t)rtSlot;
+    }
+}
+
+uint64_t jonlib_ios_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+    if (handle == 0u || rt_gen == 0u) return 0u;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)rt_slot >= ctx->rtLen) return 0u;
+    JonlibRtSlot *rt = &ctx->rtSlots[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0u;
+    return ((uint64_t)rt->tex_gen << 32) | (uint64_t)rt->tex_slot;
+}
+
+int32_t jonlib_ios_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+    if (handle == 0u || rt_gen == 0u) return 0;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)rt_slot >= ctx->rtLen) return 0;
+    return (ctx->rtSlots[rt_slot].alive && ctx->rtSlots[rt_slot].gen == rt_gen) ? 1 : 0;
+}
+
+int32_t jonlib_ios_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+    if (handle == 0u || rt_gen == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)rt_slot >= ctx->rtLen) return 0;
+        JonlibRtSlot *rt = &ctx->rtSlots[rt_slot];
+        if (!rt->alive || rt->gen != rt_gen) return 0;
+        sync_gpu_before_tex_mutate(ctx);
+        (void)jonlib_ios_tex_destroy(handle, rt->tex_slot, rt->tex_gen);
+        rt->depthTex = nil;
+        rt->msaaColorTex = nil;
+        rt->msaaDepthTex = nil;
+        rt->msaaSamples = 1u;
+        rt->alive = 0u;
+        rt->gen = (rt->gen == UINT32_MAX) ? 1u : (rt->gen + 1u);
+        if (ctx->rtFreeLen >= ctx->rtFreeCap) {
+            size_t newCap = ctx->rtFreeCap * 2u;
+            uint32_t *next = realloc(ctx->rtFree, newCap * sizeof(uint32_t));
+            if (next != NULL) {
+                ctx->rtFree = next;
+                ctx->rtFreeCap = newCap;
+            } else {
+                return 1;
+            }
+        }
+        ctx->rtFree[ctx->rtFreeLen] = rt_slot;
+        ctx->rtFreeLen += 1u;
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+    if (handle == 0u || rt_gen == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)rt_slot >= ctx->rtLen || ctx->rtDepth >= 4) return 0;
+    JonlibRtSlot *rt = &ctx->rtSlots[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0;
+    ctx->rtStack[ctx->rtDepth] = (int32_t)rt_slot;
+    ctx->rtDepth += 1;
+    return 1;
+}
+
+int32_t jonlib_ios_rt_end(uint64_t handle) {
+    if (handle == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (ctx->rtDepth <= 0) return 0;
+    // Flush an empty clear if the RT was opened and cleared without emitting geometry.
+    if (active_pending_clear(ctx)) {
+        @autoreleasepool {
+            encode_empty_clear(ctx);
+        }
+    }
+    int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+    if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive &&
+        ctx->rtSlots[rti].msaaSamples > 1u && ctx->rtSlots[rti].msaaColorTex != nil) {
+        @autoreleasepool {
+            JonlibRtSlot *rt = &ctx->rtSlots[rti];
+            id<MTLTexture> resolveTex = ctx->texSlots[rt->tex_slot].tex;
+            if (resolveTex != nil) {
+                if (ctx->currentCmdBuf == nil) {
+                    ctx->currentCmdBuf = [ctx->queue commandBuffer];
+                }
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = rt->msaaColorTex;
+                rp.colorAttachments[0].resolveTexture = resolveTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+                id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+                [enc endEncoding];
+            }
+        }
+    }
+    ctx->rtDepth -= 1;
+    return 1;
+}
+
+uint64_t jonlib_ios_shader_create(uint64_t handle, const uint8_t *msl_src, size_t msl_len) {
+    if (handle == 0u || msl_src == NULL || msl_len == 0u) return 0u;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        NSString *src = [[NSString alloc] initWithBytes:msl_src length:msl_len encoding:NSUTF8StringEncoding];
+        if (src == nil) return 0u;
+        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+        #if (defined(__IPHONE_18_0) || defined(__MAC_15_0))
+        if (@available(iOS 18.0, macOS 15.0, *)) {
+            opts.mathMode = MTLMathModeSafe;
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            opts.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+        }
+#else
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        opts.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+#endif
+        NSError *err = nil;
+        id<MTLLibrary> lib = [ctx->device newLibraryWithSource:src options:opts error:&err];
+        if (lib == nil) return 0u;
+        id<MTLFunction> vs = [lib newFunctionWithName:@"shader_vs"];
+        id<MTLFunction> fs = [lib newFunctionWithName:@"shader_fs"];
+        if (vs == nil || fs == nil) return 0u;
+
+        MTLPixelFormat mainFmt = ctx->offscreen ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm;
+        MTLPixelFormat fmts[2] = { mainFmt, MTLPixelFormatRGBA8Unorm };
+        id<MTLRenderPipelineState> psos[2][4];
+        for (int f = 0; f < 2; f++) {
+            for (uint32_t b = 0u; b < 4u; b++) {
+                MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+                desc.vertexFunction = vs;
+                desc.fragmentFunction = fs;
+                desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+                MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[0];
+                att.pixelFormat = fmts[f];
+                configure_blend(att, b);
+                psos[f][b] = [ctx->device newRenderPipelineStateWithDescriptor:desc error:&err];
+                if (psos[f][b] == nil) {
+                    return 0u;
+                }
+            }
+        }
+        uint32_t slot = 0u;
+        uint32_t gen = 1u;
+        if (ctx->shaderFreeLen > 0u) {
+            ctx->shaderFreeLen -= 1u;
+            slot = ctx->shaderFree[ctx->shaderFreeLen];
+            gen = ctx->shaderSlots[slot].gen;
+        } else {
+            if (ctx->shaderLen >= ctx->shaderCap) {
+                size_t newCap = ctx->shaderCap * 2u;
+                JonlibShaderSlot *next = calloc(newCap, sizeof(JonlibShaderSlot));
+                if (next == NULL) return 0u;
+                for (size_t i = 0; i < ctx->shaderCap; i++) {
+                    next[i] = ctx->shaderSlots[i];
+                    for (int f = 0; f < 2; f++) {
+                        for (int b = 0; b < 4; b++) ctx->shaderSlots[i].pso[f][b] = nil;
+                    }
+                }
+                free(ctx->shaderSlots);
+                ctx->shaderSlots = next;
+                ctx->shaderCap = newCap;
+            }
+            slot = (uint32_t)ctx->shaderLen;
+            ctx->shaderLen += 1u;
+            gen = 1u;
+        }
+        for (int f = 0; f < 2; f++) {
+            for (int b = 0; b < 4; b++) {
+                ctx->shaderSlots[slot].pso[f][b] = psos[f][b];
+            }
+        }
+        ctx->shaderSlots[slot].gen = gen;
+        ctx->shaderSlots[slot].alive = 1u;
+        return ((uint64_t)gen << 32) | (uint64_t)slot;
+    }
+}
+
+int32_t jonlib_ios_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->shaderLen) return 0;
+        JonlibShaderSlot *ss = &ctx->shaderSlots[slot];
+        if (!ss->alive || ss->gen != gen) return 0;
+        sync_gpu_before_tex_mutate(ctx);
+        for (int f = 0; f < 2; f++) {
+            for (int b = 0; b < 4; b++) ss->pso[f][b] = nil;
+        }
+        ss->alive = 0u;
+        ss->gen = (ss->gen == UINT32_MAX) ? 1u : (ss->gen + 1u);
+        if (ctx->shaderFreeLen >= ctx->shaderFreeCap) {
+            size_t newCap = ctx->shaderFreeCap * 2u;
+            uint32_t *next = realloc(ctx->shaderFree, newCap * sizeof(uint32_t));
+            if (next != NULL) {
+                ctx->shaderFree = next;
+                ctx->shaderFreeCap = newCap;
+            } else {
+                return 1;
+            }
+        }
+        ctx->shaderFree[ctx->shaderFreeLen] = slot;
+        ctx->shaderFreeLen += 1u;
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_shader_draw_tex(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+) {
+    (void)time_sec; (void)seed;
+    if (handle == 0u || gen == 0u || frame_bytes == NULL || frame_len < 32u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->shaderLen) return 0;
+        JonlibShaderSlot *ss = &ctx->shaderSlots[slot];
+        if (!ss->alive || ss->gen != gen) return 0;
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) return 0;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = active_pending_depth_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
+        uint32_t bi = ctx->blendMode & 3u;
+        [enc setRenderPipelineState:ss->pso[fi][bi]];
+        [enc setDepthStencilState:ctx->depthState2d];
+        [enc setCullMode:MTLCullModeNone];
+        BOOL drawOk = apply_scissor_rect(
+            ctx,
+            enc,
+            target,
+            has_dst != 0,
+            (int32_t)dst_x,
+            (int32_t)dst_y,
+            (int32_t)(dst_w + 0.5f),
+            (int32_t)(dst_h + 0.5f)
+        );
+        if (drawOk) {
+            uint8_t dummyParams[16] = {0};
+            id<MTLSamplerState> srcSamp = nil;
+            id<MTLTexture> srcTex = lookup_texture_and_sampler(ctx, tex_slot, tex_gen, &srcSamp);
+            if (srcTex == target) {
+                srcTex = ctx->whiteTex;
+                srcSamp = ctx->samplers[0];
+            }
+            [enc setFragmentBytes:frame_bytes length:32u atIndex:0];
+            if (params_bytes != NULL && params_len >= 16u) {
+                [enc setFragmentBytes:params_bytes length:params_len atIndex:1];
+            } else {
+                [enc setFragmentBytes:dummyParams length:16u atIndex:1];
+            }
+            [enc setFragmentTexture:srcTex atIndex:0];
+            [enc setFragmentSamplerState:srcSamp atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [enc endEncoding];
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h,
+    float time_sec,
+    float seed
+) {
+    return jonlib_ios_shader_draw_tex(
+        handle, slot, gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h, time_sec, seed
+    );
+}
+
+void jonlib_ios_set_blend_mode(uint64_t handle, uint32_t mode) {
+    if (handle == 0u) return;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->blendMode = mode & 3u;
+}
+
+void jonlib_ios_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (handle == 0u) return;
+    (void)jonlib_ios_flush_2d(handle);
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->scissorEnabled = (enabled != 0);
+    ctx->scissorX = x;
+    ctx->scissorY = y;
+    ctx->scissorW = w;
+    ctx->scissorH = h;
+}
+
+int32_t jonlib_ios_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (handle == 0u) return 0;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (ctx->rtDepth > 0) {
+        ctx->stagedVertCount = 0u;
+        ctx->stagedIndexCount = 0u;
+        ctx->stagedCmdLen = 0u;
+        JonlibRtSlot *rt = &ctx->rtSlots[ctx->rtStack[ctx->rtDepth - 1]];
+        rt->clearColor = MTLClearColorMake((double)r / 255.0, (double)g / 255.0, (double)b / 255.0, (double)a / 255.0);
+        rt->pendingClear = YES;
+        rt->pendingDepthClear = YES;
+        return 1;
+    }
+    return jonlib_ios_begin_frame(handle, r, g, b, a);
+}
+
+int32_t jonlib_ios_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)slot >= ctx->texLen) {
+            return 0;
+        }
+        JonlibTexSlot *s = &ctx->texSlots[slot];
+        if (!s->alive || s->gen != gen) {
+            return 0;
+        }
+        s->tex = nil;
+        s->alive = 0u;
+        s->gen = (s->gen == UINT32_MAX) ? 1u : (s->gen + 1u);
+        if (ctx->texFreeLen >= ctx->texFreeCap) {
+            size_t newCap = ctx->texFreeCap * 2u;
+            uint32_t *next = realloc(ctx->texFree, newCap * sizeof(uint32_t));
+            if (next != NULL) {
+                ctx->texFree = next;
+                ctx->texFreeCap = newCap;
+            } else {
+                return 1;
+            }
+        }
+        ctx->texFree[ctx->texFreeLen] = slot;
+        ctx->texFreeLen += 1u;
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+    if (handle == 0u || gen == 0u) {
+        return 0;
+    }
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) {
+        return 0;
+    }
+    JonlibTexSlot *s = &ctx->texSlots[slot];
+    return (s->alive && s->gen == gen) ? 1 : 0;
+}
+
+int32_t jonlib_ios_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (handle == 0u) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->frameOpen && !ctx->hasSubmitted && ctx->currentCmdBuf == nil) {
+            uint32_t slot = ctx->ringIndex;
+            ctx->vbufOff[slot] = 0u;
+            ctx->ibufOff[slot] = 0u;
+            ctx->stagedVStart = 0u;
+            ctx->stagedIStart = 0u;
+            ctx->stagedVertCount = 0u;
+            ctx->stagedIndexCount = 0u;
+            ctx->stagedCmdLen = 0u;
+            ctx->cam2dActive = NO;
+            ctx->clearColor = MTLClearColorMake(
+                (double)r / 255.0,
+                (double)g / 255.0,
+                (double)b / 255.0,
+                (double)a / 255.0
+            );
+            ctx->pendingClear = YES;
+            ctx->pendingDepthClear = YES;
+            return 1;
+        }
+        if (ctx->frameOpen && ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+            ctx->currentDrawable = nil;
+        }
+        if (!ctx->offscreen && !ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_wait(ctx->frameSem, DISPATCH_TIME_FOREVER);
+            ctx->semAcquired = YES;
+        }
+        ctx->ringIndex = (ctx->ringIndex + 1u) % JONLIB_RING_SLOTS;
+        uint32_t slot = ctx->ringIndex;
+        ctx->vbufOff[slot] = 0u;
+        ctx->ibufOff[slot] = 0u;
+        ctx->vbuf3dOff[slot] = 0u;
+        ctx->ibuf3dOff[slot] = 0u;
+        ctx->stagedVStart = 0u;
+        ctx->stagedIStart = 0u;
+        ctx->stagedVertCount = 0u;
+        ctx->stagedIndexCount = 0u;
+        ctx->stagedCmdLen = 0u;
+        ctx->cam2dActive = NO;
+        ctx->clearColor = MTLClearColorMake(
+            (double)r / 255.0,
+            (double)g / 255.0,
+            (double)b / 255.0,
+            (double)a / 255.0
+        );
+        ctx->frameOpen = YES;
+        ctx->pendingClear = YES;
+        ctx->pendingDepthClear = YES;
+        ctx->hasSubmitted = NO;
+        return 1;
+    }
+}
+
+static size_t align16(size_t n) {
+    return (n + 15u) & ~((size_t)15u);
+}
+
+static BOOL grow_ring_buffer(
+    id<MTLDevice> device,
+    id<MTLBuffer> __strong *buf,
+    uint8_t **ptr_out,
+    size_t *cap,
+    size_t copy_len,
+    size_t required_total,
+    JonlibIosCtx *ctx
+) {
+    @autoreleasepool {
+        // Wait for prior GPU work using this slot before reallocating a larger buffer.
+        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        }
+        if (ctx->lastSubmittedCmdBuf != nil) {
+            [ctx->lastSubmittedCmdBuf waitUntilCompleted];
+            ctx->lastSubmittedCmdBuf = nil;
+        }
+        size_t nextCap = (*cap == 0u) ? 65536u : *cap;
+        while (nextCap < required_total) {
+            if (nextCap > SIZE_MAX / 2u) {
+                nextCap = required_total;
+                break;
+            }
+            nextCap *= 2u;
+        }
+        id<MTLBuffer> nb = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
+        if (nb == nil) {
+            return NO;
+        }
+        uint8_t *newPtr = (uint8_t *)nb.contents;
+        if (*buf != nil && copy_len > 0u) {
+            memcpy(newPtr, (*buf).contents, copy_len);
+        }
+        *buf = nb;
+        if (ptr_out != NULL) {
+            *ptr_out = newPtr;
+        }
+        *cap = nextCap;
+        return YES;
+    }
+}
+
+static BOOL ensure_ring_space(
+    id<MTLDevice> device,
+    id<MTLBuffer> __strong *buf,
+    uint8_t **ptr_out,
+    size_t *cap,
+    size_t *off,
+    size_t needed,
+    size_t *out_offset,
+    JonlibIosCtx *ctx
+) {
+    size_t start = align16(*off);
+    if (needed > SIZE_MAX - start) {
+        return NO;
+    }
+    size_t total = start + needed;
+    if (*buf != nil && total <= *cap) {
+        *out_offset = start;
+        *off = total;
+        return YES;
+    }
+    if (!grow_ring_buffer(device, buf, ptr_out, cap, *off, total, ctx)) {
+        return NO;
+    }
+    *out_offset = start;
+    *off = total;
+    return YES;
+}
+
+static inline JonlibVertex2D apply_cam2d(const JonlibIosCtx *ctx, JonlibVertex2D v) {
+    float dx = (v.px - ctx->cam2dTargetX) * ctx->cam2dZoom;
+    float dy = (v.py - ctx->cam2dTargetY) * ctx->cam2dZoom;
+    v.px = dx * ctx->cam2dCos - dy * ctx->cam2dSin + ctx->cam2dOffsetX;
+    v.py = dx * ctx->cam2dSin + dy * ctx->cam2dCos + ctx->cam2dOffsetY;
+    return v;
+}
+
+static inline BOOL append_staged_cmd(
+    JonlibIosCtx *ctx,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    uint32_t added_indices
+) {
+    if (added_indices == 0u) {
+        return YES;
+    }
+    if (ctx->stagedCmdLen > 0u) {
+        JonlibDrawCmd *last = &ctx->stagedCmds[ctx->stagedCmdLen - 1u];
+        if (last->tex_slot == tex_slot && last->tex_gen == tex_gen) {
+            last->index_count += added_indices;
+            return YES;
+        }
+    }
+    if (ctx->stagedCmdLen >= ctx->stagedCmdCap) {
+        size_t newCap = (ctx->stagedCmdCap == 0u) ? 256u : ctx->stagedCmdCap * 2u;
+        JonlibDrawCmd *next = realloc(ctx->stagedCmds, newCap * sizeof(JonlibDrawCmd));
+        if (next == NULL) {
+            return NO;
+        }
+        ctx->stagedCmds = next;
+        ctx->stagedCmdCap = newCap;
+    }
+    JonlibDrawCmd cmd = {
+        .first_index = ctx->stagedIndexCount - added_indices,
+        .index_count = added_indices,
+        .tex_slot = tex_slot,
+        .tex_gen = tex_gen,
+    };
+    ctx->stagedCmds[ctx->stagedCmdLen] = cmd;
+    ctx->stagedCmdLen += 1u;
+    return YES;
+}
+
+static inline BOOL ensure_staged_2d_space(
+    JonlibIosCtx *ctx,
+    uint32_t slot,
+    size_t vbytes,
+    size_t ibytes
+) {
+    if (ctx->stagedVertCount == 0u) {
+        ctx->vbufOff[slot] = align16(ctx->vbufOff[slot]);
+        ctx->ibufOff[slot] = align16(ctx->ibufOff[slot]);
+        ctx->stagedVStart = ctx->vbufOff[slot];
+        ctx->stagedIStart = ctx->ibufOff[slot];
+    }
+    size_t voff = ctx->vbufOff[slot];
+    size_t ioff = ctx->ibufOff[slot];
+    if (vbytes > SIZE_MAX - voff || ibytes > SIZE_MAX - ioff) {
+        return NO;
+    }
+    if (__builtin_expect(ctx->vbufPtr[slot] == NULL || voff + vbytes > ctx->vbufCap[slot], 0)) {
+        if (!grow_ring_buffer(ctx->device, &ctx->vbuf[slot], &ctx->vbufPtr[slot], &ctx->vbufCap[slot], voff, voff + vbytes, ctx)) {
+            return NO;
+        }
+    }
+    if (__builtin_expect(ctx->ibufPtr[slot] == NULL || ioff + ibytes > ctx->ibufCap[slot], 0)) {
+        if (!grow_ring_buffer(ctx->device, &ctx->ibuf[slot], &ctx->ibufPtr[slot], &ctx->ibufCap[slot], ioff, ioff + ibytes, ctx)) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+void jonlib_ios_set_camera_2d(
+    uint64_t handle,
+    float target_x,
+    float target_y,
+    float offset_x,
+    float offset_y,
+    float zoom,
+    float rot_sin,
+    float rot_cos
+) {
+    if (handle == 0u) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->cam2dActive = YES;
+    ctx->cam2dTargetX = target_x;
+    ctx->cam2dTargetY = target_y;
+    ctx->cam2dOffsetX = offset_x;
+    ctx->cam2dOffsetY = offset_y;
+    ctx->cam2dZoom = zoom;
+    ctx->cam2dSin = rot_sin;
+    ctx->cam2dCos = rot_cos;
+}
+
+void jonlib_ios_clear_camera_2d(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->cam2dActive = NO;
+}
+
+void jonlib_ios_clear_2d(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    uint32_t slot = ctx->ringIndex;
+    ctx->vbufOff[slot] = ctx->stagedVStart;
+    ctx->ibufOff[slot] = ctx->stagedIStart;
+    ctx->stagedVertCount = 0u;
+    ctx->stagedIndexCount = 0u;
+    ctx->stagedCmdLen = 0u;
+    ctx->cam2dActive = NO;
+}
+
+int32_t jonlib_ios_push_triangle_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u || v0 == NULL || v1 == NULL || v2 == NULL) {
+        return 0;
+    }
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (UINT32_MAX - ctx->stagedVertCount < 3u || UINT32_MAX - ctx->stagedIndexCount < 3u) {
+        return 0;
+    }
+    uint32_t slot = ctx->ringIndex;
+    const size_t vbytes = 3u * sizeof(JonlibVertex2D);
+    const size_t ibytes = 3u * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        dstV[0] = apply_cam2d(ctx, *v0);
+        dstV[1] = apply_cam2d(ctx, *v1);
+        dstV[2] = apply_cam2d(ctx, *v2);
+    } else {
+        dstV[0] = *v0;
+        dstV[1] = *v1;
+        dstV[2] = *v2;
+    }
+    uint32_t base = ctx->stagedVertCount;
+    dstI[0] = base;
+    dstI[1] = base + 1u;
+    dstI[2] = base + 2u;
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + 3u;
+    ctx->stagedIndexCount += 3u;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, 3u) ? 1 : 0;
+}
+
+int32_t jonlib_ios_push_quad_2d(
+    uint64_t handle,
+    const JonlibVertex2D *v0,
+    const JonlibVertex2D *v1,
+    const JonlibVertex2D *v2,
+    const JonlibVertex2D *v3,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u || v0 == NULL || v1 == NULL || v2 == NULL || v3 == NULL) {
+        return 0;
+    }
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (UINT32_MAX - ctx->stagedVertCount < 4u || UINT32_MAX - ctx->stagedIndexCount < 6u) {
+        return 0;
+    }
+    uint32_t slot = ctx->ringIndex;
+    const size_t vbytes = 4u * sizeof(JonlibVertex2D);
+    const size_t ibytes = 6u * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        dstV[0] = apply_cam2d(ctx, *v0);
+        dstV[1] = apply_cam2d(ctx, *v1);
+        dstV[2] = apply_cam2d(ctx, *v2);
+        dstV[3] = apply_cam2d(ctx, *v3);
+    } else {
+        dstV[0] = *v0;
+        dstV[1] = *v1;
+        dstV[2] = *v2;
+        dstV[3] = *v3;
+    }
+    uint32_t base = ctx->stagedVertCount;
+    dstI[0] = base;
+    dstI[1] = base + 1u;
+    dstI[2] = base + 2u;
+    dstI[3] = base;
+    dstI[4] = base + 2u;
+    dstI[5] = base + 3u;
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + 4u;
+    ctx->stagedIndexCount += 6u;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, 6u) ? 1 : 0;
+}
+
+int32_t jonlib_ios_push_mesh_2d(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+) {
+    if (handle == 0u) {
+        return 0;
+    }
+    if (vert_count == 0u || index_count < 3u || (index_count % 3u) != 0u) {
+        return 1;
+    }
+    if (verts == NULL || indices == NULL) {
+        return 0;
+    }
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (vert_count > (size_t)(UINT32_MAX - ctx->stagedVertCount) ||
+        index_count > (size_t)(UINT32_MAX - ctx->stagedIndexCount)) {
+        return 0;
+    }
+    for (size_t k = 0u; k < index_count; k++) {
+        if ((size_t)indices[k] >= vert_count) {
+            return 1;
+        }
+    }
+    uint32_t slot = ctx->ringIndex;
+    size_t vbytes = vert_count * sizeof(JonlibVertex2D);
+    size_t ibytes = index_count * sizeof(uint32_t);
+    if (!ensure_staged_2d_space(ctx, slot, vbytes, ibytes)) {
+        return 0;
+    }
+    JonlibVertex2D *dstV = (JonlibVertex2D *)(ctx->vbufPtr[slot] + ctx->vbufOff[slot]);
+    uint32_t *dstI = (uint32_t *)(ctx->ibufPtr[slot] + ctx->ibufOff[slot]);
+    if (ctx->cam2dActive) {
+        for (size_t i = 0u; i < vert_count; i++) {
+            dstV[i] = apply_cam2d(ctx, verts[i]);
+        }
+    } else {
+        memcpy(dstV, verts, vbytes);
+    }
+    uint32_t base = ctx->stagedVertCount;
+    for (size_t k = 0u; k < index_count; k++) {
+        dstI[k] = base + indices[k];
+    }
+    ctx->vbufOff[slot] += vbytes;
+    ctx->ibufOff[slot] += ibytes;
+    ctx->stagedVertCount = base + (uint32_t)vert_count;
+    ctx->stagedIndexCount += (uint32_t)index_count;
+    return append_staged_cmd(ctx, tex_slot, tex_gen, (uint32_t)index_count) ? 1 : 0;
+}
+
+int32_t jonlib_ios_flush_2d(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    if (ctx->stagedIndexCount == 0u || ctx->stagedCmdLen == 0u) {
+        return 1;
+    }
+    @autoreleasepool {
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) {
+            return 0;
+        }
+        uint32_t slot = ctx->ringIndex;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = active_pending_depth_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
+        uint32_t bi = ctx->blendMode & 3u;
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        [enc setRenderPipelineState:p2d];
+        [enc setDepthStencilState:ctx->depthState2d];
+        [enc setCullMode:MTLCullModeNone];
+        if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            [enc setVertexBuffer:ctx->vbuf[slot] offset:ctx->stagedVStart atIndex:0];
+            JonlibUniforms u = {
+                .viewport_w = active_viewport_w(ctx),
+                .viewport_h = active_viewport_h(ctx),
+                .pad0 = 0.0f,
+                .pad1 = 0.0f,
+            };
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+
+            for (size_t i = 0u; i < ctx->stagedCmdLen; i++) {
+                JonlibDrawCmd cmd = ctx->stagedCmds[i];
+                if (cmd.index_count == 0u) {
+                    continue;
+                }
+                if ((size_t)cmd.first_index > (size_t)ctx->stagedIndexCount ||
+                    (size_t)cmd.index_count > (size_t)ctx->stagedIndexCount - (size_t)cmd.first_index) {
+                    continue;
+                }
+                id<MTLSamplerState> smp = nil;
+                id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                [enc setFragmentTexture:tex atIndex:0];
+                [enc setFragmentSamplerState:smp atIndex:0];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:ctx->ibuf[slot]
+                         indexBufferOffset:ctx->stagedIStart + (size_t)cmd.first_index * sizeof(uint32_t)];
+            }
+        }
+        [enc endEncoding];
+        ctx->stagedVertCount = 0u;
+        ctx->stagedIndexCount = 0u;
+        ctx->stagedCmdLen = 0u;
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_submit_batch(
+    uint64_t handle,
+    const JonlibVertex2D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count
+) {
+    if (handle == 0u) {
+        return 0;
+    }
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) {
+        return 1;
+    }
+    if (verts == NULL || indices == NULL || cmds == NULL) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) {
+            return 0;
+        }
+        uint32_t slot = ctx->ringIndex;
+        size_t vbytes = vert_count * sizeof(JonlibVertex2D);
+        size_t ibytes = index_count * sizeof(uint32_t);
+        size_t voff = 0u;
+        size_t ioff = 0u;
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf[slot], &ctx->vbufPtr[slot], &ctx->vbufCap[slot], &ctx->vbufOff[slot], vbytes, &voff, ctx)) {
+            return 0;
+        }
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf[slot], &ctx->ibufPtr[slot], &ctx->ibufCap[slot], &ctx->ibufOff[slot], ibytes, &ioff, ctx)) {
+            return 0;
+        }
+        memcpy((uint8_t *)ctx->vbuf[slot].contents + voff, verts, vbytes);
+        memcpy((uint8_t *)ctx->ibuf[slot].contents + ioff, indices, ibytes);
+
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = ctx->pendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = ctx->clearColor;
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = ctx->pendingDepthClear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
+        uint32_t bi = ctx->blendMode & 3u;
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> p2d = (msaa > 1u && ctx->pipeline2dMsaa[bi] != nil) ? ctx->pipeline2dMsaa[bi] : ctx->pipeline2d[fi][bi];
+        [enc setRenderPipelineState:p2d];
+        [enc setDepthStencilState:ctx->depthState2d];
+        [enc setCullMode:MTLCullModeNone];
+        if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            [enc setVertexBuffer:ctx->vbuf[slot] offset:voff atIndex:0];
+            JonlibUniforms u = {
+                .viewport_w = active_viewport_w(ctx),
+                .viewport_h = active_viewport_h(ctx),
+                .pad0 = 0.0f,
+                .pad1 = 0.0f,
+            };
+            [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+
+            for (size_t i = 0; i < cmd_count; i++) {
+                JonlibDrawCmd cmd = cmds[i];
+                if (cmd.index_count == 0u) {
+                    continue;
+                }
+                if ((size_t)cmd.first_index > index_count ||
+                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) {
+                    continue;
+                }
+                id<MTLSamplerState> smp = nil;
+                id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                [enc setFragmentTexture:tex atIndex:0];
+                [enc setFragmentSamplerState:smp atIndex:0];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:ctx->ibuf[slot]
+                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)];
+            }
+        }
+        [enc endEncoding];
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibEnvShadowUniforms *env
+) {
+    if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->shadowTex == nil || ctx->shadowSize != map_size) {
+            MTLTextureDescriptor *sd =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                 width:map_size
+                                                                height:map_size
+                                                             mipmapped:NO];
+            sd.storageMode = MTLStorageModePrivate;
+            sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            id<MTLTexture> nt = [ctx->device newTextureWithDescriptor:sd];
+            if (nt == nil) return 0;
+            ctx->shadowTex = nt;
+            ctx->shadowSize = map_size;
+        }
+        ctx->env3d = *env;
+        ctx->shadowActive = YES;
+        ctx->shadowPendingClear = YES;
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_shadow_end(uint64_t handle) {
+    if (handle == 0u) return 0;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->shadowActive && ctx->shadowPendingClear && ctx->shadowTex != nil) {
+            if (ctx->currentCmdBuf == nil) {
+                ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            }
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.depthAttachment.texture = ctx->shadowTex;
+            rp.depthAttachment.loadAction = MTLLoadActionClear;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            rp.depthAttachment.clearDepth = 1.0;
+            id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            [enc endEncoding];
+            ctx->shadowPendingClear = NO;
+        }
+        ctx->shadowActive = NO;
+        return 1;
+    }
+}
+
+void jonlib_ios_shadow_clear(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->shadowActive = NO;
+    ctx->shadowPendingClear = NO;
+    ctx->env3d.shadow_params[0] = 0.0f;
+}
+
+void jonlib_ios_set_env_3d(uint64_t handle, const JonlibEnvShadowUniforms *env) {
+    if (handle == 0u || env == NULL) return;
+    JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+    ctx->env3d = *env;
+}
+
+int32_t jonlib_ios_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibSkyboxUniforms *sky_u,
+    const JonlibEnvShadowUniforms *env
+) {
+    if (handle == 0u || sky_u == NULL || env == NULL) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) return 0;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = active_pending_depth_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> pso = (msaa > 1u && ctx->pipelineSkyboxMsaa != nil) ? ctx->pipelineSkyboxMsaa : ctx->pipelineSkybox[fi];
+        [enc setRenderPipelineState:pso];
+        [enc setDepthStencilState:ctx->depthStateSkybox];
+        [enc setCullMode:MTLCullModeNone];
+        if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            [enc setFragmentBytes:sky_u length:sizeof(JonlibSkyboxUniforms) atIndex:0];
+            [enc setFragmentBytes:env length:sizeof(JonlibEnvShadowUniforms) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [enc endEncoding];
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+static int32_t submit_batch_3d_impl(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibInstance3D *instances,
+    size_t instance_count,
+    const JonlibUniforms3D *uniforms
+) {
+    if (handle == 0u) return 0;
+    (void)jonlib_ios_flush_2d(handle);
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
+    if (instances != NULL && instance_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        uint32_t slot = ctx->ringIndex;
+        size_t vbytes = vert_count * sizeof(JonlibVertex3D);
+        size_t ibytes = index_count * sizeof(uint32_t);
+        size_t voff = 0u;
+        size_t ioff = 0u;
+        if (!ensure_ring_space(ctx->device, &ctx->vbuf3d[slot], NULL, &ctx->vbuf3dCap[slot], &ctx->vbuf3dOff[slot], vbytes, &voff, ctx)) return 0;
+        if (!ensure_ring_space(ctx->device, &ctx->ibuf3d[slot], NULL, &ctx->ibuf3dCap[slot], &ctx->ibuf3dOff[slot], ibytes, &ioff, ctx)) return 0;
+        memcpy((uint8_t *)ctx->vbuf3d[slot].contents + voff, verts, vbytes);
+        memcpy((uint8_t *)ctx->ibuf3d[slot].contents + ioff, indices, ibytes);
+
+        id<MTLBuffer> instBuf = nil;
+        if (instances != NULL) {
+            instBuf = [ctx->device newBufferWithBytes:instances
+                                               length:instance_count * sizeof(JonlibInstance3D)
+                                              options:MTLResourceStorageModeShared];
+            if (instBuf == nil) return 0;
+        }
+
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->shadowActive && ctx->shadowTex != nil) {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.depthAttachment.texture = ctx->shadowTex;
+            rp.depthAttachment.loadAction = ctx->shadowPendingClear ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            rp.depthAttachment.clearDepth = 1.0;
+            id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
+            [enc setDepthStencilState:ctx->depthState3d];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+            [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:1];
+            if (instBuf != nil) {
+                [enc setVertexBuffer:instBuf offset:0 atIndex:2];
+            }
+            for (size_t i = 0; i < cmd_count; i++) {
+                JonlibDrawCmd cmd = cmds[i];
+                if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||
+                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) continue;
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:ctx->ibuf3d[slot]
+                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
+                             instanceCount:(instances != NULL ? instance_count : 1u)];
+            }
+            [enc endEncoding];
+            ctx->shadowPendingClear = NO;
+            return 1;
+        }
+
+        id<MTLTexture> target = active_target_texture(ctx);
+        id<MTLTexture> depth = ensure_depth_texture(ctx, target);
+        if (target == nil || depth == nil) return 0;
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = active_pending_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = active_clear_color(ctx);
+        rp.depthAttachment.texture = depth;
+        rp.depthAttachment.loadAction = active_pending_depth_clear(ctx) ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.storeAction = MTLStoreActionStore;
+        rp.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
+        uint32_t fi = active_format_index(ctx);
+        uint32_t bi = ctx->blendMode & 3u;
+        uint32_t msaa = active_msaa_samples(ctx);
+        id<MTLRenderPipelineState> pso = nil;
+        if (instances != NULL) {
+            pso = (msaa > 1u && ctx->pipeline3dInstMsaa[bi] != nil) ? ctx->pipeline3dInstMsaa[bi] : ctx->pipeline3dInst[fi][bi];
+        } else {
+            pso = (msaa > 1u && ctx->pipeline3dMsaa[bi] != nil) ? ctx->pipeline3dMsaa[bi] : ctx->pipeline3d[fi][bi];
+        }
+        [enc setRenderPipelineState:pso];
+        [enc setDepthStencilState:ctx->depthState3d];
+        [enc setCullMode:MTLCullModeNone];
+        if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
+            [enc setVertexBuffer:ctx->vbuf3d[slot] offset:voff atIndex:0];
+            [enc setVertexBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
+            if (instBuf != nil) {
+                [enc setVertexBuffer:instBuf offset:0 atIndex:2];
+            }
+            [enc setVertexBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:3];
+            id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+            [enc setFragmentTexture:shTex atIndex:1];
+            [enc setFragmentBytes:&ctx->env3d length:sizeof(JonlibEnvShadowUniforms) atIndex:0];
+            [enc setFragmentBytes:uniforms length:sizeof(JonlibUniforms3D) atIndex:1];
+            for (size_t i = 0; i < cmd_count; i++) {
+                JonlibDrawCmd cmd = cmds[i];
+                if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||
+                    (size_t)cmd.index_count > index_count - (size_t)cmd.first_index) continue;
+                id<MTLSamplerState> smp = nil;
+                id<MTLTexture> tex = lookup_texture_and_sampler(ctx, cmd.tex_slot, cmd.tex_gen, &smp);
+                [enc setFragmentTexture:tex atIndex:0];
+                [enc setFragmentSamplerState:smp atIndex:0];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                indexCount:cmd.index_count
+                                 indexType:MTLIndexTypeUInt32
+                               indexBuffer:ctx->ibuf3d[slot]
+                         indexBufferOffset:ioff + (size_t)cmd.first_index * sizeof(uint32_t)
+                             instanceCount:(instances != NULL ? instance_count : 1u)];
+            }
+        }
+        [enc endEncoding];
+        mark_active_cleared(ctx);
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_submit_batch_3d(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibUniforms3D *uniforms
+) {
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+}
+
+int32_t jonlib_ios_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibInstance3D *instances,
+    size_t instance_count,
+    const JonlibUniforms3D *uniforms
+) {
+    return submit_batch_3d_impl(handle, verts, vert_count, indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
+}
+
+int32_t jonlib_ios_end_frame(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->pendingClear || !ctx->hasSubmitted) {
+            encode_empty_clear(ctx);
+        }
+        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->currentCmdBuf != nil) {
+            id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
+            ctx->currentCmdBuf = nil;
+            if (!ctx->offscreen && ctx->currentDrawable != nil) {
+                [cb presentDrawable:ctx->currentDrawable];
+            }
+            if (ctx->offscreen) {
+                [cb commit];
+                [cb waitUntilCompleted];
+                ctx->lastSubmittedCmdBuf = nil;
+            } else {
+                dispatch_semaphore_t sem = ctx->frameSem;
+                [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+                    (void)completed;
+                    dispatch_semaphore_signal(sem);
+                }];
+                ctx->semAcquired = NO;
+                [cb commit];
+                ctx->lastSubmittedCmdBuf = cb;
+            }
+        } else if (!ctx->offscreen && ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_signal(ctx->frameSem);
+            ctx->semAcquired = NO;
+        }
+        ctx->currentDrawable = nil;
+        ctx->frameOpen = NO;
+        ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
+        ctx->hasSubmitted = NO;
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len) {
+    if (handle == 0u || out_rgba == NULL) {
+        return 0;
+    }
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (!ctx->offscreen || ctx->offscreenTex == nil) {
+            return 0;
+        }
+        size_t rowBytes = (size_t)ctx->width * 4u;
+        size_t needed = rowBytes * (size_t)ctx->height;
+        if (out_len < needed) {
+            return 0;
+        }
+        if (ctx->pendingClear || ctx->currentCmdBuf != nil) {
+            jonlib_ios_end_frame(handle);
+        }
+        [ctx->offscreenTex getBytes:out_rgba
+                        bytesPerRow:rowBytes
+                         fromRegion:MTLRegionMake2D(0, 0, ctx->width, ctx->height)
+                        mipmapLevel:0];
+        return 1;
+    }
+}
+
+int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len) {
+    if (handle == 0u || out_rgba == NULL) {
+        return 0;
+    }
+    (void)jonlib_ios_flush_2d(handle);
+    @autoreleasepool {
+        JonlibIosCtx *ctx = (__bridge JonlibIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->offscreen) {
+            return jonlib_ios_offscreen_readback(handle, out_rgba, out_len);
+        }
+        id<MTLTexture> target = active_target_texture(ctx);
+        if (target == nil) return 0;
+        NSUInteger tw = target.width;
+        NSUInteger th = target.height;
+        size_t rowBytes = (size_t)tw * 4u;
+        size_t needed = rowBytes * (size_t)th;
+        if (out_len < needed) return 0;
+        if (ctx->pendingClear || !ctx->hasSubmitted) {
+            encode_empty_clear(ctx);
+        }
+        if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        }
+        if (ctx->currentCmdBuf != nil) {
+            [ctx->currentCmdBuf commit];
+            [ctx->currentCmdBuf waitUntilCompleted];
+            ctx->currentCmdBuf = nil;
+        }
+        [target getBytes:out_rgba
+             bytesPerRow:rowBytes
+              fromRegion:MTLRegionMake2D(0, 0, tw, th)
+             mipmapLevel:0];
+        if (target.pixelFormat == MTLPixelFormatBGRA8Unorm) {
+            for (size_t i = 0u; i < needed; i += 4u) {
+                uint8_t tmp = out_rgba[i];
+                out_rgba[i] = out_rgba[i + 2u];
+                out_rgba[i + 2u] = tmp;
+            }
+        }
+        return 1;
+    }
+}
+
+#define JONLIB_AUDIO_BUF_COUNT 3
+#define JONLIB_AUDIO_BUF_FRAMES 1024u
+
+typedef struct JonlibAudioCtx {
+    os_unfair_lock lock;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
     uint32_t write_pos;
     uint32_t count_frames;
     uint32_t sample_rate;
-} JonlibIosAudio;
+    int32_t stopping;
+    int32_t queue_live;
+    AudioQueueRef queue;
+    AudioQueueBufferRef bufs[JONLIB_AUDIO_BUF_COUNT];
+} JonlibAudioCtx;
 
-static void ios_push_event(JonlibIosCtx *c, uint32_t kind, uint32_t code, float a, float b) {
-    if (c == NULL || c->ev_count >= JONLIB_IOS_EV_CAP) return;
-    JonlibIosEvent ev = { kind, code, a, b };
-    c->events[c->ev_tail] = ev;
-    c->ev_tail = (c->ev_tail + 1u) % JONLIB_IOS_EV_CAP;
-    c->ev_count += 1u;
-}
-
-@interface JonlibMetalView : UIView
-@property (nonatomic, assign) JonlibIosCtx *ctx;
-@property (nonatomic, strong) NSMutableArray *touchSlots;
-@end
-
-@implementation JonlibMetalView
-
-+ (Class)layerClass {
-    return [CAMetalLayer class];
-}
-
-- (instancetype)initWithFrame:(CGRect)frame ctx:(JonlibIosCtx *)ctx {
-    self = [super initWithFrame:frame];
-    if (self != nil) {
-        _ctx = ctx;
-        _touchSlots = [NSMutableArray arrayWithCapacity:10u];
-        for (NSUInteger i = 0u; i < 10u; i++) {
-            [_touchSlots addObject:[NSNull null]];
-        }
-        self.multipleTouchEnabled = YES;
-        CAMetalLayer *ml = (CAMetalLayer *)self.layer;
-        ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        ml.framebufferOnly = YES;
-        if (ctx != NULL) {
-            ml.device = ctx->device;
-            ctx->metal_layer = ml;
-        }
-    }
-    return self;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (_ctx == NULL || _ctx->metal_layer == NULL) return;
-    CGFloat sc = self.window.screen.scale > 0.0 ? self.window.screen.scale : 1.0;
-    uint32_t nw = (uint32_t)(self.bounds.size.width * sc);
-    uint32_t nh = (uint32_t)(self.bounds.size.height * sc);
-    if (nw > 0u && nh > 0u && (nw != _ctx->width || nh != _ctx->height)) {
-        _ctx->width = nw;
-        _ctx->height = nh;
-        _ctx->scale = (float)sc;
-        _ctx->metal_layer.contentsScale = sc;
-        _ctx->metal_layer.drawableSize = CGSizeMake(nw, nh);
-        ios_push_event(_ctx, JONLIB_IOS_EV_RESIZE, 0u, (float)nw, (float)nh);
-    }
-}
-
-- (uint32_t)slotForTouch:(UITouch *)t assignIfMissing:(BOOL)assign remove:(BOOL)remove {
-    NSUInteger idx = [_touchSlots indexOfObjectIdenticalTo:t];
-    if (idx == NSNotFound && assign) {
-        for (NSUInteger i = 0u; i < _touchSlots.count; i++) {
-            if (_touchSlots[i] == [NSNull null]) {
-                _touchSlots[i] = t;
-                idx = i;
-                break;
-            }
-        }
-    }
-    if (idx == NSNotFound) return 0u;
-    if (remove) {
-        _touchSlots[idx] = [NSNull null];
-    }
-    return (uint32_t)(idx + 1u);
-}
-
-- (void)pushTouches:(NSSet<UITouch *> *)touches kind:(uint32_t)kind {
-    if (_ctx == NULL) return;
-    CGFloat sc = _ctx->scale > 0.0f ? (CGFloat)_ctx->scale : 1.0;
-    BOOL assign = (kind == JONLIB_IOS_EV_TOUCH_DOWN || kind == JONLIB_IOS_EV_TOUCH_MOVE);
-    BOOL remove = (kind == JONLIB_IOS_EV_TOUCH_UP);
-    for (UITouch *t in touches) {
-        CGPoint p = [t locationInView:self];
-        uint32_t tid = [self slotForTouch:t assignIfMissing:assign remove:remove];
-        if (tid != 0u) {
-            ios_push_event(_ctx, kind, tid, (float)(p.x * sc), (float)(p.y * sc));
-        }
-    }
-}
-
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_DOWN];
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_MOVE];
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    [self pushTouches:touches kind:JONLIB_IOS_EV_TOUCH_UP];
-}
-
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event;
-    (void)touches;
-    for (NSUInteger i = 0u; i < _touchSlots.count; i++) {
-        _touchSlots[i] = [NSNull null];
-    }
-    ios_push_event(_ctx, JONLIB_IOS_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
-}
-
-@end
-
-static void ios_aq_callback(void *user_data, AudioQueueRef q, AudioQueueBufferRef buf) {
-    JonlibIosAudio *a = (JonlibIosAudio *)user_data;
-    if (a == NULL || buf == NULL || buf->mAudioData == NULL) return;
-    uint32_t req_frames = buf->mAudioDataBytesCapacity / (2u * sizeof(float));
-    float *dst = (float *)buf->mAudioData;
-    uint32_t take = req_frames < a->count_frames ? req_frames : a->count_frames;
+static uint32_t jonlib_audio_pull_locked(JonlibAudioCtx *ac, float *dst, uint32_t frames) {
+    uint32_t got = 0u;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t avail = ac->count_frames;
+    uint32_t take = (frames < avail) ? frames : avail;
     for (uint32_t i = 0u; i < take; i++) {
-        uint32_t si = a->read_pos * 2u;
-        dst[i * 2u] = a->ring[si];
-        dst[i * 2u + 1u] = a->ring[si + 1u];
-        a->read_pos = (a->read_pos + 1u) % a->cap_frames;
+        uint32_t idx = ac->read_pos * 2u;
+        dst[i * 2u] = ac->ring[idx];
+        dst[i * 2u + 1u] = ac->ring[idx + 1u];
+        ac->read_pos = (ac->read_pos + 1u) % ac->cap_frames;
     }
-    a->count_frames -= take;
-    for (uint32_t i = take; i < req_frames; i++) {
+    ac->count_frames -= take;
+    got = take;
+    os_unfair_lock_unlock(&ac->lock);
+    for (uint32_t i = got; i < frames; i++) {
         dst[i * 2u] = 0.0f;
         dst[i * 2u + 1u] = 0.0f;
     }
-    buf->mAudioDataByteSize = req_frames * 2u * sizeof(float);
-    (void)AudioQueueEnqueueBuffer(q, buf, 0u, NULL);
+    return got;
 }
 
-uint64_t jonlib_ios_app_create(uint32_t w, uint32_t h) {
-    JonlibIosCtx *c = (JonlibIosCtx *)calloc(1u, sizeof(JonlibIosCtx));
-    if (c == NULL) return 0u;
-    c->width = w == 0u ? 1u : w;
-    c->height = h == 0u ? 1u : h;
-    c->scale = 1.0f;
-    c->clear_rgba[3] = 255u;
-    c->device = MTLCreateSystemDefaultDevice();
-    if (c->device != nil) {
-        c->queue = [c->device newCommandQueue];
-    }
-    c->view = [[JonlibMetalView alloc] initWithFrame:CGRectMake(0.0, 0.0, (CGFloat)c->width, (CGFloat)c->height) ctx:c];
-    return (uint64_t)(uintptr_t)c;
-}
-
-void jonlib_ios_app_destroy(uint64_t handle) {
-    if (handle == 0u) return;
-    JonlibIosCtx *c = (JonlibIosCtx *)(uintptr_t)handle;
-    if (c->display_link != nil) {
-        [c->display_link invalidate];
-        c->display_link = nil;
-    }
-    c->drawable = nil;
-    c->cmd_buf = nil;
-    c->metal_layer = nil;
-    c->view = nil;
-    c->queue = nil;
-    c->device = nil;
-    free(c);
-}
-
-uint32_t jonlib_ios_width(uint64_t handle) { return handle ? ((JonlibIosCtx *)(uintptr_t)handle)->width : 0u; }
-uint32_t jonlib_ios_height(uint64_t handle) { return handle ? ((JonlibIosCtx *)(uintptr_t)handle)->height : 0u; }
-float jonlib_ios_scale(uint64_t handle) { return handle ? ((JonlibIosCtx *)(uintptr_t)handle)->scale : 1.0f; }
-
-uint64_t jonlib_ios_now_ns(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
-uint32_t jonlib_ios_poll_events(uint64_t handle, JonlibIosEvent *out_events, size_t cap) {
-    if (handle == 0u || out_events == NULL || cap == 0u) return 0u;
-    JonlibIosCtx *c = (JonlibIosCtx *)(uintptr_t)handle;
-    uint32_t n = 0u;
-    while (c->ev_count > 0u && (size_t)n < cap) {
-        out_events[n++] = c->events[c->ev_head];
-        c->ev_head = (c->ev_head + 1u) % JONLIB_IOS_EV_CAP;
-        c->ev_count -= 1u;
-    }
-    return n;
-}
-
-uint32_t jonlib_ios_poll_gamepads(JonlibIosGamepad *out_pads, size_t cap) {
-    if (out_pads == NULL || cap == 0u) return 0u;
-    size_t max_p = cap < 4u ? cap : 4u;
-    memset(out_pads, 0, max_p * sizeof(JonlibIosGamepad));
-    uint32_t count = 0u;
-    for (GCController *gc in [GCController controllers]) {
-        if ((size_t)count >= max_p) break;
-        GCExtendedGamepad *gp = gc.extendedGamepad;
-        if (gp == nil) continue;
-        JonlibIosGamepad *dst = &out_pads[count];
-        dst->connected = 1u;
-        const char *vn = gc.vendorName != nil ? gc.vendorName.UTF8String : "GCController";
-        if (vn != NULL) {
-            size_t len = strlen(vn);
-            if (len > 63u) len = 63u;
-            memcpy(dst->name, vn, len);
-        }
-        dst->buttons[0] = gp.buttonA.isPressed ? 1u : 0u;
-        dst->buttons[1] = gp.buttonB.isPressed ? 1u : 0u;
-        dst->buttons[2] = gp.buttonX.isPressed ? 1u : 0u;
-        dst->buttons[3] = gp.buttonY.isPressed ? 1u : 0u;
-        dst->buttons[4] = gp.leftShoulder.isPressed ? 1u : 0u;
-        dst->buttons[5] = gp.rightShoulder.isPressed ? 1u : 0u;
-        dst->buttons[7] = gp.buttonMenu.isPressed ? 1u : 0u;
-        dst->buttons[11] = gp.dpad.up.isPressed ? 1u : 0u;
-        dst->buttons[12] = gp.dpad.right.isPressed ? 1u : 0u;
-        dst->buttons[13] = gp.dpad.down.isPressed ? 1u : 0u;
-        dst->buttons[14] = gp.dpad.left.isPressed ? 1u : 0u;
-        dst->axes[0] = gp.leftThumbstick.xAxis.value;
-        dst->axes[1] = -gp.leftThumbstick.yAxis.value;
-        dst->axes[2] = gp.rightThumbstick.xAxis.value;
-        dst->axes[3] = -gp.rightThumbstick.yAxis.value;
-        dst->axes[4] = gp.leftTrigger.value;
-        dst->axes[5] = gp.rightTrigger.value;
-        count += 1u;
-    }
-    return count;
-}
-
-int32_t jonlib_ios_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (handle == 0u) return 0;
-    JonlibIosCtx *c = (JonlibIosCtx *)(uintptr_t)handle;
-    c->clear_rgba[0] = r; c->clear_rgba[1] = g; c->clear_rgba[2] = b; c->clear_rgba[3] = a;
-    if (c->queue == nil || c->metal_layer == nil) return 0;
-    c->drawable = [c->metal_layer nextDrawable];
-    if (c->drawable == nil) return 0;
-    c->cmd_buf = [c->queue commandBuffer];
-    return c->cmd_buf != nil ? 1 : 0;
-}
-
-int32_t jonlib_ios_submit_batch(
-    uint64_t handle,
-    const JonlibIosVertex2D *verts,
-    size_t vert_count,
-    const uint32_t *indices,
-    size_t index_count,
-    const JonlibIosDrawCmd *cmds,
-    size_t cmd_count
+static void jonlib_audio_queue_cb(
+    void *in_user_data,
+    AudioQueueRef in_aq,
+    AudioQueueBufferRef in_buf
 ) {
-    (void)handle; (void)verts; (void)vert_count; (void)indices; (void)index_count; (void)cmds; (void)cmd_count;
-    return handle != 0u ? 1 : 0;
-}
-
-int32_t jonlib_ios_submit_batch_3d(
-    uint64_t handle,
-    const JonlibIosVertex3D *verts,
-    size_t vert_count,
-    const uint32_t *indices,
-    size_t index_count,
-    const JonlibIosDrawCmd *cmds,
-    size_t cmd_count,
-    const JonlibIosUniforms3D *uniforms
-) {
-    (void)handle; (void)verts; (void)vert_count; (void)indices; (void)index_count; (void)cmds; (void)cmd_count; (void)uniforms;
-    return handle != 0u ? 1 : 0;
-}
-
-int32_t jonlib_ios_end_frame(uint64_t handle) {
-    if (handle == 0u) return 0;
-    JonlibIosCtx *c = (JonlibIosCtx *)(uintptr_t)handle;
-    if (c->cmd_buf != nil && c->drawable != nil) {
-        [c->cmd_buf presentDrawable:c->drawable];
-        [c->cmd_buf commit];
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)in_user_data;
+    if (ac == NULL) {
+        return;
     }
-    c->drawable = nil;
-    c->cmd_buf = nil;
-    return 1;
+    os_unfair_lock_lock(&ac->lock);
+    int32_t stopping = ac->stopping;
+    os_unfair_lock_unlock(&ac->lock);
+    if (stopping) {
+        return;
+    }
+    float *out = (float *)in_buf->mAudioData;
+    (void)jonlib_audio_pull_locked(ac, out, JONLIB_AUDIO_BUF_FRAMES);
+    in_buf->mAudioDataByteSize = JONLIB_AUDIO_BUF_FRAMES * 2u * (uint32_t)sizeof(float);
+    AudioQueueEnqueueBuffer(in_aq, in_buf, 0u, NULL);
 }
 
-uint64_t jonlib_ios_audio_create(uint32_t sample_rate) {
-    uint32_t sr = sample_rate == 0u ? 48000u : sample_rate;
-    JonlibIosAudio *a = (JonlibIosAudio *)calloc(1u, sizeof(JonlibIosAudio));
-    if (a == NULL) return 0u;
-    a->sample_rate = sr;
-    a->cap_frames = sr;
-    a->ring = (float *)calloc((size_t)a->cap_frames * 2u, sizeof(float));
-    if (a->ring == NULL) { free(a); return 0u; }
-    AudioStreamBasicDescription fmt;
-    memset(&fmt, 0, sizeof(fmt));
-    fmt.mSampleRate = (Float64)sr;
-    fmt.mFormatID = kAudioFormatLinearPCM;
-    fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
-    fmt.mChannelsPerFrame = 2u;
-    fmt.mBitsPerChannel = 32u;
-    fmt.mFramesPerPacket = 1u;
-    fmt.mBytesPerFrame = 8u;
-    fmt.mBytesPerPacket = 8u;
-    if (AudioQueueNewOutput(&fmt, ios_aq_callback, a, NULL, NULL, 0u, &a->queue) == noErr && a->queue != NULL) {
-        for (int i = 0; i < 3; i++) {
-            AudioQueueBufferRef buf = NULL;
-            if (AudioQueueAllocateBuffer(a->queue, 1024u * 8u, &buf) == noErr && buf != NULL) {
-                ios_aq_callback(a, a->queue, buf);
+uint64_t jonlib_ios_audio_create(uint32_t sample_rate, int32_t headless_null) {
+    uint32_t sr = (sample_rate == 0u) ? 48000u : sample_rate;
+    JonlibAudioCtx *ac = calloc(1u, sizeof(JonlibAudioCtx));
+    if (ac == NULL) {
+        return 0u;
+    }
+    ac->lock = OS_UNFAIR_LOCK_INIT;
+    ac->sample_rate = sr;
+    ac->cap_frames = sr; // 1 second stereo ring buffer
+    ac->ring = calloc((size_t)ac->cap_frames * 2u, sizeof(float));
+    if (ac->ring == NULL) {
+        free(ac);
+        return 0u;
+    }
+    if (!headless_null) {
+        AudioStreamBasicDescription fmt;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.mSampleRate = (Float64)sr;
+        fmt.mFormatID = kAudioFormatLinearPCM;
+        fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+        fmt.mBytesPerPacket = 8u;
+        fmt.mFramesPerPacket = 1u;
+        fmt.mBytesPerFrame = 8u;
+        fmt.mChannelsPerFrame = 2u;
+        fmt.mBitsPerChannel = 32u;
+
+        AudioQueueRef aq = NULL;
+        OSStatus st = AudioQueueNewOutput(&fmt, jonlib_audio_queue_cb, ac, NULL, NULL, 0u, &aq);
+        if (st == noErr && aq != NULL) {
+            ac->queue = aq;
+            BOOL ok = YES;
+            UInt32 bufBytes = JONLIB_AUDIO_BUF_FRAMES * 2u * (UInt32)sizeof(float);
+            for (int i = 0; i < JONLIB_AUDIO_BUF_COUNT; i++) {
+                st = AudioQueueAllocateBuffer(aq, bufBytes, &ac->bufs[i]);
+                if (st != noErr || ac->bufs[i] == NULL) {
+                    ok = NO;
+                    break;
+                }
+                memset(ac->bufs[i]->mAudioData, 0, bufBytes);
+                ac->bufs[i]->mAudioDataByteSize = bufBytes;
+                st = AudioQueueEnqueueBuffer(aq, ac->bufs[i], 0u, NULL);
+                if (st != noErr) {
+                    ok = NO;
+                    break;
+                }
+            }
+            if (ok && AudioQueueStart(aq, NULL) == noErr) {
+                ac->queue_live = 1;
+            } else {
+                ac->stopping = 1;
+                AudioQueueStop(aq, true);
+                AudioQueueDispose(aq, true);
+                ac->queue = NULL;
+                ac->stopping = 0;
             }
         }
-        (void)AudioQueueStart(a->queue, NULL);
     }
-    return (uint64_t)(uintptr_t)a;
+    return (uint64_t)(uintptr_t)ac;
 }
 
 void jonlib_ios_audio_destroy(uint64_t handle) {
-    if (handle == 0u) return;
-    JonlibIosAudio *a = (JonlibIosAudio *)(uintptr_t)handle;
-    if (a->queue != NULL) {
-        (void)AudioQueueStop(a->queue, true);
-        (void)AudioQueueDispose(a->queue, true);
-        a->queue = NULL;
+    if (handle == 0u) {
+        return;
     }
-    free(a->ring);
-    free(a);
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    os_unfair_lock_lock(&ac->lock);
+    ac->stopping = 1;
+    AudioQueueRef aq = ac->queue;
+    ac->queue = NULL;
+    ac->queue_live = 0;
+    os_unfair_lock_unlock(&ac->lock);
+    if (aq != NULL) {
+        AudioQueueStop(aq, true);
+        AudioQueueDispose(aq, true);
+    }
+    free(ac->ring);
+    ac->ring = NULL;
+    free(ac);
+}
+
+int32_t jonlib_ios_audio_is_live(uint64_t handle) {
+    if (handle == 0u) {
+        return 0;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    return ac->queue_live;
 }
 
 uint32_t jonlib_ios_audio_push(uint64_t handle, const float *pcm, size_t sample_count) {
-    if (handle == 0u || pcm == NULL || sample_count < 2u) return 0u;
-    JonlibIosAudio *a = (JonlibIosAudio *)(uintptr_t)handle;
-    uint32_t req = (uint32_t)(sample_count / 2u);
-    uint32_t space = a->cap_frames - a->count_frames;
-    uint32_t take = req < space ? req : space;
-    for (uint32_t i = 0u; i < take; i++) {
-        uint32_t di = a->write_pos * 2u;
-        a->ring[di] = pcm[i * 2u];
-        a->ring[di + 1u] = pcm[i * 2u + 1u];
-        a->write_pos = (a->write_pos + 1u) % a->cap_frames;
+    if (handle == 0u || pcm == NULL || sample_count < 2u) {
+        return 0u;
     }
-    a->count_frames += take;
-    return take;
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    uint32_t req_frames = (uint32_t)(sample_count / 2u);
+    uint32_t pushed = 0u;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t space = ac->cap_frames - ac->count_frames;
+    uint32_t take = (req_frames < space) ? req_frames : space;
+    for (uint32_t i = 0u; i < take; i++) {
+        uint32_t dst_idx = ac->write_pos * 2u;
+        ac->ring[dst_idx] = pcm[i * 2u];
+        ac->ring[dst_idx + 1u] = pcm[i * 2u + 1u];
+        ac->write_pos = (ac->write_pos + 1u) % ac->cap_frames;
+    }
+    ac->count_frames += take;
+    pushed = take;
+    os_unfair_lock_unlock(&ac->lock);
+    return pushed;
 }
 
-#else
+uint32_t jonlib_ios_audio_pull_test(uint64_t handle, float *out_pcm, size_t sample_count) {
+    if (handle == 0u || out_pcm == NULL || sample_count < 2u) {
+        return 0u;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    uint32_t req_frames = (uint32_t)(sample_count / 2u);
+    return jonlib_audio_pull_locked(ac, out_pcm, req_frames);
+}
 
-uint64_t jonlib_ios_app_create(uint32_t w, uint32_t h) { (void)w; (void)h; return 0u; }
-void jonlib_ios_app_destroy(uint64_t h) { (void)h; }
-uint32_t jonlib_ios_width(uint64_t h) { (void)h; return 0u; }
-uint32_t jonlib_ios_height(uint64_t h) { (void)h; return 0u; }
-float jonlib_ios_scale(uint64_t h) { (void)h; return 1.0f; }
-uint64_t jonlib_ios_now_ns(void) { return 0u; }
-uint32_t jonlib_ios_poll_events(uint64_t h, JonlibIosEvent *e, size_t c) { (void)h; (void)e; (void)c; return 0u; }
-uint32_t jonlib_ios_poll_gamepads(JonlibIosGamepad *p, size_t c) { (void)p; (void)c; return 0u; }
-int32_t jonlib_ios_begin_frame(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
-int32_t jonlib_ios_submit_batch(uint64_t h, const JonlibIosVertex2D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibIosDrawCmd *c, size_t cc) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; return 0; }
-int32_t jonlib_ios_submit_batch_3d(uint64_t h, const JonlibIosVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibIosDrawCmd *c, size_t cc, const JonlibIosUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)u; return 0; }
-int32_t jonlib_ios_end_frame(uint64_t h) { (void)h; return 0; }
-uint64_t jonlib_ios_audio_create(uint32_t sr) { (void)sr; return 0u; }
-void jonlib_ios_audio_destroy(uint64_t h) { (void)h; }
-uint32_t jonlib_ios_audio_push(uint64_t h, const float *p, size_t s) { (void)h; (void)p; (void)s; return 0u; }
+uint32_t jonlib_ios_audio_queued_frames(uint64_t handle) {
+    if (handle == 0u) {
+        return 0u;
+    }
+    JonlibAudioCtx *ac = (JonlibAudioCtx *)(uintptr_t)handle;
+    os_unfair_lock_lock(&ac->lock);
+    uint32_t q = ac->count_frames;
+    os_unfair_lock_unlock(&ac->lock);
+    return q;
+}
 
-#endif
+uint32_t jonlib_ios_poll_gamepads(JonlibIosGamepad *out_pads, size_t cap) {
+    if (out_pads == NULL || cap == 0u) {
+        return 0u;
+    }
+    size_t max_pads = cap < 4u ? cap : 4u;
+    memset(out_pads, 0, max_pads * sizeof(JonlibIosGamepad));
+    @autoreleasepool {
+        NSArray<GCController *> *controllers = [GCController controllers];
+        uint32_t count = 0u;
+        for (GCController *ctrl in controllers) {
+            if ((size_t)count >= max_pads) {
+                break;
+            }
+            GCExtendedGamepad *gp = ctrl.extendedGamepad;
+            if (gp == nil) {
+                continue;
+            }
+            JonlibIosGamepad *dst = &out_pads[count];
+            dst->connected = 1u;
+            NSString *vendor = ctrl.vendorName != nil ? ctrl.vendorName : @"GameController";
+            const char *cstr = [vendor UTF8String];
+            if (cstr != NULL) {
+                size_t len = strnlen(cstr, 63u);
+                memcpy(dst->name, cstr, len);
+                dst->name[len] = 0u;
+            }
+            dst->buttons[0] = gp.buttonA.pressed ? 1u : 0u;
+            dst->buttons[1] = gp.buttonB.pressed ? 1u : 0u;
+            dst->buttons[2] = gp.buttonX.pressed ? 1u : 0u;
+            dst->buttons[3] = gp.buttonY.pressed ? 1u : 0u;
+            dst->buttons[4] = gp.leftShoulder.pressed ? 1u : 0u;
+            dst->buttons[5] = gp.rightShoulder.pressed ? 1u : 0u;
+            if (gp.buttonOptions != nil) {
+                dst->buttons[6] = gp.buttonOptions.pressed ? 1u : 0u;
+            }
+            dst->buttons[7] = gp.buttonMenu.pressed ? 1u : 0u;
+            if (gp.buttonHome != nil) {
+                dst->buttons[8] = gp.buttonHome.pressed ? 1u : 0u;
+            }
+            if (gp.leftThumbstickButton != nil) {
+                dst->buttons[9] = gp.leftThumbstickButton.pressed ? 1u : 0u;
+            }
+            if (gp.rightThumbstickButton != nil) {
+                dst->buttons[10] = gp.rightThumbstickButton.pressed ? 1u : 0u;
+            }
+            dst->buttons[11] = gp.dpad.up.pressed ? 1u : 0u;
+            dst->buttons[12] = gp.dpad.right.pressed ? 1u : 0u;
+            dst->buttons[13] = gp.dpad.down.pressed ? 1u : 0u;
+            dst->buttons[14] = gp.dpad.left.pressed ? 1u : 0u;
+            dst->buttons[15] = 0u;
+            dst->axes[0] = gp.leftThumbstick.xAxis.value;
+            dst->axes[1] = -gp.leftThumbstick.yAxis.value;
+            dst->axes[2] = gp.rightThumbstick.xAxis.value;
+            dst->axes[3] = -gp.rightThumbstick.yAxis.value;
+            dst->axes[4] = gp.leftTrigger.value;
+            dst->axes[5] = gp.rightTrigger.value;
+            count += 1u;
+        }
+        return count;
+    }
+}

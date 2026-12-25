@@ -54,6 +54,10 @@ pub layer jonlib_win.WasapiAudio(sample_rate: u32, headless: bool): jonlib.Audio
         let clip = jonlib.SoundClip.from_ogg_bytes(bytes)?
         Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
     }
+    fn load_sound_mp3(bytes: [u8]) -> jonlib.SoundId fails { jonlib.AudioError } {
+        let clip = jonlib.SoundClip.from_mp3_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
     fn load_sound_clip(clip: jonlib.SoundClip) -> jonlib.SoundId {
         Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
     }
@@ -74,9 +78,13 @@ pub layer jonlib_win.WasapiAudio(sample_rate: u32, headless: bool): jonlib.Audio
     fn set_voice_volume(voice_idx: i32, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_volume(voice_idx, volume) } }
     fn set_voice_pan(voice_idx: i32, pan: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pan(voice_idx, pan) } }
     fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pitch(voice_idx, pitch) } }
+    fn set_listener_3d(listener: jonlib.AudioListener3D) { Shared.with_mutex(state) { mut s => s.mixer.set_listener_3d(listener) } }
+    fn play_sound_3d(id: jonlib.SoundId, source: jonlib.AudioSource3D, volume: f32, looping: bool) -> i32 { Shared.with_mutex(state) { mut s => s.mixer.play_3d(id, source, volume, looping) } }
+    fn update_voice_3d(voice_idx: i32, source: jonlib.AudioSource3D) { Shared.with_mutex(state) { mut s => s.mixer.update_voice_3d(voice_idx, source) } }
     fn load_music_qoa(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_qoa(bytes)? } }
     fn load_music_wav(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_wav(bytes)? } }
     fn load_music_ogg(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_ogg(bytes)? } }
+    fn load_music_mp3(bytes: [u8]) -> jonlib.MusicId fails { jonlib.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_mp3(bytes)? } }
     fn unload_music(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
     fn is_music_valid(id: jonlib.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
     fn play_music(id: jonlib.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }

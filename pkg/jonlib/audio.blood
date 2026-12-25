@@ -21,6 +21,7 @@ pub enum AudioError {
     InvalidQoa
     InvalidFlac
     InvalidOgg
+    InvalidMp3
     InvalidMusic
     UnsupportedFormat
     InvalidSound
@@ -406,12 +407,18 @@ pub struct Voice {
     pub pitch: f32 = 1.0f32
     pub looping: bool = false
     pub paused: bool = false
+    pub base_volume: f32 = 1.0f32
+    pub spatial: bool = false
+    pub lpf_alpha: f32 = 1.0f32
+    pub lpf_l: f32 = 0.0f32
+    pub lpf_r: f32 = 0.0f32
 }
 
 /// Pure-Blood multi-voice stereo audio mixer with streaming music and zero-alloc master DSP.
 pub struct Mixer {
     pub sample_rate: u32
     pub master_volume: f32
+    pub listener: AudioListener3D
     pub sounds: SoundSlotMap
     pub voices: [Voice; 32]
     music: Vec<MusicSlot>
@@ -429,6 +436,7 @@ pub fn Mixer.new(sample_rate: u32) -> Mixer {
     Mixer {
         sample_rate: if sample_rate == 0u32 { 48000u32 } else { sample_rate },
         master_volume: 1.0f32,
+        listener: AudioListener3D.default(),
         sounds: SoundSlotMap.new(),
         voices: [Voice {}; 32],
         music,
@@ -556,6 +564,44 @@ pub fn Mixer.set_voice_pitch(mut m: Mixer, voice_idx: i32, pitch: f32) {
     }
 }
 
+pub fn Mixer.set_listener_3d(mut m: Mixer, listener: AudioListener3D) {
+    m.listener = listener
+}
+
+pub fn Mixer.play_3d(
+    mut m: Mixer,
+    id: SoundId,
+    source: AudioSource3D,
+    volume: f32,
+    looping: bool,
+) -> i32 {
+    if !m.sounds.is_valid(id) || id.frames == 0u32 { return -1 }
+    let sm = compute_spatial_params(m.listener, source)
+    let base_vol = std.f32.clamp(volume, 0.0f32, 2.0f32)
+    let vi = m.play(id, base_vol * sm.gain, sm.pan, sm.pitch_scale, looping)
+    if vi >= 0 {
+        let u = vi.to_u64()
+        m.voices[u].base_volume = base_vol
+        m.voices[u].spatial = true
+        m.voices[u].lpf_alpha = sm.lpf_alpha
+        m.voices[u].lpf_l = 0.0f32
+        m.voices[u].lpf_r = 0.0f32
+    }
+    vi
+}
+
+pub fn Mixer.update_voice_3d(mut m: Mixer, voice_idx: i32, source: AudioSource3D) {
+    if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
+    let u = voice_idx.to_u64()
+    if !m.voices[u].active { return }
+    let sm = compute_spatial_params(m.listener, source)
+    m.voices[u].volume = m.voices[u].base_volume * sm.gain
+    m.voices[u].pan = sm.pan
+    m.voices[u].pitch = sm.pitch_scale
+    m.voices[u].spatial = true
+    m.voices[u].lpf_alpha = sm.lpf_alpha
+}
+
 pub fn Mixer.set_master_effect(mut m: Mixer, slot: u32, effect: AudioEffect) {
     let idx = slot.to_u64()
     if idx >= MAX_EFFECT_SLOTS { return }
@@ -630,6 +676,21 @@ pub fn Mixer.load_music_wav(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioE
 
 pub fn Mixer.load_music_ogg(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
     let clip = decode_ogg_vorbis(bytes)?
+    let sr = clip.sample_rate
+    let total = clip.samples.len() / 2u64
+    for i in 0..m.music.len() {
+        if !m.music[i].alive {
+            let gen = m.music[i].gen
+            reset_music_slot(mut m.music[i], .Wav, sr, total)
+            m.music[i].wav = .Some(move clip)
+            return MusicId { id: i.to_u32(), gen, sample_rate: sr, total_frames: total.to_u32() }
+        }
+    }
+    fail AudioError.InvalidMusic
+}
+
+pub fn Mixer.load_music_mp3(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
+    let clip = SoundClip.from_mp3_bytes(bytes)?
     let sr = clip.sample_rate
     let total = clip.samples.len() / 2u64
     for i in 0..m.music.len() {
@@ -846,6 +907,10 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                             let step = (clip.sample_rate.to_f64() / dst_sr) * m.voices[vi].pitch.to_f64()
                             let pos = m.voices[vi].pos_frames
                             let looping = m.voices[vi].looping
+                            let is_sp = m.voices[vi].spatial
+                            let lpf_a = m.voices[vi].lpf_alpha
+                            let lpf_l = m.voices[vi].lpf_l
+                            let lpf_r = m.voices[vi].lpf_r
                             let total_f = total_frames.to_f64()
                             let still_active = true
                             for fi in 0..out_frames {
@@ -881,11 +946,19 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 let r1 = clip.samples[i1 * 2u64 + 1u64]
                                 let sl = l0 + (l1 - l0) * frac
                                 let sr = r0 + (r1 - r0) * frac
+                                if is_sp && lpf_a < 0.999f32 {
+                                    lpf_l = lpf_l + lpf_a * (sl - lpf_l)
+                                    lpf_r = lpf_r + lpf_a * (sr - lpf_r)
+                                    sl = lpf_l
+                                    sr = lpf_r
+                                }
                                 let base = fi * 2u64
                                 out[base] = out[base] + sl * gain_l
                                 out[base + 1u64] = out[base + 1u64] + sr * gain_r
                                 pos = pos + step
                             }
+                            m.voices[vi].lpf_l = lpf_l
+                            m.voices[vi].lpf_r = lpf_r
                             m.voices[vi].pos_frames = pos
                             m.voices[vi].active = still_active
                         }
@@ -1099,6 +1172,7 @@ pub service Audio {
     fn load_sound_qoa(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_flac(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_ogg(bytes: [u8]) -> SoundId fails { AudioError }
+    fn load_sound_mp3(bytes: [u8]) -> SoundId fails { AudioError }
     fn load_sound_clip(clip: SoundClip) -> SoundId
     fn unload_sound(id: SoundId) -> bool
     fn is_sound_valid(id: SoundId) -> bool
@@ -1113,9 +1187,13 @@ pub service Audio {
     fn set_voice_volume(voice_idx: i32, volume: f32)
     fn set_voice_pan(voice_idx: i32, pan: f32)
     fn set_voice_pitch(voice_idx: i32, pitch: f32)
+    fn set_listener_3d(listener: AudioListener3D)
+    fn play_sound_3d(id: SoundId, source: AudioSource3D, volume: f32, looping: bool) -> i32
+    fn update_voice_3d(voice_idx: i32, source: AudioSource3D)
     fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError }
     fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError }
     fn load_music_ogg(bytes: [u8]) -> MusicId fails { AudioError }
+    fn load_music_mp3(bytes: [u8]) -> MusicId fails { AudioError }
     fn unload_music(id: MusicId) -> bool
     fn is_music_valid(id: MusicId) -> bool
     fn play_music(id: MusicId)
@@ -1141,6 +1219,7 @@ pub fn load_sound_wav(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError
 pub fn load_sound_qoa(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_qoa(bytes)? }
 pub fn load_sound_flac(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_flac(bytes)? }
 pub fn load_sound_ogg(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_ogg(bytes)? }
+pub fn load_sound_mp3(bytes: [u8]) -> SoundId needs { Audio } fails { AudioError } { Audio.load_sound_mp3(bytes)? }
 pub fn load_sound_clip(clip: SoundClip) -> SoundId needs { Audio } { Audio.load_sound_clip(clip) }
 pub fn unload_sound(id: SoundId) -> bool needs { Audio } { Audio.unload_sound(id) }
 pub fn is_sound_valid(id: SoundId) -> bool needs { Audio } { Audio.is_sound_valid(id) }
@@ -1155,9 +1234,13 @@ pub fn is_sound_playing(id: SoundId) -> bool needs { Audio } { Audio.is_sound_pl
 pub fn set_voice_volume(voice_idx: i32, volume: f32) needs { Audio } { Audio.set_voice_volume(voice_idx, volume) }
 pub fn set_voice_pan(voice_idx: i32, pan: f32) needs { Audio } { Audio.set_voice_pan(voice_idx, pan) }
 pub fn set_voice_pitch(voice_idx: i32, pitch: f32) needs { Audio } { Audio.set_voice_pitch(voice_idx, pitch) }
+pub fn set_listener_3d(listener: AudioListener3D) needs { Audio } { Audio.set_listener_3d(listener) }
+pub fn play_sound_3d(id: SoundId, source: AudioSource3D, volume: f32, looping: bool) -> i32 needs { Audio } { Audio.play_sound_3d(id, source, volume, looping) }
+pub fn update_voice_3d(voice_idx: i32, source: AudioSource3D) needs { Audio } { Audio.update_voice_3d(voice_idx, source) }
 pub fn load_music_qoa(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_qoa(bytes)? }
 pub fn load_music_wav(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_wav(bytes)? }
 pub fn load_music_ogg(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_ogg(bytes)? }
+pub fn load_music_mp3(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError } { Audio.load_music_mp3(bytes)? }
 pub fn unload_music(id: MusicId) -> bool needs { Audio } { Audio.unload_music(id) }
 pub fn is_music_valid(id: MusicId) -> bool needs { Audio } { Audio.is_music_valid(id) }
 pub fn play_music(id: MusicId) needs { Audio } { Audio.play_music(id) }
@@ -1211,6 +1294,10 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
         let clip = SoundClip.from_ogg_bytes(bytes)?
         Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
     }
+    fn load_sound_mp3(bytes: [u8]) -> SoundId fails { AudioError } {
+        let clip = SoundClip.from_mp3_bytes(bytes)?
+        Shared.with_mutex(state) { mut m => m.load_sound(move clip) }
+    }
     fn load_sound_clip(clip: SoundClip) -> SoundId {
         Shared.with_mutex(state) { mut m => m.load_sound_clone(clip) }
     }
@@ -1239,9 +1326,13 @@ pub layer jonlib.Headless.Audio(sample_rate: u32): Audio, jonlib.Headless.AudioC
     fn set_voice_volume(voice_idx: i32, volume: f32) { Shared.with_mutex(state) { mut m => m.set_voice_volume(voice_idx, volume) } }
     fn set_voice_pan(voice_idx: i32, pan: f32) { Shared.with_mutex(state) { mut m => m.set_voice_pan(voice_idx, pan) } }
     fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut m => m.set_voice_pitch(voice_idx, pitch) } }
+    fn set_listener_3d(listener: AudioListener3D) { Shared.with_mutex(state) { mut m => m.set_listener_3d(listener) } }
+    fn play_sound_3d(id: SoundId, source: AudioSource3D, volume: f32, looping: bool) -> i32 { Shared.with_mutex(state) { mut m => m.play_3d(id, source, volume, looping) } }
+    fn update_voice_3d(voice_idx: i32, source: AudioSource3D) { Shared.with_mutex(state) { mut m => m.update_voice_3d(voice_idx, source) } }
     fn load_music_qoa(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_qoa(bytes)? } }
     fn load_music_wav(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_wav(bytes)? } }
     fn load_music_ogg(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_ogg(bytes)? } }
+    fn load_music_mp3(bytes: [u8]) -> MusicId fails { AudioError } { Shared.with_mutex(state) { mut m => m.load_music_mp3(bytes)? } }
     fn unload_music(id: MusicId) -> bool { Shared.with_mutex(state) { mut m => m.unload_music(id) } }
     fn is_music_valid(id: MusicId) -> bool { Shared.with_mutex(state) { m => m.is_music_valid(id) } }
     fn play_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.play_music(id) } }

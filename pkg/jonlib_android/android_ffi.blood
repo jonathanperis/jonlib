@@ -1,5 +1,6 @@
 namespace jonlib_android
 
+/// C + WGSL layout-verified 20-byte 2D vertex matching `jonlib.Vertex2D` (`rgba` packed LE `0xAABBGGRR`).
 @repr(C)
 @derive(abi.C, abi.Wgsl, Copy, Eq)
 pub struct AndroidVertex2D {
@@ -10,6 +11,7 @@ pub struct AndroidVertex2D {
     pub rgba: u32
 }
 
+/// C + WGSL layout-verified 36-byte 3D vertex matching `jonlib.Vertex3D` (`rgba` packed LE `0xAABBGGRR`).
 @repr(C)
 @derive(abi.C, abi.Wgsl, Copy, Eq)
 pub struct AndroidVertex3D {
@@ -64,6 +66,30 @@ pub struct AndroidUniforms3D {
 }
 
 @repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct AndroidEnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct AndroidSkyboxUniforms {
+    pub inv_vp_x: [f32; 4]
+    pub inv_vp_y: [f32; 4]
+    pub inv_vp_z: [f32; 4]
+    pub inv_vp_w: [f32; 4]
+    pub cam_pos: [f32; 4]
+}
+
+@repr(C)
 @derive(abi.C, Copy, Eq)
 pub struct AndroidEvent {
     pub kind: u32
@@ -83,12 +109,37 @@ pub struct AndroidGamepad {
 
 pub const EV_KEY_DOWN: u32 = 1u32
 pub const EV_KEY_UP: u32 = 2u32
+pub const EV_MOUSE_DOWN: u32 = 3u32
+pub const EV_MOUSE_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_WHEEL: u32 = 6u32
 pub const EV_RESIZE: u32 = 7u32
 pub const EV_CLOSE: u32 = 8u32
+pub const EV_CHAR: u32 = 9u32
 pub const EV_TOUCH_DOWN: u32 = 10u32
 pub const EV_TOUCH_UP: u32 = 11u32
 pub const EV_TOUCH_MOVE: u32 = 12u32
 pub const EV_TOUCH_CANCEL: u32 = 13u32
+
+/// Reports compile-time Linux backend libraries discovered via `__has_include`.
+@derive(Copy, Eq, Show)
+pub struct LinuxCapabilities {
+    pub wayland: bool
+    pub x11: bool
+    pub vulkan: bool
+    pub pulse: bool
+    pub alsa: bool
+}
+
+pub fn linux_mouse_button_from_code(code: u32) -> jonlib.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
+}
 
 pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
     c.r.to_u32() |
@@ -97,93 +148,185 @@ pub fn pack_rgba_u32(c: jonlib.Rgba) -> u32 {
         (c.a.to_u32() << 24u32)
 }
 
-/// Maps Android `AKEYCODE_*` constants into `jonlib.Key`.
-pub fn android_keycode_to_key(code: u32) -> Option<jonlib.Key> {
+/// Maps standard Linux evdev key codes (`linux/input-event-codes.h`) to `jonlib.Key`.
+pub fn linux_evdev_to_key(code: u32) -> Option<jonlib.Key> {
     match code {
-        7u32 => .Some(.Key0),
-        8u32 => .Some(.Key1),
-        9u32 => .Some(.Key2),
-        10u32 => .Some(.Key3),
-        11u32 => .Some(.Key4),
-        12u32 => .Some(.Key5),
-        13u32 => .Some(.Key6),
-        14u32 => .Some(.Key7),
-        15u32 => .Some(.Key8),
-        16u32 => .Some(.Key9),
-        19u32 => .Some(.Up),
-        20u32 => .Some(.Down),
-        21u32 => .Some(.Left),
-        22u32 => .Some(.Right),
-        29u32 => .Some(.A),
-        30u32 => .Some(.B),
-        31u32 => .Some(.C),
-        32u32 => .Some(.D),
-        33u32 => .Some(.E),
-        34u32 => .Some(.F),
-        35u32 => .Some(.G),
-        36u32 => .Some(.H),
-        37u32 => .Some(.I),
-        38u32 => .Some(.J),
-        39u32 => .Some(.K),
-        40u32 => .Some(.L),
-        41u32 => .Some(.M),
-        42u32 => .Some(.N),
-        43u32 => .Some(.O),
-        44u32 => .Some(.P),
-        45u32 => .Some(.Q),
-        46u32 => .Some(.R),
-        47u32 => .Some(.S),
-        48u32 => .Some(.T),
-        49u32 => .Some(.U),
-        50u32 => .Some(.V),
-        51u32 => .Some(.W),
-        52u32 => .Some(.X),
-        53u32 => .Some(.Y),
-        54u32 => .Some(.Z),
-        57u32 => .Some(.LeftAlt),
-        58u32 => .Some(.RightAlt),
-        59u32 => .Some(.LeftShift),
-        60u32 => .Some(.RightShift),
-        61u32 => .Some(.Tab),
-        62u32 => .Some(.Space),
-        66u32 => .Some(.Enter),
-        67u32 => .Some(.Backspace),
-        111u32 => .Some(.Escape),
-        112u32 => .Some(.Delete),
-        113u32 => .Some(.LeftControl),
-        114u32 => .Some(.RightControl),
-        117u32 => .Some(.LeftSuper),
-        118u32 => .Some(.RightSuper),
-        131u32 => .Some(.F1),
-        132u32 => .Some(.F2),
-        133u32 => .Some(.F3),
-        134u32 => .Some(.F4),
-        135u32 => .Some(.F5),
-        136u32 => .Some(.F6),
-        137u32 => .Some(.F7),
-        138u32 => .Some(.F8),
-        139u32 => .Some(.F9),
-        140u32 => .Some(.F10),
-        141u32 => .Some(.F11),
-        142u32 => .Some(.F12),
+        1u32 => .Some(.Escape),
+        14u32 => .Some(.Backspace),
+        15u32 => .Some(.Tab),
+        16u32 => .Some(.Q), 17u32 => .Some(.W), 18u32 => .Some(.E), 19u32 => .Some(.R),
+        20u32 => .Some(.T), 21u32 => .Some(.Y), 22u32 => .Some(.U), 23u32 => .Some(.I),
+        24u32 => .Some(.O), 25u32 => .Some(.P), 28u32 => .Some(.Enter),
+        29u32 => .Some(.LeftControl),
+        30u32 => .Some(.A), 31u32 => .Some(.S), 32u32 => .Some(.D), 33u32 => .Some(.F),
+        34u32 => .Some(.G), 35u32 => .Some(.H), 36u32 => .Some(.J), 37u32 => .Some(.K),
+        38u32 => .Some(.L), 42u32 => .Some(.LeftShift),
+        44u32 => .Some(.Z), 45u32 => .Some(.X), 46u32 => .Some(.C), 47u32 => .Some(.V),
+        48u32 => .Some(.B), 49u32 => .Some(.N), 50u32 => .Some(.M),
+        54u32 => .Some(.RightShift), 56u32 => .Some(.LeftAlt), 57u32 => .Some(.Space),
+        59u32 => .Some(.F1), 60u32 => .Some(.F2), 61u32 => .Some(.F3), 62u32 => .Some(.F4),
+        63u32 => .Some(.F5), 64u32 => .Some(.F6), 65u32 => .Some(.F7), 66u32 => .Some(.F8),
+        67u32 => .Some(.F9), 68u32 => .Some(.F10), 87u32 => .Some(.F11), 88u32 => .Some(.F12),
+        97u32 => .Some(.RightControl), 100u32 => .Some(.RightAlt),
+        103u32 => .Some(.Up), 105u32 => .Some(.Left), 106u32 => .Some(.Right),
+        108u32 => .Some(.Down), 111u32 => .Some(.Delete),
+        125u32 => .Some(.LeftSuper), 126u32 => .Some(.RightSuper),
         _ => .None,
     }
 }
 
 extern service AndroidSys {
+    fn offscreen_create(w: u32, h: u32) -> u64 = "jonlib_android_offscreen_create"
     fn app_create(w: u32, h: u32) -> u64 = "jonlib_android_app_create"
     fn app_destroy(handle: u64) = "jonlib_android_app_destroy"
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "jonlib_android_window_create"
+    fn window_destroy(handle: u64) = "jonlib_android_window_destroy"
     fn width(handle: u64) -> u32 = "jonlib_android_width"
     fn height(handle: u64) -> u32 = "jonlib_android_height"
-    fn scale(handle: u64) -> f32 = "jonlib_android_scale"
     fn now_ns() -> u64 = "jonlib_android_now_ns"
     fn poll_events(handle: u64, mut out_events: [AndroidEvent]) -> u32 = "jonlib_android_poll_events"
-    fn poll_gamepads(mut out_pads: [AndroidGamepad]) -> u32 = "jonlib_android_poll_gamepads"
+    fn poll_gamepads(handle: u64, mut out_pads: [AndroidGamepad]) -> u32 = "jonlib_android_poll_gamepads"
+    fn vk_is_active(handle: u64) -> i32 = "jonlib_android_vk_is_active"
+    fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "jonlib_android_tex_create"
+    fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "jonlib_android_tex_update"
+    fn tex_update_rec(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: [u8],
+    ) -> i32 = "jonlib_android_tex_update_rec"
+    fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "jonlib_android_tex_set_filter"
+    fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "jonlib_android_tex_set_wrap"
+    fn tex_gen_mipmaps(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_android_tex_gen_mipmaps"
+    fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_android_tex_destroy"
+    fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_android_tex_valid"
+    fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "jonlib_android_rt_create"
+    fn rt_create_msaa(handle: u64, w: u32, h: u32, samples: u32) -> u64 = "jonlib_android_rt_create_msaa"
+    fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "jonlib_android_rt_tex_packed"
+    fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_android_rt_destroy"
+    fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_android_rt_valid"
+    fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_android_rt_begin"
+    fn rt_end(handle: u64) -> i32 = "jonlib_android_rt_end"
+    fn set_blend_mode(handle: u64, mode: u32) = "jonlib_android_set_blend_mode"
+    fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "jonlib_android_set_scissor"
+    fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_android_clear_active"
+    fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "jonlib_android_offscreen_readback"
+    fn has_swapchain(handle: u64) -> i32 = "jonlib_android_has_swapchain"
+    fn shader_create(handle: u64, glsl_src: [u8]) -> u64 = "jonlib_android_shader_create"
+    fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_android_shader_destroy"
+    fn shader_draw(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "jonlib_android_shader_draw"
+    fn shader_draw_tex(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "jonlib_android_shader_draw_tex"
     fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "jonlib_android_begin_frame"
-    fn submit_batch(handle: u64, verts: [AndroidVertex2D], indices: [u32], cmds: [AndroidDrawCmd]) -> i32 = "jonlib_android_submit_batch"
-    fn submit_batch_3d(handle: u64, verts: [AndroidVertex3D], indices: [u32], cmds: [AndroidDrawCmd], uniforms: AndroidUniforms3D) -> i32 = "jonlib_android_submit_batch_3d"
+    fn submit_batch(
+        handle: u64,
+        verts: [AndroidVertex2D],
+        indices: [u32],
+        cmds: [AndroidDrawCmd],
+    ) -> i32 = "jonlib_android_submit_batch"
+    fn submit_batch_3d(
+        handle: u64,
+        verts: [AndroidVertex3D],
+        indices: [u32],
+        cmds: [AndroidDrawCmd],
+        uniforms: AndroidUniforms3D,
+    ) -> i32 = "jonlib_android_submit_batch_3d"
+    fn shadow_begin(
+        handle: u64,
+        map_size: u32,
+        env: AndroidEnvShadowUniforms,
+    ) -> i32 = "jonlib_android_shadow_begin"
+    fn shadow_end(handle: u64) -> i32 = "jonlib_android_shadow_end"
+    fn shadow_clear(handle: u64) = "jonlib_android_shadow_clear"
+    fn set_env_3d(handle: u64, env: AndroidEnvShadowUniforms) = "jonlib_android_set_env_3d"
+    fn draw_skybox_3d(
+        handle: u64,
+        sky_u: AndroidSkyboxUniforms,
+        env: AndroidEnvShadowUniforms,
+    ) -> i32 = "jonlib_android_draw_skybox_3d"
+    fn submit_batch_3d_inst(
+        handle: u64,
+        verts: [AndroidVertex3D],
+        indices: [u32],
+        cmds: [AndroidDrawCmd],
+        instances: [jonlib.Instance3D],
+        uniforms: AndroidUniforms3D,
+    ) -> i32 = "jonlib_android_submit_batch_3d_inst"
     fn end_frame(handle: u64) -> i32 = "jonlib_android_end_frame"
-    fn audio_create(sample_rate: u32) -> u64 = "jonlib_android_audio_create"
+    fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "jonlib_android_audio_create"
     fn audio_destroy(handle: u64) = "jonlib_android_audio_destroy"
     fn audio_push(handle: u64, pcm: [f32]) -> u32 = "jonlib_android_audio_push"
+    fn audio_queued_frames(handle: u64) -> u32 = "jonlib_android_audio_queued_frames"
+    fn audio_is_live(handle: u64) -> i32 = "jonlib_android_audio_is_live"
+    fn has_wayland() -> i32 = "jonlib_android_has_wayland"
+    fn has_x11() -> i32 = "jonlib_android_has_x11"
+    fn has_vulkan() -> i32 = "jonlib_android_has_vulkan"
+    fn has_pulse() -> i32 = "jonlib_android_has_pulse"
+    fn has_alsa() -> i32 = "jonlib_android_has_alsa"
+    fn window_backend(handle: u64) -> u32 = "jonlib_android_window_backend"
+    fn vulkan_devices(handle: u64) -> u32 = "jonlib_android_vulkan_devices"
+}
+
+pub fn probe_capabilities() -> LinuxCapabilities needs { AndroidSys } {
+    LinuxCapabilities {
+        wayland: AndroidSys.has_wayland() != 0,
+        x11: AndroidSys.has_x11() != 0,
+        vulkan: AndroidSys.has_vulkan() != 0,
+        pulse: AndroidSys.has_pulse() != 0,
+        alsa: AndroidSys.has_alsa() != 0,
+    }
+}
+
+/// Maps Android `AKEYCODE_*` constants into `jonlib.Key`.
+pub fn android_keycode_to_key(code: u32) -> Option<jonlib.Key> {
+    match code {
+        7u32 => .Some(.Key0), 8u32 => .Some(.Key1), 9u32 => .Some(.Key2), 10u32 => .Some(.Key3),
+        11u32 => .Some(.Key4), 12u32 => .Some(.Key5), 13u32 => .Some(.Key6), 14u32 => .Some(.Key7),
+        15u32 => .Some(.Key8), 16u32 => .Some(.Key9),
+        19u32 => .Some(.Up), 20u32 => .Some(.Down), 21u32 => .Some(.Left), 22u32 => .Some(.Right),
+        29u32 => .Some(.A), 30u32 => .Some(.B), 31u32 => .Some(.C), 32u32 => .Some(.D),
+        33u32 => .Some(.E), 34u32 => .Some(.F), 35u32 => .Some(.G), 36u32 => .Some(.H),
+        37u32 => .Some(.I), 38u32 => .Some(.J), 39u32 => .Some(.K), 40u32 => .Some(.L),
+        41u32 => .Some(.M), 42u32 => .Some(.N), 43u32 => .Some(.O), 44u32 => .Some(.P),
+        45u32 => .Some(.Q), 46u32 => .Some(.R), 47u32 => .Some(.S), 48u32 => .Some(.T),
+        49u32 => .Some(.U), 50u32 => .Some(.V), 51u32 => .Some(.W), 52u32 => .Some(.X),
+        53u32 => .Some(.Y), 54u32 => .Some(.Z),
+        57u32 => .Some(.LeftAlt), 58u32 => .Some(.RightAlt),
+        59u32 => .Some(.LeftShift), 60u32 => .Some(.RightShift),
+        61u32 => .Some(.Tab), 62u32 => .Some(.Space), 66u32 => .Some(.Enter), 67u32 => .Some(.Backspace),
+        111u32 => .Some(.Escape), 112u32 => .Some(.Delete),
+        113u32 => .Some(.LeftControl), 114u32 => .Some(.RightControl),
+        117u32 => .Some(.LeftSuper), 118u32 => .Some(.RightSuper),
+        131u32 => .Some(.F1), 132u32 => .Some(.F2), 133u32 => .Some(.F3), 134u32 => .Some(.F4),
+        135u32 => .Some(.F5), 136u32 => .Some(.F6), 137u32 => .Some(.F7), 138u32 => .Some(.F8),
+        139u32 => .Some(.F9), 140u32 => .Some(.F10), 141u32 => .Some(.F11), 142u32 => .Some(.F12),
+        _ => .None,
+    }
 }

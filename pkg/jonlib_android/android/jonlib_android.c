@@ -1,237 +1,3729 @@
-// Android native backend shim foundation: ANativeActivity + VK_KHR_android_surface + AAudio + AMotionEvent/AKeyEvent.
-#include "jonlib_android.h"
-
-#if defined(__ANDROID__) && __has_include(<android/native_activity.h>) && __has_include(<aaudio/AAudio.h>) && __has_include(<vulkan/vulkan.h>)
-
-#define VK_USE_PLATFORM_ANDROID_KHR 1
-#include <aaudio/AAudio.h>
-#include <android/input.h>
-#include <android/native_activity.h>
-#include <android/native_window.h>
+#define _POSIX_C_SOURCE 200809L
+// Linux backend shim (Wayland/X11 + Vulkan probe + PulseAudio/ALSA).
+// Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
+// so headless CI builds stay clean while full desktop environments get live backends.
+#include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+#define JONLIB_ANDROID_DEP_LIB(lib) \
+    __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"" lib "\"\n.previous")
+#else
+#define JONLIB_ANDROID_DEP_LIB(lib) extern int jonlib_android_deplib_unused(void)
+#endif
+
+#if defined(__has_include)
+#if defined(__ANDROID__) && __has_include(<android/native_window.h>) && __has_include(<android/input.h>)
+#define JONLIB_HAVE_ANDROID_NDK 1
+#include <android/native_window.h>
+#include <android/input.h>
+JONLIB_ANDROID_DEP_LIB("android");
+#endif
+#if __has_include(<wayland-client.h>)
+#define JONLIB_HAVE_WAYLAND 0
+#endif
+#if __has_include(<xkbcommon/xkbcommon.h>) && __has_include(<sys/mman.h>)
+#define JONLIB_HAVE_XKB 0
+#endif
+#if __has_include(<X11/Xlib.h>) && __has_include(<X11/keysym.h>)
+#define JONLIB_HAVE_X11 0
+#endif
+#if __has_include(<vulkan/vulkan.h>)
+#define JONLIB_HAVE_VULKAN 1
+#if defined(JONLIB_HAVE_ANDROID_NDK) && JONLIB_HAVE_ANDROID_NDK
+#define VK_USE_PLATFORM_ANDROID_KHR 1
+#endif
+#if JONLIB_HAVE_WAYLAND
+#define VK_USE_PLATFORM_WAYLAND_KHR 1
+#endif
+#if JONLIB_HAVE_X11
+#define VK_USE_PLATFORM_XLIB_KHR 1
+#endif
 #include <vulkan/vulkan.h>
+JONLIB_ANDROID_DEP_LIB("vulkan");
+#endif
+#if __has_include(<shaderc/shaderc.h>)
+#define JONLIB_HAVE_SHADERC 1
+#include <shaderc/shaderc.h>
+JONLIB_ANDROID_DEP_LIB("shaderc");
+#endif
+#if __has_include(<pulse/simple.h>) && __has_include(<pulse/error.h>)
+#define JONLIB_HAVE_PULSE 0
+#endif
+#if __has_include(<alsa/asoundlib.h>)
+#define JONLIB_HAVE_ALSA 0
+#endif
+#if __has_include(<linux/joystick.h>) && __has_include(<sys/ioctl.h>) && __has_include(<fcntl.h>) && __has_include(<unistd.h>)
+#define JONLIB_HAVE_JOYSTICK 0
+#endif
+#endif
+
+#ifndef JONLIB_HAVE_JOYSTICK
+#define JONLIB_HAVE_JOYSTICK 0
+#endif
+
+#ifndef JONLIB_HAVE_WAYLAND
+#define JONLIB_HAVE_WAYLAND 0
+#endif
+#ifndef JONLIB_HAVE_XKB
+#define JONLIB_HAVE_XKB 0
+#endif
+#ifndef JONLIB_HAVE_X11
+#define JONLIB_HAVE_X11 0
+#endif
+#ifndef JONLIB_HAVE_VULKAN
+#define JONLIB_HAVE_VULKAN 0
+#endif
+#ifndef JONLIB_HAVE_SHADERC
+#define JONLIB_HAVE_SHADERC 0
+#endif
+#define JONLIB_HAVE_VK_RENDER (JONLIB_HAVE_VULKAN && JONLIB_HAVE_SHADERC)
+#ifndef JONLIB_HAVE_PULSE
+#define JONLIB_HAVE_PULSE 0
+#endif
+#ifndef JONLIB_HAVE_ALSA
+#define JONLIB_HAVE_ALSA 0
+#endif
+
+#ifndef JONLIB_HAVE_ANDROID_NDK
+#define JONLIB_HAVE_ANDROID_NDK 0
+#endif
+#if defined(__ANDROID__) && defined(__has_include) && __has_include(<aaudio/AAudio.h>)
+#define JONLIB_HAVE_AAUDIO 1
+#include <aaudio/AAudio.h>
+JONLIB_ANDROID_DEP_LIB("aaudio");
+#else
+#define JONLIB_HAVE_AAUDIO 0
+#endif
+#include "jonlib_android.h"
+#if JONLIB_HAVE_WAYLAND
+#include "jonlib_xdg_shell.h"
+#endif
 
 #define JONLIB_ANDROID_EV_CAP 512u
-#define JONLIB_ANDROID_EV_KEY_DOWN 1u
-#define JONLIB_ANDROID_EV_KEY_UP 2u
-#define JONLIB_ANDROID_EV_RESIZE 7u
-#define JONLIB_ANDROID_EV_CLOSE 8u
-#define JONLIB_ANDROID_EV_TOUCH_DOWN 10u
-#define JONLIB_ANDROID_EV_TOUCH_UP 11u
-#define JONLIB_ANDROID_EV_TOUCH_MOVE 12u
-#define JONLIB_ANDROID_EV_TOUCH_CANCEL 13u
+#define JONLIB_EV_KEY_DOWN 1u
+#define JONLIB_EV_KEY_UP 2u
+#define JONLIB_EV_MOUSE_DOWN 3u
+#define JONLIB_EV_MOUSE_UP 4u
+#define JONLIB_EV_MOUSE_MOVE 5u
+#define JONLIB_EV_MOUSE_WHEEL 6u
+#define JONLIB_EV_RESIZE 7u
+#define JONLIB_EV_CLOSE 8u
+#define JONLIB_EV_CHAR 9u
+#define JONLIB_EV_TOUCH_DOWN 10u
+#define JONLIB_EV_TOUCH_UP 11u
+#define JONLIB_EV_TOUCH_MOVE 12u
+#define JONLIB_EV_TOUCH_CANCEL 13u
 
-typedef struct JonlibAndroidCtx {
+#define JONLIB_BACKEND_HEADLESS 0u
+#define JONLIB_BACKEND_WAYLAND 1u
+#define JONLIB_BACKEND_X11 2u
+
+#if JONLIB_HAVE_VK_RENDER
+typedef struct JonlibVkTexSlot {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkDescriptorSet desc;
+    VkImageLayout layout;
     uint32_t width;
     uint32_t height;
-    float scale;
+    uint32_t mip_levels;
+    uint32_t gen;
+    uint32_t alive;
+    uint8_t filter; // 0=Point, 1=Bilinear, 2=Trilinear
+    uint8_t wrap;   // 0=Clamp, 1=Repeat
+    uint8_t pad0;
+    uint8_t pad1;
+} JonlibVkTexSlot;
+
+typedef struct JonlibVkRtSlot {
+    VkImage depth_img;
+    VkDeviceMemory depth_mem;
+    VkImageView depth_view;
+    VkImage msaa_color_img;
+    VkDeviceMemory msaa_color_mem;
+    VkImageView msaa_color_view;
+    VkImageLayout msaa_color_layout;
+    VkImage msaa_depth_img;
+    VkDeviceMemory msaa_depth_mem;
+    VkImageView msaa_depth_view;
+    uint32_t msaa_samples;
+    VkFramebuffer fb;
+    uint32_t tex_slot;
+    uint32_t tex_gen;
+    uint32_t width;
+    uint32_t height;
+    uint32_t gen;
+    uint32_t alive;
+    int32_t pending_clear;
     uint8_t clear_rgba[4];
+} JonlibVkRtSlot;
+
+typedef struct JonlibVkShaderSlot {
+    VkPipeline pipes[4];
+    uint32_t gen;
+    uint32_t alive;
+} JonlibVkShaderSlot;
+#endif
+
+typedef struct JonlibAndroidWindow {
+    uint32_t width;
+    uint32_t height;
+    int32_t frame_open;
+    int32_t pending_clear;
+    uint8_t clear_rgba[4];
+    uint32_t backend; // 0=headless, 1=wayland, 2=x11
+    uint32_t vk_device_count;
+    uint32_t blend_mode;
+    int32_t scissor_enabled;
+    int32_t scissor_x;
+    int32_t scissor_y;
+    int32_t scissor_w;
+    int32_t scissor_h;
+
     JonlibAndroidEvent events[JONLIB_ANDROID_EV_CAP];
     uint32_t ev_head;
     uint32_t ev_tail;
     uint32_t ev_count;
-    ANativeWindow *native_window;
+
+#if JONLIB_HAVE_WAYLAND
+    struct wl_display *wl_display;
+    struct wl_registry *wl_registry;
+    struct wl_compositor *wl_compositor;
+    struct wl_surface *wl_surface;
+    struct xdg_wm_base *xdg_wm_base;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *xdg_toplevel;
+    int32_t xdg_configured;
+    struct wl_seat *wl_seat;
+    struct wl_keyboard *wl_keyboard;
+    struct wl_pointer *wl_pointer;
+    struct wl_touch *wl_touch;
+#if JONLIB_HAVE_XKB
+    struct xkb_context *xkb_ctx;
+    struct xkb_keymap *xkb_keymap;
+    struct xkb_state *xkb_state;
+#endif
+#endif
+
+#if JONLIB_HAVE_X11
+    Display *x11_display;
+    Window x11_window;
+    Atom x11_wm_delete;
+#endif
+
+#if JONLIB_HAVE_VULKAN
     VkInstance vk_instance;
     VkSurfaceKHR vk_surface;
-} JonlibAndroidCtx;
+#endif
+#if JONLIB_HAVE_VK_RENDER
+    int32_t vk_ready;
+    VkPhysicalDevice vk_phys;
+    VkDevice vk_dev;
+    VkQueue vk_queue;
+    uint32_t vk_qfam;
+    VkFormat vk_depth_fmt;
+    VkCommandPool vk_cmd_pool;
+    VkDescriptorPool vk_desc_pool;
+    VkDescriptorSetLayout vk_dsl;
+    VkPipelineLayout vk_pipe_layout;
+    VkDescriptorSetLayout vk_sh_dsl;
+    VkPipelineLayout vk_sh_layout;
+    VkShaderModule vk_sh_vs;
+    VkDescriptorSet vk_sh_desc;
+    VkBuffer vk_sh_frame_ubo;
+    VkDeviceMemory vk_sh_frame_mem;
+    void *vk_sh_frame_ptr;
+    VkBuffer vk_sh_params_ubo;
+    VkDeviceMemory vk_sh_params_mem;
+    void *vk_sh_params_ptr;
+    JonlibVkShaderSlot *vk_shaders;
+    size_t vk_sh_len;
+    size_t vk_sh_cap;
+    uint32_t *vk_sh_free;
+    size_t vk_sh_free_len;
+    size_t vk_sh_free_cap;
+    VkSwapchainKHR vk_swapchain;
+    VkFormat vk_sc_fmt;
+    VkExtent2D vk_sc_extent;
+    VkImage *vk_sc_images;
+    uint32_t vk_sc_count;
+    VkSemaphore vk_sem_acq;
+    VkSemaphore vk_sem_done;
+    int32_t vk_sc_dirty;
+    VkRenderPass vk_rp_clear;
+    VkRenderPass vk_rp_load;
+    VkRenderPass vk_rp_msaa_clear;
+    VkRenderPass vk_rp_msaa_load;
+    VkRenderPass vk_rp_shadow_clear;
+    VkRenderPass vk_rp_shadow_load;
+    VkSampleCountFlagBits vk_msaa_max;
+    VkDescriptorSetLayout vk_env_dsl;
+    VkDescriptorSet vk_env_desc;
+    VkPipelineLayout vk_pipe_layout_3d;
+    VkPipeline vk_pipe2d[4];
+    VkPipeline vk_pipe3d[4];
+    VkPipeline vk_pipe3d_inst[4];
+    VkPipeline vk_pipe_sky;
+    VkPipeline vk_pipe2d_msaa[4];
+    VkPipeline vk_pipe3d_msaa[4];
+    VkPipeline vk_pipe3d_inst_msaa[4];
+    VkPipeline vk_pipe_sky_msaa;
+    VkPipeline vk_pipe_shadow;
+    VkPipeline vk_pipe_shadow_inst;
+    VkSampler vk_samplers[6];
+    VkSampler vk_shadow_sampler;
+    VkBuffer vk_ubo3d;
+    VkDeviceMemory vk_ubo3d_mem;
+    void *vk_ubo3d_ptr;
+    VkBuffer vk_env_ubo;
+    VkDeviceMemory vk_env_mem;
+    void *vk_env_ptr;
+    VkBuffer vk_sky_ubo;
+    VkDeviceMemory vk_sky_mem;
+    void *vk_sky_ptr;
+    VkBuffer vk_dummy_inst_buf;
+    VkDeviceMemory vk_dummy_inst_mem;
+    VkImage vk_dummy_shadow_img;
+    VkDeviceMemory vk_dummy_shadow_mem;
+    VkImageView vk_dummy_shadow_view;
+    VkImage vk_shadow_img;
+    VkDeviceMemory vk_shadow_mem;
+    VkImageView vk_shadow_view;
+    VkImageLayout vk_shadow_layout;
+    VkFramebuffer vk_shadow_fb;
+    uint32_t vk_shadow_size;
+    int32_t vk_shadow_active;
+    int32_t vk_shadow_pending_clear;
+    JonlibAndroidEnvShadowUniforms vk_env3d;
+    VkImage vk_color_img;
+    VkDeviceMemory vk_color_mem;
+    VkImageView vk_color_view;
+    VkImageLayout vk_color_layout;
+    uint32_t vk_color_w;
+    uint32_t vk_color_h;
+    VkImage vk_depth_img;
+    VkDeviceMemory vk_depth_mem;
+    VkImageView vk_depth_view;
+    VkFramebuffer vk_fb;
+    JonlibVkTexSlot vk_white;
+    JonlibVkTexSlot *vk_tex;
+    size_t vk_tex_len;
+    size_t vk_tex_cap;
+    uint32_t *vk_tex_free;
+    size_t vk_tex_free_len;
+    size_t vk_tex_free_cap;
+    JonlibVkRtSlot *vk_rt;
+    size_t vk_rt_len;
+    size_t vk_rt_cap;
+    uint32_t *vk_rt_free;
+    size_t vk_rt_free_len;
+    size_t vk_rt_free_cap;
+    int32_t vk_rt_stack[4];
+    int32_t vk_rt_depth;
+#endif
+#if JONLIB_HAVE_JOYSTICK
+    int js_fds[4];
+    JonlibAndroidGamepad js_state[4];
+#endif
+} JonlibAndroidWindow;
 
 typedef struct JonlibAndroidAudio {
-    AAudioStream *stream;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
     uint32_t write_pos;
     uint32_t count_frames;
     uint32_t sample_rate;
+    int32_t headless;
+    int32_t audio_live;
+#if JONLIB_HAVE_PULSE
+    pa_simple *pa;
+#endif
+#if JONLIB_HAVE_ALSA
+    snd_pcm_t *alsa;
+#endif
 } JonlibAndroidAudio;
 
-static void android_push_event(JonlibAndroidCtx *c, uint32_t kind, uint32_t code, float a, float b) {
-    if (c == NULL || c->ev_count >= JONLIB_ANDROID_EV_CAP) return;
-    JonlibAndroidEvent ev = { kind, code, a, b };
-    c->events[c->ev_tail] = ev;
-    c->ev_tail = (c->ev_tail + 1u) % JONLIB_ANDROID_EV_CAP;
-    c->ev_count += 1u;
-}
-
-static aaudio_data_callback_result_t android_aaudio_cb(
-    AAudioStream *stream,
-    void *user_data,
-    void *audio_data,
-    int32_t num_frames
+#if JONLIB_HAVE_WAYLAND || JONLIB_HAVE_X11
+static void linux_push_event(
+    JonlibAndroidWindow *win,
+    uint32_t kind,
+    uint32_t code,
+    float a,
+    float b
 ) {
-    (void)stream;
-    JonlibAndroidAudio *a = (JonlibAndroidAudio *)user_data;
-    if (a == NULL || audio_data == NULL || num_frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    float *dst = (float *)audio_data;
-    uint32_t req = (uint32_t)num_frames;
-    uint32_t take = req < a->count_frames ? req : a->count_frames;
-    for (uint32_t i = 0u; i < take; i++) {
-        uint32_t si = a->read_pos * 2u;
-        dst[i * 2u] = a->ring[si];
-        dst[i * 2u + 1u] = a->ring[si + 1u];
-        a->read_pos = (a->read_pos + 1u) % a->cap_frames;
+    if (win == NULL || win->ev_count >= JONLIB_ANDROID_EV_CAP) {
+        return;
     }
-    a->count_frames -= take;
-    for (uint32_t i = take; i < req; i++) {
-        dst[i * 2u] = 0.0f;
-        dst[i * 2u + 1u] = 0.0f;
-    }
-    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    JonlibAndroidEvent ev = { .kind = kind, .code = code, .a = a, .b = b };
+    win->events[win->ev_tail] = ev;
+    win->ev_tail = (win->ev_tail + 1u) % JONLIB_ANDROID_EV_CAP;
+    win->ev_count += 1u;
 }
 
-// Host ANativeActivity callbacks can forward input events through this helper.
-int32_t jonlib_android_handle_input_event(uint64_t handle, const AInputEvent *ev) {
-    if (handle == 0u || ev == NULL) return 0;
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)(uintptr_t)handle;
-    int32_t type = AInputEvent_getType(ev);
-    if (type == AINPUT_EVENT_TYPE_KEY) {
-        int32_t action = AKeyEvent_getAction(ev);
-        int32_t code = AKeyEvent_getKeyCode(ev);
-        if (action == AKEY_EVENT_ACTION_DOWN) {
-            android_push_event(c, JONLIB_ANDROID_EV_KEY_DOWN, (uint32_t)code, 0.0f, 0.0f);
-            return 1;
+static uint32_t linux_non_empty_env(const char *name) {
+    const char *v = getenv(name);
+    return (v != NULL && v[0] != '\0') ? 1u : 0u;
+}
+#endif
+
+#if JONLIB_HAVE_WAYLAND
+static void wl_kb_keymap(
+    void *data,
+    struct wl_keyboard *kb,
+    uint32_t format,
+    int32_t fd,
+    uint32_t size
+) {
+    (void)kb;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+#if JONLIB_HAVE_XKB
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && fd >= 0 && size > 0u) {
+        if (win->xkb_ctx == NULL) {
+            win->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
         }
-        if (action == AKEY_EVENT_ACTION_UP) {
-            android_push_event(c, JONLIB_ANDROID_EV_KEY_UP, (uint32_t)code, 0.0f, 0.0f);
-            return 1;
+        char *map = (char *)mmap(NULL, (size_t)size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED && win->xkb_ctx != NULL) {
+            struct xkb_keymap *km = xkb_keymap_new_from_string(
+                win->xkb_ctx,
+                map,
+                XKB_KEYMAP_FORMAT_TEXT_V1,
+                XKB_KEYMAP_COMPILE_NO_FLAGS
+            );
+            (void)munmap(map, (size_t)size);
+            if (km != NULL) {
+                if (win->xkb_state != NULL) xkb_state_unref(win->xkb_state);
+                if (win->xkb_keymap != NULL) xkb_keymap_unref(win->xkb_keymap);
+                win->xkb_keymap = km;
+                win->xkb_state = xkb_state_new(km);
+            }
         }
+    }
+#else
+    (void)win; (void)format; (void)size;
+#endif
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+}
+
+static void wl_kb_enter(
+    void *data,
+    struct wl_keyboard *kb,
+    uint32_t serial,
+    struct wl_surface *surface,
+    struct wl_array *keys
+) {
+    (void)data; (void)kb; (void)serial; (void)surface; (void)keys;
+}
+
+static void wl_kb_leave(
+    void *data,
+    struct wl_keyboard *kb,
+    uint32_t serial,
+    struct wl_surface *surface
+) {
+    (void)data; (void)kb; (void)serial; (void)surface;
+}
+
+static void wl_kb_key(
+    void *data,
+    struct wl_keyboard *kb,
+    uint32_t serial,
+    uint32_t time_ms,
+    uint32_t key,
+    uint32_t state
+) {
+    (void)kb; (void)serial; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, state != 0u ? JONLIB_EV_KEY_DOWN : JONLIB_EV_KEY_UP, key, 0.0f, 0.0f);
+#if JONLIB_HAVE_XKB
+    if (state != 0u && win->xkb_state != NULL) {
+        uint32_t cp = xkb_state_key_get_utf32(win->xkb_state, key + 8u);
+        if (cp >= 32u) {
+            linux_push_event(win, JONLIB_EV_CHAR, cp, 0.0f, 0.0f);
+        }
+    }
+#endif
+}
+
+static void wl_kb_modifiers(
+    void *data,
+    struct wl_keyboard *kb,
+    uint32_t serial,
+    uint32_t depressed,
+    uint32_t latched,
+    uint32_t locked,
+    uint32_t group
+) {
+    (void)kb; (void)serial;
+#if JONLIB_HAVE_XKB
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    if (win->xkb_state != NULL) {
+        (void)xkb_state_update_mask(win->xkb_state, depressed, latched, locked, 0u, 0u, group);
+    }
+#else
+    (void)data; (void)depressed; (void)latched; (void)locked; (void)group;
+#endif
+}
+
+static const struct wl_keyboard_listener k_wl_kb_listener = {
+    .keymap = wl_kb_keymap,
+    .enter = wl_kb_enter,
+    .leave = wl_kb_leave,
+    .key = wl_kb_key,
+    .modifiers = wl_kb_modifiers,
+};
+
+static void wl_ptr_enter(
+    void *data,
+    struct wl_pointer *ptr,
+    uint32_t serial,
+    struct wl_surface *surface,
+    wl_fixed_t sx,
+    wl_fixed_t sy
+) {
+    (void)ptr; (void)serial; (void)surface;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(
+        win,
+        JONLIB_EV_MOUSE_MOVE,
+        0u,
+        (float)wl_fixed_to_double(sx),
+        (float)wl_fixed_to_double(sy)
+    );
+}
+
+static void wl_ptr_leave(
+    void *data,
+    struct wl_pointer *ptr,
+    uint32_t serial,
+    struct wl_surface *surface
+) {
+    (void)data; (void)ptr; (void)serial; (void)surface;
+}
+
+static void wl_ptr_motion(
+    void *data,
+    struct wl_pointer *ptr,
+    uint32_t time_ms,
+    wl_fixed_t sx,
+    wl_fixed_t sy
+) {
+    (void)ptr; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(
+        win,
+        JONLIB_EV_MOUSE_MOVE,
+        0u,
+        (float)wl_fixed_to_double(sx),
+        (float)wl_fixed_to_double(sy)
+    );
+}
+
+static void wl_ptr_button(
+    void *data,
+    struct wl_pointer *ptr,
+    uint32_t serial,
+    uint32_t time_ms,
+    uint32_t button,
+    uint32_t state
+) {
+    (void)ptr; (void)serial; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    uint32_t code = button;
+    if (button == 0x110u) code = 0u;
+    else if (button == 0x111u) code = 1u;
+    else if (button == 0x112u) code = 2u;
+    linux_push_event(
+        win,
+        state != 0u ? JONLIB_EV_MOUSE_DOWN : JONLIB_EV_MOUSE_UP,
+        code,
+        0.0f,
+        0.0f
+    );
+}
+
+static void wl_ptr_axis(
+    void *data,
+    struct wl_pointer *ptr,
+    uint32_t time_ms,
+    uint32_t axis,
+    wl_fixed_t value
+) {
+    (void)ptr; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    float v = (float)wl_fixed_to_double(value);
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        linux_push_event(win, JONLIB_EV_MOUSE_WHEEL, 0u, 0.0f, -v);
+    } else {
+        linux_push_event(win, JONLIB_EV_MOUSE_WHEEL, 0u, v, 0.0f);
+    }
+}
+
+static const struct wl_pointer_listener k_wl_ptr_listener = {
+    .enter = wl_ptr_enter,
+    .leave = wl_ptr_leave,
+    .motion = wl_ptr_motion,
+    .button = wl_ptr_button,
+    .axis = wl_ptr_axis,
+};
+
+static void wl_touch_down(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t serial,
+    uint32_t time_ms,
+    struct wl_surface *surface,
+    int32_t id,
+    wl_fixed_t x,
+    wl_fixed_t y
+) {
+    (void)touch; (void)serial; (void)time_ms; (void)surface;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_DOWN, (uint32_t)id, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+}
+
+static void wl_touch_up(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t serial,
+    uint32_t time_ms,
+    int32_t id
+) {
+    (void)touch; (void)serial; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_UP, (uint32_t)id, 0.0f, 0.0f);
+}
+
+static void wl_touch_motion(
+    void *data,
+    struct wl_touch *touch,
+    uint32_t time_ms,
+    int32_t id,
+    wl_fixed_t x,
+    wl_fixed_t y
+) {
+    (void)touch; (void)time_ms;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_MOVE, (uint32_t)id, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y));
+}
+
+static void wl_touch_frame(void *data, struct wl_touch *touch) {
+    (void)data; (void)touch;
+}
+
+static void wl_touch_cancel(void *data, struct wl_touch *touch) {
+    (void)touch;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, JONLIB_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
+}
+
+static const struct wl_touch_listener k_wl_touch_listener = {
+    .down = wl_touch_down,
+    .up = wl_touch_up,
+    .motion = wl_touch_motion,
+    .frame = wl_touch_frame,
+    .cancel = wl_touch_cancel,
+};
+
+static void xdg_wm_base_ping_cb(void *data, struct xdg_wm_base *wm, uint32_t serial) {
+    (void)data;
+    jonlib_xdg_wm_base_pong(wm, serial);
+}
+
+static const struct xdg_wm_base_listener k_xdg_wm_base_listener = {
+    .ping = xdg_wm_base_ping_cb,
+};
+
+static void xdg_surface_configure_cb(void *data, struct xdg_surface *surf, uint32_t serial) {
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    jonlib_xdg_surface_ack_configure(surf, serial);
+    win->xdg_configured = 1;
+}
+
+static const struct xdg_surface_listener k_xdg_surface_listener = {
+    .configure = xdg_surface_configure_cb,
+};
+
+static void xdg_toplevel_configure_cb(
+    void *data,
+    struct xdg_toplevel *tl,
+    int32_t width,
+    int32_t height,
+    struct wl_array *states
+) {
+    (void)tl; (void)states;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    if (width > 0 && height > 0 && ((uint32_t)width != win->width || (uint32_t)height != win->height)) {
+        win->width = (uint32_t)width;
+        win->height = (uint32_t)height;
+        linux_push_event(win, JONLIB_EV_RESIZE, 0u, (float)width, (float)height);
+    }
+}
+
+static void xdg_toplevel_close_cb(void *data, struct xdg_toplevel *tl) {
+    (void)tl;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    linux_push_event(win, JONLIB_EV_CLOSE, 0u, 0.0f, 0.0f);
+}
+
+static const struct xdg_toplevel_listener k_xdg_toplevel_listener = {
+    .configure = xdg_toplevel_configure_cb,
+    .close = xdg_toplevel_close_cb,
+};
+
+static void wl_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0u && win->wl_keyboard == NULL) {
+        win->wl_keyboard = wl_seat_get_keyboard(seat);
+        if (win->wl_keyboard != NULL) {
+            wl_keyboard_add_listener(win->wl_keyboard, &k_wl_kb_listener, win);
+        }
+    } else if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) == 0u && win->wl_keyboard != NULL) {
+        wl_keyboard_destroy(win->wl_keyboard);
+        win->wl_keyboard = NULL;
+    }
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) != 0u && win->wl_pointer == NULL) {
+        win->wl_pointer = wl_seat_get_pointer(seat);
+        if (win->wl_pointer != NULL) {
+            wl_pointer_add_listener(win->wl_pointer, &k_wl_ptr_listener, win);
+        }
+    } else if ((caps & WL_SEAT_CAPABILITY_POINTER) == 0u && win->wl_pointer != NULL) {
+        wl_pointer_destroy(win->wl_pointer);
+        win->wl_pointer = NULL;
+    }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) != 0u && win->wl_touch == NULL) {
+        win->wl_touch = wl_seat_get_touch(seat);
+        if (win->wl_touch != NULL) {
+            wl_touch_add_listener(win->wl_touch, &k_wl_touch_listener, win);
+        }
+    } else if ((caps & WL_SEAT_CAPABILITY_TOUCH) == 0u && win->wl_touch != NULL) {
+        wl_touch_destroy(win->wl_touch);
+        win->wl_touch = NULL;
+    }
+}
+
+static const struct wl_seat_listener k_wl_seat_listener = {
+    .capabilities = wl_seat_caps,
+};
+
+static void wl_reg_global(
+    void *data,
+    struct wl_registry *reg,
+    uint32_t id,
+    const char *interface,
+    uint32_t version
+) {
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)data;
+    if (strcmp(interface, wl_compositor_interface.name) == 0 && win->wl_compositor == NULL) {
+        win->wl_compositor = wl_registry_bind(reg, id, &wl_compositor_interface, 1u);
+    } else if (strcmp(interface, jonlib_xdg_wm_base_interface.name) == 0 && win->xdg_wm_base == NULL) {
+        win->xdg_wm_base = wl_registry_bind(reg, id, &jonlib_xdg_wm_base_interface, 1u);
+        if (win->xdg_wm_base != NULL) {
+            (void)jonlib_xdg_wm_base_add_listener(win->xdg_wm_base, &k_xdg_wm_base_listener, win);
+        }
+    } else if (strcmp(interface, wl_seat_interface.name) == 0 && win->wl_seat == NULL) {
+        uint32_t seat_ver = version < 5u ? version : 5u;
+        win->wl_seat = wl_registry_bind(reg, id, &wl_seat_interface, seat_ver);
+        if (win->wl_seat != NULL) {
+            wl_seat_add_listener(win->wl_seat, &k_wl_seat_listener, win);
+        }
+    }
+}
+
+static void wl_reg_global_remove(void *data, struct wl_registry *reg, uint32_t id) {
+    (void)data; (void)reg; (void)id;
+}
+
+static const struct wl_registry_listener k_wl_reg_listener = {
+    .global = wl_reg_global,
+    .global_remove = wl_reg_global_remove,
+};
+
+static void wl_cleanup(JonlibAndroidWindow *win) {
+#if JONLIB_HAVE_XKB
+    if (win->xkb_state != NULL) { xkb_state_unref(win->xkb_state); win->xkb_state = NULL; }
+    if (win->xkb_keymap != NULL) { xkb_keymap_unref(win->xkb_keymap); win->xkb_keymap = NULL; }
+    if (win->xkb_ctx != NULL) { xkb_context_unref(win->xkb_ctx); win->xkb_ctx = NULL; }
+#endif
+    if (win->xdg_toplevel != NULL) { jonlib_xdg_toplevel_destroy(win->xdg_toplevel); win->xdg_toplevel = NULL; }
+    if (win->xdg_surface != NULL) { jonlib_xdg_surface_destroy(win->xdg_surface); win->xdg_surface = NULL; }
+    if (win->xdg_wm_base != NULL) { jonlib_xdg_wm_base_destroy(win->xdg_wm_base); win->xdg_wm_base = NULL; }
+    if (win->wl_touch != NULL) { wl_touch_destroy(win->wl_touch); win->wl_touch = NULL; }
+    if (win->wl_keyboard != NULL) { wl_keyboard_destroy(win->wl_keyboard); win->wl_keyboard = NULL; }
+    if (win->wl_pointer != NULL) { wl_pointer_destroy(win->wl_pointer); win->wl_pointer = NULL; }
+    if (win->wl_seat != NULL) { wl_seat_destroy(win->wl_seat); win->wl_seat = NULL; }
+    if (win->wl_surface != NULL) { wl_surface_destroy(win->wl_surface); win->wl_surface = NULL; }
+    if (win->wl_compositor != NULL) { wl_compositor_destroy(win->wl_compositor); win->wl_compositor = NULL; }
+    if (win->wl_registry != NULL) { wl_registry_destroy(win->wl_registry); win->wl_registry = NULL; }
+    if (win->wl_display != NULL) { wl_display_disconnect(win->wl_display); win->wl_display = NULL; }
+}
+
+static int try_init_wayland(JonlibAndroidWindow *win, const char *title) {
+    if (!linux_non_empty_env("WAYLAND_DISPLAY")) {
         return 0;
     }
-    if (type == AINPUT_EVENT_TYPE_MOTION) {
-        int32_t action = AMotionEvent_getAction(ev);
-        int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
-        size_t ptr_idx = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
-        size_t count = AMotionEvent_getPointerCount(ev);
-        if (masked == AMOTION_EVENT_ACTION_CANCEL) {
-            android_push_event(c, JONLIB_ANDROID_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
-            return 1;
-        }
-        if (masked == AMOTION_EVENT_ACTION_MOVE) {
-            for (size_t i = 0u; i < count; i++) {
-                int32_t pid = AMotionEvent_getPointerId(ev, i);
-                android_push_event(
-                    c,
-                    JONLIB_ANDROID_EV_TOUCH_MOVE,
-                    (uint32_t)(pid + 1),
-                    AMotionEvent_getX(ev, i),
-                    AMotionEvent_getY(ev, i)
-                );
+    jonlib_xdg_init_types();
+    win->wl_display = wl_display_connect(NULL);
+    if (win->wl_display == NULL) {
+        return 0;
+    }
+    win->wl_registry = wl_display_get_registry(win->wl_display);
+    if (win->wl_registry == NULL) {
+        wl_cleanup(win);
+        return 0;
+    }
+    wl_registry_add_listener(win->wl_registry, &k_wl_reg_listener, win);
+    if (wl_display_roundtrip(win->wl_display) < 0 || win->wl_compositor == NULL) {
+        wl_cleanup(win);
+        return 0;
+    }
+    win->wl_surface = wl_compositor_create_surface(win->wl_compositor);
+    if (win->wl_surface == NULL) {
+        wl_cleanup(win);
+        return 0;
+    }
+    if (win->xdg_wm_base != NULL) {
+        win->xdg_surface = jonlib_xdg_wm_base_get_xdg_surface(win->xdg_wm_base, win->wl_surface);
+        if (win->xdg_surface != NULL) {
+            (void)jonlib_xdg_surface_add_listener(win->xdg_surface, &k_xdg_surface_listener, win);
+            win->xdg_toplevel = jonlib_xdg_surface_get_toplevel(win->xdg_surface);
+            if (win->xdg_toplevel != NULL) {
+                (void)jonlib_xdg_toplevel_add_listener(win->xdg_toplevel, &k_xdg_toplevel_listener, win);
+                jonlib_xdg_toplevel_set_title(win->xdg_toplevel, title != NULL ? title : "jonlib");
+                jonlib_xdg_toplevel_set_app_id(win->xdg_toplevel, "jonlib");
             }
-            return 1;
-        }
-        if (ptr_idx < count) {
-            int32_t pid = AMotionEvent_getPointerId(ev, ptr_idx);
-            float x = AMotionEvent_getX(ev, ptr_idx);
-            float y = AMotionEvent_getY(ev, ptr_idx);
-            if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-                android_push_event(c, JONLIB_ANDROID_EV_TOUCH_DOWN, (uint32_t)(pid + 1), x, y);
-                return 1;
-            }
-            if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_POINTER_UP) {
-                android_push_event(c, JONLIB_ANDROID_EV_TOUCH_UP, (uint32_t)(pid + 1), x, y);
-                return 1;
-            }
+            wl_surface_commit(win->wl_surface);
+            (void)wl_display_roundtrip(win->wl_display);
         }
     }
+    win->backend = JONLIB_BACKEND_WAYLAND;
+    return 1;
+}
+#endif
+
+#if JONLIB_HAVE_X11
+static int try_init_x11(JonlibAndroidWindow *win, const char *title, uint32_t w, uint32_t h) {
+    if (!linux_non_empty_env("DISPLAY")) {
+        return 0;
+    }
+    Display *dpy = XOpenDisplay(NULL);
+    if (dpy == NULL) {
+        return 0;
+    }
+    int screen = DefaultScreen(dpy);
+    Window root = RootWindow(dpy, screen);
+    Window xwin = XCreateSimpleWindow(
+        dpy,
+        root,
+        0,
+        0,
+        w,
+        h,
+        0u,
+        BlackPixel(dpy, screen),
+        BlackPixel(dpy, screen)
+    );
+    if (title != NULL) {
+        XStoreName(dpy, xwin, title);
+    }
+    Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(dpy, xwin, &wm_delete, 1);
+    XSelectInput(
+        dpy,
+        xwin,
+        KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
+            PointerMotionMask | StructureNotifyMask
+    );
+    XMapWindow(dpy, xwin);
+    XFlush(dpy);
+    win->x11_display = dpy;
+    win->x11_window = xwin;
+    win->x11_wm_delete = wm_delete;
+    win->backend = JONLIB_BACKEND_X11;
+    return 1;
+}
+#endif
+
+#if JONLIB_HAVE_VULKAN
+#if JONLIB_HAVE_VK_RENDER
+static const char *const kJonlibVkVs2D =
+    "#version 450\n"
+    "layout(location=0) in vec2 a_pos;\n"
+    "layout(location=1) in vec2 a_uv;\n"
+    "layout(location=2) in vec4 a_col;\n"
+    "layout(push_constant) uniform PC { float vp_w; float vp_h; } pc;\n"
+    "layout(location=0) out vec2 v_uv;\n"
+    "layout(location=1) out vec4 v_col;\n"
+    "void main() {\n"
+    "    float nx = (a_pos.x / pc.vp_w) * 2.0 - 1.0;\n"
+    "    float ny = (a_pos.y / pc.vp_h) * 2.0 - 1.0;\n"
+    "    gl_Position = vec4(nx, ny, 0.0, 1.0);\n"
+    "    v_uv = a_uv;\n"
+    "    v_col = a_col;\n"
+    "}\n";
+
+static const char *const kJonlibVkVs3D =
+    "#version 450\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=1) in vec3 a_nrm;\n"
+    "layout(location=2) in vec2 a_uv;\n"
+    "layout(location=3) in vec4 a_col;\n"
+    "layout(set=0, binding=0, std140) uniform U3D {\n"
+    "    vec4 mvp_x; vec4 mvp_y; vec4 mvp_z; vec4 mvp_w;\n"
+    "    vec4 camera_pos;\n"
+    "    vec4 ambient;\n"
+    "    vec4 mat_albedo;\n"
+    "    vec4 mat_pbr;\n"
+    "    vec4 mat_emissive;\n"
+    "    vec4 l0_pk; vec4 l0_dr; vec4 l0_ci; vec4 l0_cp;\n"
+    "    vec4 l1_pk; vec4 l1_dr; vec4 l1_ci; vec4 l1_cp;\n"
+    "    vec4 l2_pk; vec4 l2_dr; vec4 l2_ci; vec4 l2_cp;\n"
+    "    vec4 l3_pk; vec4 l3_dr; vec4 l3_ci; vec4 l3_cp;\n"
+    "} u;\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params;\n"
+    "    vec4 sky_zenith;\n"
+    "    vec4 sky_horizon;\n"
+    "    vec4 sky_ground;\n"
+    "    vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "layout(location=0) out vec2 v_uv;\n"
+    "layout(location=1) out vec3 v_other;\n"
+    "layout(location=2) out vec3 v_dir0;\n"
+    "layout(location=3) out vec3 v_wpos;\n"
+    "layout(location=4) out vec3 v_wnrm;\n"
+    "layout(location=5) out vec3 v_base_rgb;\n"
+    "layout(location=6) out float v_alpha;\n"
+    "vec3 evalLight(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float diffFactor, vec3 specTint, float shininess, float matSpec, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {\n"
+    "    int kind = int(pk.w + 0.5);\n"
+    "    if (kind == 0) return vec3(0.0);\n"
+    "    vec3 lvec = vec3(0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : vec3(0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        vec3 toL = pk.xyz - wpos;\n"
+    "        float dist = length(toL);\n"
+    "        if (dist <= 0.0001) return vec3(0.0);\n"
+    "        lvec = toL / dist;\n"
+    "        float norm = (dr.w > 0.001) ? clamp(1.0 - dist / dr.w, 0.0, 1.0) : 1.0;\n"
+    "        float dAtt = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            vec3 axis = (al > 1e-8) ? (dr.xyz / al) : vec3(0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = dAtt * clamp((ct - cp.y) / span, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            atten = dAtt;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return vec3(0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float spec = 0.0;\n"
+    "    if (ndl > 0.0 && matSpec > 0.0) {\n"
+    "        vec3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        vec3 hn = (hl > 1e-8) ? (hv / hl) : vec3(0.0);\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        if (ndh > 0.0) spec = pow(ndh, shininess) * matSpec;\n"
+    "    }\n"
+    "    return (baseRgb * diffFactor * ndl + specTint * spec) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
+    "void main() {\n"
+    "    mat4 mvp = mat4(u.mvp_x, u.mvp_y, u.mvp_z, u.mvp_w);\n"
+    "    vec4 clip = mvp * vec4(a_pos, 1.0);\n"
+    "    clip.y = -clip.y;\n"
+    "    gl_Position = clip;\n"
+    "    v_uv = a_uv;\n"
+    "    v_wpos = a_pos;\n"
+    "    vec3 baseRgb = a_col.rgb * u.mat_albedo.rgb;\n"
+    "    float baseA = a_col.a * u.mat_albedo.a;\n"
+    "    float nl = length(a_nrm);\n"
+    "    vec3 nn = (nl > 1e-8) ? (a_nrm / nl) : vec3(0.0);\n"
+    "    v_wnrm = nn;\n"
+    "    vec3 vd = u.camera_pos.xyz - a_pos;\n"
+    "    float vl = length(vd);\n"
+    "    vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0);\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0, 1.0);\n"
+    "    float sm = clamp(1.0 - u.mat_pbr.y, 0.0, 1.0);\n"
+    "    float shininess = 4.0 + 124.0 * sm * sm;\n"
+    "    float diffFactor = 1.0 - 0.5 * metal;\n"
+    "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
+    "    vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
+    "    vec3 dir0 = evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
+    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "    other += evalLight(a_pos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "    other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
+    "    if (env.shadow_params.x < 0.5) {\n"
+    "        v_other = clamp(other + dir0, 0.0, 1.0);\n"
+    "        v_dir0 = vec3(0.0);\n"
+    "    } else {\n"
+    "        v_other = other;\n"
+    "        v_dir0 = dir0;\n"
+    "    }\n"
+    "    v_base_rgb = baseRgb;\n"
+    "    v_alpha = clamp(baseA, 0.0, 1.0);\n"
+    "}\n";
+
+static const char *const kJonlibVkVs3DInst =
+    "#version 450\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=1) in vec3 a_nrm;\n"
+    "layout(location=2) in vec2 a_uv;\n"
+    "layout(location=3) in vec4 a_col;\n"
+    "struct Inst { vec4 mx; vec4 my; vec4 mz; vec4 mw; vec4 tint; };\n"
+    "layout(set=0, binding=0, std140) uniform U3D {\n"
+    "    vec4 mvp_x; vec4 mvp_y; vec4 mvp_z; vec4 mvp_w;\n"
+    "    vec4 camera_pos;\n"
+    "    vec4 ambient;\n"
+    "    vec4 mat_albedo;\n"
+    "    vec4 mat_pbr;\n"
+    "    vec4 mat_emissive;\n"
+    "    vec4 l0_pk; vec4 l0_dr; vec4 l0_ci; vec4 l0_cp;\n"
+    "    vec4 l1_pk; vec4 l1_dr; vec4 l1_ci; vec4 l1_cp;\n"
+    "    vec4 l2_pk; vec4 l2_dr; vec4 l2_ci; vec4 l2_cp;\n"
+    "    vec4 l3_pk; vec4 l3_dr; vec4 l3_ci; vec4 l3_cp;\n"
+    "} u;\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params;\n"
+    "    vec4 sky_zenith;\n"
+    "    vec4 sky_horizon;\n"
+    "    vec4 sky_ground;\n"
+    "    vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "layout(set=1, binding=2, std430) readonly buffer Insts { Inst items[]; } insts;\n"
+    "layout(location=0) out vec2 v_uv;\n"
+    "layout(location=1) out vec3 v_other;\n"
+    "layout(location=2) out vec3 v_dir0;\n"
+    "layout(location=3) out vec3 v_wpos;\n"
+    "layout(location=4) out vec3 v_wnrm;\n"
+    "layout(location=5) out vec3 v_base_rgb;\n"
+    "layout(location=6) out float v_alpha;\n"
+    "vec3 evalLight(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float diffFactor, vec3 specTint, float shininess, float matSpec, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {\n"
+    "    int kind = int(pk.w + 0.5);\n"
+    "    if (kind == 0) return vec3(0.0);\n"
+    "    vec3 lvec = vec3(0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : vec3(0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        vec3 toL = pk.xyz - wpos;\n"
+    "        float dist = length(toL);\n"
+    "        if (dist <= 0.0001) return vec3(0.0);\n"
+    "        lvec = toL / dist;\n"
+    "        float norm = (dr.w > 0.001) ? clamp(1.0 - dist / dr.w, 0.0, 1.0) : 1.0;\n"
+    "        float dAtt = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            vec3 axis = (al > 1e-8) ? (dr.xyz / al) : vec3(0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = dAtt * clamp((ct - cp.y) / span, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            atten = dAtt;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return vec3(0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float spec = 0.0;\n"
+    "    if (ndl > 0.0 && matSpec > 0.0) {\n"
+    "        vec3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        vec3 hn = (hl > 1e-8) ? (hv / hl) : vec3(0.0);\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        if (ndh > 0.0) spec = pow(ndh, shininess) * matSpec;\n"
+    "    }\n"
+    "    return (baseRgb * diffFactor * ndl + specTint * spec) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
+    "void main() {\n"
+    "    Inst ins = insts.items[gl_InstanceIndex];\n"
+    "    mat4 mod = mat4(ins.mx, ins.my, ins.mz, ins.mw);\n"
+    "    vec3 wpos = (mod * vec4(a_pos, 1.0)).xyz;\n"
+    "    vec3 wn = (mod * vec4(a_nrm, 0.0)).xyz;\n"
+    "    mat4 mvp = mat4(u.mvp_x, u.mvp_y, u.mvp_z, u.mvp_w);\n"
+    "    vec4 clip = mvp * vec4(wpos, 1.0);\n"
+    "    clip.y = -clip.y;\n"
+    "    gl_Position = clip;\n"
+    "    v_uv = a_uv;\n"
+    "    v_wpos = wpos;\n"
+    "    vec4 vcol = a_col * ins.tint;\n"
+    "    vec3 baseRgb = vcol.rgb * u.mat_albedo.rgb;\n"
+    "    float baseA = vcol.a * u.mat_albedo.a;\n"
+    "    float nl = length(wn);\n"
+    "    vec3 nn = (nl > 1e-8) ? (wn / nl) : vec3(0.0);\n"
+    "    v_wnrm = nn;\n"
+    "    vec3 vd = u.camera_pos.xyz - wpos;\n"
+    "    float vl = length(vd);\n"
+    "    vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0);\n"
+    "    float metal = clamp(u.mat_pbr.x, 0.0, 1.0);\n"
+    "    float sm = clamp(1.0 - u.mat_pbr.y, 0.0, 1.0);\n"
+    "    float shininess = 4.0 + 124.0 * sm * sm;\n"
+    "    float diffFactor = 1.0 - 0.5 * metal;\n"
+    "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
+    "    vec3 other = baseRgb * (u.ambient.rgb * u.ambient.w);\n"
+    "    vec3 dir0 = evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp);\n"
+    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "    other += evalLight(wpos, nn, vdir, baseRgb, diffFactor, specTint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "    other += u.mat_emissive.rgb * u.mat_pbr.w;\n"
+    "    if (env.shadow_params.x < 0.5) {\n"
+    "        v_other = clamp(other + dir0, 0.0, 1.0);\n"
+    "        v_dir0 = vec3(0.0);\n"
+    "    } else {\n"
+    "        v_other = other;\n"
+    "        v_dir0 = dir0;\n"
+    "    }\n"
+    "    v_base_rgb = baseRgb;\n"
+    "    v_alpha = clamp(baseA, 0.0, 1.0);\n"
+    "}\n";
+
+static const char *const kJonlibVkFs3D =
+    "#version 450\n"
+    "layout(set=0, binding=0, std140) uniform U3D {\n"
+    "    vec4 mvp_x; vec4 mvp_y; vec4 mvp_z; vec4 mvp_w;\n"
+    "    vec4 camera_pos;\n"
+    "    vec4 ambient;\n"
+    "    vec4 mat_albedo;\n"
+    "    vec4 mat_pbr;\n"
+    "    vec4 mat_emissive;\n"
+    "    vec4 l0_pk; vec4 l0_dr; vec4 l0_ci; vec4 l0_cp;\n"
+    "    vec4 l1_pk; vec4 l1_dr; vec4 l1_ci; vec4 l1_cp;\n"
+    "    vec4 l2_pk; vec4 l2_dr; vec4 l2_ci; vec4 l2_cp;\n"
+    "    vec4 l3_pk; vec4 l3_dr; vec4 l3_ci; vec4 l3_cp;\n"
+    "} u;\n"
+    "layout(set=0, binding=1) uniform sampler2D u_tex;\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params;\n"
+    "    vec4 sky_zenith;\n"
+    "    vec4 sky_horizon;\n"
+    "    vec4 sky_ground;\n"
+    "    vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "layout(set=1, binding=1) uniform sampler2D u_shadow;\n"
+    "layout(location=0) in vec2 v_uv;\n"
+    "layout(location=1) in vec3 v_other;\n"
+    "layout(location=2) in vec3 v_dir0;\n"
+    "layout(location=3) in vec3 v_wpos;\n"
+    "layout(location=4) in vec3 v_wnrm;\n"
+    "layout(location=5) in vec3 v_base_rgb;\n"
+    "layout(location=6) in float v_alpha;\n"
+    "layout(location=0) out vec4 o_col;\n"
+    "vec3 evalSky(vec3 dir) {\n"
+    "    float dl = length(dir);\n"
+    "    vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);\n"
+    "    float up = clamp(d.y, 0.0, 1.0);\n"
+    "    float dn = clamp(-d.y, 0.0, 1.0);\n"
+    "    float mid = 1.0 - up - dn;\n"
+    "    vec3 col = env.sky_horizon.xyz * mid + env.sky_zenith.xyz * up + env.sky_ground.xyz * dn;\n"
+    "    float sg = env.sun_dir_ibl.w;\n"
+    "    if (sg > 0.0) {\n"
+    "        float sl = length(env.sun_dir_ibl.xyz);\n"
+    "        vec3 sd_v = (sl > 1e-8) ? (env.sun_dir_ibl.xyz / sl) : vec3(0.0, 1.0, 0.0);\n"
+    "        float sd = max(dot(d, sd_v), 0.0);\n"
+    "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += vec3(1.0, 0.96, 0.85) * (g32 * sg);\n"
+    "    }\n"
+    "    return clamp(col, 0.0, 1.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    float sh = 1.0;\n"
+    "    if (env.shadow_params.x > 0.5) {\n"
+    "        mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
+    "        vec4 lc = lvp * vec4(v_wpos, 1.0);\n"
+    "        if (lc.w > 1e-6) {\n"
+    "            vec3 ndc = lc.xyz / lc.w;\n"
+    "            float uvx = ndc.x * 0.5 + 0.5;\n"
+    "            float uvy = 0.5 - ndc.y * 0.5;\n"
+    "            if (ndc.z >= 0.0 && ndc.z <= 1.0 && uvx >= 0.0 && uvx <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {\n"
+    "                float inv_sz = env.shadow_params.w;\n"
+    "                float bias = env.shadow_params.y;\n"
+    "                float occ = 0.0;\n"
+    "                for (int dy = -1; dy <= 1; dy++) {\n"
+    "                    for (int dx = -1; dx <= 1; dx++) {\n"
+    "                        float md = texture(u_shadow, vec2(uvx + float(dx) * inv_sz, uvy + float(dy) * inv_sz)).r;\n"
+    "                        if (ndc.z - bias > md) occ += 1.0;\n"
+    "                    }\n"
+    "                }\n"
+    "                sh = 1.0 - (occ / 9.0) * env.shadow_params.z;\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 lit = v_other + v_dir0 * sh;\n"
+    "    if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
+    "        float nl = length(v_wnrm);\n"
+    "        vec3 wn = (nl > 1e-8) ? (v_wnrm / nl) : vec3(0.0, 1.0, 0.0);\n"
+    "        vec3 hemi = evalSky(wn);\n"
+    "        vec3 vd = u.camera_pos.xyz - v_wpos;\n"
+    "        float vl = length(vd);\n"
+    "        vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);\n"
+    "        vec3 refl = wn * (2.0 * dot(wn, vdir)) - vdir;\n"
+    "        vec3 env_s = evalSky(refl);\n"
+    "        float metal = clamp(u.mat_pbr.x, 0.0, 1.0);\n"
+    "        float sm = clamp(1.0 - u.mat_pbr.y, 0.0, 1.0);\n"
+    "        float spec_w = (0.25 + 0.75 * metal) * sm;\n"
+    "        lit += (v_base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;\n"
+    "    }\n"
+    "    o_col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);\n"
+    "}\n";
+
+static const char *const kJonlibVkVsShadow =
+    "#version 450\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=1) in vec3 a_nrm;\n"
+    "layout(location=2) in vec2 a_uv;\n"
+    "layout(location=3) in vec4 a_col;\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params; vec4 sky_zenith; vec4 sky_horizon; vec4 sky_ground; vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "void main() {\n"
+    "    mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
+    "    vec4 clip = lvp * vec4(a_pos, 1.0);\n"
+    "    clip.y = -clip.y;\n"
+    "    gl_Position = clip;\n"
+    "}\n";
+
+static const char *const kJonlibVkVsShadowInst =
+    "#version 450\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=1) in vec3 a_nrm;\n"
+    "layout(location=2) in vec2 a_uv;\n"
+    "layout(location=3) in vec4 a_col;\n"
+    "struct Inst { vec4 mx; vec4 my; vec4 mz; vec4 mw; vec4 tint; };\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params; vec4 sky_zenith; vec4 sky_horizon; vec4 sky_ground; vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "layout(set=1, binding=2, std430) readonly buffer Insts { Inst items[]; } insts;\n"
+    "void main() {\n"
+    "    Inst ins = insts.items[gl_InstanceIndex];\n"
+    "    mat4 mod = mat4(ins.mx, ins.my, ins.mz, ins.mw);\n"
+    "    mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
+    "    vec4 clip = lvp * (mod * vec4(a_pos, 1.0));\n"
+    "    clip.y = -clip.y;\n"
+    "    gl_Position = clip;\n"
+    "}\n";
+
+static const char *const kJonlibVkVsSkybox =
+    "#version 450\n"
+    "layout(location=0) out vec2 v_ndc;\n"
+    "void main() {\n"
+    "    float x = (gl_VertexIndex == 1) ? 3.0 : -1.0;\n"
+    "    float y = (gl_VertexIndex == 2) ? 3.0 : -1.0;\n"
+    "    gl_Position = vec4(x, y, 1.0, 1.0);\n"
+    "    v_ndc = vec2(x, -y);\n"
+    "}\n";
+
+static const char *const kJonlibVkFsSkybox =
+    "#version 450\n"
+    "layout(set=1, binding=0, std140) uniform Env {\n"
+    "    vec4 lvp_x; vec4 lvp_y; vec4 lvp_z; vec4 lvp_w;\n"
+    "    vec4 shadow_params; vec4 sky_zenith; vec4 sky_horizon; vec4 sky_ground; vec4 sun_dir_ibl;\n"
+    "} env;\n"
+    "layout(set=1, binding=3, std140) uniform SkyU {\n"
+    "    vec4 ivp_x; vec4 ivp_y; vec4 ivp_z; vec4 ivp_w; vec4 cam_pos;\n"
+    "} su;\n"
+    "layout(location=0) in vec2 v_ndc;\n"
+    "layout(location=0) out vec4 o_col;\n"
+    "void main() {\n"
+    "    mat4 ivp = mat4(su.ivp_x, su.ivp_y, su.ivp_z, su.ivp_w);\n"
+    "    vec4 far_h = ivp * vec4(v_ndc.x, v_ndc.y, 1.0, 1.0);\n"
+    "    vec3 far_p = (abs(far_h.w) > 1e-6) ? (far_h.xyz / far_h.w) : vec3(0.0, 1.0, 0.0);\n"
+    "    vec3 dir = far_p - su.cam_pos.xyz;\n"
+    "    float dl = length(dir);\n"
+    "    vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0);\n"
+    "    float up = clamp(d.y, 0.0, 1.0);\n"
+    "    float dn = clamp(-d.y, 0.0, 1.0);\n"
+    "    float mid = 1.0 - up - dn;\n"
+    "    vec3 col = env.sky_horizon.xyz * mid + env.sky_zenith.xyz * up + env.sky_ground.xyz * dn;\n"
+    "    float sg = env.sun_dir_ibl.w;\n"
+    "    if (sg > 0.0) {\n"
+    "        float sl = length(env.sun_dir_ibl.xyz);\n"
+    "        vec3 sd_v = (sl > 1e-8) ? (env.sun_dir_ibl.xyz / sl) : vec3(0.0, 1.0, 0.0);\n"
+    "        float sd = max(dot(d, sd_v), 0.0);\n"
+    "        float g2 = sd * sd; float g8 = g2 * g2 * g2 * g2; float g32 = g8 * g8 * g8 * g8;\n"
+    "        col += vec3(1.0, 0.96, 0.85) * (g32 * sg);\n"
+    "    }\n"
+    "    o_col = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
+    "}\n";
+
+static const char *const kJonlibVkFs =
+    "#version 450\n"
+    "layout(set=0, binding=1) uniform sampler2D u_tex;\n"
+    "layout(location=0) in vec2 v_uv;\n"
+    "layout(location=1) in vec4 v_col;\n"
+    "layout(location=0) out vec4 o_col;\n"
+    "void main() {\n"
+    "    o_col = texture(u_tex, v_uv) * v_col;\n"
+    "}\n";
+
+static uint32_t vk_find_mem_type(VkPhysicalDevice phys, uint32_t bits, VkMemoryPropertyFlags want) {
+    VkPhysicalDeviceMemoryProperties props;
+    vkGetPhysicalDeviceMemoryProperties(phys, &props);
+    for (uint32_t i = 0u; i < props.memoryTypeCount; i++) {
+        if ((bits & (1u << i)) != 0u && (props.memoryTypes[i].propertyFlags & want) == want) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+static int vk_create_buffer(
+    JonlibAndroidWindow *win,
+    VkDeviceSize size,
+    VkBufferUsageFlags usage,
+    VkMemoryPropertyFlags mem_flags,
+    VkBuffer *out_buf,
+    VkDeviceMemory *out_mem
+) {
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = size,
+        .usage = usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(win->vk_dev, &bci, NULL, out_buf) != VK_SUCCESS) return 0;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(win->vk_dev, *out_buf, &req);
+    uint32_t mt = vk_find_mem_type(win->vk_phys, req.memoryTypeBits, mem_flags);
+    if (mt == UINT32_MAX) {
+        vkDestroyBuffer(win->vk_dev, *out_buf, NULL);
+        *out_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = req.size,
+        .memoryTypeIndex = mt,
+    };
+    if (vkAllocateMemory(win->vk_dev, &mai, NULL, out_mem) != VK_SUCCESS) {
+        vkDestroyBuffer(win->vk_dev, *out_buf, NULL);
+        *out_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    if (vkBindBufferMemory(win->vk_dev, *out_buf, *out_mem, 0u) != VK_SUCCESS) {
+        vkFreeMemory(win->vk_dev, *out_mem, NULL);
+        vkDestroyBuffer(win->vk_dev, *out_buf, NULL);
+        *out_buf = VK_NULL_HANDLE;
+        *out_mem = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
+}
+
+static int vk_create_image_ex(
+    JonlibAndroidWindow *win,
+    uint32_t w,
+    uint32_t h,
+    uint32_t mip_levels,
+    VkSampleCountFlagBits samples,
+    VkFormat fmt,
+    VkImageUsageFlags usage,
+    VkImageAspectFlags aspect,
+    VkImage *out_img,
+    VkDeviceMemory *out_mem,
+    VkImageView *out_view
+) {
+    VkImageCreateInfo ici = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = fmt,
+        .extent = { .width = w, .height = h, .depth = 1u },
+        .mipLevels = mip_levels,
+        .arrayLayers = 1u,
+        .samples = samples,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (vkCreateImage(win->vk_dev, &ici, NULL, out_img) != VK_SUCCESS) return 0;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(win->vk_dev, *out_img, &req);
+    uint32_t mt = vk_find_mem_type(win->vk_phys, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt == UINT32_MAX) {
+        vkDestroyImage(win->vk_dev, *out_img, NULL);
+        *out_img = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = req.size,
+        .memoryTypeIndex = mt,
+    };
+    if (vkAllocateMemory(win->vk_dev, &mai, NULL, out_mem) != VK_SUCCESS) {
+        vkDestroyImage(win->vk_dev, *out_img, NULL);
+        *out_img = VK_NULL_HANDLE;
+        return 0;
+    }
+    vkBindImageMemory(win->vk_dev, *out_img, *out_mem, 0u);
+    VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = *out_img,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = fmt,
+        .subresourceRange = {
+            .aspectMask = aspect,
+            .baseMipLevel = 0u,
+            .levelCount = mip_levels,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        },
+    };
+    if (vkCreateImageView(win->vk_dev, &vci, NULL, out_view) != VK_SUCCESS) {
+        vkFreeMemory(win->vk_dev, *out_mem, NULL);
+        vkDestroyImage(win->vk_dev, *out_img, NULL);
+        *out_img = VK_NULL_HANDLE;
+        *out_mem = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
+}
+
+static int vk_create_image(
+    JonlibAndroidWindow *win,
+    uint32_t w,
+    uint32_t h,
+    VkFormat fmt,
+    VkImageUsageFlags usage,
+    VkImageAspectFlags aspect,
+    VkImage *out_img,
+    VkDeviceMemory *out_mem,
+    VkImageView *out_view
+) {
+    return vk_create_image_ex(win, w, h, 1u, VK_SAMPLE_COUNT_1_BIT, fmt, usage, aspect, out_img, out_mem, out_view);
+}
+
+static VkCommandBuffer vk_begin_once(JonlibAndroidWindow *win) {
+    VkCommandBufferAllocateInfo ai = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = win->vk_cmd_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1u,
+    };
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(win->vk_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkCommandBufferBeginInfo bi = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
+        vkFreeCommandBuffers(win->vk_dev, win->vk_cmd_pool, 1u, &cb);
+        return VK_NULL_HANDLE;
+    }
+    return cb;
+}
+
+static void vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
+    vkEndCommandBuffer(cb);
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1u,
+        .pCommandBuffers = &cb,
+    };
+    vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
+    vkQueueWaitIdle(win->vk_queue);
+    vkFreeCommandBuffers(win->vk_dev, win->vk_cmd_pool, 1u, &cb);
+}
+
+static void vk_transition_image_ex(
+    VkCommandBuffer cb,
+    VkImage img,
+    VkImageAspectFlags aspect,
+    uint32_t base_mip,
+    uint32_t mip_count,
+    VkImageLayout old_l,
+    VkImageLayout new_l
+) {
+    if (old_l == new_l) return;
+    VkImageMemoryBarrier bar = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .oldLayout = old_l,
+        .newLayout = new_l,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img,
+        .subresourceRange = {
+            .aspectMask = aspect,
+            .baseMipLevel = base_mip,
+            .levelCount = mip_count,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        },
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+    };
+    vkCmdPipelineBarrier(
+        cb,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        0u,
+        0u, NULL,
+        0u, NULL,
+        1u, &bar
+    );
+}
+
+static void vk_transition_image(
+    VkCommandBuffer cb,
+    VkImage img,
+    VkImageLayout old_l,
+    VkImageLayout new_l
+) {
+    vk_transition_image_ex(cb, img, VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, old_l, new_l);
+}
+
+static void vk_update_tex_desc(JonlibAndroidWindow *win, JonlibVkTexSlot *slot) {
+    if (slot->desc == VK_NULL_HANDLE || slot->view == VK_NULL_HANDLE) return;
+    uint32_t fi = (slot->filter <= 2u) ? (uint32_t)slot->filter : 1u;
+    uint32_t sidx = fi * 2u + (uint32_t)(slot->wrap & 1u);
+    VkDescriptorBufferInfo dbi = {
+        .buffer = win->vk_ubo3d,
+        .offset = 0u,
+        .range = sizeof(JonlibAndroidUniforms3D),
+    };
+    VkDescriptorImageInfo dii = {
+        .sampler = win->vk_samplers[sidx],
+        .imageView = slot->view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet writes[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = slot->desc,
+            .dstBinding = 0u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &dbi,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = slot->desc,
+            .dstBinding = 1u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &dii,
+        },
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 2u, writes, 0u, NULL);
+}
+
+static int vk_alloc_tex_desc(JonlibAndroidWindow *win, JonlibVkTexSlot *slot) {
+    VkDescriptorSetAllocateInfo dsai = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = win->vk_desc_pool,
+        .descriptorSetCount = 1u,
+        .pSetLayouts = &win->vk_dsl,
+    };
+    if (vkAllocateDescriptorSets(win->vk_dev, &dsai, &slot->desc) != VK_SUCCESS) return 0;
+    vk_update_tex_desc(win, slot);
+    return 1;
+}
+
+static int vk_upload_tex_region(
+    JonlibAndroidWindow *win,
+    JonlibVkTexSlot *slot,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    size_t need = (size_t)w * (size_t)h * 4u;
+    if (len < need || w == 0u || h == 0u || x + w > slot->width || y + h > slot->height) return 0;
+    VkBuffer stg = VK_NULL_HANDLE;
+    VkDeviceMemory stg_mem = VK_NULL_HANDLE;
+    if (!vk_create_buffer(win, (VkDeviceSize)need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stg, &stg_mem)) {
+        return 0;
+    }
+    void *ptr = NULL;
+    vkMapMemory(win->vk_dev, stg_mem, 0u, (VkDeviceSize)need, 0u, &ptr);
+    memcpy(ptr, rgba, need);
+    vkUnmapMemory(win->vk_dev, stg_mem);
+
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) {
+        vkFreeMemory(win->vk_dev, stg_mem, NULL);
+        vkDestroyBuffer(win->vk_dev, stg, NULL);
+        return 0;
+    }
+    vk_transition_image(cb, slot->image, slot->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region = {
+        .bufferOffset = 0u,
+        .imageSubresource = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = 0u,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        },
+        .imageOffset = { .x = (int32_t)x, .y = (int32_t)y, .z = 0 },
+        .imageExtent = { .width = w, .height = h, .depth = 1u },
+    };
+    vkCmdCopyBufferToImage(cb, stg, slot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+    vk_transition_image(cb, slot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vk_end_once(win, cb);
+
+    vkFreeMemory(win->vk_dev, stg_mem, NULL);
+    vkDestroyBuffer(win->vk_dev, stg, NULL);
+    return 1;
+}
+
+static VkShaderModule vk_compile_glsl(JonlibAndroidWindow *win, shaderc_compiler_t comp, const char *src, shaderc_shader_kind kind) {
+    shaderc_compilation_result_t res = shaderc_compile_into_spv(comp, src, strlen(src), kind, "jonlib.glsl", "main", NULL);
+    if (res == NULL || shaderc_result_get_compilation_status(res) != shaderc_compilation_status_success) {
+        if (res != NULL) shaderc_result_release(res);
+        return VK_NULL_HANDLE;
+    }
+    VkShaderModuleCreateInfo smci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = shaderc_result_get_length(res),
+        .pCode = (const uint32_t *)shaderc_result_get_bytes(res),
+    };
+    VkShaderModule mod = VK_NULL_HANDLE;
+    (void)vkCreateShaderModule(win->vk_dev, &smci, NULL, &mod);
+    shaderc_result_release(res);
+    return mod;
+}
+
+static VkPipelineColorBlendAttachmentState vk_blend_state(uint32_t mode) {
+    VkPipelineColorBlendAttachmentState b = {
+        .blendEnable = VK_TRUE,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    if (mode == 1u) { // Additive
+        b.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        b.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        b.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        b.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else if (mode == 2u) { // Multiply
+        b.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        b.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        b.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        b.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else if (mode == 3u) { // Premultiplied
+        b.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        b.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        b.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        b.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    } else { // Alpha
+        b.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        b.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        b.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        b.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    }
+    return b;
+}
+
+static VkRenderPass vk_create_rp_ex(JonlibAndroidWindow *win, int load_existing, VkSampleCountFlagBits samples) {
+    VkAttachmentDescription atts[2] = {
+        {
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .samples = samples,
+            .loadOp = load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = load_existing ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        },
+        {
+            .format = win->vk_depth_fmt,
+            .samples = samples,
+            .loadOp = load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = load_existing ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        },
+    };
+    VkAttachmentReference col_ref = { .attachment = 0u, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference dep_ref = { .attachment = 1u, .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sub = {
+        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .colorAttachmentCount = 1u,
+        .pColorAttachments = &col_ref,
+        .pDepthStencilAttachment = &dep_ref,
+    };
+    VkRenderPassCreateInfo rpci = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        .attachmentCount = 2u,
+        .pAttachments = atts,
+        .subpassCount = 1u,
+        .pSubpasses = &sub,
+    };
+    VkRenderPass rp = VK_NULL_HANDLE;
+    (void)vkCreateRenderPass(win->vk_dev, &rpci, NULL, &rp);
+    return rp;
+}
+
+static VkRenderPass vk_create_rp(JonlibAndroidWindow *win, int load_existing) {
+    return vk_create_rp_ex(win, load_existing, VK_SAMPLE_COUNT_1_BIT);
+}
+
+static VkRenderPass vk_create_shadow_rp(JonlibAndroidWindow *win, int load_existing) {
+    VkAttachmentDescription att = {
+        .format = VK_FORMAT_D32_SFLOAT,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = load_existing ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = load_existing ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    };
+    VkAttachmentReference dep_ref = { .attachment = 0u, .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sub = {
+        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .colorAttachmentCount = 0u,
+        .pColorAttachments = NULL,
+        .pDepthStencilAttachment = &dep_ref,
+    };
+    VkRenderPassCreateInfo rpci = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        .attachmentCount = 1u,
+        .pAttachments = &att,
+        .subpassCount = 1u,
+        .pSubpasses = &sub,
+    };
+    VkRenderPass rp = VK_NULL_HANDLE;
+    (void)vkCreateRenderPass(win->vk_dev, &rpci, NULL, &rp);
+    return rp;
+}
+
+static VkPipeline vk_create_pipeline_ex(
+    JonlibAndroidWindow *win,
+    VkShaderModule vs,
+    VkShaderModule fs,
+    int is_3d,
+    int no_vertex,
+    int has_color,
+    uint32_t blend_mode,
+    VkSampleCountFlagBits samples,
+    VkPipelineLayout layout,
+    VkRenderPass rp,
+    VkBool32 depth_test,
+    VkBool32 depth_write,
+    VkCompareOp depth_cmp
+) {
+    VkPipelineShaderStageCreateInfo stages[2];
+    uint32_t stage_count = 0u;
+    stages[stage_count++] = (VkPipelineShaderStageCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_VERTEX_BIT,
+        .module = vs,
+        .pName = "main",
+    };
+    if (fs != VK_NULL_HANDLE) {
+        stages[stage_count++] = (VkPipelineShaderStageCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = fs,
+            .pName = "main",
+        };
+    }
+    VkVertexInputBindingDescription bind = {
+        .binding = 0u,
+        .stride = is_3d ? (uint32_t)sizeof(JonlibAndroidVertex3D) : (uint32_t)sizeof(JonlibAndroidVertex2D),
+        .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+    VkVertexInputAttributeDescription attrs_2d[3] = {
+        { .location = 0u, .binding = 0u, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 0u },
+        { .location = 1u, .binding = 0u, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 8u },
+        { .location = 2u, .binding = 0u, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = 16u },
+    };
+    VkVertexInputAttributeDescription attrs_3d[4] = {
+        { .location = 0u, .binding = 0u, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = 0u },
+        { .location = 1u, .binding = 0u, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = 12u },
+        { .location = 2u, .binding = 0u, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 24u },
+        { .location = 3u, .binding = 0u, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = 32u },
+    };
+    VkPipelineVertexInputStateCreateInfo vi = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = no_vertex ? 0u : 1u,
+        .pVertexBindingDescriptions = no_vertex ? NULL : &bind,
+        .vertexAttributeDescriptionCount = no_vertex ? 0u : (is_3d ? 4u : 3u),
+        .pVertexAttributeDescriptions = no_vertex ? NULL : (is_3d ? attrs_3d : attrs_2d),
+    };
+    VkPipelineInputAssemblyStateCreateInfo ia = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1u,
+        .scissorCount = 1u,
+    };
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = samples,
+    };
+    VkPipelineDepthStencilStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = depth_test,
+        .depthWriteEnable = depth_write,
+        .depthCompareOp = depth_cmp,
+    };
+    VkPipelineColorBlendAttachmentState ba = vk_blend_state(blend_mode);
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = has_color ? 1u : 0u,
+        .pAttachments = has_color ? &ba : NULL,
+    };
+    VkDynamicState dyns[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 2u,
+        .pDynamicStates = dyns,
+    };
+    VkGraphicsPipelineCreateInfo pci = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = stage_count,
+        .pStages = stages,
+        .pVertexInputState = &vi,
+        .pInputAssemblyState = &ia,
+        .pViewportState = &vp,
+        .pRasterizationState = &rs,
+        .pMultisampleState = &ms,
+        .pDepthStencilState = &ds,
+        .pColorBlendState = &cb,
+        .pDynamicState = &dy,
+        .layout = layout,
+        .renderPass = rp,
+        .subpass = 0u,
+    };
+    VkPipeline pipe = VK_NULL_HANDLE;
+    (void)vkCreateGraphicsPipelines(win->vk_dev, VK_NULL_HANDLE, 1u, &pci, NULL, &pipe);
+    return pipe;
+}
+
+static VkPipeline vk_create_pipeline(JonlibAndroidWindow *win, VkShaderModule vs, VkShaderModule fs, int is_3d, uint32_t blend_mode) {
+    return vk_create_pipeline_ex(
+        win, vs, fs, is_3d, 0, 1, blend_mode, VK_SAMPLE_COUNT_1_BIT,
+        is_3d ? win->vk_pipe_layout_3d : win->vk_pipe_layout,
+        win->vk_rp_load,
+        is_3d ? VK_TRUE : VK_FALSE,
+        is_3d ? VK_TRUE : VK_FALSE,
+        VK_COMPARE_OP_LESS
+    );
+}
+
+static void vk_update_env_shadow_view(JonlibAndroidWindow *win, VkImageView view) {
+    if (win->vk_env_desc == VK_NULL_HANDLE || view == VK_NULL_HANDLE) return;
+    VkDescriptorImageInfo sii = {
+        .sampler = win->vk_shadow_sampler,
+        .imageView = view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet w = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_env_desc,
+        .dstBinding = 1u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &sii,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &w, 0u, NULL);
+}
+
+static void vk_update_env_inst_buf(JonlibAndroidWindow *win, VkBuffer buf, VkDeviceSize range) {
+    if (win->vk_env_desc == VK_NULL_HANDLE || buf == VK_NULL_HANDLE) return;
+    VkDescriptorBufferInfo ibi = {
+        .buffer = buf,
+        .offset = 0u,
+        .range = range,
+    };
+    VkWriteDescriptorSet w = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_env_desc,
+        .dstBinding = 2u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &ibi,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &w, 0u, NULL);
+}
+
+static VkFramebuffer vk_create_fb(JonlibAndroidWindow *win, VkImageView col, VkImageView dep, uint32_t w, uint32_t h) {
+    VkImageView views[2] = { col, dep };
+    VkFramebufferCreateInfo fbci = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = win->vk_rp_load,
+        .attachmentCount = 2u,
+        .pAttachments = views,
+        .width = w,
+        .height = h,
+        .layers = 1u,
+    };
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    (void)vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &fb);
+    return fb;
+}
+
+static void vk_active_target(
+    JonlibAndroidWindow *win,
+    VkImage *out_img,
+    VkImageLayout **out_layout,
+    VkFramebuffer *out_fb,
+    uint32_t *out_w,
+    uint32_t *out_h,
+    int32_t **out_pending_clear,
+    uint8_t **out_clear_rgba
+) {
+    if (win->vk_rt_depth > 0) {
+        int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+        JonlibVkRtSlot *rt = &win->vk_rt[rt_i];
+        JonlibVkTexSlot *tx = &win->vk_tex[rt->tex_slot];
+        if (rt->msaa_samples > 1u && rt->msaa_color_img != VK_NULL_HANDLE) {
+            *out_img = rt->msaa_color_img;
+            *out_layout = &rt->msaa_color_layout;
+        } else {
+            *out_img = tx->image;
+            *out_layout = &tx->layout;
+        }
+        *out_fb = rt->fb;
+        *out_w = rt->width;
+        *out_h = rt->height;
+        *out_pending_clear = &rt->pending_clear;
+        *out_clear_rgba = rt->clear_rgba;
+    } else {
+        *out_img = win->vk_color_img;
+        *out_layout = &win->vk_color_layout;
+        *out_fb = win->vk_fb;
+        *out_w = win->width;
+        *out_h = win->height;
+        *out_pending_clear = &win->pending_clear;
+        *out_clear_rgba = win->clear_rgba;
+    }
+}
+
+static void vk_destroy_swapchain(JonlibAndroidWindow *win) {
+    if (win->vk_dev == VK_NULL_HANDLE) return;
+    free(win->vk_sc_images);
+    win->vk_sc_images = NULL;
+    win->vk_sc_count = 0u;
+    if (win->vk_swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(win->vk_dev, win->vk_swapchain, NULL);
+        win->vk_swapchain = VK_NULL_HANDLE;
+    }
+}
+
+static int vk_create_swapchain(JonlibAndroidWindow *win) {
+    if (win->vk_surface == VK_NULL_HANDLE || win->vk_dev == VK_NULL_HANDLE) return 0;
+    vk_destroy_swapchain(win);
+    VkSurfaceCapabilitiesKHR caps;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(win->vk_phys, win->vk_surface, &caps) != VK_SUCCESS) return 0;
+    uint32_t fmt_count = 0u;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, NULL) != VK_SUCCESS || fmt_count == 0u) return 0;
+    VkSurfaceFormatKHR *fmts = calloc(fmt_count, sizeof(VkSurfaceFormatKHR));
+    if (fmts == NULL) return 0;
+    (void)vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, fmts);
+    VkSurfaceFormatKHR chosen = fmts[0];
+    for (uint32_t i = 0u; i < fmt_count; i++) {
+        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
+            chosen = fmts[i];
+            break;
+        }
+    }
+    free(fmts);
+    VkExtent2D ext = caps.currentExtent;
+    if (ext.width == 0xFFFFFFFFu || ext.height == 0xFFFFFFFFu) {
+        ext.width = win->width;
+        ext.height = win->height;
+        if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
+        if (ext.width > caps.maxImageExtent.width) ext.width = caps.maxImageExtent.width;
+        if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
+        if (ext.height > caps.maxImageExtent.height) ext.height = caps.maxImageExtent.height;
+    }
+    if (ext.width == 0u || ext.height == 0u) return 0;
+    uint32_t img_count = caps.minImageCount + 1u;
+    if (caps.maxImageCount > 0u && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0u) {
+        return 0;
+    }
+    VkSwapchainCreateInfoKHR sci = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = win->vk_surface,
+        .minImageCount = img_count,
+        .imageFormat = chosen.format,
+        .imageColorSpace = chosen.colorSpace,
+        .imageExtent = ext,
+        .imageArrayLayers = 1u,
+        .imageUsage = usage,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .preTransform = caps.currentTransform,
+        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+        .clipped = VK_TRUE,
+    };
+    if (vkCreateSwapchainKHR(win->vk_dev, &sci, NULL, &win->vk_swapchain) != VK_SUCCESS) {
+        win->vk_swapchain = VK_NULL_HANDLE;
+        return 0;
+    }
+    win->vk_sc_fmt = chosen.format;
+    win->vk_sc_extent = ext;
+    uint32_t sc_n = 0u;
+    (void)vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, NULL);
+    if (sc_n > 0u) {
+        win->vk_sc_images = calloc(sc_n, sizeof(VkImage));
+        if (win->vk_sc_images != NULL) {
+            (void)vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, win->vk_sc_images);
+            win->vk_sc_count = sc_n;
+        }
+    }
+    win->vk_sc_dirty = 0;
+    return win->vk_sc_count > 0u;
+}
+
+static const char *const kJonlibVkVsFsq =
+    "#version 450\n"
+    "void main() {\n"
+    "    vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n"
+    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+
+static VkPipeline vk_create_shader_pipe(JonlibAndroidWindow *win, VkShaderModule fs, uint32_t blend_mode) {
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = win->vk_sh_vs, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
+    };
+    VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1u,
+        .scissorCount = 1u,
+    };
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineDepthStencilStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_FALSE,
+        .depthWriteEnable = VK_FALSE,
+    };
+    VkPipelineColorBlendAttachmentState ba = vk_blend_state(blend_mode);
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = 1u,
+        .pAttachments = &ba,
+    };
+    VkDynamicState dyns[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 2u,
+        .pDynamicStates = dyns,
+    };
+    VkGraphicsPipelineCreateInfo pci = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2u,
+        .pStages = stages,
+        .pVertexInputState = &vi,
+        .pInputAssemblyState = &ia,
+        .pViewportState = &vp,
+        .pRasterizationState = &rs,
+        .pMultisampleState = &ms,
+        .pDepthStencilState = &ds,
+        .pColorBlendState = &cb,
+        .pDynamicState = &dy,
+        .layout = win->vk_sh_layout,
+        .renderPass = win->vk_rp_load,
+        .subpass = 0u,
+    };
+    VkPipeline pipe = VK_NULL_HANDLE;
+    (void)vkCreateGraphicsPipelines(win->vk_dev, VK_NULL_HANDLE, 1u, &pci, NULL, &pipe);
+    return pipe;
+}
+
+static void vk_destroy_renderer(JonlibAndroidWindow *win) {
+    if (win->vk_dev == VK_NULL_HANDLE) return;
+    vkDeviceWaitIdle(win->vk_dev);
+    vk_destroy_swapchain(win);
+    if (win->vk_sem_acq != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL); win->vk_sem_acq = VK_NULL_HANDLE; }
+    if (win->vk_sem_done != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_done, NULL); win->vk_sem_done = VK_NULL_HANDLE; }
+    if (win->vk_shaders != NULL) {
+        for (size_t i = 0u; i < win->vk_sh_len; i++) {
+            for (int b = 0; b < 4; b++) {
+                if (win->vk_shaders[i].pipes[b] != VK_NULL_HANDLE) {
+                    vkDestroyPipeline(win->vk_dev, win->vk_shaders[i].pipes[b], NULL);
+                }
+            }
+        }
+        free(win->vk_shaders);
+        win->vk_shaders = NULL;
+    }
+    free(win->vk_sh_free);
+    win->vk_sh_free = NULL;
+    if (win->vk_sh_vs != VK_NULL_HANDLE) { vkDestroyShaderModule(win->vk_dev, win->vk_sh_vs, NULL); win->vk_sh_vs = VK_NULL_HANDLE; }
+    if (win->vk_sh_layout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(win->vk_dev, win->vk_sh_layout, NULL); win->vk_sh_layout = VK_NULL_HANDLE; }
+    if (win->vk_sh_dsl != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(win->vk_dev, win->vk_sh_dsl, NULL); win->vk_sh_dsl = VK_NULL_HANDLE; }
+    if (win->vk_sh_frame_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_sh_frame_mem); win->vk_sh_frame_ptr = NULL; }
+    if (win->vk_sh_frame_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_sh_frame_ubo, NULL); win->vk_sh_frame_ubo = VK_NULL_HANDLE; }
+    if (win->vk_sh_frame_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_sh_frame_mem, NULL); win->vk_sh_frame_mem = VK_NULL_HANDLE; }
+    if (win->vk_sh_params_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_sh_params_mem); win->vk_sh_params_ptr = NULL; }
+    if (win->vk_sh_params_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_sh_params_ubo, NULL); win->vk_sh_params_ubo = VK_NULL_HANDLE; }
+    if (win->vk_sh_params_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_sh_params_mem, NULL); win->vk_sh_params_mem = VK_NULL_HANDLE; }
+    if (win->vk_rt != NULL) {
+        for (size_t i = 0u; i < win->vk_rt_len; i++) {
+            if (win->vk_rt[i].fb != VK_NULL_HANDLE) vkDestroyFramebuffer(win->vk_dev, win->vk_rt[i].fb, NULL);
+            if (win->vk_rt[i].msaa_depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].msaa_depth_view, NULL);
+            if (win->vk_rt[i].msaa_depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].msaa_depth_img, NULL);
+            if (win->vk_rt[i].msaa_depth_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].msaa_depth_mem, NULL);
+            if (win->vk_rt[i].msaa_color_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].msaa_color_view, NULL);
+            if (win->vk_rt[i].msaa_color_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].msaa_color_img, NULL);
+            if (win->vk_rt[i].msaa_color_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].msaa_color_mem, NULL);
+            if (win->vk_rt[i].depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_rt[i].depth_view, NULL);
+            if (win->vk_rt[i].depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_rt[i].depth_img, NULL);
+            if (win->vk_rt[i].depth_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_rt[i].depth_mem, NULL);
+        }
+        free(win->vk_rt);
+        win->vk_rt = NULL;
+    }
+    free(win->vk_rt_free);
+    win->vk_rt_free = NULL;
+    if (win->vk_tex != NULL) {
+        for (size_t i = 0u; i < win->vk_tex_len; i++) {
+            if (win->vk_tex[i].view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_tex[i].view, NULL);
+            if (win->vk_tex[i].image != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_tex[i].image, NULL);
+            if (win->vk_tex[i].memory != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_tex[i].memory, NULL);
+        }
+        free(win->vk_tex);
+        win->vk_tex = NULL;
+    }
+    free(win->vk_tex_free);
+    win->vk_tex_free = NULL;
+    if (win->vk_white.view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_white.view, NULL);
+    if (win->vk_white.image != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_white.image, NULL);
+    if (win->vk_white.memory != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_white.memory, NULL);
+    if (win->vk_fb != VK_NULL_HANDLE) vkDestroyFramebuffer(win->vk_dev, win->vk_fb, NULL);
+    if (win->vk_depth_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_depth_view, NULL);
+    if (win->vk_depth_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_depth_img, NULL);
+    if (win->vk_depth_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_depth_mem, NULL);
+    if (win->vk_color_view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, win->vk_color_view, NULL);
+    if (win->vk_color_img != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, win->vk_color_img, NULL);
+    if (win->vk_color_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_color_mem, NULL);
+    if (win->vk_shadow_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, win->vk_shadow_fb, NULL); win->vk_shadow_fb = VK_NULL_HANDLE; }
+    if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
+    if (win->vk_shadow_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, win->vk_shadow_img, NULL); win->vk_shadow_img = VK_NULL_HANDLE; }
+    if (win->vk_shadow_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_shadow_mem, NULL); win->vk_shadow_mem = VK_NULL_HANDLE; }
+    if (win->vk_dummy_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_dummy_shadow_view, NULL); win->vk_dummy_shadow_view = VK_NULL_HANDLE; }
+    if (win->vk_dummy_shadow_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, win->vk_dummy_shadow_img, NULL); win->vk_dummy_shadow_img = VK_NULL_HANDLE; }
+    if (win->vk_dummy_shadow_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_dummy_shadow_mem, NULL); win->vk_dummy_shadow_mem = VK_NULL_HANDLE; }
+    if (win->vk_dummy_inst_buf != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_dummy_inst_buf, NULL); win->vk_dummy_inst_buf = VK_NULL_HANDLE; }
+    if (win->vk_dummy_inst_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_dummy_inst_mem, NULL); win->vk_dummy_inst_mem = VK_NULL_HANDLE; }
+    if (win->vk_sky_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_sky_mem); win->vk_sky_ptr = NULL; }
+    if (win->vk_sky_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_sky_ubo, NULL); win->vk_sky_ubo = VK_NULL_HANDLE; }
+    if (win->vk_sky_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_sky_mem, NULL); win->vk_sky_mem = VK_NULL_HANDLE; }
+    if (win->vk_env_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_env_mem); win->vk_env_ptr = NULL; }
+    if (win->vk_env_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_env_ubo, NULL); win->vk_env_ubo = VK_NULL_HANDLE; }
+    if (win->vk_env_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_env_mem, NULL); win->vk_env_mem = VK_NULL_HANDLE; }
+    if (win->vk_ubo3d_ptr != NULL) vkUnmapMemory(win->vk_dev, win->vk_ubo3d_mem);
+    if (win->vk_ubo3d != VK_NULL_HANDLE) vkDestroyBuffer(win->vk_dev, win->vk_ubo3d, NULL);
+    if (win->vk_ubo3d_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_ubo3d_mem, NULL);
+    for (int i = 0; i < 4; i++) {
+        if (win->vk_pipe2d[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe2d[i], NULL);
+        if (win->vk_pipe3d[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d[i], NULL);
+        if (win->vk_pipe3d_inst[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst[i], NULL);
+        if (win->vk_pipe2d_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_msaa[i], NULL);
+        if (win->vk_pipe3d_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_msaa[i], NULL);
+        if (win->vk_pipe3d_inst_msaa[i] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_msaa[i], NULL);
+    }
+    if (win->vk_pipe_sky != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky, NULL);
+    if (win->vk_pipe_sky_msaa != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_msaa, NULL);
+    if (win->vk_pipe_shadow != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_shadow, NULL);
+    if (win->vk_pipe_shadow_inst != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_pipe_shadow_inst, NULL);
+    for (int i = 0; i < 6; i++) {
+        if (win->vk_samplers[i] != VK_NULL_HANDLE) vkDestroySampler(win->vk_dev, win->vk_samplers[i], NULL);
+    }
+    if (win->vk_shadow_sampler != VK_NULL_HANDLE) vkDestroySampler(win->vk_dev, win->vk_shadow_sampler, NULL);
+    if (win->vk_pipe_layout_3d != VK_NULL_HANDLE) vkDestroyPipelineLayout(win->vk_dev, win->vk_pipe_layout_3d, NULL);
+    if (win->vk_pipe_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(win->vk_dev, win->vk_pipe_layout, NULL);
+    if (win->vk_rp_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_clear, NULL);
+    if (win->vk_rp_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_load, NULL);
+    if (win->vk_rp_msaa_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_clear, NULL);
+    if (win->vk_rp_msaa_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_load, NULL);
+    if (win->vk_rp_shadow_clear != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_shadow_clear, NULL);
+    if (win->vk_rp_shadow_load != VK_NULL_HANDLE) vkDestroyRenderPass(win->vk_dev, win->vk_rp_shadow_load, NULL);
+    if (win->vk_desc_pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(win->vk_dev, win->vk_desc_pool, NULL);
+    if (win->vk_env_dsl != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(win->vk_dev, win->vk_env_dsl, NULL);
+    if (win->vk_dsl != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(win->vk_dev, win->vk_dsl, NULL);
+    if (win->vk_cmd_pool != VK_NULL_HANDLE) vkDestroyCommandPool(win->vk_dev, win->vk_cmd_pool, NULL);
+    vkDestroyDevice(win->vk_dev, NULL);
+    win->vk_dev = VK_NULL_HANDLE;
+    win->vk_ready = 0;
+}
+
+static int vk_has_dev_ext(VkPhysicalDevice phys, const char *want) {
+    uint32_t count = 0u;
+    if (vkEnumerateDeviceExtensionProperties(phys, NULL, &count, NULL) != VK_SUCCESS || count == 0u) return 0;
+    VkExtensionProperties *exts = calloc(count, sizeof(VkExtensionProperties));
+    if (exts == NULL) return 0;
+    int found = 0;
+    if (vkEnumerateDeviceExtensionProperties(phys, NULL, &count, exts) == VK_SUCCESS) {
+        for (uint32_t i = 0u; i < count; i++) {
+            if (strcmp(exts[i].extensionName, want) == 0) { found = 1; break; }
+        }
+    }
+    free(exts);
+    return found;
+}
+
+static int vk_init_renderer(JonlibAndroidWindow *win, VkPhysicalDevice phys, uint32_t qfam) {
+    win->vk_phys = phys;
+    win->vk_qfam = qfam;
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = qfam,
+        .queueCount = 1u,
+        .pQueuePriorities = &prio,
+    };
+    const char *dev_exts[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    int want_sc = (win->vk_surface != VK_NULL_HANDLE && vk_has_dev_ext(phys, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) ? 1 : 0;
+    VkDeviceCreateInfo dci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1u,
+        .pQueueCreateInfos = &qci,
+        .enabledExtensionCount = want_sc ? 1u : 0u,
+        .ppEnabledExtensionNames = want_sc ? dev_exts : NULL,
+    };
+    if (vkCreateDevice(phys, &dci, NULL, &win->vk_dev) != VK_SUCCESS) return 0;
+    vkGetDeviceQueue(win->vk_dev, qfam, 0u, &win->vk_queue);
+
+    win->vk_depth_fmt = VK_FORMAT_D32_SFLOAT;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(phys, win->vk_depth_fmt, &fp);
+    if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0u) {
+        win->vk_depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
+    }
+
+    VkCommandPoolCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .queueFamilyIndex = qfam,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    };
+    if (vkCreateCommandPool(win->vk_dev, &cpci, NULL, &win->vk_cmd_pool) != VK_SUCCESS) goto fail;
+
+    VkDescriptorSetLayoutBinding bindings[2] = {
+        { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 2u,
+        .pBindings = bindings,
+    };
+    if (vkCreateDescriptorSetLayout(win->vk_dev, &dslci, NULL, &win->vk_dsl) != VK_SUCCESS) goto fail;
+
+    VkDescriptorSetLayoutBinding env_bindings[4] = {
+        { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT },
+        { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo env_dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 4u,
+        .pBindings = env_bindings,
+    };
+    if (vkCreateDescriptorSetLayout(win->vk_dev, &env_dslci, NULL, &win->vk_env_dsl) != VK_SUCCESS) goto fail;
+
+    VkDescriptorPoolSize pools[3] = {
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 528u },
+        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 528u },
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 16u },
+    };
+    VkDescriptorPoolCreateInfo dpci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+        .maxSets = 528u,
+        .poolSizeCount = 3u,
+        .pPoolSizes = pools,
+    };
+    if (vkCreateDescriptorPool(win->vk_dev, &dpci, NULL, &win->vk_desc_pool) != VK_SUCCESS) goto fail;
+
+    VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_VERTEX_BIT, .offset = 0u, .size = 8u };
+    VkPipelineLayoutCreateInfo plci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1u,
+        .pSetLayouts = &win->vk_dsl,
+        .pushConstantRangeCount = 1u,
+        .pPushConstantRanges = &pcr,
+    };
+    if (vkCreatePipelineLayout(win->vk_dev, &plci, NULL, &win->vk_pipe_layout) != VK_SUCCESS) goto fail;
+
+    VkDescriptorSetLayout dsls3d[2] = { win->vk_dsl, win->vk_env_dsl };
+    VkPipelineLayoutCreateInfo plci3d = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 2u,
+        .pSetLayouts = dsls3d,
+        .pushConstantRangeCount = 1u,
+        .pPushConstantRanges = &pcr,
+    };
+    if (vkCreatePipelineLayout(win->vk_dev, &plci3d, NULL, &win->vk_pipe_layout_3d) != VK_SUCCESS) goto fail;
+
+    VkPhysicalDeviceProperties dev_props;
+    vkGetPhysicalDeviceProperties(phys, &dev_props);
+    VkSampleCountFlags sc_mask = dev_props.limits.framebufferColorSampleCounts & dev_props.limits.framebufferDepthSampleCounts;
+    if ((sc_mask & VK_SAMPLE_COUNT_4_BIT) != 0u) win->vk_msaa_max = VK_SAMPLE_COUNT_4_BIT;
+    else if ((sc_mask & VK_SAMPLE_COUNT_2_BIT) != 0u) win->vk_msaa_max = VK_SAMPLE_COUNT_2_BIT;
+    else win->vk_msaa_max = VK_SAMPLE_COUNT_1_BIT;
+
+    win->vk_rp_clear = vk_create_rp(win, 0);
+    win->vk_rp_load = vk_create_rp(win, 1);
+    win->vk_rp_shadow_clear = vk_create_shadow_rp(win, 0);
+    win->vk_rp_shadow_load = vk_create_shadow_rp(win, 1);
+    if (win->vk_rp_clear == VK_NULL_HANDLE || win->vk_rp_load == VK_NULL_HANDLE ||
+        win->vk_rp_shadow_clear == VK_NULL_HANDLE || win->vk_rp_shadow_load == VK_NULL_HANDLE) goto fail;
+    if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+        win->vk_rp_msaa_clear = vk_create_rp_ex(win, 0, win->vk_msaa_max);
+        win->vk_rp_msaa_load = vk_create_rp_ex(win, 1, win->vk_msaa_max);
+        if (win->vk_rp_msaa_clear == VK_NULL_HANDLE || win->vk_rp_msaa_load == VK_NULL_HANDLE) {
+            win->vk_msaa_max = VK_SAMPLE_COUNT_1_BIT;
+        }
+    }
+
+    for (uint32_t fi = 0u; fi < 3u; fi++) {
+        for (uint32_t wi = 0u; wi < 2u; wi++) {
+            VkFilter flt = (fi >= 1u) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+            VkSamplerMipmapMode mmm = (fi == 2u) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            VkSamplerAddressMode am = (wi != 0u) ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            VkSamplerCreateInfo sci = {
+                .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                .magFilter = flt,
+                .minFilter = flt,
+                .mipmapMode = mmm,
+                .addressModeU = am,
+                .addressModeV = am,
+                .addressModeW = am,
+                .maxLod = (fi == 2u) ? VK_LOD_CLAMP_NONE : 0.0f,
+            };
+            if (vkCreateSampler(win->vk_dev, &sci, NULL, &win->vk_samplers[fi * 2u + wi]) != VK_SUCCESS) goto fail;
+        }
+    }
+    VkSamplerCreateInfo sh_sci = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_NEAREST,
+        .minFilter = VK_FILTER_NEAREST,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    };
+    if (vkCreateSampler(win->vk_dev, &sh_sci, NULL, &win->vk_shadow_sampler) != VK_SUCCESS) goto fail;
+
+    shaderc_compiler_t comp = shaderc_compiler_initialize();
+    if (comp == NULL) goto fail;
+    VkShaderModule vs2 = vk_compile_glsl(win, comp, kJonlibVkVs2D, shaderc_glsl_vertex_shader);
+    VkShaderModule vs3 = vk_compile_glsl(win, comp, kJonlibVkVs3D, shaderc_glsl_vertex_shader);
+    VkShaderModule vs3i = vk_compile_glsl(win, comp, kJonlibVkVs3DInst, shaderc_glsl_vertex_shader);
+    VkShaderModule vssh = vk_compile_glsl(win, comp, kJonlibVkVsShadow, shaderc_glsl_vertex_shader);
+    VkShaderModule vsshi = vk_compile_glsl(win, comp, kJonlibVkVsShadowInst, shaderc_glsl_vertex_shader);
+    VkShaderModule vssky = vk_compile_glsl(win, comp, kJonlibVkVsSkybox, shaderc_glsl_vertex_shader);
+    VkShaderModule fs = vk_compile_glsl(win, comp, kJonlibVkFs, shaderc_glsl_fragment_shader);
+    VkShaderModule fs3 = vk_compile_glsl(win, comp, kJonlibVkFs3D, shaderc_glsl_fragment_shader);
+    VkShaderModule fssky = vk_compile_glsl(win, comp, kJonlibVkFsSkybox, shaderc_glsl_fragment_shader);
+    win->vk_sh_vs = vk_compile_glsl(win, comp, kJonlibVkVsFsq, shaderc_glsl_vertex_shader);
+    shaderc_compiler_release(comp);
+    if (vs2 == VK_NULL_HANDLE || vs3 == VK_NULL_HANDLE || vs3i == VK_NULL_HANDLE ||
+        vssh == VK_NULL_HANDLE || vsshi == VK_NULL_HANDLE || vssky == VK_NULL_HANDLE ||
+        fs == VK_NULL_HANDLE || fs3 == VK_NULL_HANDLE || fssky == VK_NULL_HANDLE ||
+        win->vk_sh_vs == VK_NULL_HANDLE) {
+        if (vs2 != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vs2, NULL);
+        if (vs3 != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vs3, NULL);
+        if (vs3i != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vs3i, NULL);
+        if (vssh != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vssh, NULL);
+        if (vsshi != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vsshi, NULL);
+        if (vssky != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, vssky, NULL);
+        if (fs != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, fs, NULL);
+        if (fs3 != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, fs3, NULL);
+        if (fssky != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, fssky, NULL);
+        goto fail;
+    }
+    for (uint32_t i = 0u; i < 4u; i++) {
+        win->vk_pipe2d[i] = vk_create_pipeline(win, vs2, fs, 0, i);
+        win->vk_pipe3d[i] = vk_create_pipeline(win, vs3, fs3, 1, i);
+        win->vk_pipe3d_inst[i] = vk_create_pipeline(win, vs3i, fs3, 1, i);
+        if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+            win->vk_pipe2d_msaa[i] = vk_create_pipeline_ex(win, vs2, fs, 0, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout, win->vk_rp_msaa_load, VK_FALSE, VK_FALSE, VK_COMPARE_OP_ALWAYS);
+            win->vk_pipe3d_msaa[i] = vk_create_pipeline_ex(win, vs3, fs3, 1, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            win->vk_pipe3d_inst_msaa[i] = vk_create_pipeline_ex(win, vs3i, fs3, 1, 0, 1, i, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+        }
+    }
+    win->vk_pipe_sky = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
+    if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+        win->vk_pipe_sky_msaa = vk_create_pipeline_ex(win, vssky, fssky, 0, 1, 1, 0u, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_FALSE, VK_COMPARE_OP_LESS_OR_EQUAL);
+    }
+    win->vk_pipe_shadow = vk_create_pipeline_ex(win, vssh, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+    win->vk_pipe_shadow_inst = vk_create_pipeline_ex(win, vsshi, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+    vkDestroyShaderModule(win->vk_dev, vs2, NULL);
+    vkDestroyShaderModule(win->vk_dev, vs3, NULL);
+    vkDestroyShaderModule(win->vk_dev, vs3i, NULL);
+    vkDestroyShaderModule(win->vk_dev, vssh, NULL);
+    vkDestroyShaderModule(win->vk_dev, vsshi, NULL);
+    vkDestroyShaderModule(win->vk_dev, vssky, NULL);
+    vkDestroyShaderModule(win->vk_dev, fs, NULL);
+    vkDestroyShaderModule(win->vk_dev, fs3, NULL);
+    vkDestroyShaderModule(win->vk_dev, fssky, NULL);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        if (win->vk_pipe2d[i] == VK_NULL_HANDLE || win->vk_pipe3d[i] == VK_NULL_HANDLE || win->vk_pipe3d_inst[i] == VK_NULL_HANDLE) goto fail;
+    }
+    if (win->vk_pipe_sky == VK_NULL_HANDLE || win->vk_pipe_shadow == VK_NULL_HANDLE || win->vk_pipe_shadow_inst == VK_NULL_HANDLE) goto fail;
+
+    if (!vk_create_buffer(win, sizeof(JonlibAndroidUniforms3D), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_ubo3d, &win->vk_ubo3d_mem)) goto fail;
+    vkMapMemory(win->vk_dev, win->vk_ubo3d_mem, 0u, sizeof(JonlibAndroidUniforms3D), 0u, &win->vk_ubo3d_ptr);
+    if (!vk_create_buffer(win, sizeof(JonlibAndroidEnvShadowUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_env_ubo, &win->vk_env_mem)) goto fail;
+    vkMapMemory(win->vk_dev, win->vk_env_mem, 0u, sizeof(JonlibAndroidEnvShadowUniforms), 0u, &win->vk_env_ptr);
+    memset(&win->vk_env3d, 0, sizeof(win->vk_env3d));
+    memset(win->vk_env_ptr, 0, sizeof(win->vk_env3d));
+    if (!vk_create_buffer(win, sizeof(JonlibAndroidSkyboxUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_sky_ubo, &win->vk_sky_mem)) goto fail;
+    vkMapMemory(win->vk_dev, win->vk_sky_mem, 0u, sizeof(JonlibAndroidSkyboxUniforms), 0u, &win->vk_sky_ptr);
+    if (!vk_create_buffer(win, sizeof(JonlibAndroidInstance3D), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_dummy_inst_buf, &win->vk_dummy_inst_mem)) goto fail;
+    if (!vk_create_image(win, 1u, 1u, VK_FORMAT_D32_SFLOAT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT, &win->vk_dummy_shadow_img, &win->vk_dummy_shadow_mem, &win->vk_dummy_shadow_view)) goto fail;
+    {
+        VkFramebuffer dfb = VK_NULL_HANDLE;
+        VkFramebufferCreateInfo dfbci = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = win->vk_rp_shadow_clear,
+            .attachmentCount = 1u,
+            .pAttachments = &win->vk_dummy_shadow_view,
+            .width = 1u,
+            .height = 1u,
+            .layers = 1u,
+        };
+        if (vkCreateFramebuffer(win->vk_dev, &dfbci, NULL, &dfb) != VK_SUCCESS) goto fail;
+        VkCommandBuffer init_cb = vk_begin_once(win);
+        if (init_cb != VK_NULL_HANDLE) {
+            VkClearValue cv;
+            cv.depthStencil.depth = 1.0f;
+            cv.depthStencil.stencil = 0u;
+            VkRenderPassBeginInfo drp = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = win->vk_rp_shadow_clear,
+                .framebuffer = dfb,
+                .renderArea = { .offset = { 0, 0 }, .extent = { 1u, 1u } },
+                .clearValueCount = 1u,
+                .pClearValues = &cv,
+            };
+            vkCmdBeginRenderPass(init_cb, &drp, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdEndRenderPass(init_cb);
+            vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            vk_end_once(win, init_cb);
+        }
+        vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+    }
+    VkDescriptorSetAllocateInfo env_dsai = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = win->vk_desc_pool,
+        .descriptorSetCount = 1u,
+        .pSetLayouts = &win->vk_env_dsl,
+    };
+    if (vkAllocateDescriptorSets(win->vk_dev, &env_dsai, &win->vk_env_desc) != VK_SUCCESS) goto fail;
+    {
+        VkDescriptorBufferInfo ebi = { .buffer = win->vk_env_ubo, .offset = 0u, .range = sizeof(JonlibAndroidEnvShadowUniforms) };
+        VkDescriptorImageInfo sii = { .sampler = win->vk_shadow_sampler, .imageView = win->vk_dummy_shadow_view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorBufferInfo ibi = { .buffer = win->vk_dummy_inst_buf, .offset = 0u, .range = sizeof(JonlibAndroidInstance3D) };
+        VkDescriptorBufferInfo sbi = { .buffer = win->vk_sky_ubo, .offset = 0u, .range = sizeof(JonlibAndroidSkyboxUniforms) };
+        VkWriteDescriptorSet ew[4] = {
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 0u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &ebi },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 1u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sii },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &ibi },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &sbi },
+        };
+        vkUpdateDescriptorSets(win->vk_dev, 4u, ew, 0u, NULL);
+    }
+
+    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + optional source sampler (binding 2).
+    VkDescriptorSetLayoutBinding sh_bindings[3] = {
+        { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo sh_dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 3u,
+        .pBindings = sh_bindings,
+    };
+    if (vkCreateDescriptorSetLayout(win->vk_dev, &sh_dslci, NULL, &win->vk_sh_dsl) != VK_SUCCESS) goto fail;
+    VkPipelineLayoutCreateInfo sh_plci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1u,
+        .pSetLayouts = &win->vk_sh_dsl,
+    };
+    if (vkCreatePipelineLayout(win->vk_dev, &sh_plci, NULL, &win->vk_sh_layout) != VK_SUCCESS) goto fail;
+    if (!vk_create_buffer(win, 32u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_sh_frame_ubo, &win->vk_sh_frame_mem)) goto fail;
+    vkMapMemory(win->vk_dev, win->vk_sh_frame_mem, 0u, 32u, 0u, &win->vk_sh_frame_ptr);
+    if (!vk_create_buffer(win, 4096u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_sh_params_ubo, &win->vk_sh_params_mem)) goto fail;
+    vkMapMemory(win->vk_dev, win->vk_sh_params_mem, 0u, 4096u, 0u, &win->vk_sh_params_ptr);
+    memset(win->vk_sh_params_ptr, 0, 4096u);
+    VkDescriptorSetAllocateInfo sh_dsai = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = win->vk_desc_pool,
+        .descriptorSetCount = 1u,
+        .pSetLayouts = &win->vk_sh_dsl,
+    };
+    if (vkAllocateDescriptorSets(win->vk_dev, &sh_dsai, &win->vk_sh_desc) != VK_SUCCESS) goto fail;
+    VkDescriptorBufferInfo sh_fbi = { .buffer = win->vk_sh_frame_ubo, .offset = 0u, .range = 32u };
+    VkDescriptorBufferInfo sh_pbi = { .buffer = win->vk_sh_params_ubo, .offset = 0u, .range = 4096u };
+    VkWriteDescriptorSet sh_writes[2] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 0u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &sh_fbi },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 1u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &sh_pbi },
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 2u, sh_writes, 0u, NULL);
+
+    if (want_sc) {
+        VkSemaphoreCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+        if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq) == VK_SUCCESS &&
+            vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done) == VK_SUCCESS) {
+            (void)vk_create_swapchain(win);
+        }
+    }
+
+    if (!vk_create_image(win, win->width, win->height, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &win->vk_color_img, &win->vk_color_mem, &win->vk_color_view)) goto fail;
+    if (!vk_create_image(win, win->width, win->height, win->vk_depth_fmt,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT, &win->vk_depth_img, &win->vk_depth_mem, &win->vk_depth_view)) goto fail;
+    win->vk_fb = vk_create_fb(win, win->vk_color_view, win->vk_depth_view, win->width, win->height);
+    if (win->vk_fb == VK_NULL_HANDLE) goto fail;
+    win->vk_color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    win->vk_color_w = win->width;
+    win->vk_color_h = win->height;
+
+    win->vk_white.width = 1u;
+    win->vk_white.height = 1u;
+    if (!vk_create_image(win, 1u, 1u, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &win->vk_white.image, &win->vk_white.memory, &win->vk_white.view)) goto fail;
+    win->vk_white.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    uint8_t white_px[4] = { 255u, 255u, 255u, 255u };
+    if (!vk_upload_tex_region(win, &win->vk_white, 0u, 0u, 1u, 1u, white_px, 4u)) goto fail;
+    if (!vk_alloc_tex_desc(win, &win->vk_white)) goto fail;
+    win->vk_white.alive = 1u;
+    VkDescriptorImageInfo sh_wii = {
+        .sampler = win->vk_samplers[0],
+        .imageView = win->vk_white.view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet sh_wds = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_sh_desc,
+        .dstBinding = 2u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &sh_wii,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+    win->vk_ready = 1;
+    win->pending_clear = 1;
+    return 1;
+
+fail:
+    vk_destroy_renderer(win);
     return 0;
 }
 
-int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *win) {
-    if (handle == 0u || win == NULL) return 0;
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)(uintptr_t)handle;
-    c->native_window = win;
-    int32_t nw = ANativeWindow_getWidth(win);
-    int32_t nh = ANativeWindow_getHeight(win);
-    if (nw > 0 && nh > 0) {
-        c->width = (uint32_t)nw;
-        c->height = (uint32_t)nh;
-        android_push_event(c, JONLIB_ANDROID_EV_RESIZE, 0u, (float)nw, (float)nh);
-    }
-    if (c->vk_instance == VK_NULL_HANDLE) {
-        const char *exts[2] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME };
-        VkApplicationInfo app_info;
-        memset(&app_info, 0, sizeof(app_info));
-        app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app_info.pApplicationName = "jonlib_android";
-        app_info.apiVersion = VK_API_VERSION_1_1;
-        VkInstanceCreateInfo ci;
-        memset(&ci, 0, sizeof(ci));
-        ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-        ci.pApplicationInfo = &app_info;
-        ci.enabledExtensionCount = 2u;
-        ci.ppEnabledExtensionNames = exts;
-        (void)vkCreateInstance(&ci, NULL, &c->vk_instance);
-    }
-    if (c->vk_instance != VK_NULL_HANDLE && c->vk_surface == VK_NULL_HANDLE) {
-        VkAndroidSurfaceCreateInfoKHR sci;
-        memset(&sci, 0, sizeof(sci));
-        sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-        sci.window = win;
-        (void)vkCreateAndroidSurfaceKHR(c->vk_instance, &sci, NULL, &c->vk_surface);
-    }
-    return c->vk_surface != VK_NULL_HANDLE ? 1 : 0;
+static VkDescriptorSet vk_lookup_desc(JonlibAndroidWindow *win, uint32_t slot, uint32_t gen) {
+    if (gen == 0u || slot >= win->vk_tex_len) return win->vk_white.desc;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen || s->desc == VK_NULL_HANDLE) return win->vk_white.desc;
+    return s->desc;
 }
 
-uint64_t jonlib_android_app_create(uint32_t w, uint32_t h) {
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)calloc(1u, sizeof(JonlibAndroidCtx));
-    if (c == NULL) return 0u;
-    c->width = w == 0u ? 1u : w;
-    c->height = h == 0u ? 1u : h;
-    c->scale = 1.0f;
-    c->clear_rgba[3] = 255u;
-    return (uint64_t)(uintptr_t)c;
+static uint32_t vk_active_msaa(JonlibAndroidWindow *win) {
+    if (win->vk_rt_depth > 0) {
+        int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+        if (rt_i >= 0 && (size_t)rt_i < win->vk_rt_len && win->vk_rt[rt_i].msaa_samples > 1u) {
+            return win->vk_rt[rt_i].msaa_samples;
+        }
+    }
+    return 1u;
 }
 
-void jonlib_android_app_destroy(uint64_t handle) {
-    if (handle == 0u) return;
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)(uintptr_t)handle;
-    if (c->vk_surface != VK_NULL_HANDLE && c->vk_instance != VK_NULL_HANDLE) {
-        vkDestroySurfaceKHR(c->vk_instance, c->vk_surface, NULL);
-        c->vk_surface = VK_NULL_HANDLE;
+static int vk_submit_common(
+    JonlibAndroidWindow *win,
+    int is_3d,
+    const void *verts,
+    size_t vert_bytes,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibAndroidDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibAndroidInstance3D *instances,
+    size_t instance_count,
+    const JonlibAndroidUniforms3D *uniforms
+) {
+    if (is_3d && win->vk_shadow_active && win->vk_shadow_fb != VK_NULL_HANDLE) {
+        VkBuffer vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE, inst_buf = VK_NULL_HANDLE;
+        VkDeviceMemory vbm = VK_NULL_HANDLE, ibm = VK_NULL_HANDLE, inst_mem = VK_NULL_HANDLE;
+        size_t idx_bytes = index_count * sizeof(uint32_t);
+        if (!vk_create_buffer(win, (VkDeviceSize)vert_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &vb, &vbm)) return 0;
+        if (!vk_create_buffer(win, (VkDeviceSize)idx_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &ib, &ibm)) {
+            vkFreeMemory(win->vk_dev, vbm, NULL); vkDestroyBuffer(win->vk_dev, vb, NULL); return 0;
+        }
+        void *ptr = NULL;
+        vkMapMemory(win->vk_dev, vbm, 0u, (VkDeviceSize)vert_bytes, 0u, &ptr);
+        memcpy(ptr, verts, vert_bytes);
+        vkUnmapMemory(win->vk_dev, vbm);
+        vkMapMemory(win->vk_dev, ibm, 0u, (VkDeviceSize)idx_bytes, 0u, &ptr);
+        memcpy(ptr, indices, idx_bytes);
+        vkUnmapMemory(win->vk_dev, ibm);
+        if (instances != NULL && instance_count > 0u) {
+            size_t ibytes = instance_count * sizeof(JonlibAndroidInstance3D);
+            if (vk_create_buffer(win, (VkDeviceSize)ibytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &inst_buf, &inst_mem)) {
+                vkMapMemory(win->vk_dev, inst_mem, 0u, (VkDeviceSize)ibytes, 0u, &ptr);
+                memcpy(ptr, instances, ibytes);
+                vkUnmapMemory(win->vk_dev, inst_mem);
+                vk_update_env_inst_buf(win, inst_buf, (VkDeviceSize)ibytes);
+            }
+        }
+        memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
+        VkCommandBuffer cb = vk_begin_once(win);
+        if (cb != VK_NULL_HANDLE) {
+            int do_clear = (win->vk_shadow_pending_clear || win->vk_shadow_layout == VK_IMAGE_LAYOUT_UNDEFINED);
+            if (!do_clear && win->vk_shadow_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+                vk_transition_image_ex(cb, win->vk_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
+                    win->vk_shadow_layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            }
+            VkClearValue cv;
+            cv.depthStencil.depth = 1.0f;
+            cv.depthStencil.stencil = 0u;
+            VkRenderPassBeginInfo rpbi = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = do_clear ? win->vk_rp_shadow_clear : win->vk_rp_shadow_load,
+                .framebuffer = win->vk_shadow_fb,
+                .renderArea = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } },
+                .clearValueCount = do_clear ? 1u : 0u,
+                .pClearValues = do_clear ? &cv : NULL,
+            };
+            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, (inst_buf != VK_NULL_HANDLE) ? win->vk_pipe_shadow_inst : win->vk_pipe_shadow);
+            VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)win->vk_shadow_size, .height = (float)win->vk_shadow_size, .minDepth = 0.0f, .maxDepth = 1.0f };
+            VkRect2D sc = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } };
+            vkCmdSetViewport(cb, 0u, 1u, &vp);
+            vkCmdSetScissor(cb, 0u, 1u, &sc);
+            VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_pipe_layout_3d, 0u, 2u, sets, 0u, NULL);
+            VkDeviceSize off = 0u;
+            vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
+            vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
+            uint32_t ic = (inst_buf != VK_NULL_HANDLE) ? (uint32_t)instance_count : 1u;
+            for (size_t i = 0u; i < cmd_count; i++) {
+                vkCmdDrawIndexed(cb, cmds[i].index_count, ic, cmds[i].first_index, 0, 0u);
+            }
+            vkCmdEndRenderPass(cb);
+            win->vk_shadow_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            win->vk_shadow_pending_clear = 0;
+            vk_end_once(win, cb);
+        }
+        if (inst_buf != VK_NULL_HANDLE) {
+            vk_update_env_inst_buf(win, win->vk_dummy_inst_buf, sizeof(JonlibAndroidInstance3D));
+            vkFreeMemory(win->vk_dev, inst_mem, NULL);
+            vkDestroyBuffer(win->vk_dev, inst_buf, NULL);
+        }
+        vkFreeMemory(win->vk_dev, ibm, NULL); vkDestroyBuffer(win->vk_dev, ib, NULL);
+        vkFreeMemory(win->vk_dev, vbm, NULL); vkDestroyBuffer(win->vk_dev, vb, NULL);
+        return 1;
     }
-    if (c->vk_instance != VK_NULL_HANDLE) {
-        vkDestroyInstance(c->vk_instance, NULL);
-        c->vk_instance = VK_NULL_HANDLE;
+
+    VkImage img = VK_NULL_HANDLE;
+    VkImageLayout *layout = NULL;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    uint32_t aw = 0u, ah = 0u;
+    int32_t *pend_clear = NULL;
+    uint8_t *clr = NULL;
+    vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
+    if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
+
+    VkRect2D sc = { .offset = { .x = 0, .y = 0 }, .extent = { .width = aw, .height = ah } };
+    if (win->scissor_enabled) {
+        int32_t x0 = win->scissor_x < 0 ? 0 : win->scissor_x;
+        int32_t y0 = win->scissor_y < 0 ? 0 : win->scissor_y;
+        int32_t x1 = win->scissor_x + win->scissor_w;
+        int32_t y1 = win->scissor_y + win->scissor_h;
+        if (x1 > (int32_t)aw) x1 = (int32_t)aw;
+        if (y1 > (int32_t)ah) y1 = (int32_t)ah;
+        if (x1 <= x0 || y1 <= y0) return 1;
+        sc.offset.x = x0;
+        sc.offset.y = y0;
+        sc.extent.width = (uint32_t)(x1 - x0);
+        sc.extent.height = (uint32_t)(y1 - y0);
     }
-    free(c);
+
+    if (is_3d && uniforms != NULL) {
+        memcpy(win->vk_ubo3d_ptr, uniforms, sizeof(JonlibAndroidUniforms3D));
+        memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
+    }
+
+    VkBuffer vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE, inst_buf = VK_NULL_HANDLE;
+    VkDeviceMemory vbm = VK_NULL_HANDLE, ibm = VK_NULL_HANDLE, inst_mem = VK_NULL_HANDLE;
+    size_t idx_bytes = index_count * sizeof(uint32_t);
+    if (!vk_create_buffer(win, (VkDeviceSize)vert_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &vb, &vbm)) return 0;
+    if (!vk_create_buffer(win, (VkDeviceSize)idx_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &ib, &ibm)) {
+        vkFreeMemory(win->vk_dev, vbm, NULL);
+        vkDestroyBuffer(win->vk_dev, vb, NULL);
+        return 0;
+    }
+    void *ptr = NULL;
+    vkMapMemory(win->vk_dev, vbm, 0u, (VkDeviceSize)vert_bytes, 0u, &ptr);
+    memcpy(ptr, verts, vert_bytes);
+    vkUnmapMemory(win->vk_dev, vbm);
+    vkMapMemory(win->vk_dev, ibm, 0u, (VkDeviceSize)idx_bytes, 0u, &ptr);
+    memcpy(ptr, indices, idx_bytes);
+    vkUnmapMemory(win->vk_dev, ibm);
+
+    if (is_3d && instances != NULL && instance_count > 0u) {
+        size_t ibytes = instance_count * sizeof(JonlibAndroidInstance3D);
+        if (vk_create_buffer(win, (VkDeviceSize)ibytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &inst_buf, &inst_mem)) {
+            vkMapMemory(win->vk_dev, inst_mem, 0u, (VkDeviceSize)ibytes, 0u, &ptr);
+            memcpy(ptr, instances, ibytes);
+            vkUnmapMemory(win->vk_dev, inst_mem);
+            vk_update_env_inst_buf(win, inst_buf, (VkDeviceSize)ibytes);
+        }
+    }
+
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) {
+        if (inst_buf != VK_NULL_HANDLE) {
+            vk_update_env_inst_buf(win, win->vk_dummy_inst_buf, sizeof(JonlibAndroidInstance3D));
+            vkFreeMemory(win->vk_dev, inst_mem, NULL);
+            vkDestroyBuffer(win->vk_dev, inst_buf, NULL);
+        }
+        vkFreeMemory(win->vk_dev, ibm, NULL); vkDestroyBuffer(win->vk_dev, ib, NULL);
+        vkFreeMemory(win->vk_dev, vbm, NULL); vkDestroyBuffer(win->vk_dev, vb, NULL);
+        return 0;
+    }
+    int is_msaa = (vk_active_msaa(win) > 1u);
+    int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    if (!do_clear) {
+        vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+    VkClearValue clears[2];
+    clears[0].color.float32[0] = (float)clr[0] / 255.0f;
+    clears[0].color.float32[1] = (float)clr[1] / 255.0f;
+    clears[0].color.float32[2] = (float)clr[2] / 255.0f;
+    clears[0].color.float32[3] = (float)clr[3] / 255.0f;
+    clears[1].depthStencil.depth = 1.0f;
+    clears[1].depthStencil.stencil = 0u;
+    VkRenderPass rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
+    VkRenderPassBeginInfo rpbi = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = rp,
+        .framebuffer = fb,
+        .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
+        .clearValueCount = do_clear ? 2u : 0u,
+        .pClearValues = do_clear ? clears : NULL,
+    };
+    vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkPipelineLayout play = is_3d ? win->vk_pipe_layout_3d : win->vk_pipe_layout;
+    if (is_3d) {
+        if (inst_buf != VK_NULL_HANDLE) {
+            pipe = is_msaa ? win->vk_pipe3d_inst_msaa[bm] : win->vk_pipe3d_inst[bm];
+        } else {
+            pipe = is_msaa ? win->vk_pipe3d_msaa[bm] : win->vk_pipe3d[bm];
+        }
+    } else {
+        pipe = is_msaa ? win->vk_pipe2d_msaa[bm] : win->vk_pipe2d[bm];
+    }
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
+    vkCmdSetViewport(cb, 0u, 1u, &vp);
+    vkCmdSetScissor(cb, 0u, 1u, &sc);
+    float pc[2] = { (float)aw, (float)ah };
+    vkCmdPushConstants(cb, play, VK_SHADER_STAGE_VERTEX_BIT, 0u, 8u, pc);
+    VkDeviceSize off = 0u;
+    vkCmdBindVertexBuffers(cb, 0u, 1u, &vb, &off);
+    vkCmdBindIndexBuffer(cb, ib, 0u, VK_INDEX_TYPE_UINT32);
+    if (is_3d) {
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 1u, 1u, &win->vk_env_desc, 0u, NULL);
+    }
+    uint32_t ic = (is_3d && inst_buf != VK_NULL_HANDLE) ? (uint32_t)instance_count : 1u;
+    for (size_t i = 0u; i < cmd_count; i++) {
+        VkDescriptorSet ds = vk_lookup_desc(win, cmds[i].tex_slot, cmds[i].tex_gen);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, play, 0u, 1u, &ds, 0u, NULL);
+        vkCmdDrawIndexed(cb, cmds[i].index_count, ic, cmds[i].first_index, 0, 0u);
+    }
+    vkCmdEndRenderPass(cb);
+    *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    *pend_clear = 0;
+    vk_end_once(win, cb);
+
+    if (inst_buf != VK_NULL_HANDLE) {
+        vk_update_env_inst_buf(win, win->vk_dummy_inst_buf, sizeof(JonlibAndroidInstance3D));
+        vkFreeMemory(win->vk_dev, inst_mem, NULL);
+        vkDestroyBuffer(win->vk_dev, inst_buf, NULL);
+    }
+    vkFreeMemory(win->vk_dev, ibm, NULL); vkDestroyBuffer(win->vk_dev, ib, NULL);
+    vkFreeMemory(win->vk_dev, vbm, NULL); vkDestroyBuffer(win->vk_dev, vb, NULL);
+    return 1;
+}
+#endif // JONLIB_HAVE_VK_RENDER
+
+static int vk_has_inst_ext(const char *want) {
+    uint32_t count = 0u;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &count, NULL) != VK_SUCCESS || count == 0u) return 0;
+    VkExtensionProperties *exts = calloc(count, sizeof(VkExtensionProperties));
+    if (exts == NULL) return 0;
+    int found = 0;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &count, exts) == VK_SUCCESS) {
+        for (uint32_t i = 0u; i < count; i++) {
+            if (strcmp(exts[i].extensionName, want) == 0) { found = 1; break; }
+        }
+    }
+    free(exts);
+    return found;
 }
 
-uint32_t jonlib_android_width(uint64_t handle) { return handle ? ((JonlibAndroidCtx *)(uintptr_t)handle)->width : 0u; }
-uint32_t jonlib_android_height(uint64_t handle) { return handle ? ((JonlibAndroidCtx *)(uintptr_t)handle)->height : 0u; }
-float jonlib_android_scale(uint64_t handle) { return handle ? ((JonlibAndroidCtx *)(uintptr_t)handle)->scale : 1.0f; }
+static void try_init_vulkan(JonlibAndroidWindow *win) {
+    const char *inst_exts[2];
+    uint32_t inst_ext_count = 0u;
+    int want_surf = 0;
+    if (vk_has_inst_ext(VK_KHR_SURFACE_EXTENSION_NAME)) {
+#if JONLIB_HAVE_WAYLAND
+        if (win->backend == JONLIB_BACKEND_WAYLAND && win->wl_display != NULL && win->wl_surface != NULL &&
+            vk_has_inst_ext(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
+            inst_exts[0] = VK_KHR_SURFACE_EXTENSION_NAME;
+            inst_exts[1] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+            inst_ext_count = 2u;
+            want_surf = 1;
+        }
+#endif
+#if JONLIB_HAVE_X11
+        if (!want_surf && win->backend == JONLIB_BACKEND_X11 && win->x11_display != NULL &&
+            vk_has_inst_ext(VK_KHR_XLIB_SURFACE_EXTENSION_NAME)) {
+            inst_exts[0] = VK_KHR_SURFACE_EXTENSION_NAME;
+            inst_exts[1] = VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+            inst_ext_count = 2u;
+            want_surf = 1;
+        }
+#endif
+#if JONLIB_HAVE_ANDROID_NDK
+        if (!want_surf && vk_has_inst_ext(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+            inst_exts[0] = VK_KHR_SURFACE_EXTENSION_NAME;
+            inst_exts[1] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+            inst_ext_count = 2u;
+        }
+#endif
+    }
+    VkApplicationInfo app = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "jonlib",
+        .applicationVersion = VK_MAKE_VERSION(0, 1, 0),
+        .pEngineName = "jonlib",
+        .engineVersion = VK_MAKE_VERSION(0, 1, 0),
+        .apiVersion = VK_API_VERSION_1_0,
+    };
+    VkInstanceCreateInfo ci = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app,
+        .enabledExtensionCount = inst_ext_count,
+        .ppEnabledExtensionNames = inst_ext_count > 0u ? inst_exts : NULL,
+    };
+    VkInstance inst = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ci, NULL, &inst) != VK_SUCCESS || inst == VK_NULL_HANDLE) {
+        return;
+    }
+    win->vk_instance = inst;
+    if (want_surf) {
+#if JONLIB_HAVE_WAYLAND
+        if (win->backend == JONLIB_BACKEND_WAYLAND) {
+            VkWaylandSurfaceCreateInfoKHR wci = {
+                .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+                .display = win->wl_display,
+                .surface = win->wl_surface,
+            };
+            (void)vkCreateWaylandSurfaceKHR(inst, &wci, NULL, &win->vk_surface);
+        }
+#endif
+#if JONLIB_HAVE_X11
+        if (win->backend == JONLIB_BACKEND_X11 && win->vk_surface == VK_NULL_HANDLE) {
+            VkXlibSurfaceCreateInfoKHR xci = {
+                .sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
+                .dpy = win->x11_display,
+                .window = win->x11_window,
+            };
+            (void)vkCreateXlibSurfaceKHR(inst, &xci, NULL, &win->vk_surface);
+        }
+#endif
+    }
+    uint32_t dev_count = 0u;
+    VkPhysicalDevice best_phys = VK_NULL_HANDLE;
+    uint32_t best_qfam = 0u;
+    int best_score = -1;
+    if (vkEnumeratePhysicalDevices(inst, &dev_count, NULL) == VK_SUCCESS && dev_count > 0u) {
+        VkPhysicalDevice *devs = calloc(dev_count, sizeof(VkPhysicalDevice));
+        if (devs != NULL) {
+            uint32_t cap = dev_count;
+            uint32_t gfx = 0u;
+            if (vkEnumeratePhysicalDevices(inst, &cap, devs) == VK_SUCCESS) {
+                for (uint32_t i = 0u; i < cap; i++) {
+                    uint32_t qcount = 0u;
+                    vkGetPhysicalDeviceQueueFamilyProperties(devs[i], &qcount, NULL);
+                    if (qcount == 0u) continue;
+                    VkQueueFamilyProperties *qprops = calloc(qcount, sizeof(VkQueueFamilyProperties));
+                    if (qprops != NULL) {
+                        uint32_t qcap = qcount;
+                        vkGetPhysicalDeviceQueueFamilyProperties(devs[i], &qcap, qprops);
+                        int found_q = -1;
+                        int found_present = 0;
+                        for (uint32_t q = 0u; q < qcap; q++) {
+                            if ((qprops[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0u) continue;
+                            VkBool32 sup = VK_FALSE;
+                            if (win->vk_surface != VK_NULL_HANDLE) {
+                                (void)vkGetPhysicalDeviceSurfaceSupportKHR(devs[i], q, win->vk_surface, &sup);
+                            }
+                            if (found_q < 0 || (!found_present && sup == VK_TRUE)) {
+                                found_q = (int)q;
+                                found_present = (sup == VK_TRUE) ? 1 : 0;
+                            }
+                        }
+                        if (found_q >= 0) {
+                            gfx += 1u;
+                            VkPhysicalDeviceProperties dp;
+                            vkGetPhysicalDeviceProperties(devs[i], &dp);
+                            int score = 1;
+                            if (dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 5;
+                            else if (dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 4;
+                            else if (dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) score = 3;
+                            else if (dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) score = 2;
+                            if (found_present) score += 10;
+                            if (score > best_score) {
+                                best_score = score;
+                                best_phys = devs[i];
+                                best_qfam = (uint32_t)found_q;
+                            }
+                        }
+                        free(qprops);
+                    }
+                }
+            }
+            win->vk_device_count = gfx;
+            free(devs);
+        }
+    }
+#if JONLIB_HAVE_VK_RENDER
+    if (best_phys != VK_NULL_HANDLE) {
+        (void)vk_init_renderer(win, best_phys, best_qfam);
+    }
+#else
+    (void)best_phys;
+    (void)best_qfam;
+    (void)best_score;
+#endif
+}
+#endif
+
+static int32_t validate_draw_cmds(
+    size_t index_count,
+    const JonlibAndroidDrawCmd *cmds,
+    size_t cmd_count
+) {
+    for (size_t i = 0u; i < cmd_count; i++) {
+        size_t first = (size_t)cmds[i].first_index;
+        size_t count = (size_t)cmds[i].index_count;
+        if (first > index_count || count > index_count - first) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+uint64_t jonlib_android_offscreen_create(uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) return 0u;
+    JonlibAndroidWindow *win = calloc(1u, sizeof(JonlibAndroidWindow));
+    if (win == NULL) return 0u;
+    win->width = w;
+    win->height = h;
+    win->backend = JONLIB_BACKEND_HEADLESS;
+    win->clear_rgba[3] = 255u;
+    win->pending_clear = 1;
+#if JONLIB_HAVE_JOYSTICK
+    for (int i = 0; i < 4; i++) win->js_fds[i] = -1;
+#endif
+#if JONLIB_HAVE_VULKAN
+    try_init_vulkan(win);
+#endif
+    return (uint64_t)(uintptr_t)win;
+}
+
+uint64_t jonlib_android_window_create(const char *title, uint32_t w, uint32_t h) {
+    if (w == 0u || h == 0u) {
+        return 0u;
+    }
+    JonlibAndroidWindow *win = calloc(1u, sizeof(JonlibAndroidWindow));
+    if (win == NULL) {
+        return 0u;
+    }
+    win->width = w;
+    win->height = h;
+    win->backend = JONLIB_BACKEND_HEADLESS;
+#if JONLIB_HAVE_JOYSTICK
+    for (int i = 0; i < 4; i++) {
+        win->js_fds[i] = -1;
+    }
+#endif
+
+#if JONLIB_HAVE_WAYLAND
+    (void)try_init_wayland(win, title);
+#endif
+#if JONLIB_HAVE_X11
+    if (win->backend == JONLIB_BACKEND_HEADLESS) {
+        (void)try_init_x11(win, title, w, h);
+    }
+#else
+    (void)title;
+#endif
+#if JONLIB_HAVE_VULKAN
+    try_init_vulkan(win);
+#endif
+    return (uint64_t)(uintptr_t)win;
+}
+
+void jonlib_android_window_destroy(uint64_t handle) {
+    if (handle == 0u) {
+        return;
+    }
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+#if JONLIB_HAVE_VK_RENDER
+    vk_destroy_renderer(win);
+#endif
+#if JONLIB_HAVE_VULKAN
+    if (win->vk_surface != VK_NULL_HANDLE && win->vk_instance != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(win->vk_instance, win->vk_surface, NULL);
+        win->vk_surface = VK_NULL_HANDLE;
+    }
+    if (win->vk_instance != VK_NULL_HANDLE) {
+        vkDestroyInstance(win->vk_instance, NULL);
+        win->vk_instance = VK_NULL_HANDLE;
+    }
+#endif
+#if JONLIB_HAVE_WAYLAND
+    wl_cleanup(win);
+#endif
+#if JONLIB_HAVE_X11
+    if (win->x11_display != NULL) {
+        XDestroyWindow(win->x11_display, win->x11_window);
+        XCloseDisplay(win->x11_display);
+        win->x11_display = NULL;
+    }
+#endif
+#if JONLIB_HAVE_JOYSTICK
+    for (int i = 0; i < 4; i++) {
+        if (win->js_fds[i] >= 0) {
+            (void)close(win->js_fds[i]);
+            win->js_fds[i] = -1;
+        }
+    }
+#endif
+    free(win);
+}
+
+uint32_t jonlib_android_width(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    return ((JonlibAndroidWindow *)(uintptr_t)handle)->width;
+}
+
+uint32_t jonlib_android_height(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    return ((JonlibAndroidWindow *)(uintptr_t)handle)->height;
+}
 
 uint64_t jonlib_android_now_ns(void) {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0u;
+    }
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
 uint32_t jonlib_android_poll_events(uint64_t handle, JonlibAndroidEvent *out_events, size_t cap) {
-    if (handle == 0u || out_events == NULL || cap == 0u) return 0u;
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)(uintptr_t)handle;
+    if (handle == 0u) {
+        return 0u;
+    }
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+
+#if JONLIB_HAVE_WAYLAND
+    if (win->backend == JONLIB_BACKEND_WAYLAND && win->wl_display != NULL) {
+        (void)wl_display_dispatch_pending(win->wl_display);
+        (void)wl_display_flush(win->wl_display);
+    }
+#endif
+
+#if JONLIB_HAVE_X11
+    if (win->backend == JONLIB_BACKEND_X11 && win->x11_display != NULL) {
+        while (XPending(win->x11_display) > 0) {
+            XEvent xev;
+            XNextEvent(win->x11_display, &xev);
+            switch (xev.type) {
+                case KeyPress: {
+                    uint32_t kc = xev.xkey.keycode;
+                    linux_push_event(win, JONLIB_EV_KEY_DOWN, kc >= 8u ? kc - 8u : kc, 0.0f, 0.0f);
+                    break;
+                }
+                case KeyRelease: {
+                    uint32_t kc = xev.xkey.keycode;
+                    linux_push_event(win, JONLIB_EV_KEY_UP, kc >= 8u ? kc - 8u : kc, 0.0f, 0.0f);
+                    break;
+                }
+                case ButtonPress: {
+                    unsigned int b = xev.xbutton.button;
+                    if (b == 4u) {
+                        linux_push_event(win, JONLIB_EV_MOUSE_WHEEL, 0u, 0.0f, 1.0f);
+                    } else if (b == 5u) {
+                        linux_push_event(win, JONLIB_EV_MOUSE_WHEEL, 0u, 0.0f, -1.0f);
+                    } else {
+                        uint32_t code = (b == 1u) ? 0u : (b == 3u) ? 1u : (b == 2u) ? 2u : (uint32_t)b;
+                        linux_push_event(win, JONLIB_EV_MOUSE_DOWN, code, (float)xev.xbutton.x, (float)xev.xbutton.y);
+                    }
+                    break;
+                }
+                case ButtonRelease: {
+                    unsigned int b = xev.xbutton.button;
+                    if (b != 4u && b != 5u) {
+                        uint32_t code = (b == 1u) ? 0u : (b == 3u) ? 1u : (b == 2u) ? 2u : (uint32_t)b;
+                        linux_push_event(win, JONLIB_EV_MOUSE_UP, code, (float)xev.xbutton.x, (float)xev.xbutton.y);
+                    }
+                    break;
+                }
+                case MotionNotify:
+                    linux_push_event(win, JONLIB_EV_MOUSE_MOVE, 0u, (float)xev.xmotion.x, (float)xev.xmotion.y);
+                    break;
+                case ConfigureNotify:
+                    if (xev.xconfigure.width > 0 && xev.xconfigure.height > 0) {
+                        uint32_t nw = (uint32_t)xev.xconfigure.width;
+                        uint32_t nh = (uint32_t)xev.xconfigure.height;
+                        if (nw != win->width || nh != win->height) {
+                            win->width = nw;
+                            win->height = nh;
+#if JONLIB_HAVE_VK_RENDER
+                            win->vk_sc_dirty = 1;
+#endif
+                            linux_push_event(win, JONLIB_EV_RESIZE, 0u, (float)nw, (float)nh);
+                        }
+                    }
+                    break;
+                case ClientMessage:
+                    if ((Atom)xev.xclient.data.l[0] == win->x11_wm_delete) {
+                        linux_push_event(win, JONLIB_EV_CLOSE, 0u, 0.0f, 0.0f);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+#endif
+
+    if (out_events == NULL || cap == 0u) {
+        return 0u;
+    }
     uint32_t n = 0u;
-    while (c->ev_count > 0u && (size_t)n < cap) {
-        out_events[n++] = c->events[c->ev_head];
-        c->ev_head = (c->ev_head + 1u) % JONLIB_ANDROID_EV_CAP;
-        c->ev_count -= 1u;
+    while (win->ev_count > 0u && (size_t)n < cap) {
+        out_events[n] = win->events[win->ev_head];
+        win->ev_head = (win->ev_head + 1u) % JONLIB_ANDROID_EV_CAP;
+        win->ev_count -= 1u;
+        n += 1u;
     }
     return n;
 }
 
-uint32_t jonlib_android_poll_gamepads(JonlibAndroidGamepad *out_pads, size_t cap) {
-    if (out_pads == NULL || cap == 0u) return 0u;
-    size_t max_p = cap < 4u ? cap : 4u;
-    memset(out_pads, 0, max_p * sizeof(JonlibAndroidGamepad));
+int32_t jonlib_android_vk_is_active(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return 0;
+    return ((JonlibAndroidWindow *)(uintptr_t)handle)->vk_ready;
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+uint64_t jonlib_android_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || w == 0u || h == 0u || rgba == NULL) return 0u;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0u;
+    size_t need = (size_t)w * (size_t)h * 4u;
+    if (len < need) return 0u;
+    uint32_t slot = 0u;
+    if (win->vk_tex_free_len > 0u) {
+        slot = win->vk_tex_free[--win->vk_tex_free_len];
+    } else {
+        if (win->vk_tex_len == win->vk_tex_cap) {
+            size_t nc = win->vk_tex_cap == 0u ? 16u : win->vk_tex_cap * 2u;
+            JonlibVkTexSlot *nt = realloc(win->vk_tex, nc * sizeof(JonlibVkTexSlot));
+            if (nt == NULL) return 0u;
+            memset(nt + win->vk_tex_cap, 0, (nc - win->vk_tex_cap) * sizeof(JonlibVkTexSlot));
+            win->vk_tex = nt;
+            win->vk_tex_cap = nc;
+        }
+        slot = (uint32_t)win->vk_tex_len++;
+        win->vk_tex[slot].gen = 1u;
+    }
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    s->width = w;
+    s->height = h;
+    s->filter = 0u;
+    s->wrap = 0u;
+    s->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!vk_create_image(win, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &s->image, &s->memory, &s->view)) return 0u;
+    if (!vk_upload_tex_region(win, s, 0u, 0u, w, h, rgba, len) || !vk_alloc_tex_desc(win, s)) {
+        if (s->view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, s->view, NULL);
+        if (s->image != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, s->image, NULL);
+        if (s->memory != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, s->memory, NULL);
+        s->view = VK_NULL_HANDLE; s->image = VK_NULL_HANDLE; s->memory = VK_NULL_HANDLE;
+        return 0u;
+    }
+    s->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)s->gen << 32u);
+#else
+    (void)handle; (void)w; (void)h; (void)rgba; (void)len;
     return 0u;
+#endif
+}
+
+int32_t jonlib_android_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, const uint8_t *rgba, size_t len) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u || rgba == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen) return 0;
+    return vk_upload_tex_region(win, s, 0u, 0u, s->width, s->height, rgba, len);
+#else
+    (void)handle; (void)slot; (void)gen; (void)rgba; (void)len;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u || rgba == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen) return 0;
+    return vk_upload_tex_region(win, s, x, y, w, h, rgba, len);
+#else
+    (void)handle; (void)slot; (void)gen; (void)x; (void)y; (void)w; (void)h; (void)rgba; (void)len;
+    return 0;
+#endif
+}
+
+void jonlib_android_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen) return;
+    s->filter = (uint8_t)(filter <= 2u ? filter : 1u);
+    vk_update_tex_desc(win, s);
+#else
+    (void)handle; (void)slot; (void)gen; (void)filter;
+#endif
+}
+
+int32_t jonlib_android_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen || s->image == VK_NULL_HANDLE) return 0;
+    if (s->width <= 1u && s->height <= 1u) return 1;
+    uint32_t max_dim = s->width > s->height ? s->width : s->height;
+    uint32_t mips = 1u;
+    while (max_dim > 1u) { max_dim >>= 1u; mips += 1u; }
+    if (s->mip_levels >= mips) return 1;
+    vkDeviceWaitIdle(win->vk_dev);
+    VkImage new_img = VK_NULL_HANDLE;
+    VkDeviceMemory new_mem = VK_NULL_HANDLE;
+    VkImageView new_view = VK_NULL_HANDLE;
+    if (!vk_create_image_ex(win, s->width, s->height, mips, VK_SAMPLE_COUNT_1_BIT, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &new_img, &new_mem, &new_view)) {
+        return 0;
+    }
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) {
+        vkDestroyImageView(win->vk_dev, new_view, NULL);
+        vkDestroyImage(win->vk_dev, new_img, NULL);
+        vkFreeMemory(win->vk_dev, new_mem, NULL);
+        return 0;
+    }
+    vk_transition_image_ex(cb, s->image, VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, s->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, 0u, mips, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy cp = {
+        .srcSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+        .dstSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+        .extent = { .width = s->width, .height = s->height, .depth = 1u },
+    };
+    vkCmdCopyImage(cb, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, new_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &cp);
+    int32_t mw = (int32_t)s->width;
+    int32_t mh = (int32_t)s->height;
+    for (uint32_t lv = 1u; lv < mips; lv++) {
+        vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, lv - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        int32_t nw = mw > 1 ? mw / 2 : 1;
+        int32_t nh = mh > 1 ? mh / 2 : 1;
+        VkImageBlit blit = {
+            .srcSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = lv - 1u, .baseArrayLayer = 0u, .layerCount = 1u },
+            .srcOffsets = { { 0, 0, 0 }, { mw, mh, 1 } },
+            .dstSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = lv, .baseArrayLayer = 0u, .layerCount = 1u },
+            .dstOffsets = { { 0, 0, 0 }, { nw, nh, 1 } },
+        };
+        vkCmdBlitImage(cb, new_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, new_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &blit, VK_FILTER_LINEAR);
+        vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, lv - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        mw = nw; mh = nh;
+    }
+    vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vk_end_once(win, cb);
+    vkDestroyImageView(win->vk_dev, s->view, NULL);
+    vkDestroyImage(win->vk_dev, s->image, NULL);
+    vkFreeMemory(win->vk_dev, s->memory, NULL);
+    s->image = new_img; s->memory = new_mem; s->view = new_view;
+    s->mip_levels = mips;
+    s->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vk_update_tex_desc(win, s);
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+void jonlib_android_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen) return;
+    s->wrap = (uint8_t)(wrap ? 1u : 0u);
+    vk_update_tex_desc(win, s);
+#else
+    (void)handle; (void)slot; (void)gen; (void)wrap;
+#endif
+}
+
+int32_t jonlib_android_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
+    JonlibVkTexSlot *s = &win->vk_tex[slot];
+    if (!s->alive || s->gen != gen) return 0;
+    vkDeviceWaitIdle(win->vk_dev);
+    if (s->desc != VK_NULL_HANDLE) { vkFreeDescriptorSets(win->vk_dev, win->vk_desc_pool, 1u, &s->desc); s->desc = VK_NULL_HANDLE; }
+    if (s->view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, s->view, NULL); s->view = VK_NULL_HANDLE; }
+    if (s->image != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, s->image, NULL); s->image = VK_NULL_HANDLE; }
+    if (s->memory != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, s->memory, NULL); s->memory = VK_NULL_HANDLE; }
+    s->alive = 0u;
+    s->gen = (s->gen == 0xFFFFFFFFu) ? 1u : s->gen + 1u;
+    if (win->vk_tex_free_len == win->vk_tex_free_cap) {
+        size_t nc = win->vk_tex_free_cap == 0u ? 16u : win->vk_tex_free_cap * 2u;
+        uint32_t *nf = realloc(win->vk_tex_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { win->vk_tex_free = nf; win->vk_tex_free_cap = nc; }
+    }
+    if (win->vk_tex_free_len < win->vk_tex_free_cap) win->vk_tex_free[win->vk_tex_free_len++] = slot;
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
+    return (win->vk_tex[slot].alive && win->vk_tex[slot].gen == gen) ? 1 : 0;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+uint64_t jonlib_android_rt_create(uint64_t handle, uint32_t w, uint32_t h) {
+    return jonlib_android_rt_create_msaa(handle, w, h, 1u);
+}
+
+uint64_t jonlib_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || w == 0u || h == 0u) return 0u;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0u;
+    uint32_t msaa = (samples >= 2u && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) ? (uint32_t)win->vk_msaa_max : 1u;
+    uint32_t tslot = 0u;
+    if (win->vk_tex_free_len > 0u) tslot = win->vk_tex_free[--win->vk_tex_free_len];
+    else {
+        if (win->vk_tex_len == win->vk_tex_cap) {
+            size_t nc = win->vk_tex_cap == 0u ? 16u : win->vk_tex_cap * 2u;
+            JonlibVkTexSlot *nt = realloc(win->vk_tex, nc * sizeof(JonlibVkTexSlot));
+            if (nt == NULL) return 0u;
+            memset(nt + win->vk_tex_cap, 0, (nc - win->vk_tex_cap) * sizeof(JonlibVkTexSlot));
+            win->vk_tex = nt; win->vk_tex_cap = nc;
+        }
+        tslot = (uint32_t)win->vk_tex_len++;
+        win->vk_tex[tslot].gen = 1u;
+    }
+    JonlibVkTexSlot *ts = &win->vk_tex[tslot];
+    ts->width = w; ts->height = h; ts->mip_levels = 1u; ts->filter = 0u; ts->wrap = 0u; ts->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!vk_create_image(win, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &ts->image, &ts->memory, &ts->view)) return 0u;
+    if (!vk_alloc_tex_desc(win, ts)) return 0u;
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb != VK_NULL_HANDLE) {
+        vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vk_end_once(win, cb);
+    }
+    ts->alive = 1u;
+
+    uint32_t rslot = 0u;
+    if (win->vk_rt_free_len > 0u) rslot = win->vk_rt_free[--win->vk_rt_free_len];
+    else {
+        if (win->vk_rt_len == win->vk_rt_cap) {
+            size_t nc = win->vk_rt_cap == 0u ? 8u : win->vk_rt_cap * 2u;
+            JonlibVkRtSlot *nr = realloc(win->vk_rt, nc * sizeof(JonlibVkRtSlot));
+            if (nr == NULL) return 0u;
+            memset(nr + win->vk_rt_cap, 0, (nc - win->vk_rt_cap) * sizeof(JonlibVkRtSlot));
+            win->vk_rt = nr; win->vk_rt_cap = nc;
+        }
+        rslot = (uint32_t)win->vk_rt_len++;
+        win->vk_rt[rslot].gen = 1u;
+    }
+    JonlibVkRtSlot *rt = &win->vk_rt[rslot];
+    rt->tex_slot = tslot; rt->tex_gen = ts->gen; rt->width = w; rt->height = h; rt->pending_clear = 1;
+    rt->msaa_samples = 1u;
+    rt->msaa_color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    memset(rt->clear_rgba, 0, 4u);
+    if (msaa > 1u) {
+        if (vk_create_image_ex(win, w, h, 1u, win->vk_msaa_max, VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT, &rt->msaa_color_img, &rt->msaa_color_mem, &rt->msaa_color_view) &&
+            vk_create_image_ex(win, w, h, 1u, win->vk_msaa_max, win->vk_depth_fmt,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT, &rt->msaa_depth_img, &rt->msaa_depth_mem, &rt->msaa_depth_view)) {
+            VkImageView views[2] = { rt->msaa_color_view, rt->msaa_depth_view };
+            VkFramebufferCreateInfo fbci = {
+                .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                .renderPass = win->vk_rp_msaa_load,
+                .attachmentCount = 2u,
+                .pAttachments = views,
+                .width = w,
+                .height = h,
+                .layers = 1u,
+            };
+            if (vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &rt->fb) == VK_SUCCESS) {
+                rt->msaa_samples = msaa;
+            }
+        }
+    }
+    if (rt->fb == VK_NULL_HANDLE) {
+        if (!vk_create_image(win, w, h, win->vk_depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT, &rt->depth_img, &rt->depth_mem, &rt->depth_view)) return 0u;
+        rt->fb = vk_create_fb(win, ts->view, rt->depth_view, w, h);
+        if (rt->fb == VK_NULL_HANDLE) return 0u;
+    }
+    rt->alive = 1u;
+    return (uint64_t)rslot | ((uint64_t)rt->gen << 32u);
+#else
+    (void)handle; (void)w; (void)h; (void)samples;
+    return 0u;
+#endif
+}
+
+uint64_t jonlib_android_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || rt_gen == 0u) return 0u;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || rt_slot >= win->vk_rt_len) return 0u;
+    JonlibVkRtSlot *rt = &win->vk_rt[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0u;
+    return (uint64_t)rt->tex_slot | ((uint64_t)rt->tex_gen << 32u);
+#else
+    (void)handle; (void)rt_slot; (void)rt_gen;
+    return 0u;
+#endif
+}
+
+int32_t jonlib_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || rt_gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || rt_slot >= win->vk_rt_len) return 0;
+    JonlibVkRtSlot *rt = &win->vk_rt[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0;
+    vkDeviceWaitIdle(win->vk_dev);
+    if (rt->fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->fb, NULL); rt->fb = VK_NULL_HANDLE; }
+    if (rt->msaa_depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->msaa_depth_view, NULL); rt->msaa_depth_view = VK_NULL_HANDLE; }
+    if (rt->msaa_depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_depth_img, NULL); rt->msaa_depth_img = VK_NULL_HANDLE; }
+    if (rt->msaa_depth_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->msaa_depth_mem, NULL); rt->msaa_depth_mem = VK_NULL_HANDLE; }
+    if (rt->msaa_color_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->msaa_color_view, NULL); rt->msaa_color_view = VK_NULL_HANDLE; }
+    if (rt->msaa_color_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_color_img, NULL); rt->msaa_color_img = VK_NULL_HANDLE; }
+    if (rt->msaa_color_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->msaa_color_mem, NULL); rt->msaa_color_mem = VK_NULL_HANDLE; }
+    rt->msaa_samples = 1u;
+    if (rt->depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->depth_view, NULL); rt->depth_view = VK_NULL_HANDLE; }
+    if (rt->depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->depth_img, NULL); rt->depth_img = VK_NULL_HANDLE; }
+    if (rt->depth_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, rt->depth_mem, NULL); rt->depth_mem = VK_NULL_HANDLE; }
+    (void)jonlib_android_tex_destroy(handle, rt->tex_slot, rt->tex_gen);
+    rt->alive = 0u;
+    rt->gen = (rt->gen == 0xFFFFFFFFu) ? 1u : rt->gen + 1u;
+    if (win->vk_rt_free_len == win->vk_rt_free_cap) {
+        size_t nc = win->vk_rt_free_cap == 0u ? 8u : win->vk_rt_free_cap * 2u;
+        uint32_t *nf = realloc(win->vk_rt_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { win->vk_rt_free = nf; win->vk_rt_free_cap = nc; }
+    }
+    if (win->vk_rt_free_len < win->vk_rt_free_cap) win->vk_rt_free[win->vk_rt_free_len++] = rt_slot;
+    return 1;
+#else
+    (void)handle; (void)rt_slot; (void)rt_gen;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || rt_gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || rt_slot >= win->vk_rt_len) return 0;
+    return (win->vk_rt[rt_slot].alive && win->vk_rt[rt_slot].gen == rt_gen) ? 1 : 0;
+#else
+    (void)handle; (void)rt_slot; (void)rt_gen;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || rt_gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_rt_depth >= 4 || rt_slot >= win->vk_rt_len) return 0;
+    JonlibVkRtSlot *rt = &win->vk_rt[rt_slot];
+    if (!rt->alive || rt->gen != rt_gen) return 0;
+    win->vk_rt_stack[win->vk_rt_depth++] = (int32_t)rt_slot;
+    return 1;
+#else
+    (void)handle; (void)rt_slot; (void)rt_gen;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_rt_end(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_rt_depth <= 0) return 0;
+    int32_t rt_i = win->vk_rt_stack[--win->vk_rt_depth];
+    JonlibVkRtSlot *rt = &win->vk_rt[rt_i];
+    JonlibVkTexSlot *tx = &win->vk_tex[rt->tex_slot];
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb != VK_NULL_HANDLE) {
+        if (rt->msaa_samples > 1u && rt->msaa_color_img != VK_NULL_HANDLE) {
+            vk_transition_image(cb, rt->msaa_color_img, rt->msaa_color_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            vk_transition_image(cb, tx->image, tx->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageResolve res = {
+                .srcSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+                .dstSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+                .extent = { .width = rt->width, .height = rt->height, .depth = 1u },
+            };
+            vkCmdResolveImage(cb, rt->msaa_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tx->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &res);
+            vk_transition_image(cb, rt->msaa_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            rt->msaa_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            vk_transition_image(cb, tx->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        } else {
+            vk_transition_image(cb, tx->image, tx->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        vk_end_once(win, cb);
+    }
+    return 1;
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+void jonlib_android_set_blend_mode(uint64_t handle, uint32_t mode) {
+    if (handle == 0u) return;
+    ((JonlibAndroidWindow *)(uintptr_t)handle)->blend_mode = mode < 4u ? mode : 0u;
+}
+
+void jonlib_android_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (handle == 0u) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    win->scissor_enabled = enabled ? 1 : 0;
+    win->scissor_x = x;
+    win->scissor_y = y;
+    win->scissor_w = w;
+    win->scissor_h = h;
+}
+
+int32_t jonlib_android_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (handle == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+#if JONLIB_HAVE_VK_RENDER
+    if (win->vk_ready) {
+        VkImage img = VK_NULL_HANDLE;
+        VkImageLayout *layout = NULL;
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        uint32_t aw = 0u, ah = 0u;
+        int32_t *pend_clear = NULL;
+        uint8_t *clr = NULL;
+        vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
+        clr[0] = r; clr[1] = g; clr[2] = b; clr[3] = a;
+        VkCommandBuffer cb = vk_begin_once(win);
+        if (cb != VK_NULL_HANDLE) {
+            VkClearValue clears[2];
+            clears[0].color.float32[0] = (float)r / 255.0f;
+            clears[0].color.float32[1] = (float)g / 255.0f;
+            clears[0].color.float32[2] = (float)b / 255.0f;
+            clears[0].color.float32[3] = (float)a / 255.0f;
+            clears[1].depthStencil.depth = 1.0f;
+            clears[1].depthStencil.stencil = 0u;
+            VkRenderPassBeginInfo rpbi = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = (vk_active_msaa(win) > 1u) ? win->vk_rp_msaa_clear : win->vk_rp_clear,
+                .framebuffer = fb,
+                .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
+                .clearValueCount = 2u,
+                .pClearValues = clears,
+            };
+            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdEndRenderPass(cb);
+            *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            *pend_clear = 0;
+            vk_end_once(win, cb);
+        }
+        return 1;
+    }
+#endif
+    win->clear_rgba[0] = r; win->clear_rgba[1] = g; win->clear_rgba[2] = b; win->clear_rgba[3] = a;
+    win->pending_clear = 1;
+    return 1;
+}
+
+int32_t jonlib_android_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || out_rgba == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    size_t need = (size_t)win->width * (size_t)win->height * 4u;
+    if (!win->vk_ready || out_len < need) return 0;
+    VkBuffer dst = VK_NULL_HANDLE;
+    VkDeviceMemory dst_mem = VK_NULL_HANDLE;
+    if (!vk_create_buffer(win, (VkDeviceSize)need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &dst, &dst_mem)) return 0;
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) {
+        vkFreeMemory(win->vk_dev, dst_mem, NULL);
+        vkDestroyBuffer(win->vk_dev, dst, NULL);
+        return 0;
+    }
+    vk_transition_image(cb, win->vk_color_img, win->vk_color_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region = {
+        .bufferOffset = 0u,
+        .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+        .imageOffset = { 0, 0, 0 },
+        .imageExtent = { win->width, win->height, 1u },
+    };
+    vkCmdCopyImageToBuffer(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1u, &region);
+    vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vk_end_once(win, cb);
+
+    void *ptr = NULL;
+    vkMapMemory(win->vk_dev, dst_mem, 0u, (VkDeviceSize)need, 0u, &ptr);
+    memcpy(out_rgba, ptr, need);
+    vkUnmapMemory(win->vk_dev, dst_mem);
+    vkFreeMemory(win->vk_dev, dst_mem, NULL);
+    vkDestroyBuffer(win->vk_dev, dst, NULL);
+    return 1;
+#else
+    (void)handle; (void)out_rgba; (void)out_len;
+    return 0;
+#endif
 }
 
 int32_t jonlib_android_begin_frame(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (handle == 0u) return 0;
-    JonlibAndroidCtx *c = (JonlibAndroidCtx *)(uintptr_t)handle;
-    c->clear_rgba[0] = r; c->clear_rgba[1] = g; c->clear_rgba[2] = b; c->clear_rgba[3] = a;
-    return c->vk_surface != VK_NULL_HANDLE ? 1 : 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    win->clear_rgba[0] = r;
+    win->clear_rgba[1] = g;
+    win->clear_rgba[2] = b;
+    win->clear_rgba[3] = a;
+    win->pending_clear = 1;
+    win->frame_open = 1;
+    return 1;
 }
 
 int32_t jonlib_android_submit_batch(
@@ -243,8 +3735,17 @@ int32_t jonlib_android_submit_batch(
     const JonlibAndroidDrawCmd *cmds,
     size_t cmd_count
 ) {
-    (void)verts; (void)vert_count; (void)indices; (void)index_count; (void)cmds; (void)cmd_count;
-    return handle != 0u ? 1 : 0;
+    if (handle == 0u) return 0;
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL) return 0;
+    if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_ready) {
+        return vk_submit_common(win, 0, verts, vert_count * sizeof(JonlibAndroidVertex2D), indices, index_count, cmds, cmd_count, NULL, 0u, NULL);
+    }
+#endif
+    return 1;
 }
 
 int32_t jonlib_android_submit_batch_3d(
@@ -257,82 +3758,800 @@ int32_t jonlib_android_submit_batch_3d(
     size_t cmd_count,
     const JonlibAndroidUniforms3D *uniforms
 ) {
-    (void)verts; (void)vert_count; (void)indices; (void)index_count; (void)cmds; (void)cmd_count; (void)uniforms;
-    return handle != 0u ? 1 : 0;
+    if (handle == 0u) return 0;
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
+    if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_ready) {
+        return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, NULL, 0u, uniforms);
+    }
+#endif
+    return 1;
+}
+
+int32_t jonlib_android_shadow_begin(
+    uint64_t handle,
+    uint32_t map_size,
+    const JonlibAndroidEnvShadowUniforms *env
+) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0;
+    if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_size != map_size) {
+        vkDeviceWaitIdle(win->vk_dev);
+        vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+        if (win->vk_shadow_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, win->vk_shadow_fb, NULL); win->vk_shadow_fb = VK_NULL_HANDLE; }
+        if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
+        if (win->vk_shadow_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, win->vk_shadow_img, NULL); win->vk_shadow_img = VK_NULL_HANDLE; }
+        if (win->vk_shadow_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_shadow_mem, NULL); win->vk_shadow_mem = VK_NULL_HANDLE; }
+        if (!vk_create_image(win, map_size, map_size, VK_FORMAT_D32_SFLOAT,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT, &win->vk_shadow_img, &win->vk_shadow_mem, &win->vk_shadow_view)) {
+            return 0;
+        }
+        VkFramebufferCreateInfo fbci = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = win->vk_rp_shadow_load,
+            .attachmentCount = 1u,
+            .pAttachments = &win->vk_shadow_view,
+            .width = map_size,
+            .height = map_size,
+            .layers = 1u,
+        };
+        if (vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &win->vk_shadow_fb) != VK_SUCCESS) return 0;
+        win->vk_shadow_size = map_size;
+        win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+    win->vk_env3d = *env;
+    win->vk_shadow_active = 1;
+    win->vk_shadow_pending_clear = 1;
+    return 1;
+#else
+    (void)handle; (void)map_size; (void)env;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_shadow_end(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0;
+    if (win->vk_shadow_img != VK_NULL_HANDLE && win->vk_shadow_fb != VK_NULL_HANDLE) {
+        VkCommandBuffer cb = vk_begin_once(win);
+        if (cb != VK_NULL_HANDLE) {
+            if (win->vk_shadow_pending_clear || win->vk_shadow_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                VkClearValue cv;
+                cv.depthStencil.depth = 1.0f;
+                cv.depthStencil.stencil = 0u;
+                VkRenderPassBeginInfo rpbi = {
+                    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                    .renderPass = win->vk_rp_shadow_clear,
+                    .framebuffer = win->vk_shadow_fb,
+                    .renderArea = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } },
+                    .clearValueCount = 1u,
+                    .pClearValues = &cv,
+                };
+                vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdEndRenderPass(cb);
+                win->vk_shadow_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                win->vk_shadow_pending_clear = 0;
+            }
+            vk_transition_image_ex(cb, win->vk_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
+                win->vk_shadow_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            win->vk_shadow_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vk_end_once(win, cb);
+        }
+        vk_update_env_shadow_view(win, win->vk_shadow_view);
+    }
+    win->vk_shadow_active = 0;
+    return 1;
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+void jonlib_android_shadow_clear(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    win->vk_shadow_active = 0;
+    win->vk_shadow_pending_clear = 0;
+    win->vk_env3d.shadow_params[0] = 0.0f;
+    if (win->vk_ready && win->vk_dummy_shadow_view != VK_NULL_HANDLE) {
+        vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+    }
+#else
+    (void)handle;
+#endif
+}
+
+void jonlib_android_set_env_3d(uint64_t handle, const JonlibAndroidEnvShadowUniforms *env) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || env == NULL) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    win->vk_env3d = *env;
+#else
+    (void)handle; (void)env;
+#endif
+}
+
+int32_t jonlib_android_draw_skybox_3d(
+    uint64_t handle,
+    const JonlibAndroidSkyboxUniforms *sky_u,
+    const JonlibAndroidEnvShadowUniforms *env
+) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || sky_u == NULL || env == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0;
+    VkImage img = VK_NULL_HANDLE;
+    VkImageLayout *layout = NULL;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    uint32_t aw = 0u, ah = 0u;
+    int32_t *pend_clear = NULL;
+    uint8_t *clr = NULL;
+    vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
+    if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
+    memcpy(win->vk_sky_ptr, sky_u, sizeof(JonlibAndroidSkyboxUniforms));
+    memcpy(win->vk_env_ptr, env, sizeof(JonlibAndroidEnvShadowUniforms));
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) return 0;
+    int is_msaa = (vk_active_msaa(win) > 1u);
+    int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkClearValue clears[2];
+    clears[0].color.float32[0] = (float)clr[0] / 255.0f;
+    clears[0].color.float32[1] = (float)clr[1] / 255.0f;
+    clears[0].color.float32[2] = (float)clr[2] / 255.0f;
+    clears[0].color.float32[3] = (float)clr[3] / 255.0f;
+    clears[1].depthStencil.depth = 1.0f;
+    clears[1].depthStencil.stencil = 0u;
+    VkRenderPass rp = is_msaa ? (do_clear ? win->vk_rp_msaa_clear : win->vk_rp_msaa_load) : (do_clear ? win->vk_rp_clear : win->vk_rp_load);
+    VkRenderPassBeginInfo rpbi = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = rp,
+        .framebuffer = fb,
+        .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
+        .clearValueCount = do_clear ? 2u : 0u,
+        .pClearValues = do_clear ? clears : NULL,
+    };
+    vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
+    VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
+    VkRect2D sc = { .offset = { 0, 0 }, .extent = { aw, ah } };
+    vkCmdSetViewport(cb, 0u, 1u, &vp);
+    vkCmdSetScissor(cb, 0u, 1u, &sc);
+    VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_pipe_layout_3d, 0u, 2u, sets, 0u, NULL);
+    vkCmdDraw(cb, 3u, 1u, 0u, 0u);
+    vkCmdEndRenderPass(cb);
+    *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    *pend_clear = 0;
+    vk_end_once(win, cb);
+    return 1;
+#else
+    (void)handle; (void)sky_u; (void)env;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_submit_batch_3d_inst(
+    uint64_t handle,
+    const JonlibAndroidVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count,
+    const JonlibAndroidDrawCmd *cmds,
+    size_t cmd_count,
+    const JonlibAndroidInstance3D *instances,
+    size_t instance_count,
+    const JonlibAndroidUniforms3D *uniforms
+) {
+    if (handle == 0u) return 0;
+    if (vert_count == 0u || index_count == 0u || cmd_count == 0u || instance_count == 0u) return 1;
+    if (verts == NULL || indices == NULL || cmds == NULL || instances == NULL || uniforms == NULL) return 0;
+    if (!validate_draw_cmds(index_count, cmds, cmd_count)) return 0;
+#if JONLIB_HAVE_VK_RENDER
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_ready) {
+        return vk_submit_common(win, 1, verts, vert_count * sizeof(JonlibAndroidVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
+    }
+#endif
+    return 1;
+}
+
+int32_t jonlib_android_has_swapchain(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return 0;
+    return (((JonlibAndroidWindow *)(uintptr_t)handle)->vk_swapchain != VK_NULL_HANDLE) ? 1 : 0;
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+uint64_t jonlib_android_shader_create(uint64_t handle, const uint8_t *glsl_src, size_t glsl_len) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || glsl_src == NULL || glsl_len == 0u) return 0u;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_sh_vs == VK_NULL_HANDLE) return 0u;
+    char *zsrc = malloc(glsl_len + 1u);
+    if (zsrc == NULL) return 0u;
+    memcpy(zsrc, glsl_src, glsl_len);
+    zsrc[glsl_len] = '\0';
+    shaderc_compiler_t comp = shaderc_compiler_initialize();
+    if (comp == NULL) { free(zsrc); return 0u; }
+    VkShaderModule fs = vk_compile_glsl(win, comp, zsrc, shaderc_glsl_fragment_shader);
+    shaderc_compiler_release(comp);
+    free(zsrc);
+    if (fs == VK_NULL_HANDLE) return 0u;
+
+    uint32_t slot = 0u;
+    if (win->vk_sh_free_len > 0u) {
+        slot = win->vk_sh_free[--win->vk_sh_free_len];
+    } else {
+        if (win->vk_sh_len == win->vk_sh_cap) {
+            size_t nc = win->vk_sh_cap == 0u ? 8u : win->vk_sh_cap * 2u;
+            JonlibVkShaderSlot *ns = realloc(win->vk_shaders, nc * sizeof(JonlibVkShaderSlot));
+            if (ns == NULL) { vkDestroyShaderModule(win->vk_dev, fs, NULL); return 0u; }
+            memset(ns + win->vk_sh_cap, 0, (nc - win->vk_sh_cap) * sizeof(JonlibVkShaderSlot));
+            win->vk_shaders = ns; win->vk_sh_cap = nc;
+        }
+        slot = (uint32_t)win->vk_sh_len++;
+        win->vk_shaders[slot].gen = 1u;
+    }
+    JonlibVkShaderSlot *ss = &win->vk_shaders[slot];
+    int ok = 1;
+    for (uint32_t b = 0u; b < 4u; b++) {
+        ss->pipes[b] = vk_create_shader_pipe(win, fs, b);
+        if (ss->pipes[b] == VK_NULL_HANDLE) ok = 0;
+    }
+    vkDestroyShaderModule(win->vk_dev, fs, NULL);
+    if (!ok) {
+        for (uint32_t b = 0u; b < 4u; b++) {
+            if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
+        }
+        return 0u;
+    }
+    ss->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)ss->gen << 32u);
+#else
+    (void)handle; (void)glsl_src; (void)glsl_len;
+    return 0u;
+#endif
+}
+
+int32_t jonlib_android_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_sh_len) return 0;
+    JonlibVkShaderSlot *ss = &win->vk_shaders[slot];
+    if (!ss->alive || ss->gen != gen) return 0;
+    vkDeviceWaitIdle(win->vk_dev);
+    for (uint32_t b = 0u; b < 4u; b++) {
+        if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
+    }
+    ss->alive = 0u;
+    ss->gen = (ss->gen == 0xFFFFFFFFu) ? 1u : ss->gen + 1u;
+    if (win->vk_sh_free_len == win->vk_sh_free_cap) {
+        size_t nc = win->vk_sh_free_cap == 0u ? 8u : win->vk_sh_free_cap * 2u;
+        uint32_t *nf = realloc(win->vk_sh_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { win->vk_sh_free = nf; win->vk_sh_free_cap = nc; }
+    }
+    if (win->vk_sh_free_len < win->vk_sh_free_cap) win->vk_sh_free[win->vk_sh_free_len++] = slot;
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_shader_draw_tex(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t tex_slot,
+    uint32_t tex_gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u || frame_bytes == NULL || frame_len < 32u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || slot >= win->vk_sh_len) return 0;
+    JonlibVkShaderSlot *ss = &win->vk_shaders[slot];
+    if (!ss->alive || ss->gen != gen) return 0;
+
+    VkImage img = VK_NULL_HANDLE;
+    VkImageLayout *layout = NULL;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    uint32_t aw = 0u, ah = 0u;
+    int32_t *pend_clear = NULL;
+    uint8_t *clr = NULL;
+    vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
+    if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
+
+    int32_t x0 = 0, y0 = 0, x1 = (int32_t)aw, y1 = (int32_t)ah;
+    if (win->scissor_enabled) {
+        if (win->scissor_x > x0) x0 = win->scissor_x;
+        if (win->scissor_y > y0) y0 = win->scissor_y;
+        if (win->scissor_x + win->scissor_w < x1) x1 = win->scissor_x + win->scissor_w;
+        if (win->scissor_y + win->scissor_h < y1) y1 = win->scissor_y + win->scissor_h;
+    }
+    if (has_dst) {
+        int32_t dx0 = (int32_t)dst_x;
+        int32_t dy0 = (int32_t)dst_y;
+        int32_t dx1 = (int32_t)(dst_x + dst_w + 0.5f);
+        int32_t dy1 = (int32_t)(dst_y + dst_h + 0.5f);
+        if (dx0 > x0) x0 = dx0;
+        if (dy0 > y0) y0 = dy0;
+        if (dx1 < x1) x1 = dx1;
+        if (dy1 < y1) y1 = dy1;
+    }
+    if (x1 <= x0 || y1 <= y0) return 1;
+    VkRect2D sc = { .offset = { .x = x0, .y = y0 }, .extent = { .width = (uint32_t)(x1 - x0), .height = (uint32_t)(y1 - y0) } };
+
+    VkImageView src_view = win->vk_white.view;
+    VkSampler src_samp = win->vk_samplers[0];
+    JonlibVkTexSlot *ts_slot = NULL;
+    if (tex_gen != 0u && tex_slot < win->vk_tex_len) {
+        JonlibVkTexSlot *cand = &win->vk_tex[tex_slot];
+        if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img) {
+            src_view = cand->view;
+            uint32_t sidx = (uint32_t)(cand->filter & 1u) * 2u + (uint32_t)(cand->wrap & 1u);
+            src_samp = win->vk_samplers[sidx];
+            ts_slot = cand;
+        }
+    }
+    VkDescriptorImageInfo sh_ii = {
+        .sampler = src_samp,
+        .imageView = src_view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet sh_wds = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = win->vk_sh_desc,
+        .dstBinding = 2u,
+        .descriptorCount = 1u,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &sh_ii,
+    };
+    vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
+
+    memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
+    memset(win->vk_sh_params_ptr, 0, 4096u);
+    if (params_bytes != NULL && params_len > 0u) {
+        size_t copy_n = params_len < 4096u ? params_len : 4096u;
+        memcpy(win->vk_sh_params_ptr, params_bytes, copy_n);
+    }
+
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) return 0;
+    if (ts_slot != NULL && ts_slot->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        vk_transition_image(cb, ts_slot->image, ts_slot->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ts_slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    int do_clear = (*pend_clear || *layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    if (!do_clear) vk_transition_image(cb, img, *layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkClearValue clears[2];
+    clears[0].color.float32[0] = (float)clr[0] / 255.0f;
+    clears[0].color.float32[1] = (float)clr[1] / 255.0f;
+    clears[0].color.float32[2] = (float)clr[2] / 255.0f;
+    clears[0].color.float32[3] = (float)clr[3] / 255.0f;
+    clears[1].depthStencil.depth = 1.0f;
+    clears[1].depthStencil.stencil = 0u;
+    VkRenderPassBeginInfo rpbi = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = do_clear ? win->vk_rp_clear : win->vk_rp_load,
+        .framebuffer = fb,
+        .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
+        .clearValueCount = do_clear ? 2u : 0u,
+        .pClearValues = do_clear ? clears : NULL,
+    };
+    vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    uint32_t bm = win->blend_mode < 4u ? win->blend_mode : 0u;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ss->pipes[bm]);
+    VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
+    vkCmdSetViewport(cb, 0u, 1u, &vp);
+    vkCmdSetScissor(cb, 0u, 1u, &sc);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_sh_layout, 0u, 1u, &win->vk_sh_desc, 0u, NULL);
+    vkCmdDraw(cb, 3u, 1u, 0u, 0u);
+    vkCmdEndRenderPass(cb);
+    *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    *pend_clear = 0;
+    vk_end_once(win, cb);
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;
+    (void)frame_bytes; (void)frame_len; (void)params_bytes; (void)params_len;
+    (void)has_dst; (void)dst_x; (void)dst_y; (void)dst_w; (void)dst_h;
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_shader_draw(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const uint8_t *frame_bytes,
+    size_t frame_len,
+    const uint8_t *params_bytes,
+    size_t params_len,
+    int32_t has_dst,
+    float dst_x,
+    float dst_y,
+    float dst_w,
+    float dst_h
+) {
+    return jonlib_android_shader_draw_tex(
+        handle, slot, gen, 0u, 0u, frame_bytes, frame_len, params_bytes, params_len,
+        has_dst, dst_x, dst_y, dst_w, dst_h
+    );
 }
 
 int32_t jonlib_android_end_frame(uint64_t handle) {
-    return handle != 0u ? 1 : 0;
+    if (handle == 0u) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    win->frame_open = 0;
+#if JONLIB_HAVE_VK_RENDER
+    if (win->vk_ready && win->vk_swapchain != VK_NULL_HANDLE && win->vk_color_layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+        if (win->vk_sc_dirty) {
+            vkDeviceWaitIdle(win->vk_dev);
+            if (!vk_create_swapchain(win)) return 1;
+        }
+        uint32_t img_idx = 0u;
+        VkResult acq = vkAcquireNextImageKHR(win->vk_dev, win->vk_swapchain, UINT64_MAX, win->vk_sem_acq, VK_NULL_HANDLE, &img_idx);
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+            win->vk_sc_dirty = 1;
+            return 1;
+        }
+        if ((acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR) && img_idx < win->vk_sc_count) {
+            VkCommandBuffer cb = vk_begin_once(win);
+            if (cb != VK_NULL_HANDLE) {
+                vk_transition_image(cb, win->vk_color_img, win->vk_color_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                vk_transition_image(cb, win->vk_sc_images[img_idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkImageBlit blit = {
+                    .srcSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+                    .srcOffsets = { { 0, 0, 0 }, { (int32_t)win->vk_color_w, (int32_t)win->vk_color_h, 1 } },
+                    .dstSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0u, .baseArrayLayer = 0u, .layerCount = 1u },
+                    .dstOffsets = { { 0, 0, 0 }, { (int32_t)win->vk_sc_extent.width, (int32_t)win->vk_sc_extent.height, 1 } },
+                };
+                VkFilter flt = (win->vk_color_w == win->vk_sc_extent.width && win->vk_color_h == win->vk_sc_extent.height) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+                vkCmdBlitImage(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win->vk_sc_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &blit, flt);
+                vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                vk_transition_image(cb, win->vk_sc_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                vkEndCommandBuffer(cb);
+                VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                VkSubmitInfo si = {
+                    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                    .waitSemaphoreCount = 1u,
+                    .pWaitSemaphores = &win->vk_sem_acq,
+                    .pWaitDstStageMask = &wait_stage,
+                    .commandBufferCount = 1u,
+                    .pCommandBuffers = &cb,
+                    .signalSemaphoreCount = 1u,
+                    .pSignalSemaphores = &win->vk_sem_done,
+                };
+                (void)vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
+                (void)vkQueueWaitIdle(win->vk_queue);
+                vkFreeCommandBuffers(win->vk_dev, win->vk_cmd_pool, 1u, &cb);
+                VkPresentInfoKHR pi = {
+                    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                    .waitSemaphoreCount = 1u,
+                    .pWaitSemaphores = &win->vk_sem_done,
+                    .swapchainCount = 1u,
+                    .pSwapchains = &win->vk_swapchain,
+                    .pImageIndices = &img_idx,
+                };
+                VkResult pres = vkQueuePresentKHR(win->vk_queue, &pi);
+                if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
+                    win->vk_sc_dirty = 1;
+                }
+            }
+        }
+    }
+#endif
+    return 1;
 }
 
-uint64_t jonlib_android_audio_create(uint32_t sample_rate) {
-    uint32_t sr = sample_rate == 0u ? 48000u : sample_rate;
-    JonlibAndroidAudio *a = (JonlibAndroidAudio *)calloc(1u, sizeof(JonlibAndroidAudio));
-    if (a == NULL) return 0u;
-    a->sample_rate = sr;
-    a->cap_frames = sr;
-    a->ring = (float *)calloc((size_t)a->cap_frames * 2u, sizeof(float));
-    if (a->ring == NULL) { free(a); return 0u; }
-    AAudioStreamBuilder *builder = NULL;
-    if (AAudio_createStreamBuilder(&builder) == AAUDIO_OK && builder != NULL) {
-        AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
-        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
-        AAudioStreamBuilder_setChannelCount(builder, 2);
-        AAudioStreamBuilder_setSampleRate(builder, (int32_t)sr);
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-        AAudioStreamBuilder_setDataCallback(builder, android_aaudio_cb, a);
-        if (AAudioStreamBuilder_openStream(builder, &a->stream) == AAUDIO_OK && a->stream != NULL) {
-            (void)AAudioStream_requestStart(a->stream);
-        }
-        AAudioStreamBuilder_delete(builder);
+uint64_t jonlib_android_audio_create(uint32_t sample_rate, int32_t headless_null) {
+    uint32_t sr = (sample_rate == 0u) ? 48000u : sample_rate;
+    JonlibAndroidAudio *ac = calloc(1u, sizeof(JonlibAndroidAudio));
+    if (ac == NULL) {
+        return 0u;
     }
-    return (uint64_t)(uintptr_t)a;
+    ac->sample_rate = sr;
+    ac->headless = headless_null;
+    ac->cap_frames = sr;
+    ac->ring = calloc((size_t)ac->cap_frames * 2u, sizeof(float));
+    if (ac->ring == NULL) {
+        free(ac);
+        return 0u;
+    }
+
+    if (!headless_null) {
+#if JONLIB_HAVE_PULSE
+        pa_sample_spec spec = {
+            .format = PA_SAMPLE_FLOAT32LE,
+            .rate = sr,
+            .channels = 2,
+        };
+        int pa_err = 0;
+        ac->pa = pa_simple_new(NULL, "jonlib", PA_STREAM_PLAYBACK, NULL, "audio", &spec, NULL, NULL, &pa_err);
+        if (ac->pa != NULL) {
+            ac->audio_live = 1;
+        }
+#endif
+#if JONLIB_HAVE_ALSA
+        if (!ac->audio_live) {
+            snd_pcm_t *pcm = NULL;
+            if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) == 0 && pcm != NULL) {
+                if (snd_pcm_set_params(
+                        pcm,
+                        SND_PCM_FORMAT_FLOAT_LE,
+                        SND_PCM_ACCESS_RW_INTERLEAVED,
+                        2u,
+                        sr,
+                        1,
+                        50000u
+                    ) == 0) {
+                    ac->alsa = pcm;
+                    ac->audio_live = 1;
+                } else {
+                    snd_pcm_close(pcm);
+                }
+            }
+        }
+#endif
+    }
+    return (uint64_t)(uintptr_t)ac;
 }
 
 void jonlib_android_audio_destroy(uint64_t handle) {
-    if (handle == 0u) return;
-    JonlibAndroidAudio *a = (JonlibAndroidAudio *)(uintptr_t)handle;
-    if (a->stream != NULL) {
-        (void)AAudioStream_requestStop(a->stream);
-        (void)AAudioStream_close(a->stream);
-        a->stream = NULL;
+    if (handle == 0u) {
+        return;
     }
-    free(a->ring);
-    free(a);
+    JonlibAndroidAudio *ac = (JonlibAndroidAudio *)(uintptr_t)handle;
+#if JONLIB_HAVE_PULSE
+    if (ac->pa != NULL) {
+        pa_simple_free(ac->pa);
+        ac->pa = NULL;
+    }
+#endif
+#if JONLIB_HAVE_ALSA
+    if (ac->alsa != NULL) {
+        snd_pcm_close(ac->alsa);
+        ac->alsa = NULL;
+    }
+#endif
+    ac->audio_live = 0;
+    free(ac->ring);
+    ac->ring = NULL;
+    free(ac);
 }
 
 uint32_t jonlib_android_audio_push(uint64_t handle, const float *pcm, size_t sample_count) {
-    if (handle == 0u || pcm == NULL || sample_count < 2u) return 0u;
-    JonlibAndroidAudio *a = (JonlibAndroidAudio *)(uintptr_t)handle;
-    uint32_t req = (uint32_t)(sample_count / 2u);
-    uint32_t space = a->cap_frames - a->count_frames;
-    uint32_t take = req < space ? req : space;
-    for (uint32_t i = 0u; i < take; i++) {
-        uint32_t di = a->write_pos * 2u;
-        a->ring[di] = pcm[i * 2u];
-        a->ring[di + 1u] = pcm[i * 2u + 1u];
-        a->write_pos = (a->write_pos + 1u) % a->cap_frames;
+    if (handle == 0u || pcm == NULL || sample_count < 2u) {
+        return 0u;
     }
-    a->count_frames += take;
+    JonlibAndroidAudio *ac = (JonlibAndroidAudio *)(uintptr_t)handle;
+    uint32_t req = (uint32_t)(sample_count / 2u);
+
+#if JONLIB_HAVE_PULSE
+    if (ac->audio_live && ac->pa != NULL) {
+        int pa_err = 0;
+        size_t bytes = (size_t)req * 2u * sizeof(float);
+        if (pa_simple_write(ac->pa, pcm, bytes, &pa_err) >= 0) {
+            return req;
+        }
+        return 0u;
+    }
+#endif
+#if JONLIB_HAVE_ALSA
+    if (ac->audio_live && ac->alsa != NULL) {
+        snd_pcm_sframes_t written = snd_pcm_writei(ac->alsa, pcm, (snd_pcm_uframes_t)req);
+        if (written == -EPIPE) {
+            (void)snd_pcm_prepare(ac->alsa);
+            written = snd_pcm_writei(ac->alsa, pcm, (snd_pcm_uframes_t)req);
+        }
+        if (written == -EAGAIN) {
+            return 0u;
+        }
+        return written > 0 ? (uint32_t)written : 0u;
+    }
+#endif
+
+    uint32_t space = ac->cap_frames - ac->count_frames;
+    uint32_t take = (req < space) ? req : space;
+    for (uint32_t i = 0u; i < take; i++) {
+        uint32_t dst = ac->write_pos * 2u;
+        ac->ring[dst] = pcm[i * 2u];
+        ac->ring[dst + 1u] = pcm[i * 2u + 1u];
+        ac->write_pos = (ac->write_pos + 1u) % ac->cap_frames;
+    }
+    ac->count_frames += take;
     return take;
 }
 
+uint32_t jonlib_android_audio_queued_frames(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    return ((JonlibAndroidAudio *)(uintptr_t)handle)->count_frames;
+}
+
+int32_t jonlib_android_audio_is_live(uint64_t handle) {
+    if (handle == 0u) return 0;
+    return ((JonlibAndroidAudio *)(uintptr_t)handle)->audio_live;
+}
+
+int32_t jonlib_android_has_wayland(void) { return JONLIB_HAVE_WAYLAND; }
+int32_t jonlib_android_has_x11(void) { return JONLIB_HAVE_X11; }
+int32_t jonlib_android_has_vulkan(void) { return JONLIB_HAVE_VULKAN; }
+int32_t jonlib_android_has_pulse(void) { return JONLIB_HAVE_PULSE; }
+int32_t jonlib_android_has_alsa(void) { return JONLIB_HAVE_ALSA; }
+
+uint32_t jonlib_android_window_backend(uint64_t handle) {
+    if (handle == 0u) return JONLIB_BACKEND_HEADLESS;
+    return ((JonlibAndroidWindow *)(uintptr_t)handle)->backend;
+}
+
+uint32_t jonlib_android_vulkan_devices(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    return ((JonlibAndroidWindow *)(uintptr_t)handle)->vk_device_count;
+}
+
+uint32_t jonlib_android_poll_gamepads(uint64_t handle, JonlibAndroidGamepad *out_pads, size_t cap) {
+    if (handle == 0u || out_pads == NULL || cap == 0u) {
+        return 0u;
+    }
+    size_t max_pads = cap < 4u ? cap : 4u;
+    memset(out_pads, 0, max_pads * sizeof(JonlibAndroidGamepad));
+#if JONLIB_HAVE_JOYSTICK
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    uint32_t count = 0u;
+    for (size_t i = 0u; i < max_pads; i++) {
+        if (win->js_fds[i] < 0) {
+            char path[32];
+            (void)snprintf(path, sizeof(path), "/dev/input/js%zu", i);
+            int fd = open(path, O_RDONLY | O_NONBLOCK);
+            if (fd >= 0) {
+                win->js_fds[i] = fd;
+                memset(&win->js_state[i], 0, sizeof(JonlibAndroidGamepad));
+                win->js_state[i].connected = 1u;
+                char namebuf[64];
+                memset(namebuf, 0, sizeof(namebuf));
+                if (ioctl(fd, JSIOCGNAME(63), namebuf) >= 0) {
+                    memcpy(win->js_state[i].name, namebuf, 63u);
+                }
+            }
+        }
+        if (win->js_fds[i] >= 0) {
+            struct js_event ev;
+            errno = 0;
+            ssize_t n = 0;
+            while ((n = read(win->js_fds[i], &ev, sizeof(ev))) == (ssize_t)sizeof(ev)) {
+                uint8_t t = ev.type & (uint8_t)~JS_EVENT_INIT;
+                if (t == JS_EVENT_BUTTON && ev.number < 16u) {
+                    win->js_state[i].buttons[ev.number] = ev.value != 0 ? 1u : 0u;
+                } else if (t == JS_EVENT_AXIS && ev.number < 6u) {
+                    float v = (float)ev.value / 32767.0f;
+                    if (v < -1.0f) v = -1.0f;
+                    if (v > 1.0f) v = 1.0f;
+                    win->js_state[i].axes[ev.number] = v;
+                }
+                errno = 0;
+            }
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                (void)close(win->js_fds[i]);
+                win->js_fds[i] = -1;
+                win->js_state[i].connected = 0u;
+            }
+            if (win->js_state[i].connected) {
+                out_pads[i] = win->js_state[i];
+                count += 1u;
+            }
+        }
+    }
+    return count;
 #else
+    (void)handle;
+    return 0u;
+#endif
+}
 
-uint64_t jonlib_android_app_create(uint32_t w, uint32_t h) { (void)w; (void)h; return 0u; }
-void jonlib_android_app_destroy(uint64_t h) { (void)h; }
-uint32_t jonlib_android_width(uint64_t h) { (void)h; return 0u; }
-uint32_t jonlib_android_height(uint64_t h) { (void)h; return 0u; }
-float jonlib_android_scale(uint64_t h) { (void)h; return 1.0f; }
-uint64_t jonlib_android_now_ns(void) { return 0u; }
-uint32_t jonlib_android_poll_events(uint64_t h, JonlibAndroidEvent *e, size_t c) { (void)h; (void)e; (void)c; return 0u; }
-uint32_t jonlib_android_poll_gamepads(JonlibAndroidGamepad *p, size_t c) { (void)p; (void)c; return 0u; }
-int32_t jonlib_android_begin_frame(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
-int32_t jonlib_android_submit_batch(uint64_t h, const JonlibAndroidVertex2D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibAndroidDrawCmd *c, size_t cc) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; return 0; }
-int32_t jonlib_android_submit_batch_3d(uint64_t h, const JonlibAndroidVertex3D *v, size_t vc, const uint32_t *i, size_t ic, const JonlibAndroidDrawCmd *c, size_t cc, const JonlibAndroidUniforms3D *u) { (void)h; (void)v; (void)vc; (void)i; (void)ic; (void)c; (void)cc; (void)u; return 0; }
-int32_t jonlib_android_end_frame(uint64_t h) { (void)h; return 0; }
-uint64_t jonlib_android_audio_create(uint32_t sr) { (void)sr; return 0u; }
-void jonlib_android_audio_destroy(uint64_t h) { (void)h; }
-uint32_t jonlib_android_audio_push(uint64_t h, const float *p, size_t s) { (void)h; (void)p; (void)s; return 0u; }
+uint64_t jonlib_android_app_create(uint32_t w, uint32_t h) {
+    return jonlib_android_offscreen_create(w, h);
+}
 
+void jonlib_android_app_destroy(uint64_t handle) {
+    jonlib_android_window_destroy(handle);
+}
+
+#if JONLIB_HAVE_ANDROID_NDK
+int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *nw) {
+    if (handle == 0u || nw == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    int32_t w = ANativeWindow_getWidth(nw);
+    int32_t h = ANativeWindow_getHeight(nw);
+    if (w > 0 && h > 0) {
+        win->width = (uint32_t)w;
+        win->height = (uint32_t)h;
+        push_event(win, JONLIB_EV_RESIZE, 0u, (float)w, (float)h);
+    }
+#if JONLIB_HAVE_VULKAN
+    if (win->vk_instance != VK_NULL_HANDLE && win->vk_surface == VK_NULL_HANDLE) {
+        VkAndroidSurfaceCreateInfoKHR sci;
+        memset(&sci, 0, sizeof(sci));
+        sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+        sci.window = nw;
+        (void)vkCreateAndroidSurfaceKHR(win->vk_instance, &sci, NULL, &win->vk_surface);
+    }
+    return win->vk_surface != VK_NULL_HANDLE ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+int32_t jonlib_android_handle_input_event(uint64_t handle, const AInputEvent *ev) {
+    if (handle == 0u || ev == NULL) return 0;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    int32_t type = AInputEvent_getType(ev);
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t action = AKeyEvent_getAction(ev);
+        int32_t code = AKeyEvent_getKeyCode(ev);
+        if (action == AKEY_EVENT_ACTION_DOWN) {
+            push_event(win, JONLIB_EV_KEY_DOWN, (uint32_t)code, 0.0f, 0.0f);
+            return 1;
+        }
+        if (action == AKEY_EVENT_ACTION_UP) {
+            push_event(win, JONLIB_EV_KEY_UP, (uint32_t)code, 0.0f, 0.0f);
+            return 1;
+        }
+        return 0;
+    }
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        int32_t action = AMotionEvent_getAction(ev);
+        int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
+        size_t ptr_idx = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        size_t count = AMotionEvent_getPointerCount(ev);
+        if (masked == AMOTION_EVENT_ACTION_CANCEL) {
+            push_event(win, JONLIB_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
+            return 1;
+        }
+        if (masked == AMOTION_EVENT_ACTION_MOVE) {
+            for (size_t i = 0u; i < count; i++) {
+                int32_t pid = AMotionEvent_getPointerId(ev, i);
+                push_event(win, JONLIB_EV_TOUCH_MOVE, (uint32_t)(pid + 1), AMotionEvent_getX(ev, i), AMotionEvent_getY(ev, i));
+            }
+            return 1;
+        }
+        if (ptr_idx < count) {
+            int32_t pid = AMotionEvent_getPointerId(ev, ptr_idx);
+            float x = AMotionEvent_getX(ev, ptr_idx);
+            float y = AMotionEvent_getY(ev, ptr_idx);
+            if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+                push_event(win, JONLIB_EV_TOUCH_DOWN, (uint32_t)(pid + 1), x, y);
+                return 1;
+            }
+            if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_POINTER_UP) {
+                push_event(win, JONLIB_EV_TOUCH_UP, (uint32_t)(pid + 1), x, y);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
 #endif

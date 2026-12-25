@@ -5,11 +5,15 @@ test "Android C and WGSL ABI layouts, keycodes, and export constants" {
     let v3 = abi.Wgsl.wgsl_decl(Option<AndroidVertex3D>.None)
     let cmd = abi.C.c_decl(Option<AndroidDrawCmd>.None)
     let uni = abi.C.c_decl(Option<AndroidUniforms3D>.None)
+    let env = abi.C.c_decl(Option<AndroidEnvShadowUniforms>.None)
+    let sky = abi.C.c_decl(Option<AndroidSkyboxUniforms>.None)
     let gp = abi.C.c_decl(Option<AndroidGamepad>.None)
     assert v2.contains("AndroidVertex2D") && v2.contains("20")
     assert v3.contains("AndroidVertex3D") && v3.contains("36")
     assert cmd.contains("AndroidDrawCmd") && cmd.contains("16")
     assert uni.contains("AndroidUniforms3D") && uni.contains("400")
+    assert env.contains("AndroidEnvShadowUniforms") && env.contains("144")
+    assert sky.contains("AndroidSkyboxUniforms") && sky.contains("80")
     assert gp.contains("AndroidGamepad") && gp.contains("108")
     assert pack_rgba_u32(jonlib.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
     assert android_keycode_to_key(29u32) == .Some(.A)
@@ -22,10 +26,59 @@ test "Android C and WGSL ABI layouts, keycodes, and export constants" {
 }
 
 @target(os: "linux")
-test "Android non-NDK stub lifecycle cleans up cleanly" {
-    provide { AndroidSys } {
-        let h = AndroidSys.app_create(412u32, 915u32)
-        assert h == 0u64
-        AndroidSys.app_destroy(h)
+test "M13.2 Android Vulkan encoder parity vs Headless.Software (2D, 3D PBR, shadows, skybox, instancing, MSAA, PostFX)" {
+    let sw = provide { jonlib.Headless.Software(128u32, 96u32) } {
+        let sky = jonlib.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = jonlib.gen_mesh_plane(16.0f32, 16.0f32, jonlib.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = jonlib.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<jonlib.Instance3D> = [
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), jonlib.SKYBLUE),
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), jonlib.GOLD),
+        ]
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.set_light_3d(jonlib.DirLight { dir: ld, color: jonlib.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        jonlib.begin_shadow_pass_3d(sc)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_ibl_3d(sky)
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(cube_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
+        jonlib.draw_rectangle(4, 4, 20, 12, jonlib.RED)
+        jonlib.Headless.snapshot_image()
     }
+    let and_img = provide { AndroidSys, jonlib_android.Offscreen(128u32, 96u32) } {
+        let sky = jonlib.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = jonlib.gen_mesh_plane(16.0f32, 16.0f32, jonlib.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = jonlib.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<jonlib.Instance3D> = [
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), jonlib.SKYBLUE),
+            jonlib.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), jonlib.GOLD),
+        ]
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.set_light_3d(jonlib.DirLight { dir: ld, color: jonlib.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        jonlib.begin_shadow_pass_3d(sc)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_ibl_3d(sky)
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(cube_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
+        jonlib.draw_rectangle(4, 4, 20, 12, jonlib.RED)
+        jonlib_android.OffscreenControl.snapshot_image()
+    }
+    let rep = image.diff(sw, and_img, image.DiffOptions.within(4u8))?
+    assert rep.mismatched <= 350u64
 }

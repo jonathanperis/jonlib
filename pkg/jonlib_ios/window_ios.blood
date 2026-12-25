@@ -1,72 +1,144 @@
 namespace jonlib_ios
 
-/// iOS UIKit/CAMetalLayer/GCController application state foundation.
+/// Owns a Metal offscreen or AppKit window context plus reusable zero-alloc 2D/3D batch/event buffers.
 pub struct IosContext {
     pub handle: u64
+    pub offscreen: bool
     pub width: u32
     pub height: u32
-    pub clear_color: jonlib.Rgba
-    pub batch: jonlib.Batcher
     pub batch3d: jonlib.Batcher3D
-    pub textures: jonlib.TextureSlotMap
-    pub render_targets: jonlib.RenderTextureSlotMap
     pub shaders: jonlib.ShaderSlotMap
-    pub v2_scratch: Vec<IosVertex2D>
-    pub v3_scratch: Vec<IosVertex3D>
+    pub postfx_cache: [jonlib.ShaderId; 7]
+    pub shadow_cfg: jonlib.ShadowConfig
+    pub shadow_active: bool = false
+    pub skybox: jonlib.Skybox3D
+    pub has_ibl: bool = false
     pub cmd_scratch: Vec<IosDrawCmd>
     pub event_scratch: Vec<IosEvent>
     pub gamepad_scratch: Vec<IosGamepad>
     pub input: jonlib.InputState
     pub clock: jonlib.FrameClock
     pub last_ns: u64
+    pub frame_open: bool
+    pub clear_color: jonlib.Rgba
 }
 
-pub fn IosContext.new(width: u32, height: u32) -> IosContext needs { IosSys } {
-    let event_scratch: Vec<IosEvent> = Vec.filled(64u64, IosEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 })
-    let gamepad_scratch: Vec<IosGamepad> = Vec.with_capacity(jonlib.MAX_GAMEPADS)
+priv fn new_event_scratch() -> Vec<IosEvent> {
+    let ev: IosEvent = IosEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 }
+    Vec.filled(128u64, ev)
+}
+
+priv fn new_gamepad_scratch() -> Vec<IosGamepad> {
+    let out: Vec<IosGamepad> = Vec.with_capacity(jonlib.MAX_GAMEPADS)
     for _i in 0..jonlib.MAX_GAMEPADS {
-        gamepad_scratch.push(IosGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+        out.push(IosGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
     }
-    let handle = IosSys.app_create(width, height)
+    out
+}
+
+pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { IosSys } {
+    let handle = IosSys.offscreen_create(width, height)
+    let cmd_scratch: Vec<IosDrawCmd> = Vec.with_capacity(256u64)
+    let _ = IosSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8)
     IosContext {
         handle,
+        offscreen: true,
         width,
         height,
-        clear_color: jonlib.BLACK,
-        batch: jonlib.Batcher.new(),
         batch3d: jonlib.Batcher3D.new(),
-        textures: jonlib.TextureSlotMap.new(),
-        render_targets: jonlib.RenderTextureSlotMap.new(),
         shaders: jonlib.ShaderSlotMap.new(),
-        v2_scratch: Vec.with_capacity(1024u64),
-        v3_scratch: Vec.with_capacity(1024u64),
-        cmd_scratch: Vec.with_capacity(64u64),
-        event_scratch,
-        gamepad_scratch,
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
+        shadow_cfg: jonlib.ShadowConfig.default(),
+        shadow_active: false,
+        skybox: jonlib.Skybox3D.default(),
+        has_ibl: false,
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
         input: jonlib.InputState.new(),
         clock: jonlib.FrameClock.new(60u32),
         last_ns: IosSys.now_ns(),
+        frame_open: true,
+        clear_color: jonlib.BLACK,
+    }
+}
+
+pub fn IosContext.new_window(title: str, width: u32, height: u32) -> IosContext needs { IosSys } {
+    let handle = provide { std.mem.Arena } {
+        let cs = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"jonlib" }
+        IosSys.window_create(cs, width, height)
+    }
+    let cmd_scratch: Vec<IosDrawCmd> = Vec.with_capacity(256u64)
+    let actual_w = if handle != 0u64 { IosSys.width(handle) } else { width }
+    let actual_h = if handle != 0u64 { IosSys.height(handle) } else { height }
+    IosContext {
+        handle,
+        offscreen: false,
+        width: actual_w,
+        height: actual_h,
+        batch3d: jonlib.Batcher3D.new(),
+        shaders: jonlib.ShaderSlotMap.new(),
+        postfx_cache: [jonlib.ShaderId.NONE; 7],
+        shadow_cfg: jonlib.ShadowConfig.default(),
+        shadow_active: false,
+        skybox: jonlib.Skybox3D.default(),
+        has_ibl: false,
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
+        input: jonlib.InputState.new(),
+        clock: jonlib.FrameClock.new(60u32),
+        last_ns: IosSys.now_ns(),
+        frame_open: false,
+        clear_color: jonlib.BLACK,
     }
 }
 
 pub fn IosContext.destroy(move ctx: IosContext) needs { IosSys } {
     if ctx.handle != 0u64 {
-        IosSys.app_destroy(ctx.handle)
+        IosSys.destroy(ctx.handle)
     }
 }
 
-priv fn drain_ios_events(mut ctx: IosContext) needs { IosSys } {
+priv fn drain_events(mut ctx: IosContext) needs { IosSys } {
     ctx.input.begin_frame()
     if ctx.handle == 0u64 { return }
     let n = IosSys.poll_events(ctx.handle, mut ctx.event_scratch)
     for i in 0..n.to_u64() {
         let ev = ctx.event_scratch[i]
-        if ev.kind == EV_TOUCH_DOWN || ev.kind == EV_TOUCH_MOVE {
+        if ev.kind == EV_KEY_DOWN {
+            if ios_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, true)
+            }
+        } else if ev.kind == EV_KEY_REPEAT {
+            if ios_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key_repeat(k)
+            }
+        } else if ev.kind == EV_CHAR {
+            ctx.input.push_char(ev.code)
+        } else if ev.kind == EV_TOUCH_DOWN || ev.kind == EV_TOUCH_MOVE {
             ctx.input.set_touch_point(ev.code.to_i32(), math.Vec2.new(ev.a, ev.b))
         } else if ev.kind == EV_TOUCH_UP {
             ctx.input.clear_touch_point(ev.code.to_i32())
         } else if ev.kind == EV_TOUCH_CANCEL {
             ctx.input.clear_all_touches()
+        } else if ev.kind == EV_KEY_UP {
+            if ios_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, false)
+            }
+        } else if ev.kind == EV_MOUSE_DOWN {
+            ctx.input.set_mouse_button(ios_mouse_button_from_code(ev.code), true)
+        } else if ev.kind == EV_MOUSE_UP {
+            ctx.input.set_mouse_button(ios_mouse_button_from_code(ev.code), false)
+        } else if ev.kind == EV_MOUSE_MOVE {
+            if ev.code == 1u32 {
+                let cur = ctx.input.mouse_position()
+                ctx.input.set_mouse_position(math.Vec2.new(cur.x + ev.a, cur.y + ev.b))
+            } else {
+                ctx.input.set_mouse_position(math.Vec2.new(ev.a, ev.b))
+            }
+        } else if ev.kind == EV_MOUSE_WHEEL {
+            ctx.input.add_mouse_wheel(math.Vec2.new(ev.a, ev.b))
         } else if ev.kind == EV_RESIZE {
             ctx.width = ev.a.to_u32_sat()
             ctx.height = ev.b.to_u32_sat()
@@ -74,10 +146,10 @@ priv fn drain_ios_events(mut ctx: IosContext) needs { IosSys } {
             ctx.input.request_close(true)
         }
     }
-    let _ = IosSys.poll_gamepads(mut ctx.gamepad_scratch)
+    let gp_count = IosSys.poll_gamepads(mut ctx.gamepad_scratch)
     for gi in 0..jonlib.MAX_GAMEPADS {
-        if ctx.gamepad_scratch[gi].connected != 0u32 {
-            ctx.input.set_gamepad_connected(gi.to_u32(), true, "GCController")
+        if gi < gp_count.to_u64() && ctx.gamepad_scratch[gi].connected != 0u32 {
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, "GameController")
             for bi in 0..jonlib.GAMEPAD_BUTTON_COUNT {
                 ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
             }
@@ -90,139 +162,1108 @@ priv fn drain_ios_events(mut ctx: IosContext) needs { IosSys } {
     }
 }
 
+pub fn IosContext.clear(mut ctx: IosContext, c: jonlib.Rgba) needs { IosSys } {
+    ctx.batch3d.clear()
+    ctx.clear_color = c
+    if ctx.handle != 0u64 {
+        IosSys.clear_2d(ctx.handle)
+        let _ = IosSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+}
+
+priv fn blend_mode_code(mode: jonlib.BlendMode) -> u32 {
+    match mode {
+        .Alpha => 0u32,
+        .Additive => 1u32,
+        .Multiply => 2u32,
+        .Premultiplied => 3u32,
+    }
+}
+
+priv fn filter_code(f: jonlib.TextureFilter) -> u32 {
+    match f {
+        .Point => 0u32,
+        .Bilinear => 1u32,
+        .Trilinear => 2u32,
+    }
+}
+
+priv fn wrap_code(w: jonlib.TextureWrap) -> u32 {
+    match w {
+        .Clamp => 0u32,
+        .Repeat => 1u32,
+    }
+}
+
+pub fn IosContext.update_texture(mut ctx: IosContext, id: jonlib.TextureId, img: image.Image) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() || img.w != id.width || img.h != id.height { return false }
+    ctx.flush()
+    IosSys.tex_update(ctx.handle, id.id, id.gen, img.pixels) != 0
+}
+
+pub fn IosContext.update_texture_rec(mut ctx: IosContext, id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() || rec.x < 0 || rec.y < 0 || rec.w <= 0 || rec.h <= 0 { return false }
+    ctx.flush()
+    IosSys.tex_update_rec(
+        ctx.handle,
+        id.id,
+        id.gen,
+        rec.x.to_u32(),
+        rec.y.to_u32(),
+        rec.w.to_u32(),
+        rec.h.to_u32(),
+        pixels,
+    ) != 0
+}
+
+pub fn IosContext.set_texture_filter(mut ctx: IosContext, id: jonlib.TextureId, filter: jonlib.TextureFilter) needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    IosSys.tex_set_filter(ctx.handle, id.id, id.gen, filter_code(filter))
+}
+
+pub fn IosContext.set_texture_wrap(mut ctx: IosContext, id: jonlib.TextureId, wrap: jonlib.TextureWrap) needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    IosSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
+}
+
+pub fn IosContext.gen_texture_mipmaps(mut ctx: IosContext, id: jonlib.TextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    ctx.flush()
+    IosSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn IosContext.begin_blend_mode(mut ctx: IosContext, mode: jonlib.BlendMode) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    IosSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
+}
+
+pub fn IosContext.end_blend_mode(mut ctx: IosContext) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    IosSys.set_blend_mode(ctx.handle, 0u32)
+}
+
+pub fn IosContext.begin_scissor_mode(mut ctx: IosContext, x: i32, y: i32, w: i32, h: i32) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    IosSys.set_scissor(ctx.handle, 1, x, y, w, h)
+}
+
+pub fn IosContext.end_scissor_mode(mut ctx: IosContext) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    IosSys.set_scissor(ctx.handle, 0, 0, 0, 0, 0)
+}
+
+pub fn IosContext.load_render_texture(mut ctx: IosContext, width: u32, height: u32) -> jonlib.RenderTextureId needs { IosSys } {
+    ctx.load_render_texture_msaa(width, height, 1u32)
+}
+
+pub fn IosContext.load_render_texture_msaa(mut ctx: IosContext, width: u32, height: u32, samples: u32) -> jonlib.RenderTextureId needs { IosSys } {
+    if ctx.handle == 0u64 || width == 0u32 || height == 0u32 { return jonlib.RenderTextureId.NONE }
+    let packed = IosSys.rt_create_msaa(ctx.handle, width, height, samples)
+    if packed == 0u64 { return jonlib.RenderTextureId.NONE }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    let tex_packed = IosSys.rt_tex_packed(ctx.handle, slot, gen)
+    let ts = (tex_packed & 0xFFFFFFFFu64).to_u32()
+    let tg = (tex_packed >> 32u64).to_u32()
+    jonlib.RenderTextureId {
+        id: slot,
+        gen,
+        width,
+        height,
+        texture: jonlib.TextureId { id: ts, gen: tg, width, height },
+    }
+}
+
+pub fn IosContext.unload_render_texture(mut ctx: IosContext, rt: jonlib.RenderTextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || rt.is_none() { return false }
+    ctx.flush()
+    IosSys.rt_destroy(ctx.handle, rt.id, rt.gen) != 0
+}
+
+pub fn IosContext.is_render_texture_valid(ctx: IosContext, rt: jonlib.RenderTextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || rt.is_none() { return false }
+    IosSys.rt_valid(ctx.handle, rt.id, rt.gen) != 0
+}
+
+pub fn IosContext.begin_texture_mode(mut ctx: IosContext, rt: jonlib.RenderTextureId) needs { IosSys } {
+    if ctx.handle == 0u64 || rt.is_none() { return }
+    ctx.flush()
+    let _ = IosSys.rt_begin(ctx.handle, rt.id, rt.gen)
+}
+
+pub fn IosContext.end_texture_mode(mut ctx: IosContext) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    let _ = IosSys.rt_end(ctx.handle)
+}
+
+priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+pub fn IosContext.load_shader_wgsl(mut ctx: IosContext, id: str, source: str) -> jonlib.ShaderId needs { IosSys } fails { jonlib.ShaderError } {
+    let sid = ctx.shaders.load_wgsl(id, source)?
+    let .Some(msl) = ctx.shaders.msl_source(sid) else {
+        let _ = ctx.shaders.remove(sid)
+        fail jonlib.ShaderError.CompileFailed { message: "missing emitted MSL source" }
+    }
+    let msl_bytes = str_to_bytes_vec(msl)
+    let packed = IosSys.shader_create(ctx.handle, msl_bytes)
+    if packed == 0u64 {
+        let _ = ctx.shaders.remove(sid)
+        fail jonlib.ShaderError.CompileFailed { message: "Metal failed to compile emitted MSL" }
+    }
+    let bslot = (packed & 0xFFFFFFFFu64).to_u32()
+    let bgen = (packed >> 32u64).to_u32()
+    let _ = ctx.shaders.set_backend_handle(sid, bslot, bgen)
+    sid
+}
+
+pub fn IosContext.unload_shader(mut ctx: IosContext, id: jonlib.ShaderId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    ctx.flush()
+    match ctx.shaders.backend_handle(id) {
+        .Some((bslot, bgen)) => {
+            let _ = IosSys.shader_destroy(ctx.handle, bslot, bgen)
+        }
+        .None => {}
+    }
+    ctx.shaders.remove(id)
+}
+
+pub fn IosContext.draw_shader_impl(
+    mut ctx: IosContext,
+    id: jonlib.ShaderId,
+    dst: Option<jonlib.RectF>,
+    time: f32,
+    seed: f32,
+) needs { IosSys } {
+    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let w = IosSys.width(ctx.handle)
+    let h = IosSys.height(ctx.handle)
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    match dst {
+        .Some(r) => {
+            let _ = IosSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h, time, seed)
+        }
+        .None => {
+            let _ = IosSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32, time, seed)
+        }
+    }
+}
+
+pub fn IosContext.draw_shader_texture_impl(
+    mut ctx: IosContext,
+    id: jonlib.ShaderId,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+    seed: f32,
+) needs { IosSys } {
+    if ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    let w = IosSys.width(ctx.handle)
+    let h = IosSys.height(ctx.handle)
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    let _ = IosSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h, time, seed)
+}
+
+pub fn IosContext.draw_postfx_impl(
+    mut ctx: IosContext,
+    pass: jonlib.PostFxPass,
+    tex: jonlib.TextureId,
+    dst: jonlib.RectF,
+    time: f32,
+) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    let idx = pass.kind.code().to_u64()
+    if idx >= jonlib.POSTFX_KIND_COUNT { return }
+    let sid = ctx.postfx_cache[idx]
+    if sid.is_none() || !ctx.shaders.is_valid(sid) {
+        let src = jonlib.postfx_wgsl_source(pass.kind)
+        sid = try {
+            ctx.load_shader_wgsl("postfx_$idx", src)?
+        } catch {
+            jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        }
+        ctx.postfx_cache[idx] = sid
+    }
+    if sid.is_none() { return }
+    let _ = jonlib.bind_postfx_params(mut ctx.shaders, sid, pass)
+    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
+}
+
+priv fn push_camera_2d_to_mac(handle: u64, cam: jonlib.Camera2D) needs { IosSys } {
+    let sc = if cam.rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(cam.rotation * jonlib.DEG_TO_RAD) }
+    IosSys.set_camera_2d(handle, cam.target.x, cam.target.y, cam.offset.x, cam.offset.y, cam.zoom, sc.0, sc.1)
+}
+
+pub fn IosContext.begin_mode_2d(ctx: IosContext, cam: jonlib.Camera2D) needs { IosSys } {
+    push_camera_2d_to_mac(ctx.handle, cam)
+}
+
+pub fn IosContext.end_mode_2d(ctx: IosContext) needs { IosSys } {
+    IosSys.clear_camera_2d(ctx.handle)
+}
+
+pub fn IosContext.begin_mode_3d(mut ctx: IosContext, cam: jonlib.Camera3D) needs { IosSys } {
+    ctx.flush()
+    ctx.batch3d.begin_camera(cam)
+}
+
+pub fn IosContext.end_mode_3d(mut ctx: IosContext) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.batch3d.end_camera()
+}
+
+pub fn IosContext.set_light_3d(mut ctx: IosContext, light: jonlib.DirLight) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_light(light)
+}
+
+pub fn IosContext.set_light_rig_3d(mut ctx: IosContext, rig: jonlib.LightRig) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_light_rig(rig)
+}
+
+pub fn IosContext.set_material_3d(mut ctx: IosContext, mat: jonlib.Material3D) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material(mat)
+}
+
+priv fn pack_metal_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, has_ibl: bool) -> IosEnvShadowUniforms {
+    let e = jonlib.EnvShadowUniforms.pack(shadow, sky, has_ibl)
+    IosEnvShadowUniforms {
+        light_vp_x: e.light_vp_x,
+        light_vp_y: e.light_vp_y,
+        light_vp_z: e.light_vp_z,
+        light_vp_w: e.light_vp_w,
+        shadow_params: e.shadow_params,
+        sky_zenith: e.sky_zenith,
+        sky_horizon: e.sky_horizon,
+        sky_ground: e.sky_ground,
+        sun_dir_ibl: e.sun_dir_ibl,
+    }
+}
+
+pub fn IosContext.begin_shadow_pass_3d(mut ctx: IosContext, config: jonlib.ShadowConfig) needs { IosSys } {
+    ctx.flush()
+    let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
+    ctx.shadow_cfg = jonlib.ShadowConfig {
+        light_vp: config.light_vp,
+        map_size: sz,
+        bias: config.bias,
+        strength: config.strength,
+        enabled: true,
+    }
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+    ctx.shadow_active = true
+    let _ = IosSys.shadow_begin(ctx.handle, sz, env)
+}
+
+pub fn IosContext.end_shadow_pass_3d(mut ctx: IosContext) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    let _ = IosSys.shadow_end(ctx.handle)
+}
+
+pub fn IosContext.clear_shadow_map_3d(mut ctx: IosContext) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    ctx.shadow_cfg.enabled = false
+    IosSys.shadow_clear(ctx.handle)
+}
+
+pub fn IosContext.set_ibl_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { IosSys } {
+    ctx.flush_3d()
+    ctx.skybox = sky
+    ctx.has_ibl = sky.ibl_strength > 0.0f32
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl)
+    IosSys.set_env_3d(ctx.handle, env)
+}
+
+pub fn IosContext.draw_skybox_3d(mut ctx: IosContext, sky: jonlib.Skybox3D) needs { IosSys } {
+    ctx.flush_3d()
+    let .Some(cam) = ctx.batch3d.camera else { return }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+    let aw = IosSys.width(ctx.handle)
+    let ah = IosSys.height(ctx.handle)
+    if aw == 0u32 || ah == 0u32 { return }
+    let .Some(inv_vp) = cam.view_projection(aw.to_f32() / ah.to_f32()).try_inverse() else { return }
+    let sky_u = IosSkyboxUniforms {
+        inv_vp_x: [inv_vp.x_axis.x, inv_vp.x_axis.y, inv_vp.x_axis.z, inv_vp.x_axis.w],
+        inv_vp_y: [inv_vp.y_axis.x, inv_vp.y_axis.y, inv_vp.y_axis.z, inv_vp.y_axis.w],
+        inv_vp_z: [inv_vp.z_axis.x, inv_vp.z_axis.y, inv_vp.z_axis.z, inv_vp.z_axis.w],
+        inv_vp_w: [inv_vp.w_axis.x, inv_vp.w_axis.y, inv_vp.w_axis.z, inv_vp.w_axis.w],
+        cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+    }
+    let env = pack_metal_env(ctx.shadow_cfg, sky, true)
+    let _ = IosSys.draw_skybox_3d(ctx.handle, sky_u, env)
+}
+
+pub fn IosContext.draw_mesh_instanced_3d(
+    mut ctx: IosContext,
+    mesh: jonlib.Mesh3D,
+    instances: [jonlib.Instance3D],
+    texture: jonlib.TextureId,
+) needs { IosSys } {
+    if ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush_3d()
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+    let aw = IosSys.width(ctx.handle)
+    let ah = IosSys.height(ctx.handle)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, aw, ah)
+    let cmds: [IosDrawCmd; 1] = [IosDrawCmd {
+        first_index: 0u32,
+        index_count: mesh.indices.len().to_u32(),
+        tex_slot: texture.id,
+        tex_gen: texture.gen,
+    }]
+    let _ = IosSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u)
+}
+
+pub fn IosContext.push_triangle_3d(
+    mut ctx: IosContext,
+    v0: jonlib.Vertex3D,
+    v1: jonlib.Vertex3D,
+    v2: jonlib.Vertex3D,
+    texture: jonlib.TextureId,
+) {
+    ctx.batch3d.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn IosContext.push_quad_3d(
+    mut ctx: IosContext,
+    v0: jonlib.Vertex3D,
+    v1: jonlib.Vertex3D,
+    v2: jonlib.Vertex3D,
+    v3: jonlib.Vertex3D,
+    texture: jonlib.TextureId,
+) {
+    ctx.batch3d.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn IosContext.push_mesh_3d(
+    mut ctx: IosContext,
+    mesh: jonlib.Mesh3D,
+    transform: math.Mat4,
+    texture: jonlib.TextureId,
+    tint: jonlib.Rgba,
+) {
+    ctx.batch3d.push_mesh(mesh, transform, texture, tint)
+}
+
+priv fn light_kind_code(k: jonlib.LightKind) -> f32 {
+    match k {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+}
+
+priv fn pack_light_pos_kind(lt: jonlib.Light3D) -> [f32; 4] {
+    [lt.position.x, lt.position.y, lt.position.z, light_kind_code(lt.kind)]
+}
+
+priv fn pack_light_dir_range(lt: jonlib.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn pack_light_color_int(lt: jonlib.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
+}
+
+priv fn pack_light_cone(lt: jonlib.Light3D) -> [f32; 4] {
+    [lt.inner_cos, lt.outer_cos, 0.0f32, 0.0f32]
+}
+
+priv fn uniforms_from_camera(
+    cam: jonlib.Camera3D,
+    rig: jonlib.LightRig,
+    mat: jonlib.Material3D,
+    w: u32,
+    h: u32,
+) -> IosUniforms3D {
+    let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    IosUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            0.0f32,
+        ],
+        l0_pos_kind: pack_light_pos_kind(l0),
+        l0_dir_range: pack_light_dir_range(l0),
+        l0_color_int: pack_light_color_int(l0),
+        l0_cone: pack_light_cone(l0),
+        l1_pos_kind: pack_light_pos_kind(l1),
+        l1_dir_range: pack_light_dir_range(l1),
+        l1_color_int: pack_light_color_int(l1),
+        l1_cone: pack_light_cone(l1),
+        l2_pos_kind: pack_light_pos_kind(l2),
+        l2_dir_range: pack_light_dir_range(l2),
+        l2_color_int: pack_light_color_int(l2),
+        l2_cone: pack_light_cone(l2),
+        l3_pos_kind: pack_light_pos_kind(l3),
+        l3_dir_range: pack_light_dir_range(l3),
+        l3_color_int: pack_light_color_int(l3),
+        l3_cone: pack_light_cone(l3),
+    }
+}
+
+pub fn IosContext.flush_3d(mut ctx: IosContext) needs { IosSys } {
+    if ctx.handle == 0u64 || ctx.batch3d.is_empty() { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch3d.commands.len() {
+        let cmd = ctx.batch3d.commands[i]
+        ctx.cmd_scratch.push(IosDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let aw = IosSys.width(ctx.handle)
+    let ah = IosSys.height(ctx.handle)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, aw, ah)
+    let _ = IosSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u)
+    ctx.batch3d.clear_geometry()
+}
+
+pub fn IosContext.push_triangle(
+    ctx: IosContext,
+    v0: jonlib.Vertex2D,
+    v1: jonlib.Vertex2D,
+    v2: jonlib.Vertex2D,
+    texture: jonlib.TextureId,
+) needs { IosSys } {
+    let _ = IosSys.push_triangle_2d(ctx.handle, v0, v1, v2, texture.id, texture.gen)
+}
+
+pub fn IosContext.push_quad(
+    ctx: IosContext,
+    v0: jonlib.Vertex2D,
+    v1: jonlib.Vertex2D,
+    v2: jonlib.Vertex2D,
+    v3: jonlib.Vertex2D,
+    texture: jonlib.TextureId,
+) needs { IosSys } {
+    let _ = IosSys.push_quad_2d(ctx.handle, v0, v1, v2, v3, texture.id, texture.gen)
+}
+
+pub fn IosContext.push_mesh(
+    ctx: IosContext,
+    vertices: [jonlib.Vertex2D],
+    indices: [u32],
+    texture: jonlib.TextureId,
+) needs { IosSys } {
+    let _ = IosSys.push_mesh_2d(ctx.handle, vertices, indices, texture.id, texture.gen)
+}
+
+pub fn IosContext.flush(mut ctx: IosContext) needs { IosSys } {
+    ctx.flush_3d()
+    if ctx.handle == 0u64 { return }
+    let _ = IosSys.flush_2d(ctx.handle)
+}
+
+pub fn IosContext.begin_drawing(mut ctx: IosContext) needs { IosSys } {
+    drain_events(mut ctx)
+    let now = IosSys.now_ns()
+    let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+    ctx.last_ns = now
+    let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+    ctx.clock.step(dt)
+    ctx.batch3d.clear()
+    if ctx.handle != 0u64 {
+        IosSys.clear_2d(ctx.handle)
+        let c = ctx.clear_color
+        let _ = IosSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_open = true
+    }
+}
+
+pub fn IosContext.end_drawing(mut ctx: IosContext) needs { IosSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 {
+        let _ = IosSys.end_frame(ctx.handle)
+        ctx.frame_open = false
+    }
+}
+
+pub fn IosContext.load_texture_from_image(mut ctx: IosContext, img: image.Image) -> jonlib.TextureId needs { IosSys } {
+    if ctx.handle == 0u64 || img.w == 0u32 || img.h == 0u32 {
+        return jonlib.TextureId.NONE
+    }
+    let packed = IosSys.tex_create(ctx.handle, img.w, img.h, img.pixels)
+    if packed == 0u64 {
+        return jonlib.TextureId.NONE
+    }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    jonlib.TextureId { id: slot, gen, width: img.w, height: img.h }
+}
+
+pub fn IosContext.unload_texture(mut ctx: IosContext, id: jonlib.TextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    // Flush queued textured draws before releasing the MTLTexture slot.
+    ctx.flush()
+    IosSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn IosContext.is_texture_valid(ctx: IosContext, id: jonlib.TextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    IosSys.tex_valid(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn IosContext.snapshot_image(mut ctx: IosContext) -> image.Image needs { IosSys } {
+    ctx.flush()
+    if ctx.handle != 0u64 && !ctx.offscreen {
+        let s = IosSys.scale(ctx.handle)
+        let pw = (ctx.width.to_f32() * s + 0.5f32).to_u32_sat()
+        let ph = (ctx.height.to_f32() * s + 0.5f32).to_u32_sat()
+        let pixels: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4u64, 0u8)
+        let _ = IosSys.window_readback(ctx.handle, mut pixels)
+        return image.Image { w: pw, h: ph, pixels }
+    }
+    let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    if ctx.handle != 0u64 && ctx.offscreen {
+        if ctx.frame_open {
+            let _ = IosSys.end_frame(ctx.handle)
+            ctx.frame_open = false
+        }
+        let _ = IosSys.offscreen_readback(ctx.handle, mut pixels)
+    }
+    image.Image { w: ctx.width, h: ctx.height, pixels }
+}
+
+@overflow(wrap)
+priv fn fnv1a_bytes(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+pub fn IosContext.checksum(mut ctx: IosContext) -> u64 needs { IosSys } {
+    let img = ctx.snapshot_image()
+    fnv1a_bytes(img.pixels)
+}
+
+/// Control service paired with `jonlib_ios.Offscreen` for deterministic GPU readback tests.
+pub service jonlib_ios.OffscreenControl {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn present_offscreen()
+}
+
+priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<IosContext>> needs { IosSys } {
+    Shared.new_mutex(IosContext.new_offscreen(width, height))
+}
+
+priv fn new_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<IosContext>> needs { IosSys } {
+    Shared.new_mutex(IosContext.new_window(title, width, height))
+}
+
+priv fn release_mac_state(move s: Shared<Mutex<IosContext>>) needs { IosSys } {
+    Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
+}
+
+priv fn mac_state_handle(s: view Shared<Mutex<IosContext>>) -> u64 {
+    Shared.with_mutex(s) { ctx => ctx.handle }
+}
+
+/// Headless Metal render-to-texture provider implementing `jonlib.Draw` and `jonlib.Draw3D`.
+pub layer jonlib_ios.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_ios.OffscreenControl needs { IosSys } {
+    let state: Shared<Mutex<IosContext>> = new_offscreen_state(width, height)
+    let handle: u64 = mac_state_handle(state)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.width(ctx.handle) } else { ctx.width }
+        }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.height(ctx.handle) } else { ctx.height }
+        }
+    }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        push_camera_2d_to_mac(handle, camera)
+    }
+    fn end_mode_2d() {
+        IosSys.clear_camera_2d(handle)
+    }
+    fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        let _ = IosSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
+    }
+    fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
+        let _ = IosSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
+    }
+    fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
+        let _ = IosSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_3d(camera) }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_3d() }
+    }
+    fn set_light_3d(light: jonlib.DirLight) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, v3: jonlib.Vertex3D, texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad_3d(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh_3d(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: jonlib.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        Shared.with_mutex(state) { mut ctx => ctx.checksum() }
+    }
+    fn present_offscreen() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+}
+
+pub fn jonlib_ios.Offscreen.snapshot_image() -> image.Image needs { jonlib_ios.OffscreenControl } {
+    jonlib_ios.OffscreenControl.snapshot_image()
+}
+
+pub fn jonlib_ios.Offscreen.checksum() -> u64 needs { jonlib_ios.OffscreenControl } {
+    jonlib_ios.OffscreenControl.checksum()
+}
+
+pub fn jonlib_ios.Offscreen.present() needs { jonlib_ios.OffscreenControl } {
+    jonlib_ios.OffscreenControl.present_offscreen()
+}
+
+/// Frame lifecycle service paired with `jonlib_ios.Window`.
 pub service jonlib_ios.AppControl {
     fn begin_drawing()
     fn end_drawing()
     fn backing_scale() -> f32
+    fn hide_cursor()
+    fn show_cursor()
+    fn disable_cursor()
+    fn enable_cursor()
+    fn toggle_fullscreen()
+    fn set_window_title(title: str)
+    fn set_window_size(w: u32, h: u32)
+    fn take_screenshot_image() -> image.Image
 }
 
-priv fn new_ios_state(width: u32, height: u32) -> Shared<Mutex<IosContext>> needs { IosSys } {
-    Shared.new_mutex(IosContext.new(width, height))
-}
-
-priv fn release_ios_state(move s: Shared<Mutex<IosContext>>) needs { IosSys } {
-    Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
-}
-
-pub layer jonlib_ios.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_ios.AppControl needs { IosSys } {
-    let state: Shared<Mutex<IosContext>> = new_ios_state(width, height)
-    defer release_ios_state(move state)
-
-    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
-    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
-    fn clear(c: jonlib.Rgba) {
-        Shared.with_mutex(state) { mut ctx =>
-            ctx.batch.clear()
-            ctx.batch3d.clear()
-            ctx.clear_color = c
+/// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, and `Time`.
+pub layer jonlib_ios.App(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_ios.AppControl needs { IosSys } {
+    let state: Shared<Mutex<IosContext>> = new_window_state(title, width, height)
+    let handle: u64 = mac_state_handle(state)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.width(ctx.handle) } else { ctx.width }
         }
     }
-    fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) } }
-    fn end_mode_2d() { Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() } }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.height(ctx.handle) } else { ctx.height }
+        }
+    }
+    fn clear(c: jonlib.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: jonlib.Camera2D) {
+        push_camera_2d_to_mac(handle, camera)
+    }
+    fn end_mode_2d() {
+        IosSys.clear_camera_2d(handle)
+    }
     fn push_triangle(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch.push_triangle(v0, v1, v2, texture) }
+        let _ = IosSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
     }
     fn push_quad(v0: jonlib.Vertex2D, v1: jonlib.Vertex2D, v2: jonlib.Vertex2D, v3: jonlib.Vertex2D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch.push_quad(v0, v1, v2, v3, texture) }
+        let _ = IosSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
     }
     fn push_mesh(vertices: [jonlib.Vertex2D], indices: [u32], texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch.push_mesh(vertices, indices, texture) }
+        let _ = IosSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
     }
     fn flush() {
-        Shared.with_mutex(state) { mut ctx =>
-            if ctx.handle == 0u64 || ctx.batch.is_empty() { return }
-            ctx.v2_scratch.clear()
-            for i in 0..ctx.batch.vertices.len() {
-                let v = ctx.batch.vertices[i]
-                ctx.v2_scratch.push(IosVertex2D { px: v.pos.x, py: v.pos.y, u: v.uv.x, v: v.uv.y, rgba: pack_rgba_u32(v.color) })
-            }
-            ctx.cmd_scratch.clear()
-            for i in 0..ctx.batch.commands.len() {
-                let cmd = ctx.batch.commands[i]
-                ctx.cmd_scratch.push(IosDrawCmd { first_index: cmd.first_index, index_count: cmd.index_count, tex_slot: cmd.texture.id, tex_gen: cmd.texture.gen })
-            }
-            let _ = IosSys.submit_batch(ctx.handle, ctx.v2_scratch, ctx.batch.indices, ctx.cmd_scratch)
-            ctx.batch.clear_geometry()
-        }
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
     }
-    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId { Shared.with_mutex(state) { mut ctx => ctx.textures.insert(img.clone()) } }
-    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.update(id, img) } }
-    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.update_rec(id, rec, pixels) } }
-    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) { Shared.with_mutex(state) { mut ctx => ctx.textures.set_filter(id, filter) } }
-    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) { Shared.with_mutex(state) { mut ctx => ctx.textures.set_wrap(id, wrap) } }
-    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.gen_mipmaps(id) } }
-    fn unload_texture(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.textures.remove(id) } }
-    fn is_texture_valid(id: jonlib.TextureId) -> bool { Shared.with_mutex(state) { ctx => ctx.textures.is_valid(id) } }
-    fn begin_blend_mode(_mode: jonlib.BlendMode) {}
-    fn end_blend_mode() {}
-    fn begin_scissor_mode(_x: i32, _y: i32, _w: i32, _h: i32) {}
-    fn end_scissor_mode() {}
-    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
-        Shared.with_mutex(state) { mut ctx =>
-            let tex = ctx.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            ctx.render_targets.insert(rt_w, rt_h, tex)
-        }
+    fn begin_mode_3d(camera: jonlib.Camera3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_3d(camera) }
     }
-    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, _samples: u32) -> jonlib.RenderTextureId {
-        Shared.with_mutex(state) { mut ctx =>
-            let tex = ctx.textures.insert(jonlib.gen_image_color(rt_w, rt_h, jonlib.BLANK))
-            ctx.render_targets.insert(rt_w, rt_h, tex)
-        }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_3d() }
     }
-    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.render_targets.remove(rt).is_some() } }
-    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool { Shared.with_mutex(state) { ctx => ctx.render_targets.is_valid(rt) } }
-    fn begin_texture_mode(_rt: jonlib.RenderTextureId) {}
-    fn end_texture_mode() {}
-    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } { Shared.with_mutex(state) { mut ctx => ctx.shaders.load_wgsl(id, source)? } }
-    fn unload_shader(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.remove(id) } }
-    fn is_shader_valid(id: jonlib.ShaderId) -> bool { Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) } }
-    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) } }
-    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) } }
-    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) } }
-    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) } }
-    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool { Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) } }
-    fn draw_shader(_id: jonlib.ShaderId, _time: f32, _seed: f32) {}
-    fn draw_shader_quad(_id: jonlib.ShaderId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
-    fn draw_shader_texture(_id: jonlib.ShaderId, _tex: jonlib.TextureId, _dst: jonlib.RectF, _time: f32, _seed: f32) {}
-    fn draw_postfx(_pass: jonlib.PostFxPass, _tex: jonlib.TextureId, _dst: jonlib.RectF, _time: f32) {}
-
-    fn begin_mode_3d(camera: jonlib.Camera3D) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.begin_camera(camera) } }
-    fn end_mode_3d() { Shared.with_mutex(state) { mut ctx => ctx.batch3d.end_camera() } }
-    fn set_light_3d(light: jonlib.DirLight) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light(light) } }
-    fn set_light_rig_3d(rig: jonlib.LightRig) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_light_rig(rig) } }
-    fn set_material_3d(mat: jonlib.Material3D) { Shared.with_mutex(state) { mut ctx => ctx.batch3d.set_material(mat) } }
+    fn set_light_3d(light: jonlib.DirLight) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: jonlib.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: jonlib.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn begin_shadow_pass_3d(config: jonlib.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: jonlib.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: jonlib.Mesh3D, instances: [jonlib.Instance3D], texture: jonlib.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
     fn push_triangle_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
     }
     fn push_quad_3d(v0: jonlib.Vertex3D, v1: jonlib.Vertex3D, v2: jonlib.Vertex3D, v3: jonlib.Vertex3D, texture: jonlib.TextureId) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_quad(v0, v1, v2, v3, texture) }
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad_3d(v0, v1, v2, v3, texture) }
     }
     fn push_mesh_3d(mesh: jonlib.Mesh3D, transform: math.Mat4, texture: jonlib.TextureId, tint: jonlib.Rgba) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh_3d(mesh, transform, texture, tint) }
     }
-    fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.batch3d.clear_geometry() } }
-    fn begin_shadow_pass_3d(_config: jonlib.ShadowConfig) {}
-    fn end_shadow_pass_3d() {}
-    fn clear_shadow_map_3d() {}
-    fn set_ibl_3d(_sky: jonlib.Skybox3D) {}
-    fn draw_skybox_3d(_sky: jonlib.Skybox3D) {}
-    fn draw_mesh_instanced_3d(_mesh: jonlib.Mesh3D, _instances: [jonlib.Instance3D], _texture: jonlib.TextureId) {}
-
-    fn is_key_down(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) } }
-    fn is_key_pressed(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) } }
-    fn is_key_pressed_repeat(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) } }
-    fn is_key_released(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) } }
-    fn is_key_up(k: jonlib.Key) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) } }
-    fn get_char_pressed() -> u32 { Shared.with_mutex(state) { mut ctx => ctx.input.pop_char() } }
-    fn is_cursor_hidden() -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_cursor_hidden() } }
-    fn is_mouse_button_down(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) } }
-    fn is_mouse_button_pressed(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) } }
-    fn is_mouse_button_released(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) } }
-    fn is_mouse_button_up(b: jonlib.MouseButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_up(b) } }
-    fn mouse_position() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_position() } }
-    fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() } }
-    fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() } }
-    fn window_should_close() -> bool { Shared.with_mutex(state) { ctx => ctx.input.window_should_close() } }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> jonlib.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn update_texture(id: jonlib.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: jonlib.TextureId, rec: jonlib.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: jonlib.TextureId, filter: jonlib.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: jonlib.TextureId, wrap: jonlib.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: jonlib.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: jonlib.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> jonlib.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: jonlib.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: jonlib.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: jonlib.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: jonlib.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: jonlib.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: jonlib.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: jonlib.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: jonlib.ShaderId, name: str, c: jonlib.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: jonlib.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: jonlib.ShaderId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: jonlib.ShaderId, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: jonlib.PostFxPass, tex: jonlib.TextureId, dst: jonlib.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn is_key_down(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) }
+    }
+    fn is_key_pressed(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) }
+    }
+    fn is_key_pressed_repeat(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) }
+    }
+    fn is_key_released(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) }
+    }
+    fn is_key_up(k: jonlib.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) }
+    }
+    fn get_char_pressed() -> u32 {
+        Shared.with_mutex(state) { mut ctx => ctx.input.pop_char() }
+    }
+    fn is_cursor_hidden() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_cursor_hidden() }
+    }
+    fn is_mouse_button_down(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) }
+    }
+    fn is_mouse_button_pressed(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) }
+    }
+    fn is_mouse_button_released(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) }
+    }
+    fn is_mouse_button_up(b: jonlib.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_up(b) }
+    }
+    fn mouse_position() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_position() }
+    }
+    fn mouse_delta() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() }
+    }
+    fn mouse_wheel_move() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() }
+    }
+    fn window_should_close() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.window_should_close() }
+    }
     fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
     fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
     fn is_gamepad_button_down(pad: u32, btn: jonlib.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }
@@ -234,26 +1275,99 @@ pub layer jonlib_ios.App(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, j
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
-    fn frame_time() -> f32 { Shared.with_mutex(state) { ctx => ctx.clock.dt } }
-    fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
-    fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }
-    fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
+    fn frame_time() -> f32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.dt }
+    }
+    fn elapsed() -> f64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.elapsed }
+    }
+    fn frame_count() -> u64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.frame }
+    }
+    fn fps() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.fps() }
+    }
     fn begin_drawing() {
-        Shared.with_mutex(state) { mut ctx =>
-            drain_ios_events(mut ctx)
-            let now = IosSys.now_ns()
-            let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
-            ctx.last_ns = now
-            ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
-            let _ = IosSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a)
-        }
+        Shared.with_mutex(state) { mut ctx => ctx.begin_drawing() }
     }
     fn end_drawing() {
-        Shared.with_mutex(state) { mut ctx =>
-            let _ = IosSys.end_frame(ctx.handle)
-        }
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
     }
     fn backing_scale() -> f32 {
-        Shared.with_mutex(state) { ctx => if ctx.handle != 0u64 { IosSys.scale(ctx.handle) } else { 1.0f32 } }
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.scale(ctx.handle) } else { 1.0f32 }
+        }
+    }
+    fn hide_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { IosSys.set_cursor_hidden(ctx.handle, 1) }
+            ctx.input.set_cursor_hidden(true)
+        }
+    }
+    fn show_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { IosSys.set_cursor_hidden(ctx.handle, 0) }
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn disable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { IosSys.set_cursor_locked(ctx.handle, 1) }
+            ctx.input.set_cursor_locked(true)
+        }
+    }
+    fn enable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { IosSys.set_cursor_locked(ctx.handle, 0) }
+            ctx.input.set_cursor_locked(false)
+        }
+    }
+    fn toggle_fullscreen() {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { IosSys.toggle_fullscreen(ctx.handle) }
+        }
+    }
+    fn set_window_title(new_title: str) {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 {
+                provide { std.mem.Arena } {
+                    let cs = try { std.ffi.CStr.from_str(new_title)? } catch { std.Malformed { .. } => c"jonlib" }
+                    IosSys.set_title(ctx.handle, cs)
+                }
+            }
+        }
+    }
+    fn set_window_size(new_w: u32, new_h: u32) {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 && new_w > 0u32 && new_h > 0u32 {
+                IosSys.set_size(ctx.handle, new_w, new_h)
+                ctx.width = new_w
+                ctx.height = new_h
+            }
+        }
+    }
+    fn take_screenshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
 }
+
+pub fn begin_drawing() needs { jonlib_ios.AppControl } {
+    jonlib_ios.AppControl.begin_drawing()
+}
+
+pub fn end_drawing() needs { jonlib_ios.AppControl } {
+    jonlib_ios.AppControl.end_drawing()
+}
+
+pub fn backing_scale() -> f32 needs { jonlib_ios.AppControl } {
+    jonlib_ios.AppControl.backing_scale()
+}
+
+pub fn hide_cursor() needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.hide_cursor() }
+pub fn show_cursor() needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.show_cursor() }
+pub fn disable_cursor() needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.disable_cursor() }
+pub fn enable_cursor() needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { jonlib_ios.AppControl } { jonlib_ios.AppControl.take_screenshot_image() }

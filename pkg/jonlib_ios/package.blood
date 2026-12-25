@@ -16,6 +16,7 @@ Package {
             c_sources: ["ios/jonlib_ios.m"]
             include_dirs: ["ios"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Metal", "Foundation", "QuartzCore", "AudioToolbox", "GameController"]
         }
     }
 }

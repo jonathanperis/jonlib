@@ -1458,7 +1458,7 @@ test "property: QOA decoder handles arbitrary bytes without trapping" (seed: u64
         let c = SoundClip.from_qoa_bytes(buf)?
         c.frames() > 0u64
     } catch {
-        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
     }
     assert ok
 }
@@ -1878,7 +1878,7 @@ test "property: Ogg Vorbis decoder handles arbitrary bytes without trapping" (se
         let c = SoundClip.from_ogg_bytes(buf)?
         c.frames() > 0u64
     } catch {
-        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
     }
     assert ok
 }
@@ -1952,4 +1952,336 @@ test "property: GestureDetector never produces NaN or traps" (seed: u64, mut ran
         assert std.f32.is_finite(st.drag_delta.x) && std.f32.is_finite(st.drag_delta.y)
         assert std.f32.is_finite(st.pinch_scale) && std.f32.is_finite(st.pinch_angle)
     }
+}
+
+test "M13.1 pure-Blood CPU sample_tex WGSL evaluator matches Bloom/EdgeDetect and renders SDF_GLYPH_WGSL" {
+    let img = gen_image_checked(32u32, 32u32, 4u32, 4u32, Rgba.rgb(240u8, 40u8, 100u8), Rgba.rgb(20u8, 220u8, 80u8))
+    let dst = RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32)
+    let textures = TextureSlotMap.new()
+    let tid = textures.insert(img.clone())
+
+    // Verify Bloom and EdgeDetect WGSL executed via general CPU interpreter match apply_postfx_cpu within 1 LSB.
+    let bloom = PostFxPass.bloom(0.35f32, 0.9f32, 2.0f32)
+    let edge = PostFxPass.edge_detect(1.6f32, SKYBLUE)
+    let sm = ShaderSlotMap.new()
+    let bloom_sh = sm.load_wgsl("m13_bloom", postfx_wgsl_source(.Bloom))?
+    let edge_sh = sm.load_wgsl("m13_edge", postfx_wgsl_source(.EdgeDetect))?
+    assert bind_postfx_params(mut sm, bloom_sh, bloom)
+    assert bind_postfx_params(mut sm, edge_sh, edge)
+
+    let fb_b_ref = Framebuffer.new(32u32, 32u32)
+    let fb_b_wgsl = Framebuffer.new(32u32, 32u32)
+    apply_postfx_cpu(mut fb_b_ref, textures, tid, dst, bloom, 0.0f32)
+    sm.render_cpu_textured(bloom_sh, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_b_wgsl)?
+    assert image.diff(fb_b_ref.to_image(), fb_b_wgsl.to_image(), image.DiffOptions.within(1u8))?.passed()
+
+    let fb_e_ref = Framebuffer.new(32u32, 32u32)
+    let fb_e_wgsl = Framebuffer.new(32u32, 32u32)
+    apply_postfx_cpu(mut fb_e_ref, textures, tid, dst, edge, 0.0f32)
+    sm.render_cpu_textured(edge_sh, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_e_wgsl)?
+    assert image.diff(fb_e_ref.to_image(), fb_e_wgsl.to_image(), image.DiffOptions.within(1u8))?.passed()
+
+    // Custom channel-swap + UV offset shader executes accurately on Headless.Software.
+    let custom_wgsl = "struct Params {\n  shift: f32,\n  gain: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let c = sample_tex(clamp(uv + vec2f(params.shift, 0.0), vec2f(0.0), vec2f(1.0)));\n  return vec4f(clamp(vec3f(c.b, c.r, c.g) * params.gain + vec3f(k), vec3f(0.0), vec3f(1.0)), 1.0);\n}\n"
+    let sw_custom = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let t = load_texture_from_image(img)
+        let sh = load_shader_wgsl("m13_swap", custom_wgsl)?
+        assert set_shader_f32(sh, "shift", 0.125f32)
+        assert set_shader_f32(sh, "gain", 0.85f32)
+        clear_background(BLACK)
+        draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = unload_shader(sh)
+        let _ = unload_texture(t)
+        jonlib.Headless.snapshot_image()
+    }
+    let p_in = image_get_pixel(img, 4u32, 0u32)
+    let p_out = image_get_pixel(sw_custom, 0u32, 0u32)
+    assert (p_out.r.to_i32() - (p_in.b.to_f32() * 0.85f32).to_i32()).abs() <= 2
+    assert (p_out.g.to_i32() - (p_in.r.to_f32() * 0.85f32).to_i32()).abs() <= 2
+    assert (p_out.b.to_i32() - (p_in.g.to_f32() * 0.85f32).to_i32()).abs() <= 2
+
+    // SDF_GLYPH_WGSL now renders real crisp glyphs on Headless.Software via draw_text_sdf_gpu.
+    let ttf = build_synthetic_ttf()
+    let lit = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        let sdf = load_font_sdf(ttf, 16.0f32, 4.0f32)?
+        let sdf_sh = load_sdf_shader()?
+        clear_background(BLACK)
+        draw_text_sdf_gpu(sdf, sdf_sh, "A", math.Vec2.new(8.0f32, 8.0f32), 2.0f32, WHITE)
+        let _ = unload_shader(sdf_sh)
+        sdf.unload()
+        let count = 0u32
+        for y in 0..64u32 {
+            for x in 0..96u32 {
+                if jonlib.Headless.get_pixel(x, y).r > 128u8 { count += 1u32 }
+            }
+        }
+        count
+    }
+    assert lit > 100u32
+}
+
+priv const M13_SINE440_MP3_HEX: str = "fffb50640000018f0753d530200c00000d20a000010b80ad3739c5000000003483000000000058b95b48012c4b338ce0400401a131fbb6fdc1f3e08020086b07f5020081c9707c3f88010838eefe8f3fca79fe53dfd000198002184184000061b231887d491862fc02f431f9f8ddc510a800e941c7c4f2c086ca63f0e186c38e775d6d8068027c00a2081bbf0161020da0dbfe2080ac0521541b7ff112443e158847bffe2a910f87c423d1eff503425090340000011a07630000952952601c02e300200901e32a552f320e12d3090053fffb52640f09f1c306c9ef78000800000d20e0000106dc21140dfb6240000034800000043038021300d0163013010301700a4c636774e8fdb15ac31f9bfd090e620246667a6e924624e3da6ff9e966f963de6258148706ce67a8a6687866aea6322ab525f803803f9ee91aeeaf7e2ffde94abfecfa2aae0c4458c5094c9510d3264c0cb0800c5c44058c59f07d0c0b80204cf923001cd29c36934ce095ed2d0e7e57564bc9febfa2df4fafd17bbf5a441898899b1c1bbc698970ed1c15f5c1bfc0ee189a84f9c23219e231999f9993c18bfffb52642d8cf1c507c58b7fd09000000d2000000106b821140dfb6240000034800000040b2d7965704dbf67dddbf47f5e9ffd9fead76575200c405cc5490c891cd2670c0c20834c58b41bcc5640804c0af0210cc1730a08d31936f20cf865eb2eb3dfcbfd1e4089d663841ad5679b918868c59ba76329b908c698880411f1aa6c5d9a66869f498f22cb29c130c7a15f47ffb3fefffa7f7200008766240c38a3105cc9b035dd4c21c658d043398cfd4630c1e018cc938b5a6c94725e0685b6b26a559d3a321d69fd5dbffffefffb9240cbfffb52644c8bf17608c58b7fd09000000d20000001061c1f16ad7b4240000034800000048d374c0feff313a1b0387fd82384a1b4313f0953866233a4832f4132c7e312185d728ae09b7eef57ffefd7d69fdbd9fd3aaa65221080c20b30e58c833357d8c20067ccf8748ccf10654c1c4198c244302368939ea034ccd6d06ff4dafd9d442cf1aeffffd9d1fffa0257f60df96f0d12cf4c0c26c324d1d1aacd16c32cc2680f0f994d164c850c7d4b3f0e038dfdbd6af4f7f6fb0de393d3fbbffd5d3530f163102931b4c33aa73029422c3133fffb52647308f1b207c6cb5ec89000000d20000001068021140d7b624000003480000004915a312b42203024009331e20864ed40fcece00d5f4edac7f56bc8fff5fffffe9ffa84000a00010130c80be06018466158d6713cac6f51a463207c6140080c038c0a018c08021a4580187fffa9ffffffffffe800003fc3e170d86e2f170984a00f8fedebdca64df45c9dc611e8eaafc498242c031c2a0000f02bfcd0a05f07d01b2150f3e5a5c87b04984dc399f3537528d002a841027607b0377f75bb20c11405b41d41b61ce08aff74d4c82dfffb52649408f1b207c69b5ec89000000d2000000106841d1eccfb224000003480000004c683518619cdc728fdff7db7cc0790ed2690492271692bffdbff313c6c6499e3c168010a94c841132b058123258120d136aa29148138501528c046851d145e22b814e0af8a6e26f02bc6fe26f7fede354c414d45342e3055555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555fffb5264b508f19208c5837fc89000000d2000000106181d2db5d00020000034828000045555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555fffb5264da0003cc4d5c6e61a00400000d20c00000060837331c918008000034838000045555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555"
+
+test "M13.3 pure-Blood MP3 decoder decodes real libmp3lame 440Hz stereo fixture" {
+    let mp3 = decode_hex_fixture(M13_SINE440_MP3_HEX)
+    let clip = SoundClip.from_mp3_bytes(mp3)?
+    assert clip.sample_rate == 44100u32
+    assert clip.frames() > 2000u64
+    let sum_sq = 0.0f32
+    for i in 0..clip.frames() {
+        let s = clip.samples[i * 2u64]
+        sum_sq = sum_sq + s * s
+    }
+    let rms = std.f32.sqrt(sum_sq / clip.frames().to_f32())
+    assert rms > 0.05f32 && rms < 0.95f32
+    let p220 = goertzel_power(clip.samples, 44100.0f32, 220.0f32)
+    let p440 = goertzel_power(clip.samples, 44100.0f32, 440.0f32)
+    let p880 = goertzel_power(clip.samples, 44100.0f32, 880.0f32)
+    assert p440 > 10.0f32 * p220 && p440 > 10.0f32 * p880
+    provide { jonlib.Headless.Audio(44100u32) } {
+        let mid = load_music_mp3(mp3)?
+        assert is_music_valid(mid)
+        play_music(mid)
+        let out: [f32; 512] = [0.0f32; 512]
+        assert jonlib.Headless.audio_render_frames(mut out) == 256u64
+        assert unload_music(mid)
+    }
+}
+
+test "property: MP3 decoder handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n { buf.push(random.pick(256u64).to_u8()) }
+    let ok = try {
+        let c = SoundClip.from_mp3_bytes(buf)?
+        c.frames() > 0u64
+    } catch {
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+    }
+    assert ok
+}
+
+
+@budget(max_heap_allocs: 0)
+priv fn run_spatial_mix_zero_alloc(mut m: Mixer, mut out: [f32]) {
+    let _ = m.render_interleaved(mut out)
+}
+
+test "M13.4 3D spatial audio panning, distance attenuation, Doppler pitch, occlusion LPF, and zero-alloc mix" {
+    let listener = AudioListener3D.default()
+    let right_sm = compute_spatial_params(listener, AudioSource3D.at(math.Vec3.new(10.0f32, 0.0f32, 0.0f32)))
+    let left_sm = compute_spatial_params(listener, AudioSource3D.at(math.Vec3.new(-10.0f32, 0.0f32, 0.0f32)))
+    let near_sm = compute_spatial_params(listener, AudioSource3D.at(math.Vec3.new(0.0f32, 0.0f32, -2.0f32)))
+    let far_sm = compute_spatial_params(listener, AudioSource3D.at(math.Vec3.new(0.0f32, 0.0f32, -20.0f32)))
+    assert right_sm.pan > 0.9f32 && left_sm.pan < -0.9f32
+    assert far_sm.gain < near_sm.gain
+
+    let approach = compute_spatial_params(listener, AudioSource3D { position: math.Vec3.new(0.0f32, 0.0f32, -10.0f32), velocity: math.Vec3.new(0.0f32, 0.0f32, 40.0f32) })
+    let recede = compute_spatial_params(listener, AudioSource3D { position: math.Vec3.new(0.0f32, 0.0f32, -10.0f32), velocity: math.Vec3.new(0.0f32, 0.0f32, -40.0f32) })
+    assert approach.pitch_scale > 1.05f32 && recede.pitch_scale < 0.95f32
+
+    let clip = SoundClip.sine(48000u32, 440.0f32, 0.1f32, 0.5f32)
+    let m = Mixer.new(48000u32)
+    let sid = m.load_sound(move clip)
+    let vi = m.play_3d(sid, AudioSource3D.at(math.Vec3.new(6.0f32, 0.0f32, 0.0f32)), 1.0f32, true)
+    assert vi >= 0
+    let buf: [f32; 512] = [0.0f32; 512]
+    run_spatial_mix_zero_alloc(mut m, mut buf)
+    let e_l = 0.0f32
+    let e_r = 0.0f32
+    for i in 0..256u64 {
+        e_l = e_l + buf[i * 2u64] * buf[i * 2u64]
+        e_r = e_r + buf[i * 2u64 + 1u64] * buf[i * 2u64 + 1u64]
+    }
+    assert e_r > e_l * 4.0f32
+}
+
+test "property: compute_spatial_params produces finite bounded mix for arbitrary vectors" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let listener = AudioListener3D {
+        position: math.Vec3.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32()),
+        forward: math.Vec3.new(random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32(), random.int_span(-10i64, 10i64).to_f32()),
+        up: math.Vec3.new(0.0f32, random.int_span(-1i64, 1i64).to_f32(), 0.0f32),
+        velocity: math.Vec3.new(random.int_span(-200i64, 200i64).to_f32(), 0.0f32, random.int_span(-200i64, 200i64).to_f32()),
+        speed_of_sound: random.int_span(0i64, 500i64).to_f32(),
+    }
+    let src = AudioSource3D {
+        position: math.Vec3.new(random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32(), random.int_span(-100i64, 100i64).to_f32()),
+        velocity: math.Vec3.new(random.int_span(-500i64, 500i64).to_f32(), 0.0f32, random.int_span(-500i64, 500i64).to_f32()),
+        occlusion: random.pick(100u64).to_f32() * 0.02f32,
+    }
+    let sm = compute_spatial_params(listener, src)
+    assert std.f32.is_finite(sm.gain) && sm.gain >= 0.0f32 && sm.gain <= 1.0f32
+    assert std.f32.is_finite(sm.pan) && sm.pan >= -1.0f32 && sm.pan <= 1.0f32
+    assert std.f32.is_finite(sm.pitch_scale) && sm.pitch_scale >= 0.25f32 && sm.pitch_scale <= 4.0f32
+    assert std.f32.is_finite(sm.lpf_alpha) && sm.lpf_alpha >= 0.05f32 && sm.lpf_alpha <= 1.0f32
+}
+
+priv fn build_synthetic_gsub_gpos_sfnt() -> Vec<u8> {
+    // GSUB table: header(10) + LookupList(2+2) + Lookup(6+2) + Subtable(6+2) + Cov(6) + LigSet(2+2) + Lig(6) = 46 bytes
+    let gsub: Vec<u8> = []
+    push_u16_be(mut gsub, 1u16)
+    push_u16_be(mut gsub, 0u16)
+    push_u16_be(mut gsub, 0u16)
+    push_u16_be(mut gsub, 0u16)
+    push_u16_be(mut gsub, 10u16) // lookupListOffset
+    push_u16_be(mut gsub, 1u16)  // lookupCount = 1
+    push_u16_be(mut gsub, 4u16)  // lookup[0] offset from LL
+    push_u16_be(mut gsub, 4u16)  // LookupType = 4 (LigatureSubst)
+    push_u16_be(mut gsub, 0u16)  // lookupFlag
+    push_u16_be(mut gsub, 1u16)  // subTableCount
+    push_u16_be(mut gsub, 8u16)  // subtable[0] offset from Lookup
+    push_u16_be(mut gsub, 1u16)  // substFormat = 1
+    push_u16_be(mut gsub, 8u16)  // coverageOffset from subtable
+    push_u16_be(mut gsub, 1u16)  // ligatureSetCount
+    push_u16_be(mut gsub, 14u16) // ligatureSet[0] offset from subtable
+    push_u16_be(mut gsub, 1u16)  // Cov fmt 1
+    push_u16_be(mut gsub, 1u16)  // glyphCount
+    push_u16_be(mut gsub, 10u16) // first glyph = 10 ('f')
+    push_u16_be(mut gsub, 1u16)  // ligatureCount
+    push_u16_be(mut gsub, 4u16)  // ligature[0] offset from ligSet
+    push_u16_be(mut gsub, 42u16) // ligatureGlyph = 42 ('fi')
+    push_u16_be(mut gsub, 2u16)  // componentCount = 2
+    push_u16_be(mut gsub, 11u16) // component[1] = 11 ('i')
+
+    // GPOS table: header(10) + LL(4) + Lookup(8) + Subtable(12) + Cov(6) + PairSet(2+6) = 48 bytes
+    let gpos: Vec<u8> = []
+    push_u16_be(mut gpos, 1u16)
+    push_u16_be(mut gpos, 0u16)
+    push_u16_be(mut gpos, 0u16)
+    push_u16_be(mut gpos, 0u16)
+    push_u16_be(mut gpos, 10u16) // lookupListOffset
+    push_u16_be(mut gpos, 1u16)  // lookupCount = 1
+    push_u16_be(mut gpos, 4u16)  // lookup[0] offset from LL
+    push_u16_be(mut gpos, 2u16)  // LookupType = 2 (PairPos)
+    push_u16_be(mut gpos, 0u16)  // lookupFlag
+    push_u16_be(mut gpos, 1u16)  // subTableCount
+    push_u16_be(mut gpos, 8u16)  // subtable[0] offset from Lookup
+    push_u16_be(mut gpos, 1u16)  // posFormat = 1
+    push_u16_be(mut gpos, 12u16) // coverageOffset from subtable
+    push_u16_be(mut gpos, 0x0004u16) // valueFormat1 = XAdvance
+    push_u16_be(mut gpos, 0u16)  // valueFormat2 = none
+    push_u16_be(mut gpos, 1u16)  // pairSetCount
+    push_u16_be(mut gpos, 18u16) // pairSet[0] offset from subtable
+    push_u16_be(mut gpos, 1u16)  // Cov fmt 1
+    push_u16_be(mut gpos, 1u16)  // glyphCount
+    push_u16_be(mut gpos, 1u16)  // left glyph = 1
+    push_u16_be(mut gpos, 1u16)  // pairValueCount
+    push_u16_be(mut gpos, 2u16)  // secondGlyph = 2
+    push_u16_be(mut gpos, 0xFFCEu16) // -50 XAdvance
+
+    let out: Vec<u8> = []
+    push_u32_be(mut out, 0x00010000u32)
+    push_u16_be(mut out, 2u16)
+    push_u16_be(mut out, 32u16)
+    push_u16_be(mut out, 1u16)
+    push_u16_be(mut out, 0u16)
+    let off_gpos = 12u64 + 32u64
+    let off_gsub = off_gpos + gpos.len()
+    push_u32_be(mut out, 0x47504F53u32)
+    push_u32_be(mut out, 0u32)
+    push_u32_be(mut out, off_gpos.to_u32())
+    push_u32_be(mut out, gpos.len().to_u32())
+    push_u32_be(mut out, 0x47535542u32)
+    push_u32_be(mut out, 0u32)
+    push_u32_be(mut out, off_gsub.to_u32())
+    push_u32_be(mut out, gsub.len().to_u32())
+    for b in gpos { out.push(b) }
+    for b in gsub { out.push(b) }
+    out
+}
+
+test "M13.5 OpenType GSUB/GPOS parsing, ligatures, bidi reordering, wrapping, and draw_text_boxed" {
+    let sfnt = build_synthetic_gsub_gpos_sfnt()
+    let rules = parse_gsub_ligatures(sfnt)?
+    assert rules.len() == 1u64
+    assert rules[0u64].ligature_glyph == 42u16
+    assert rules[0u64].components.len() == 2u64
+    let gids: [u16; 3] = [10u16, 11u16, 5u16]
+    let shaped = apply_ligature_rules(gids, rules)
+    assert shaped.len() == 2u64 && shaped[0u64] == 42u16 && shaped[1u64] == 5u16
+
+    let gpos_pairs = parse_gpos_kerning(sfnt, 1000u16, 20.0f32)?
+    assert gpos_pairs.len() == 1u64
+    assert gpos_pairs[0u64].left_glyph == 1u16 && gpos_pairs[0u64].right_glyph == 2u16
+    assert approx_eq(gpos_pairs[0u64].x_advance, -1.0f32, 0.01f32)
+
+    assert is_combining_mark(0x0301u32)
+    assert !is_combining_mark(0x0041u32)
+    assert bidi_is_rtl(0x05D0u32) && bidi_is_rtl(0x0627u32)
+    assert bidi_mirror_bracket(0x0028u32) == 0x0029u32
+
+    // Hebrew base (א, ב, ג) with combining mark on א preserves cluster attachment & mirrors '(' -> ')'.
+    let bidi_in: [u32; 5] = [0x05D0u32, 0x0301u32, 0x05D1u32, 0x0028u32, 0x05D2u32]
+    let bidi_out = reorder_bidi_line(bidi_in, .Auto)
+    assert bidi_out.len() == 5u64
+    assert bidi_out[0u64] == 0x05D2u32
+    assert bidi_out[1u64] == 0x0029u32
+    assert bidi_out[2u64] == 0x05D1u32
+    assert bidi_out[3u64] == 0x05D0u32
+    assert bidi_out[4u64] == 0x0301u32
+
+    let ttf = build_synthetic_ttf()
+    let cps: [u32; 4] = [32u32, 65u32, 79u32, 66u32]
+    let atlas = build_font_atlas(ttf, 20.0f32, cps)?
+    let opts_l = TextLayoutOptions { max_width: 36.0f32, align: .Left, direction: .Ltr, line_height_scale: 1.0f32, letter_spacing: 0.0f32 }
+    let opts_c = TextLayoutOptions { max_width: 36.0f32, align: .Center, direction: .Ltr, line_height_scale: 1.0f32, letter_spacing: 0.0f32 }
+    let opts_r = TextLayoutOptions { max_width: 36.0f32, align: .Right, direction: .Ltr, line_height_scale: 1.0f32, letter_spacing: 0.0f32 }
+    let lay_l = layout_text_boxed(atlas, "AOB AOB", opts_l)
+    let lay_c = layout_text_boxed(atlas, "AOB AOB", opts_c)
+    let lay_r = layout_text_boxed(atlas, "AOB AOB", opts_r)
+    assert lay_l.line_count >= 2u32
+    assert lay_c.glyphs[0u64].x > lay_l.glyphs[0u64].x
+    assert lay_r.glyphs[0u64].x > lay_c.glyphs[0u64].x
+    let measured = measure_text_wrapped(atlas, "AOB AOB", opts_l)
+    assert measured.y > atlas.line_height * 1.5f32
+
+    let img = provide { jonlib.Headless.Software(64u32, 64u32) } {
+        clear_background(SLATE)
+        let f = load_font_from_ttf(ttf, 20.0f32)?
+        draw_text_boxed(f, "AOB AOB", RectF { x: 4.0f32, y: 4.0f32, w: 48.0f32, h: 56.0f32 }, opts_c, GOLD)
+        let _ = f.unload()
+        jonlib.Headless.snapshot_image()
+    }
+    let lit: u64 = 0u64
+    let py: u32 = 0u32
+    while py < 64u32 {
+        let px: u32 = 0u32
+        while px < 64u32 {
+            let p = image_get_pixel(img, px, py)
+            if p.r > 180u8 && p.g > 140u8 { lit += 1u64 }
+            px += 1u32
+        }
+        py += 1u32
+    }
+    assert lit > 20u64
+}
+
+test "property: GSUB/GPOS parsers handle arbitrary malformed bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(128u64)
+    let junk: Vec<u8> = []
+    for _i in 0..n { junk.push(random.pick(256u64).to_u8()) }
+    let r1 = try parse_gsub_ligatures(junk)
+    let r2 = try parse_gpos_kerning(junk, 1000u16, 16.0f32)
+    assert (r1 is .Ok(_)) || (r1 is .Err(_))
+    assert (r2 is .Ok(_)) || (r2 is .Err(_))
+}
+
+test "property: reorder_bidi_line preserves codepoint count for mixed scripts" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(32u64)
+    let cps: Vec<u32> = []
+    for _i in 0..n {
+        let k = random.pick(5u64)
+        let cp: u32 = if k == 0u64 { 0x0041u32 + random.pick(26u64).to_u32() }
+            else if k == 1u64 { 0x05D0u32 + random.pick(27u64).to_u32() }
+            else if k == 2u64 { 0x0301u32 }
+            else if k == 3u64 { 0x0028u32 }
+            else { 0x0020u32 }
+        cps.push(cp)
+    }
+    let out = reorder_bidi_line(cps, .Auto)
+    assert out.len() == cps.len()
 }

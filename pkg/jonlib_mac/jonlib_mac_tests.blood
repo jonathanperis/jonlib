@@ -764,3 +764,33 @@ test "M11.2 Metal vs Software parity for shadows, skybox IBL, instancing, mipmap
     let edge_px = jonlib.image_get_pixel(msaa_img, 15u32, 15u32)
     assert edge_px.r > 0u8 && edge_px.r < 255u8
 }
+
+@target(os: "macos")
+test "M13.1 Metal vs Software parity for custom sample_tex WGSL shader and SDF_GLYPH_WGSL" {
+    let img = jonlib.gen_image_checked(32u32, 32u32, 4u32, 4u32, jonlib.Rgba.rgb(240u8, 40u8, 100u8), jonlib.Rgba.rgb(20u8, 220u8, 80u8))
+    let custom_wgsl = "struct Params {\n  shift: f32,\n  gain: f32,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let c = sample_tex(clamp(uv + vec2f(params.shift, 0.0), vec2f(0.0), vec2f(1.0)));\n  return vec4f(clamp(vec3f(c.b, c.r, c.g) * params.gain + vec3f(k), vec3f(0.0), vec3f(1.0)), 1.0);\n}\n"
+    let dst = jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32)
+    let sw = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(img)
+        let sh = jonlib.load_shader_wgsl("m13_swap_sw", custom_wgsl)?
+        assert jonlib.set_shader_f32(sh, "shift", 0.125f32)
+        assert jonlib.set_shader_f32(sh, "gain", 0.85f32)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(img)
+        let sh = jonlib.load_shader_wgsl("m13_swap_mtl", custom_wgsl)?
+        assert jonlib.set_shader_f32(sh, "shift", 0.125f32)
+        assert jonlib.set_shader_f32(sh, "gain", 0.85f32)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert image.diff(sw, mtl, image.DiffOptions.within(2u8))?.passed()
+}
