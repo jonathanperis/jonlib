@@ -80,6 +80,10 @@ pub struct TerraWorld {
     pub hud_trail: jonlib.Trail2D
     pub decals: jonlib.DecalPool3D
     pub dust_emitter: jonlib.ParticleEmitter3D
+    pub physics: jonlib.PhysicsWorld3D
+    pub walker_body: jonlib.Body3DId
+    pub crate_ids: [jonlib.Body3DId; 6]
+    pub crate_is_box: [bool; 6]
     pub cam_mode: TerraCamMode
     pub shadows_enabled: bool
 }
@@ -354,6 +358,48 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     let hud_trail = jonlib.Trail2D.new(48u64, 1.6f32, 1.5f32)
     hud_trail.set_taper(0.20f32, true)
 
+    let physics = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let walker_body = physics.spawn(jonlib.Body3DDef {
+        kind: .Kinematic,
+        shape: .Sphere { radius: 1.15f32 },
+        pos: math.Vec3.new(w_pos.x, body_y, w_pos.y),
+        mass: 0.0f32,
+        restitution: 0.35f32,
+        friction: 0.45f32,
+        gravity_scale: 0.0f32,
+    })
+    let crate_xs: [f32; 6] = [4.0f32, -4.4f32, 3.6f32, -4.6f32, 5.4f32, -5.6f32]
+    let crate_zs: [f32; 6] = [-3.2f32, -3.6f32, 4.2f32, 3.8f32, 0.8f32, -0.6f32]
+    let crate_is_box: [bool; 6] = [true, true, true, false, false, false]
+    let crate_ids: [jonlib.Body3DId; 6] = [jonlib.Body3DId.NONE; 6]
+    for ci in 0..6u64 {
+        let cx = crate_xs[ci]
+        let cz = crate_zs[ci]
+        let cy = terrain.sample_height_clamped(cx, cz) + 1.35f32 + (ci % 3u64).to_f32() * 0.25f32
+        if crate_is_box[ci] {
+            let def = jonlib.Body3DDef {
+                kind: .Dynamic,
+                shape: .Box { half_extents: math.Vec3.new(0.36f32, 0.36f32, 0.36f32) },
+                pos: math.Vec3.new(cx, cy, cz),
+                rot: math.Quat.from_rotation_y(ci.to_f32() * 0.6f32),
+                mass: 2.0f32,
+                restitution: 0.25f32,
+                friction: 0.65f32,
+            }
+            crate_ids[ci] = physics.spawn(def)
+        } else {
+            let def = jonlib.Body3DDef {
+                kind: .Dynamic,
+                shape: .Sphere { radius: 0.38f32 },
+                pos: math.Vec3.new(cx, cy, cz),
+                mass: 3.2f32,
+                restitution: 0.35f32,
+                friction: 0.55f32,
+            }
+            crate_ids[ci] = physics.spawn(def)
+        }
+    }
+
     let world = TerraWorld {
         terrain,
         chunk_metas,
@@ -397,6 +443,10 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         hud_trail,
         decals: jonlib.DecalPool3D.without_scratch(64u64),
         dust_emitter: jonlib.ParticleEmitter3D.with_capacity(48u64, seed ^ 0xA5A5u64, make_dust_config()),
+        physics,
+        walker_body,
+        crate_ids,
+        crate_is_box,
         cam_mode: .Follow,
         shadows_enabled: true,
     }
@@ -658,6 +708,47 @@ pub fn TerraWorld.step_fixed(
         )
     }
 
+    // Sync kinematic walker collider, apply beacon pulse blast, and step 3D rigid-body physics on TerrainField.
+    w.physics.set_position(w.walker_body, root_world)
+    w.physics.set_velocity(w.walker_body, math.Vec3.new(w.walker_vel.x, 0.0f32, w.walker_vel.y))
+    if beacon_pulse {
+        for ci in 0..6u64 {
+            let cid = w.crate_ids[ci]
+            if w.physics.position(cid) is .Some(bp) {
+                let dvec = bp.sub(w.beacon_pos)
+                let dsq = dvec.length_sq()
+                if dsq > 1e-4f32 && dsq < 42.25f32 {
+                    let dist = std.f32.sqrt(dsq)
+                    let falloff = std.f32.clamp(1.0f32 - dist / 6.5f32, 0.0f32, 1.0f32)
+                    let dir = math.Vec3.new(dvec.x / dist, 0.65f32, dvec.z / dist).normalize_or_zero()
+                    w.physics.apply_impulse(cid, dir.scale(5.5f32 * falloff))
+                    w.physics.apply_torque_impulse(cid, math.Vec3.new(dir.z * 1.4f32 * falloff, 0.4f32 * falloff, -dir.x * 1.4f32 * falloff))
+                }
+            }
+        }
+    }
+    let _ = w.physics.step_on_terrain(w.terrain, dt, 6u32)
+    for ci in 0..6u64 {
+        let cid = w.crate_ids[ci]
+        if w.physics.position(cid) is .Some(bp) {
+            if w.physics.velocity(cid) is .Some(bv) {
+                let nx = bp.x
+                let nz = bp.z
+                let vx = bv.x
+                let vz = bv.z
+                let bounced = false
+                if nx < -10.2f32 { nx = -10.2f32; vx = std.f32.abs(vx) * 0.5f32; bounced = true }
+                if nx > 10.2f32 { nx = 10.2f32; vx = -std.f32.abs(vx) * 0.5f32; bounced = true }
+                if nz < -10.2f32 { nz = -10.2f32; vz = std.f32.abs(vz) * 0.5f32; bounced = true }
+                if nz > 10.2f32 { nz = 10.2f32; vz = -std.f32.abs(vz) * 0.5f32; bounced = true }
+                if bounced {
+                    w.physics.set_position(cid, math.Vec3.new(nx, bp.y, nz))
+                    w.physics.set_velocity(cid, math.Vec3.new(vx, bv.y, vz))
+                }
+            }
+        }
+    }
+
     // Trails, decals & dust particles (all pre-sized, zero heap alloc).
     let _ = w.beacon_trail.push(w.beacon_pos, 0.22f32, jonlib.GOLD)
     w.beacon_trail.update(dt)
@@ -860,6 +951,15 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
             h = hash_f32(h, d.lifetime)
             let rgba_u64 = d.color.r.to_u64() | (d.color.g.to_u64() << 8u64) | (d.color.b.to_u64() << 16u64) | (d.color.a.to_u64() << 24u64)
             h = hash_mix_u64(h, rgba_u64)
+        }
+    }
+    for ci in 0..6u64 {
+        let cid = w.crate_ids[ci]
+        if w.physics.position(cid) is .Some(bp) {
+            h = hash_vec3(h, bp)
+        }
+        if w.physics.rotation(cid) is .Some(br) {
+            h = hash_quat(h, br)
         }
     }
     h = hash_mix_u64(h, w.dust_emitter.active_count)

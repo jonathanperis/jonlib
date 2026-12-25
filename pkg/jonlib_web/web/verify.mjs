@@ -260,7 +260,7 @@ if (terraPath) {
     return { p, n };
   };
   const stBytes = te.terra_web_state_bytes() >>> 0;
-  assert.equal(stBytes, 480, `expected terra_web_state_bytes == 480, got ${stBytes}`);
+  assert.equal(stBytes, 800, `expected terra_web_state_bytes == 800, got ${stBytes}`);
   const st = tm(stBytes), inp = tm(32);
   te.terra_web_init(42, st.p);
   const tv3 = tm(16384 * 36), ti3 = tm(49152 * 4), td3 = tm(64 * 16), tu3 = tm(64 * 400);
@@ -282,8 +282,8 @@ if (terraPath) {
   const tsd3C = ehu[0], td3xC = ehu[1], tinstC = ehu[2], td2xC = ehu[3];
   assert.ok(tv3C > 1000 && ti3C > 3000, `unexpected terra v3/i3: ${tv3C}/${ti3C}`);
   assert.equal(ttexC, 2, `expected 2 uploaded textures (terrain_tex + dust_tex), got ${ttexC}`);
-  assert.ok(tsd3C >= 4 && td3xC >= 9 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
-  assert.ok(tinstC >= 12 && tinstC <= 64, `expected 12 <= inst_count <= 64, got ${tinstC}`);
+  assert.ok(tsd3C >= 6 && td3xC >= 11 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
+  assert.ok(tinstC >= 18 && tinstC <= 64, `expected 18 <= inst_count <= 64, got ${tinstC}`);
   const tsd3u = new Uint32Array(te.memory.buffer, tsd3.p, tsd3C * 8);
   const td3xu = new Uint32Array(te.memory.buffer, td3x.p, td3xC * 8);
   let shInst = 0, mnInst = 0;
@@ -295,7 +295,7 @@ if (terraPath) {
     const fi = td3xu[i * 8 + 4], ic = td3xu[i * 8 + 5];
     if (ic > 0) { assert.ok(fi + ic <= tinstC, `d3x inst OOB: ${fi}+${ic}>${tinstC}`); mnInst++; }
   }
-  assert.ok(shInst >= 2 && mnInst >= 2, `expected instanced shadow/main draws >= 2, got ${shInst}/${mnInst}`);
+  assert.ok(shInst >= 4 && mnInst >= 4, `expected instanced shadow/main draws >= 4, got ${shInst}/${mnInst}`);
   assert.equal(ehu[6], 1, "expected has_skybox == 1");
   assert.equal(ehu[7], 1, "expected has_shadow == 1");
   assert.equal(ehu[8], 512, `expected shadow_map_size == 512, got ${ehu[8]}`);

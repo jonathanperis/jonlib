@@ -12,14 +12,15 @@ priv fn blank_state() -> WebTerraState {
         foot_curr: [0.0f32; 12], foot_start: [0.0f32; 12], foot_goal: [0.0f32; 12],
         foot_swing_t: [0.0f32; 4], foot_swinging: [0u32; 4],
         boid_x: [0.0f32; 12], boid_z: [0.0f32; 12], boid_vx: [0.0f32; 12], boid_vz: [0.0f32; 12],
+        phys_pos: [0.0f32; 18], phys_rot: [0.0f32; 24], phys_vel: [0.0f32; 18], phys_ang: [0.0f32; 18], phys_pad: [0u32; 2],
     }
 }
 
 test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
-    assert std.mem.size_of<WebTerraState>() == 480u64
-    assert terra_web_state_bytes() == 480u32
+    assert std.mem.size_of<WebTerraState>() == 800u64
+    assert terra_web_state_bytes() == 800u32
     let decl = abi.Wgsl.wgsl_decl(Option<WebTerraState>.None)
-    assert decl.contains("// abi: size=480 align=4")
+    assert decl.contains("// abi: size=800 align=4")
 
     let st = blank_state()
     terra_web_init(42u32, mut st)
@@ -61,8 +62,8 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert terra_web_frame(mut st, inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.cam_mode == 1u32 && st.step_count == 37u32
     assert hdr.tex_count == 2u32 && ehdr.has_skybox == 1u32 && ehdr.has_shadow == 1u32 && ehdr.shadow_map_size == 512u32
-    assert ehdr.inst_count >= 12u32 && ehdr.inst_count <= 64u32
-    assert ehdr.shadow_d3_count >= 4u32 && ehdr.d3_ex_count >= 9u32
+    assert ehdr.inst_count >= 18u32 && ehdr.inst_count <= 64u32
+    assert ehdr.shadow_d3_count >= 6u32 && ehdr.d3_ex_count >= 11u32
     let sh_inst_hits = 0u32
     for si in 0..ehdr.shadow_d3_count.to_u64() {
         if sd3[si].instance_count > 0u32 {
@@ -77,7 +78,7 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
             mn_inst_hits = mn_inst_hits + 1u32
         }
     }
-    assert sh_inst_hits >= 2u32 && mn_inst_hits >= 2u32
+    assert sh_inst_hits >= 4u32 && mn_inst_hits >= 4u32
     assert hdr.v3_count > 1000u32 && hdr.i3_count > 3000u32
 
     // dt == 0.0 pauses simulation cleanly with stable walker & camera state (W04/W03).

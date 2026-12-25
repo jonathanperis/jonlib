@@ -2,7 +2,7 @@ namespace terra_bot_web
 
 priv const TAU_F32: f32 = 6.2831853f32
 
-/// Caller-allocated flat simulation + continuous audio state for freestanding zero-import Wasm32 (480 bytes).
+/// Caller-allocated flat simulation + continuous audio state for freestanding zero-import Wasm32 (800 bytes).
 @repr(C)
 @derive(abi.C, abi.Wgsl)
 pub struct WebTerraState {
@@ -37,6 +37,11 @@ pub struct WebTerraState {
     pub boid_z: [f32; 12]
     pub boid_vx: [f32; 12]
     pub boid_vz: [f32; 12]
+    pub phys_pos: [f32; 18]
+    pub phys_rot: [f32; 24]
+    pub phys_vel: [f32; 18]
+    pub phys_ang: [f32; 18]
+    pub phys_pad: [u32; 2]
 }
 
 priv fn clamp_finite(v: f32, lo: f32, hi: f32, def: f32) -> f32 {
@@ -94,6 +99,31 @@ priv fn pack_state(
         bvx[bi] = w.boids[bi].vel.x
         bvz[bi] = w.boids[bi].vel.y
     }
+    let pp: [f32; 18] = [0.0f32; 18]
+    let pr: [f32; 24] = [0.0f32; 24]
+    let pv: [f32; 18] = [0.0f32; 18]
+    let pa: [f32; 18] = [0.0f32; 18]
+    for pi in 0..6u64 {
+        let p3 = pi * 3u64
+        let p4 = pi * 4u64
+        if w.physics.body(w.crate_ids[pi]) is .Some(b) {
+            pp[p3] = b.pos.x
+            pp[p3 + 1u64] = b.pos.y
+            pp[p3 + 2u64] = b.pos.z
+            pr[p4] = b.rot.x
+            pr[p4 + 1u64] = b.rot.y
+            pr[p4 + 2u64] = b.rot.z
+            pr[p4 + 3u64] = b.rot.w
+            pv[p3] = b.vel.x
+            pv[p3 + 1u64] = b.vel.y
+            pv[p3 + 2u64] = b.vel.z
+            pa[p3] = b.ang_vel.x
+            pa[p3 + 1u64] = b.ang_vel.y
+            pa[p3 + 2u64] = b.ang_vel.z
+        } else {
+            pr[p4 + 3u64] = 1.0f32
+        }
+    }
     let cm: u32 = match w.cam_mode { .Follow => 0u32, .Orbital => 1u32, .Overview => 2u32 }
     WebTerraState {
         sim_time_lo,
@@ -127,6 +157,11 @@ priv fn pack_state(
         boid_z: bz,
         boid_vx: bvx,
         boid_vz: bvz,
+        phys_pos: pp,
+        phys_rot: pr,
+        phys_vel: pv,
+        phys_ang: pa,
+        phys_pad: [0u32; 2],
     }
 }
 
@@ -285,6 +320,31 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
             clamp_finite(s.boid_vx[bi], -10.0f32, 10.0f32, 0.0f32),
             clamp_finite(s.boid_vz[bi], -10.0f32, 10.0f32, 0.0f32),
         )
+    }
+    for pi in 0..6u64 {
+        let p3 = pi * 3u64
+        let p4 = pi * 4u64
+        let cid = w.crate_ids[pi]
+        let def_pos = w.physics.position(cid) ?? math.Vec3.new(0.0f32, 2.0f32, 0.0f32)
+        let px = clamp_finite(s.phys_pos[p3], -11.5f32, 11.5f32, def_pos.x)
+        let py = clamp_finite(s.phys_pos[p3 + 1u64], -6.0f32, 18.0f32, def_pos.y)
+        let pz = clamp_finite(s.phys_pos[p3 + 2u64], -11.5f32, 11.5f32, def_pos.z)
+        let pq = math.Quat.from_xyzw(
+            clamp_finite(s.phys_rot[p4], -1.0f32, 1.0f32, 0.0f32),
+            clamp_finite(s.phys_rot[p4 + 1u64], -1.0f32, 1.0f32, 0.0f32),
+            clamp_finite(s.phys_rot[p4 + 2u64], -1.0f32, 1.0f32, 0.0f32),
+            clamp_finite(s.phys_rot[p4 + 3u64], -1.0f32, 1.0f32, 1.0f32),
+        ).normalize_or_identity()
+        let vx = clamp_finite(s.phys_vel[p3], -40.0f32, 40.0f32, 0.0f32)
+        let vy = clamp_finite(s.phys_vel[p3 + 1u64], -40.0f32, 40.0f32, 0.0f32)
+        let vz = clamp_finite(s.phys_vel[p3 + 2u64], -40.0f32, 40.0f32, 0.0f32)
+        let ax = clamp_finite(s.phys_ang[p3], -60.0f32, 60.0f32, 0.0f32)
+        let ay = clamp_finite(s.phys_ang[p3 + 1u64], -60.0f32, 60.0f32, 0.0f32)
+        let az = clamp_finite(s.phys_ang[p3 + 2u64], -60.0f32, 60.0f32, 0.0f32)
+        w.physics.set_position(cid, math.Vec3.new(px, py, pz))
+        w.physics.set_rotation(cid, pq)
+        w.physics.set_velocity(cid, math.Vec3.new(vx, vy, vz))
+        w.physics.set_angular_velocity(cid, math.Vec3.new(ax, ay, az))
     }
     rebuild_trails(mut w)
     w

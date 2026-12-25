@@ -639,6 +639,63 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_dc1 = std.perf.now_ns()
 
+    // 25. M37 PhysicsWorld3D 256 mixed bodies + static floor (brute vs SAP broadphase parity + speedup).
+    let pw3_b = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
+    let pw3_s = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
+    let _ = pw3_b.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    let _ = pw3_s.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    for bi in 0..256u64 {
+        let gx = (bi % 8u64).to_f32() * 0.96f32 - 3.36f32
+        let gy = 0.55f32 + ((bi / 8u64) % 4u64).to_f32() * 0.95f32
+        let gz = (bi / 32u64).to_f32() * 0.96f32 - 3.36f32
+        let def = if (bi % 2u64) == 0u64 {
+            jonlib.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
+        } else {
+            jonlib.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
+        }
+        let d2 = if (bi % 2u64) == 0u64 {
+            jonlib.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
+        } else {
+            jonlib.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
+        }
+        let _ = pw3_b.spawn(def)
+        let _ = pw3_s.spawn(d2)
+    }
+    let _ = pw3_b.step_brute(1.0f32 / 60.0f32, 4u32)
+    let _ = pw3_s.step(1.0f32 / 60.0f32, 4u32)
+    let p3b_contacts: u64 = 0u64
+    let t_p3b0 = std.perf.now_ns()
+    for _it in 0..100u64 { p3b_contacts = p3b_contacts + pw3_b.step_brute(1.0f32 / 60.0f32, 4u32).contact_count.to_u64() }
+    let t_p3b1 = std.perf.now_ns()
+    let p3s_contacts: u64 = 0u64
+    let t_p3s0 = std.perf.now_ns()
+    for _it in 0..100u64 { p3s_contacts = p3s_contacts + pw3_s.step(1.0f32 / 60.0f32, 4u32).contact_count.to_u64() }
+    let t_p3s1 = std.perf.now_ns()
+
+    // 26. M37 PhysicsWorld3D 64 mixed bodies tumbling on 64x64 TerrainField.
+    let pw3_t = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 1024u64)
+    let p3t_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(64u64)
+    for bi in 0..64u64 {
+        let bx = (bi % 8u64).to_f32() * 1.4f32 - 4.9f32
+        let bz = (bi / 8u64).to_f32() * 1.4f32 - 4.9f32
+        let by = terrain.sample_height_clamped(bx, bz) + 0.9f32 + (bi % 3u64).to_f32() * 0.35f32
+        let def = if (bi % 2u64) == 0u64 {
+            jonlib.Body3DDef.box_dyn(math.Vec3.new(bx, by, bz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32)
+        } else {
+            jonlib.Body3DDef.sphere(math.Vec3.new(bx, by, bz), 0.36f32, 2.0f32)
+        }
+        p3t_ids.push(pw3_t.spawn(def))
+    }
+    let _ = pw3_t.step_on_terrain(terrain, 1.0f32 / 60.0f32, 6u32)
+    let p3t_contacts: u64 = 0u64
+    let t_p3t0 = std.perf.now_ns()
+    for _it in 0..100u64 { p3t_contacts = p3t_contacts + pw3_t.step_on_terrain(terrain, 1.0f32 / 60.0f32, 6u32).contact_count.to_u64() }
+    let t_p3t1 = std.perf.now_ns()
+    let p3t_sink: f64 = 0.0
+    for bi in 0..p3t_ids.len() {
+        if pw3_t.position(p3t_ids[bi]) is .Some(bp) { p3t_sink = p3t_sink + bp.y.to_f64() }
+    }
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -673,6 +730,10 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let tc_ms = (t_tc1 - t_tc0).to_f64() / 1000000.0
     let sc_ms = (t_sc1 - t_sc0).to_f64() / 1000000.0
     let dc_ms = (t_dc1 - t_dc0).to_f64() / 1000000.0
+    let p3b_ms = (t_p3b1 - t_p3b0).to_f64() / 1000000.0
+    let p3s_ms = (t_p3s1 - t_p3s0).to_f64() / 1000000.0
+    let p3_spd = if p3s_ms > 0.0 { p3b_ms / p3s_ms } else { 0.0 }
+    let p3t_ms = (t_p3t1 - t_p3t0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -698,6 +759,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  terrain_char_2000=${tc_ms}ms sink=${tc_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  prop_scatter_128x500=${sc_ms}ms placed=${sc_sum} sink=${sc_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  decal_build_64x1000=${dc_ms}ms verts=${dc_vsum} sink=${dc_sink.to_i32()}\n")?
+        std.sys.Stdio.write_out("  physics3d_256x100_brute=${p3b_ms}ms sap=${p3s_ms}ms speedup=${p3_spd}x contacts=${p3b_contacts}/${p3s_contacts}\n")?
+        std.sys.Stdio.write_out("  physics3d_terrain_64x100=${p3t_ms}ms contacts=${p3t_contacts} sink=${p3t_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,

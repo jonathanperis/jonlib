@@ -12,11 +12,15 @@ pub struct TerraAssets {
     pub spire_mesh: jonlib.Mesh3D
     pub rock_instances: Vec<jonlib.Instance3D>
     pub spire_instances: Vec<jonlib.Instance3D>
+    pub crate_buf: Vec<jonlib.Instance3D>
+    pub boulder_buf: Vec<jonlib.Instance3D>
     pub decal_v_scratch: Vec<jonlib.Vertex3D>
     pub decal_i_scratch: Vec<u32>
     pub terrain_mat: jonlib.Material3D
     pub rock_mat: jonlib.Material3D
     pub spire_mat: jonlib.Material3D
+    pub crate_mat: jonlib.Material3D
+    pub boulder_mat: jonlib.Material3D
     pub chassis_mat: jonlib.Material3D
     pub leg_mat: jonlib.Material3D
     pub arm_mat: jonlib.Material3D
@@ -156,6 +160,22 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         emissive: jonlib.BLANK,
         emissive_strength: 0.0f32,
     }
+    let crate_mat = jonlib.Material3D {
+        albedo: jonlib.WHITE,
+        metallic: 0.12f32,
+        roughness: 0.62f32,
+        specular: 0.35f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
+    }
+    let boulder_mat = jonlib.Material3D {
+        albedo: jonlib.WHITE,
+        metallic: 0.10f32,
+        roughness: 0.84f32,
+        specular: 0.28f32,
+        emissive: jonlib.BLANK,
+        emissive_strength: 0.0f32,
+    }
     let chassis_mat = jonlib.Material3D {
         albedo: jonlib.Rgba.rgb(218u8, 228u8, 242u8),
         metallic: 0.55f32,
@@ -225,11 +245,15 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         spire_mesh,
         rock_instances,
         spire_instances,
+        crate_buf: Vec.filled(3u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)),
+        boulder_buf: Vec.filled(3u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)),
         decal_v_scratch: Vec.filled(w.decals.capacity() * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE)),
         decal_i_scratch: Vec.filled(w.decals.capacity() * 24u64, 0u32),
         terrain_mat,
         rock_mat,
         spire_mat,
+        crate_mat,
+        boulder_mat,
         chassis_mat,
         leg_mat,
         arm_mat,
@@ -267,6 +291,34 @@ priv fn draw_terra_geometry(
     if a.spire_instances.len() > 0u64 {
         if !in_shadow_pass { jonlib.set_material_3d(a.spire_mat) }
         jonlib.draw_mesh_instanced_3d(a.spire_mesh, a.spire_instances, jonlib.TextureId.NONE)
+    }
+
+    // 1c. Dynamic rigid-body crates & tumbling boulders driven directly by PhysicsWorld3D.
+    let c_n = 0u64
+    let b_n = 0u64
+    for pi in 0..6u64 {
+        if w.physics.body(w.crate_ids[pi]) is .Some(b) {
+            let wt = b.world_transform()
+            if w.crate_is_box[pi] && c_n < a.crate_buf.len() {
+                let tf = wt.mul(math.Mat4.from_scale(math.Vec3.splat(0.72f32)))
+                let col = if pi == 0u64 { jonlib.Rgba.rgb(218u8, 136u8, 62u8) } else if pi == 1u64 { jonlib.Rgba.rgb(202u8, 152u8, 86u8) } else { jonlib.Rgba.rgb(186u8, 118u8, 54u8) }
+                a.crate_buf[c_n] = jonlib.Instance3D.from_transform(tf, col)
+                c_n = c_n + 1u64
+            } else if !w.crate_is_box[pi] && b_n < a.boulder_buf.len() {
+                let tf = wt.mul(math.Mat4.from_scale(math.Vec3.splat(0.9048f32)))
+                let col = jonlib.Rgba.rgb(112u8, 118u8, 128u8)
+                a.boulder_buf[b_n] = jonlib.Instance3D.from_transform(tf, col)
+                b_n = b_n + 1u64
+            }
+        }
+    }
+    if c_n > 0u64 {
+        if !in_shadow_pass { jonlib.set_material_3d(a.crate_mat) }
+        jonlib.draw_mesh_instanced_3d(a.cube_mesh, a.crate_buf[0..c_n], jonlib.TextureId.NONE)
+    }
+    if b_n > 0u64 {
+        if !in_shadow_pass { jonlib.set_material_3d(a.boulder_mat) }
+        jonlib.draw_mesh_instanced_3d(a.rock_mesh, a.boulder_buf[0..b_n], jonlib.TextureId.NONE)
     }
 
     // 2. Walker chassis & aimed turret driven directly by TransformGraph3D world matrices.

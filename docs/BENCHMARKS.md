@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M36A**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M37**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -52,21 +52,23 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (aged taper + O(1) strided sink) | **3.545 ms** | **`3.55 µs` / rebuild** (`256,000` verts, `sink=3,682`; `50/0` proved) |
 | `CharacterState3D.step_on_terrain` | 2,000 direct heightfield capsule steps (no BVH) | **3.270 ms** | **`1.63 µs` / step** (`sink=1,764`; `terrain_collide_capsule_cells` `43/0` proved) |
 | `gen_prop_scatter` | 128 slope/spacing-filtered props × 500 rebuilds | **25.108 ms** | **`50.2 µs` / rebuild** (`64,000` placed, `sink=1,131`; `8/0` proved) |
-| `decal_build_terrain_mesh_into` | 64 terrain-conforming 3×3 decals × 1,000 rebuilds | **45.020 ms** | **`45.0 µs` / rebuild** (`576,000` verts, `sink=2,702`; `76/0` proved) |
+| `decal_build_terrain_mesh_into` | 64 terrain-conforming 3×3 decals × 1,000 rebuilds | **45.072 ms** | **`45.1 µs` / rebuild** (`576,000` verts, `sink=2,702`; `76/0` proved) |
+| `PhysicsWorld3D.step` (SAP) | 256 mixed spheres/OBBs + floor × 100 steps | **46.578 ms** | **2.79× speedup** vs. brute `129.864 ms` (`0.466 ms`/step; **`contacts=43936/43936` bit-for-bit parity**; `35/0`+`37/0`+`39/0` proved) |
+| `PhysicsWorld3D.step_on_terrain` | 64 mixed spheres/OBBs tumbling on 64×64 heightfield × 100 | **8.596 ms** | **`86.0 µs` / step** (`contacts=8,675`, zero alloc, `sink=51`) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **199,412 B** *(M36A: `+0 B`)* | **0** | Strict backend (M36A): WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M36A: `+0 B`, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M36A): WebGPU `523`, WebGL2 `491`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **266,849 B** *(M36A: `st=480 B`, instanced rocks/spires + decals, `6365v3/24600i3/4sd3/10d3x/1d2x/2tex`, `audio_peak=0.170`, `max_jump=0.0073`, `stable30=ok`)* | **0** | Strict backend (M36A): WebGPU `534` (`toggleDiff=106483 reset=ok`), WebGL2 `571` (`toggleDiff=110939 reset=ok`) |
+| `jonlib_web-optz.wasm` | **199,412 B** *(M37: `+0 B`)* | **0** | Strict backend (M37): WebGPU `250`, WebGL2 `256`, Canvas2D `205`, M15 WebGPU `484`, M15 WebGL2 `505` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M37: `+0 B`, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M37): WebGPU `478`, WebGL2 `443`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **312,901 B** *(M37: `st=800 B`, 3D rigid-body crates/boulders + rocks/spires + decals, `6497v3/25032i3/6sd3/12d3x/1d2x/2tex`, `audio_peak=0.170`, `max_jump=0.0073`, `stable30=ok`)* | **0** | Strict backend (M37): WebGPU `579` (`toggleDiff=109385 reset=ok`), WebGL2 `644` (`toggleDiff=117257 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M35 (**`29/29` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M37 (**`32/32` heavy kernels at `100.0%` loop-proved with `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -101,6 +103,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.terrain_collide_capsule_cells` | **`100.0%` loop-proved** *(M36A)* | `43 proved, 0 checked` |
 | `jonlib.gen_prop_scatter` | **`100.0%` loop-proved** *(M36A)* | `8 proved, 0 checked` |
 | `jonlib.decal_build_terrain_mesh_into` | **`100.0%` loop-proved** *(M36A)* | `76 proved, 0 checked` |
+| `jonlib.physics3d_integrate` | **`100.0%` loop-proved** *(M37)* | `35 proved, 0 checked` |
+| `jonlib.physics3d_sap_pairs` | **`100.0%` loop-proved** *(M37)* | `37 proved, 0 checked` |
+| `jonlib.physics3d_solve_contacts` | **`100.0%` loop-proved** *(M37)* | `39 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 

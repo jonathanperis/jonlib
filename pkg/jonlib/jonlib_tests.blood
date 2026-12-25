@@ -5740,3 +5740,122 @@ test "property: DecalPool3D stays bounded, finite, and expires cleanly" (seed: u
     p.update(5.0f32)
     assert p.count() == 0u64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn physics3d_step_terrain_zero_alloc(mut w: PhysicsWorld3D, terrain: view TerrainField) -> u32 {
+    w.step_on_terrain(terrain, 1.0f32 / 60.0f32, 6u32).contact_count
+}
+
+test "M37 PhysicsWorld3D sphere/OBB collisions, angular torque, SAP-vs-brute parity, terrain tumbling, raycast/sphere_cast, and zero-alloc step" {
+    // 1. Exact SAP vs O(N^2) brute-force parity on mixed dynamic/static spheres & boxes.
+    let wb = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 512u64)
+    let ws = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 512u64)
+    let _ = wb.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 8.0f32)))
+    let _ = ws.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(8.0f32, 0.5f32, 8.0f32)))
+    let ids_b: Vec<Body3DId> = Vec.with_capacity(24u64)
+    let ids_s: Vec<Body3DId> = Vec.with_capacity(24u64)
+    for i in 0..24u64 {
+        let px = (i % 6u64).to_f32() * 0.78f32 - 1.95f32
+        let py = 0.6f32 + (i / 6u64).to_f32() * 0.92f32
+        let pz = ((i % 3u64).to_f32() - 1.0f32) * 0.35f32
+        let bdef = if (i % 2u64) == 0u64 {
+            Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32)
+        } else {
+            Body3DDef.sphere(math.Vec3.new(px, py, pz), 0.36f32, 2.0f32)
+        }
+        let sdef = if (i % 2u64) == 0u64 {
+            Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32)
+        } else {
+            Body3DDef.sphere(math.Vec3.new(px, py, pz), 0.36f32, 2.0f32)
+        }
+        ids_b.push(wb.spawn(bdef))
+        ids_s.push(ws.spawn(sdef))
+    }
+    for _t in 0..40u64 {
+        let sb = wb.step_brute(1.0f32 / 60.0f32, 6u32)
+        let ss = ws.step(1.0f32 / 60.0f32, 6u32)
+        assert sb.contact_count == ss.contact_count
+    }
+    for i in 0..24u64 {
+        let .Some(pb) = wb.position(ids_b[i]) else { assert false; return }
+        let .Some(ps) = ws.position(ids_s[i]) else { assert false; return }
+        assert std.f32.abs(pb.x - ps.x) < 1e-4f32 && std.f32.abs(pb.y - ps.y) < 1e-4f32 && std.f32.abs(pb.z - ps.z) < 1e-4f32
+    }
+
+    // 2. Terrain tumbling, off-center angular torque impulse, raycast, sphere_cast, AABB query, and zero-alloc step.
+    let flat = TerrainField.flat(17u32, 17u32, 1.0f32, math.Vec3.new(-8.0f32, 0.0f32, -8.0f32), 0.0f32)
+    let wt = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let crate_id = wt.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.new(0.4f32, 0.4f32, 0.4f32), 2.0f32))
+    let ball_id = wt.spawn(Body3DDef.sphere(math.Vec3.new(1.5f32, 1.2f32, 0.0f32), 0.4f32, 2.0f32))
+    wt.apply_impulse_at_point(crate_id, math.Vec3.new(0.0f32, 1.5f32, 0.0f32), math.Vec3.new(0.35f32, 1.0f32, 0.0f32))
+    let .Some(ang0) = wt.angular_velocity(crate_id) else { assert false; return }
+    assert ang0.length() > 0.2f32
+    for _t in 0..90u64 {
+        let _ = physics3d_step_terrain_zero_alloc(mut wt, flat)
+    }
+    let .Some(cp) = wt.position(crate_id) else { assert false; return }
+    let .Some(bp) = wt.position(ball_id) else { assert false; return }
+    assert cp.y > 0.15f32 && cp.y < 1.2f32
+    assert bp.y > 0.25f32 && bp.y < 0.65f32
+
+    let rh = wt.raycast(math.Vec3.new(0.0f32, 5.0f32, 0.0f32), math.Vec3.NEG_Y, 10.0f32, 0xFFFFFFFFu32)
+    assert rh.hit && rh.body == crate_id && rh.distance > 3.0f32 && rh.normal.is_finite()
+    let sh = wt.sphere_cast(math.Vec3.new(1.5f32, 5.0f32, 0.0f32), 0.25f32, math.Vec3.NEG_Y, 10.0f32, 0xFFFFFFFFu32)
+    assert sh.hit && sh.body == ball_id && sh.distance < 4.5f32
+    let qbuf: [Body3DId; 4] = [Body3DId.NONE; 4]
+    let qn = wt.query_aabb(math.Vec3.new(-1.0f32, -1.0f32, -1.0f32), math.Vec3.new(2.5f32, 2.0f32, 1.0f32), 0xFFFFFFFFu32, mut qbuf)
+    assert qn == 2u32
+
+    // 3. Despawn & stale-handle rejection.
+    assert wt.despawn(ball_id)
+    assert !wt.is_alive(ball_id)
+    assert !wt.despawn(ball_id)
+    assert wt.body_count() == 1u32
+}
+
+test "property: PhysicsWorld3D step, SAP broadphase parity, and raycast stay finite and deterministic" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let flat = TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), 0.0f32)
+    let wb = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let ws = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let count = 2u64 + random.pick(8u64)
+    let ib: Vec<Body3DId> = Vec.with_capacity(count)
+    let is_arr: Vec<Body3DId> = Vec.with_capacity(count)
+    for _i in 0..count {
+        let px = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
+        let py = 0.6f32 + random.pick(20u64).to_f32() * 0.15f32
+        let pz = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
+        let is_box = random.pick(2u64) == 0u64
+        let sz = 0.2f32 + random.pick(20u64).to_f32() * 0.02f32
+        let d1 = if is_box {
+            Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.splat(sz), 1.0f32)
+        } else {
+            Body3DDef.sphere(math.Vec3.new(px, py, pz), sz, 1.0f32)
+        }
+        let d2 = if is_box {
+            Body3DDef.box_dyn(math.Vec3.new(px, py, pz), math.Vec3.splat(sz), 1.0f32)
+        } else {
+            Body3DDef.sphere(math.Vec3.new(px, py, pz), sz, 1.0f32)
+        }
+        ib.push(wb.spawn(d1))
+        is_arr.push(ws.spawn(d2))
+    }
+    let steps = 1u64 + random.pick(8u64)
+    for _s in 0..steps {
+        let sb = wb.step_brute(1.0f32 / 60.0f32, 4u32)
+        let ss = ws.step(1.0f32 / 60.0f32, 4u32)
+        assert sb.contact_count == ss.contact_count
+    }
+    for i in 0..count {
+        let .Some(pb) = wb.position(ib[i]) else { assert false; return }
+        let .Some(ps) = ws.position(is_arr[i]) else { assert false; return }
+        assert pb.is_finite() && ps.is_finite()
+        assert std.f32.abs(pb.x - ps.x) < 1e-4f32 && std.f32.abs(pb.y - ps.y) < 1e-4f32 && std.f32.abs(pb.z - ps.z) < 1e-4f32
+    }
+    let _ = ws.step_on_terrain(flat, 1.0f32 / 60.0f32, 4u32)
+    let ro = math.Vec3.new((random.pick(21u64).to_f32() - 10.0f32) * 0.2f32, 5.0f32, (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32)
+    let h = ws.raycast(ro, math.Vec3.NEG_Y, 20.0f32, 0xFFFFFFFFu32)
+    if h.hit {
+        assert std.f32.is_finite(h.distance) && h.point.is_finite() && h.normal.is_finite()
+    }
+}
