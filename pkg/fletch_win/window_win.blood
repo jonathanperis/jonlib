@@ -167,6 +167,7 @@ priv fn pack_win_env(shadow: view fletch.ShadowConfig, sky: fletch.Skybox3D, has
 pub fn WinContext.begin_shadow_pass_3d(mut ctx: WinContext, config: fletch.ShadowConfig) needs { WinSys } {
     ctx.flush()
     if ctx.handle == 0u64 || ctx.frame_failed || !is_d3d_live(ctx) {
+        if ctx.d3d_active && !is_d3d_live(ctx) { ctx.frame_failed = true }
         ctx.shadow_active = false
         ctx.shadow_failed = ctx.d3d_active
         ctx.shadow_cfg.enabled = false
@@ -200,6 +201,16 @@ pub fn WinContext.end_shadow_pass_3d(mut ctx: WinContext) needs { WinSys } {
         return
     }
     ctx.flush_3d()
+    if ctx.frame_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.d3d_active {
+            WinSys.shadow_clear(ctx.handle)
+        }
+        return
+    }
     ctx.shadow_active = false
     if ctx.d3d_active && (!is_d3d_live(ctx) || WinSys.shadow_end(ctx.handle) == 0) {
         ctx.shadow_cfg.enabled = false
@@ -229,7 +240,11 @@ pub fn WinContext.set_ibl_3d(mut ctx: WinContext, sky: fletch.Skybox3D) needs { 
 
 pub fn WinContext.draw_skybox_3d(mut ctx: WinContext, sky: fletch.Skybox3D) needs { WinSys } {
     ctx.flush_3d()
-    if !is_d3d_live(ctx) || ctx.frame_failed || ctx.shadow_failed { return }
+    if ctx.frame_failed || ctx.shadow_failed { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
     let .Some(cam) = ctx.batch3d.camera else { return }
     let sz = ctx.active_size()
     if sz.0 == 0u32 || sz.1 == 0u32 { return }
@@ -253,7 +268,11 @@ pub fn WinContext.draw_mesh_instanced_3d(
     instances: [fletch.Instance3D],
     texture: fletch.TextureId,
 ) needs { WinSys } {
-    if !is_d3d_live(ctx) || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -355,6 +374,12 @@ pub fn WinContext.clear(mut ctx: WinContext, c: fletch.Rgba) needs { WinSys } {
     ctx.clear_color = c
     if ctx.handle == 0u64 { return }
     if ctx.frame_failed && (!ctx.offscreen || ctx.target_stack.len() > 0u64) { return }
+    if ctx.offscreen && ctx.target_stack.len() == 0u64 && (ctx.shadow_active || ctx.shadow_failed) {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.d3d_active { WinSys.shadow_clear(ctx.handle) }
+    }
     ctx.frame_failed = WinSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
 }
 
@@ -580,7 +605,12 @@ pub fn WinContext.is_render_texture_valid(ctx: WinContext, rt: fletch.RenderText
 }
 
 pub fn WinContext.begin_texture_mode(mut ctx: WinContext, rt: fletch.RenderTextureId) needs { WinSys } {
-    if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
+    if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
     ctx.flush()
     if ctx.frame_failed { return }
     if WinSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
@@ -669,7 +699,11 @@ pub fn WinContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { WinSys } {
-    if !is_d3d_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     if ctx.frame_failed { return }
@@ -697,7 +731,11 @@ pub fn WinContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { WinSys } {
-    if !is_d3d_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     if ctx.frame_failed { return }
@@ -715,7 +753,11 @@ pub fn WinContext.draw_postfx_impl(
     dst: fletch.RectF,
     time: f32,
 ) needs { WinSys } {
-    if !is_d3d_live(ctx) || ctx.frame_failed { return }
+    if ctx.frame_failed { return }
+    if !is_d3d_live(ctx) {
+        if ctx.d3d_active { ctx.frame_failed = true }
+        return
+    }
     let idx = pass.kind.code().to_u64()
     if idx >= fletch.POSTFX_KIND_COUNT { return }
     let sid = ctx.postfx_cache[idx]
@@ -734,6 +776,13 @@ pub fn WinContext.draw_postfx_impl(
 }
 
 pub fn WinContext.snapshot_image(mut ctx: WinContext) -> image.Image needs { WinSys } {
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.d3d_active { WinSys.shadow_clear(ctx.handle) }
+    }
     if ctx.frame_failed {
         ctx.batch.clear()
         ctx.batch3d.clear()
@@ -763,8 +812,8 @@ pub fn WinContext.snapshot_image(mut ctx: WinContext) -> image.Image needs { Win
     }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
-    if is_d3d_live(ctx) && !ctx.frame_failed {
-        if WinSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+    if ctx.d3d_active && !ctx.frame_failed {
+        if !is_d3d_live(ctx) || WinSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
             ctx.frame_failed = true
         }
     }

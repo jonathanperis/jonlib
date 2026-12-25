@@ -11,7 +11,7 @@ Total findings: **54** (`7 P0`, `35 P1`, `12 P2`).
 | 1 | `pkg/fletch/nav3d.blood` (`N01`–`N16`) | 16 | 3 | 11 | 2 | Resolved (M44A) |
 | 2 | `pkg/fletch/cloth.blood` (`C01`–`C15`) | 15 | 3 | 8 | 4 | Resolved (M44A) |
 | 3 | Tests, Benchmarks, CI & Astro Site (`T01`–`T13`) | 13 | 1 | 8 | 4 | Resolved (M44A) |
-| 4 | M42B Native Backends (`B01`–`B10`) | 10 | 0 | 8 | 2 | Queued (M44B) |
+| 4 | M42B Native Backends (`B01`–`B10`) | 10 | 0 | 8 | 2 | Resolved (M44B) |
 
 ---
 
@@ -84,13 +84,13 @@ Total findings: **54** (`7 P0`, `35 P1`, `12 P2`).
 
 | ID | Sev | Location | Issue | Status |
 |---|---|---|---|---|
-| `B01` | P1 | `fletch_{mac,ios}.m` | `end_frame` still committed partial failed `currentCmdBuf` on `!flushOk`/`!clearOk`; `!flushOk` leaked staged 2D ring verts. | Queued (M44B) |
-| `B02` | P1 | `fletch_{mac,ios}` Blood + C | Zero-mutex 2D ring fast path didn't check `frame_failed`, causing later state/tex calls to flush or call `sync_gpu_before_tex_mutate` on failed cmdbuf. | Queued (M44B) |
-| `B03` | P1 | `fletch_{mac,ios}` Blood + C | 6 C call sites still cast `(void)flush_2d(handle)`, ignoring failure in `submit_batch_3d_impl`, `draw_skybox_3d`, `window_readback`, `rt_begin`, `shader_draw_tex`, `shadow_begin`. | Queued (M44B) |
-| `B04` | P1 | `window_{linux,android,win}.blood` | Replacing `vk_active`/`d3d_active` with `is_*_live` stopped latching `frame_failed = true` on runtime device loss outside draw calls. | Queued (M44B) |
-| `B05` | P1 | all 5 native Blood backends | `end_shadow_pass_3d` didn't check `ctx.frame_failed` after `ctx.flush_3d()`. | Queued (M44B) |
-| `B06` | P1 | all 5 native backends + Metal/iOS `abort_frame` | `snapshot_image()` and `Offscreen` root `clear()` didn't reset shadow-pass state (`shadow_active`, `shadow_failed`, `shadow_cfg.enabled`). | Queued (M44B) |
-| `B07` | P1 | `fletch_{linux,android}.c` | `end_frame` `OUT_OF_DATE` discarded `vk_recreate_sc_semaphores` return; 5 `vkDeviceWaitIdle` calls ignored `VK_ERROR_DEVICE_LOST`. | Queued (M44B) |
-| `B08` | P1 | `fletch_win.c` | Non-swapchain and post-resize D3D11 calls (`Map`, `CreateBuffer`, offscreen `Flush` -> `GetDeviceRemovedReason`) never checked `win_hr_device_lost`. | Queued (M44B) |
-| `B09` | P2 | `fletch_linux.c:5300-5325` | Active PulseAudio write path wiped `pa_nodata_streak = 0u` before `pa_simple_get_latency`, preventing stale latency zeroing. | Queued (M44B) |
-| `B10` | P2 | `fletch_android.c:5526-5582` | `fletch_android_bind_window` ignored non-device-lost resize/swapchain failures and created surface even when `vk_lost == 1`. | Queued (M44B) |
+| `B01` | P1 | `fletch_{mac,ios}.m` | `end_frame` still committed partial failed `currentCmdBuf` on `!flushOk`/`!clearOk`; `!flushOk` leaked staged 2D ring verts. | Resolved (M44B) |
+| `B02` | P1 | `fletch_{mac,ios}` Blood + C | Zero-mutex 2D ring fast path didn't check `frame_failed`, causing later state/tex calls to flush or call `sync_gpu_before_tex_mutate` on failed cmdbuf. | Resolved (M44B) |
+| `B03` | P1 | `fletch_{mac,ios}` Blood + C | 6 C call sites still cast `(void)flush_2d(handle)`, ignoring failure in `submit_batch_3d_impl`, `draw_skybox_3d`, `window_readback`, `rt_begin`, `shader_draw_tex`, `shadow_begin`. | Resolved (M44B) |
+| `B04` | P1 | `window_{linux,android,win}.blood` | Replacing `vk_active`/`d3d_active` with `is_*_live` stopped latching `frame_failed = true` on runtime device loss outside draw calls. | Resolved (M44B) |
+| `B05` | P1 | all 5 native Blood backends | `end_shadow_pass_3d` didn't check `ctx.frame_failed` after `ctx.flush_3d()`. | Resolved (M44B) |
+| `B06` | P1 | all 5 native backends + Metal/iOS `abort_frame` | `snapshot_image()` and `Offscreen` root `clear()` didn't reset shadow-pass state (`shadow_active`, `shadow_failed`, `shadow_cfg.enabled`). | Resolved (M44B) |
+| `B07` | P1 | `fletch_{linux,android}.c` | `end_frame` `OUT_OF_DATE` discarded `vk_recreate_sc_semaphores` return; 5 `vkDeviceWaitIdle` calls ignored `VK_ERROR_DEVICE_LOST`. | Resolved (M44B) |
+| `B08` | P1 | `fletch_win.c` | Non-swapchain and post-resize D3D11 calls (`Map`, `CreateBuffer`, offscreen `Flush` -> `GetDeviceRemovedReason`) never checked `win_hr_device_lost`. | Resolved (M44B) |
+| `B09` | P2 | `fletch_linux.c:5300-5325` | Active PulseAudio write path wiped `pa_nodata_streak = 0u` before `pa_simple_get_latency`, preventing stale latency zeroing. | Resolved (M44B) |
+| `B10` | P2 | `fletch_android.c:5526-5582` | `fletch_android_bind_window` ignored non-device-lost resize/swapchain failures and created surface even when `vk_lost == 1`. | Resolved (M44B) |

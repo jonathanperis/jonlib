@@ -797,6 +797,13 @@ static int win_hr_device_lost(HRESULT hr) {
            hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
 }
 
+static int win_check_hr(FletchWinCtx *c, HRESULT hr) {
+    if (win_hr_device_lost(hr)) {
+        c->d3d_ready = 0;
+    }
+    return SUCCEEDED(hr);
+}
+
 static void win_release_targets(FletchWinCtx *c) {
     if (c->dsv != NULL) { ID3D11DepthStencilView_Release(c->dsv); c->dsv = NULL; }
     if (c->depth_tex != NULL) { ID3D11Texture2D_Release(c->depth_tex); c->depth_tex = NULL; }
@@ -815,8 +822,8 @@ static int win_create_depth_pair(FletchWinCtx *c, uint32_t w, uint32_t h, ID3D11
     dd.SampleDesc.Count = 1u;
     dd.Usage = D3D11_USAGE_DEFAULT;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &dd, NULL, out_tex))) return 0;
-    if (FAILED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)(*out_tex), NULL, out_dsv))) {
+    if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &dd, NULL, out_tex))) return 0;
+    if (!win_check_hr(c, ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)(*out_tex), NULL, out_dsv))) {
         ID3D11Texture2D_Release(*out_tex);
         *out_tex = NULL;
         return 0;
@@ -827,7 +834,7 @@ static int win_create_depth_pair(FletchWinCtx *c, uint32_t w, uint32_t h, ID3D11
 static int win_create_main_targets(FletchWinCtx *c, uint32_t w, uint32_t h) {
     win_release_targets(c);
     if (c->swap != NULL) {
-        if (FAILED(IDXGISwapChain_GetBuffer(c->swap, 0u, &kFletchIidID3D11Texture2D, (void **)&c->color_tex))) {
+        if (!win_check_hr(c, IDXGISwapChain_GetBuffer(c->swap, 0u, &kFletchIidID3D11Texture2D, (void **)&c->color_tex))) {
             return 0;
         }
     } else {
@@ -841,9 +848,9 @@ static int win_create_main_targets(FletchWinCtx *c, uint32_t w, uint32_t h) {
         cd.SampleDesc.Count = 1u;
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &cd, NULL, &c->color_tex))) return 0;
+        if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &cd, NULL, &c->color_tex))) return 0;
     }
-    if (FAILED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)c->color_tex, NULL, &c->rtv))) {
+    if (!win_check_hr(c, ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)c->color_tex, NULL, &c->rtv))) {
         win_release_targets(c);
         return 0;
     }
@@ -1477,11 +1484,11 @@ uint64_t fletch_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const ui
     init_d.pSysMem = rgba;
     init_d.SysMemPitch = w * 4u;
     init_d.SysMemSlicePitch = (UINT)need;
-    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, &init_d, &s->tex))) {
+    if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &td, &init_d, &s->tex))) {
         win_reclaim_tex_slot(c, slot);
         return 0u;
     }
-    if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)s->tex, NULL, &s->srv))) {
+    if (!win_check_hr(c, ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)s->tex, NULL, &s->srv))) {
         ID3D11Texture2D_Release(s->tex); s->tex = NULL;
         win_reclaim_tex_slot(c, slot);
         return 0u;
@@ -1543,10 +1550,10 @@ int32_t fletch_win_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     ID3D11Texture2D *new_tex = NULL;
-    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &new_tex))) return 0;
+    if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &new_tex))) return 0;
     ID3D11DeviceContext_CopySubresourceRegion(c->ic, (ID3D11Resource *)new_tex, 0u, 0u, 0u, 0u, (ID3D11Resource *)s->tex, 0u, NULL);
     ID3D11ShaderResourceView *new_srv = NULL;
-    if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)new_tex, NULL, &new_srv))) {
+    if (!win_check_hr(c, ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)new_tex, NULL, &new_srv))) {
         ID3D11Texture2D_Release(new_tex);
         return 0;
     }
@@ -1654,7 +1661,7 @@ uint64_t fletch_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
     FletchWinRtSlot *rt = &c->rt[rslot];
     rt->tex_slot = tslot; rt->tex_gen = ts->gen; rt->width = w; rt->height = h;
     rt->msaa_samples = 1u;
-    if (FAILED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)ts->tex, NULL, &rt->rtv))) {
+    if (!win_check_hr(c, ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)ts->tex, NULL, &rt->rtv))) {
         (void)win_tex_destroy_internal(handle, tslot, ts->gen, 1);
         win_reclaim_rt_slot(c, rslot);
         return 0u;
@@ -1673,10 +1680,10 @@ uint64_t fletch_win_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, uint
         md.Usage = D3D11_USAGE_DEFAULT; md.BindFlags = D3D11_BIND_RENDER_TARGET;
         D3D11_TEXTURE2D_DESC mdd = md;
         mdd.Format = DXGI_FORMAT_D32_FLOAT; mdd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        if (SUCCEEDED(ID3D11Device_CreateTexture2D(c->dev, &md, NULL, &rt->msaa_color_tex)) &&
-            SUCCEEDED(ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)rt->msaa_color_tex, NULL, &rt->msaa_rtv)) &&
-            SUCCEEDED(ID3D11Device_CreateTexture2D(c->dev, &mdd, NULL, &rt->msaa_depth_tex)) &&
-            SUCCEEDED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)rt->msaa_depth_tex, NULL, &rt->msaa_dsv))) {
+        if (win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &md, NULL, &rt->msaa_color_tex)) &&
+            win_check_hr(c, ID3D11Device_CreateRenderTargetView(c->dev, (ID3D11Resource *)rt->msaa_color_tex, NULL, &rt->msaa_rtv)) &&
+            win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &mdd, NULL, &rt->msaa_depth_tex)) &&
+            win_check_hr(c, ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)rt->msaa_depth_tex, NULL, &rt->msaa_dsv))) {
             rt->msaa_samples = 4u;
         } else {
             if (rt->msaa_dsv != NULL) { ID3D11DepthStencilView_Release(rt->msaa_dsv); rt->msaa_dsv = NULL; }
@@ -1891,7 +1898,7 @@ static int win_ensure_dyn_buf(
     bd.MiscFlags = misc_flags;
     bd.StructureByteStride = struct_stride;
     ID3D11Buffer *nb = NULL;
-    if (FAILED(ID3D11Device_CreateBuffer(c->dev, &bd, NULL, &nb))) return 0;
+    if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &bd, NULL, &nb))) return 0;
     if (*buf != NULL) ID3D11Buffer_Release(*buf);
     *buf = nb;
     *cap = new_cap;
@@ -1901,7 +1908,7 @@ static int win_ensure_dyn_buf(
 
 static int win_upload_dyn_buf(FletchWinCtx *c, ID3D11Buffer *buf, const void *src, size_t bytes) {
     D3D11_MAPPED_SUBRESOURCE mr;
-    if (FAILED(ID3D11DeviceContext_Map(c->ic, (ID3D11Resource *)buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mr)) || mr.pData == NULL) {
+    if (!win_check_hr(c, ID3D11DeviceContext_Map(c->ic, (ID3D11Resource *)buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mr)) || mr.pData == NULL) {
         return 0;
     }
     memcpy(mr.pData, src, bytes);
@@ -2219,7 +2226,7 @@ int32_t fletch_win_shadow_begin(
         td.Format = DXGI_FORMAT_R32_TYPELESS; td.SampleDesc.Count = 1u;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &c->shadow_tex))) {
+        if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &td, NULL, &c->shadow_tex))) {
             c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
             return 0;
         }
@@ -2227,7 +2234,7 @@ int32_t fletch_win_shadow_begin(
         memset(&dsvd, 0, sizeof(dsvd));
         dsvd.Format = DXGI_FORMAT_D32_FLOAT;
         dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        if (FAILED(ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)c->shadow_tex, &dsvd, &c->shadow_dsv))) {
+        if (!win_check_hr(c, ID3D11Device_CreateDepthStencilView(c->dev, (ID3D11Resource *)c->shadow_tex, &dsvd, &c->shadow_dsv))) {
             ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL;
             c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
             return 0;
@@ -2238,7 +2245,7 @@ int32_t fletch_win_shadow_begin(
         srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvd.Texture2D.MostDetailedMip = 0u;
         srvd.Texture2D.MipLevels = 1u;
-        if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)c->shadow_tex, &srvd, &c->shadow_srv))) {
+        if (!win_check_hr(c, ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)c->shadow_tex, &srvd, &c->shadow_srv))) {
             ID3D11DepthStencilView_Release(c->shadow_dsv); c->shadow_dsv = NULL;
             ID3D11Texture2D_Release(c->shadow_tex); c->shadow_tex = NULL;
             c->shadow_active = 0; c->env3d.shadow_params[0] = 0.0f; c->env_dirty = 1;
@@ -2385,6 +2392,10 @@ int32_t fletch_win_end_frame(uint64_t handle) {
         if (FAILED(hr)) return 0;
     } else if (c->ic != NULL) {
         ID3D11DeviceContext_Flush(c->ic);
+        if (c->dev != NULL && FAILED(ID3D11Device_GetDeviceRemovedReason(c->dev))) {
+            c->d3d_ready = 0;
+            return 0;
+        }
     }
     return 1;
 }
@@ -2401,12 +2412,12 @@ int32_t fletch_win_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t
         sd.Width = c->width; sd.Height = c->height; sd.MipLevels = 1u; sd.ArraySize = 1u;
         sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1u;
         sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &sd, NULL, &c->staging_tex))) return 0;
+        if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &sd, NULL, &c->staging_tex))) return 0;
         c->staging_w = c->width; c->staging_h = c->height;
     }
     ID3D11DeviceContext_CopyResource(c->ic, (ID3D11Resource *)c->staging_tex, (ID3D11Resource *)c->color_tex);
     D3D11_MAPPED_SUBRESOURCE map;
-    if (FAILED(ID3D11DeviceContext_Map(c->ic, (ID3D11Resource *)c->staging_tex, 0u, D3D11_MAP_READ, 0u, &map))) return 0;
+    if (!win_check_hr(c, ID3D11DeviceContext_Map(c->ic, (ID3D11Resource *)c->staging_tex, 0u, D3D11_MAP_READ, 0u, &map))) return 0;
     size_t row = (size_t)c->width * 4u;
     const uint8_t *src = (const uint8_t *)map.pData;
     for (uint32_t y = 0u; y < c->height; y++) {
@@ -2439,7 +2450,9 @@ uint64_t fletch_win_shader_create(uint64_t handle, const uint8_t *hlsl_src, size
     HRESULT hrp = ID3D11Device_CreatePixelShader(c->dev, ID3D10Blob_GetBufferPointer(psb), ID3D10Blob_GetBufferSize(psb), NULL, &ps);
     ID3D10Blob_Release(vsb);
     ID3D10Blob_Release(psb);
-    if (FAILED(hrv) || FAILED(hrp) || vs == NULL || ps == NULL) {
+    int okv = win_check_hr(c, hrv);
+    int okp = win_check_hr(c, hrp);
+    if (!okv || !okp || vs == NULL || ps == NULL) {
         if (vs != NULL) ID3D11VertexShader_Release(vs);
         if (ps != NULL) ID3D11PixelShader_Release(ps);
         return 0u;

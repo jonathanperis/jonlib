@@ -66,7 +66,7 @@ const nebulaPctVsM18 = Math.round(((wasmSizes.nebula - 718244) / 718244) * 1000)
 
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M44A',
+  milestone: 'M44',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
@@ -459,5 +459,5 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '41/41 proved kernels, 51 std.Tape properties, 8/8 ASan suites, and full M44A benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '41/41 proved kernels, 51 std.Tape properties, 8/8 ASan suites, and full M44 benchmarks.' },
 ];

@@ -1583,4 +1583,21 @@ test "M40B end_texture_mode at rt_depth 0 does not poison frame_failed and aband
     }
     let p = fletch.image_get_pixel(img, 8u32, 8u32)
     assert p.r == 20u8 && p.g == 220u8 && p.b == 90u8
+
+    // M44B B06 regression: abandoned shadow pass must reset cleanly on Offscreen clear()/snapshot_image().
+    let sh_img = provide { fletch_mac.MacSys, fletch_mac.Offscreen(32u32, 32u32) } {
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        fletch.begin_shadow_pass_3d(fletch.ShadowConfig.default())
+        // Intentionally omit end_shadow_pass_3d() before recovering via clear_background().
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_3d(fletch.DirLight { dir: math.Vec3.new(0.3f32, 0.7f32, 0.6f32), color: fletch.WHITE, intensity: 0.9f32, ambient: 0.35f32 })
+        fletch.draw_cube(math.Vec3.ZERO, 1.4f32, 1.4f32, 1.4f32, fletch.GOLD)
+        fletch.end_mode_3d()
+        let out = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        out
+    }
+    let sp = fletch.image_get_pixel(sh_img, 16u32, 16u32)
+    assert sp.r > 100u8 || sp.g > 80u8
 }

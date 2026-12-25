@@ -3932,7 +3932,11 @@ int32_t fletch_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t ge
     uint32_t mips = 1u;
     while (max_dim > 1u) { max_dim >>= 1u; mips += 1u; }
     if (s->mip_levels >= mips) return 1;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     VkImage new_img = VK_NULL_HANDLE;
     VkDeviceMemory new_mem = VK_NULL_HANDLE;
     VkImageView new_view = VK_NULL_HANDLE;
@@ -4017,7 +4021,10 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
     if (!s->alive || s->gen != gen || (!allow_rt_owned && s->rt_owned)) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     vk_unbind_view_from_shared_descs(win, s->view);
     if (win->pbr_normal_slot == slot && win->pbr_normal_gen == gen) { win->pbr_normal_slot = 0u; win->pbr_normal_gen = 0u; }
     if (win->pbr_mr_slot == slot && win->pbr_mr_gen == gen) { win->pbr_mr_slot = 0u; win->pbr_mr_gen = 0u; }
@@ -4036,7 +4043,7 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
         if (nf != NULL) { win->vk_tex_free = nf; win->vk_tex_free_cap = nc; }
     }
     if (win->vk_tex_free_len < win->vk_tex_free_cap) win->vk_tex_free[win->vk_tex_free_len++] = slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)slot; (void)gen; (void)allow_rt_owned;
     return 0;
@@ -4209,7 +4216,10 @@ int32_t fletch_linux_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_g
     }
     FletchVkRtSlot *rt = &win->vk_rt[rt_slot];
     if (!rt->alive || rt->gen != rt_gen) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     if (rt->fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->fb, NULL); rt->fb = VK_NULL_HANDLE; }
     if (rt->msaa_depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->msaa_depth_view, NULL); rt->msaa_depth_view = VK_NULL_HANDLE; }
     if (rt->msaa_depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_depth_img, NULL); rt->msaa_depth_img = VK_NULL_HANDLE; }
@@ -4230,7 +4240,7 @@ int32_t fletch_linux_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_g
         if (nf != NULL) { win->vk_rt_free = nf; win->vk_rt_free_cap = nc; }
     }
     if (win->vk_rt_free_len < win->vk_rt_free_cap) win->vk_rt_free[win->vk_rt_free_len++] = rt_slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)rt_slot; (void)rt_gen;
     return 0;
@@ -4547,7 +4557,11 @@ int32_t fletch_linux_shadow_begin(
     FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
     if (!win->vk_ready) return 0;
     if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_size != map_size) {
-        vkDeviceWaitIdle(win->vk_dev);
+        if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+            return 0;
+        }
         vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
         if (win->vk_shadow_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, win->vk_shadow_fb, NULL); win->vk_shadow_fb = VK_NULL_HANDLE; }
         if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
@@ -4879,7 +4893,10 @@ int32_t fletch_linux_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen
     if (!win->vk_ready || slot >= win->vk_sh_len) return 0;
     FletchVkShaderSlot *ss = &win->vk_shaders[slot];
     if (!ss->alive || ss->gen != gen) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     for (uint32_t b = 0u; b < 4u; b++) {
         if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
         if (ss->pipes_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa[b], NULL); ss->pipes_msaa[b] = VK_NULL_HANDLE; }
@@ -4892,7 +4909,7 @@ int32_t fletch_linux_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen
         if (nf != NULL) { win->vk_sh_free = nf; win->vk_sh_free_cap = nc; }
     }
     if (win->vk_sh_free_len < win->vk_sh_free_cap) win->vk_sh_free[win->vk_sh_free_len++] = slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)slot; (void)gen;
     return 0;
@@ -5186,9 +5203,9 @@ int32_t fletch_linux_end_frame(uint64_t handle) {
                         win->vk_lost = 1;
                         return 0;
                     }
-                    (void)vk_recreate_sc_semaphores(win);
+                    int sem_ok = vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
-                    return 1;
+                    return (!sem_ok || win->vk_lost) ? 0 : 1;
                 }
                 if (pres == VK_ERROR_DEVICE_LOST) {
                     win->vk_ready = 0;
@@ -5307,7 +5324,6 @@ static void *linux_audio_worker(void *arg) {
             }
             pa_has_written = 1;
             idle_ticks = 0u;
-            pa_nodata_streak = 0u;
             int lat_err = 0;
             pa_usec_t lat = pa_simple_get_latency(ac->pa, &lat_err);
             if (lat == (pa_usec_t)-1 && lat_err != 0 && lat_err != PA_ERR_NODATA) {
@@ -5321,12 +5337,21 @@ static void *linux_audio_worker(void *arg) {
                 break;
             }
             if (lat != (pa_usec_t)-1) {
+                pa_nodata_streak = 0u;
                 uint64_t lf = ((uint64_t)lat * (uint64_t)ac->sample_rate) / 1000000ULL;
                 uint32_t lat_frames = (lf > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)lf;
                 last_lat_frames = lat_frames;
                 (void)pthread_mutex_lock(&ac->mu);
                 ac->pa_latency_frames = lat_frames;
                 (void)pthread_mutex_unlock(&ac->mu);
+            } else {
+                if (pa_nodata_streak < 25u) pa_nodata_streak += 1u;
+                if (pa_nodata_streak >= 25u) {
+                    last_lat_frames = 0u;
+                    (void)pthread_mutex_lock(&ac->mu);
+                    ac->pa_latency_frames = 0u;
+                    (void)pthread_mutex_unlock(&ac->mu);
+                }
             }
             continue;
         }

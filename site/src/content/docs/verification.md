@@ -1,13 +1,13 @@
 ---
 title: Verification & Benchmarks
-description: Canonical M44A verification snapshot — 41/41 loop-proved kernels, 185 tests, 51 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical M44 verification snapshot — 41/41 loop-proved kernels, 185 tests, 51 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-25` (M44A)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page is the canonical reference kept in sync with `docs/BENCHMARKS.md` and `.github/workflows/ci.yml`.
+Measured on **`2026-12-25` (M44)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page is the canonical reference kept in sync with `docs/BENCHMARKS.md` and `.github/workflows/ci.yml`.
 
-## Verification Summary (M44A)
+## Verification Summary (M44)
 
 | Gate | Result |
 |---|---|

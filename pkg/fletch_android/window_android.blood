@@ -217,6 +217,16 @@ pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { Androi
         return
     }
     ctx.flush_3d()
+    if ctx.frame_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.vk_active {
+            AndroidSys.shadow_clear(ctx.handle)
+        }
+        return
+    }
     ctx.shadow_active = false
     if ctx.vk_active {
         if !is_vk_live(ctx) || AndroidSys.shadow_end(ctx.handle) == 0 {
@@ -249,7 +259,11 @@ pub fn AndroidContext.set_ibl_3d(mut ctx: AndroidContext, sky: fletch.Skybox3D) 
 pub fn AndroidContext.draw_skybox_3d(mut ctx: AndroidContext, sky: fletch.Skybox3D) needs { AndroidSys } {
     if ctx.frame_failed || ctx.shadow_failed { return }
     ctx.flush_3d()
-    if ctx.frame_failed || !is_vk_live(ctx) { return }
+    if ctx.frame_failed { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
     let .Some(cam) = ctx.batch3d.camera else { return }
     let sz = ctx.active_size()
     if sz.0 == 0u32 || sz.1 == 0u32 { return }
@@ -273,7 +287,11 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
     instances: [fletch.Instance3D],
     texture: fletch.TextureId,
 ) needs { AndroidSys } {
-    if !is_vk_live(ctx) || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -375,6 +393,12 @@ pub fn AndroidContext.clear(mut ctx: AndroidContext, c: fletch.Rgba) needs { And
     ctx.clear_color = c
     if ctx.handle == 0u64 { return }
     if ctx.frame_failed && (!ctx.offscreen || ctx.target_stack.len() > 0u64) { return }
+    if ctx.offscreen && ctx.target_stack.len() == 0u64 && (ctx.shadow_active || ctx.shadow_failed) {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
+    }
     if ctx.vk_active {
         if !is_vk_live(ctx) {
             ctx.frame_failed = true
@@ -679,7 +703,11 @@ pub fn AndroidContext.is_render_texture_valid(ctx: AndroidContext, rt: fletch.Re
 pub fn AndroidContext.begin_texture_mode(mut ctx: AndroidContext, rt: fletch.RenderTextureId) needs { AndroidSys } {
     if ctx.frame_failed { return }
     if ctx.vk_active {
-        if !is_vk_live(ctx) || rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
+        if !is_vk_live(ctx) {
+            ctx.frame_failed = true
+            return
+        }
+        if rt.is_none() || ctx.target_stack.len() >= 4u64 { return }
         ctx.flush()
         if ctx.frame_failed { return }
         if AndroidSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
@@ -778,7 +806,11 @@ pub fn AndroidContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { AndroidSys } {
-    if !is_vk_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     if ctx.frame_failed { return }
@@ -806,7 +838,11 @@ pub fn AndroidContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { AndroidSys } {
-    if !is_vk_live(ctx) || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     if ctx.frame_failed { return }
@@ -824,7 +860,11 @@ pub fn AndroidContext.draw_postfx_impl(
     dst: fletch.RectF,
     time: f32,
 ) needs { AndroidSys } {
-    if !is_vk_live(ctx) || ctx.frame_failed { return }
+    if ctx.frame_failed { return }
+    if !is_vk_live(ctx) {
+        if ctx.vk_active { ctx.frame_failed = true }
+        return
+    }
     let idx = pass.kind.code().to_u64()
     if idx >= fletch.POSTFX_KIND_COUNT { return }
     let sid = ctx.postfx_cache[idx]
@@ -843,6 +883,13 @@ pub fn AndroidContext.draw_postfx_impl(
 }
 
 pub fn AndroidContext.snapshot_image(mut ctx: AndroidContext) -> image.Image needs { AndroidSys } {
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
+    }
     if ctx.frame_failed {
         ctx.batch.clear()
         ctx.batch3d.clear()
@@ -872,8 +919,8 @@ pub fn AndroidContext.snapshot_image(mut ctx: AndroidContext) -> image.Image nee
     }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
-    if is_vk_live(ctx) && !ctx.frame_failed {
-        if AndroidSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+    if ctx.vk_active && !ctx.frame_failed {
+        if !is_vk_live(ctx) || AndroidSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
             ctx.frame_failed = true
         }
     }

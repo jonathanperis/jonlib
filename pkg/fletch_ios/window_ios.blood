@@ -179,6 +179,12 @@ pub fn IosContext.clear(mut ctx: IosContext, c: fletch.Rgba) needs { IosSys } {
     ctx.clear_color = c
     if ctx.handle != 0u64 {
         if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
+        if ctx.offscreen && ctx.rt_depth == 0u32 && (ctx.shadow_active || ctx.shadow_failed) {
+            ctx.shadow_active = false
+            ctx.shadow_failed = false
+            ctx.shadow_cfg.enabled = false
+            IosSys.shadow_clear(ctx.handle)
+        }
         if ctx.frame_failed && ctx.offscreen && ctx.rt_depth == 0u32 {
             IosSys.abort_frame(ctx.handle)
             ctx.frame_open = false
@@ -218,13 +224,29 @@ priv fn wrap_code(w: fletch.TextureWrap) -> u32 {
 
 pub fn IosContext.update_texture(mut ctx: IosContext, id: fletch.TextureId, img: image.Image) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() || img.w != id.width || img.h != id.height { return false }
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     IosSys.tex_update(ctx.handle, id.id, id.gen, img.pixels) != 0
 }
 
 pub fn IosContext.update_texture_rec(mut ctx: IosContext, id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() || rec.x < 0 || rec.y < 0 || rec.w <= 0 || rec.h <= 0 { return false }
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     IosSys.tex_update_rec(
         ctx.handle,
         id.id,
@@ -240,42 +262,56 @@ pub fn IosContext.update_texture_rec(mut ctx: IosContext, id: fletch.TextureId, 
 pub fn IosContext.set_texture_filter(mut ctx: IosContext, id: fletch.TextureId, filter: fletch.TextureFilter) needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.tex_set_filter(ctx.handle, id.id, id.gen, filter_code(filter))
 }
 
 pub fn IosContext.set_texture_wrap(mut ctx: IosContext, id: fletch.TextureId, wrap: fletch.TextureWrap) needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
 }
 
 pub fn IosContext.gen_texture_mipmaps(mut ctx: IosContext, id: fletch.TextureId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.clear_2d(ctx.handle)
+        return false
+    }
     IosSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
 }
 
 pub fn IosContext.begin_blend_mode(mut ctx: IosContext, mode: fletch.BlendMode) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
 }
 
 pub fn IosContext.end_blend_mode(mut ctx: IosContext) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_blend_mode(ctx.handle, 0u32)
 }
 
 pub fn IosContext.begin_scissor_mode(mut ctx: IosContext, x: i32, y: i32, w: i32, h: i32) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_scissor(ctx.handle, 1, x, y, w, h)
 }
 
 pub fn IosContext.end_scissor_mode(mut ctx: IosContext) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_scissor(ctx.handle, 0, 0, 0, 0, 0)
 }
 
@@ -304,6 +340,11 @@ pub fn IosContext.load_render_texture_msaa(mut ctx: IosContext, width: u32, heig
 pub fn IosContext.unload_render_texture(mut ctx: IosContext, rt: fletch.RenderTextureId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || rt.is_none() { return false }
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     IosSys.rt_destroy(ctx.handle, rt.id, rt.gen) != 0
 }
 
@@ -376,6 +417,11 @@ pub fn IosContext.load_shader_wgsl(mut ctx: IosContext, id: str, source: str) ->
 pub fn IosContext.unload_shader(mut ctx: IosContext, id: fletch.ShaderId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     match ctx.shaders.backend_handle(id) {
         .Some((bslot, bgen)) => {
             let _ = IosSys.shader_destroy(ctx.handle, bslot, bgen)
@@ -576,6 +622,16 @@ pub fn IosContext.end_shadow_pass_3d(mut ctx: IosContext) needs { IosSys } {
         return
     }
     ctx.flush_3d()
+    if ctx.frame_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.handle != 0u64 {
+            IosSys.shadow_clear(ctx.handle)
+        }
+        return
+    }
     ctx.shadow_active = false
     if ctx.handle != 0u64 && IosSys.shadow_end(ctx.handle) == 0 {
         ctx.shadow_cfg.enabled = false
@@ -602,7 +658,7 @@ pub fn IosContext.set_ibl_3d(mut ctx: IosContext, sky: fletch.Skybox3D) needs { 
 }
 
 pub fn IosContext.draw_skybox_3d(mut ctx: IosContext, sky: fletch.Skybox3D) needs { IosSys } {
-    ctx.flush_3d()
+    ctx.flush()
     if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
     if !ctx.frame_open {
@@ -641,7 +697,7 @@ pub fn IosContext.draw_mesh_instanced_3d(
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
-    ctx.flush_3d()
+    ctx.flush()
     if ctx.frame_failed { return }
     if !ctx.frame_open {
         let c = ctx.clear_color
@@ -963,6 +1019,11 @@ pub fn IosContext.unload_texture(mut ctx: IosContext, id: fletch.TextureId) -> b
     if ctx.handle == 0u64 || id.is_none() { return false }
     // Flush queued textured draws before releasing the MTLTexture slot.
     ctx.flush()
+    if ctx.frame_failed {
+        IosSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     IosSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
 }
 
@@ -972,6 +1033,13 @@ pub fn IosContext.is_texture_valid(ctx: IosContext, id: fletch.TextureId) -> boo
 }
 
 pub fn IosContext.snapshot_image(mut ctx: IosContext) -> image.Image needs { IosSys } {
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.handle != 0u64 { IosSys.shadow_clear(ctx.handle) }
+    }
     if ctx.frame_failed {
         ctx.batch3d.clear()
         if ctx.handle != 0u64 {

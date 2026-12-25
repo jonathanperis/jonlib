@@ -173,6 +173,12 @@ pub fn MacContext.clear(mut ctx: MacContext, c: fletch.Rgba) needs { MacSys } {
     ctx.clear_color = c
     if ctx.handle != 0u64 {
         if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
+        if ctx.offscreen && ctx.rt_depth == 0u32 && (ctx.shadow_active || ctx.shadow_failed) {
+            ctx.shadow_active = false
+            ctx.shadow_failed = false
+            ctx.shadow_cfg.enabled = false
+            MacSys.shadow_clear(ctx.handle)
+        }
         if ctx.frame_failed && ctx.offscreen && ctx.rt_depth == 0u32 {
             MacSys.abort_frame(ctx.handle)
             ctx.frame_open = false
@@ -212,13 +218,29 @@ priv fn wrap_code(w: fletch.TextureWrap) -> u32 {
 
 pub fn MacContext.update_texture(mut ctx: MacContext, id: fletch.TextureId, img: image.Image) -> bool needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() || img.w != id.width || img.h != id.height { return false }
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     MacSys.tex_update(ctx.handle, id.id, id.gen, img.pixels) != 0
 }
 
 pub fn MacContext.update_texture_rec(mut ctx: MacContext, id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() || rec.x < 0 || rec.y < 0 || rec.w <= 0 || rec.h <= 0 { return false }
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     MacSys.tex_update_rec(
         ctx.handle,
         id.id,
@@ -234,42 +256,56 @@ pub fn MacContext.update_texture_rec(mut ctx: MacContext, id: fletch.TextureId, 
 pub fn MacContext.set_texture_filter(mut ctx: MacContext, id: fletch.TextureId, filter: fletch.TextureFilter) needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.tex_set_filter(ctx.handle, id.id, id.gen, filter_code(filter))
 }
 
 pub fn MacContext.set_texture_wrap(mut ctx: MacContext, id: fletch.TextureId, wrap: fletch.TextureWrap) needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
 }
 
 pub fn MacContext.gen_texture_mipmaps(mut ctx: MacContext, id: fletch.TextureId) -> bool needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.clear_2d(ctx.handle)
+        return false
+    }
     MacSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
 }
 
 pub fn MacContext.begin_blend_mode(mut ctx: MacContext, mode: fletch.BlendMode) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
 }
 
 pub fn MacContext.end_blend_mode(mut ctx: MacContext) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.set_blend_mode(ctx.handle, 0u32)
 }
 
 pub fn MacContext.begin_scissor_mode(mut ctx: MacContext, x: i32, y: i32, w: i32, h: i32) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.set_scissor(ctx.handle, 1, x, y, w, h)
 }
 
 pub fn MacContext.end_scissor_mode(mut ctx: MacContext) needs { MacSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    if ctx.frame_failed { MacSys.clear_2d(ctx.handle) }
     MacSys.set_scissor(ctx.handle, 0, 0, 0, 0, 0)
 }
 
@@ -298,6 +334,11 @@ pub fn MacContext.load_render_texture_msaa(mut ctx: MacContext, width: u32, heig
 pub fn MacContext.unload_render_texture(mut ctx: MacContext, rt: fletch.RenderTextureId) -> bool needs { MacSys } {
     if ctx.handle == 0u64 || rt.is_none() { return false }
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     MacSys.rt_destroy(ctx.handle, rt.id, rt.gen) != 0
 }
 
@@ -370,6 +411,11 @@ pub fn MacContext.load_shader_wgsl(mut ctx: MacContext, id: str, source: str) ->
 pub fn MacContext.unload_shader(mut ctx: MacContext, id: fletch.ShaderId) -> bool needs { MacSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     match ctx.shaders.backend_handle(id) {
         .Some((bslot, bgen)) => {
             let _ = MacSys.shader_destroy(ctx.handle, bslot, bgen)
@@ -570,6 +616,16 @@ pub fn MacContext.end_shadow_pass_3d(mut ctx: MacContext) needs { MacSys } {
         return
     }
     ctx.flush_3d()
+    if ctx.frame_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        if ctx.handle != 0u64 {
+            MacSys.shadow_clear(ctx.handle)
+        }
+        return
+    }
     ctx.shadow_active = false
     if ctx.handle != 0u64 && MacSys.shadow_end(ctx.handle) == 0 {
         ctx.shadow_cfg.enabled = false
@@ -596,7 +652,7 @@ pub fn MacContext.set_ibl_3d(mut ctx: MacContext, sky: fletch.Skybox3D) needs { 
 }
 
 pub fn MacContext.draw_skybox_3d(mut ctx: MacContext, sky: fletch.Skybox3D) needs { MacSys } {
-    ctx.flush_3d()
+    ctx.flush()
     if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
     if !ctx.frame_open {
@@ -635,7 +691,7 @@ pub fn MacContext.draw_mesh_instanced_3d(
         .Some(c) => c,
         .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
     }
-    ctx.flush_3d()
+    ctx.flush()
     if ctx.frame_failed { return }
     if !ctx.frame_open {
         let c = ctx.clear_color
@@ -957,6 +1013,11 @@ pub fn MacContext.unload_texture(mut ctx: MacContext, id: fletch.TextureId) -> b
     if ctx.handle == 0u64 || id.is_none() { return false }
     // Flush queued textured draws before releasing the MTLTexture slot.
     ctx.flush()
+    if ctx.frame_failed {
+        MacSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+    }
     MacSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
 }
 
@@ -966,6 +1027,13 @@ pub fn MacContext.is_texture_valid(ctx: MacContext, id: fletch.TextureId) -> boo
 }
 
 pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { MacSys } {
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
+    }
     if ctx.frame_failed {
         ctx.batch3d.clear()
         if ctx.handle != 0u64 {

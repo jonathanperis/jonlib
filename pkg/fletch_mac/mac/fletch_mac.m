@@ -2291,7 +2291,10 @@ int32_t fletch_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
 
 int32_t fletch_mac_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
     if (handle == 0u || rt_gen == 0u) return 0;
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
     if ((size_t)rt_slot >= ctx->rtLen || ctx->rtDepth >= 4) return 0;
     FletchRtSlot *rt = &ctx->rtSlots[rt_slot];
@@ -2307,6 +2310,7 @@ int32_t fletch_mac_rt_end(uint64_t handle) {
     FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
     if (ctx->rtDepth <= 0) return 0;
     if (!flushOk) {
+        fletch_mac_clear_2d(handle);
         int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
         if (rti >= 0 && (size_t)rti < ctx->rtLen) {
             ctx->rtSlots[rti].pendingClear = NO;
@@ -2407,6 +2411,9 @@ void fletch_mac_abort_frame(uint64_t handle) {
         ctx->pendingClear = NO;
         ctx->pendingDepthClear = NO;
         ctx->hasSubmitted = NO;
+        ctx->shadowActive = NO;
+        ctx->shadowPendingClear = NO;
+        ctx->env3d.shadow_params[0] = 0.0f;
     }
 }
 
@@ -2555,7 +2562,10 @@ int32_t fletch_mac_shader_draw_tex(
 ) {
     (void)time_sec; (void)seed;
     if (handle == 0u || gen == 0u || frame_bytes == NULL || frame_len < 32u) return 0;
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         if ((size_t)slot >= ctx->shaderLen) return 0;
@@ -3348,7 +3358,10 @@ int32_t fletch_mac_shadow_begin(
     const FletchEnvShadowUniforms *env
 ) {
     if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         if (ctx->shadowTex == nil || ctx->shadowSize != map_size) {
@@ -3460,7 +3473,10 @@ int32_t fletch_mac_draw_skybox_3d(
     const FletchEnvShadowUniforms *env
 ) {
     if (handle == 0u || sky_u == NULL || env == NULL) return 0;
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         id<MTLTexture> target = active_target_texture(ctx);
@@ -3517,7 +3533,10 @@ static int32_t submit_batch_3d_impl(
     const FletchUniforms3D *uniforms
 ) {
     if (handle == 0u) return 0;
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     if (vert_count == 0u || index_count == 0u || cmd_count == 0u) return 1;
     if (instances != NULL && instance_count == 0u) return 1;
     if (verts == NULL || indices == NULL || cmds == NULL || uniforms == NULL) return 0;
@@ -3716,9 +3735,12 @@ int32_t fletch_mac_end_frame(uint64_t handle) {
     if (handle == 0u) {
         return 0;
     }
-    int32_t flushOk = fletch_mac_flush_2d(handle);
+        int32_t flushOk = fletch_mac_flush_2d(handle);
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        if (!flushOk) {
+            fletch_mac_clear_2d(handle);
+        }
         BOOL clearOk = (flushOk != 0);
         if (clearOk && (ctx->pendingClear || !ctx->hasSubmitted)) {
             clearOk = encode_empty_clear(ctx);
@@ -3730,10 +3752,10 @@ int32_t fletch_mac_end_frame(uint64_t handle) {
         if (clearOk && !ctx->offscreen && ctx->currentDrawable != nil && ctx->currentCmdBuf == nil) {
             ok = 0;
         }
-        if (ctx->currentCmdBuf != nil) {
+        if (ok != 0 && ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
-            if (clearOk && !ctx->offscreen && ctx->currentDrawable != nil) {
+            if (!ctx->offscreen && ctx->currentDrawable != nil) {
                 [cb presentDrawable:ctx->currentDrawable];
             }
             if (ctx->offscreen) {
@@ -3755,9 +3777,13 @@ int32_t fletch_mac_end_frame(uint64_t handle) {
                 [cb commit];
                 ctx->lastSubmittedCmdBuf = cb;
             }
-        } else if (!ctx->offscreen && ctx->semAcquired && ctx->frameSem != nil) {
-            dispatch_semaphore_signal(ctx->frameSem);
-            ctx->semAcquired = NO;
+        } else {
+            fletch_mac_clear_2d(handle);
+            ctx->currentCmdBuf = nil;
+            if (!ctx->offscreen && ctx->semAcquired && ctx->frameSem != nil) {
+                dispatch_semaphore_signal(ctx->frameSem);
+                ctx->semAcquired = NO;
+            }
         }
         ctx->currentDrawable = nil;
         ctx->frameOpen = NO;
@@ -3799,7 +3825,10 @@ int32_t fletch_mac_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
     if (handle == 0u || out_rgba == NULL) {
         return 0;
     }
-    (void)fletch_mac_flush_2d(handle);
+    if (!fletch_mac_flush_2d(handle)) {
+        fletch_mac_clear_2d(handle);
+        return 0;
+    }
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         if (ctx->offscreen) {

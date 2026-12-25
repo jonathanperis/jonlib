@@ -3970,7 +3970,11 @@ int32_t fletch_android_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t 
     uint32_t mips = 1u;
     while (max_dim > 1u) { max_dim >>= 1u; mips += 1u; }
     if (s->mip_levels >= mips) return 1;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+        return 0;
+    }
     VkImage new_img = VK_NULL_HANDLE;
     VkDeviceMemory new_mem = VK_NULL_HANDLE;
     VkImageView new_view = VK_NULL_HANDLE;
@@ -4055,7 +4059,10 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
     if (!s->alive || s->gen != gen || (!allow_rt_owned && s->rt_owned)) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     vk_unbind_view_from_shared_descs(win, s->view);
     if (win->pbr_normal_slot == slot && win->pbr_normal_gen == gen) { win->pbr_normal_slot = 0u; win->pbr_normal_gen = 0u; }
     if (win->pbr_mr_slot == slot && win->pbr_mr_gen == gen) { win->pbr_mr_slot = 0u; win->pbr_mr_gen = 0u; }
@@ -4074,7 +4081,7 @@ static int32_t vk_tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t 
         if (nf != NULL) { win->vk_tex_free = nf; win->vk_tex_free_cap = nc; }
     }
     if (win->vk_tex_free_len < win->vk_tex_free_cap) win->vk_tex_free[win->vk_tex_free_len++] = slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)slot; (void)gen; (void)allow_rt_owned;
     return 0;
@@ -4247,7 +4254,10 @@ int32_t fletch_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt
     }
     FletchVkRtSlot *rt = &win->vk_rt[rt_slot];
     if (!rt->alive || rt->gen != rt_gen) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     if (rt->fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, rt->fb, NULL); rt->fb = VK_NULL_HANDLE; }
     if (rt->msaa_depth_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, rt->msaa_depth_view, NULL); rt->msaa_depth_view = VK_NULL_HANDLE; }
     if (rt->msaa_depth_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, rt->msaa_depth_img, NULL); rt->msaa_depth_img = VK_NULL_HANDLE; }
@@ -4268,7 +4278,7 @@ int32_t fletch_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt
         if (nf != NULL) { win->vk_rt_free = nf; win->vk_rt_free_cap = nc; }
     }
     if (win->vk_rt_free_len < win->vk_rt_free_cap) win->vk_rt_free[win->vk_rt_free_len++] = rt_slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)rt_slot; (void)rt_gen;
     return 0;
@@ -4585,7 +4595,11 @@ int32_t fletch_android_shadow_begin(
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready) return 0;
     if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_size != map_size) {
-        vkDeviceWaitIdle(win->vk_dev);
+        if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+            return 0;
+        }
         vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
         if (win->vk_shadow_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, win->vk_shadow_fb, NULL); win->vk_shadow_fb = VK_NULL_HANDLE; }
         if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
@@ -4917,7 +4931,10 @@ int32_t fletch_android_shader_destroy(uint64_t handle, uint32_t slot, uint32_t g
     if (!win->vk_ready || slot >= win->vk_sh_len) return 0;
     FletchVkShaderSlot *ss = &win->vk_shaders[slot];
     if (!ss->alive || ss->gen != gen) return 0;
-    vkDeviceWaitIdle(win->vk_dev);
+    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+        win->vk_ready = 0;
+        win->vk_lost = 1;
+    }
     for (uint32_t b = 0u; b < 4u; b++) {
         if (ss->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes[b], NULL); ss->pipes[b] = VK_NULL_HANDLE; }
         if (ss->pipes_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, ss->pipes_msaa[b], NULL); ss->pipes_msaa[b] = VK_NULL_HANDLE; }
@@ -4930,7 +4947,7 @@ int32_t fletch_android_shader_destroy(uint64_t handle, uint32_t slot, uint32_t g
         if (nf != NULL) { win->vk_sh_free = nf; win->vk_sh_free_cap = nc; }
     }
     if (win->vk_sh_free_len < win->vk_sh_free_cap) win->vk_sh_free[win->vk_sh_free_len++] = slot;
-    return 1;
+    return win->vk_lost ? 0 : 1;
 #else
     (void)handle; (void)slot; (void)gen;
     return 0;
@@ -5224,9 +5241,9 @@ int32_t fletch_android_end_frame(uint64_t handle) {
                         win->vk_lost = 1;
                         return 0;
                     }
-                    (void)vk_recreate_sc_semaphores(win);
+                    int sem_ok = vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
-                    return 1;
+                    return (!sem_ok || win->vk_lost) ? 0 : 1;
                 }
                 if (pres == VK_ERROR_DEVICE_LOST) {
                     win->vk_ready = 0;
@@ -5533,6 +5550,9 @@ int32_t fletch_android_bind_window(uint64_t handle, ANativeWindow *nw) {
         linux_push_event(win, FLETCH_EV_RESIZE, 0u, (float)w, (float)h);
     }
 #if FLETCH_HAVE_VULKAN
+#if FLETCH_HAVE_VK_RENDER
+    int bind_ok = 1;
+#endif
     if (win->vk_instance != VK_NULL_HANDLE) {
         if (win->vk_surface != VK_NULL_HANDLE) {
 #if FLETCH_HAVE_VK_RENDER
@@ -5547,6 +5567,11 @@ int32_t fletch_android_bind_window(uint64_t handle, ANativeWindow *nw) {
             vkDestroySurfaceKHR(win->vk_instance, win->vk_surface, NULL);
             win->vk_surface = VK_NULL_HANDLE;
         }
+#if FLETCH_HAVE_VK_RENDER
+        if (win->vk_lost) {
+            return 0;
+        }
+#endif
         VkAndroidSurfaceCreateInfoKHR sci;
         memset(&sci, 0, sizeof(sci));
         sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
@@ -5557,7 +5582,9 @@ int32_t fletch_android_bind_window(uint64_t handle, ANativeWindow *nw) {
         }
 #if FLETCH_HAVE_VK_RENDER
         if (win->vk_ready && !win->vk_lost && w > 0 && h > 0) {
-            (void)vk_resize_main_target(win, win->width, win->height);
+            if (!vk_resize_main_target(win, win->width, win->height)) {
+                bind_ok = 0;
+            }
         }
         if (win->vk_ready && !win->vk_lost && win->vk_sc_enabled && win->vk_dev != VK_NULL_HANDLE && win->vk_phys != VK_NULL_HANDLE) {
             VkBool32 sup = VK_FALSE;
@@ -5565,14 +5592,19 @@ int32_t fletch_android_bind_window(uint64_t handle, ANativeWindow *nw) {
             if (sup_r == VK_ERROR_DEVICE_LOST) {
                 win->vk_ready = 0;
                 win->vk_lost = 1;
+                bind_ok = 0;
             } else if (sup_r == VK_SUCCESS && sup == VK_TRUE) {
-                (void)vk_create_swapchain(win);
+                if (vk_create_swapchain(win) < 0) {
+                    bind_ok = 0;
+                }
+            } else {
+                bind_ok = 0;
             }
         }
 #endif
     }
 #if FLETCH_HAVE_VK_RENDER
-    return (!win->vk_lost && win->vk_surface != VK_NULL_HANDLE) ? 1 : 0;
+    return (bind_ok && !win->vk_lost && win->vk_surface != VK_NULL_HANDLE) ? 1 : 0;
 #else
     return win->vk_surface != VK_NULL_HANDLE ? 1 : 0;
 #endif
