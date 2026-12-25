@@ -1,0 +1,32 @@
+---
+const GA_ID = String(import.meta.env.PUBLIC_GA_ID ?? '').trim();
+if (GA_ID && !/^G-[A-Z0-9]+$/i.test(GA_ID)) {
+  throw new Error(`Invalid PUBLIC_GA_ID "${GA_ID}": expected a GA4 measurement ID matching /^G-[A-Z0-9]+$/i`);
+}
+---
+
+{GA_ID && (
+  <>
+    <script
+      is:inline
+      async
+      src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`}
+    ></script>
+    <script is:inline define:vars={{ GA_ID }}>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { dataLayer.push(arguments); }
+      gtag('js', new Date());
+      gtag('config', GA_ID);
+    </script>
+  </>
+)}
+
+<script>
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-track-event]') : null;
+    const name = target?.dataset.trackEvent;
+    if (!name) return;
+    const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
+    gtag?.('event', name, { label: target.dataset.trackLabel ?? '' });
+  });
+</script>

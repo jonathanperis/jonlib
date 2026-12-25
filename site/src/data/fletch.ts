@@ -93,13 +93,15 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  milestone: 'M45',
+  milestone: 'M46',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   siteUrl: 'https://jonathanperis.dev/fletch/',
-  testCount: 188,
+  bmcUrl: 'https://buymeacoffee.com/jonathanperis',
+  pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
+  testCount: 189,
   propertyCount: 52,
-  proofCount: 43,
+  proofCount: 45,
   workloadCount: 37,
   sectionCount: 33,
 } as const;
@@ -152,7 +154,7 @@ export const BENCH_TABS: BenchTab[] = [
     id: 'physics',
     label: 'Physics',
     headlineStamp: '9.26×',
-    headlineCopy: 'faster 2D CSR broadphase and 2.54× faster 3D SAP with bit-for-bit contact parity — plus 0.304 ms/step for 128 mixed GJK+EPA bodies.',
+    headlineCopy: 'faster 2D CSR broadphase and bit-for-bit 3D SAP contact parity — plus 1.300 ms/step on a staggered 128-body GJK+EPA pile with 31,784 warmed contacts.',
     leftHead: 'workload (apple m1, --release)',
     fletchHead: 'fletch',
     baselineHead: 'baseline',
@@ -168,18 +170,18 @@ export const BENCH_TABS: BenchTab[] = [
       {
         label: 'PhysicsWorld3D (256 × 100)',
         sub: 'SAP broadphase · 55,648/55,648 parity',
-        fletchVal: '73.73 ms',
-        baselineVal: '187.15 ms',
-        gain: '2.54× faster',
-        barPct: 39.4,
+        fletchVal: '73.12 ms',
+        baselineVal: '141.06 ms',
+        gain: '1.93× faster',
+        barPct: 39.1,
       },
       {
         label: 'PhysicsWorld3D GJK (128 × 100)',
-        sub: 'Sphere/Box/Capsule/Hull · 17,960 contacts',
-        fletchVal: '30.41 ms',
-        baselineVal: '0.304 ms/step',
+        sub: 'staggered pile · 31,784 warmed contacts',
+        fletchVal: '129.95 ms',
+        baselineVal: '1.300 ms/step',
         gain: 'zero-alloc',
-        barPct: 16.3,
+        barPct: 69.4,
       },
       {
         label: 'Cloth3D XPBD (16×16 × 100)',
@@ -410,8 +412,10 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.cloth_xpbd_predict', module: 'cloth.blood', proved: 10, category: 'Cloth & Spatial', note: 'XPBD Euler prediction' },
   { fn: 'fletch.cloth_xpbd_solve_constraints', module: 'cloth.blood', proved: 5, category: 'Cloth & Spatial', note: 'XPBD Gauss-Seidel solve' },
   { fn: 'fletch.cloth_solve_one_constraint', module: 'cloth.blood', proved: 6, category: 'Cloth & Spatial', note: 'XPBD inner constraint kernel' },
-  { fn: 'fletch.gjk3d_support_index', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'convex hull support vertex' },
-  { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'hull build-time world AABB helper' },
+  { fn: 'fletch.gjk3d_support_index', module: 'gjk3d.blood', proved: 4, category: 'Physics', note: 'convex hull support vertex' },
+  { fn: 'fletch.convex_hull_world_aabb', module: 'gjk3d.blood', proved: 11, category: 'Physics', note: 'build-time + query_aabb hull AABB' },
+  { fn: 'fletch.epa_find_closest_face', module: 'gjk3d.blood', proved: 5, category: 'Physics', note: 'EPA min-distance face scan' },
+  { fn: 'fletch.epa_vis_has_edge', module: 'gjk3d.blood', proved: 3, category: 'Physics', note: 'EPA horizon edge lookup' },
 ];
 
 export const PROOF_SAMPLE = {
@@ -421,7 +425,7 @@ export const PROOF_SAMPLE = {
 43 proved, 0 checked (100.0% loop-proved)
 
 # CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
-grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 43 / 43 kernels pass`,
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 45 / 45 kernels pass`,
 } as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -530,5 +534,5 @@ export const DOCS_NAV: DocNavEntry[] = [
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '43/43 proved kernels, 52 std.Tape properties, 8/8 ASan suites, and full M45 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '45/45 proved kernels, 52 std.Tape properties, 8/8 ASan suites, and full M46 benchmarks.' },
 ];

@@ -1,5 +1,6 @@
 ---
 import BaseLayout from './BaseLayout.astro';
+import SupportBlock from '../components/SupportBlock.astro';
 import { DOCS_NAV } from '../data/fletch';
 import { withBase } from '../lib/url';
 
@@ -87,6 +88,8 @@ const tocItems = headings.filter((h) => h.depth === 2 || h.depth === 3);
             </a>
           )}
         </nav>
+
+        <SupportBlock variant="compact" idPrefix="docs-support" />
       </article>
     </div>
 

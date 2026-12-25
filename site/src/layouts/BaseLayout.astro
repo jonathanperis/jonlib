@@ -1,5 +1,6 @@
 ---
 import '../styles/global.css';
+import Analytics from '../components/Analytics.astro';
 import { SITE_META } from '../data/fletch';
 import { withBase } from '../lib/url';
 
@@ -12,7 +13,7 @@ interface Props {
 
 const {
   title,
-  description = 'A stupidly fast 2D/3D game engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 43 statically proved kernels.',
+  description = 'A stupidly fast 2D/3D game engine written in Blood 0.0.22. Pure core (caps: []), zero-import Wasm32 WebGPU/WebGL2, 7 hardware targets, 45 statically proved kernels.',
   activeNav = 'home',
   hideNav = false,
 } = Astro.props;
@@ -83,12 +84,12 @@ const ogImageUrl = new URL(withBase('/posters/terra-bot.png'), Astro.site ?? SIT
             <span>FLETCH</span>
           </a>
           <nav class="site-links" aria-label="Primary">
-            <a href={withBase('/docs/')} data-active={activeNav === 'docs' ? 'true' : undefined}>docs</a>
-            <a href={withBase('/demos/')} data-active={activeNav === 'demos' ? 'true' : undefined}>demos</a>
+            <a href={withBase('/docs/')} data-active={activeNav === 'docs' ? 'true' : undefined} data-track-event="nav_click" data-track-label="docs">docs</a>
+            <a href={withBase('/demos/')} data-active={activeNav === 'demos' ? 'true' : undefined} data-track-event="nav_click" data-track-label="demos">demos</a>
             <a class="hide-sm" href={withBase('/#bench')}>benchmarks</a>
             <a class="hide-sm" href={withBase('/#proofs')}>proofs</a>
             <a class="hide-sm" href={withBase('/llms.txt')}>llms.txt</a>
-            <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github ↗</a>
+            <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer" data-track-event="outbound_click" data-track-label="github_nav">github ↗</a>
           </nav>
         </div>
       </header>
@@ -105,13 +106,16 @@ const ogImageUrl = new URL(withBase('/posters/terra-bot.png'), Astro.site ?? SIT
         </a>
         <p>
           fletch {SITE_META.milestone.toLowerCase()} · built on blood {SITE_META.bloodVersion}
-          {' · '}<a href={withBase('/docs/')}>docs</a>
-          {' · '}<a href={withBase('/demos/')}>demos</a>
+          {' · '}<a href={withBase('/docs/')} data-track-event="footer_click" data-track-label="docs">docs</a>
+          {' · '}<a href={withBase('/demos/')} data-track-event="footer_click" data-track-label="demos">demos</a>
           {' · '}<a href={withBase('/docs/verification/')}>benchmarks</a>
+          {' · '}<a href={withBase('/#support')} data-track-event="footer_click" data-track-label="support">support</a>
+          {' · '}<a href={SITE_META.bmcUrl} target="_blank" rel="noopener noreferrer" data-track-event="support_click" data-track-label="buymeacoffee_footer">buy me a coffee</a>
           {' · '}<a href={withBase('/llms.txt')}>llms.txt</a>
-          {' · '}<a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github</a>
+          {' · '}<a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer" data-track-event="outbound_click" data-track-label="github_footer">github</a>
         </p>
       </div>
     </footer>
+    <Analytics />
   </body>
 </html>

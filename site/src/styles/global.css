@@ -1815,3 +1815,179 @@ a.bs-stamp:focus-visible::before {
 .bs-colophon a:hover {
   color: var(--red-bright);
 }
+
+/* Support / donations (Buy Me a Coffee + Pix) */
+.support-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.support-intro {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.support-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px 18px;
+  align-items: stretch;
+}
+
+.support-bmc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 13px 20px;
+  border: 1px solid var(--red);
+  background: var(--red);
+  color: #0a0a0a;
+  font-family: var(--font-head);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.support-bmc:hover {
+  background: var(--red-bright);
+  border-color: var(--red-bright);
+  color: #0a0a0a;
+}
+
+.support-ext {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.support-ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.support-pix {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 14px;
+  background: #121211;
+  border: 1px solid var(--rule);
+}
+
+.pix-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--ink-3);
+}
+
+.pix-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.pix-key {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-bright);
+  word-break: break-all;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+
+.pix-copy-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.pix-copy-btn:hover {
+  border-color: var(--ink-2);
+  color: var(--ink-bright);
+}
+
+.pix-copy-btn.is-done {
+  border-color: var(--red);
+  color: var(--red-bright);
+}
+
+.pix-status {
+  font-size: 11px;
+  color: var(--red-bright);
+}
+
+.pix-status:empty {
+  display: none;
+}
+
+.support-thanks {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.support-compact {
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule-soft);
+  gap: 12px;
+}
+
+.support-compact-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.support-kicker {
+  font-family: var(--font-head);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--red);
+}
+
+.support-compact-head p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 720px) {
+  .support-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .support-bmc {
+    width: 100%;
+  }
+}

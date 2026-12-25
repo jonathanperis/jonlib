@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import DemoStage from '../components/DemoStage.astro';
+import SupportBlock from '../components/SupportBlock.astro';
 import {
   SITE_META,
   WASM_METRICS,
@@ -64,6 +65,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
   <div class="bs-corner" aria-label="Quick navigation">
     <a href={withBase('/docs/')}>docs</a>
     <a href={withBase('/demos/')}>demos</a>
+    <a href="#support">support</a>
     <a href={SITE_META.repoUrl} target="_blank" rel="noopener noreferrer">github</a>
     <span class="bs-corner-rule" aria-hidden="true"></span>
     <button
@@ -438,7 +440,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
 
         <div class="proof-panel" id="pf-panel-code" role="tabpanel" aria-labelledby="pf-tab-code" data-pf-panel="code">
           <div class="home-source">
-            <div class="source-row"><span class="source-text"><span class="tk-c">// {PROOF_SAMPLE.file} — 43 proved, 0 checked</span></span></div>
+            <div class="source-row"><span class="source-text"><span class="tk-c">// {PROOF_SAMPLE.file} — 43 proved, 0 checked ({SITE_META.proofCount}/{SITE_META.proofCount} CI kernels)</span></span></div>
             <div class="source-row"><span class="source-text"><span class="tk-k">pub fn</span> <span class="tk-f">physics3d_sap_pairs</span>(bodies: [<span class="tk-t">Body3D</span>], <span class="tk-k">mut</span> entries: [<span class="tk-t">SapEntry3D</span>], <span class="tk-k">mut</span> out_pairs: [<span class="tk-t">u64</span>]) -&gt; <span class="tk-t">u64</span> {'{'}</span></div>
             <div class="source-row"><span class="source-text">    <span class="tk-k">let</span> e_len = entries.<span class="tk-f">len</span>()</span></div>
             <div class="source-row"><span class="source-text">    <span class="tk-k">for</span> i <span class="tk-k">in</span> <span class="tk-n">0</span>..b_len {'{'}</span></div>
@@ -598,6 +600,18 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             </div>
           ))}
         </div>
+      </div>
+    </section>
+
+    <!-- Band 7: Support -->
+    <section id="support" class="bs-band" aria-label="Support Fletch">
+      <div class="bs-rail">
+        <h2>support</h2>
+        <p>Free, open-source, and zero-ad. Optional tips keep development, CI, and live Wasm demos moving.</p>
+      </div>
+
+      <div class="bs-body">
+        <SupportBlock variant="band" idPrefix="home-support" />
       </div>
     </section>
   </main>

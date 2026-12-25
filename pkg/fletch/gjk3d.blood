@@ -1,16 +1,19 @@
 namespace fletch
 
-/// Maximum compacted vertices stored in a `ConvexHull3D`.
+/// Maximum number of vertices retained in a `ConvexHull3D`.
 pub const MAX_CONVEX_HULL_VERTS: u64 = 64u64
-/// Maximum triangular faces stored in a `ConvexHull3D`.
+/// Maximum number of triangular faces retained in a `ConvexHull3D`.
 pub const MAX_CONVEX_HULL_FACES: u64 = 128u64
-/// Maximum vertices/faces used internally inside EPA stack buffers.
+
+priv const GJK_MAX_ITERS: u64 = 48u64
 priv const EPA_MAX_VERTS: u64 = 64u64
 priv const EPA_MAX_FACES: u64 = 128u64
-priv const GJK_MAX_ITERS: u64 = 48u64
 priv const EPA_MAX_ITERS: u64 = 48u64
+priv const F32_MAX_FINITE: f64 = 3.4028234e38
 
-/// Convex polyhedron collision primitive (`caps: []`, up to 64 vertices / 128 faces).
+/// Closed outward-wound convex polyhedron for rigid-body physics and swept queries.
+/// Vertex clouds exceeding `MAX_CONVEX_HULL_VERTS` or `MAX_CONVEX_HULL_FACES` produce
+/// an inscribed bounded-complexity hull approximation.
 pub struct ConvexHull3D {
     pub vertices: Vec<math.Vec3>
     pub face_normals: Vec<math.Vec3>
@@ -23,8 +26,8 @@ pub struct ConvexHull3D {
     pub inertia_unit_mass: math.Vec3
 }
 
-/// Result of a zero-alloc `f64` GJK + EPA or analytical capsule narrowphase query.
-/// Under the Minkowski convention `M = A - B`, `normal` points from `A` toward `B`.
+/// Narrowphase contact result emitted by GJK+EPA and analytical capsule solvers.
+/// `normal` always points from shape `A` toward shape `B`.
 @derive(Copy)
 pub struct GjkContact3D {
     pub hit: bool
@@ -45,138 +48,41 @@ pub const GjkContact3D.MISS: GjkContact3D = GjkContact3D {
 }
 
 // ---------------------------------------------------------------------------
-// Internal f64 vector helpers (zero heap allocations)
-// ---------------------------------------------------------------------------
-
-@derive(Copy)
-priv struct GjkVec {
-    x: f64
-    y: f64
-    z: f64
-}
-
-priv fn gv(x: f64, y: f64, z: f64) -> GjkVec {
-    GjkVec { x, y, z }
-}
-
-priv fn gv_zero() -> GjkVec {
-    GjkVec { x: 0.0, y: 0.0, z: 0.0 }
-}
-
-priv fn gv_from_v3(v: math.Vec3) -> GjkVec {
-    GjkVec { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() }
-}
-
-priv fn gv_to_v3(v: GjkVec) -> math.Vec3 {
-    math.Vec3.new(v.x.to_f32(), v.y.to_f32(), v.z.to_f32())
-}
-
-priv fn gv_add(a: GjkVec, b: GjkVec) -> GjkVec {
-    GjkVec { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
-}
-
-priv fn gv_sub(a: GjkVec, b: GjkVec) -> GjkVec {
-    GjkVec { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
-}
-
-priv fn gv_neg(a: GjkVec) -> GjkVec {
-    GjkVec { x: -a.x, y: -a.y, z: -a.z }
-}
-
-priv fn gv_scale(a: GjkVec, s: f64) -> GjkVec {
-    GjkVec { x: a.x * s, y: a.y * s, z: a.z * s }
-}
-
-priv fn gv_dot(a: GjkVec, b: GjkVec) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
-}
-
-priv fn gv_cross(a: GjkVec, b: GjkVec) -> GjkVec {
-    GjkVec {
-        x: a.y * b.z - a.z * b.y,
-        y: a.z * b.x - a.x * b.z,
-        z: a.x * b.y - a.y * b.x,
-    }
-}
-
-priv fn gv_len_sq(a: GjkVec) -> f64 {
-    gv_dot(a, a)
-}
-
-priv fn gv_is_finite(a: GjkVec) -> bool {
-    std.f64.is_finite(a.x) && std.f64.is_finite(a.y) && std.f64.is_finite(a.z)
-}
-
-priv fn gv_norm_or(a: GjkVec, fallback: GjkVec) -> GjkVec {
-    let lsq = gv_len_sq(a)
-    if std.f64.is_finite(lsq) && lsq > 1e-24 {
-        gv_scale(a, 1.0 / std.f64.sqrt(lsq))
-    } else {
-        fallback
-    }
-}
-
-priv fn gv_quat_rot(q: math.Quat, v: GjkVec) -> GjkVec {
-    let qn = if q.is_finite() { q.normalize_or_identity() } else { math.Quat.IDENTITY }
-    let u = gv(qn.x.to_f64(), qn.y.to_f64(), qn.z.to_f64())
-    let qw = qn.w.to_f64()
-    let t = gv_scale(gv_cross(u, v), 2.0)
-    gv_add(gv_add(v, gv_scale(t, qw)), gv_cross(u, t))
-}
-
-priv fn gv_quat_axes(q: math.Quat) -> [GjkVec; 3] {
-    [
-        gv_quat_rot(q, gv(1.0, 0.0, 0.0)),
-        gv_quat_rot(q, gv(0.0, 1.0, 0.0)),
-        gv_quat_rot(q, gv(0.0, 0.0, 1.0)),
-    ]
-}
-
-priv fn gv_to_local(axes: [GjkVec; 3], v: GjkVec) -> GjkVec {
-    gv(gv_dot(v, axes[0u64]), gv_dot(v, axes[1u64]), gv_dot(v, axes[2u64]))
-}
-
-priv fn gv_to_world(axes: [GjkVec; 3], pos: GjkVec, lv: GjkVec) -> GjkVec {
-    gv_add(pos, gv_add(gv_scale(axes[0u64], lv.x), gv_add(gv_scale(axes[1u64], lv.y), gv_scale(axes[2u64], lv.z))))
-}
-
-priv fn gv_ortho_unit(v: GjkVec) -> GjkVec {
-    let cand = if std.f64.abs(v.x) < 0.8 { gv(1.0, 0.0, 0.0) } else { gv(0.0, 1.0, 0.0) }
-    gv_norm_or(gv_cross(v, cand), gv(0.0, 0.0, 1.0))
-}
-
-// ---------------------------------------------------------------------------
 // Proved hot-loop kernels (0 checked under `blood profile ... --prove`)
 // ---------------------------------------------------------------------------
 
-/// Returns the index of the vertex maximizing `dot(v, local_dir)` (`0` when empty).
+/// Returns the index of the vertex maximizing `dot(v, local_dir)`.
+/// When `local_dir` is non-finite, returns the first finite vertex (or `0` if none exist).
 pub fn gjk3d_support_index(vertices: [math.Vec3], local_dir: math.Vec3) -> u64 {
     let n = vertices.len()
-    if n == 0u64 || !local_dir.is_finite() { return 0u64 }
+    if n == 0u64 { return 0u64 }
+    if !local_dir.is_finite() {
+        for i in 0..n {
+            if vertices[i].is_finite() { return i }
+        }
+        return 0u64
+    }
     let dx = local_dir.x.to_f64()
     let dy = local_dir.y.to_f64()
     let dz = local_dir.z.to_f64()
     let best_idx = 0u64
-    let v0 = vertices[0u64]
-    let best_dot = if v0.is_finite() {
-        v0.x.to_f64() * dx + v0.y.to_f64() * dy + v0.z.to_f64() * dz
-    } else {
-        -1e308
-    }
-    if !std.f64.is_finite(best_dot) { best_dot = -1e308 }
-    for i in 1..n {
+    let best_dot = -1e308
+    let found = false
+    for i in 0..n {
         let v = vertices[i]
         if !v.is_finite() { continue }
         let d = v.x.to_f64() * dx + v.y.to_f64() * dy + v.z.to_f64() * dz
-        if std.f64.is_finite(d) && d > best_dot {
+        if std.f64.is_finite(d) && (!found || d > best_dot) {
             best_dot = d
             best_idx = i
+            found = true
         }
     }
     best_idx
 }
 
-/// Computes the exact world-space AABB of a rotated convex hull vertex slice.
+/// Computes a tight world-space AABB for a convex hull transformed by `(pos, rot)`.
+/// Clamps extreme finite results to `[-3.4028234e38, 3.4028234e38]` to avoid `f32` `±Inf`.
 pub fn convex_hull_world_aabb(
     vertices: [math.Vec3],
     pos: math.Vec3,
@@ -185,11 +91,7 @@ pub fn convex_hull_world_aabb(
     let n = vertices.len()
     let p = if pos.is_finite() { pos } else { math.Vec3.ZERO }
     if n == 0u64 { return (p, p) }
-    let qn = if rot.is_finite() { rot.normalize_or_identity() } else { math.Quat.IDENTITY }
-    let ax = gv_quat_axes(qn)
-    let a0 = ax[0u64]
-    let a1 = ax[1u64]
-    let a2 = ax[2u64]
+    let ax = dquat_axes(rot)
     let px = p.x.to_f64()
     let py = p.y.to_f64()
     let pz = p.z.to_f64()
@@ -206,33 +108,116 @@ pub fn convex_hull_world_aabb(
         let vx = v.x.to_f64()
         let vy = v.y.to_f64()
         let vz = v.z.to_f64()
-        let wx = px + a0.x * vx + a1.x * vy + a2.x * vz
-        let wy = py + a0.y * vx + a1.y * vy + a2.y * vz
-        let wz = pz + a0.z * vx + a1.z * vy + a2.z * vz
+        let wx = px + ax[0u64].x * vx + ax[1u64].x * vy + ax[2u64].x * vz
+        let wy = py + ax[0u64].y * vx + ax[1u64].y * vy + ax[2u64].y * vz
+        let wz = pz + ax[0u64].z * vx + ax[1u64].z * vy + ax[2u64].z * vz
         if !std.f64.is_finite(wx) || !std.f64.is_finite(wy) || !std.f64.is_finite(wz) { continue }
         if !any_ok {
-            min_x = wx; min_y = wy; min_z = wz
-            max_x = wx; max_y = wy; max_z = wz
+            min_x = wx; max_x = wx
+            min_y = wy; max_y = wy
+            min_z = wz; max_z = wz
             any_ok = true
         } else {
             if wx < min_x { min_x = wx }
-            if wy < min_y { min_y = wy }
-            if wz < min_z { min_z = wz }
             if wx > max_x { max_x = wx }
+            if wy < min_y { min_y = wy }
             if wy > max_y { max_y = wy }
+            if wz < min_z { min_z = wz }
             if wz > max_z { max_z = wz }
         }
     }
     if !any_ok { return (p, p) }
-    (math.Vec3.new(min_x.to_f32(), min_y.to_f32(), min_z.to_f32()), math.Vec3.new(max_x.to_f32(), max_y.to_f32(), max_z.to_f32()))
+    (
+        math.Vec3.new(
+            std.f64.clamp(min_x, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+            std.f64.clamp(min_y, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+            std.f64.clamp(min_z, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+        ),
+        math.Vec3.new(
+            std.f64.clamp(max_x, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+            std.f64.clamp(max_y, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+            std.f64.clamp(max_z, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32(),
+        ),
+    )
+}
+
+@derive(Copy)
+priv struct EpaFace {
+    a: u64
+    b: u64
+    c: u64
+    n: P3DVec
+    d: f64
+    alive: bool
+}
+
+/// Proved inner EPA helper returning the index of the alive face with minimum signed plane distance.
+priv fn epa_find_closest_face(faces: [EpaFace], f_len: u64) -> u64 {
+    let n = std.num.min(f_len, faces.len())
+    let best_fi = n
+    let min_d = 1e308
+    for fi in 0..n {
+        if faces[fi].alive && std.f64.is_finite(faces[fi].d) && faces[fi].d < min_d {
+            min_d = faces[fi].d
+            best_fi = fi
+        }
+    }
+    best_fi
+}
+
+/// Proved inner EPA helper checking whether any visible face contains directed edge `(u, v)`.
+priv fn epa_vis_has_edge(faces: [EpaFace], fn_len: u64, vis: [bool], u: u64, v: u64) -> bool {
+    let n = std.num.min(fn_len, std.num.min(faces.len(), vis.len()))
+    for fi in 0..n {
+        if !vis[fi] { continue }
+        let f = faces[fi]
+        if (f.a == u && f.b == v) || (f.b == u && f.c == v) || (f.c == u && f.a == v) {
+            return true
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
-// ConvexHull3D accessors & incremental 3D hull builder
+// ConvexHull3D accessors, validation, recentering & incremental builder
 // ---------------------------------------------------------------------------
 
 pub fn ConvexHull3D.is_valid(h: view ConvexHull3D) -> bool {
-    h.vertices.len() >= 4u64 && h.face_normals.len() >= 4u64 && h.face_tris.len() == h.face_normals.len() * 3u64
+    let vn = h.vertices.len()
+    let fn_n = h.face_normals.len()
+    vn >= 4u64 && vn <= MAX_CONVEX_HULL_VERTS &&
+        fn_n >= 4u64 && fn_n <= MAX_CONVEX_HULL_FACES &&
+        h.face_offsets.len() == fn_n &&
+        h.face_tris.len() == fn_n * 3u64 &&
+        h.aabb_min.is_finite() && h.aabb_max.is_finite() &&
+        h.aabb_min.x <= h.aabb_max.x && h.aabb_min.y <= h.aabb_max.y && h.aabb_min.z <= h.aabb_max.z &&
+        h.centroid.is_finite() &&
+        std.f32.is_finite(h.bound_radius) && h.bound_radius > 0.0f32 &&
+        h.inertia_unit_mass.is_finite() &&
+        h.inertia_unit_mass.x > 0.0f32 && h.inertia_unit_mass.y > 0.0f32 && h.inertia_unit_mass.z > 0.0f32
+}
+
+/// Performs full structural, finiteness, normal, offset, and face-index validation.
+pub fn ConvexHull3D.validate_full(h: view ConvexHull3D) -> bool {
+    if !h.is_valid() { return false }
+    let vn = h.vertices.len()
+    for i in 0..vn {
+        if !h.vertices[i].is_finite() { return false }
+    }
+    let fn_n = h.face_normals.len()
+    for fi in 0..fn_n {
+        let n = h.face_normals[fi]
+        if !n.is_finite() || n.length_sq() <= 1e-6f32 { return false }
+        if !std.f32.is_finite(h.face_offsets[fi]) { return false }
+        let b = fi * 3u64
+        if h.face_tris[b].to_u64() >= vn ||
+            h.face_tris[b + 1u64].to_u64() >= vn ||
+            h.face_tris[b + 2u64].to_u64() >= vn
+        {
+            return false
+        }
+    }
+    true
 }
 
 pub fn ConvexHull3D.vertex_count(h: view ConvexHull3D) -> u64 {
@@ -245,10 +230,17 @@ pub fn ConvexHull3D.face_count(h: view ConvexHull3D) -> u64 {
 
 pub fn ConvexHull3D.contains_local_point(h: view ConvexHull3D, p: math.Vec3) -> bool {
     if !h.is_valid() || !p.is_finite() { return false }
-    let eps = 1e-4f32 * std.f32.max(1.0f32, h.bound_radius)
+    let vn = h.vertices.len()
+    let diag = dv_sub(dv_from_v3(h.aabb_max), dv_from_v3(h.aabb_min))
+    let eps = std.f64.max(1e-4 * std.f64.sqrt(dv_len_sq(diag)), 1e-7)
+    let lp = dv_from_v3(p)
     for fi in 0..h.face_normals.len() {
-        let d = h.face_normals[fi].dot(p) - h.face_offsets[fi]
-        if !std.f32.is_finite(d) || d > eps { return false }
+        let ia = h.face_tris[fi * 3u64].to_u64()
+        if ia >= vn { return false }
+        let fn_l = dv_from_v3(h.face_normals[fi])
+        let lv0 = dv_from_v3(h.vertices[ia])
+        let d = dv_dot(fn_l, dv_sub(lp, lv0))
+        if !std.f64.is_finite(d) || d > eps { return false }
     }
     true
 }
@@ -257,11 +249,9 @@ pub fn ConvexHull3D.duplicate(h: view ConvexHull3D) -> ConvexHull3D {
     let vertices: Vec<math.Vec3> = Vec.with_capacity(h.vertices.len())
     for i in 0..h.vertices.len() { vertices.push(h.vertices[i]) }
     let face_normals: Vec<math.Vec3> = Vec.with_capacity(h.face_normals.len())
+    for i in 0..h.face_normals.len() { face_normals.push(h.face_normals[i]) }
     let face_offsets: Vec<f32> = Vec.with_capacity(h.face_offsets.len())
-    for i in 0..h.face_normals.len() {
-        face_normals.push(h.face_normals[i])
-        face_offsets.push(h.face_offsets[i])
-    }
+    for i in 0..h.face_offsets.len() { face_offsets.push(h.face_offsets[i]) }
     let face_tris: Vec<u32> = Vec.with_capacity(h.face_tris.len())
     for i in 0..h.face_tris.len() { face_tris.push(h.face_tris[i]) }
     ConvexHull3D {
@@ -277,14 +267,41 @@ pub fn ConvexHull3D.duplicate(h: view ConvexHull3D) -> ConvexHull3D {
     }
 }
 
+/// Recenters a `ConvexHull3D` around its center of mass (`centroid == Vec3.ZERO`),
+/// returning `(recentered_hull, original_centroid)`.
+pub fn ConvexHull3D.recenter(move h: ConvexHull3D) -> (ConvexHull3D, math.Vec3) {
+    let old_c = if h.centroid.is_finite() { h.centroid } else { math.Vec3.ZERO }
+    let c64 = dv_from_v3(old_c)
+    for v in mut h.vertices {
+        v = dv_to_v3(dv_sub(dv_from_v3(v), c64))
+    }
+    let vn = h.vertices.len()
+    for fi in 0..h.face_normals.len() {
+        let ia = if fi * 3u64 < h.face_tris.len() { h.face_tris[fi * 3u64].to_u64() } else { vn }
+        if ia < vn && fi < h.face_offsets.len() {
+            let off = dv_dot(dv_from_v3(h.face_normals[fi]), dv_from_v3(h.vertices[ia]))
+            if std.f64.is_finite(off) {
+                h.face_offsets[fi] = std.f64.clamp(off, -F32_MAX_FINITE, F32_MAX_FINITE).to_f32()
+            }
+        }
+    }
+    let (mn, mx) = convex_hull_world_aabb(h.vertices, math.Vec3.ZERO, math.Quat.IDENTITY)
+    h.aabb_min = mn
+    h.aabb_max = mx
+    h.centroid = math.Vec3.ZERO
+    (h, old_c)
+}
+
 pub fn ConvexHull3D.to_mesh(h: view ConvexHull3D, color: Rgba) -> Mesh3D {
+    if !h.validate_full() {
+        return Mesh3D { vertices: [], indices: [] }
+    }
     let fn_count = h.face_normals.len()
     let verts: Vec<Vertex3D> = Vec.with_capacity(fn_count * 3u64)
     let idxs: Vec<u32> = Vec.with_capacity(fn_count * 3u64)
     let vn = h.vertices.len()
     for fi in 0..fn_count {
         let b = fi * 3u64
-        if b + 2u64 >= h.face_tris.len() { break }
         let ia = h.face_tris[b].to_u64()
         let ib = h.face_tris[b + 1u64].to_u64()
         let ic = h.face_tris[b + 2u64].to_u64()
@@ -306,32 +323,44 @@ priv struct HullBuildFace {
     a: u64
     b: u64
     c: u64
-    n: GjkVec
-    d: f64
+    n: P3DVec
     alive: bool
 }
 
-priv fn make_hull_face(pts: [GjkVec], a: u64, b: u64, c: u64, inner: GjkVec) -> Option<HullBuildFace> {
+priv fn make_hull_face_tet(pts: [P3DVec], a: u64, b: u64, c: u64, inner: P3DVec, area_sq_eps: f64) -> Option<HullBuildFace> {
     let va = pts[a]
     let vb = pts[b]
     let vc = pts[c]
-    let raw = gv_cross(gv_sub(vb, va), gv_sub(vc, va))
-    let lsq = gv_len_sq(raw)
-    if !std.f64.is_finite(lsq) || lsq <= 1e-18 { return .None }
-    let n = gv_scale(raw, 1.0 / std.f64.sqrt(lsq))
+    let raw = dv_cross(dv_sub(vb, va), dv_sub(vc, va))
+    let lsq = dv_len_sq(raw)
+    if !std.f64.is_finite(lsq) || lsq <= area_sq_eps { return .None }
+    let n = dv_scale(raw, 1.0 / std.f64.sqrt(lsq))
     let aa = a
     let bb = b
-    if gv_dot(n, gv_sub(inner, va)) > 0.0 {
-        n = gv_neg(n)
+    if dv_dot(n, dv_sub(inner, va)) > 0.0 {
+        n = dv_neg(n)
         aa = b
         bb = a
     }
-    let d = gv_dot(n, pts[aa])
-    .Some(HullBuildFace { a: aa, b: bb, c, n, d, alive: true })
+    .Some(HullBuildFace { a: aa, b: bb, c, n, alive: true })
+}
+
+priv fn make_hull_face_oriented(pts: [P3DVec], a: u64, b: u64, c: u64, inner: P3DVec, area_sq_eps: f64) -> Option<HullBuildFace> {
+    let va = pts[a]
+    let vb = pts[b]
+    let vc = pts[c]
+    let raw = dv_cross(dv_sub(vb, va), dv_sub(vc, va))
+    let lsq = dv_len_sq(raw)
+    if !std.f64.is_finite(lsq) || lsq <= area_sq_eps { return .None }
+    let n = dv_scale(raw, 1.0 / std.f64.sqrt(lsq))
+    // Never flip winding on horizon-stitched triangles; reject inverted faces so caller repairs/rolls back.
+    if dv_dot(n, dv_sub(inner, va)) >= 0.0 { return .None }
+    .Some(HullBuildFace { a, b, c, n, alive: true })
 }
 
 priv fn has_directed_edge_in_vis(faces: [HullBuildFace], vis: [bool], u: u64, v: u64) -> bool {
-    for fi in 0..faces.len() {
+    let n = std.num.min(faces.len(), vis.len())
+    for fi in 0..n {
         if !vis[fi] { continue }
         let f = faces[fi]
         if (f.a == u && f.b == v) || (f.b == u && f.c == v) || (f.c == u && f.a == v) {
@@ -341,18 +370,69 @@ priv fn has_directed_edge_in_vis(faces: [HullBuildFace], vis: [bool], u: u64, v:
     false
 }
 
+priv fn find_face_with_directed_edge(faces: [HullBuildFace], vis: [bool], u: u64, v: u64) -> u64 {
+    let n = std.num.min(faces.len(), vis.len())
+    for fi in 0..n {
+        if !faces[fi].alive || vis[fi] { continue }
+        let f = faces[fi]
+        if (f.a == u && f.b == v) || (f.b == u && f.c == v) || (f.c == u && f.a == v) {
+            return fi
+        }
+    }
+    n
+}
+
+priv fn horizon_is_simple_cycle(h_u: [u64], h_v: [u64], n_pts: u64) -> bool {
+    let m = h_u.len()
+    if m < 3u64 || h_v.len() != m { return false }
+    let in_deg: Vec<u32> = Vec.filled(n_pts, 0u32)
+    let out_deg: Vec<u32> = Vec.filled(n_pts, 0u32)
+    for i in 0..m {
+        if h_u[i] >= n_pts || h_v[i] >= n_pts || h_u[i] == h_v[i] { return false }
+        out_deg[h_u[i]] = out_deg[h_u[i]] + 1u32
+        in_deg[h_v[i]] = in_deg[h_v[i]] + 1u32
+    }
+    for i in 0..m {
+        if out_deg[h_u[i]] != 1u32 || in_deg[h_u[i]] != 1u32 { return false }
+    }
+    let cur = h_u[0u64]
+    let visited = 0u64
+    for _step in 0..m {
+        let next = for ei in 0..m {
+            if h_u[ei] == cur { break h_v[ei] }
+        } else {
+            return false
+        }
+        visited = visited + 1u64
+        cur = next
+        if cur == h_u[0u64] { break }
+    }
+    visited == m && cur == h_u[0u64]
+}
+
 /// Builds a closed outward-wound `ConvexHull3D` from an arbitrary 3D point cloud.
-/// Returns `.None` if fewer than 4 non-coplanar finite points exist.
+/// Returns `.None` if fewer than 4 non-coplanar finite points exist or mass properties overflow `f32`.
 pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
-    let pts: Vec<GjkVec> = Vec.with_capacity(points.len())
+    let raw_pts: Vec<P3DVec> = Vec.with_capacity(points.len())
+    let sum = dv(0.0, 0.0, 0.0)
     for i in 0..points.len() {
         let p = points[i]
         if p.is_finite() {
-            pts.push(gv_from_v3(p))
+            let p64 = dv_from_v3(p)
+            raw_pts.push(p64)
+            sum = dv_add(sum, p64)
         }
     }
-    let n_pts = pts.len()
+    let n_pts = raw_pts.len()
     if n_pts < 4u64 { return .None }
+
+    // Shift working coordinates by mean point to prevent cancellation far from origin (H05).
+    let ref_pt = dv_scale(sum, 1.0 / n_pts.to_f64())
+    if !dv_is_finite(ref_pt) { ref_pt = raw_pts[0u64] }
+    let pts: Vec<P3DVec> = Vec.with_capacity(n_pts)
+    for i in 0..n_pts {
+        pts.push(dv_sub(raw_pts[i], ref_pt))
+    }
 
     // Find extreme indices along X, Y, Z and pick farthest pair (i0, i1).
     let ext: [u64; 6] = [0u64; 6]
@@ -370,7 +450,7 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
     let max_d2 = -1.0
     for a in 0..6u64 {
         for b in (a + 1u64)..6u64 {
-            let d2 = gv_len_sq(gv_sub(pts[ext[b]], pts[ext[a]]))
+            let d2 = dv_len_sq(dv_sub(pts[ext[b]], pts[ext[a]]))
             if std.f64.is_finite(d2) && d2 > max_d2 {
                 max_d2 = d2
                 i0 = ext[a]
@@ -379,66 +459,70 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
         }
     }
     let scale = if max_d2 > 0.0 { std.f64.sqrt(max_d2) } else { 0.0 }
-    if scale <= 1e-6 || !std.f64.is_finite(scale) { return .None }
-    let eps = 1e-6 * std.f64.max(1.0, scale)
+    if scale <= 1e-9 || !std.f64.is_finite(scale) { return .None }
+    // Scale-proportional tolerances so thin boxes and tiny hulls both build cleanly (H02, H06).
+    let eps = std.f64.max(1e-7 * scale, 1e-12)
+    let area_sq_eps = std.f64.max(1e-24 * scale * scale * scale * scale, 1e-30)
 
     // Farthest point from line (i0, i1).
-    let line_d = gv_sub(pts[i1], pts[i0])
+    let line_d = dv_sub(pts[i1], pts[i0])
     let i2 = i0
     let max_l2 = -1.0
     for i in 0..n_pts {
         if i == i0 || i == i1 { continue }
-        let c = gv_cross(line_d, gv_sub(pts[i], pts[i0]))
-        let l2 = gv_len_sq(c)
+        let c = dv_cross(line_d, dv_sub(pts[i], pts[i0]))
+        let l2 = dv_len_sq(c)
         if std.f64.is_finite(l2) && l2 > max_l2 {
             max_l2 = l2
             i2 = i
         }
     }
-    if max_l2 <= eps * eps * scale * scale || i2 == i0 { return .None }
+    if max_l2 <= (eps * scale) * (eps * scale) || i2 == i0 { return .None }
 
     // Farthest point from plane (i0, i1, i2).
-    let tri_n = gv_norm_or(gv_cross(gv_sub(pts[i1], pts[i0]), gv_sub(pts[i2], pts[i0])), gv_zero())
-    if gv_len_sq(tri_n) < 0.5 { return .None }
+    let tri_n = dv_norm_or(dv_cross(dv_sub(pts[i1], pts[i0]), dv_sub(pts[i2], pts[i0])), dv(0.0, 0.0, 0.0))
+    if dv_len_sq(tri_n) < 0.5 { return .None }
     let i3 = i0
     let max_pd = -1.0
     for i in 0..n_pts {
         if i == i0 || i == i1 || i == i2 { continue }
-        let pd = std.f64.abs(gv_dot(tri_n, gv_sub(pts[i], pts[i0])))
+        let pd = std.f64.abs(dv_dot(tri_n, dv_sub(pts[i], pts[i0])))
         if std.f64.is_finite(pd) && pd > max_pd {
             max_pd = pd
             i3 = i
         }
     }
-    if max_pd <= 1e-7 * std.f64.max(1.0, scale) || i3 == i0 { return .None }
+    if max_pd <= eps * 1.05 || i3 == i0 { return .None }
 
-    let inner = gv_scale(gv_add(gv_add(pts[i0], pts[i1]), gv_add(pts[i2], pts[i3])), 0.25)
+    let inner = dv_scale(dv_add(dv_add(pts[i0], pts[i1]), dv_add(pts[i2], pts[i3])), 0.25)
     let faces: Vec<HullBuildFace> = Vec.with_capacity(64u64)
-    if make_hull_face(pts, i0, i1, i2, inner) is .Some(f0) { faces.push(f0) } else { return .None }
-    if make_hull_face(pts, i0, i2, i3, inner) is .Some(f1) { faces.push(f1) } else { return .None }
-    if make_hull_face(pts, i0, i3, i1, inner) is .Some(f2) { faces.push(f2) } else { return .None }
-    if make_hull_face(pts, i1, i3, i2, inner) is .Some(f3) { faces.push(f3) } else { return .None }
+    if make_hull_face_tet(pts, i0, i1, i2, inner, area_sq_eps) is .Some(f0) { faces.push(f0) } else { return .None }
+    if make_hull_face_tet(pts, i0, i2, i3, inner, area_sq_eps) is .Some(f1) { faces.push(f1) } else { return .None }
+    if make_hull_face_tet(pts, i0, i3, i1, inner, area_sq_eps) is .Some(f2) { faces.push(f2) } else { return .None }
+    if make_hull_face_tet(pts, i1, i3, i2, inner, area_sq_eps) is .Some(f3) { faces.push(f3) } else { return .None }
 
     let used: Vec<bool> = Vec.filled(n_pts, false)
     used[i0] = true; used[i1] = true; used[i2] = true; used[i3] = true
     let used_count = 4u64
 
-    // Incremental expansion until every point is within `eps` or vertex cap reached.
+    // Quickhull-style expansion with convexity repair, simple-cycle validation & atomic stitching (H01, H02, H07).
     let vis: Vec<bool> = Vec.with_capacity(128u64)
     let h_u: Vec<u64> = Vec.with_capacity(64u64)
     let h_v: Vec<u64> = Vec.with_capacity(64u64)
-    for _iter in 0..MAX_CONVEX_HULL_VERTS {
+    let staged: Vec<HullBuildFace> = Vec.with_capacity(64u64)
+    let max_iters = std.num.min(n_pts, MAX_CONVEX_HULL_VERTS * 4u64)
+    for _iter in 0..max_iters {
         if used_count >= MAX_CONVEX_HULL_VERTS { break }
         let best_pt = n_pts
         let best_dist = eps
         for pi in 0..n_pts {
             if used[pi] { continue }
             let pt = pts[pi]
-            let p_max = -1.0
+            let p_max = -1e308
             for fi in 0..faces.len() {
                 let f = faces[fi]
                 if !f.alive { continue }
-                let dist = gv_dot(f.n, pt) - f.d
+                let dist = dv_dot(f.n, dv_sub(pt, pts[f.a]))
                 if std.f64.is_finite(dist) && dist > p_max {
                     p_max = dist
                 }
@@ -450,12 +534,12 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
         }
         if best_pt >= n_pts { break }
 
-        // Mark visible faces and extract directed horizon loop.
         vis.clear()
         let vis_count = 0u64
         let bp = pts[best_pt]
         for fi in 0..faces.len() {
-            let v = faces[fi].alive && (gv_dot(faces[fi].n, bp) - faces[fi].d) > eps * 0.5
+            let f = faces[fi]
+            let v = f.alive && dv_dot(f.n, dv_sub(bp, pts[f.a])) > 0.0
             vis.push(v)
             if v { vis_count = vis_count + 1u64 }
         }
@@ -463,6 +547,37 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
             used[best_pt] = true
             continue
         }
+
+        // Iteratively expand `vis` to absorb coplanar/reflex neighbors so stitched faces stay convex & oriented.
+        let vol_tol = 1e-12 * scale * scale * scale
+        for _repair in 0..32u64 {
+            let expanded = false
+            for fi in 0..faces.len() {
+                if !vis[fi] { continue }
+                let f = faces[fi]
+                let eu: [u64; 3] = [f.a, f.b, f.c]
+                let ev: [u64; 3] = [f.b, f.c, f.a]
+                for ei in 0..3u64 {
+                    let u = eu[ei]
+                    let v = ev[ei]
+                    if has_directed_edge_in_vis(faces, vis, v, u) { continue }
+                    let adj_i = find_face_with_directed_edge(faces, vis, v, u)
+                    if adj_i >= faces.len() { continue }
+                    let af = faces[adj_i]
+                    let adj_d = dv_dot(af.n, dv_sub(bp, pts[af.a]))
+                    let raw = dv_cross(dv_sub(pts[v], pts[u]), dv_sub(bp, pts[u]))
+                    let lsq = dv_len_sq(raw)
+                    let bad_ori = !std.f64.is_finite(lsq) || lsq <= area_sq_eps ||
+                        dv_dot(dv_scale(raw, 1.0 / std.f64.sqrt(lsq)), dv_sub(inner, pts[u])) >= -vol_tol * 1e-3
+                    if adj_d >= -eps * 0.25 || bad_ori {
+                        vis[adj_i] = true
+                        expanded = true
+                    }
+                }
+            }
+            if !expanded { break }
+        }
+
         h_u.clear()
         h_v.clear()
         for fi in 0..faces.len() {
@@ -472,38 +587,57 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
             if !has_directed_edge_in_vis(faces, vis, f.c, f.b) { h_u.push(f.b); h_v.push(f.c) }
             if !has_directed_edge_in_vis(faces, vis, f.a, f.c) { h_u.push(f.c); h_v.push(f.a) }
         }
-        if h_u.len() < 3u64 {
+        if !horizon_is_simple_cycle(h_u, h_v, n_pts) {
             used[best_pt] = true
             continue
         }
-        // Check live face cap before committing new faces.
         let live_after = 0u64
         for fi in 0..faces.len() {
             if faces[fi].alive && !vis[fi] { live_after = live_after + 1u64 }
         }
-        if live_after + h_u.len() > MAX_CONVEX_HULL_FACES { break }
+        if live_after + h_u.len() > MAX_CONVEX_HULL_FACES {
+            used[best_pt] = true
+            continue
+        }
 
-        // Remove visible faces (keep compact by rebuilding in place only dead slots).
+        // Pre-build every stitched face atomically before mutating `faces[]` (H02).
+        staged.clear()
+        let all_ok = for ei in 0..h_u.len() {
+            if make_hull_face_oriented(pts, h_u[ei], h_v[ei], best_pt, inner, area_sq_eps) is .Some(nf) {
+                staged.push(nf)
+            } else {
+                break false
+            }
+        } else {
+            true
+        }
+        if !all_ok || staged.len() != h_u.len() {
+            used[best_pt] = true
+            continue
+        }
+
         for fi in 0..faces.len() {
             if vis[fi] { faces[fi].alive = false }
         }
-        let added = 0u64
-        for ei in 0..h_u.len() {
-            if make_hull_face(pts, h_u[ei], h_v[ei], best_pt, inner) is .Some(nf) {
-                faces.push(nf)
-                added = added + 1u64
+        // Reuse dead slots before appending (H10).
+        let search_start = 0u64
+        for si in 0..staged.len() {
+            let placed = for fi in search_start..faces.len() {
+                if !faces[fi].alive {
+                    faces[fi] = staged[si]
+                    search_start = fi + 1u64
+                    break true
+                }
+            } else {
+                false
+            }
+            if !placed {
+                faces.push(staged[si])
+                search_start = faces.len()
             }
         }
-        if added > 0u64 {
-            used[best_pt] = true
-            used_count = used_count + 1u64
-        } else {
-            // Restore if all stitched faces were degenerate.
-            for fi in 0..vis.len() {
-                if vis[fi] { faces[fi].alive = true }
-            }
-            used[best_pt] = true
-        }
+        used[best_pt] = true
+        used_count = used_count + 1u64
     }
 
     // Compact referenced vertices and live faces.
@@ -522,75 +656,90 @@ pub fn ConvexHull3D.from_points(points: [math.Vec3]) -> Option<ConvexHull3D> {
             let orig = idx_arr[k]
             if remap[orig] == 4294967295u32 {
                 remap[orig] = out_verts.len().to_u32()
-                out_verts.push(gv_to_v3(pts[orig]))
+                let wp = raw_pts[orig]
+                out_verts.push(dv_to_v3(wp))
             }
             out_i[k] = remap[orig]
         }
-        out_normals.push(gv_to_v3(f.n))
-        out_offsets.push(f.d.to_f32())
+        let off64 = dv_dot(f.n, raw_pts[f.a])
+        if !std.f64.is_finite(off64) { return .None }
+        let off32 = off64.to_f32()
+        let n32 = dv_to_v3(f.n)
+        if !std.f32.is_finite(off32) || !n32.is_finite() { return .None }
+        out_normals.push(n32)
+        out_offsets.push(off32)
         out_tris.push(out_i[0u64])
         out_tris.push(out_i[1u64])
         out_tris.push(out_i[2u64])
     }
     if out_verts.len() < 4u64 || out_normals.len() < 4u64 { return .None }
 
-    // Compute exact local AABB, bounding radius, signed-tetrahedron centroid, and diagonal inertia around local origin.
-    let (aabb_min, aabb_max) = convex_hull_world_aabb(out_verts, math.Vec3.ZERO, math.Quat.IDENTITY)
-    let bound_r2 = 0.0
-    for i in 0..out_verts.len() {
-        let v = gv_from_v3(out_verts[i])
-        let r2 = gv_len_sq(v)
-        if std.f64.is_finite(r2) && r2 > bound_r2 { bound_r2 = r2 }
-    }
-    let bound_radius = std.f64.sqrt(bound_r2).to_f32()
-    if !std.f32.is_finite(bound_radius) || bound_radius <= 1e-5f32 { return .None }
-
+    // Integrate signed-tetrahedron volume, centroid, and inertia in shifted `pts` frame (H05, H07, P07).
     let vol_sum = 0.0
-    let cen_sum = gv_zero()
+    let cen_sum = dv(0.0, 0.0, 0.0)
     let cov_xx = 0.0
     let cov_yy = 0.0
     let cov_zz = 0.0
-    for fi in 0..out_normals.len() {
-        let b = fi * 3u64
-        let a = gv_from_v3(out_verts[out_tris[b].to_u64()])
-        let bb = gv_from_v3(out_verts[out_tris[b + 1u64].to_u64()])
-        let c = gv_from_v3(out_verts[out_tris[b + 2u64].to_u64()])
-        let vt = gv_dot(a, gv_cross(bb, c)) / 6.0
-        if !std.f64.is_finite(vt) { continue }
+    for fi in 0..faces.len() {
+        let f = faces[fi]
+        if !f.alive { continue }
+        let a = pts[f.a]
+        let bb = pts[f.b]
+        let c = pts[f.c]
+        let vt = dv_dot(a, dv_cross(bb, c)) / 6.0
+        if !std.f64.is_finite(vt) { return .None }
         vol_sum = vol_sum + vt
-        cen_sum = gv_add(cen_sum, gv_scale(gv_add(gv_add(a, bb), c), vt * 0.25))
+        cen_sum = dv_add(cen_sum, dv_scale(dv_add(dv_add(a, bb), c), vt * 0.25))
         let w = vt / 10.0
         cov_xx = cov_xx + w * (a.x * a.x + bb.x * bb.x + c.x * c.x + a.x * bb.x + bb.x * c.x + c.x * a.x)
         cov_yy = cov_yy + w * (a.y * a.y + bb.y * bb.y + c.y * c.y + a.y * bb.y + bb.y * c.y + c.y * a.y)
         cov_zz = cov_zz + w * (a.z * a.z + bb.z * bb.z + c.z * c.z + a.z * bb.z + bb.z * c.z + c.z * a.z)
     }
-    let abs_vol = std.f64.abs(vol_sum)
-    let centroid = if abs_vol > 1e-12 {
-        gv_to_v3(gv_scale(cen_sum, 1.0 / vol_sum))
-    } else {
-        aabb_min.add(aabb_max).scale(0.5f32)
+    if !std.f64.is_finite(vol_sum) || vol_sum <= 1e-12 * scale * scale * scale {
+        return .None
     }
-    let i_floor = std.f64.max(0.05 * bound_r2, 1e-4)
-    let i_x = i_floor
-    let i_y = i_floor
-    let i_z = i_floor
-    if abs_vol > 1e-12 {
-        let sgn = if vol_sum >= 0.0 { 1.0 } else { -1.0 }
-        i_x = std.f64.max(sgn * (cov_yy + cov_zz) / abs_vol, i_floor)
-        i_y = std.f64.max(sgn * (cov_xx + cov_zz) / abs_vol, i_floor)
-        i_z = std.f64.max(sgn * (cov_xx + cov_yy) / abs_vol, i_floor)
+    let c_rel = dv_scale(cen_sum, 1.0 / vol_sum)
+    let c_world = dv_add(ref_pt, c_rel)
+    if !dv_is_finite(c_world) { return .None }
+    let centroid = dv_to_v3(c_world)
+    if !centroid.is_finite() { return .None }
+
+    // Bound radius relative to centroid (H05).
+    let bound_r2 = 0.0
+    for i in 0..out_verts.len() {
+        let r2 = dv_len_sq(dv_sub(dv_from_v3(out_verts[i]), c_world))
+        if std.f64.is_finite(r2) && r2 > bound_r2 { bound_r2 = r2 }
     }
-    .Some(ConvexHull3D {
+    let bound_radius = std.f64.sqrt(bound_r2).to_f32()
+    if !std.f32.is_finite(bound_radius) || bound_radius <= 1e-7f32 { return .None }
+
+    // Shift diagonal inertia from `ref_pt` to COM using parallel-axis theorem with small floor (H04, P07).
+    let i_floor = 1e-4
+    let i_x = std.f64.max((cov_yy + cov_zz) / vol_sum - (c_rel.y * c_rel.y + c_rel.z * c_rel.z), i_floor)
+    let i_y = std.f64.max((cov_xx + cov_zz) / vol_sum - (c_rel.x * c_rel.x + c_rel.z * c_rel.z), i_floor)
+    let i_z = std.f64.max((cov_xx + cov_yy) / vol_sum - (c_rel.x * c_rel.x + c_rel.y * c_rel.y), i_floor)
+    if !std.f64.is_finite(i_x) || !std.f64.is_finite(i_y) || !std.f64.is_finite(i_z) { return .None }
+    let ix32 = i_x.to_f32()
+    let iy32 = i_y.to_f32()
+    let iz32 = i_z.to_f32()
+    if !std.f32.is_finite(ix32) || !std.f32.is_finite(iy32) || !std.f32.is_finite(iz32) { return .None }
+    if ix32 <= 0.0f32 || iy32 <= 0.0f32 || iz32 <= 0.0f32 { return .None }
+
+    let (aabb_min, aabb_max) = convex_hull_world_aabb(out_verts, math.Vec3.ZERO, math.Quat.IDENTITY)
+    if !aabb_min.is_finite() || !aabb_max.is_finite() { return .None }
+
+    let hull = ConvexHull3D {
         vertices: out_verts,
         face_normals: out_normals,
         face_offsets: out_offsets,
         face_tris: out_tris,
         aabb_min,
         aabb_max,
-        centroid: if centroid.is_finite() { centroid } else { math.Vec3.ZERO },
+        centroid,
         bound_radius,
-        inertia_unit_mass: math.Vec3.new(i_x.to_f32(), i_y.to_f32(), i_z.to_f32()),
-    })
+        inertia_unit_mass: math.Vec3.new(ix32, iy32, iz32),
+    }
+    if hull.is_valid() { .Some(hull) } else { .None }
 }
 
 pub fn ConvexHull3D.from_mesh(mesh: view Mesh3D) -> Option<ConvexHull3D> {
@@ -623,6 +772,7 @@ pub fn ConvexHull3D.box_hull(half_extents: math.Vec3) -> Option<ConvexHull3D> {
     ConvexHull3D.from_points(pts)
 }
 
+/// Builds a recentered triangular wedge (`centroid == Vec3.ZERO`) so rigid bodies spin around COM.
 pub fn ConvexHull3D.wedge(half_extents: math.Vec3) -> Option<ConvexHull3D> {
     if !half_extents.is_finite() || half_extents.x <= 0.0f32 || half_extents.y <= 0.0f32 || half_extents.z <= 0.0f32 {
         return .None
@@ -630,13 +780,15 @@ pub fn ConvexHull3D.wedge(half_extents: math.Vec3) -> Option<ConvexHull3D> {
     let hx = half_extents.x
     let hy = half_extents.y
     let hz = half_extents.z
+    let cy = -hy / 3.0f32
+    let cz = -hz / 3.0f32
     let pts: [math.Vec3; 6] = [
-        math.Vec3.new(-hx, -hy, -hz),
-        math.Vec3.new(hx, -hy, -hz),
-        math.Vec3.new(-hx, -hy, hz),
-        math.Vec3.new(hx, -hy, hz),
-        math.Vec3.new(-hx, hy, -hz),
-        math.Vec3.new(hx, hy, -hz),
+        math.Vec3.new(-hx, -hy - cy, -hz - cz),
+        math.Vec3.new(hx, -hy - cy, -hz - cz),
+        math.Vec3.new(-hx, -hy - cy, hz - cz),
+        math.Vec3.new(hx, -hy - cy, hz - cz),
+        math.Vec3.new(-hx, hy - cy, -hz - cz),
+        math.Vec3.new(hx, hy - cy, -hz - cz),
     ]
     ConvexHull3D.from_points(pts)
 }
@@ -685,43 +837,42 @@ priv enum GjkPrimTag {
 
 priv struct GjkPrim {
     tag: GjkPrimTag
-    pos: GjkVec
-    axes: [GjkVec; 3]
+    pos: P3DVec
+    axes: [P3DVec; 3]
     p0: f64
     p1: f64
     p2: f64
 }
 
 priv struct GjkSupport {
-    p: GjkVec
-    a: GjkVec
-    b: GjkVec
+    p: P3DVec
+    a: P3DVec
+    b: P3DVec
 }
 
-priv fn prim_support_world(prim: GjkPrim, verts: [math.Vec3], dir_world: GjkVec) -> GjkVec {
-    let d = gv_norm_or(dir_world, gv(1.0, 0.0, 0.0))
+priv fn prim_support_world(prim: GjkPrim, verts: [math.Vec3], dir_world: P3DVec) -> P3DVec {
+    let d = dv_norm_or(dir_world, dv(1.0, 0.0, 0.0))
     match prim.tag {
-        .Sphere => gv_add(prim.pos, gv_scale(d, prim.p0)),
+        .Sphere => dv_add(prim.pos, dv_scale(d, prim.p0)),
         .Box => {
-            let ld = gv_to_local(prim.axes, d)
-            let sx = if ld.x >= 0.0 { prim.p0 } else { -prim.p0 }
-            let sy = if ld.y >= 0.0 { prim.p1 } else { -prim.p1 }
-            let sz = if ld.z >= 0.0 { prim.p2 } else { -prim.p2 }
-            gv_to_world(prim.axes, prim.pos, gv(sx, sy, sz))
+            let ld = dv_to_local(prim.axes, d)
+            let lv = dv(
+                if ld.x >= 0.0 { prim.p0 } else { -prim.p0 },
+                if ld.y >= 0.0 { prim.p1 } else { -prim.p1 },
+                if ld.z >= 0.0 { prim.p2 } else { -prim.p2 },
+            )
+            dv_to_world(prim.axes, prim.pos, lv)
         }
         .Capsule => {
             let ay = prim.axes[1u64]
-            let sgn = if gv_dot(ay, d) >= 0.0 { prim.p1 } else { -prim.p1 }
-            gv_add(gv_add(prim.pos, gv_scale(ay, sgn)), gv_scale(d, prim.p0))
+            let end_s = if dv_dot(d, ay) >= 0.0 { prim.p1 } else { -prim.p1 }
+            dv_add(dv_add(prim.pos, dv_scale(ay, end_s)), dv_scale(d, prim.p0))
         }
         .Hull => {
-            let ld = gv_to_local(prim.axes, d)
-            let idx = gjk3d_support_index(verts, gv_to_v3(ld))
-            if idx < verts.len() {
-                gv_to_world(prim.axes, prim.pos, gv_from_v3(verts[idx]))
-            } else {
-                prim.pos
-            }
+            let ld = dv_to_local(prim.axes, d)
+            let idx = gjk3d_support_index(verts, dv_to_v3(ld))
+            let lv = if idx < verts.len() { dv_from_v3(verts[idx]) } else { dv(0.0, 0.0, 0.0) }
+            dv_to_world(prim.axes, prim.pos, lv)
         }
     }
 }
@@ -731,267 +882,255 @@ priv fn minkowski_support(
     verts_a: [math.Vec3],
     prim_b: GjkPrim,
     verts_b: [math.Vec3],
-    dir: GjkVec,
+    dir: P3DVec,
 ) -> GjkSupport {
     let a = prim_support_world(prim_a, verts_a, dir)
-    let b = prim_support_world(prim_b, verts_b, gv_neg(dir))
-    GjkSupport { p: gv_sub(a, b), a, b }
+    let b = prim_support_world(prim_b, verts_b, dv_neg(dir))
+    GjkSupport { p: dv_sub(a, b), a, b }
 }
 
-priv fn same_gjk_pt(a: GjkVec, b: GjkVec) -> bool {
-    gv_len_sq(gv_sub(a, b)) <= 1e-18
+priv fn same_gjk_pt(a: P3DVec, b: P3DVec) -> bool {
+    let scale = std.f64.max(1.0, std.f64.max(dv_len_sq(a), dv_len_sq(b)))
+    dv_len_sq(dv_sub(a, b)) <= 1e-18 * scale
+}
+
+priv fn gjk_tri_update(
+    mut sp: [P3DVec; 4],
+    mut sa: [P3DVec; 4],
+    mut sb: [P3DVec; 4],
+    mut n: u64,
+    mut dir: P3DVec,
+) -> bool {
+    let ap = sp[2u64]; let aa = sa[2u64]; let ab_s = sb[2u64]
+    let bp = sp[1u64]; let ba = sa[1u64]; let bb_s = sb[1u64]
+    let cp = sp[0u64]; let ca = sa[0u64]; let cb_s = sb[0u64]
+    let ab = dv_sub(bp, ap)
+    let ac = dv_sub(cp, ap)
+    let ao = dv_neg(ap)
+    let abc = dv_cross(ab, ac)
+    let abc_l2 = dv_len_sq(abc)
+    let ab_l2 = dv_len_sq(ab)
+    let ac_l2 = dv_len_sq(ac)
+    if abc_l2 <= 1e-22 * std.f64.max(ab_l2 * ac_l2, 1e-24) {
+        // Degenerate triangle: pick closest valid edge toward origin.
+        let ab_ok = ab_l2 > 1e-24 && dv_dot(ab, ao) > 0.0
+        let ac_ok = ac_l2 > 1e-24 && dv_dot(ac, ao) > 0.0
+        if ab_ok {
+            let perp = dv_cross(dv_cross(ab, ao), ab)
+            if dv_dot(dv_sub(ap, bp), dv_neg(bp)) >= 0.0 && dv_len_sq(perp) <= 1e-22 * ab_l2 * std.f64.max(dv_len_sq(ao), 1e-24) {
+                return true
+            }
+            sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
+            sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
+            n = 2u64
+            dir = dv_norm_or(perp, dv_ortho_unit(ab))
+        } else if ac_ok {
+            let perp = dv_cross(dv_cross(ac, ao), ac)
+            if dv_dot(dv_sub(ap, cp), dv_neg(cp)) >= 0.0 && dv_len_sq(perp) <= 1e-22 * ac_l2 * std.f64.max(dv_len_sq(ao), 1e-24) {
+                return true
+            }
+            sp[0u64] = cp; sa[0u64] = ca; sb[0u64] = cb_s
+            sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
+            n = 2u64
+            dir = dv_norm_or(perp, dv_ortho_unit(ac))
+        } else {
+            sp[0u64] = ap; sa[0u64] = aa; sb[0u64] = ab_s
+            n = 1u64
+            dir = dv_norm_or(ao, dv(1.0, 0.0, 0.0))
+        }
+        return false
+    }
+    if dv_dot(dv_cross(abc, ac), ao) > 0.0 {
+        if dv_dot(ac, ao) > 0.0 {
+            sp[0u64] = cp; sa[0u64] = ca; sb[0u64] = cb_s
+            sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
+            n = 2u64
+            dir = dv_norm_or(dv_cross(dv_cross(ac, ao), ac), dv_ortho_unit(ac))
+        } else if dv_dot(ab, ao) > 0.0 {
+            sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
+            sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
+            n = 2u64
+            dir = dv_norm_or(dv_cross(dv_cross(ab, ao), ab), dv_ortho_unit(ab))
+        } else {
+            sp[0u64] = ap; sa[0u64] = aa; sb[0u64] = ab_s
+            n = 1u64
+            dir = dv_norm_or(ao, dv(1.0, 0.0, 0.0))
+        }
+        return false
+    }
+    if dv_dot(dv_cross(ab, abc), ao) > 0.0 {
+        if dv_dot(ab, ao) > 0.0 {
+            sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
+            sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
+            n = 2u64
+            dir = dv_norm_or(dv_cross(dv_cross(ab, ao), ab), dv_ortho_unit(ab))
+        } else {
+            sp[0u64] = ap; sa[0u64] = aa; sb[0u64] = ab_s
+            n = 1u64
+            dir = dv_norm_or(ao, dv(1.0, 0.0, 0.0))
+        }
+        return false
+    }
+    let abc_n = dv_scale(abc, 1.0 / std.f64.sqrt(abc_l2))
+    let side = dv_dot(abc_n, ao)
+    let tri_eps = 1e-12 * std.f64.max(1.0, std.f64.sqrt(std.f64.max(ab_l2, ac_l2)))
+    if std.f64.abs(side) <= tri_eps {
+        return true
+    }
+    if side > 0.0 {
+        dir = abc_n
+    } else {
+        sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
+        sp[1u64] = cp; sa[1u64] = ca; sb[1u64] = cb_s
+        sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
+        dir = dv_neg(abc_n)
+    }
+    false
 }
 
 priv fn gjk_simplex_update(
-    mut sp: [GjkVec; 4],
-    mut sa: [GjkVec; 4],
-    mut sb: [GjkVec; 4],
+    mut sp: [P3DVec; 4],
+    mut sa: [P3DVec; 4],
+    mut sb: [P3DVec; 4],
     mut n: u64,
-    mut dir: GjkVec,
+    mut dir: P3DVec,
 ) -> bool {
     if n == 2u64 {
         let a = sp[1u64]
         let b = sp[0u64]
-        let ab = gv_sub(b, a)
-        let ao = gv_neg(a)
-        if gv_dot(ab, ao) > 0.0 {
-            let perp = gv_cross(gv_cross(ab, ao), ab)
-            if gv_len_sq(perp) <= 1e-22 {
-                // Origin lies directly on segment AB.
+        let ab = dv_sub(b, a)
+        let ab_l2 = dv_len_sq(ab)
+        let ao = dv_neg(a)
+        let bo = dv_neg(b)
+        if ab_l2 > 1e-24 && dv_dot(ab, ao) > 0.0 {
+            let perp = dv_cross(dv_cross(ab, ao), ab)
+            let on_seg_dist_sq = dv_len_sq(perp) / (ab_l2 * ab_l2)
+            let seg_tol = 1e-22 * std.f64.max(1.0, ab_l2)
+            if dv_dot(dv_neg(ab), bo) >= 0.0 && on_seg_dist_sq <= seg_tol {
                 return true
             }
-            dir = perp
+            dir = dv_norm_or(perp, dv_ortho_unit(ab))
         } else {
             sp[0u64] = sp[1u64]; sa[0u64] = sa[1u64]; sb[0u64] = sb[1u64]
             n = 1u64
-            dir = ao
+            dir = dv_norm_or(ao, dv(1.0, 0.0, 0.0))
         }
         return false
     }
     if n == 3u64 {
-        let ap = sp[2u64]; let aa = sa[2u64]; let ab_s = sb[2u64]
-        let bp = sp[1u64]; let ba = sa[1u64]; let bb_s = sb[1u64]
-        let cp = sp[0u64]; let ca = sa[0u64]; let cb_s = sb[0u64]
-        let ab = gv_sub(bp, ap)
-        let ac = gv_sub(cp, ap)
-        let ao = gv_neg(ap)
-        let abc = gv_cross(ab, ac)
-        if gv_dot(gv_cross(abc, ac), ao) > 0.0 {
-            if gv_dot(ac, ao) > 0.0 {
-                sp[0u64] = cp; sa[0u64] = ca; sb[0u64] = cb_s
-                sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
-                n = 2u64
-                dir = gv_cross(gv_cross(ac, ao), ac)
-            } else {
-                // Check AB edge region.
-                if gv_dot(ab, ao) > 0.0 {
-                    sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
-                    sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
-                    n = 2u64
-                    dir = gv_cross(gv_cross(ab, ao), ab)
-                } else {
-                    sp[0u64] = ap; sa[0u64] = aa; sb[0u64] = ab_s
-                    n = 1u64
-                    dir = ao
-                }
-            }
-            return false
-        }
-        if gv_dot(gv_cross(ab, abc), ao) > 0.0 {
-            if gv_dot(ab, ao) > 0.0 {
-                sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
-                sp[1u64] = ap; sa[1u64] = aa; sb[1u64] = ab_s
-                n = 2u64
-                dir = gv_cross(gv_cross(ab, ao), ab)
-            } else {
-                sp[0u64] = ap; sa[0u64] = aa; sb[0u64] = ab_s
-                n = 1u64
-                dir = ao
-            }
-            return false
-        }
-        let side = gv_dot(abc, ao)
-        if std.f64.abs(side) <= 1e-14 {
-            // Origin lies in triangle ABC plane inside Voronoi region.
-            return true
-        }
-        if side > 0.0 {
-            dir = abc
-        } else {
-            sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
-            sp[1u64] = cp; sa[1u64] = ca; sb[1u64] = cb_s
-            sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
-            dir = gv_neg(abc)
-        }
-        return false
+        return gjk_tri_update(mut sp, mut sa, mut sb, mut n, mut dir)
     }
     if n == 4u64 {
         let ap = sp[3u64]; let aa = sa[3u64]; let ab_s = sb[3u64]
         let bp = sp[2u64]; let ba = sa[2u64]; let bb_s = sb[2u64]
         let cp = sp[1u64]; let ca = sa[1u64]; let cb_s = sb[1u64]
         let dp = sp[0u64]; let da = sa[0u64]; let db_s = sb[0u64]
-        let ab = gv_sub(bp, ap)
-        let ac = gv_sub(cp, ap)
-        let ad = gv_sub(dp, ap)
-        let ao = gv_neg(ap)
-        let abc = gv_cross(ab, ac)
-        let acd = gv_cross(ac, ad)
-        let adb = gv_cross(ad, ab)
-        // Orient face normals strictly outward away from opposite vertex.
-        if gv_dot(abc, ad) > 0.0 { abc = gv_neg(abc) }
-        if gv_dot(acd, ab) > 0.0 { acd = gv_neg(acd) }
-        if gv_dot(adb, ac) > 0.0 { adb = gv_neg(adb) }
-
-        if gv_dot(abc, ao) > 1e-14 {
+        let ab = dv_sub(bp, ap)
+        let ac = dv_sub(cp, ap)
+        let ad = dv_sub(dp, ap)
+        let ao = dv_neg(ap)
+        let tet_scale = std.f64.max(1.0, std.f64.max(dv_len_sq(ab), std.f64.max(dv_len_sq(ac), dv_len_sq(ad))))
+        let signed_vol = dv_dot(ab, dv_cross(ac, ad))
+        if std.f64.abs(signed_vol) <= 1e-18 * tet_scale * std.f64.sqrt(tet_scale) {
+            // Coplanar/degenerate tetrahedron: drop oldest vertex and reduce as triangle (G02).
             sp[0u64] = cp; sa[0u64] = ca; sb[0u64] = cb_s
             sp[1u64] = bp; sa[1u64] = ba; sb[1u64] = bb_s
             sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
             n = 3u64
-            dir = abc
-            return false
+            return gjk_tri_update(mut sp, mut sa, mut sb, mut n, mut dir)
         }
-        if gv_dot(acd, ao) > 1e-14 {
+        let abc = dv_cross(ab, ac)
+        let acd = dv_cross(ac, ad)
+        let adb = dv_cross(ad, ab)
+        if dv_dot(abc, ad) > 0.0 { abc = dv_neg(abc) }
+        if dv_dot(acd, ab) > 0.0 { acd = dv_neg(acd) }
+        if dv_dot(adb, ac) > 0.0 { adb = dv_neg(adb) }
+
+        let face_eps = 1e-12 * tet_scale
+        // On face violation, drop opposite vertex AND reduce through triangle Voronoi classifier (G06).
+        if dv_dot(abc, ao) > face_eps {
+            sp[0u64] = cp; sa[0u64] = ca; sb[0u64] = cb_s
+            sp[1u64] = bp; sa[1u64] = ba; sb[1u64] = bb_s
+            sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
+            n = 3u64
+            return gjk_tri_update(mut sp, mut sa, mut sb, mut n, mut dir)
+        }
+        if dv_dot(acd, ao) > face_eps {
             sp[0u64] = dp; sa[0u64] = da; sb[0u64] = db_s
             sp[1u64] = cp; sa[1u64] = ca; sb[1u64] = cb_s
             sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
             n = 3u64
-            dir = acd
-            return false
+            return gjk_tri_update(mut sp, mut sa, mut sb, mut n, mut dir)
         }
-        if gv_dot(adb, ao) > 1e-14 {
+        if dv_dot(adb, ao) > face_eps {
             sp[0u64] = bp; sa[0u64] = ba; sb[0u64] = bb_s
             sp[1u64] = dp; sa[1u64] = da; sb[1u64] = db_s
             sp[2u64] = ap; sa[2u64] = aa; sb[2u64] = ab_s
             n = 3u64
-            dir = adb
-            return false
+            return gjk_tri_update(mut sp, mut sa, mut sb, mut n, mut dir)
         }
         return true
     }
     false
 }
 
-priv fn expand_simplex_to_tet(
-    prim_a: GjkPrim,
-    verts_a: [math.Vec3],
-    prim_b: GjkPrim,
-    verts_b: [math.Vec3],
-    mut sp: [GjkVec; 4],
-    mut sa: [GjkVec; 4],
-    mut sb: [GjkVec; 4],
-    mut n: u64,
-) {
-    let dirs: [GjkVec; 6] = [
-        gv(1.0, 0.0, 0.0), gv(-1.0, 0.0, 0.0),
-        gv(0.0, 1.0, 0.0), gv(0.0, -1.0, 0.0),
-        gv(0.0, 0.0, 1.0), gv(0.0, 0.0, -1.0),
-    ]
-    if n == 1u64 {
-        for di in 0..6u64 {
-            let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dirs[di])
-            if !same_gjk_pt(s.p, sp[0u64]) {
-                sp[1u64] = s.p; sa[1u64] = s.a; sb[1u64] = s.b
-                n = 2u64
-                break
-            }
-        }
-    }
-    if n == 2u64 {
-        let ab = gv_sub(sp[1u64], sp[0u64])
-        let o = gv_ortho_unit(ab)
-        let s1 = minkowski_support(prim_a, verts_a, prim_b, verts_b, o)
-        if gv_len_sq(gv_cross(ab, gv_sub(s1.p, sp[0u64]))) > 1e-16 {
-            sp[2u64] = s1.p; sa[2u64] = s1.a; sb[2u64] = s1.b; n = 3u64
-        } else {
-            let s2 = minkowski_support(prim_a, verts_a, prim_b, verts_b, gv_neg(o))
-            if gv_len_sq(gv_cross(ab, gv_sub(s2.p, sp[0u64]))) > 1e-16 {
-                sp[2u64] = s2.p; sa[2u64] = s2.a; sb[2u64] = s2.b; n = 3u64
-            } else {
-                for di in 0..6u64 {
-                    let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dirs[di])
-                    if gv_len_sq(gv_cross(ab, gv_sub(s.p, sp[0u64]))) > 1e-16 {
-                        sp[2u64] = s.p; sa[2u64] = s.a; sb[2u64] = s.b; n = 3u64
-                        break
-                    }
-                }
-            }
-        }
-    }
-    if n == 3u64 {
-        let fn_v = gv_norm_or(gv_cross(gv_sub(sp[1u64], sp[0u64]), gv_sub(sp[2u64], sp[0u64])), gv(0.0, 1.0, 0.0))
-        let s1 = minkowski_support(prim_a, verts_a, prim_b, verts_b, fn_v)
-        if std.f64.abs(gv_dot(fn_v, gv_sub(s1.p, sp[0u64]))) > 1e-9 {
-            sp[3u64] = s1.p; sa[3u64] = s1.a; sb[3u64] = s1.b; n = 4u64
-        } else {
-            let s2 = minkowski_support(prim_a, verts_a, prim_b, verts_b, gv_neg(fn_v))
-            if std.f64.abs(gv_dot(fn_v, gv_sub(s2.p, sp[0u64]))) > 1e-9 {
-                sp[3u64] = s2.p; sa[3u64] = s2.a; sb[3u64] = s2.b; n = 4u64
-            } else {
-                for di in 0..6u64 {
-                    let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dirs[di])
-                    if std.f64.abs(gv_dot(fn_v, gv_sub(s.p, sp[0u64]))) > 1e-9 {
-                        sp[3u64] = s.p; sa[3u64] = s.a; sb[3u64] = s.b; n = 4u64
-                        break
-                    }
-                }
-            }
-        }
-    }
-}
-
-@derive(Copy)
-priv struct EpaFace {
-    a: u64
-    b: u64
-    c: u64
-    n: GjkVec
-    d: f64
-    alive: bool
-}
-
-priv fn make_epa_face(verts: [GjkVec; 64], a: u64, b: u64, c: u64, inner: GjkVec) -> Option<EpaFace> {
+priv fn make_epa_face(verts: [P3DVec; 64], a: u64, b: u64, c: u64, inner: P3DVec) -> Option<EpaFace> {
     let va = verts[a]
     let vb = verts[b]
     let vc = verts[c]
-    let raw = gv_cross(gv_sub(vb, va), gv_sub(vc, va))
-    let lsq = gv_len_sq(raw)
-    if !std.f64.is_finite(lsq) || lsq <= 1e-18 { return .None }
-    let n = gv_scale(raw, 1.0 / std.f64.sqrt(lsq))
+    let raw = dv_cross(dv_sub(vb, va), dv_sub(vc, va))
+    let lsq = dv_len_sq(raw)
+    if !std.f64.is_finite(lsq) || lsq <= 1e-24 { return .None }
+    let n = dv_scale(raw, 1.0 / std.f64.sqrt(lsq))
     let aa = a
     let bb = b
-    if gv_dot(n, gv_sub(inner, va)) > 0.0 {
-        n = gv_neg(n)
+    if dv_dot(n, dv_sub(inner, va)) > 0.0 {
+        n = dv_neg(n)
         aa = b
         bb = a
     }
-    let d = gv_dot(n, verts[aa])
+    // Preserve signed distance `d` so faces behind origin always expand first (G03).
+    let d = dv_dot(n, verts[aa])
     if !std.f64.is_finite(d) { return .None }
-    .Some(EpaFace { a: aa, b: bb, c, n, d: std.f64.max(d, 0.0), alive: true })
+    .Some(EpaFace { a: aa, b: bb, c, n, d, alive: true })
 }
 
-priv fn epa_vis_has_edge(faces: [EpaFace; 128], fn_len: u64, vis: [bool; 128], u: u64, v: u64) -> bool {
-    for fi in 0..fn_len {
-        if !vis[fi] { continue }
+priv fn make_epa_face_oriented(verts: [P3DVec; 64], a: u64, b: u64, c: u64, inner: P3DVec) -> Option<EpaFace> {
+    let va = verts[a]
+    let vb = verts[b]
+    let vc = verts[c]
+    let raw = dv_cross(dv_sub(vb, va), dv_sub(vc, va))
+    let lsq = dv_len_sq(raw)
+    if !std.f64.is_finite(lsq) || lsq <= 1e-24 { return .None }
+    let n = dv_scale(raw, 1.0 / std.f64.sqrt(lsq))
+    if dv_dot(n, dv_sub(inner, va)) >= 0.0 { return .None }
+    let d = dv_dot(n, va)
+    if !std.f64.is_finite(d) { return .None }
+    .Some(EpaFace { a, b, c, n, d, alive: true })
+}
+
+priv fn epa_find_adj_face(faces: [EpaFace; 128], f_len: u64, vis: [bool; 128], u: u64, v: u64) -> u64 {
+    for fi in 0..f_len {
+        if fi >= 128u64 || !faces[fi].alive || vis[fi] { continue }
         let f = faces[fi]
         if (f.a == u && f.b == v) || (f.b == u && f.c == v) || (f.c == u && f.a == v) {
-            return true
+            return fi
         }
     }
-    false
+    f_len
 }
 
-priv fn closest_bary_on_origin_tri(a: GjkVec, b: GjkVec, c: GjkVec) -> (f64, f64, f64) {
-    // Ericson §5.1.5 closest point to origin (0,0,0) on triangle (a, b, c).
-    let ab = gv_sub(b, a)
-    let ac = gv_sub(c, a)
-    let ap = gv_neg(a)
-    let d1 = gv_dot(ab, ap)
-    let d2 = gv_dot(ac, ap)
+priv fn closest_bary_on_origin_tri(a: P3DVec, b: P3DVec, c: P3DVec) -> (f64, f64, f64) {
+    let ab = dv_sub(b, a)
+    let ac = dv_sub(c, a)
+    let ap = dv_neg(a)
+    let d1 = dv_dot(ab, ap)
+    let d2 = dv_dot(ac, ap)
     if d1 <= 0.0 && d2 <= 0.0 { return (1.0, 0.0, 0.0) }
 
-    let bp = gv_neg(b)
-    let d3 = gv_dot(ab, bp)
-    let d4 = gv_dot(ac, bp)
+    let bp = dv_neg(b)
+    let d3 = dv_dot(ab, bp)
+    let d4 = dv_dot(ac, bp)
     if d3 >= 0.0 && d4 <= d3 { return (0.0, 1.0, 0.0) }
 
     let vc = d1 * d4 - d3 * d2
@@ -1000,9 +1139,9 @@ priv fn closest_bary_on_origin_tri(a: GjkVec, b: GjkVec, c: GjkVec) -> (f64, f64
         return (1.0 - v, v, 0.0)
     }
 
-    let cp = gv_neg(c)
-    let d5 = gv_dot(ab, cp)
-    let d6 = gv_dot(ac, cp)
+    let cp = dv_neg(c)
+    let d5 = dv_dot(ab, cp)
+    let d6 = dv_dot(ac, cp)
     if d6 >= 0.0 && d5 <= d6 { return (0.0, 0.0, 1.0) }
 
     let vb = d5 * d2 - d1 * d6
@@ -1023,166 +1162,358 @@ priv fn closest_bary_on_origin_tri(a: GjkVec, b: GjkVec, c: GjkVec) -> (f64, f64
     (1.0 - v - w, v, w)
 }
 
+priv fn epa_fallback_6axis(
+    prim_a: GjkPrim,
+    verts_a: [math.Vec3],
+    prim_b: GjkPrim,
+    verts_b: [math.Vec3],
+) -> GjkContact3D {
+    let dirs: [P3DVec; 6] = [
+        dv(1.0, 0.0, 0.0), dv(-1.0, 0.0, 0.0),
+        dv(0.0, 1.0, 0.0), dv(0.0, -1.0, 0.0),
+        dv(0.0, 0.0, 1.0), dv(0.0, 0.0, -1.0),
+    ]
+    let best_pen = 1e308
+    let best_n = dv(0.0, 1.0, 0.0)
+    let best_pa = dv(0.0, 0.0, 0.0)
+    let best_pb = dv(0.0, 0.0, 0.0)
+    for di in 0..6u64 {
+        let n = dirs[di]
+        let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, n)
+        let pen = dv_dot(s.p, n)
+        if !std.f64.is_finite(pen) || pen <= 0.0 { return GjkContact3D.MISS }
+        if pen < best_pen {
+            best_pen = pen
+            best_n = n
+            best_pa = s.a
+            best_pb = s.b
+        }
+    }
+    if best_pen >= 1e307 || best_pen <= 1e-9 { return GjkContact3D.MISS }
+    let pt = dv_scale(dv_add(best_pa, best_pb), 0.5)
+    GjkContact3D {
+        hit: true,
+        normal: dv_to_v3(best_n),
+        point_a: dv_to_v3(best_pa),
+        point_b: dv_to_v3(best_pb),
+        point: dv_to_v3(pt),
+        penetration: best_pen.to_f32(),
+    }
+}
+
+priv fn epa_seed_polytope(
+    prim_a: GjkPrim,
+    verts_a: [math.Vec3],
+    prim_b: GjkPrim,
+    verts_b: [math.Vec3],
+    sp: [P3DVec; 4],
+    sa: [P3DVec; 4],
+    sb: [P3DVec; 4],
+    n: u64,
+    mut e_p: [P3DVec; 64],
+    mut e_a: [P3DVec; 64],
+    mut e_b: [P3DVec; 64],
+    mut faces: [EpaFace; 128],
+) -> (u64, u64, P3DVec) {
+    let v_len = 0u64
+    let f_len = 0u64
+    let inner = dv(0.0, 0.0, 0.0)
+
+    if n == 4u64 {
+        for i in 0..4u64 { e_p[i] = sp[i]; e_a[i] = sa[i]; e_b[i] = sb[i] }
+        v_len = 4u64
+        inner = dv_scale(dv_add(dv_add(sp[0u64], sp[1u64]), dv_add(sp[2u64], sp[3u64])), 0.25)
+        let tet_tri: [u64; 12] = [0u64, 1u64, 2u64, 0u64, 2u64, 3u64, 0u64, 3u64, 1u64, 1u64, 3u64, 2u64]
+        for ti in 0..4u64 {
+            let b = ti * 3u64
+            if make_epa_face(e_p, tet_tri[b], tet_tri[b + 1u64], tet_tri[b + 2u64], inner) is .Some(f) {
+                faces[f_len] = f
+                f_len = f_len + 1u64
+            }
+        }
+        if f_len == 4u64 { return (v_len, f_len, inner) }
+        return (0u64, 0u64, inner)
+    }
+
+    // Build an enclosing 6-face bipyramid when origin lands on a triangle, segment, or point (G03).
+    if n == 3u64 {
+        for i in 0..3u64 { e_p[i] = sp[i]; e_a[i] = sa[i]; e_b[i] = sb[i] }
+        let fn_v = dv_norm_or(dv_cross(dv_sub(sp[1u64], sp[0u64]), dv_sub(sp[2u64], sp[0u64])), dv(0.0, 1.0, 0.0))
+        let s_pos = minkowski_support(prim_a, verts_a, prim_b, verts_b, fn_v)
+        let s_neg = minkowski_support(prim_a, verts_a, prim_b, verts_b, dv_neg(fn_v))
+        let dp = dv_dot(fn_v, dv_sub(s_pos.p, sp[0u64]))
+        let dn = dv_dot(dv_neg(fn_v), dv_sub(s_neg.p, sp[0u64]))
+        if dp > 1e-12 && dn > 1e-12 {
+            e_p[3u64] = s_pos.p; e_a[3u64] = s_pos.a; e_b[3u64] = s_pos.b
+            e_p[4u64] = s_neg.p; e_a[4u64] = s_neg.a; e_b[4u64] = s_neg.b
+            v_len = 5u64
+            inner = dv_scale(dv_add(dv_add(dv_add(e_p[0u64], e_p[1u64]), e_p[2u64]), dv_add(e_p[3u64], e_p[4u64])), 0.2)
+            let bip_tri: [u64; 18] = [
+                0u64, 1u64, 3u64, 1u64, 2u64, 3u64, 2u64, 0u64, 3u64,
+                1u64, 0u64, 4u64, 2u64, 1u64, 4u64, 0u64, 2u64, 4u64,
+            ]
+            for ti in 0..6u64 {
+                let b = ti * 3u64
+                if make_epa_face(e_p, bip_tri[b], bip_tri[b + 1u64], bip_tri[b + 2u64], inner) is .Some(f) {
+                    faces[f_len] = f
+                    f_len = f_len + 1u64
+                }
+            }
+            if f_len == 6u64 { return (v_len, f_len, inner) }
+        }
+        // Fallback single apex if one side is completely flush with origin.
+        let apex = if dp >= dn { s_pos } else { s_neg }
+        if dp > 1e-12 || dn > 1e-12 {
+            e_p[3u64] = apex.p; e_a[3u64] = apex.a; e_b[3u64] = apex.b
+            v_len = 4u64
+            f_len = 0u64
+            inner = dv_scale(dv_add(dv_add(e_p[0u64], e_p[1u64]), dv_add(e_p[2u64], e_p[3u64])), 0.25)
+            let tet_tri: [u64; 12] = [0u64, 1u64, 2u64, 0u64, 2u64, 3u64, 0u64, 3u64, 1u64, 1u64, 3u64, 2u64]
+            for ti in 0..4u64 {
+                let b = ti * 3u64
+                if make_epa_face(e_p, tet_tri[b], tet_tri[b + 1u64], tet_tri[b + 2u64], inner) is .Some(f) {
+                    faces[f_len] = f
+                    f_len = f_len + 1u64
+                }
+            }
+            if f_len == 4u64 { return (v_len, f_len, inner) }
+        }
+        return (0u64, 0u64, inner)
+    }
+
+    // n == 1 or 2: build 6-face triangular bipyramid around the segment passing through origin.
+    let seg_a = sp[0u64]
+    let seg_aa = sa[0u64]
+    let seg_ab = sb[0u64]
+    let seg_b = if n == 2u64 { sp[1u64] } else { sp[0u64] }
+    let seg_ba = if n == 2u64 { sa[1u64] } else { sa[0u64] }
+    let seg_bb = if n == 2u64 { sb[1u64] } else { sb[0u64] }
+    if n == 1u64 {
+        let dirs: [P3DVec; 6] = [
+            dv(1.0, 0.0, 0.0), dv(-1.0, 0.0, 0.0),
+            dv(0.0, 1.0, 0.0), dv(0.0, -1.0, 0.0),
+            dv(0.0, 0.0, 1.0), dv(0.0, 0.0, -1.0),
+        ]
+        for di in 0..6u64 {
+            let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dirs[di])
+            if !same_gjk_pt(s.p, seg_a) {
+                seg_b = s.p; seg_ba = s.a; seg_bb = s.b
+                break
+            }
+        }
+    }
+    let ab = dv_sub(seg_b, seg_a)
+    if dv_len_sq(ab) <= 1e-24 { return (0u64, 0u64, inner) }
+    let u = dv_ortho_unit(ab)
+    let v = dv_norm_or(dv_cross(dv_norm_or(ab, dv(1.0, 0.0, 0.0)), u), dv(0.0, 0.0, 1.0))
+    let r0 = minkowski_support(prim_a, verts_a, prim_b, verts_b, u)
+    let r1 = minkowski_support(prim_a, verts_a, prim_b, verts_b, dv_add(dv_scale(u, -0.5), dv_scale(v, 0.8660254037844386)))
+    let r2 = minkowski_support(prim_a, verts_a, prim_b, verts_b, dv_add(dv_scale(u, -0.5), dv_scale(v, -0.8660254037844386)))
+    e_p[0u64] = r0.p; e_a[0u64] = r0.a; e_b[0u64] = r0.b
+    e_p[1u64] = r1.p; e_a[1u64] = r1.a; e_b[1u64] = r1.b
+    e_p[2u64] = r2.p; e_a[2u64] = r2.a; e_b[2u64] = r2.b
+    e_p[3u64] = seg_a; e_a[3u64] = seg_aa; e_b[3u64] = seg_ab
+    e_p[4u64] = seg_b; e_a[4u64] = seg_ba; e_b[4u64] = seg_bb
+    inner = dv_scale(dv_add(dv_add(dv_add(e_p[0u64], e_p[1u64]), e_p[2u64]), dv_add(e_p[3u64], e_p[4u64])), 0.2)
+    let bip_tri: [u64; 18] = [
+        0u64, 1u64, 3u64, 1u64, 2u64, 3u64, 2u64, 0u64, 3u64,
+        1u64, 0u64, 4u64, 2u64, 1u64, 4u64, 0u64, 2u64, 4u64,
+    ]
+    for ti in 0..6u64 {
+        let b = ti * 3u64
+        if make_epa_face(e_p, bip_tri[b], bip_tri[b + 1u64], bip_tri[b + 2u64], inner) is .Some(f) {
+            faces[f_len] = f
+            f_len = f_len + 1u64
+        }
+    }
+    if f_len == 6u64 { (5u64, 6u64, inner) } else { (0u64, 0u64, inner) }
+}
+
 priv fn epa_solve(
     prim_a: GjkPrim,
     verts_a: [math.Vec3],
     prim_b: GjkPrim,
     verts_b: [math.Vec3],
-    sp: [GjkVec; 4],
-    sa: [GjkVec; 4],
-    sb: [GjkVec; 4],
+    sp: [P3DVec; 4],
+    sa: [P3DVec; 4],
+    sb: [P3DVec; 4],
+    simp_n: u64,
 ) -> GjkContact3D {
-    let e_p: [GjkVec; 64] = [gv_zero(); 64]
-    let e_a: [GjkVec; 64] = [gv_zero(); 64]
-    let e_b: [GjkVec; 64] = [gv_zero(); 64]
-    for i in 0..4u64 {
-        e_p[i] = sp[i]; e_a[i] = sa[i]; e_b[i] = sb[i]
-    }
-    let v_len = 4u64
-
-    let inner = gv_scale(gv_add(gv_add(sp[0u64], sp[1u64]), gv_add(sp[2u64], sp[3u64])), 0.25)
-    let dummy_f = EpaFace { a: 0u64, b: 0u64, c: 0u64, n: gv(0.0, 1.0, 0.0), d: 0.0, alive: false }
+    let e_p: [P3DVec; 64] = [dv(0.0, 0.0, 0.0); 64]
+    let e_a: [P3DVec; 64] = [dv(0.0, 0.0, 0.0); 64]
+    let e_b: [P3DVec; 64] = [dv(0.0, 0.0, 0.0); 64]
+    let dummy_f = EpaFace { a: 0u64, b: 0u64, c: 0u64, n: dv(0.0, 1.0, 0.0), d: 0.0, alive: false }
     let faces: [EpaFace; 128] = [dummy_f; 128]
-    let f_len = 0u64
-    let tet_tri: [u64; 12] = [0u64, 1u64, 2u64, 0u64, 2u64, 3u64, 0u64, 3u64, 1u64, 1u64, 3u64, 2u64]
-    for ti in 0..4u64 {
-        let base = ti * 3u64
-        if make_epa_face(e_p, tet_tri[base], tet_tri[base + 1u64], tet_tri[base + 2u64], inner) is .Some(f) {
-            faces[f_len] = f
-            f_len = f_len + 1u64
-        }
-    }
+    let staged: [EpaFace; 128] = [dummy_f; 128]
+    let (v_len, f_len, inner) = epa_seed_polytope(
+        prim_a, verts_a, prim_b, verts_b, sp, sa, sb, simp_n, mut e_p, mut e_a, mut e_b, mut faces,
+    )
     if f_len < 4u64 {
-        let fallback_n = gv_norm_or(gv_sub(prim_b.pos, prim_a.pos), gv(0.0, 1.0, 0.0))
-        let pa = prim_support_world(prim_a, verts_a, fallback_n)
-        let pb = prim_support_world(prim_b, verts_b, gv_neg(fallback_n))
-        let pen = gv_dot(gv_sub(pa, pb), fallback_n)
-        if !std.f64.is_finite(pen) || pen <= 0.0 { return GjkContact3D.MISS }
-        let mid = gv_scale(gv_add(pa, pb), 0.5)
-        return GjkContact3D {
-            hit: true,
-            normal: gv_to_v3(fallback_n),
-            point_a: gv_to_v3(pa),
-            point_b: gv_to_v3(pb),
-            point: gv_to_v3(mid),
-            penetration: pen.to_f32(),
-        }
+        return epa_fallback_6axis(prim_a, verts_a, prim_b, verts_b)
     }
 
-    let best_fi = 0u64
     let vis: [bool; 128] = [false; 128]
     let h_u: [u64; 128] = [0u64; 128]
     let h_v: [u64; 128] = [0u64; 128]
 
     for _iter in 0..EPA_MAX_ITERS {
-        let min_d = 1e308
-        best_fi = f_len
-        for fi in 0..f_len {
-            let f = faces[fi]
-            if f.alive && f.d < min_d {
-                min_d = f.d
-                best_fi = fi
-            }
-        }
-        if best_fi >= f_len { break }
+        let best_fi = epa_find_closest_face(faces, f_len)
+        if best_fi >= f_len || best_fi >= 128u64 { break }
         let bf = faces[best_fi]
         let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, bf.n)
-        let s_dist = gv_dot(s.p, bf.n)
-        if !std.f64.is_finite(s_dist) || (s_dist - min_d) <= 1e-5 * std.f64.max(1.0, min_d) {
+        let s_dist = dv_dot(s.p, bf.n)
+        if !std.f64.is_finite(s_dist) { break }
+        // Only terminate on convergence when face is in front of or at origin (signed `d >= -1e-9`, G03).
+        if bf.d >= -1e-9 && (s_dist - bf.d) <= 1e-5 * std.f64.max(1.0, std.f64.abs(bf.d)) {
             break
         }
         if v_len >= EPA_MAX_VERTS { break }
-        let new_vi = v_len
         let dup = for vi in 0..v_len {
-            if same_gjk_pt(e_p[vi], s.p) { break true }
+            if vi < 64u64 && same_gjk_pt(e_p[vi], s.p) { break true }
         } else { false }
         if dup { break }
+        let new_vi = v_len
         e_p[new_vi] = s.p; e_a[new_vi] = s.a; e_b[new_vi] = s.b
         v_len = v_len + 1u64
 
         let vis_n = 0u64
         for fi in 0..f_len {
-            let is_v = faces[fi].alive && (gv_dot(faces[fi].n, gv_sub(s.p, e_p[faces[fi].a])) > 1e-9)
+            if fi >= 128u64 { break }
+            let is_v = faces[fi].alive && (dv_dot(faces[fi].n, dv_sub(s.p, e_p[faces[fi].a])) > 0.0)
             vis[fi] = is_v
             if is_v { vis_n = vis_n + 1u64 }
         }
         if vis_n == 0u64 { break }
 
+        // Horizon-convexity repair: absorb adjacent surviving faces that would invert stitched triangles (G04).
+        for _repair in 0..16u64 {
+            let expanded = false
+            for fi in 0..f_len {
+                if fi >= 128u64 || !vis[fi] { continue }
+                let f = faces[fi]
+                let eu: [u64; 3] = [f.a, f.b, f.c]
+                let ev: [u64; 3] = [f.b, f.c, f.a]
+                for ei in 0..3u64 {
+                    if epa_vis_has_edge(faces, f_len, vis, ev[ei], eu[ei]) { continue }
+                    let adj_i = epa_find_adj_face(faces, f_len, vis, ev[ei], eu[ei])
+                    if adj_i >= f_len || adj_i >= 128u64 { continue }
+                    let af = faces[adj_i]
+                    let ad = dv_dot(af.n, dv_sub(s.p, e_p[af.a]))
+                    let raw = dv_cross(dv_sub(e_p[ev[ei]], e_p[eu[ei]]), dv_sub(s.p, e_p[eu[ei]]))
+                    let lsq = dv_len_sq(raw)
+                    let bad = !std.f64.is_finite(lsq) || lsq <= 1e-24 ||
+                        dv_dot(dv_scale(raw, 1.0 / std.f64.sqrt(lsq)), dv_sub(inner, e_p[eu[ei]])) >= 0.0
+                    if ad >= -1e-10 || bad {
+                        vis[adj_i] = true
+                        vis_n = vis_n + 1u64
+                        expanded = true
+                    }
+                }
+            }
+            if !expanded { break }
+        }
+
         let h_len = 0u64
-        for fi in 0..f_len {
-            if !vis[fi] { continue }
+        let overflow = for fi in 0..f_len {
+            if fi >= 128u64 || !vis[fi] { continue }
             let f = faces[fi]
-            if h_len < 128u64 && !epa_vis_has_edge(faces, f_len, vis, f.b, f.a) {
+            if !epa_vis_has_edge(faces, f_len, vis, f.b, f.a) {
+                if h_len >= 128u64 { break true }
                 h_u[h_len] = f.a; h_v[h_len] = f.b; h_len = h_len + 1u64
             }
-            if h_len < 128u64 && !epa_vis_has_edge(faces, f_len, vis, f.c, f.b) {
+            if !epa_vis_has_edge(faces, f_len, vis, f.c, f.b) {
+                if h_len >= 128u64 { break true }
                 h_u[h_len] = f.b; h_v[h_len] = f.c; h_len = h_len + 1u64
             }
-            if h_len < 128u64 && !epa_vis_has_edge(faces, f_len, vis, f.a, f.c) {
+            if !epa_vis_has_edge(faces, f_len, vis, f.a, f.c) {
+                if h_len >= 128u64 { break true }
                 h_u[h_len] = f.c; h_v[h_len] = f.a; h_len = h_len + 1u64
             }
+        } else {
+            false
         }
-        if h_len < 3u64 { break }
+        if overflow || h_len < 3u64 { break }
 
-        // Reuse dead face slots first to stay cleanly within EPA_MAX_FACES.
-        let free_cap = EPA_MAX_FACES - f_len + vis_n
-        if h_len > free_cap { break }
+        // Count actual dead slots (including prior iterations) before committing (G12).
+        let dead_n = 0u64
         for fi in 0..f_len {
-            if vis[fi] { faces[fi].alive = false }
+            if fi < 128u64 && !faces[fi].alive { dead_n = dead_n + 1u64 }
         }
-        let added = 0u64
+        let free_cap = EPA_MAX_FACES - f_len + dead_n + vis_n
+        if h_len > free_cap { break }
+
+        // Stage every new oriented face atomically before mutating `faces[]` (G04).
+        let all_ok = for ei in 0..h_len {
+            if ei >= 128u64 { break false }
+            if make_epa_face_oriented(e_p, h_u[ei], h_v[ei], new_vi, inner) is .Some(nf) {
+                staged[ei] = nf
+            } else {
+                break false
+            }
+        } else {
+            true
+        }
+        if !all_ok { break }
+
+        for fi in 0..f_len {
+            if fi < 128u64 && vis[fi] { faces[fi].alive = false }
+        }
+        let search_i = 0u64
         for ei in 0..h_len {
-            if make_epa_face(e_p, h_u[ei], h_v[ei], new_vi, inner) is .Some(nf) {
-                let placed = for fi in 0..f_len {
-                    if !faces[fi].alive {
-                        faces[fi] = nf
-                        break true
-                    }
-                } else { false }
-                if !placed && f_len < EPA_MAX_FACES {
-                    faces[f_len] = nf
-                    f_len = f_len + 1u64
-                    placed = true
+            if ei >= 128u64 { break }
+            let placed = for fi in search_i..f_len {
+                if fi < 128u64 && !faces[fi].alive {
+                    faces[fi] = staged[ei]
+                    search_i = fi + 1u64
+                    break true
                 }
-                if placed { added = added + 1u64 }
+            } else {
+                false
             }
-        }
-        if added == 0u64 {
-            for fi in 0..f_len {
-                if vis[fi] { faces[fi].alive = true }
+            if !placed && f_len < EPA_MAX_FACES {
+                faces[f_len] = staged[ei]
+                f_len = f_len + 1u64
+                search_i = f_len
             }
-            break
         }
     }
 
-    // Pick closest alive face for final contact reconstruction.
+    // Select winner face minimizing true closest-point-to-origin distance (fallback to min plane d, G10).
     let win_fi = f_len
-    let win_d = 1e308
+    let win_d2 = 1e308
     for fi in 0..f_len {
-        if faces[fi].alive && faces[fi].d < win_d {
-            win_d = faces[fi].d
+        if fi >= 128u64 || !faces[fi].alive || faces[fi].d < -1e-6 { continue }
+        let f = faces[fi]
+        let (bu, bv, bw) = closest_bary_on_origin_tri(e_p[f.a], e_p[f.b], e_p[f.c])
+        let cp = dv_add(dv_scale(e_p[f.a], bu), dv_add(dv_scale(e_p[f.b], bv), dv_scale(e_p[f.c], bw)))
+        let d2 = dv_len_sq(cp)
+        if std.f64.is_finite(d2) && d2 < win_d2 {
+            win_d2 = d2
             win_fi = fi
         }
     }
-    if win_fi >= f_len { return GjkContact3D.MISS }
+    if win_fi >= f_len {
+        win_fi = epa_find_closest_face(faces, f_len)
+    }
+    if win_fi >= f_len || win_fi >= 128u64 { return GjkContact3D.MISS }
     let wf = faces[win_fi]
     let (bu, bv, bw) = closest_bary_on_origin_tri(e_p[wf.a], e_p[wf.b], e_p[wf.c])
-    let pa = gv_add(gv_scale(e_a[wf.a], bu), gv_add(gv_scale(e_a[wf.b], bv), gv_scale(e_a[wf.c], bw)))
-    let pb = gv_add(gv_scale(e_b[wf.a], bu), gv_add(gv_scale(e_b[wf.b], bv), gv_scale(e_b[wf.c], bw)))
-    let pt = gv_scale(gv_add(pa, pb), 0.5)
-    let pen = gv_dot(gv_sub(pa, pb), wf.n)
+    let pa = dv_add(dv_scale(e_a[wf.a], bu), dv_add(dv_scale(e_a[wf.b], bv), dv_scale(e_a[wf.c], bw)))
+    let pb = dv_add(dv_scale(e_b[wf.a], bu), dv_add(dv_scale(e_b[wf.b], bv), dv_scale(e_b[wf.c], bw)))
+    let pt = dv_scale(dv_add(pa, pb), 0.5)
+    let pen = dv_dot(dv_sub(pa, pb), wf.n)
     if !std.f64.is_finite(pen) || pen <= 0.0 {
         pen = wf.d
     }
-    if !std.f64.is_finite(pen) || pen <= 1e-9 || !gv_is_finite(wf.n) || !gv_is_finite(pt) {
+    if !std.f64.is_finite(pen) || pen <= 1e-9 || !dv_is_finite(wf.n) || !dv_is_finite(pt) {
         return GjkContact3D.MISS
     }
     GjkContact3D {
         hit: true,
-        normal: gv_to_v3(wf.n),
-        point_a: gv_to_v3(pa),
-        point_b: gv_to_v3(pb),
-        point: gv_to_v3(pt),
+        normal: dv_to_v3(wf.n),
+        point_a: dv_to_v3(pa),
+        point_b: dv_to_v3(pb),
+        point: dv_to_v3(pt),
         penetration: pen.to_f32(),
     }
 }
@@ -1193,28 +1524,36 @@ priv fn gjk_epa_prims(
     prim_b: GjkPrim,
     verts_b: [math.Vec3],
 ) -> GjkContact3D {
-    let dir = gv_sub(prim_b.pos, prim_a.pos)
-    if gv_len_sq(dir) <= 1e-18 {
-        dir = gv(1.0, 0.0, 0.0)
-    }
-    let sp: [GjkVec; 4] = [gv_zero(); 4]
-    let sa: [GjkVec; 4] = [gv_zero(); 4]
-    let sb: [GjkVec; 4] = [gv_zero(); 4]
+    let dir = dv_norm_or(dv_sub(prim_b.pos, prim_a.pos), dv(1.0, 0.0, 0.0))
+    let sp: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+    let sa: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+    let sb: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
     let s0 = minkowski_support(prim_a, verts_a, prim_b, verts_b, dir)
-    if !gv_is_finite(s0.p) { return GjkContact3D.MISS }
+    if !dv_is_finite(s0.p) { return GjkContact3D.MISS }
     sp[0u64] = s0.p; sa[0u64] = s0.a; sb[0u64] = s0.b
     let n = 1u64
-    dir = gv_neg(s0.p)
-    if gv_len_sq(dir) <= 1e-22 {
-        expand_simplex_to_tet(prim_a, verts_a, prim_b, verts_b, mut sp, mut sa, mut sb, mut n)
-        return if n == 4u64 { epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb) } else { GjkContact3D.MISS }
+    let d_len = std.f64.sqrt(dv_len_sq(s0.p))
+    if d_len <= 1e-12 {
+        return epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb, 1u64)
     }
+    dir = dv_scale(s0.p, -1.0 / d_len)
 
     for _iter in 0..GJK_MAX_ITERS {
-        let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dir)
-        if !gv_is_finite(s.p) { return GjkContact3D.MISS }
-        if gv_dot(s.p, dir) < -1e-12 {
+        let dir_n = dv_norm_or(dir, dv(1.0, 0.0, 0.0))
+        let s = minkowski_support(prim_a, verts_a, prim_b, verts_b, dir_n)
+        if !dv_is_finite(s.p) { return GjkContact3D.MISS }
+        let s_proj = dv_dot(s.p, dir_n)
+        let sep_eps = 1e-12 * std.f64.max(1.0, std.f64.sqrt(dv_len_sq(s.p)))
+        // Strictly separated along unit `dir_n` (G02).
+        if s_proj < -sep_eps {
             return GjkContact3D.MISS
+        }
+        // Reject duplicate simplex points / zero progress instead of collapsing into false hits (G02).
+        let dup = for vi in 0..n {
+            if vi < 4u64 && same_gjk_pt(sp[vi], s.p) { break true }
+        } else { false }
+        if dup {
+            return if s_proj <= sep_eps { GjkContact3D.MISS } else { epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb, n) }
         }
         if n < 4u64 {
             sp[n] = s.p; sa[n] = s.a; sb[n] = s.b
@@ -1223,69 +1562,69 @@ priv fn gjk_epa_prims(
             return GjkContact3D.MISS
         }
         if gjk_simplex_update(mut sp, mut sa, mut sb, mut n, mut dir) {
-            if n < 4u64 {
-                expand_simplex_to_tet(prim_a, verts_a, prim_b, verts_b, mut sp, mut sa, mut sb, mut n)
-            }
-            return if n == 4u64 {
-                epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb)
-            } else {
-                GjkContact3D.MISS
-            }
+            return epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb, n)
         }
-        if gv_len_sq(dir) <= 1e-22 {
-            expand_simplex_to_tet(prim_a, verts_a, prim_b, verts_b, mut sp, mut sa, mut sb, mut n)
-            return if n == 4u64 {
-                epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb)
-            } else {
-                GjkContact3D.MISS
-            }
+        if dv_len_sq(dir) <= 1e-24 {
+            return epa_solve(prim_a, verts_a, prim_b, verts_b, sp, sa, sb, n)
         }
     }
     GjkContact3D.MISS
 }
 
-priv fn make_prim_sphere(pos: math.Vec3, radius: f32) -> GjkPrim {
+priv fn make_prim_sphere_f64(pos: P3DVec, radius: f64) -> GjkPrim {
     GjkPrim {
         tag: .Sphere,
-        pos: gv_from_v3(pos),
-        axes: gv_quat_axes(math.Quat.IDENTITY),
-        p0: radius.to_f64(),
+        pos,
+        axes: [dv(1.0, 0.0, 0.0), dv(0.0, 1.0, 0.0), dv(0.0, 0.0, 1.0)],
+        p0: radius,
         p1: 0.0,
         p2: 0.0,
     }
 }
 
-priv fn make_prim_box(pos: math.Vec3, rot: math.Quat, he: math.Vec3) -> GjkPrim {
+priv fn make_prim_box_f64(pos: P3DVec, rot: math.Quat, he: P3DVec) -> GjkPrim {
     GjkPrim {
         tag: .Box,
-        pos: gv_from_v3(pos),
-        axes: gv_quat_axes(rot),
-        p0: he.x.to_f64(),
-        p1: he.y.to_f64(),
-        p2: he.z.to_f64(),
+        pos,
+        axes: dquat_axes(rot),
+        p0: he.x,
+        p1: he.y,
+        p2: he.z,
     }
 }
 
-priv fn make_prim_capsule(pos: math.Vec3, rot: math.Quat, radius: f32, half_height: f32) -> GjkPrim {
+priv fn make_prim_capsule_f64(pos: P3DVec, rot: math.Quat, radius: f64, half_height: f64) -> GjkPrim {
     GjkPrim {
         tag: .Capsule,
-        pos: gv_from_v3(pos),
-        axes: gv_quat_axes(rot),
-        p0: radius.to_f64(),
-        p1: std.f64.max(half_height.to_f64(), 0.0),
+        pos,
+        axes: dquat_axes(rot),
+        p0: radius,
+        p1: std.f64.max(half_height, 0.0),
         p2: 0.0,
     }
 }
 
-priv fn make_prim_hull(pos: math.Vec3, rot: math.Quat) -> GjkPrim {
+priv fn make_prim_hull_f64(pos: P3DVec, rot: math.Quat) -> GjkPrim {
     GjkPrim {
         tag: .Hull,
-        pos: gv_from_v3(pos),
-        axes: gv_quat_axes(rot),
+        pos,
+        axes: dquat_axes(rot),
         p0: 0.0,
         p1: 0.0,
         p2: 0.0,
     }
+}
+
+priv fn valid_pos_dim(x: f32) -> bool {
+    std.f32.is_finite(x) && x > 0.0f32
+}
+
+priv fn valid_nonneg_dim(x: f32) -> bool {
+    std.f32.is_finite(x) && x >= 0.0f32
+}
+
+priv fn valid_box_he(he: math.Vec3) -> bool {
+    valid_pos_dim(he.x) && valid_pos_dim(he.y) && valid_pos_dim(he.z)
 }
 
 /// Zero-alloc GJK + EPA narrowphase between two convex hulls (`normal` points `A -> B`).
@@ -1301,9 +1640,9 @@ pub fn gjk_collide_hulls(
         return GjkContact3D.MISS
     }
     gjk_epa_prims(
-        make_prim_hull(pos_a, rot_a),
+        make_prim_hull_f64(dv_from_v3(pos_a), rot_a),
         hull_a.vertices,
-        make_prim_hull(pos_b, rot_b),
+        make_prim_hull_f64(dv_from_v3(pos_b), rot_b),
         hull_b.vertices,
     )
 }
@@ -1316,14 +1655,14 @@ pub fn gjk_collide_sphere_hull(
     pos_b: math.Vec3,
     rot_b: math.Quat,
 ) -> GjkContact3D {
-    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !std.f32.is_finite(radius_a) || radius_a <= 0.0f32 {
+    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !valid_pos_dim(radius_a) {
         return GjkContact3D.MISS
     }
     let empty_v: [math.Vec3; 0] = []
     gjk_epa_prims(
-        make_prim_sphere(pos_a, radius_a),
+        make_prim_sphere_f64(dv_from_v3(pos_a), radius_a.to_f64()),
         empty_v,
-        make_prim_hull(pos_b, rot_b),
+        make_prim_hull_f64(dv_from_v3(pos_b), rot_b),
         hull_b.vertices,
     )
 }
@@ -1337,14 +1676,14 @@ pub fn gjk_collide_box_hull(
     pos_b: math.Vec3,
     rot_b: math.Quat,
 ) -> GjkContact3D {
-    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !half_extents_a.is_finite() {
+    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !valid_box_he(half_extents_a) {
         return GjkContact3D.MISS
     }
     let empty_v: [math.Vec3; 0] = []
     gjk_epa_prims(
-        make_prim_box(pos_a, rot_a, half_extents_a),
+        make_prim_box_f64(dv_from_v3(pos_a), rot_a, dv_from_v3(half_extents_a)),
         empty_v,
-        make_prim_hull(pos_b, rot_b),
+        make_prim_hull_f64(dv_from_v3(pos_b), rot_b),
         hull_b.vertices,
     )
 }
@@ -1359,14 +1698,14 @@ pub fn gjk_collide_capsule_hull(
     pos_b: math.Vec3,
     rot_b: math.Quat,
 ) -> GjkContact3D {
-    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !std.f32.is_finite(radius_a) || radius_a <= 0.0f32 {
+    if !hull_b.is_valid() || !pos_a.is_finite() || !pos_b.is_finite() || !valid_pos_dim(radius_a) || !valid_nonneg_dim(half_height_a) {
         return GjkContact3D.MISS
     }
     let empty_v: [math.Vec3; 0] = []
     gjk_epa_prims(
-        make_prim_capsule(pos_a, rot_a, radius_a, half_height_a),
+        make_prim_capsule_f64(dv_from_v3(pos_a), rot_a, radius_a.to_f64(), half_height_a.to_f64()),
         empty_v,
-        make_prim_hull(pos_b, rot_b),
+        make_prim_hull_f64(dv_from_v3(pos_b), rot_b),
         hull_b.vertices,
     )
 }
@@ -1381,14 +1720,14 @@ pub fn gjk_collide_capsule_box(
     rot_b: math.Quat,
     half_extents_b: math.Vec3,
 ) -> GjkContact3D {
-    if !pos_a.is_finite() || !pos_b.is_finite() || !half_extents_b.is_finite() || !std.f32.is_finite(radius_a) || radius_a <= 0.0f32 {
+    if !pos_a.is_finite() || !pos_b.is_finite() || !valid_box_he(half_extents_b) || !valid_pos_dim(radius_a) || !valid_nonneg_dim(half_height_a) {
         return GjkContact3D.MISS
     }
     let empty_v: [math.Vec3; 0] = []
     gjk_epa_prims(
-        make_prim_capsule(pos_a, rot_a, radius_a, half_height_a),
+        make_prim_capsule_f64(dv_from_v3(pos_a), rot_a, radius_a.to_f64(), half_height_a.to_f64()),
         empty_v,
-        make_prim_box(pos_b, rot_b, half_extents_b),
+        make_prim_box_f64(dv_from_v3(pos_b), rot_b, dv_from_v3(half_extents_b)),
         empty_v,
     )
 }
@@ -1398,42 +1737,45 @@ pub fn gjk_collide_capsule_box(
 // ---------------------------------------------------------------------------
 
 priv fn capsule_sphere_contact_f64(
-    ca: GjkVec,
-    da: GjkVec,
+    ca: P3DVec,
+    da: P3DVec,
     ra: f64,
-    cb: GjkVec,
+    cb: P3DVec,
     rb: f64,
 ) -> GjkContact3D {
-    let diff = gv_sub(cb, ca)
-    let seg_l2 = gv_len_sq(da)
-    let s = if seg_l2 > 1e-18 {
-        std.f64.clamp(gv_dot(diff, da) / seg_l2, -1.0, 1.0)
+    if ra <= 0.0 || rb <= 0.0 || !std.f64.is_finite(ra) || !std.f64.is_finite(rb) {
+        return GjkContact3D.MISS
+    }
+    let diff = dv_sub(cb, ca)
+    let seg_l2 = dv_len_sq(da)
+    let s = if seg_l2 > 1e-24 {
+        std.f64.clamp(dv_dot(diff, da) / seg_l2, -1.0, 1.0)
     } else {
         0.0
     }
-    let pa = gv_add(ca, gv_scale(da, s))
-    let d = gv_sub(cb, pa)
-    let dist_sq = gv_len_sq(d)
+    let pa = dv_add(ca, dv_scale(da, s))
+    let d = dv_sub(cb, pa)
+    let dist_sq = dv_len_sq(d)
     let rsum = ra + rb
     if !std.f64.is_finite(dist_sq) || dist_sq >= rsum * rsum {
         return GjkContact3D.MISS
     }
-    let n = gv(0.0, 1.0, 0.0)
+    let n = if seg_l2 > 1e-24 { dv_ortho_unit(da) } else { dv(0.0, 1.0, 0.0) }
     let dist = 0.0
     if dist_sq > 1e-18 {
         dist = std.f64.sqrt(dist_sq)
-        n = gv_scale(d, 1.0 / dist)
+        n = dv_scale(d, 1.0 / dist)
     }
     let pen = rsum - dist
-    let pt_a = gv_add(pa, gv_scale(n, ra))
-    let pt_b = gv_sub(cb, gv_scale(n, rb))
-    let pt = gv_scale(gv_add(pt_a, pt_b), 0.5)
+    let pt_a = dv_add(pa, dv_scale(n, ra))
+    let pt_b = dv_sub(cb, dv_scale(n, rb))
+    let pt = dv_scale(dv_add(pt_a, pt_b), 0.5)
     GjkContact3D {
         hit: true,
-        normal: gv_to_v3(n),
-        point_a: gv_to_v3(pt_a),
-        point_b: gv_to_v3(pt_b),
-        point: gv_to_v3(pt),
+        normal: dv_to_v3(n),
+        point_a: dv_to_v3(pt_a),
+        point_b: dv_to_v3(pt_b),
+        point: dv_to_v3(pt),
         penetration: pen.to_f32(),
     }
 }
@@ -1447,41 +1789,41 @@ pub fn gjk_collide_capsule_sphere(
     pos_b: math.Vec3,
     radius_b: f32,
 ) -> GjkContact3D {
-    if !pos_a.is_finite() || !pos_b.is_finite() || !std.f32.is_finite(radius_a) || !std.f32.is_finite(radius_b) {
+    if !pos_a.is_finite() || !pos_b.is_finite() || !valid_pos_dim(radius_a) || !valid_pos_dim(radius_b) || !valid_nonneg_dim(half_height_a) {
         return GjkContact3D.MISS
     }
-    let hh = std.f64.max(half_height_a.to_f64(), 0.0)
-    let ay = gv_quat_rot(rot_a, gv(0.0, 1.0, 0.0))
-    capsule_sphere_contact_f64(gv_from_v3(pos_a), gv_scale(ay, hh), radius_a.to_f64(), gv_from_v3(pos_b), radius_b.to_f64())
+    let ay = dquat_rot_vec(rot_a, dv(0.0, 1.0, 0.0))
+    capsule_sphere_contact_f64(dv_from_v3(pos_a), dv_scale(ay, half_height_a.to_f64()), radius_a.to_f64(), dv_from_v3(pos_b), radius_b.to_f64())
 }
 
 priv fn closest_seg_seg_f64(
-    p1: GjkVec,
-    q1: GjkVec,
-    p2: GjkVec,
-    q2: GjkVec,
-) -> (GjkVec, GjkVec) {
-    let d1 = gv_sub(q1, p1)
-    let d2 = gv_sub(q2, p2)
-    let r = gv_sub(p1, p2)
-    let a = gv_dot(d1, d1)
-    let e = gv_dot(d2, d2)
-    let f = gv_dot(d2, r)
+    p1: P3DVec,
+    q1: P3DVec,
+    p2: P3DVec,
+    q2: P3DVec,
+) -> (P3DVec, P3DVec) {
+    let d1 = dv_sub(q1, p1)
+    let d2 = dv_sub(q2, p2)
+    let r = dv_sub(p1, p2)
+    let a = dv_dot(d1, d1)
+    let e = dv_dot(d2, d2)
+    let f = dv_dot(d2, r)
     let s = 0.0
     let t = 0.0
-    if a <= 1e-18 && e <= 1e-18 {
+    if a <= 1e-24 && e <= 1e-24 {
         return (p1, p2)
     }
-    if a <= 1e-18 {
+    if a <= 1e-24 {
         t = std.f64.clamp(f / e, 0.0, 1.0)
     } else {
-        let c = gv_dot(d1, r)
-        if e <= 1e-18 {
+        let c = dv_dot(d1, r)
+        if e <= 1e-24 {
             s = std.f64.clamp(-c / a, 0.0, 1.0)
         } else {
-            let b = gv_dot(d1, d2)
+            let b = dv_dot(d1, d2)
             let denom = a * e - b * b
-            s = if denom > 1e-18 {
+            // Scale-relative collinearity check (G13).
+            s = if denom > 1e-14 * a * e {
                 std.f64.clamp((b * f - c * e) / denom, 0.0, 1.0)
             } else {
                 0.0
@@ -1496,11 +1838,11 @@ priv fn closest_seg_seg_f64(
             }
         }
     }
-    (gv_add(p1, gv_scale(d1, s)), gv_add(p2, gv_scale(d2, t)))
+    (dv_add(p1, dv_scale(d1, s)), dv_add(p2, dv_scale(d2, t)))
 }
 
 /// Analytical narrowphase between two Y-axis capsules (`A`, `B`), emitting up to 2 contacts
-/// when parallel so stacked capsules balance stably. Normal points `A -> B`.
+/// when truly parallel so stacked capsules balance stably without corrupting slightly tilted crosses (G07).
 pub fn gjk_collide_capsule_capsule_into(
     pos_a: math.Vec3,
     rot_a: math.Quat,
@@ -1512,53 +1854,60 @@ pub fn gjk_collide_capsule_capsule_into(
     half_height_b: f32,
     mut out: [GjkContact3D; 2],
 ) -> u64 {
-    if !pos_a.is_finite() || !pos_b.is_finite() || !std.f32.is_finite(radius_a) || !std.f32.is_finite(radius_b) {
+    if !pos_a.is_finite() || !pos_b.is_finite() || !valid_pos_dim(radius_a) || !valid_pos_dim(radius_b) || !valid_nonneg_dim(half_height_a) || !valid_nonneg_dim(half_height_b) {
         return 0u64
     }
     let ra = radius_a.to_f64()
     let rb = radius_b.to_f64()
     let rsum = ra + rb
-    let hha = std.f64.max(half_height_a.to_f64(), 0.0)
-    let hhb = std.f64.max(half_height_b.to_f64(), 0.0)
-    let ca = gv_from_v3(pos_a)
-    let cb = gv_from_v3(pos_b)
-    let aa = gv_quat_rot(rot_a, gv(0.0, 1.0, 0.0))
-    let ab = gv_quat_rot(rot_b, gv(0.0, 1.0, 0.0))
-    let pa0 = gv_sub(ca, gv_scale(aa, hha))
-    let pa1 = gv_add(ca, gv_scale(aa, hha))
-    let pb0 = gv_sub(cb, gv_scale(ab, hhb))
-    let pb1 = gv_add(cb, gv_scale(ab, hhb))
+    let hha = half_height_a.to_f64()
+    let hhb = half_height_b.to_f64()
+    let ca = dv_from_v3(pos_a)
+    let cb = dv_from_v3(pos_b)
+    let aa = dquat_rot_vec(rot_a, dv(0.0, 1.0, 0.0))
+    let ab = dquat_rot_vec(rot_b, dv(0.0, 1.0, 0.0))
+    let pa0 = dv_sub(ca, dv_scale(aa, hha))
+    let pa1 = dv_add(ca, dv_scale(aa, hha))
+    let pb0 = dv_sub(cb, dv_scale(ab, hhb))
+    let pb1 = dv_add(cb, dv_scale(ab, hhb))
 
-    // Nearly parallel segments: emit two endpoint contacts across the axial overlap interval.
-    let par = gv_dot(aa, ab)
-    if hha > 1e-4 && hhb > 1e-4 && std.f64.abs(par) > 0.995 {
-        let u0 = gv_dot(gv_sub(pb0, ca), aa)
-        let u1 = gv_dot(gv_sub(pb1, ca), aa)
-        let b_lo = std.f64.min(u0, u1)
-        let b_hi = std.f64.max(u0, u1)
-        let ov_lo = std.f64.max(-hha, b_lo)
-        let ov_hi = std.f64.min(hha, b_hi)
-        if ov_hi - ov_lo > 0.01 {
+    // Compute exact closest points first to anchor the primary contact normal `n` (G07).
+    let (cp_a, cp_b) = closest_seg_seg_f64(pa0, pa1, pb0, pb1)
+    let d0 = dv_sub(cp_b, cp_a)
+    let dist_sq0 = dv_len_sq(d0)
+    if !std.f64.is_finite(dist_sq0) || dist_sq0 >= rsum * rsum {
+        return 0u64
+    }
+    let dist0 = if dist_sq0 > 1e-18 { std.f64.sqrt(dist_sq0) } else { 0.0 }
+    let n = if dist_sq0 > 1e-18 { dv_scale(d0, 1.0 / dist0) } else { dv_ortho_unit(aa) }
+
+    // Emit 2 shared-normal endpoint contacts only when axes are truly parallel across the overlap span.
+    let par = dv_dot(aa, ab)
+    let sin_theta = std.f64.sqrt(std.f64.max(1.0 - par * par, 0.0))
+    if hha > 1e-4 && hhb > 1e-4 && std.f64.abs(par) > 0.9995 {
+        let u0 = dv_dot(dv_sub(pb0, ca), aa)
+        let u1 = dv_dot(dv_sub(pb1, ca), aa)
+        let ov_lo = std.f64.max(-hha, std.f64.min(u0, u1))
+        let ov_hi = std.f64.min(hha, std.f64.max(u0, u1))
+        if ov_hi - ov_lo > 0.01 && (ov_hi - ov_lo) * sin_theta <= 0.05 * rsum {
             let count = 0u64
             let ends: [f64; 2] = [ov_lo, ov_hi]
             for ei in 0..2u64 {
-                let pa_e = gv_add(ca, gv_scale(aa, ends[ei]))
-                let tb = gv_dot(gv_sub(pa_e, cb), ab)
-                let pb_e = gv_add(cb, gv_scale(ab, std.f64.clamp(tb, -hhb, hhb)))
-                let d = gv_sub(pb_e, pa_e)
-                let d2 = gv_len_sq(d)
-                if std.f64.is_finite(d2) && d2 < rsum * rsum {
-                    let dist = if d2 > 1e-18 { std.f64.sqrt(d2) } else { 0.0 }
-                    let n = if d2 > 1e-18 { gv_scale(d, 1.0 / dist) } else { gv_ortho_unit(aa) }
-                    let pt_a = gv_add(pa_e, gv_scale(n, ra))
-                    let pt_b = gv_sub(pb_e, gv_scale(n, rb))
+                let pa_e = dv_add(ca, dv_scale(aa, ends[ei]))
+                let tb = dv_dot(dv_sub(pa_e, cb), ab)
+                let pb_e = dv_add(cb, dv_scale(ab, std.f64.clamp(tb, -hhb, hhb)))
+                let sep_n = dv_dot(dv_sub(pb_e, pa_e), n)
+                let pen = rsum - sep_n
+                if std.f64.is_finite(pen) && pen > 0.0 {
+                    let pt_a = dv_add(pa_e, dv_scale(n, ra))
+                    let pt_b = dv_sub(pb_e, dv_scale(n, rb))
                     out[count] = GjkContact3D {
                         hit: true,
-                        normal: gv_to_v3(n),
-                        point_a: gv_to_v3(pt_a),
-                        point_b: gv_to_v3(pt_b),
-                        point: gv_to_v3(gv_scale(gv_add(pt_a, pt_b), 0.5)),
-                        penetration: (rsum - dist).to_f32(),
+                        normal: dv_to_v3(n),
+                        point_a: dv_to_v3(pt_a),
+                        point_b: dv_to_v3(pt_b),
+                        point: dv_to_v3(dv_scale(dv_add(pt_a, pt_b), 0.5)),
+                        penetration: pen.to_f32(),
                     }
                     count = count + 1u64
                 }
@@ -1567,53 +1916,149 @@ pub fn gjk_collide_capsule_capsule_into(
         }
     }
 
-    let (cp_a, cp_b) = closest_seg_seg_f64(pa0, pa1, pb0, pb1)
-    let d = gv_sub(cp_b, cp_a)
-    let dist_sq = gv_len_sq(d)
-    if !std.f64.is_finite(dist_sq) || dist_sq >= rsum * rsum {
-        return 0u64
-    }
-    let dist = if dist_sq > 1e-18 { std.f64.sqrt(dist_sq) } else { 0.0 }
-    let n = if dist_sq > 1e-18 { gv_scale(d, 1.0 / dist) } else { gv_ortho_unit(aa) }
-    let pt_a = gv_add(cp_a, gv_scale(n, ra))
-    let pt_b = gv_sub(cp_b, gv_scale(n, rb))
+    let pt_a = dv_add(cp_a, dv_scale(n, ra))
+    let pt_b = dv_sub(cp_b, dv_scale(n, rb))
     out[0u64] = GjkContact3D {
         hit: true,
-        normal: gv_to_v3(n),
-        point_a: gv_to_v3(pt_a),
-        point_b: gv_to_v3(pt_b),
-        point: gv_to_v3(gv_scale(gv_add(pt_a, pt_b), 0.5)),
-        penetration: (rsum - dist).to_f32(),
+        normal: dv_to_v3(n),
+        point_a: dv_to_v3(pt_a),
+        point_b: dv_to_v3(pt_b),
+        point: dv_to_v3(dv_scale(dv_add(pt_a, pt_b), 0.5)),
+        penetration: (rsum - dist0).to_f32(),
     }
     1u64
 }
 
 // ---------------------------------------------------------------------------
-// Exact f64 Cyrus-Beck half-space hull raycast & conservative sphere-cast
+// Exact f64 GJK closest point, Cyrus-Beck hull raycast & conservative sphere-cast
 // ---------------------------------------------------------------------------
 
+priv fn closest_bary_on_seg(p: P3DVec, a: P3DVec, b: P3DVec) -> f64 {
+    let ab = dv_sub(b, a)
+    let l2 = dv_len_sq(ab)
+    if l2 <= 1e-24 { return 0.0 }
+    std.f64.clamp(dv_dot(dv_sub(p, a), ab) / l2, 0.0, 1.0)
+}
+
+priv fn gjk_closest_point_simplex(
+    p: P3DVec,
+    mut q: [P3DVec; 4],
+    mut n: u64,
+) -> P3DVec {
+    if n == 1u64 { return q[0u64] }
+    if n == 2u64 {
+        let t = closest_bary_on_seg(p, q[0u64], q[1u64])
+        if t <= 0.0 { n = 1u64; return q[0u64] }
+        if t >= 1.0 { q[0u64] = q[1u64]; n = 1u64; return q[0u64] }
+        return dv_add(q[0u64], dv_scale(dv_sub(q[1u64], q[0u64]), t))
+    }
+    if n == 3u64 {
+        let (u, v, w) = closest_bary_on_origin_tri(dv_sub(q[0u64], p), dv_sub(q[1u64], p), dv_sub(q[2u64], p))
+        let res = dv_add(dv_scale(q[0u64], u), dv_add(dv_scale(q[1u64], v), dv_scale(q[2u64], w)))
+        if u <= 1e-12 && v <= 1e-12 { q[0u64] = q[2u64]; n = 1u64 }
+        else if v <= 1e-12 && w <= 1e-12 { n = 1u64 }
+        else if u <= 1e-12 && w <= 1e-12 { q[0u64] = q[1u64]; n = 1u64 }
+        else if u <= 1e-12 { q[0u64] = q[1u64]; q[1u64] = q[2u64]; n = 2u64 }
+        else if v <= 1e-12 { q[1u64] = q[2u64]; n = 2u64 }
+        else if w <= 1e-12 { n = 2u64 }
+        return res
+    }
+    // n == 4: check containment or project onto closest exterior face.
+    let a = q[0u64]; let b = q[1u64]; let c = q[2u64]; let d = q[3u64]
+    let inner = dv_scale(dv_add(dv_add(a, b), dv_add(c, d)), 0.25)
+    let faces: [u64; 12] = [0u64, 1u64, 2u64, 0u64, 2u64, 3u64, 0u64, 3u64, 1u64, 1u64, 3u64, 2u64]
+    let best_d2 = 1e308
+    let best_pt = p
+    let best_i0 = 0u64; let best_i1 = 1u64; let best_i2 = 2u64
+    let outside = false
+    for fi in 0..4u64 {
+        let i0 = faces[fi * 3u64]; let i1 = faces[fi * 3u64 + 1u64]; let i2 = faces[fi * 3u64 + 2u64]
+        let fn_v = dv_cross(dv_sub(q[i1], q[i0]), dv_sub(q[i2], q[i0]))
+        if dv_dot(fn_v, dv_sub(inner, q[i0])) > 0.0 { fn_v = dv_neg(fn_v) }
+        if dv_dot(fn_v, dv_sub(p, q[i0])) > 0.0 {
+            outside = true
+            let (u, v, w) = closest_bary_on_origin_tri(dv_sub(q[i0], p), dv_sub(q[i1], p), dv_sub(q[i2], p))
+            let cp = dv_add(dv_scale(q[i0], u), dv_add(dv_scale(q[i1], v), dv_scale(q[i2], w)))
+            let d2 = dv_len_sq(dv_sub(p, cp))
+            if d2 < best_d2 {
+                best_d2 = d2; best_pt = cp
+                best_i0 = i0; best_i1 = i1; best_i2 = i2
+            }
+        }
+    }
+    if !outside { return p }
+    let t0 = q[best_i0]; let t1 = q[best_i1]; let t2 = q[best_i2]
+    q[0u64] = t0; q[1u64] = t1; q[2u64] = t2; n = 3u64
+    best_pt
+}
+
+/// Exact zero-alloc `f64` GJK closest point on a convex hull in local space.
+priv fn gjk_closest_point_hull_f64(lp: P3DVec, verts: [math.Vec3]) -> P3DVec {
+    let vn = verts.len()
+    if vn == 0u64 { return lp }
+    let q: [P3DVec; 4] = [dv(0.0, 0.0, 0.0); 4]
+    let v0 = dv_from_v3(verts[0u64])
+    q[0u64] = v0
+    let n = 1u64
+    let cur = v0
+    for _iter in 0..32u64 {
+        let dir = dv_sub(lp, cur)
+        let d2 = dv_len_sq(dir)
+        if d2 <= 1e-22 { return lp }
+        let idx = gjk3d_support_index(verts, dv_to_v3(dir))
+        if idx >= vn { break }
+        let w = dv_from_v3(verts[idx])
+        // Stop when support makes no meaningful progress toward `lp`.
+        if dv_dot(dv_sub(w, cur), dir) <= 1e-12 * std.f64.sqrt(d2) * std.f64.max(1.0, std.f64.sqrt(dv_len_sq(w))) {
+            break
+        }
+        let dup = for si in 0..n {
+            if si < 4u64 && same_gjk_pt(q[si], w) { break true }
+        } else { false }
+        if dup { break }
+        if n < 4u64 {
+            q[n] = w
+            n = n + 1u64
+        } else {
+            break
+        }
+        cur = gjk_closest_point_simplex(lp, mut q, mut n)
+    }
+    cur
+}
+
 priv fn gjk_raycast_hull_f64(
-    origin: GjkVec,
-    dir: GjkVec,
+    origin: P3DVec,
+    dir: P3DVec,
     hull: view ConvexHull3D,
-    center: GjkVec,
+    center: P3DVec,
     rot: math.Quat,
     max_dist: f64,
-) -> Option<(f64, GjkVec)> {
-    if !hull.is_valid() { return .None }
-    let axes = gv_quat_axes(rot)
-    let lo = gv_to_local(axes, gv_sub(origin, center))
-    let ld = gv_to_local(axes, dir)
+) -> Option<(f64, P3DVec)> {
+    if !hull.is_valid() || !dv_is_finite(origin) || !dv_is_finite(dir) || !dv_is_finite(center) || !std.f64.is_finite(max_dist) || max_dist <= 0.0 {
+        return .None
+    }
+    let dir_l2 = dv_len_sq(dir)
+    if dir_l2 <= 1e-18 { return .None }
+    let d = dv_scale(dir, 1.0 / std.f64.sqrt(dir_l2))
+    let axes = dquat_axes(rot)
+    let lo = dv_to_local(axes, dv_sub(origin, center))
+    let ld = dv_to_local(axes, d)
     let t_min = 0.0
     let t_max = max_dist
-    let hit_n = gv_neg(ld)
+    let hit_n = dv_neg(ld)
     let inside = true
+    let vn = hull.vertices.len()
 
     for fi in 0..hull.face_normals.len() {
-        let fn_l = gv_from_v3(hull.face_normals[fi])
-        let off = hull.face_offsets[fi].to_f64()
-        let num = off - gv_dot(fn_l, lo)
-        let den = gv_dot(fn_l, ld)
+        let ia = hull.face_tris[fi * 3u64].to_u64()
+        if ia >= vn { return .None }
+        let fn_l = dv_from_v3(hull.face_normals[fi])
+        let lv0 = dv_from_v3(hull.vertices[ia])
+        // Evaluate signed plane distance relative to face vertex in f64 (H05).
+        let num = dv_dot(fn_l, dv_sub(lv0, lo))
+        let den = dv_dot(fn_l, ld)
+        if !std.f64.is_finite(num) || !std.f64.is_finite(den) { return .None }
         if num < 0.0 { inside = false }
         if std.f64.abs(den) <= 1e-12 {
             if num < 0.0 { return .None }
@@ -1631,68 +2076,69 @@ priv fn gjk_raycast_hull_f64(
     }
     if t_min < 0.0 || t_min > max_dist { return .None }
     if inside {
-        return .Some((0.0, gv_neg(dir)))
+        return .Some((0.0, dv_neg(d)))
     }
-    let wn = gv_norm_or(gv_to_world(axes, gv_zero(), hit_n), gv_neg(dir))
+    let wn = dv_norm_or(dv_to_world(axes, dv(0.0, 0.0, 0.0), hit_n), dv_neg(d))
     .Some((t_min, wn))
 }
 
+/// Strictly `f64` conservative-advancement sphere-cast driven by exact GJK Euclidean distance (G01, G05, G11, G14).
+/// Eliminates planar half-space phantom hits near sharp hull vertices/edges and `f64 -> f32` round-trip drift.
 priv fn gjk_sphere_cast_hull_f64(
-    origin: GjkVec,
-    dir: GjkVec,
+    origin: P3DVec,
+    dir: P3DVec,
     r: f64,
     hull: view ConvexHull3D,
-    center: GjkVec,
+    center: P3DVec,
     rot: math.Quat,
     max_dist: f64,
-) -> Option<(f64, GjkVec, GjkVec)> {
-    if !hull.is_valid() { return .None }
-    // Check initial overlap at t = 0.
-    let init = gjk_collide_sphere_hull(gv_to_v3(origin), r.to_f32(), hull, gv_to_v3(center), rot)
-    if init.hit {
-        return .Some((0.0, gv_neg(gv_from_v3(init.normal)), gv_from_v3(init.point_b)))
+) -> Option<(f64, P3DVec, P3DVec)> {
+    if !hull.is_valid() || !dv_is_finite(origin) || !dv_is_finite(dir) || !dv_is_finite(center) ||
+        !std.f64.is_finite(r) || r <= 0.0 || !std.f64.is_finite(max_dist) || max_dist <= 0.0
+    {
+        return .None
     }
-    // Conservative advancement with exact Minkowski-expanded distance lower bound.
-    let empty_v: [math.Vec3; 0] = []
-    let h_prim = make_prim_hull(gv_to_v3(center), rot)
+    let dir_l2 = dv_len_sq(dir)
+    if dir_l2 <= 1e-18 { return .None }
+    let d = dv_scale(dir, 1.0 / std.f64.sqrt(dir_l2))
+    let axes = dquat_axes(rot)
+    let lo = dv_to_local(axes, dv_sub(origin, center))
+    let ld = dv_to_local(axes, d)
+
     let t = 0.0
-    for _step in 0..32u64 {
-        let p = gv_add(origin, gv_scale(dir, t))
-        // Compute separating lower bound via hull planes + supporting point toward sphere.
-        let s_prim = make_prim_sphere(gv_to_v3(p), r.to_f32())
-        let c = gjk_epa_prims(s_prim, empty_v, h_prim, hull.vertices)
-        if c.hit {
-            let n = gv_neg(gv_from_v3(c.normal))
-            return .Some((t, n, gv_from_v3(c.point_b)))
+    for _step in 0..64u64 {
+        let lp = dv_add(lo, dv_scale(ld, t))
+        let q = gjk_closest_point_hull_f64(lp, hull.vertices)
+        let delta = dv_sub(lp, q)
+        let dist_sq = dv_len_sq(delta)
+        if !std.f64.is_finite(dist_sq) { return .None }
+        if dist_sq <= 1e-22 {
+            // Initial/exact interior overlap: recover outward normal via EPA in f64.
+            let empty_v: [math.Vec3; 0] = []
+            let c = gjk_epa_prims(
+                make_prim_sphere_f64(dv_add(origin, dv_scale(d, t)), r),
+                empty_v,
+                make_prim_hull_f64(center, rot),
+                hull.vertices,
+            )
+            let n = if c.hit { dv_neg(dv_from_v3(c.normal)) } else { dv_neg(d) }
+            let pt = if c.hit { dv_from_v3(c.point_b) } else { dv_to_world(axes, center, q) }
+            return .Some((t, n, pt))
         }
-        // Estimate signed gap along direction to closest hull support.
-        let axes = gv_quat_axes(rot)
-        let lp = gv_to_local(axes, gv_sub(p, center))
-        let max_sep = -1e308
-        let sep_n = gv_neg(dir)
-        for fi in 0..hull.face_normals.len() {
-            let fn_l = gv_from_v3(hull.face_normals[fi])
-            let sd = gv_dot(fn_l, lp) - hull.face_offsets[fi].to_f64() - r
-            if sd > max_sep {
-                max_sep = sd
-                sep_n = fn_l
-            }
+        let dist = std.f64.sqrt(dist_sq)
+        let ln = dv_scale(delta, 1.0 / dist)
+        let gap = dist - r
+        if gap <= 1e-4 {
+            let wn = dv_norm_or(dv_to_world(axes, dv(0.0, 0.0, 0.0), ln), dv_neg(d))
+            let wp = dv_to_world(axes, center, q)
+            return .Some((t, wn, wp))
         }
-        let wn = gv_norm_or(gv_to_world(axes, gv_zero(), sep_n), gv_neg(dir))
-        if max_sep <= 1e-4 {
-            let hit_p = gv_sub(p, gv_scale(wn, r))
-            return .Some((t, wn, hit_p))
+        // True closest-point plane strictly separates the convex hull from `lp` (G05).
+        let vel_n = -dv_dot(ld, ln)
+        if vel_n <= 0.0 {
+            return .None
         }
-        let vel_n = -gv_dot(dir, wn)
-        if vel_n <= 1e-6 {
-            if max_sep > 1e-4 && vel_n <= 0.0 {
-                return .None
-            }
-            // Nearly parallel to the separating plane; step conservatively.
-            t = t + std.f64.max(max_sep * 0.5, 0.01)
-        } else {
-            t = t + max_sep / vel_n
-        }
+        t = t + gap / vel_n
         if t > max_dist || !std.f64.is_finite(t) { return .None }
     }
     .None
