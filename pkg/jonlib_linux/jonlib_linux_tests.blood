@@ -243,6 +243,7 @@ test "M9 Vulkan WGSL custom shaders match Headless.Software" {
 }
 
 @target(os: "linux")
+@tag("display")
 test "M9 Linux X11 Vulkan swapchain presentation smoke check" {
     provide { LinuxSys, jonlib_linux.Window("Jonlib X11", 96u32, 64u32) } {
         let backend = jonlib_linux.WindowControl.window_backend()
@@ -405,6 +406,7 @@ test "M11.2 Linux Vulkan parity for shadows, skybox IBL, instancing, mipmaps, an
 }
 
 @target(os: "linux")
+@tag("display")
 test "M12 Linux Wayland xdg-shell Vulkan swapchain smoke check" {
     provide { LinuxSys, jonlib_linux.Window("Jonlib Wayland", 96u32, 64u32) } {
         let backend = jonlib_linux.WindowControl.window_backend()

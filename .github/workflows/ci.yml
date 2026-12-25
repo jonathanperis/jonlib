@@ -46,8 +46,8 @@ jobs:
           blood pkg fetch
           blood check
           blood lint pkg/ examples/
-          blood test
-          LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_linux/
+          blood test --skip-tag display
+          LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan --skip-tag display pkg/jonlib_linux/
           LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" blood test --asan pkg/jonlib_android/
           if [ -n "${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ]; then
             NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
