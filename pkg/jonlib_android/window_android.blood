@@ -245,7 +245,9 @@ pub fn AndroidContext.draw_skybox_3d(mut ctx: AndroidContext, sky: jonlib.Skybox
         cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
     }
     let env = pack_linux_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
-    let _ = AndroidSys.draw_skybox_3d(ctx.handle, sky_u, env)
+    if AndroidSys.draw_skybox_3d(ctx.handle, sky_u, env) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn AndroidContext.draw_mesh_instanced_3d(
@@ -667,13 +669,28 @@ pub fn AndroidContext.begin_texture_mode(mut ctx: AndroidContext, rt: jonlib.Ren
 }
 
 pub fn AndroidContext.end_texture_mode(mut ctx: AndroidContext) needs { AndroidSys } {
+    if ctx.target_stack.len() == 0u64 { return }
     if ctx.vk_active {
-        if ctx.target_stack.len() > 0u64 {
-            ctx.flush()
-            let _ = AndroidSys.rt_end(ctx.handle)
+        if ctx.frame_failed {
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            AndroidSys.rt_pop_discard(ctx.handle)
             let _ = ctx.target_stack.try_pop()
+            return
         }
-    } else if ctx.target_stack.len() > 0u64 {
+        ctx.flush()
+        if ctx.frame_failed {
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            AndroidSys.rt_pop_discard(ctx.handle)
+            let _ = ctx.target_stack.try_pop()
+            return
+        }
+        if AndroidSys.rt_end(ctx.handle) == 0 {
+            ctx.frame_failed = true
+        }
+        let _ = ctx.target_stack.try_pop()
+    } else {
         ctx.flush()
         let _ = ctx.target_stack.try_pop()
     }
@@ -744,10 +761,14 @@ pub fn AndroidContext.draw_shader_impl(
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     match dst {
         .Some(r) => {
-            let _ = AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h)
+            if AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h) == 0 {
+                ctx.frame_failed = true
+            }
         }
         .None => {
-            let _ = AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            if AndroidSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
 }
@@ -765,7 +786,9 @@ pub fn AndroidContext.draw_shader_texture_impl(
     ctx.flush()
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
-    let _ = AndroidSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h)
+    if AndroidSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn AndroidContext.draw_postfx_impl(
@@ -794,11 +817,27 @@ pub fn AndroidContext.draw_postfx_impl(
 }
 
 pub fn AndroidContext.snapshot_image(mut ctx: AndroidContext) -> image.Image needs { AndroidSys } {
+    if ctx.frame_failed {
+        let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(n, 0u8) }
+    }
     ctx.flush()
+    while ctx.target_stack.len() > 0u64 {
+        if ctx.vk_active {
+            if ctx.frame_failed {
+                AndroidSys.rt_pop_discard(ctx.handle)
+            } else if AndroidSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+        let _ = ctx.target_stack.try_pop()
+    }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
     if ctx.handle != 0u64 && ctx.vk_active && !ctx.frame_failed {
-        let _ = AndroidSys.offscreen_readback(ctx.handle, mut pixels)
+        if AndroidSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+            ctx.frame_failed = true
+        }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
 }
@@ -862,6 +901,7 @@ pub service jonlib_android.AppControl {
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
     fn has_swapchain() -> bool
+    fn last_frame_failed() -> bool
 }
 
 pub service jonlib_android.OffscreenControl {
@@ -869,6 +909,7 @@ pub service jonlib_android.OffscreenControl {
     fn checksum() -> u64
     fn present()
     fn vulkan_is_active() -> bool
+    fn last_frame_failed() -> bool
 }
 
 priv fn new_linux_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<AndroidContext>> needs { AndroidSys } {
@@ -1102,16 +1143,38 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.vk_active { AndroidSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active {
+                    if ctx.frame_failed {
+                        AndroidSys.rt_pop_discard(ctx.handle)
+                    } else if AndroidSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if AndroidSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }
         }
     }
     fn vulkan_is_active() -> bool {
-        Shared.with_mutex(state) { ctx => ctx.vk_active }
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && AndroidSys.vk_is_active(ctx.handle) != 0 }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
     }
 }
 
@@ -1361,6 +1424,10 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
             ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
             ctx.batch.clear()
             ctx.batch3d.clear()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active { AndroidSys.rt_pop_discard(ctx.handle) }
+                let _ = ctx.target_stack.try_pop()
+            }
             ctx.frame_failed = AndroidSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a) == 0
         }
     }
@@ -1376,9 +1443,28 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.vk_active { AndroidSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active {
+                    if ctx.frame_failed {
+                        AndroidSys.rt_pop_discard(ctx.handle)
+                    } else if AndroidSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if AndroidSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }
@@ -1398,5 +1484,8 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
         Shared.with_mutex(state) { ctx =>
             ctx.handle != 0u64 && AndroidSys.has_swapchain(ctx.handle) != 0
         }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
     }
 }

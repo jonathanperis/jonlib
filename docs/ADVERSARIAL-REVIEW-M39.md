@@ -3,7 +3,7 @@
 Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (M39 3D joints & coupled solver), `pkg/jonlib/anim.blood` (`SkeletonPose`, `blend_skeleton_poses_into`, `compute_skin_matrices_into`, `AnimBlender3D`), `examples/terra_core/`, `examples/terra_bot_web/`, `pkg/jonlib_web/web/verify.mjs`, `examples/showcase/bench_engine.blood`, `pkg/jonlib/jonlib_tests.blood`, CI/docs, and M38B native audio/Vulkan/Metal/iOS/D3D11 changes.
 
 **Summary:** `39` unique verified findings across 4 axes (**`2` P0**, **`20` P1**, **`17` P2**).
-**Remediation Plan:** **M40A** resolved `J01`–`J10`, `A01`–`A08`, and `T01`–`T10` (`28/39`); **M40B** resolves `N01`–`N11` (`11/39`).
+**Remediation Plan:** **M40A** resolved `J01`–`J10`, `A01`–`A08`, and `T01`–`T10` (`28/39`); **M40B** resolved `N01`–`N11` (`11/39`) — **`39/39` resolved**.
 
 ---
 
@@ -54,17 +54,17 @@ Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (M39 3D joints &
 
 | ID | Sev | Location | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_mac/renderer.blood:303-321`; `window_ios.blood:309-327`; `jonlib_{mac,ios}.m` | `end_texture_mode` poisons `frame_failed = true` at `rt_depth == 0` and flushes/encodes GPU work on failed frames | Queued (M40B) |
-| `N02` | P1 | `jonlib_mac/renderer.blood:852-899`; `window_ios.blood:858-905`; `jonlib_{mac,ios}.m` | `begin_drawing`/`end_drawing` flush abandoned 2D/RT work, drop `rt_end` failures, leave Metal frame state dirty | Queued (M40B) |
-| `N03` | P1 | All 5 native `window_*/renderer.blood` | `end_drawing`/`Offscreen.present`/`snapshot_image` skip post-`flush()` `frame_failed` re-checks; `snapshot_image` drops readback failure | Queued (M40B) |
-| `N04` | P1 | `jonlib_win.c:2333-2342`; `window_win.blood:344-351,989-991,1258-1260` | `jonlib_win_end_frame` ignores `IDXGISwapChain_Present` HRESULT and `c->d3d_ready`, making Blood check dead code | Queued (M40B) |
-| `N05` | P1 | `jonlib_{linux,android}.c` `vk_end_once`, `vk_create_swapchain`, `end_frame`, `bind_window` | `VK_ERROR_DEVICE_LOST` in `vkQueueSubmit`/swapchain calls never latches `vk_lost = 1; vk_ready = 0;` | Queued (M40B) |
-| `N06` | P1 | `window_{linux,android,win}.blood` | Wrappers never drain `target_stack`, drop `rt_end` errors, cache stale `vk_active`, omit Android `AppControl.last_frame_failed()` | Queued (M40B) |
-| `N07` | P1 | `jonlib_linux.c:5170-5211,5452-5459` | Stale `ac->count_frames` persists in `queued_frames()` forever after live Pulse/ALSA worker exits | Queued (M40B) |
-| `N08` | P2 | `jonlib_linux.c:5164-5222` | PulseAudio `PA_ERR_NODATA` zeroes `last_lat_frames` & `pa_latency_frames`, causing burst pumping & disabling idle polling | Queued (M40B) |
-| `N09` | P2 | `jonlib_{linux,win}.c`, `audio_{linux,win}.blood` | `!headless && !audio_live` returning `0` conflates init-time fallback with death and wedges `pump_audio` `pending_*` | Queued (M40B) |
-| `N10` | P2 | `jonlib_win.c:2570-2761` | `win_wasapi_hr_fatal` allowlist misses permanent COM/WASAPI errors; `SRWLOCK` held across COM stalls `audio_is_live()` | Queued (M40B) |
-| `N11` | P2 | All 5 native `window_*/renderer.blood` | `draw_skybox_3d`/`shader_draw*`/`readback` discard `0` errors; post-`flush` `frame_failed` gaps; `clear` clobbers `frame_open` inside RTs | Queued (M40B) |
+| `N01` | P1 | `jonlib_mac/renderer.blood:303-321`; `window_ios.blood:309-327`; `jonlib_{mac,ios}.m` | `end_texture_mode` poisons `frame_failed = true` at `rt_depth == 0` and flushes/encodes GPU work on failed frames | Resolved (M40B) |
+| `N02` | P1 | `jonlib_mac/renderer.blood:852-899`; `window_ios.blood:858-905`; `jonlib_{mac,ios}.m` | `begin_drawing`/`end_drawing` flush abandoned 2D/RT work, drop `rt_end` failures, leave Metal frame state dirty | Resolved (M40B) |
+| `N03` | P1 | All 5 native `window_*/renderer.blood` | `end_drawing`/`Offscreen.present`/`snapshot_image` skip post-`flush()` `frame_failed` re-checks; `snapshot_image` drops readback failure | Resolved (M40B) |
+| `N04` | P1 | `jonlib_win.c:2333-2342`; `window_win.blood:344-351,989-991,1258-1260` | `jonlib_win_end_frame` ignores `IDXGISwapChain_Present` HRESULT and `c->d3d_ready`, making Blood check dead code | Resolved (M40B) |
+| `N05` | P1 | `jonlib_{linux,android}.c` `vk_end_once`, `vk_create_swapchain`, `end_frame`, `bind_window` | `VK_ERROR_DEVICE_LOST` in `vkQueueSubmit`/swapchain calls never latches `vk_lost = 1; vk_ready = 0;` | Resolved (M40B) |
+| `N06` | P1 | `window_{linux,android,win}.blood` | Wrappers never drain `target_stack`, drop `rt_end` errors, cache stale `vk_active`, omit Android `AppControl.last_frame_failed()` | Resolved (M40B) |
+| `N07` | P1 | `jonlib_linux.c:5170-5211,5452-5459` | Stale `ac->count_frames` persists in `queued_frames()` forever after live Pulse/ALSA worker exits | Resolved (M40B) |
+| `N08` | P2 | `jonlib_linux.c:5164-5222` | PulseAudio `PA_ERR_NODATA` zeroes `last_lat_frames` & `pa_latency_frames`, causing burst pumping & disabling idle polling | Resolved (M40B) |
+| `N09` | P2 | `jonlib_{linux,win}.c`, `audio_{linux,win}.blood` | `!headless && !audio_live` returning `0` conflates init-time fallback with death and wedges `pump_audio` `pending_*` | Resolved (M40B) |
+| `N10` | P2 | `jonlib_win.c:2570-2761` | `win_wasapi_hr_fatal` allowlist misses permanent COM/WASAPI errors; `SRWLOCK` held across COM stalls `audio_is_live()` | Resolved (M40B) |
+| `N11` | P2 | All 5 native `window_*/renderer.blood` | `draw_skybox_3d`/`shader_draw*`/`readback` discard `0` errors; post-`flush` `frame_failed` gaps; `clear` clobbers `frame_open` inside RTs | Resolved (M40B) |
 
 ---
 

@@ -137,6 +137,7 @@ int32_t jonlib_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt
 int32_t jonlib_android_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_android_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_android_rt_end(uint64_t handle);
+void jonlib_android_rt_pop_discard(uint64_t handle);
 void jonlib_android_set_blend_mode(uint64_t handle, uint32_t mode);
 void jonlib_android_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
 int32_t jonlib_android_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);

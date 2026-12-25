@@ -238,7 +238,9 @@ pub fn WinContext.draw_skybox_3d(mut ctx: WinContext, sky: jonlib.Skybox3D) need
         cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
     }
     let env = pack_win_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
-    let _ = WinSys.draw_skybox_3d(ctx.handle, sky_u, env)
+    if WinSys.draw_skybox_3d(ctx.handle, sky_u, env) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn WinContext.draw_mesh_instanced_3d(
@@ -582,8 +584,24 @@ pub fn WinContext.begin_texture_mode(mut ctx: WinContext, rt: jonlib.RenderTextu
 
 pub fn WinContext.end_texture_mode(mut ctx: WinContext) needs { WinSys } {
     if ctx.handle == 0u64 || ctx.target_stack.len() == 0u64 { return }
+    if ctx.frame_failed {
+        ctx.batch.clear()
+        ctx.batch3d.clear()
+        WinSys.rt_pop_discard(ctx.handle)
+        let _ = ctx.target_stack.try_pop()
+        return
+    }
     ctx.flush()
-    let _ = WinSys.rt_end(ctx.handle)
+    if ctx.frame_failed {
+        ctx.batch.clear()
+        ctx.batch3d.clear()
+        WinSys.rt_pop_discard(ctx.handle)
+        let _ = ctx.target_stack.try_pop()
+        return
+    }
+    if WinSys.rt_end(ctx.handle) == 0 {
+        ctx.frame_failed = true
+    }
     let _ = ctx.target_stack.try_pop()
 }
 
@@ -652,10 +670,14 @@ pub fn WinContext.draw_shader_impl(
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     match dst {
         .Some(r) => {
-            let _ = WinSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h)
+            if WinSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h) == 0 {
+                ctx.frame_failed = true
+            }
         }
         .None => {
-            let _ = WinSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            if WinSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
 }
@@ -673,7 +695,9 @@ pub fn WinContext.draw_shader_texture_impl(
     ctx.flush()
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
-    let _ = WinSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h)
+    if WinSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn WinContext.draw_postfx_impl(
@@ -702,11 +726,27 @@ pub fn WinContext.draw_postfx_impl(
 }
 
 pub fn WinContext.snapshot_image(mut ctx: WinContext) -> image.Image needs { WinSys } {
+    if ctx.frame_failed {
+        let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(n, 0u8) }
+    }
     ctx.flush()
+    while ctx.target_stack.len() > 0u64 {
+        if ctx.handle != 0u64 {
+            if ctx.frame_failed {
+                WinSys.rt_pop_discard(ctx.handle)
+            } else if WinSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+        let _ = ctx.target_stack.try_pop()
+    }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
     if ctx.handle != 0u64 && ctx.d3d_active && !ctx.frame_failed {
-        let _ = WinSys.offscreen_readback(ctx.handle, mut pixels)
+        if WinSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+            ctx.frame_failed = true
+        }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
 }
@@ -762,6 +802,7 @@ pub service jonlib_win.OffscreenControl {
     fn present()
     fn d3d_is_active() -> bool
     fn d3d_is_warp() -> bool
+    fn last_frame_failed() -> bool
 }
 
 pub service jonlib_win.WindowControl {
@@ -983,20 +1024,40 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.handle != 0u64 { WinSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.handle != 0u64 {
+                    if ctx.frame_failed {
+                        WinSys.rt_pop_discard(ctx.handle)
+                    } else if WinSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if WinSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }
         }
     }
-    fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => ctx.d3d_active } }
+    fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && WinSys.d3d_is_active(ctx.handle) != 0 } }
     fn d3d_is_warp() -> bool {
         Shared.with_mutex(state) { ctx =>
             ctx.handle != 0u64 && WinSys.d3d_is_warp(ctx.handle) != 0
         }
     }
+    fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
 }
 
 /// Interactive Win32 + D3D11 + XInput window provider mirroring `jonlib_mac.Window` and `jonlib_linux.Window`.
@@ -1236,6 +1297,10 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
             }
             ctx.batch.clear()
             ctx.batch3d.clear()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.handle != 0u64 { WinSys.rt_pop_discard(ctx.handle) }
+                let _ = ctx.target_stack.try_pop()
+            }
             ctx.frame_failed = WinSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a) == 0
         }
     }
@@ -1252,9 +1317,28 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.handle != 0u64 { WinSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.handle != 0u64 {
+                    if ctx.frame_failed {
+                        WinSys.rt_pop_discard(ctx.handle)
+                    } else if WinSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if WinSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }
@@ -1281,6 +1365,6 @@ pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, j
             WinSys.set_cursor_visible(ctx.handle, 1)
         }
     }
-    fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => ctx.d3d_active } }
+    fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && WinSys.d3d_is_active(ctx.handle) != 0 } }
     fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
 }

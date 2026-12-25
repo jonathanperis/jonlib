@@ -195,6 +195,8 @@ extern service IosSys {
     fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_ios_rt_valid"
     fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_ios_rt_begin"
     fn rt_end(handle: u64) -> i32 = "jonlib_ios_rt_end"
+    fn rt_pop_discard(handle: u64) = "jonlib_ios_rt_pop_discard"
+    fn abort_frame(handle: u64) = "jonlib_ios_abort_frame"
     fn shader_create(handle: u64, msl_src: [u8]) -> u64 = "jonlib_ios_shader_create"
     fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "jonlib_ios_shader_destroy"
     fn shader_draw(

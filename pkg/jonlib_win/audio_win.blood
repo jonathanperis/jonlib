@@ -6,13 +6,15 @@ pub struct WinAudioState {
     pub scratch: Vec<f32>
     pub pending_off: u64
     pub pending_len: u64
+    pub was_live: bool
 }
 
 pub fn WinAudioState.new(sample_rate: u32, headless: bool) -> WinAudioState needs { WinSys } {
     let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
     let handle = WinSys.audio_create(sr, if headless { 1 } else { 0 })
+    let was_live = handle != 0u64 && WinSys.audio_is_live(handle) != 0
     let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
-    WinAudioState { handle, mixer: jonlib.Mixer.new(sr), scratch, pending_off: 0u64, pending_len: 0u64 }
+    WinAudioState { handle, mixer: jonlib.Mixer.new(sr), scratch, pending_off: 0u64, pending_len: 0u64, was_live }
 }
 
 pub fn WinAudioState.destroy(move s: WinAudioState) needs { WinSys } {
@@ -109,6 +111,13 @@ pub layer jonlib_win.WasapiAudio(sample_rate: u32, headless: bool): jonlib.Audio
     fn pump_audio(frames: u64) -> u64 {
         Shared.with_mutex(state) { mut s =>
             if s.handle == 0u64 { return 0u64 }
+            if WinSys.audio_is_live(s.handle) != 0 {
+                s.was_live = true
+            } else if s.was_live {
+                s.pending_off = 0u64
+                s.pending_len = 0u64
+                return 0u64
+            }
             let max_chunk = s.scratch.len() / 2u64
             let remaining = frames
             let total: u64 = 0u64

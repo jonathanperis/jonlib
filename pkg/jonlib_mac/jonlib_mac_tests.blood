@@ -1563,3 +1563,24 @@ test "M29 TerrainField + TwoBone/FABRIK IK walker + RibbonTrail3D/Trail2D matche
     let rep = image.diff(sw, gpu, image.DiffOptions.within(2u8))?
     assert rep.mismatched <= 64u64
 }
+
+@target(os: "macos")
+test "M40B end_texture_mode at rt_depth 0 does not poison frame_failed and abandoned RT unwinds cleanly" {
+    let img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        // Stray end_texture_mode with no open RT must be a harmless no-op (N01).
+        jonlib.end_texture_mode()
+        assert !jonlib_mac.Offscreen.last_frame_failed()
+        jonlib.draw_rectangle(4, 4, 12, 12, jonlib.Rgba.rgb(20u8, 220u8, 90u8))
+        let rt = jonlib.load_render_texture(16u32, 16u32)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.RED)
+        // Snapshot with an open RT unwinds rt_depth cleanly without poisoning frame_failed (N02/N03).
+        let snap = jonlib_mac.Offscreen.snapshot_image()
+        assert !jonlib_mac.Offscreen.last_frame_failed()
+        assert jonlib.unload_render_texture(rt)
+        snap
+    }
+    let p = jonlib.image_get_pixel(img, 8u32, 8u32)
+    assert p.r == 20u8 && p.g == 220u8 && p.b == 90u8
+}

@@ -1652,7 +1652,14 @@ static int vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
         .pCommandBuffers = &cb,
     };
     if (win->vk_once_fence != VK_NULL_HANDLE && vkResetFences(win->vk_dev, 1u, &win->vk_once_fence) == VK_SUCCESS) {
-        if (vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence) != VK_SUCCESS) return 0;
+        VkResult sr = vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence);
+        if (sr != VK_SUCCESS) {
+            if (sr == VK_ERROR_DEVICE_LOST) {
+                win->vk_ready = 0;
+                win->vk_lost = 1;
+            }
+            return 0;
+        }
         if (vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
             if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
                 win->vk_ready = 0;
@@ -1663,7 +1670,14 @@ static int vk_end_once(JonlibAndroidWindow *win, VkCommandBuffer cb) {
         }
         return 1;
     }
-    if (vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE) != VK_SUCCESS) return 0;
+    VkResult sr2 = vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
+    if (sr2 != VK_SUCCESS) {
+        if (sr2 == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+        }
+        return 0;
+    }
     if (vkQueueWaitIdle(win->vk_queue) != VK_SUCCESS) {
         if (vkDeviceWaitIdle(win->vk_dev) != VK_SUCCESS) {
             win->vk_ready = 0;
@@ -2376,13 +2390,23 @@ static int vk_create_swapchain(JonlibAndroidWindow *win) {
         if (!vk_recreate_sc_semaphores(win)) return -1;
     }
     VkSurfaceCapabilitiesKHR caps;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(win->vk_phys, win->vk_surface, &caps) != VK_SUCCESS) return -1;
+    VkResult sc_cap = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(win->vk_phys, win->vk_surface, &caps);
+    if (sc_cap != VK_SUCCESS) {
+        if (sc_cap == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
+        return -1;
+    }
     uint32_t fmt_count = 0u;
-    if (vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, NULL) != VK_SUCCESS || fmt_count == 0u) return -1;
+    VkResult sc_fc = vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, NULL);
+    if (sc_fc != VK_SUCCESS || fmt_count == 0u) {
+        if (sc_fc == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
+        return -1;
+    }
     VkSurfaceFormatKHR *fmts = calloc(fmt_count, sizeof(VkSurfaceFormatKHR));
     if (fmts == NULL) return -1;
-    if (vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, fmts) != VK_SUCCESS || fmt_count == 0u) {
+    VkResult sc_fl = vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, fmts);
+    if (sc_fl != VK_SUCCESS || fmt_count == 0u) {
         free(fmts);
+        if (sc_fl == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         return -1;
     }
     VkSurfaceFormatKHR chosen = fmts[0];
@@ -2440,20 +2464,30 @@ static int vk_create_swapchain(JonlibAndroidWindow *win) {
         .presentMode = VK_PRESENT_MODE_FIFO_KHR,
         .clipped = VK_TRUE,
     };
-    if (vkCreateSwapchainKHR(win->vk_dev, &sci, NULL, &win->vk_swapchain) != VK_SUCCESS) {
+    VkResult sc_cr = vkCreateSwapchainKHR(win->vk_dev, &sci, NULL, &win->vk_swapchain);
+    if (sc_cr != VK_SUCCESS) {
         win->vk_swapchain = VK_NULL_HANDLE;
+        if (sc_cr == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         return -1;
     }
     win->vk_sc_fmt = chosen.format;
     win->vk_sc_extent = ext;
     uint32_t sc_n = 0u;
-    if (vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, NULL) != VK_SUCCESS || sc_n == 0u) {
+    VkResult sc_ic = vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, NULL);
+    if (sc_ic != VK_SUCCESS || sc_n == 0u) {
         vk_destroy_swapchain(win);
+        if (sc_ic == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         return -1;
     }
     win->vk_sc_images = calloc(sc_n, sizeof(VkImage));
-    if (win->vk_sc_images == NULL || vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, win->vk_sc_images) != VK_SUCCESS || sc_n == 0u) {
+    if (win->vk_sc_images == NULL) {
         vk_destroy_swapchain(win);
+        return -1;
+    }
+    VkResult sc_il = vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, win->vk_sc_images);
+    if (sc_il != VK_SUCCESS || sc_n == 0u) {
+        vk_destroy_swapchain(win);
+        if (sc_il == VK_ERROR_DEVICE_LOST) { win->vk_ready = 0; win->vk_lost = 1; }
         return -1;
     }
     win->vk_sc_count = sc_n;
@@ -4256,11 +4290,29 @@ int32_t jonlib_android_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_g
 #endif
 }
 
+void jonlib_android_rt_pop_discard(uint64_t handle) {
+#if JONLIB_HAVE_VK_RENDER
+    if (handle == 0u) return;
+    JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
+    if (win->vk_rt_depth <= 0) return;
+    int32_t rt_i = win->vk_rt_stack[--win->vk_rt_depth];
+    if (rt_i >= 0 && (size_t)rt_i < win->vk_rt_len) {
+        win->vk_rt[rt_i].pending_clear = 0;
+    }
+#else
+    (void)handle;
+#endif
+}
+
 int32_t jonlib_android_rt_end(uint64_t handle) {
 #if JONLIB_HAVE_VK_RENDER
     if (handle == 0u) return 0;
     JonlibAndroidWindow *win = (JonlibAndroidWindow *)(uintptr_t)handle;
-    if (!win->vk_ready || win->vk_rt_depth <= 0) return 0;
+    if (win->vk_rt_depth <= 0) return 0;
+    if (win->vk_lost || !win->vk_ready) {
+        jonlib_android_rt_pop_discard(handle);
+        return 0;
+    }
     int32_t rt_i = win->vk_rt_stack[--win->vk_rt_depth];
     JonlibVkRtSlot *rt = &win->vk_rt[rt_i];
     if (!rt->alive || rt->tex_slot >= win->vk_tex_len) return 0;
@@ -5057,7 +5109,12 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
     if (win->vk_ready && win->vk_sc_enabled && win->vk_color_layout != VK_IMAGE_LAYOUT_UNDEFINED &&
         (win->vk_swapchain != VK_NULL_HANDLE || (win->vk_surface != VK_NULL_HANDLE && win->vk_sc_dirty))) {
         if (win->vk_sc_dirty || win->vk_swapchain == VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(win->vk_dev);
+            VkResult wr0 = vkDeviceWaitIdle(win->vk_dev);
+            if (wr0 == VK_ERROR_DEVICE_LOST) {
+                win->vk_ready = 0;
+                win->vk_lost = 1;
+                return 0;
+            }
             int sc_rc = vk_create_swapchain(win);
             if (sc_rc <= 0) return sc_rc == 0 ? 1 : 0;
         }
@@ -5093,7 +5150,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                 vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 vk_transition_image(cb, win->vk_sc_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
                 if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
-                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                        win->vk_ready = 0;
+                        win->vk_lost = 1;
+                        return 0;
+                    }
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 0;
@@ -5126,7 +5187,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                     return 0;
                 }
                 if (sub != VK_SUCCESS || wait_res != VK_SUCCESS) {
-                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                        win->vk_ready = 0;
+                        win->vk_lost = 1;
+                        return 0;
+                    }
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 0;
@@ -5142,7 +5207,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                 };
                 VkResult pres = vkQueuePresentKHR(win->vk_queue, &pi);
                 if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
-                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                        win->vk_ready = 0;
+                        win->vk_lost = 1;
+                        return 0;
+                    }
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 1;
@@ -5153,7 +5222,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                     return 0;
                 }
                 if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
-                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                        win->vk_ready = 0;
+                        win->vk_lost = 1;
+                        return 0;
+                    }
                     (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 0;
@@ -5162,7 +5235,11 @@ int32_t jonlib_android_end_frame(uint64_t handle) {
                     win->vk_sc_dirty = 1;
                 }
             } else {
-                (void)vkDeviceWaitIdle(win->vk_dev);
+                if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                    return 0;
+                }
                 (void)vk_recreate_sc_semaphores(win);
                 win->vk_sc_dirty = 1;
                 return 0;
@@ -5448,7 +5525,10 @@ int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *nw) {
         if (win->vk_surface != VK_NULL_HANDLE) {
 #if JONLIB_HAVE_VK_RENDER
             if (win->vk_dev != VK_NULL_HANDLE) {
-                (void)vkDeviceWaitIdle(win->vk_dev);
+                if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+                    win->vk_ready = 0;
+                    win->vk_lost = 1;
+                }
                 vk_destroy_swapchain(win);
             }
 #endif
@@ -5464,10 +5544,10 @@ int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *nw) {
             return 0;
         }
 #if JONLIB_HAVE_VK_RENDER
-        if (win->vk_ready && w > 0 && h > 0) {
+        if (win->vk_ready && !win->vk_lost && w > 0 && h > 0) {
             (void)vk_resize_main_target(win, win->width, win->height);
         }
-        if (win->vk_sc_enabled && win->vk_dev != VK_NULL_HANDLE && win->vk_phys != VK_NULL_HANDLE) {
+        if (win->vk_ready && !win->vk_lost && win->vk_sc_enabled && win->vk_dev != VK_NULL_HANDLE && win->vk_phys != VK_NULL_HANDLE) {
             VkBool32 sup = VK_FALSE;
             if (vkGetPhysicalDeviceSurfaceSupportKHR(win->vk_phys, win->vk_qfam, win->vk_surface, &sup) == VK_SUCCESS && sup == VK_TRUE) {
                 (void)vk_create_swapchain(win);

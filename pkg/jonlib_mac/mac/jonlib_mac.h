@@ -198,6 +198,8 @@ int32_t jonlib_mac_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
 int32_t jonlib_mac_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_mac_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_mac_rt_end(uint64_t handle);
+void jonlib_mac_rt_pop_discard(uint64_t handle);
+void jonlib_mac_abort_frame(uint64_t handle);
 
 uint64_t jonlib_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_t msl_len);
 int32_t jonlib_mac_shader_destroy(uint64_t handle, uint32_t slot, uint32_t gen);

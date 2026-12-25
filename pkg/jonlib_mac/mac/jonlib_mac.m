@@ -2363,6 +2363,39 @@ int32_t jonlib_mac_rt_end(uint64_t handle) {
     return 1;
 }
 
+void jonlib_mac_rt_pop_discard(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+    if (ctx->rtDepth <= 0) return;
+    int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+    if (rti >= 0 && (size_t)rti < ctx->rtLen) {
+        ctx->rtSlots[rti].pendingClear = NO;
+        ctx->rtSlots[rti].pendingDepthClear = NO;
+    }
+    ctx->rtDepth -= 1;
+}
+
+void jonlib_mac_abort_frame(uint64_t handle) {
+    if (handle == 0u) return;
+    @autoreleasepool {
+        jonlib_mac_clear_2d(handle);
+        JonlibMacCtx *ctx = (__bridge JonlibMacCtx *)(void *)(uintptr_t)handle;
+        while (ctx->rtDepth > 0) {
+            jonlib_mac_rt_pop_discard(handle);
+        }
+        ctx->currentCmdBuf = nil;
+        ctx->currentDrawable = nil;
+        if (!ctx->offscreen && ctx->semAcquired && ctx->frameSem != nil) {
+            dispatch_semaphore_signal(ctx->frameSem);
+            ctx->semAcquired = NO;
+        }
+        ctx->frameOpen = NO;
+        ctx->pendingClear = NO;
+        ctx->pendingDepthClear = NO;
+        ctx->hasSubmitted = NO;
+    }
+}
+
 uint64_t jonlib_mac_shader_create(uint64_t handle, const uint8_t *msl_src, size_t msl_len) {
     if (handle == 0u || msl_src == NULL || msl_len == 0u) return 0u;
     @autoreleasepool {

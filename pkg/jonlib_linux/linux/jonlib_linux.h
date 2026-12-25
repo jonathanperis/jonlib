@@ -135,6 +135,7 @@ int32_t jonlib_linux_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_g
 int32_t jonlib_linux_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_linux_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_linux_rt_end(uint64_t handle);
+void jonlib_linux_rt_pop_discard(uint64_t handle);
 void jonlib_linux_set_blend_mode(uint64_t handle, uint32_t mode);
 void jonlib_linux_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
 int32_t jonlib_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);

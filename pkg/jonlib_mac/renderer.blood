@@ -176,7 +176,9 @@ pub fn MacContext.clear(mut ctx: MacContext, c: jonlib.Rgba) needs { MacSys } {
         MacSys.clear_2d(ctx.handle)
         let ok = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
         ctx.frame_failed = !ok
-        ctx.frame_open = ok
+        if ctx.rt_depth == 0u32 {
+            ctx.frame_open = ok
+        }
     }
 }
 
@@ -309,12 +311,24 @@ pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: jonlib.RenderTextu
 }
 
 pub fn MacContext.end_texture_mode(mut ctx: MacContext) needs { MacSys } {
-    if ctx.handle == 0u64 { return }
-    ctx.flush()
-    let ok = MacSys.rt_end(ctx.handle) != 0
-    if ctx.rt_depth > 0u32 {
+    if ctx.handle == 0u64 || ctx.rt_depth == 0u32 { return }
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        MacSys.clear_2d(ctx.handle)
+        MacSys.rt_pop_discard(ctx.handle)
         ctx.rt_depth = ctx.rt_depth - 1u32
+        return
     }
+    ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        MacSys.clear_2d(ctx.handle)
+        MacSys.rt_pop_discard(ctx.handle)
+        ctx.rt_depth = ctx.rt_depth - 1u32
+        return
+    }
+    let ok = MacSys.rt_end(ctx.handle) != 0
+    ctx.rt_depth = ctx.rt_depth - 1u32
     if !ok {
         ctx.frame_failed = true
     }
@@ -375,10 +389,14 @@ pub fn MacContext.draw_shader_impl(
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     match dst {
         .Some(r) => {
-            let _ = MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h, time, seed)
+            if MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h, time, seed) == 0 {
+                ctx.frame_failed = true
+            }
         }
         .None => {
-            let _ = MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32, time, seed)
+            if MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32, time, seed) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
 }
@@ -397,7 +415,9 @@ pub fn MacContext.draw_shader_texture_impl(
     let w = MacSys.width(ctx.handle)
     let h = MacSys.height(ctx.handle)
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
-    let _ = MacSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h, time, seed)
+    if MacSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h, time, seed) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn MacContext.draw_postfx_impl(
@@ -592,7 +612,9 @@ pub fn MacContext.draw_skybox_3d(mut ctx: MacContext, sky: jonlib.Skybox3D) need
         cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
     }
     let env = pack_metal_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
-    let _ = MacSys.draw_skybox_3d(ctx.handle, sky_u, env)
+    if MacSys.draw_skybox_3d(ctx.handle, sky_u, env) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn MacContext.draw_mesh_instanced_3d(
@@ -849,15 +871,10 @@ pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
         ctx.batch3d.clear_geometry()
         if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
     }
-    if ctx.handle != 0u64 {
-        while ctx.rt_depth > 0u32 {
-            let _ = MacSys.rt_end(ctx.handle)
-            ctx.rt_depth = ctx.rt_depth - 1u32
-        }
-    }
     ctx.batch3d.clear()
     if ctx.handle != 0u64 {
-        MacSys.clear_2d(ctx.handle)
+        MacSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
         let c = ctx.clear_color
         let ok = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) != 0
         ctx.frame_failed = !ok
@@ -877,20 +894,36 @@ pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
     if ctx.frame_failed {
         ctx.batch3d.clear()
         if ctx.handle != 0u64 {
-            MacSys.clear_2d(ctx.handle)
-            while ctx.rt_depth > 0u32 {
-                let _ = MacSys.rt_end(ctx.handle)
-                ctx.rt_depth = ctx.rt_depth - 1u32
-            }
+            MacSys.abort_frame(ctx.handle)
         }
+        ctx.rt_depth = 0u32
         ctx.frame_open = false
         return
     }
     ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        return
+    }
     if ctx.handle != 0u64 {
         while ctx.rt_depth > 0u32 {
-            let _ = MacSys.rt_end(ctx.handle)
+            if ctx.frame_failed {
+                MacSys.rt_pop_discard(ctx.handle)
+            } else if MacSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
             ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if ctx.frame_failed {
+            ctx.batch3d.clear()
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+            return
         }
         if MacSys.end_frame(ctx.handle) == 0 {
             ctx.frame_failed = true
@@ -930,12 +963,37 @@ pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { Mac
         return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
     }
     ctx.flush()
+    if ctx.frame_failed {
+        if ctx.handle != 0u64 { MacSys.abort_frame(ctx.handle) }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+    }
+    if ctx.handle != 0u64 {
+        while ctx.rt_depth > 0u32 {
+            if ctx.frame_failed {
+                MacSys.rt_pop_discard(ctx.handle)
+            } else if MacSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if ctx.frame_failed {
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+            let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+            return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+        }
+    }
     if ctx.handle != 0u64 && !ctx.offscreen {
         let s = MacSys.scale(ctx.handle)
         let pw = (ctx.width.to_f32() * s + 0.5f32).to_u32_sat()
         let ph = (ctx.height.to_f32() * s + 0.5f32).to_u32_sat()
         let pixels: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4u64, 0u8)
-        let _ = MacSys.window_readback(ctx.handle, mut pixels)
+        if MacSys.window_readback(ctx.handle, mut pixels) == 0 {
+            ctx.frame_failed = true
+        }
         return image.Image { w: pw, h: ph, pixels }
     }
     let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
@@ -948,7 +1006,9 @@ pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { Mac
             ctx.frame_open = false
         }
         if !ctx.frame_failed {
-            let _ = MacSys.offscreen_readback(ctx.handle, mut pixels)
+            if MacSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
@@ -974,6 +1034,7 @@ pub service jonlib_mac.OffscreenControl {
     fn checksum() -> u64
     fn present_offscreen()
     fn is_active() -> bool
+    fn last_frame_failed() -> bool
 }
 
 priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
@@ -1178,6 +1239,9 @@ pub layer jonlib_mac.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
     fn is_active() -> bool {
         Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && !ctx.frame_failed }
     }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
 }
 
 pub fn jonlib_mac.Offscreen.snapshot_image() -> image.Image needs { jonlib_mac.OffscreenControl } {
@@ -1194,6 +1258,10 @@ pub fn jonlib_mac.Offscreen.present() needs { jonlib_mac.OffscreenControl } {
 
 pub fn jonlib_mac.Offscreen.is_active() -> bool needs { jonlib_mac.OffscreenControl } {
     jonlib_mac.OffscreenControl.is_active()
+}
+
+pub fn jonlib_mac.Offscreen.last_frame_failed() -> bool needs { jonlib_mac.OffscreenControl } {
+    jonlib_mac.OffscreenControl.last_frame_failed()
 }
 
 /// Frame lifecycle service paired with `jonlib_mac.Window`.

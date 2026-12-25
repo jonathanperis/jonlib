@@ -386,3 +386,22 @@ test "M20B iOS Metal mip-after-update, 2D blend/scissor/wrap, PBR samplers, use_
     let rep_s = image.diff(ios_no_ao, ios_stale, image.DiffOptions.within(4u8))?
     assert rep_s.mismatched <= 32u64
 }
+
+@target(os: "macos")
+test "M40B iOS end_texture_mode at rt_depth 0 does not poison frame_failed and abandoned RT unwinds cleanly" {
+    let img = provide { IosSys, jonlib_ios.Offscreen(32u32, 32u32) } {
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.end_texture_mode()
+        assert !jonlib_ios.Offscreen.last_frame_failed()
+        jonlib.draw_rectangle(4, 4, 12, 12, jonlib.Rgba.rgb(20u8, 220u8, 90u8))
+        let rt = jonlib.load_render_texture(16u32, 16u16.to_u32())
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.RED)
+        let snap = jonlib_ios.Offscreen.snapshot_image()
+        assert !jonlib_ios.Offscreen.last_frame_failed()
+        assert jonlib.unload_render_texture(rt)
+        snap
+    }
+    let p = jonlib.image_get_pixel(img, 8u32, 8u32)
+    assert p.r == 20u8 && p.g == 220u8 && p.b == 90u8
+}

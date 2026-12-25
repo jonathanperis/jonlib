@@ -247,7 +247,9 @@ pub fn LinuxContext.draw_skybox_3d(mut ctx: LinuxContext, sky: jonlib.Skybox3D) 
         cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
     }
     let env = pack_linux_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
-    let _ = LinuxSys.draw_skybox_3d(ctx.handle, sky_u, env)
+    if LinuxSys.draw_skybox_3d(ctx.handle, sky_u, env) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn LinuxContext.draw_mesh_instanced_3d(
@@ -669,13 +671,28 @@ pub fn LinuxContext.begin_texture_mode(mut ctx: LinuxContext, rt: jonlib.RenderT
 }
 
 pub fn LinuxContext.end_texture_mode(mut ctx: LinuxContext) needs { LinuxSys } {
+    if ctx.target_stack.len() == 0u64 { return }
     if ctx.vk_active {
-        if ctx.target_stack.len() > 0u64 {
-            ctx.flush()
-            let _ = LinuxSys.rt_end(ctx.handle)
+        if ctx.frame_failed {
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            LinuxSys.rt_pop_discard(ctx.handle)
             let _ = ctx.target_stack.try_pop()
+            return
         }
-    } else if ctx.target_stack.len() > 0u64 {
+        ctx.flush()
+        if ctx.frame_failed {
+            ctx.batch.clear()
+            ctx.batch3d.clear()
+            LinuxSys.rt_pop_discard(ctx.handle)
+            let _ = ctx.target_stack.try_pop()
+            return
+        }
+        if LinuxSys.rt_end(ctx.handle) == 0 {
+            ctx.frame_failed = true
+        }
+        let _ = ctx.target_stack.try_pop()
+    } else {
         ctx.flush()
         let _ = ctx.target_stack.try_pop()
     }
@@ -746,10 +763,14 @@ pub fn LinuxContext.draw_shader_impl(
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
     match dst {
         .Some(r) => {
-            let _ = LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h)
+            if LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h) == 0 {
+                ctx.frame_failed = true
+            }
         }
         .None => {
-            let _ = LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            if LinuxSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32) == 0 {
+                ctx.frame_failed = true
+            }
         }
     }
 }
@@ -767,7 +788,9 @@ pub fn LinuxContext.draw_shader_texture_impl(
     ctx.flush()
     let sz = ctx.active_size()
     let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, sz.0, sz.1, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
-    let _ = LinuxSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h)
+    if LinuxSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h) == 0 {
+        ctx.frame_failed = true
+    }
 }
 
 pub fn LinuxContext.draw_postfx_impl(
@@ -796,11 +819,27 @@ pub fn LinuxContext.draw_postfx_impl(
 }
 
 pub fn LinuxContext.snapshot_image(mut ctx: LinuxContext) -> image.Image needs { LinuxSys } {
+    if ctx.frame_failed {
+        let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(n, 0u8) }
+    }
     ctx.flush()
+    while ctx.target_stack.len() > 0u64 {
+        if ctx.vk_active {
+            if ctx.frame_failed {
+                LinuxSys.rt_pop_discard(ctx.handle)
+            } else if LinuxSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+        let _ = ctx.target_stack.try_pop()
+    }
     let n = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
     let pixels: Vec<u8> = Vec.filled(n, 0u8)
     if ctx.handle != 0u64 && ctx.vk_active && !ctx.frame_failed {
-        let _ = LinuxSys.offscreen_readback(ctx.handle, mut pixels)
+        if LinuxSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+            ctx.frame_failed = true
+        }
     }
     image.Image { w: ctx.width, h: ctx.height, pixels }
 }
@@ -873,6 +912,7 @@ pub service jonlib_linux.OffscreenControl {
     fn checksum() -> u64
     fn present()
     fn vulkan_is_active() -> bool
+    fn last_frame_failed() -> bool
 }
 
 priv fn new_linux_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<LinuxContext>> needs { LinuxSys } {
@@ -1106,16 +1146,38 @@ pub layer jonlib_linux.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.D
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.vk_active { LinuxSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active {
+                    if ctx.frame_failed {
+                        LinuxSys.rt_pop_discard(ctx.handle)
+                    } else if LinuxSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if LinuxSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }
         }
     }
     fn vulkan_is_active() -> bool {
-        Shared.with_mutex(state) { ctx => ctx.vk_active }
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && LinuxSys.vk_is_active(ctx.handle) != 0 }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
     }
 }
 
@@ -1378,6 +1440,10 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
             }
             ctx.batch.clear()
             ctx.batch3d.clear()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active { LinuxSys.rt_pop_discard(ctx.handle) }
+                let _ = ctx.target_stack.try_pop()
+            }
             ctx.frame_failed = LinuxSys.begin_frame(ctx.handle, ctx.clear_color.r, ctx.clear_color.g, ctx.clear_color.b, ctx.clear_color.a) == 0
         }
     }
@@ -1394,9 +1460,28 @@ pub layer jonlib_linux.Window(title: str, width: u32, height: u32): jonlib.Draw,
             if ctx.frame_failed {
                 ctx.batch.clear()
                 ctx.batch3d.clear()
+                while ctx.target_stack.len() > 0u64 {
+                    if ctx.vk_active { LinuxSys.rt_pop_discard(ctx.handle) }
+                    let _ = ctx.target_stack.try_pop()
+                }
                 return
             }
             ctx.flush()
+            while ctx.target_stack.len() > 0u64 {
+                if ctx.vk_active {
+                    if ctx.frame_failed {
+                        LinuxSys.rt_pop_discard(ctx.handle)
+                    } else if LinuxSys.rt_end(ctx.handle) == 0 {
+                        ctx.frame_failed = true
+                    }
+                }
+                let _ = ctx.target_stack.try_pop()
+            }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             if LinuxSys.end_frame(ctx.handle) == 0 {
                 ctx.frame_failed = true
             }

@@ -149,6 +149,7 @@ int32_t jonlib_win_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
 int32_t jonlib_win_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_win_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t jonlib_win_rt_end(uint64_t handle);
+void jonlib_win_rt_pop_discard(uint64_t handle);
 
 void jonlib_win_set_blend_mode(uint64_t handle, uint32_t mode);
 void jonlib_win_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);

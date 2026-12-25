@@ -218,6 +218,7 @@ extern service WinSys {
     fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_valid"
     fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "jonlib_win_rt_begin"
     fn rt_end(handle: u64) -> i32 = "jonlib_win_rt_end"
+    fn rt_pop_discard(handle: u64) = "jonlib_win_rt_pop_discard"
     fn set_blend_mode(handle: u64, mode: u32) = "jonlib_win_set_blend_mode"
     fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "jonlib_win_set_scissor"
     fn set_cursor_visible(handle: u64, visible: i32) = "jonlib_win_set_cursor_visible"

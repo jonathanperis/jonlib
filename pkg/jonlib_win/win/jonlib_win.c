@@ -754,7 +754,8 @@ typedef struct JonlibWinAudio {
     uint32_t count_frames;
     uint32_t sample_rate;
     int32_t headless;
-    int32_t audio_live;
+    volatile LONG audio_live;
+    int32_t had_live;
     int32_t client_started;
     int32_t co_init;
     IMMDevice *mm_dev;
@@ -1746,6 +1747,14 @@ int32_t jonlib_win_rt_end(uint64_t handle) {
     return 1;
 }
 
+void jonlib_win_rt_pop_discard(uint64_t handle) {
+    if (handle == 0u) return;
+    JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (c->rt_depth > 0) {
+        c->rt_depth--;
+    }
+}
+
 void jonlib_win_set_blend_mode(uint64_t handle, uint32_t mode) {
     if (handle == 0u) return;
     ((JonlibWinCtx *)(uintptr_t)handle)->blend_mode = mode < 4u ? mode : 0u;
@@ -2330,11 +2339,24 @@ int32_t jonlib_win_submit_batch_3d_inst(
     return win_submit_common(c, 1, verts, vert_count * sizeof(JonlibWinVertex3D), (UINT)sizeof(JonlibWinVertex3D), indices, index_count, cmds, cmd_count, instances, instance_count, uniforms);
 }
 
+#ifndef DXGI_ERROR_DEVICE_REMOVED
+#define DXGI_ERROR_DEVICE_REMOVED ((HRESULT)0x887A0005L)
+#endif
+#ifndef DXGI_ERROR_DEVICE_RESET
+#define DXGI_ERROR_DEVICE_RESET ((HRESULT)0x887A0007L)
+#endif
+
 int32_t jonlib_win_end_frame(uint64_t handle) {
     if (handle == 0u) return 0;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0;
     if (c->swap != NULL) {
-        (void)IDXGISwapChain_Present(c->swap, 1u, 0u);
+        HRESULT hr = IDXGISwapChain_Present(c->swap, 1u, 0u);
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            c->d3d_ready = 0;
+            return 0;
+        }
+        if (FAILED(hr)) return 0;
     } else if (c->ic != NULL) {
         ID3D11DeviceContext_Flush(c->ic);
     }
@@ -2577,10 +2599,15 @@ int32_t jonlib_win_shader_draw(
 #define AUDCLNT_E_RESOURCES_INVALIDATED ((HRESULT)0x88890026L)
 #endif
 
+#ifndef AUDCLNT_E_BUFFER_TOO_LARGE
+#define AUDCLNT_E_BUFFER_TOO_LARGE ((HRESULT)0x88890006L)
+#endif
+#ifndef AUDCLNT_E_BUFFER_OPERATION_PENDING
+#define AUDCLNT_E_BUFFER_OPERATION_PENDING ((HRESULT)0x8889000BL)
+#endif
+
 static int win_wasapi_hr_fatal(HRESULT hr) {
-    return hr == AUDCLNT_E_DEVICE_INVALIDATED
-        || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
-        || hr == AUDCLNT_E_RESOURCES_INVALIDATED;
+    return FAILED(hr) && hr != AUDCLNT_E_BUFFER_TOO_LARGE && hr != AUDCLNT_E_BUFFER_OPERATION_PENDING;
 }
 
 uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
@@ -2621,14 +2648,15 @@ uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
                             a->buf_frames = bf;
                             a->channels = 2u;
                             a->client_started = 1;
-                            a->audio_live = 1;
+                            a->had_live = 1;
+                            InterlockedExchange(&a->audio_live, 1);
                         }
                     }
                 }
             }
             IMMDeviceEnumerator_Release(en);
         }
-        if (!a->audio_live) {
+        if (InterlockedCompareExchange(&a->audio_live, 0, 0) == 0) {
             if (a->render != NULL) { IAudioRenderClient_Release(a->render); a->render = NULL; }
             if (a->client != NULL) { IAudioClient_Release(a->client); a->client = NULL; }
             if (a->mm_dev != NULL) { IMMDevice_Release(a->mm_dev); a->mm_dev = NULL; }
@@ -2646,7 +2674,7 @@ void jonlib_win_audio_destroy(uint64_t handle) {
         (void)IAudioClient_Stop(a->client);
         a->client_started = 0;
     }
-    a->audio_live = 0;
+    InterlockedExchange(&a->audio_live, 0);
     ReleaseSRWLockExclusive(&a->mu);
     if (a->render != NULL) IAudioRenderClient_Release(a->render);
     if (a->client != NULL) IAudioClient_Release(a->client);
@@ -2662,11 +2690,11 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
     size_t req_sz = sample_count / 2u;
     uint32_t req = (req_sz > (size_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)req_sz;
     AcquireSRWLockExclusive(&a->mu);
-    if (a->audio_live && a->client != NULL && a->render != NULL) {
+    if (InterlockedCompareExchange(&a->audio_live, 0, 0) != 0 && a->client != NULL && a->render != NULL) {
         UINT32 pad = 0u;
         HRESULT pad_hr = IAudioClient_GetCurrentPadding(a->client, &pad);
         if (FAILED(pad_hr)) {
-            if (win_wasapi_hr_fatal(pad_hr)) a->audio_live = 0;
+            if (win_wasapi_hr_fatal(pad_hr)) InterlockedExchange(&a->audio_live, 0);
             ReleaseSRWLockExclusive(&a->mu);
             return 0u;
         }
@@ -2686,18 +2714,18 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
             memcpy(dst, pcm, (size_t)take * 2u * sizeof(float));
             HRESULT rel_hr = IAudioRenderClient_ReleaseBuffer(a->render, take, 0u);
             if (FAILED(rel_hr)) {
-                if (win_wasapi_hr_fatal(rel_hr)) a->audio_live = 0;
+                if (win_wasapi_hr_fatal(rel_hr)) InterlockedExchange(&a->audio_live, 0);
                 ReleaseSRWLockExclusive(&a->mu);
                 return 0u;
             }
             ReleaseSRWLockExclusive(&a->mu);
             return take;
         }
-        if (FAILED(buf_hr) && win_wasapi_hr_fatal(buf_hr)) a->audio_live = 0;
+        if (FAILED(buf_hr) && win_wasapi_hr_fatal(buf_hr)) InterlockedExchange(&a->audio_live, 0);
         ReleaseSRWLockExclusive(&a->mu);
         return 0u;
     }
-    if (!a->headless && !a->audio_live) {
+    if (!a->headless && a->had_live && InterlockedCompareExchange(&a->audio_live, 0, 0) == 0) {
         ReleaseSRWLockExclusive(&a->mu);
         return 0u;
     }
@@ -2736,14 +2764,18 @@ uint32_t jonlib_win_audio_queued_frames(uint64_t handle) {
     if (!handle) return 0u;
     JonlibWinAudio *a = (JonlibWinAudio *)(uintptr_t)handle;
     AcquireSRWLockExclusive(&a->mu);
-    if (a->audio_live && a->client != NULL) {
+    if (InterlockedCompareExchange(&a->audio_live, 0, 0) != 0 && a->client != NULL) {
         UINT32 pad = 0u;
         HRESULT pad_hr = IAudioClient_GetCurrentPadding(a->client, &pad);
         if (SUCCEEDED(pad_hr)) {
             ReleaseSRWLockExclusive(&a->mu);
             return (uint32_t)pad;
         }
-        if (win_wasapi_hr_fatal(pad_hr)) a->audio_live = 0;
+        if (win_wasapi_hr_fatal(pad_hr)) InterlockedExchange(&a->audio_live, 0);
+        ReleaseSRWLockExclusive(&a->mu);
+        return 0u;
+    }
+    if (!a->headless && a->had_live && InterlockedCompareExchange(&a->audio_live, 0, 0) == 0) {
         ReleaseSRWLockExclusive(&a->mu);
         return 0u;
     }
@@ -2755,10 +2787,7 @@ uint32_t jonlib_win_audio_queued_frames(uint64_t handle) {
 int32_t jonlib_win_audio_is_live(uint64_t handle) {
     if (!handle) return 0;
     JonlibWinAudio *a = (JonlibWinAudio *)(uintptr_t)handle;
-    AcquireSRWLockShared(&a->mu);
-    int32_t live = a->audio_live;
-    ReleaseSRWLockShared(&a->mu);
-    return live;
+    return InterlockedCompareExchange(&a->audio_live, 0, 0) != 0 ? 1 : 0;
 }
 
 #else
@@ -2788,6 +2817,7 @@ int32_t jonlib_win_rt_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (vo
 int32_t jonlib_win_rt_valid(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_rt_begin(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t jonlib_win_rt_end(uint64_t h) { (void)h; return 0; }
+void jonlib_win_rt_pop_discard(uint64_t h) { (void)h; }
 void jonlib_win_set_blend_mode(uint64_t h, uint32_t m) { (void)h; (void)m; }
 void jonlib_win_set_scissor(uint64_t h, int32_t e, int32_t x, int32_t y, int32_t w, int32_t ht) { (void)h; (void)e; (void)x; (void)y; (void)w; (void)ht; }
 void jonlib_win_set_cursor_visible(uint64_t h, int32_t v) { (void)h; (void)v; }
