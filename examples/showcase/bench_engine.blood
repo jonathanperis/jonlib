@@ -183,6 +183,51 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_re2 = std.perf.now_ns()
 
+    // 7. M19 GridAStar 64x64 maze x 200 searches.
+    let maze = jonlib.TileMap2D.new(64u32, 64u32, 16u32, 16u32)
+    for y in 4..58 { maze.set_solid(20, y.to_i32(), true) }
+    for y in 6..60 { maze.set_solid(42, y.to_i32(), true) }
+    let astar = jonlib.GridAStar.new(64u32, 64u32)
+    let a_path: Vec<jonlib.GridCell> = Vec.with_capacity(4096u64)
+    let a_len_sum: u64 = 0u64
+    let t_as0 = std.perf.now_ns()
+    for _it in 0..200u64 {
+        if astar.find_path(maze, jonlib.GridCell.new(2, 32), jonlib.GridCell.new(61, 32), .Diagonal, mut a_path) {
+            a_len_sum = a_len_sum + a_path.len()
+        }
+    }
+    let t_as1 = std.perf.now_ns()
+
+    // 8. M19 SpringVec3 + ease 4,096 x 100.
+    let springs: Vec<jonlib.SpringVec3> = Vec.with_capacity(4096u64)
+    for i in 0..4096u64 {
+        let sp = jonlib.SpringVec3.new(math.Vec3.ZERO, 180.0f32, 24.0f32)
+        sp.target = math.Vec3.new((i % 64u64).to_f32(), 2.0f32, -1.0f32)
+        springs.push(sp)
+    }
+    let sp_acc = 0.0f32
+    let t_sp0 = std.perf.now_ns()
+    for it in 0..100u64 {
+        let k = jonlib.ease(.CubicInOut, it.to_f32() * 0.01f32)
+        for i in 0..4096u64 {
+            springs[i].target.y = k * 3.0f32
+            sp_acc = sp_acc + springs[i].step(0.016f32).x
+        }
+    }
+    let t_sp1 = std.perf.now_ns()
+
+    // 9. M19 TileMap2D.move_and_slide 1,000 steps.
+    let box_r = jonlib.RectF.new(40.0f32, 100.0f32, 14.0f32, 14.0f32)
+    let slide_hits: u64 = 0u64
+    let t_sl0 = std.perf.now_ns()
+    for i in 0..1000u64 {
+        let dx = if (i & 1u64) == 0u64 { 6.0f32 } else { -2.0f32 }
+        let sr = maze.move_and_slide(box_r, math.Vec2.new(dx, 3.0f32))
+        box_r = sr.rect
+        if sr.hit_x || sr.hit_y { slide_hits = slide_hits + 1u64 }
+    }
+    let t_sl1 = std.perf.now_ns()
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -196,6 +241,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let au_xrt = if au_ms > 0.0 { 1000.0 / au_ms } else { 0.0 }
     let re_enc_ms = (t_re1 - t_re0).to_f64() / 1000000.0
     let re_dec_ms = (t_re2 - t_re1).to_f64() / 1000000.0
+    let as_ms = (t_as1 - t_as0).to_f64() / 1000000.0
+    let sp_ms = (t_sp1 - t_sp0).to_f64() / 1000000.0
+    let sl_ms = (t_sl1 - t_sl0).to_f64() / 1000000.0
 
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
@@ -205,6 +253,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  skin_1024x200=${sk_ms}ms morph_1024x200=${mo_ms}ms\n")?
         std.sys.Stdio.write_out("  mixer_8x3d_qoa_48k=${au_ms}ms realtime_x=${au_xrt}x frames=${mixed_frames} qoa_bytes=${qoa_bytes.len()}\n")?
         std.sys.Stdio.write_out("  replay_1000_enc=${re_enc_ms}ms dec=${re_dec_ms}ms bytes=${encoded.len()} frames=${decoded_len}\n")?
+        std.sys.Stdio.write_out("  astar_64x64_200=${as_ms}ms per_search_ms=${as_ms / 200.0} path_sum=${a_len_sum}\n")?
+        std.sys.Stdio.write_out("  springs_4096x100=${sp_ms}ms acc=${sp_acc.to_i32()} slide_1000=${sl_ms}ms hits=${slide_hits}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

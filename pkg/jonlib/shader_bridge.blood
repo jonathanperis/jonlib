@@ -14,9 +14,6 @@ priv struct ShaderSlot {
     shader_obj: Option<shader.Shader>
     schema: Option<shader.Schema>
     vals: Vec<shader.V>
-    msl_source: str
-    glsl_source: str
-    hlsl_source: str
     wgsl_source: str
     uses_texture: bool
     backend_slot: u32
@@ -44,8 +41,8 @@ priv fn next_shader_gen(gen: u32) -> u32 {
     if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
 }
 
-/// Parses and validates a WGSL fragment shader, eagerly emitting MSL 3.x, GLSL 450, and HLSL 5.0.
-/// Supports `sample_tex(uv: vec2f) -> vec4f` for textured post-FX passes across GPU backends.
+/// Parses and validates a WGSL fragment shader (`pkg/shader`).
+/// MSL 3.x, GLSL 450, and HLSL 5.0 codegen run lazily on demand via `*_source()` so CPU/Wasm builds avoid unused emitter weight.
 pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> ShaderId fails { ShaderError } {
     let uses_texture = source.contains("sample_tex(")
     let effective_src = if uses_texture {
@@ -54,9 +51,6 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         source.clone()
     }
     let sh = try { shader.load_source(id, effective_src)? } catch {
-        e => fail ShaderError.CompileFailed { message: e.text() }
-    }
-    let raw_msl = try { sh.msl()? } catch {
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     // Derive the public Schema + default param values directly because `Shader.schema` is sealed in v0.0.22.
@@ -69,9 +63,6 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         e => fail ShaderError.CompileFailed { message: e.text() }
     }
     let vals = shader.default_values(schema)
-    let msl = if uses_texture { rewrite_msl_with_texture(raw_msl) } else { raw_msl.clone() }
-    let glsl = transpile_msl_to_glsl450(raw_msl)
-    let hlsl = transpile_msl_to_hlsl50(raw_msl)
     let wgsl_src = source.clone()
     if m.free_list.len() > 0u64 {
         let idx = m.free_list.try_pop() ?? 0u32
@@ -81,9 +72,6 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].shader_obj = .Some(move sh)
         m.slots[slot_i].schema = .Some(move schema)
         m.slots[slot_i].vals = move vals
-        m.slots[slot_i].msl_source = move msl
-        m.slots[slot_i].glsl_source = move glsl
-        m.slots[slot_i].hlsl_source = move hlsl
         m.slots[slot_i].wgsl_source = move wgsl_src
         m.slots[slot_i].uses_texture = uses_texture
         m.slots[slot_i].backend_slot = 0u32
@@ -99,9 +87,6 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         shader_obj: .Some(move sh),
         schema: .Some(move schema),
         vals: move vals,
-        msl_source: move msl,
-        glsl_source: move glsl,
-        hlsl_source: move hlsl,
         wgsl_source: move wgsl_src,
         uses_texture,
         backend_slot: 0u32,
@@ -127,9 +112,6 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].shader_obj = .None
     m.slots[idx].schema = .None
     m.slots[idx].vals.clear()
-    m.slots[idx].msl_source = ""
-    m.slots[idx].glsl_source = ""
-    m.slots[idx].hlsl_source = ""
     m.slots[idx].wgsl_source = ""
     m.slots[idx].uses_texture = false
     m.slots[idx].backend_slot = 0u32
@@ -140,19 +122,36 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     true
 }
 
-pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+priv fn shader_raw_msl(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
     if !m.is_valid(id) { return .None }
-    .Some(m.slots[id.id.to_u64()].msl_source.clone())
+    match m.slots[id.id.to_u64()].shader_obj {
+        .Some(sh) => try { .Some(sh.msl()?) } catch {
+            err => {
+                let _ = err.text()
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    let raw = shader_raw_msl(m, id)?
+    if m.slots[id.id.to_u64()].uses_texture {
+        .Some(rewrite_msl_with_texture(raw))
+    } else {
+        .Some(raw)
+    }
 }
 
 pub fn ShaderSlotMap.glsl450_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
-    if !m.is_valid(id) { return .None }
-    .Some(m.slots[id.id.to_u64()].glsl_source.clone())
+    let raw = shader_raw_msl(m, id)?
+    .Some(transpile_msl_to_glsl450(raw))
 }
 
 pub fn ShaderSlotMap.hlsl50_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
-    if !m.is_valid(id) { return .None }
-    .Some(m.slots[id.id.to_u64()].hlsl_source.clone())
+    let raw = shader_raw_msl(m, id)?
+    .Some(transpile_msl_to_hlsl50(raw))
 }
 
 pub fn ShaderSlotMap.uses_texture(m: ShaderSlotMap, id: ShaderId) -> bool {

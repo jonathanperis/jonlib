@@ -3020,3 +3020,306 @@ test "property: InputReplay.from_bytes handles arbitrary bytes without trapping"
     }
     assert handled
 }
+
+@budget(max_heap_allocs: 0)
+priv fn tween_spring_zero_alloc_wrapper(mut s: SpringVec3, dt: f32) -> f32 {
+    let p = s.step(dt)
+    p.x + ease(.ElasticOut, 0.5f32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn astar_zero_alloc_wrapper(mut solver: GridAStar, map: view TileMap2D, mut path: Vec<GridCell>) -> u64 {
+    let ok = solver.find_path(map, GridCell.new(1, 1), GridCell.new(14, 14), .Diagonal, mut path)
+    if ok { path.len() } else { 0u64 }
+}
+
+test "M19 ui.blood widgets, focus, slider capture, textbox editing, and scroll clamp" {
+    let ui = UiContext.new(UiStyle.dark())
+    let clicked = false
+    let checked = false
+    let slider_v = 0.2f32
+    let stepper_v = 3
+    let txt = "hi"
+    let committed = false
+    let scroll_y = 0.0f32
+
+    let img = provide { jonlib.Headless.Software(160u32, 120u32) } {
+        clear_background(BLACK)
+        // Frame 1: press button, click checkbox, focus textbox, scroll down.
+        let r_btn = Rect { x: 8, y: 20, w: 60, h: 16 }
+        let r_chk = Rect { x: 8, y: 40, w: 72, h: 14 }
+        let r_sld = Rect { x: 8, y: 58, w: 100, h: 12 }
+        let r_stp = Rect { x: 8, y: 74, w: 80, h: 14 }
+        let r_txt = Rect { x: 8, y: 92, w: 90, h: 14 }
+        let r_scr = Rect { x: 112, y: 20, w: 40, h: 60 }
+
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(20.0f32, 26.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        ui_panel(ui, Rect { x: 2, y: 2, w: 156, h: 116 }, "M19 UI")
+        ui_progress_bar(ui, Rect { x: 80, y: 20, w: 28, h: 12 }, 0.65f32, "")
+        clicked = ui_button(mut ui, 1u32, r_btn, "GO")
+        assert !clicked && ui.active_id == 1u32
+        ui.end_frame()
+
+        // Release inside button -> click fires.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(20.0f32, 26.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: true, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        clicked = ui_button(mut ui, 1u32, r_btn, "GO")
+        assert clicked
+        ui.end_frame()
+
+        // Checkbox press + release toggles.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(14.0f32, 46.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        let _ = ui_checkbox(mut ui, 2u32, r_chk, "FX", mut checked)
+        ui.end_frame()
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(14.0f32, 46.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: true, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        assert ui_checkbox(mut ui, 2u32, r_chk, "FX", mut checked) && checked
+        ui.end_frame()
+
+        // Slider drag capture clamps beyond right edge.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(58.0f32, 64.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        slider_v = ui_slider_f32(mut ui, 3u32, r_sld, "VOL", slider_v, 0.0f32, 10.0f32)
+        assert approx_eq(slider_v, 5.0f32, 0.2f32)
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(250.0f32, 64.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: false, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        slider_v = ui_slider_f32(mut ui, 3u32, r_sld, "VOL", slider_v, 0.0f32, 10.0f32)
+        assert approx_eq(slider_v, 10.0f32, 0.001f32)
+        ui.end_frame()
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(250.0f32, 64.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: true, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        ui.end_frame()
+
+        // Stepper `+` press/release increments.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(82.0f32, 80.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        stepper_v = ui_stepper_i32(mut ui, 10u32, r_stp, "N", stepper_v, 0, 5)
+        ui.end_frame()
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(82.0f32, 80.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: true, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        stepper_v = ui_stepper_i32(mut ui, 10u32, r_stp, "N", stepper_v, 0, 5)
+        assert stepper_v == 4
+        ui.end_frame()
+
+        // Textbox focus -> backspace + type '!' + Enter commit.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(20.0f32, 98.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        let _ = ui_textbox(mut ui, 20u32, r_txt, mut txt, 8u64)
+        ui.end_frame()
+        let chars: [u32; 2] = [65u32, 33u32]
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(20.0f32, 98.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false, key_backspace: true, key_enter: true, key_escape: false },
+            chars,
+        )
+        committed = ui_textbox(mut ui, 20u32, r_txt, mut txt, 8u64)
+        assert committed && txt == "hA!"
+        ui.end_frame()
+
+        // Scroll clamps wheel movement to `[0, content_h - bounds.h]`.
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(125.0f32, 40.0f32), wheel_y: -10.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+            [],
+        )
+        scroll_y = ui_begin_scroll(mut ui, 30u32, r_scr, 140.0f32, scroll_y)
+        ui_label(ui, Rect { x: 114, y: 24, w: 32, h: 12 }, "ROW")
+        ui_end_scroll()
+        assert approx_eq(scroll_y, 80.0f32, 0.001f32)
+        ui.end_frame()
+
+        jonlib.Headless.snapshot_image()
+    }
+    assert img.w == 160u32 && img.h == 120u32
+    let p_panel = image_get_pixel(img, 4u32, 4u32)
+    assert p_panel.r == 36u8 && p_panel.g == 43u8
+}
+
+test "M19 tween.blood easing curves, tweens, springs, splines, and zero-alloc bench" {
+    let curves: [EaseKind; 27] = [
+        .Linear, .QuadIn, .QuadOut, .QuadInOut, .CubicIn, .CubicOut, .CubicInOut,
+        .QuartIn, .QuartOut, .QuartInOut, .QuintIn, .QuintOut, .QuintInOut,
+        .SineIn, .SineOut, .SineInOut, .ExpoIn, .ExpoOut, .ExpoInOut,
+        .CircIn, .CircOut, .CircInOut, .BackIn, .BackOut, .BackInOut,
+        .ElasticOut, .BounceOut,
+    ]
+    for i in 0..curves.len() {
+        assert approx_eq(ease(curves[i], 0.0f32), 0.0f32, 0.0001f32)
+        assert approx_eq(ease(curves[i], 1.0f32), 1.0f32, 0.0001f32)
+        assert approx_eq(ease(curves[i], -2.0f32), 0.0f32, 0.0001f32)
+        assert approx_eq(ease(curves[i], 2.0f32), 1.0f32, 0.0001f32)
+        let mid = ease(curves[i], 0.5f32)
+        assert mid.is_finite()
+    }
+
+    let tw = TweenF32.new(10.0f32, 20.0f32, 1.0f32, .Linear, .Once)
+    assert approx_eq(tw.step(0.5f32), 15.0f32, 0.001f32)
+    assert !tw.is_done()
+    assert approx_eq(tw.step(1.0f32), 20.0f32, 0.001f32)
+    assert tw.is_done()
+    tw.reset()
+    assert !tw.is_done() && approx_eq(tw.value(), 10.0f32, 0.001f32)
+
+    let tw_pp = TweenF32.new(0.0f32, 1.0f32, 1.0f32, .Linear, .PingPong)
+    assert approx_eq(tw_pp.step(1.25f32), 0.75f32, 0.001f32)
+    let tw_lp = TweenF32.new(0.0f32, 1.0f32, 1.0f32, .Linear, .Loop)
+    assert approx_eq(tw_lp.step(3.25f32), 0.25f32, 0.001f32)
+
+    let sp = SpringVec3.new(math.Vec3.ZERO, 220.0f32, 28.0f32)
+    sp.target = math.Vec3.new(5.0f32, -3.0f32, 2.0f32)
+    let _ = tween_spring_zero_alloc_wrapper(mut sp, 0.05f32)
+    for _i in 0..80u64 {
+        let _ = sp.step(0.016f32)
+    }
+    assert approx_eq(sp.value.x, 5.0f32, 0.05f32)
+    assert approx_eq(sp.value.y, -3.0f32, 0.05f32)
+    assert approx_eq(sp.value.z, 2.0f32, 0.05f32)
+
+    let c2 = bezier_cubic_2d(math.Vec2.ZERO, math.Vec2.new(0.0f32, 1.0f32), math.Vec2.new(1.0f32, 1.0f32), math.Vec2.new(1.0f32, 0.0f32), 0.5f32)
+    assert approx_eq(c2.x, 0.5f32, 0.001f32) && c2.y > 0.7f32
+    let pts: Vec<math.Vec3> = [
+        math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(2.0f32, 0.0f32, 0.0f32),
+        math.Vec3.new(4.0f32, 0.0f32, 0.0f32),
+    ]
+    assert approx_eq(spline_length_3d(pts, 8u32, .Open), 4.0f32, 0.05f32)
+    assert spline_sample_3d(pts, 0.5f32, .Closed).is_finite()
+    assert tween_spring_hot_bench() == 1u64
+}
+
+test "M19 tilemap.blood culling, move_and_slide, GridAStar corner-cut block, and zero-alloc reuse" {
+    let map = TileMap2D.new(16u32, 16u32, 8u32, 8u32)
+    for y in 0..16 {
+        for x in 0..16 {
+            map.set_tile(x.to_i32(), y.to_i32(), 1u16)
+        }
+    }
+    // Vertical wall with a single gap at y=14 plus diagonal pinch test around (2,2).
+    for y in 0..14 {
+        map.set_solid(8, y.to_i32(), true)
+    }
+    map.set_solid(4, 3, true)
+    map.set_solid(3, 4, true)
+
+    let atlas = gen_image_checked(16u32, 8u32, 2u32, 1u32, SKYBLUE, GOLD)
+    let drawn_count: u32 = provide { jonlib.Headless.Software(64u32, 64u32) } {
+        let tid = load_texture_from_image(atlas)
+        clear_background(BLACK)
+        let d = map.draw(tid, 2u32, math.Vec2.ZERO, RectF.new(0.0f32, 0.0f32, 24.0f32, 16.0f32), WHITE)
+        let _ = unload_texture(tid)
+        d
+    }
+    assert drawn_count == 6u32
+
+    // Slide right into wall at x=8 (world x=64).
+    let sr = map.move_and_slide(RectF.new(54.0f32, 24.0f32, 8.0f32, 8.0f32), math.Vec2.new(10.0f32, 4.0f32))
+    assert sr.hit_x && !sr.hit_y
+    assert approx_eq(sr.rect.x, 56.0f32, 0.01f32)
+    assert approx_eq(sr.rect.y, 28.0f32, 0.01f32)
+
+    let solver = GridAStar.new(16u32, 16u32)
+    let path: Vec<GridCell> = Vec.with_capacity(256u64)
+    let n_found = astar_zero_alloc_wrapper(mut solver, map, mut path)
+    assert n_found > 0u64
+    assert path[0u64] == GridCell.new(1, 1)
+    assert path[n_found - 1u64] == GridCell.new(14, 14)
+    for i in 0..n_found {
+        assert !map.is_solid(path[i].x, path[i].y)
+    }
+
+    // Diagonal corner-cutting blocked between (3,3) and (4,4) because (4,3) and (3,4) are solid.
+    let diag_ok = solver.find_path(map, GridCell.new(3, 3), GridCell.new(4, 4), .Diagonal, mut path)
+    assert diag_ok && path.len() > 2u64
+
+    // Sealed goal returns false.
+    map.set_solid(13, 14, true)
+    map.set_solid(15, 14, true)
+    map.set_solid(14, 13, true)
+    map.set_solid(14, 15, true)
+    assert !solver.find_path(map, GridCell.new(1, 1), GridCell.new(14, 14), .Cardinal, mut path)
+    assert astar_hot_bench() > 0u64
+}
+
+test "property: ui.blood widgets never trap and stay clamped" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let ui = UiContext.new(UiStyle.cyber())
+    let mx = random.int_span(-100i64, 300i64).to_f32()
+    let my = random.int_span(-100i64, 300i64).to_f32()
+    let val = random.int_span(-50i64, 150i64).to_f32()
+    let checked = random.pick(2u64) == 1u64
+    let step_v = random.int_span(-10i64, 20i64).to_i32()
+    let sy = random.int_span(-50i64, 200i64).to_f32()
+    let _ = provide { jonlib.Headless.Software(64u32, 64u32) } {
+        ui.begin_frame_raw(
+            UiRawInput { mouse: math.Vec2.new(mx, my), wheel_y: random.int_span(-5i64, 5i64).to_f32(), mouse_down: random.pick(2u64) == 1u64, mouse_pressed: random.pick(2u64) == 1u64, mouse_released: random.pick(2u64) == 1u64, key_backspace: random.pick(2u64) == 1u64, key_enter: random.pick(2u64) == 1u64, key_escape: random.pick(2u64) == 1u64 },
+            [random.pick(128u64).to_u32()],
+        )
+        let out_s = ui_slider_f32(mut ui, 1u32, Rect { x: 4, y: 4, w: 50, h: 12 }, "S", val, 0.0f32, 100.0f32)
+        assert out_s >= 0.0f32 && out_s <= 100.0f32
+        let _ = ui_checkbox(mut ui, 2u32, Rect { x: 4, y: 18, w: 50, h: 12 }, "C", mut checked)
+        let out_i = ui_stepper_i32(mut ui, 3u32, Rect { x: 4, y: 32, w: 50, h: 12 }, "I", step_v, 0, 10)
+        assert out_i >= 0 && out_i <= 10
+        let out_sc = ui_begin_scroll(mut ui, 4u32, Rect { x: 4, y: 46, w: 50, h: 14 }, 80.0f32, sy)
+        ui_end_scroll()
+        assert out_sc >= 0.0f32 && out_sc <= 66.0f32
+        ui.end_frame()
+        0u8
+    }
+}
+
+test "property: tween.blood springs and easing stay finite" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let t = random.int_span(-200i64, 200i64).to_f32() / 100.0f32
+    assert ease(.CubicInOut, t).is_finite()
+    assert ease(.BounceOut, t).is_finite()
+    let k = random.pick(2000u64).to_f32()
+    let c = random.pick(200u64).to_f32()
+    let sp = SpringF32.new(random.int_span(-50i64, 50i64).to_f32(), k, c)
+    sp.target = random.int_span(-50i64, 50i64).to_f32()
+    for _i in 0..8u64 {
+        let v = sp.step((random.pick(50u64).to_f32()) / 1000.0f32)
+        assert v.is_finite() && sp.velocity.is_finite()
+    }
+}
+
+test "property: GridAStar paths stay contiguous, unblocked, and optimal on open grids" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let map = TileMap2D.new(10u32, 10u32, 8u32, 8u32)
+    let sx = random.pick(10u64).to_i32()
+    let sy = random.pick(10u64).to_i32()
+    let gx = random.pick(10u64).to_i32()
+    let gy = random.pick(10u64).to_i32()
+    let solver = GridAStar.new(10u32, 10u32)
+    let path: Vec<GridCell> = Vec.with_capacity(128u64)
+    assert solver.find_path(map, GridCell.new(sx, sy), GridCell.new(gx, gy), .Cardinal, mut path)
+    let manhattan = ((sx - gx).abs() + (sy - gy).abs()).to_u64() + 1u64
+    assert path.len() == manhattan
+    assert path[0u64] == GridCell.new(sx, sy)
+    assert path[path.len() - 1u64] == GridCell.new(gx, gy)
+    for i in 1..path.len() {
+        let dx = (path[i].x - path[i - 1u64].x).abs()
+        let dy = (path[i].y - path[i - 1u64].y).abs()
+        assert dx + dy == 1
+        assert !map.is_solid(path[i].x, path[i].y)
+    }
+}

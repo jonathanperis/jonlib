@@ -1022,3 +1022,43 @@ test "M16 PBR material maps (normal, metallic-roughness, AO, emissive) match Hea
     let stale_rep = image.diff(mtl_def, mtl_stale, image.DiffOptions.within(0u8))?
     assert stale_rep.mismatched == 0u64
 }
+
+priv fn render_m19_ui_and_tilemap() needs { jonlib.Draw } {
+    let atlas = jonlib.gen_image_checked(16u32, 8u32, 2u32, 1u32, jonlib.Rgba.rgb(40u8, 120u8, 180u8), jonlib.Rgba.rgb(60u8, 170u8, 120u8))
+    let tid = jonlib.load_texture_from_image(atlas)
+    let map = jonlib.TileMap2D.new(12u32, 8u32, 8u32, 8u32)
+    for y in 0..8 {
+        for x in 0..12 {
+            map.set_tile(x.to_i32(), y.to_i32(), (((x + y) % 2u64) + 1u64).to_u16())
+        }
+    }
+    jonlib.clear_background(jonlib.BLACK)
+    let _ = map.draw(tid, 2u32, math.Vec2.ZERO, jonlib.RectF.new(0.0f32, 0.0f32, 96.0f32, 64.0f32), jonlib.WHITE)
+
+    let ui = jonlib.UiContext.new(jonlib.UiStyle.dark())
+    ui.begin_frame_raw(
+        jonlib.UiRawInput { mouse: math.Vec2.new(20.0f32, 28.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false, key_backspace: false, key_enter: false, key_escape: false },
+        [],
+    )
+    jonlib.ui_panel(ui, jonlib.Rect { x: 8, y: 8, w: 80, h: 48 }, "UI")
+    let checked = true
+    let _ = jonlib.ui_button(mut ui, 1u32, jonlib.Rect { x: 14, y: 24, w: 32, h: 12 }, "OK")
+    let _ = jonlib.ui_checkbox(mut ui, 2u32, jonlib.Rect { x: 50, y: 24, w: 32, h: 12 }, "FX", mut checked)
+    let _ = jonlib.ui_slider_f32(mut ui, 3u32, jonlib.Rect { x: 14, y: 40, w: 68, h: 10 }, "", 0.6f32, 0.0f32, 1.0f32)
+    ui.end_frame()
+    let _ = jonlib.unload_texture(tid)
+}
+
+@target(os: "macos")
+test "M19 Metal vs Software parity for immediate-mode UI and culled tilemap" {
+    let sw = provide { jonlib.Headless.Software(96u32, 64u32) } {
+        render_m19_ui_and_tilemap()
+        jonlib.Headless.snapshot_image()
+    }
+    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(96u32, 64u32) } {
+        render_m19_ui_and_tilemap()
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, mtl, image.DiffOptions.within(2u8))?
+    assert rep.mismatched <= 16u64
+}

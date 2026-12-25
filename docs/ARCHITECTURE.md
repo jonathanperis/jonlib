@@ -62,6 +62,9 @@ pkg/
     bvh.blood        # flat iterative Bvh3D raycast acceleration, transformed raycasts, AABB queries (zero-alloc)
     particles.blood  # fixed-capacity swap-remove ParticleEmitter2D/3D with deterministic PRNG (zero-alloc)
     replay.blood     # binary JRPL InputReplay, InputRecorder, and Headless.Replay deterministic layer
+    ui.blood         # zero-global immediate-mode UI (panel, button, checkbox, slider, stepper, textbox, scroll)
+    tween.blood      # 27 easing curves, typed tweens, sub-stepped springs, Bezier & Catmull-Rom splines
+    tilemap.blood    # camera-culled TileMap2D, swept move_and_slide, and zero-alloc generation-stamped GridAStar
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader (PBR maps, morph targets, weights)
     anim.blood       # glTF 2.0 skeletal animation, TRS/weights sampling, zero-alloc skinning & morph blending
     software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software
@@ -125,5 +128,5 @@ docs/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `211,044` B raw for `jonlib_web` including M15–M18 and `718,244` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `210,950` B raw for `jonlib_web` including M15–M19 and `491,639` B raw for playable `nebula_drift_web` at `--opt z` with zero imports after lazy shader codegen; see [BENCHMARKS.md](BENCHMARKS.md)).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (enforced across `macos-15`, `ubuntu-24.04`, and `windows-2022` in `.github/workflows/ci.yml`).

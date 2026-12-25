@@ -1,0 +1,619 @@
+namespace jonlib
+
+/// Standard easing curves for UI, camera transitions, and gameplay animation.
+@derive(Copy, Eq, Show)
+pub enum EaseKind {
+    Linear,
+    QuadIn,
+    QuadOut,
+    QuadInOut,
+    CubicIn,
+    CubicOut,
+    CubicInOut,
+    QuartIn,
+    QuartOut,
+    QuartInOut,
+    QuintIn,
+    QuintOut,
+    QuintInOut,
+    SineIn,
+    SineOut,
+    SineInOut,
+    ExpoIn,
+    ExpoOut,
+    ExpoInOut,
+    CircIn,
+    CircOut,
+    CircInOut,
+    BackIn,
+    BackOut,
+    BackInOut,
+    ElasticOut,
+    BounceOut,
+}
+
+/// Playback behavior for typed tween structs.
+@derive(Copy, Eq, Show)
+pub enum TweenMode {
+    Once,
+    Loop,
+    PingPong,
+}
+
+/// Open vs. closed wrapping mode for multi-point Catmull-Rom splines.
+@derive(Copy, Eq, Show)
+pub enum SplineWrap {
+    Open,
+    Closed,
+}
+
+priv fn ease_bounce_out_unit(x: f32) -> f32 {
+    let n1 = 7.5625f32
+    let d1 = 2.75f32
+    if x < 1.0f32 / d1 {
+        n1 * x * x
+    } else if x < 2.0f32 / d1 {
+        let u = x - 1.5f32 / d1
+        n1 * u * u + 0.75f32
+    } else if x < 2.5f32 / d1 {
+        let u = x - 2.25f32 / d1
+        n1 * u * u + 0.9375f32
+    } else {
+        let u = x - 2.625f32 / d1
+        n1 * u * u + 0.984375f32
+    }
+}
+
+/// Evaluates an easing curve with finite-guarded domain clamping (`<= 0 -> 0`, `>= 1 -> 1`).
+pub fn ease(kind: EaseKind, t_raw: f32) -> f32 {
+    if !t_raw.is_finite() || t_raw <= 0.0f32 { return 0.0f32 }
+    if t_raw >= 1.0f32 { return 1.0f32 }
+    let t = t_raw
+    let half_pi = 1.57079632679f32
+    let pi = 3.14159265359f32
+    let c1 = 1.70158f32
+    let c2 = c1 * 1.525f32
+    let c3 = c1 + 1.0f32
+    match kind {
+        .Linear => t,
+        .QuadIn => t * t,
+        .QuadOut => {
+            let inv = 1.0f32 - t
+            1.0f32 - inv * inv
+        }
+        .QuadInOut => if t < 0.5f32 {
+            2.0f32 * t * t
+        } else {
+            let u = -2.0f32 * t + 2.0f32
+            1.0f32 - u * u * 0.5f32
+        },
+        .CubicIn => t * t * t,
+        .CubicOut => {
+            let inv = 1.0f32 - t
+            1.0f32 - inv * inv * inv
+        }
+        .CubicInOut => if t < 0.5f32 {
+            4.0f32 * t * t * t
+        } else {
+            let u = -2.0f32 * t + 2.0f32
+            1.0f32 - u * u * u * 0.5f32
+        },
+        .QuartIn => {
+            let t2 = t * t
+            t2 * t2
+        }
+        .QuartOut => {
+            let inv = 1.0f32 - t
+            let i2 = inv * inv
+            1.0f32 - i2 * i2
+        }
+        .QuartInOut => if t < 0.5f32 {
+            8.0f32 * t * t * t * t
+        } else {
+            let u = -2.0f32 * t + 2.0f32
+            let u2 = u * u
+            1.0f32 - u2 * u2 * 0.5f32
+        },
+        .QuintIn => {
+            let t2 = t * t
+            t2 * t2 * t
+        }
+        .QuintOut => {
+            let inv = 1.0f32 - t
+            let i2 = inv * inv
+            1.0f32 - i2 * i2 * inv
+        }
+        .QuintInOut => if t < 0.5f32 {
+            16.0f32 * t * t * t * t * t
+        } else {
+            let u = -2.0f32 * t + 2.0f32
+            let u2 = u * u
+            1.0f32 - u2 * u2 * u * 0.5f32
+        },
+        .SineIn => 1.0f32 - std.f32.cos(t * half_pi),
+        .SineOut => std.f32.sin(t * half_pi),
+        .SineInOut => -0.5f32 * (std.f32.cos(pi * t) - 1.0f32),
+        .ExpoIn => std.f32.pow(2.0f32, 10.0f32 * t - 10.0f32),
+        .ExpoOut => 1.0f32 - std.f32.pow(2.0f32, -10.0f32 * t),
+        .ExpoInOut => if t < 0.5f32 {
+            std.f32.pow(2.0f32, 20.0f32 * t - 10.0f32) * 0.5f32
+        } else {
+            (2.0f32 - std.f32.pow(2.0f32, -20.0f32 * t + 10.0f32)) * 0.5f32
+        },
+        .CircIn => 1.0f32 - std.f32.sqrt(std.num.max(0.0f32, 1.0f32 - t * t)),
+        .CircOut => {
+            let u = t - 1.0f32
+            std.f32.sqrt(std.num.max(0.0f32, 1.0f32 - u * u))
+        }
+        .CircInOut => if t < 0.5f32 {
+            let u = 2.0f32 * t
+            (1.0f32 - std.f32.sqrt(std.num.max(0.0f32, 1.0f32 - u * u))) * 0.5f32
+        } else {
+            let u = -2.0f32 * t + 2.0f32
+            (std.f32.sqrt(std.num.max(0.0f32, 1.0f32 - u * u)) + 1.0f32) * 0.5f32
+        },
+        .BackIn => c3 * t * t * t - c1 * t * t,
+        .BackOut => {
+            let u = t - 1.0f32
+            1.0f32 + c3 * u * u * u + c1 * u * u
+        }
+        .BackInOut => if t < 0.5f32 {
+            let u = 2.0f32 * t
+            (u * u * ((c2 + 1.0f32) * u - c2)) * 0.5f32
+        } else {
+            let u = 2.0f32 * t - 2.0f32
+            (u * u * ((c2 + 1.0f32) * u + c2) + 2.0f32) * 0.5f32
+        },
+        .ElasticOut => {
+            let c4 = 6.28318530718f32 / 3.0f32
+            std.f32.pow(2.0f32, -10.0f32 * t) * std.f32.sin((t * 10.0f32 - 0.75f32) * c4) + 1.0f32
+        }
+        .BounceOut => ease_bounce_out_unit(t),
+    }
+}
+
+priv fn step_tween_clock(
+    elapsed: f32,
+    duration: f32,
+    mode: TweenMode,
+    forward: bool,
+    dt_raw: f32,
+) -> (f32, bool, bool) {
+    let dur = if duration.is_finite() && duration > 0.0001f32 { duration } else { 0.0001f32 }
+    let dt = if dt_raw.is_finite() && dt_raw > 0.0f32 { dt_raw } else { 0.0f32 }
+    let e = elapsed
+    let fwd = forward
+    let done = false
+    match mode {
+        .Once => {
+            e = std.f32.clamp(e + dt, 0.0f32, dur)
+            done = e >= dur
+        }
+        .Loop => {
+            e = e + dt
+            if e >= dur {
+                e = e - std.f32.floor(e / dur) * dur
+            }
+            if e < 0.0f32 || !e.is_finite() { e = 0.0f32 }
+        }
+        .PingPong => {
+            let rem = dt
+            let guard: u32 = 0u32
+            while rem > 0.0f32 && guard < 16u32 {
+                guard = guard + 1u32
+                if fwd {
+                    let room = dur - e
+                    if rem < room {
+                        e = e + rem
+                        rem = 0.0f32
+                    } else {
+                        e = dur
+                        rem = rem - room
+                        fwd = false
+                    }
+                } else {
+                    if rem < e {
+                        e = e - rem
+                        rem = 0.0f32
+                    } else {
+                        rem = rem - e
+                        e = 0.0f32
+                        fwd = true
+                    }
+                }
+            }
+        }
+    }
+    (e, fwd, done)
+}
+
+@derive(Copy)
+pub struct TweenF32 {
+    pub from: f32
+    pub to: f32
+    pub elapsed: f32
+    pub duration: f32
+    pub ease_kind: EaseKind
+    pub mode: TweenMode
+    pub forward: bool
+    pub done: bool
+}
+
+pub fn TweenF32.new(from: f32, to: f32, duration: f32, ease_kind: EaseKind, mode: TweenMode) -> TweenF32 {
+    let dur = if duration.is_finite() && duration > 0.0001f32 { duration } else { 0.0001f32 }
+    TweenF32 { from, to, elapsed: 0.0f32, duration: dur, ease_kind, mode, forward: true, done: false }
+}
+
+pub fn TweenF32.step(mut tw: TweenF32, dt: f32) -> f32 {
+    let s = step_tween_clock(tw.elapsed, tw.duration, tw.mode, tw.forward, dt)
+    tw.elapsed = s.0
+    tw.forward = s.1
+    tw.done = s.2
+    tw.value()
+}
+
+pub fn TweenF32.progress(tw: TweenF32) -> f32 {
+    std.f32.clamp(tw.elapsed / tw.duration, 0.0f32, 1.0f32)
+}
+
+pub fn TweenF32.value(tw: TweenF32) -> f32 {
+    let k = ease(tw.ease_kind, tw.progress())
+    tw.from + (tw.to - tw.from) * k
+}
+
+pub fn TweenF32.is_done(tw: TweenF32) -> bool { tw.done }
+
+pub fn TweenF32.reset(mut tw: TweenF32) {
+    tw.elapsed = 0.0f32
+    tw.forward = true
+    tw.done = false
+}
+
+@derive(Copy)
+pub struct TweenVec2 {
+    pub from: math.Vec2
+    pub to: math.Vec2
+    pub elapsed: f32
+    pub duration: f32
+    pub ease_kind: EaseKind
+    pub mode: TweenMode
+    pub forward: bool
+    pub done: bool
+}
+
+pub fn TweenVec2.new(from: math.Vec2, to: math.Vec2, duration: f32, ease_kind: EaseKind, mode: TweenMode) -> TweenVec2 {
+    let dur = if duration.is_finite() && duration > 0.0001f32 { duration } else { 0.0001f32 }
+    TweenVec2 { from, to, elapsed: 0.0f32, duration: dur, ease_kind, mode, forward: true, done: false }
+}
+
+pub fn TweenVec2.step(mut tw: TweenVec2, dt: f32) -> math.Vec2 {
+    let s = step_tween_clock(tw.elapsed, tw.duration, tw.mode, tw.forward, dt)
+    tw.elapsed = s.0
+    tw.forward = s.1
+    tw.done = s.2
+    tw.value()
+}
+
+pub fn TweenVec2.progress(tw: TweenVec2) -> f32 {
+    std.f32.clamp(tw.elapsed / tw.duration, 0.0f32, 1.0f32)
+}
+
+pub fn TweenVec2.value(tw: TweenVec2) -> math.Vec2 {
+    let k = ease(tw.ease_kind, tw.progress())
+    math.Vec2.new(tw.from.x + (tw.to.x - tw.from.x) * k, tw.from.y + (tw.to.y - tw.from.y) * k)
+}
+
+pub fn TweenVec2.is_done(tw: TweenVec2) -> bool { tw.done }
+
+pub fn TweenVec2.reset(mut tw: TweenVec2) {
+    tw.elapsed = 0.0f32
+    tw.forward = true
+    tw.done = false
+}
+
+@derive(Copy)
+pub struct TweenVec3 {
+    pub from: math.Vec3
+    pub to: math.Vec3
+    pub elapsed: f32
+    pub duration: f32
+    pub ease_kind: EaseKind
+    pub mode: TweenMode
+    pub forward: bool
+    pub done: bool
+}
+
+pub fn TweenVec3.new(from: math.Vec3, to: math.Vec3, duration: f32, ease_kind: EaseKind, mode: TweenMode) -> TweenVec3 {
+    let dur = if duration.is_finite() && duration > 0.0001f32 { duration } else { 0.0001f32 }
+    TweenVec3 { from, to, elapsed: 0.0f32, duration: dur, ease_kind, mode, forward: true, done: false }
+}
+
+pub fn TweenVec3.step(mut tw: TweenVec3, dt: f32) -> math.Vec3 {
+    let s = step_tween_clock(tw.elapsed, tw.duration, tw.mode, tw.forward, dt)
+    tw.elapsed = s.0
+    tw.forward = s.1
+    tw.done = s.2
+    tw.value()
+}
+
+pub fn TweenVec3.progress(tw: TweenVec3) -> f32 {
+    std.f32.clamp(tw.elapsed / tw.duration, 0.0f32, 1.0f32)
+}
+
+pub fn TweenVec3.value(tw: TweenVec3) -> math.Vec3 {
+    let k = ease(tw.ease_kind, tw.progress())
+    math.Vec3.new(
+        tw.from.x + (tw.to.x - tw.from.x) * k,
+        tw.from.y + (tw.to.y - tw.from.y) * k,
+        tw.from.z + (tw.to.z - tw.from.z) * k,
+    )
+}
+
+pub fn TweenVec3.is_done(tw: TweenVec3) -> bool { tw.done }
+
+pub fn TweenVec3.reset(mut tw: TweenVec3) {
+    tw.elapsed = 0.0f32
+    tw.forward = true
+    tw.done = false
+}
+
+@derive(Copy)
+pub struct TweenRgba {
+    pub from: Rgba
+    pub to: Rgba
+    pub elapsed: f32
+    pub duration: f32
+    pub ease_kind: EaseKind
+    pub mode: TweenMode
+    pub forward: bool
+    pub done: bool
+}
+
+pub fn TweenRgba.new(from: Rgba, to: Rgba, duration: f32, ease_kind: EaseKind, mode: TweenMode) -> TweenRgba {
+    let dur = if duration.is_finite() && duration > 0.0001f32 { duration } else { 0.0001f32 }
+    TweenRgba { from, to, elapsed: 0.0f32, duration: dur, ease_kind, mode, forward: true, done: false }
+}
+
+pub fn TweenRgba.step(mut tw: TweenRgba, dt: f32) -> Rgba {
+    let s = step_tween_clock(tw.elapsed, tw.duration, tw.mode, tw.forward, dt)
+    tw.elapsed = s.0
+    tw.forward = s.1
+    tw.done = s.2
+    tw.value()
+}
+
+pub fn TweenRgba.progress(tw: TweenRgba) -> f32 {
+    std.f32.clamp(tw.elapsed / tw.duration, 0.0f32, 1.0f32)
+}
+
+priv fn tween_lerp_u8(a: u8, b: u8, k: f32) -> u8 {
+    let v = a.to_f32() + (b.to_f32() - a.to_f32()) * k
+    std.f32.round(std.f32.clamp(v, 0.0f32, 255.0f32)).to_u8()
+}
+
+pub fn TweenRgba.value(tw: TweenRgba) -> Rgba {
+    let k = ease(tw.ease_kind, tw.progress())
+    Rgba {
+        r: tween_lerp_u8(tw.from.r, tw.to.r, k),
+        g: tween_lerp_u8(tw.from.g, tw.to.g, k),
+        b: tween_lerp_u8(tw.from.b, tw.to.b, k),
+        a: tween_lerp_u8(tw.from.a, tw.to.a, k),
+    }
+}
+
+pub fn TweenRgba.is_done(tw: TweenRgba) -> bool { tw.done }
+
+pub fn TweenRgba.reset(mut tw: TweenRgba) {
+    tw.elapsed = 0.0f32
+    tw.forward = true
+    tw.done = false
+}
+
+priv fn step_spring_scalar(pos: f32, vel: f32, target: f32, stiffness: f32, damping: f32, dt_raw: f32) -> (f32, f32) {
+    let p0 = if pos.is_finite() { pos } else { 0.0f32 }
+    let v0 = if vel.is_finite() { vel } else { 0.0f32 }
+    let tgt = if target.is_finite() { target } else { p0 }
+    let k = std.f32.clamp(if stiffness.is_finite() { stiffness } else { 100.0f32 }, 0.0f32, 2000.0f32)
+    let c = std.f32.clamp(if damping.is_finite() { damping } else { 20.0f32 }, 0.0f32, 200.0f32)
+    let dt = std.f32.clamp(if dt_raw.is_finite() { dt_raw } else { 0.0f32 }, 0.0f32, 0.05f32)
+    if dt <= 0.0f32 { return (p0, v0) }
+    // Sub-step high-stiffness springs so semi-implicit Euler stays stable across lag spikes.
+    let sub_steps: u32 = if k > 400.0f32 { 8u32 } else if k > 120.0f32 { 4u32 } else { 2u32 }
+    let h = dt / sub_steps.to_f32()
+    let p = p0
+    let v = v0
+    for _i in 0..sub_steps {
+        let accel = (tgt - p) * k - v * c
+        v = v + accel * h
+        p = p + v * h
+    }
+    if !p.is_finite() || !v.is_finite() { (tgt, 0.0f32) } else { (p, v) }
+}
+
+/// 20-byte critically/custom-damped scalar spring.
+@derive(Copy)
+pub struct SpringF32 {
+    pub value: f32
+    pub velocity: f32
+    pub target: f32
+    pub stiffness: f32
+    pub damping: f32
+}
+
+pub fn SpringF32.new(initial: f32, stiffness: f32, damping: f32) -> SpringF32 {
+    SpringF32 { value: initial, velocity: 0.0f32, target: initial, stiffness, damping }
+}
+
+pub fn SpringF32.step(mut s: SpringF32, dt: f32) -> f32 {
+    let r = step_spring_scalar(s.value, s.velocity, s.target, s.stiffness, s.damping, dt)
+    s.value = r.0
+    s.velocity = r.1
+    s.value
+}
+
+/// 32-byte 2D damped spring.
+@derive(Copy)
+pub struct SpringVec2 {
+    pub value: math.Vec2
+    pub velocity: math.Vec2
+    pub target: math.Vec2
+    pub stiffness: f32
+    pub damping: f32
+}
+
+pub fn SpringVec2.new(initial: math.Vec2, stiffness: f32, damping: f32) -> SpringVec2 {
+    SpringVec2 { value: initial, velocity: math.Vec2.ZERO, target: initial, stiffness, damping }
+}
+
+pub fn SpringVec2.step(mut s: SpringVec2, dt: f32) -> math.Vec2 {
+    let rx = step_spring_scalar(s.value.x, s.velocity.x, s.target.x, s.stiffness, s.damping, dt)
+    let ry = step_spring_scalar(s.value.y, s.velocity.y, s.target.y, s.stiffness, s.damping, dt)
+    s.value = math.Vec2.new(rx.0, ry.0)
+    s.velocity = math.Vec2.new(rx.1, ry.1)
+    s.value
+}
+
+/// 44-byte 3D damped spring.
+@derive(Copy)
+pub struct SpringVec3 {
+    pub value: math.Vec3
+    pub velocity: math.Vec3
+    pub target: math.Vec3
+    pub stiffness: f32
+    pub damping: f32
+}
+
+pub fn SpringVec3.new(initial: math.Vec3, stiffness: f32, damping: f32) -> SpringVec3 {
+    SpringVec3 { value: initial, velocity: math.Vec3.ZERO, target: initial, stiffness, damping }
+}
+
+pub fn SpringVec3.step(mut s: SpringVec3, dt: f32) -> math.Vec3 {
+    let rx = step_spring_scalar(s.value.x, s.velocity.x, s.target.x, s.stiffness, s.damping, dt)
+    let ry = step_spring_scalar(s.value.y, s.velocity.y, s.target.y, s.stiffness, s.damping, dt)
+    let rz = step_spring_scalar(s.value.z, s.velocity.z, s.target.z, s.stiffness, s.damping, dt)
+    s.value = math.Vec3.new(rx.0, ry.0, rz.0)
+    s.velocity = math.Vec3.new(rx.1, ry.1, rz.1)
+    s.value
+}
+
+pub fn bezier_cubic_2d(p0: math.Vec2, p1: math.Vec2, p2: math.Vec2, p3: math.Vec2, t_raw: f32) -> math.Vec2 {
+    let t = std.f32.clamp(if t_raw.is_finite() { t_raw } else { 0.0f32 }, 0.0f32, 1.0f32)
+    let u = 1.0f32 - t
+    let w0 = u * u * u
+    let w1 = 3.0f32 * u * u * t
+    let w2 = 3.0f32 * u * t * t
+    let w3 = t * t * t
+    math.Vec2.new(
+        p0.x * w0 + p1.x * w1 + p2.x * w2 + p3.x * w3,
+        p0.y * w0 + p1.y * w1 + p2.y * w2 + p3.y * w3,
+    )
+}
+
+pub fn bezier_cubic_3d(p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, p3: math.Vec3, t_raw: f32) -> math.Vec3 {
+    let t = std.f32.clamp(if t_raw.is_finite() { t_raw } else { 0.0f32 }, 0.0f32, 1.0f32)
+    let u = 1.0f32 - t
+    let w0 = u * u * u
+    let w1 = 3.0f32 * u * u * t
+    let w2 = 3.0f32 * u * t * t
+    let w3 = t * t * t
+    math.Vec3.new(
+        p0.x * w0 + p1.x * w1 + p2.x * w2 + p3.x * w3,
+        p0.y * w0 + p1.y * w1 + p2.y * w2 + p3.y * w3,
+        p0.z * w0 + p1.z * w1 + p2.z * w2 + p3.z * w3,
+    )
+}
+
+priv fn catmull_scalar(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t
+    let t3 = t2 * t
+    0.5f32 * (
+        (2.0f32 * p1)
+        + (-p0 + p2) * t
+        + (2.0f32 * p0 - 5.0f32 * p1 + 4.0f32 * p2 - p3) * t2
+        + (-p0 + 3.0f32 * p1 - 3.0f32 * p2 + p3) * t3
+    )
+}
+
+pub fn catmull_rom_2d(p0: math.Vec2, p1: math.Vec2, p2: math.Vec2, p3: math.Vec2, t_raw: f32) -> math.Vec2 {
+    let t = std.f32.clamp(if t_raw.is_finite() { t_raw } else { 0.0f32 }, 0.0f32, 1.0f32)
+    math.Vec2.new(
+        catmull_scalar(p0.x, p1.x, p2.x, p3.x, t),
+        catmull_scalar(p0.y, p1.y, p2.y, p3.y, t),
+    )
+}
+
+pub fn catmull_rom_3d(p0: math.Vec3, p1: math.Vec3, p2: math.Vec3, p3: math.Vec3, t_raw: f32) -> math.Vec3 {
+    let t = std.f32.clamp(if t_raw.is_finite() { t_raw } else { 0.0f32 }, 0.0f32, 1.0f32)
+    math.Vec3.new(
+        catmull_scalar(p0.x, p1.x, p2.x, p3.x, t),
+        catmull_scalar(p0.y, p1.y, p2.y, p3.y, t),
+        catmull_scalar(p0.z, p1.z, p2.z, p3.z, t),
+    )
+}
+
+priv fn spline_idx(idx: i64, n: u64, wrap: SplineWrap) -> u64 {
+    let ni = n.to_i64()
+    match wrap {
+        .Closed => {
+            let m = idx % ni
+            if m < 0i64 { (m + ni).to_u64() } else { m.to_u64() }
+        }
+        .Open => {
+            if idx <= 0i64 { 0u64 } else if idx >= ni { n - 1u64 } else { idx.to_u64() }
+        }
+    }
+}
+
+/// Samples an open or closed Catmull-Rom 3D spline over normalized `t` in `[0, 1]`.
+pub fn spline_sample_3d(points: [math.Vec3], t_raw: f32, wrap: SplineWrap) -> math.Vec3 {
+    let n = points.len()
+    if n == 0u64 { return math.Vec3.ZERO }
+    if n == 1u64 { return points[0u64] }
+    let t = std.f32.clamp(if t_raw.is_finite() { t_raw } else { 0.0f32 }, 0.0f32, 1.0f32)
+    let spans: u64 = match wrap { .Closed => n, .Open => n - 1u64 }
+    let scaled = t * spans.to_f32()
+    let seg = std.f32.floor(scaled).to_u64()
+    if seg >= spans {
+        seg = spans - 1u64
+        scaled = spans.to_f32()
+    }
+    let local_t = std.f32.clamp(scaled - seg.to_f32(), 0.0f32, 1.0f32)
+    let s = seg.to_i64()
+    let p0 = points[spline_idx(s - 1i64, n, wrap)]
+    let p1 = points[spline_idx(s, n, wrap)]
+    let p2 = points[spline_idx(s + 1i64, n, wrap)]
+    let p3 = points[spline_idx(s + 2i64, n, wrap)]
+    catmull_rom_3d(p0, p1, p2, p3, local_t)
+}
+
+/// Approximates total arc length of a Catmull-Rom 3D spline by piecewise chord integration.
+pub fn spline_length_3d(points: [math.Vec3], segments_per_span: u32, wrap: SplineWrap) -> f32 {
+    let n = points.len()
+    if n < 2u64 { return 0.0f32 }
+    let spans: u64 = match wrap { .Closed => n, .Open => n - 1u64 }
+    let steps_per = if segments_per_span == 0u32 { 1u64 } else { segments_per_span.to_u64() }
+    let total_steps = spans * steps_per
+    let prev = spline_sample_3d(points, 0.0f32, wrap)
+    let acc = 0.0f32
+    let inv = 1.0f32 / total_steps.to_f32()
+    for i in 1..(total_steps + 1u64) {
+        let cur = spline_sample_3d(points, i.to_f32() * inv, wrap)
+        acc = acc + cur.sub(prev).length()
+        prev = cur
+    }
+    acc
+}
+
+/// Standalone entry point proved via `blood profile jonlib.tween_spring_hot_bench --prove`.
+priv fn tween_spring_hot_bench() -> u64 {
+    let s = SpringVec3.new(math.Vec3.ZERO, 180.0f32, 24.0f32)
+    s.target = math.Vec3.new(3.0f32, -2.0f32, 5.0f32)
+    let acc = 0.0f32
+    for i in 0..256u64 {
+        let k = ease(.CubicInOut, i.to_f32() * 0.00390625f32)
+        s.target.x = k * 4.0f32
+        let p = s.step(0.016f32)
+        acc = acc + p.x
+    }
+    if acc.is_finite() { 1u64 } else { 0u64 }
+}
