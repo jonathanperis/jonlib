@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M30B**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 updated at **M32B**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -43,23 +43,22 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 | `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps | **2.832 ms** | **9.45× speedup** vs. `O(N²)` `26.769 ms` (`28.3 µs` / step; **`contacts=3529/3529` bit-for-bit parity** via `sort_contacts_within_body_a`; `13/0` proved) |
 | `step_sprite_animators` | 4,096 animators × 200 ticks | **6.465 ms** | `32.3 µs` / 4,096 (`7.9 ns` / animator, **`1.65×` faster** than M25 via intra-frame fast path; `5/0` proved) |
 | `CharacterState3D.step` | 2,000 BVH-queried capsule steps | **3.063 ms** | `1.53 µs` / step (zero alloc direct `[u32; 64]` BVH traversal, `sink=77,244`) |
-| `TransformGraph3D.update_world_transforms` | 4,096-node 4-ary tree × 200 root-dirty passes (M27) | **28.738 ms** | **`35.1 ns` / node** (`819,200` world matrices; `25/0` proved) |
-| `FlowField2D.build_from_goals` | 64×64 double-wall maze × 200 rebuilds (M27) | **11.888 ms** | **`59.4 µs` / rebuild** (`797,600` reachable cells, `2.7×` faster than single A*; `117/0` proved) |
-| `step_flock_2d` | 512 boids × 100 steps (`SpatialGrid2D` + `FlowField2D`, M27) | **12.816 ms** | `128.2 µs` / tick (`467,370` interactions, zero alloc; `20/0` proved) |
-| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps (M27) | **7.920 ms** | `39.6 µs` / step (`25,600` active steps, `physics2d_solve_joints` `17/0` proved) |
-| `TerrainField.raycast` | 64×64 rolling heightfield (`8,192` tris) × 2,000 DDA rays (M30B warmed + sink) | **0.358 ms** | **`179 ns` / ray** (`2000/2000` hits, `sink=44874`) |
-| `solve_fabrik_3d` | 4-bone 3D chain × 10,000 solves (M30B warmed + coord sink) | **2.398 ms** | **`240 ns` / solve** (`10000/10000` reached, `sink=12206`; `67/0` proved) |
-| `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (M30B warmed + moving cam + buf sink) | **3.547 ms** | **`3.55 µs` / rebuild** (`256,000` verts, `sink=259618`; `50/0` proved) |
+| `TransformGraph3D.update_world_transforms` | 4,096-node 4-ary tree × 200 root-dirty passes | **37.835 ms** | **`46.2 ns` / node** (`819,200` world matrices; `27/0` proved) |
+| `FlowField2D.build_from_goals` | 64×64 double-wall maze × 200 rebuilds | **11.852 ms** | **`59.3 µs` / rebuild** (`797,600` reachable cells, `2.7×` faster than single A*; `122/0` proved) |
+| `step_flock_2d` | 512 boids × 100 steps (`SpatialGrid2D` + `FlowField2D`) | **17.171 ms** | `171.7 µs` / tick (`467,504` interactions, zero alloc; `22/0` proved) |
+| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps | **7.691 ms** | `38.5 µs` / step (`25,600` active steps, `physics2d_solve_joints` `17/0` proved) |
+| `TerrainField.raycast` | 64×64 rolling heightfield (`8,192` tris) × 2,000 DDA rays (angled warmup + sink) | **0.355 ms** | **`178 ns` / ray** (`2000/2000` hits, `sink=44874`) |
+| `solve_fabrik_3d` | 4-bone 3D chain × 10,000 warm-start tracking solves (coord sink) | **2.396 ms** | **`240 ns` / solve** (`10000/10000` reached, `sink=12206`; `67/0` proved) |
+| `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (moving cam + strided idx/UV/alpha sink) | **3.563 ms** | **`3.56 µs` / rebuild** (`256,000` verts, `sink=7666`; `50/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **196,249 B** *(M30B: `+712 B` for `rt_pass_seq`, clear `draw_seq` reset & idempotent `retire_rt_slot`)* | **0** | Strict backend: WebGPU `242`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **174,351 B** *(M30B: `+712 B`; `-75.7%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `572`, WebGL2 `518`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **198,581 B** *(M32B: `+2,332 B` for dense `draw_seq`/`rt_pass_seq` compaction, nested RT re-stamping, and `retire_rt_slot` safety)* | **0** | Strict backend: WebGPU `235`, WebGL2 `256`, Canvas2D `213`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **176,682 B** *(M32B: `+2,331 B`; `-75.4%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend: WebGPU `543`, WebGL2 `521`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
-- **M24B Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):** `1.142 ms/frame` (`2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
-- **Unified M15 GPU-Pass Web Host (`pkg/jonlib_web/web/bridge.mjs`):** Dropped `-498` lines of duplicated `createNebulaWebGpuBackend` / `createNebulaWebGl2Backend` / `WGSL_NEB_3D` code; `nebula_drift_web` now runs on `GpuPassCanvas` + `export_m15_ext` with zero CPU `Framebuffer` radar PIP and working `Point`/`Repeat` Perlin canyon sampling on both WebGPU and WebGL2.
+- *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 

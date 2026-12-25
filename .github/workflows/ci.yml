@@ -43,6 +43,7 @@ jobs:
 
       - name: Fetch deps, check, lint, and run tests
         run: |
+          set -euo pipefail
           blood pkg fetch
           blood check
           blood lint pkg/ examples/
@@ -116,6 +117,7 @@ jobs:
 
       - name: Build and verify Wasm32 release ThinLTO
         run: |
+          set -euo pipefail
           node --check pkg/jonlib_web/web/bridge.mjs
           node --check pkg/jonlib_web/web/audio_worklet.js
           node --check pkg/jonlib_web/web/verify.mjs
@@ -158,6 +160,7 @@ jobs:
 
       - name: Fetch deps, check, lint, test, and build examples
         run: |
+          set -euo pipefail
           blood pkg fetch
           blood check
           blood lint pkg/ examples/
@@ -210,6 +213,7 @@ jobs:
 
       - name: Verify iOS Objective-C/Metal shim and ios-arm64 staticlib
         run: |
+          set -euo pipefail
           xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -std=c23 -fobjc-arc -Wall -Wextra -Werror -c pkg/jonlib_ios/ios/jonlib_ios.m -o /tmp/jonlib_ios_dev.o
           xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -std=c23 -fobjc-arc -Wall -Wextra -Werror -c pkg/jonlib_ios/ios/jonlib_ios.m -o /tmp/jonlib_ios_sim.o
           blood test --asan pkg/jonlib_ios/

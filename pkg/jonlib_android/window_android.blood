@@ -16,6 +16,7 @@ pub struct AndroidContext {
     pub postfx_cache: [jonlib.ShaderId; 7]
     pub shadow_cfg: jonlib.ShadowConfig
     pub shadow_active: bool = false
+    pub shadow_failed: bool = false
     pub skybox: jonlib.Skybox3D
     pub has_ibl: bool = false
     pub v2_scratch: Vec<AndroidVertex2D>
@@ -56,6 +57,7 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         postfx_cache: [jonlib.ShaderId.NONE; 7],
         shadow_cfg: jonlib.ShadowConfig.default(),
         shadow_active: false,
+        shadow_failed: false,
         skybox: jonlib.Skybox3D.default(),
         has_ibl: false,
         v2_scratch,
@@ -162,6 +164,12 @@ priv fn pack_linux_env(shadow: view jonlib.ShadowConfig, sky: jonlib.Skybox3D, h
 }
 
 pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: jonlib.ShadowConfig) needs { AndroidSys } {
+    if ctx.frame_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        return
+    }
     ctx.flush()
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
     ctx.shadow_cfg = jonlib.ShadowConfig {
@@ -172,16 +180,25 @@ pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: jonl
         enabled: true,
     }
     ctx.shadow_active = true
+    ctx.shadow_failed = false
     if ctx.vk_active {
         let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
         if AndroidSys.shadow_begin(ctx.handle, sz, env) == 0 {
             ctx.shadow_active = false
+            ctx.shadow_failed = true
             ctx.shadow_cfg.enabled = false
+            AndroidSys.shadow_clear(ctx.handle)
         }
     }
 }
 
 pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    if ctx.shadow_failed {
+        ctx.batch3d.clear()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        return
+    }
     ctx.flush_3d()
     ctx.shadow_active = false
     if ctx.vk_active {
@@ -192,6 +209,7 @@ pub fn AndroidContext.end_shadow_pass_3d(mut ctx: AndroidContext) needs { Androi
 pub fn AndroidContext.clear_shadow_map_3d(mut ctx: AndroidContext) needs { AndroidSys } {
     ctx.flush_3d()
     ctx.shadow_active = false
+    ctx.shadow_failed = false
     ctx.shadow_cfg.enabled = false
     if ctx.vk_active {
         AndroidSys.shadow_clear(ctx.handle)
@@ -209,6 +227,7 @@ pub fn AndroidContext.set_ibl_3d(mut ctx: AndroidContext, sky: jonlib.Skybox3D) 
 }
 
 pub fn AndroidContext.draw_skybox_3d(mut ctx: AndroidContext, sky: jonlib.Skybox3D) needs { AndroidSys } {
+    if ctx.frame_failed || ctx.shadow_failed { return }
     ctx.flush_3d()
     if !ctx.vk_active || ctx.handle == 0u64 { return }
     let .Some(cam) = ctx.batch3d.camera else { return }
@@ -232,7 +251,7 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
     instances: [jonlib.Instance3D],
     texture: jonlib.TextureId,
 ) needs { AndroidSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -331,14 +350,14 @@ pub fn AndroidContext.clear(mut ctx: AndroidContext, c: jonlib.Rgba) needs { And
     ctx.clear_color = c
     if ctx.handle == 0u64 { return }
     if ctx.vk_active {
-        let _ = AndroidSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a)
+        ctx.frame_failed = AndroidSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) == 0
     } else {
         ctx.frame_failed = AndroidSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0
     }
 }
 
 pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
-    if ctx.handle == 0u64 || ctx.frame_failed || ctx.batch3d.is_empty() { return }
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || ctx.batch3d.is_empty() { return }
     let cam = match ctx.batch3d.camera {
         .Some(c) => c,
         .None => if ctx.shadow_active { jonlib.Camera3D { position: math.Vec3.ZERO } } else { return },
@@ -707,7 +726,7 @@ pub fn AndroidContext.draw_shader_impl(
     time: f32,
     seed: f32,
 ) needs { AndroidSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let sz = ctx.active_size()
@@ -730,7 +749,7 @@ pub fn AndroidContext.draw_shader_texture_impl(
     time: f32,
     seed: f32,
 ) needs { AndroidSys } {
-    if !ctx.vk_active || ctx.handle == 0u64 || !ctx.shaders.is_valid(id) { return }
+    if !ctx.vk_active || ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
     let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
     ctx.flush()
     let sz = ctx.active_size()
@@ -1062,7 +1081,11 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
     }
     fn present() {
         Shared.with_mutex(state) { mut ctx =>
-            if ctx.frame_failed { return }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             ctx.flush()
             let _ = AndroidSys.end_frame(ctx.handle)
         }
@@ -1316,7 +1339,11 @@ pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, 
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
-            if ctx.frame_failed { return }
+            if ctx.frame_failed {
+                ctx.batch.clear()
+                ctx.batch3d.clear()
+                return
+            }
             ctx.flush()
             let _ = AndroidSys.end_frame(ctx.handle)
         }

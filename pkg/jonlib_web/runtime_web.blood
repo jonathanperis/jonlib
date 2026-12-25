@@ -456,9 +456,42 @@ pub fn WebGpuRecorder.active_rt_id(r: WebGpuRecorder) -> u32 {
 priv fn WebGpuRecorder.stamp_rt_pass(mut r: WebGpuRecorder, rt: jonlib.RenderTextureId) {
     let rt_slot = r.map_rt_slot(rt)
     if rt_slot == 0u32 { return }
-    if r.rt_pass_seq < 0x7FFFFFFFu32 {
-        r.rt_pass_seq = r.rt_pass_seq + 1u32
+    // Renormalize surviving pad0 values before hitting 0x7FFFFFFF so ordering never ties (N02).
+    if r.rt_pass_seq >= 0x7FFFFFFEu32 {
+        let vals: Vec<u32> = []
+        for i in 0..r.rt_descs.len() {
+            let p = r.rt_descs[i].pad0
+            if p > 0u32 {
+                let seen = for v in vals { if v == p { break true } } else { false }
+                if !seen { vals.push(p) }
+            }
+        }
+        for i in 0..vals.len() {
+            let j = i + 1u64
+            while j < vals.len() {
+                if vals[j] < vals[i] {
+                    let tmp = vals[i]
+                    vals[i] = vals[j]
+                    vals[j] = tmp
+                }
+                j = j + 1u64
+            }
+        }
+        for d in mut r.rt_descs {
+            if d.pad0 > 0u32 {
+                let mapped: u32 = 0u32
+                for k in 0..vals.len() {
+                    if vals[k] == d.pad0 {
+                        mapped = k.to_u32() + 1u32
+                        break
+                    }
+                }
+                d.pad0 = mapped
+            }
+        }
+        r.rt_pass_seq = vals.len().to_u32()
     }
+    r.rt_pass_seq = r.rt_pass_seq + 1u32
     for i in 0..r.rt_descs.len() {
         if r.rt_descs[i].rt_slot == rt_slot {
             r.rt_descs[i].pad0 = r.rt_pass_seq
@@ -468,10 +501,12 @@ priv fn WebGpuRecorder.stamp_rt_pass(mut r: WebGpuRecorder, rt: jonlib.RenderTex
 }
 
 priv fn WebGpuRecorder.sync_draw_seq_after_clear(mut r: WebGpuRecorder) {
-    r.rt_pass_seq = 0u32
-    for d in mut r.rt_descs {
-        d.pad0 = 0u32
+    // Preserve surviving RT execution order across main-canvas and per-RT clears (N01/Q01).
+    let max_rt_seq: u32 = 0u32
+    for i in 0..r.rt_descs.len() {
+        if r.rt_descs[i].pad0 > max_rt_seq { max_rt_seq = r.rt_descs[i].pad0 }
     }
+    r.rt_pass_seq = max_rt_seq
     if r.d2_ex.len() == 0u64 && r.postfx_cmds.len() == 0u64 {
         r.draw_seq = 0u32
         return
@@ -485,7 +520,56 @@ priv fn WebGpuRecorder.sync_draw_seq_after_clear(mut r: WebGpuRecorder) {
         let s = r.postfx_cmds[i].flags >> 16u32
         if s > max_seq { max_seq = s }
     }
-    r.draw_seq = if max_seq < 0xFFFFu32 { max_seq + 1u32 } else { 0xFFFFu32 }
+    // Compact surviving upper-16-bit sequences densely before approaching 0xFFFF saturation (N03).
+    if max_seq >= 0xFF00u32 {
+        let seqs: Vec<u32> = []
+        for i in 0..r.d2_ex.len() {
+            let s = r.d2_ex[i].flags >> 16u32
+            let seen = for v in seqs { if v == s { break true } } else { false }
+            if !seen { seqs.push(s) }
+        }
+        for i in 0..r.postfx_cmds.len() {
+            let s = r.postfx_cmds[i].flags >> 16u32
+            let seen = for v in seqs { if v == s { break true } } else { false }
+            if !seen { seqs.push(s) }
+        }
+        for i in 0..seqs.len() {
+            let j = i + 1u64
+            while j < seqs.len() {
+                if seqs[j] < seqs[i] {
+                    let tmp = seqs[i]
+                    seqs[i] = seqs[j]
+                    seqs[j] = tmp
+                }
+                j = j + 1u64
+            }
+        }
+        for d in mut r.d2_ex {
+            let s = d.flags >> 16u32
+            let mapped: u32 = 0u32
+            for k in 0..seqs.len() {
+                if seqs[k] == s {
+                    mapped = k.to_u32()
+                    break
+                }
+            }
+            d.flags = (d.flags & 0xFFFFu32) | (mapped << 16u32)
+        }
+        for p in mut r.postfx_cmds {
+            let s = p.flags >> 16u32
+            let mapped: u32 = 0u32
+            for k in 0..seqs.len() {
+                if seqs[k] == s {
+                    mapped = k.to_u32()
+                    break
+                }
+            }
+            p.flags = (p.flags & 0xFFFFu32) | (mapped << 16u32)
+        }
+        r.draw_seq = seqs.len().to_u32()
+        return
+    }
+    r.draw_seq = max_seq + 1u32
 }
 
 priv fn WebGpuRecorder.mark_3d_drawn(mut r: WebGpuRecorder, target_rt: u32) {
@@ -890,6 +974,10 @@ pub fn WebGpuRecorder.reset_frame(mut r: WebGpuRecorder) {
 
 pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     if rt_slot == 0u32 { return }
+    // Never retire an RT slot that is actively bound on target_stack (N09).
+    for i in 0..r.target_stack.len() {
+        if r.map_rt_slot(r.target_stack[i]) == rt_slot { return }
+    }
     let retired_tex_slot: u32 = 0u32
     let found = false
     let keep_rt: Vec<WebRtDesc> = []
@@ -902,6 +990,12 @@ pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
         }
     }
     r.rt_descs = keep_rt
+    for e in mut r.rt_id_to_slot {
+        if e.1 == rt_slot {
+            e.0 = 0u32
+            e.1 = 0u32
+        }
+    }
     let keep_d2: Vec<WebDraw2DExItem> = []
     for i in 0..r.d2_ex.len() {
         if ((r.d2_ex[i].flags >> 8u32) & 255u32) != rt_slot { keep_d2.push(r.d2_ex[i]) }
@@ -920,11 +1014,17 @@ pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     r.clear_3d_drawn(rt_slot)
     r.compact_v2_after_clear()
     r.compact_v3_after_clear()
+    r.sync_draw_seq_after_clear()
     r.prune_unused_textures()
     if retired_tex_slot != 0u32 {
         // Defer recycling if current-frame draws still sample this RT placeholder until reset_frame().
         if r.is_tex_slot_referenced(retired_tex_slot) {
-            r.pending_free_tex_slots.push(retired_tex_slot)
+            let already_pending = for t in r.pending_free_tex_slots {
+                if t == retired_tex_slot { break true }
+            } else { false }
+            if !already_pending {
+                r.pending_free_tex_slots.push(retired_tex_slot)
+            }
         } else {
             r.recycle_tex_slot(retired_tex_slot)
         }
@@ -1444,6 +1544,7 @@ priv fn WebGpuRecorder.clear_gpu(mut r: WebGpuRecorder, c: jonlib.Rgba) {
             if r.sky_target_rt == rt_slot { r.has_skybox = false }
             r.compact_v2_after_clear()
             r.compact_v3_after_clear()
+            r.sync_draw_seq_after_clear()
             r.prune_unused_textures()
         }
         return
@@ -1938,6 +2039,9 @@ pub layer jonlib_web.GpuPassCanvas(width: u32, height: u32): jonlib.Draw, jonlib
             r.flush_3d_gpu()
             r.flush_2d_gpu()
             let _ = r.target_stack.try_pop()
+            if r.target_stack.len() > 0u64 {
+                r.stamp_rt_pass(r.target_stack[r.target_stack.len() - 1u64])
+            }
         }
     }
     fn load_shader_wgsl(_id: str, _source: str) -> jonlib.ShaderId fails { jonlib.ShaderError } {
@@ -2141,6 +2245,7 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
                         if r.sky_target_rt == rt_slot { r.has_skybox = false }
                         r.compact_v2_after_clear()
                         r.compact_v3_after_clear()
+                        r.sync_draw_seq_after_clear()
                         r.prune_unused_textures()
                     }
                     return
@@ -2561,7 +2666,12 @@ pub layer jonlib_web.GpuCanvas(width: u32, height: u32): jonlib.Draw, jonlib.Dra
             r.flush_3d()
             r.flush_2d()
             let .Some(rt) = r.target_stack.try_pop() else { return }
-            if r.gpu_rt_mode { return }
+            if r.gpu_rt_mode {
+                if r.target_stack.len() > 0u64 {
+                    r.stamp_rt_pass(r.target_stack[r.target_stack.len() - 1u64])
+                }
+                return
+            }
             if !r.render_targets.is_valid(rt) { return }
             let img_opt: Option<image.Image> = match r.render_targets.slots[rt.id.to_u64()].fb {
                 .Some(rfb) => .Some(rfb.to_image()),

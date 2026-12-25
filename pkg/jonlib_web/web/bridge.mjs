@@ -646,6 +646,12 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       try { old.port.postMessage({ type: "stop" }); } catch {}
       try { old.disconnect(); } catch {}
     }
+    if (isDispose) {
+      activeCtxRef = null;
+      loadedCtx = null;
+      loadingCtx = null;
+      loadPromise = null;
+    }
   }
   function triggerFallback(rateHint) {
     if (fellBack || disposed) return;
@@ -680,7 +686,12 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
       left[i] = interleaved[i * 2];
       right[i] = interleaved[i * 2 + 1];
     }
-    node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
+    try {
+      node.port.postMessage({ type: "push", left, right }, [left.buffer, right.buffer]);
+    } catch {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 4) { const r = activeRate; stop(false); triggerFallback(r); }
+    }
   }
 
   function ensureModule(ctx) {
@@ -765,9 +776,16 @@ function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn) {
               pushChunk(activeRate);
             }
           };
-          node.connect(ctx.destination);
-          pushChunk(activeRate);
-          pushChunk(activeRate);
+          try {
+            node.connect(ctx.destination);
+            pushChunk(activeRate);
+            pushChunk(activeRate);
+          } catch {
+            const r = activeRate;
+            stop(false);
+            triggerFallback(r);
+            return false;
+          }
           return true;
         } finally {
           if (startPromise === run) startPromise = null;

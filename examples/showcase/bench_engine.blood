@@ -438,12 +438,17 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         }
     }
     let terrain = jonlib.TerrainField.new(64u32, 64u32, 1.0f32, math.Vec3.new(-31.5f32, 0.0f32, -31.5f32), tf_hs)
+    let tf_warm: f64 = 0.0
     for wi in 0..32u64 {
         let ang = wi.to_f32() * 0.1f32
-        let _ = terrain.raycast(math.Ray.new(math.Vec3.new(std.f32.cos(ang) * 10.0f32, 16.0f32, std.f32.sin(ang) * 10.0f32), math.Vec3.NEG_Y), 80.0f32)
+        let ox = std.f32.cos(ang) * 16.0f32
+        let oz = std.f32.sin(ang) * 16.0f32
+        let dir = math.Vec3.new(-ox, -15.0f32, -oz).normalize_or_zero()
+        let wh = terrain.raycast(math.Ray.new(math.Vec3.new(ox, 16.0f32, oz), dir), 80.0f32)
+        if wh.hit { tf_warm = tf_warm + wh.t.to_f64() }
     }
     let tf_hits: u64 = 0u64
-    let tf_sink: f64 = 0.0
+    let tf_sink: f64 = tf_warm * 1e-9
     let t_tf0 = std.perf.now_ns()
     for ri in 0..2000u64 {
         let ang = ri.to_f32() * 0.017f32
@@ -503,7 +508,21 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         rt_vsum = rt_vsum + nv.to_u64()
         if nv > 0u32 && ni > 0u32 {
             let nvu = nv.to_u64()
-            rt_sink = rt_sink + rt_vs[0u64].pos.x.to_f64() + rt_vs[nvu - 1u64].pos.y.to_f64() + rt_vs[nvu / 2u64].normal.z.to_f64() + rt_is[ni.to_u64() - 1u64].to_f64()
+            let niu = ni.to_u64()
+            let idx_fold: u64 = 0u64
+            let k = 0u64
+            while k < niu {
+                idx_fold = idx_fold ^ rt_is[k].to_u64()
+                k = k + 7u64
+            }
+            let mid_v = rt_vs[nvu / 2u64]
+            rt_sink = rt_sink
+                + rt_vs[0u64].pos.x.to_f64()
+                + rt_vs[nvu - 1u64].pos.y.to_f64()
+                + mid_v.normal.z.to_f64()
+                + mid_v.uv.x.to_f64()
+                + mid_v.color.a.to_f64() * 1e-3
+                + (idx_fold + rt_is[niu - 1u64].to_u64()).to_f64() * 1e-3
         }
     }
     let t_rt1 = std.perf.now_ns()

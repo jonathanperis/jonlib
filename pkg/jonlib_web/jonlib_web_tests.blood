@@ -460,9 +460,20 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
     assert rec.free_rt_slots.len() == 1u64
     rec.retire_rt_slot(p_slot)
     assert rec.free_rt_slots.len() == 1u64
+    // Retired handle mapping must be cleared so subsequent allocation reuses p_slot cleanly (N09).
+    assert rec.map_rt_slot(producer) == 0u32
+    let reused = rec.load_rt_gpu(32u32, 32u32, 1u32)
+    assert rec.map_rt_slot(reused) == p_slot && rec.free_rt_slots.len() == 0u64
+    // Active target_stack slot must refuse retire.
+    rec.target_stack.push(reused)
+    rec.retire_rt_slot(p_slot)
+    assert rec.free_rt_slots.len() == 0u64
+    let _ = rec.target_stack.try_pop()
+    rec.retire_rt_slot(p_slot)
+    assert rec.free_rt_slots.len() == 1u64
 
-    // Consumer created before producer; execute producer pass first, then consumer (W02).
-    // Main-canvas clear resets draw_seq & rt_pass_seq when empty (W03).
+    // Consumer created before producer; execute producer pass first, then sample it in consumer (W02/Q04).
+    // Main-canvas clear MUST preserve surviving RT passOrder (N01/Q01); reset_frame zeroes it.
     provide { GpuPassCanvas(160u32, 120u32) } {
         let rt_c = jonlib.load_render_texture(32u32, 32u32)
         let rt_p = jonlib.load_render_texture(32u32, 32u32)
@@ -471,6 +482,7 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
         jonlib.end_texture_mode()
         jonlib.begin_texture_mode(rt_c)
         jonlib.clear_background(jonlib.BLUE)
+        jonlib.draw_texture(jonlib.render_texture_color(rt_p), 0, 0, jonlib.WHITE)
         jonlib.end_texture_mode()
         let v3: Vec<WebVertex3D> = Vec.filled(64u64, WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })
         let i3: Vec<u32> = Vec.filled(64u64, 0u32)
@@ -501,12 +513,25 @@ test "M30B WebGpuRecorder RT passOrder, clear draw_seq reset, and idempotent ret
         assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
         assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
         assert ehdr.rt_count == 2u32 && rtd[1u64].pad0 == 1u32 && rtd[0u64].pad0 == 2u32
-        // Repeated main-canvas clear resets rt_pass_seq & draw_seq.
+        // Main-canvas clear preserves surviving offscreen RT passOrder (rt_p=1, rt_c=2) and keeps draw_seq monotonic.
         jonlib.clear_background(jonlib.BLACK)
         jonlib.draw_rectangle(0, 0, 10, 10, jonlib.WHITE)
         assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
         assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
-        assert rtd[0u64].pad0 == 0u32 && rtd[1u64].pad0 == 0u32
-        assert (d2x[0u64].flags >> 16u32) == 0u32
+        assert rtd[1u64].pad0 == 1u32 && rtd[0u64].pad0 == 2u32
+        assert (d2x[1u64].flags >> 16u32) > (d2x[0u64].flags >> 16u32)
+        // Nested RT pass re-stamps parent consumer on inner end_texture_mode (N02).
+        FrameControl.reset_frame()
+        jonlib.begin_texture_mode(rt_c)
+        jonlib.begin_texture_mode(rt_p)
+        jonlib.clear_background(jonlib.RED)
+        jonlib.end_texture_mode()
+        jonlib.draw_texture(jonlib.render_texture_color(rt_p), 0, 0, jonlib.WHITE)
+        jonlib.end_texture_mode()
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert rtd[1u64].pad0 < rtd[0u64].pad0
+        assert jonlib.unload_render_texture(rt_c)
+        assert jonlib.unload_render_texture(rt_p)
     }
 }

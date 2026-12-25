@@ -1627,8 +1627,10 @@ static BOOL encode_empty_clear(JonlibIosCtx *ctx) {
     if (target == nil || depth == nil) {
         return NO;
     }
+    BOOL createdBuf = NO;
     if (ctx->currentCmdBuf == nil) {
         ctx->currentCmdBuf = [ctx->queue commandBuffer];
+        createdBuf = (ctx->currentCmdBuf != nil);
     }
     if (ctx->currentCmdBuf == nil) {
         return NO;
@@ -1644,6 +1646,9 @@ static BOOL encode_empty_clear(JonlibIosCtx *ctx) {
     rp.depthAttachment.clearDepth = 1.0;
     id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
     if (enc == nil) {
+        if (createdBuf) {
+            ctx->currentCmdBuf = nil;
+        }
         return NO;
     }
     [enc endEncoding];
@@ -2491,8 +2496,10 @@ int32_t jonlib_ios_rt_end(uint64_t handle) {
                                             ? ctx->texSlots[rt->tex_slot].tex
                                             : nil;
             if (resolveTex != nil) {
+                BOOL createdResolveBuf = NO;
                 if (ctx->currentCmdBuf == nil) {
                     ctx->currentCmdBuf = [ctx->queue commandBuffer];
+                    createdResolveBuf = (ctx->currentCmdBuf != nil);
                 }
                 if (ctx->currentCmdBuf == nil) {
                     okResolve = NO;
@@ -2504,6 +2511,9 @@ int32_t jonlib_ios_rt_end(uint64_t handle) {
                     rp.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
                     id<MTLRenderCommandEncoder> enc = [ctx->currentCmdBuf renderCommandEncoderWithDescriptor:rp];
                     if (enc == nil) {
+                        if (createdResolveBuf) {
+                            ctx->currentCmdBuf = nil;
+                        }
                         okResolve = NO;
                     } else {
                         [enc endEncoding];
@@ -3786,7 +3796,7 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
         if (ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
-            if (!ctx->offscreen && ctx->currentDrawable != nil) {
+            if (clearOk && !ctx->offscreen && ctx->currentDrawable != nil) {
                 [cb presentDrawable:ctx->currentDrawable];
             }
             if (ctx->offscreen) {

@@ -194,6 +194,7 @@ if (nebulaPath) {
   const rt0 = new Uint32Array(ne.memory.buffer, nrtd.p, 8);
   assert.equal(rt0[0], 1, `expected pip_rt rtSlot == 1, got ${rt0[0]}`);
   assert.ok(rt0[1] !== 0 && rt0[2] === 48 && rt0[3] === 36, `unexpected pip_rt desc: ${Array.from(rt0).join(",")}`);
+  assert.ok(rt0[6] >= 1, `expected pip_rt passOrder (pad0) >= 1, got ${rt0[6]}`);
   const nd2xu = new Uint32Array(ne.memory.buffer, nd2x.p, d2xCount * 8);
   let hasRtDraw = false, hasPipOverlay = false;
   for (let i = 0; i < d2xCount; i++) {
