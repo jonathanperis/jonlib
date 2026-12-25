@@ -25,7 +25,7 @@ fi
 cd "${ROOT_DIR}"
 
 BLOOD_CC="${CC_BIN}" BLOOD_WASM_LD="${LD_BIN}" \
-  blood build fletch_web.root \
+  blood build fletch_web_demo.root \
     --target wasm32-unknown-unknown --emit cdylib --release --opt z \
     -o "${OUT_DIR}/fletch_web.wasm"
 

@@ -70,9 +70,9 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **197,778 B** *(M51: `+0 B` vs M43, re-verified)* | **0** | Strict backend (M51): WebGPU `259`, WebGL2 `256`, Canvas2D `205`, M15 WebGPU `484`, M15 WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M51: `+0 B` vs M39, `-75.3%` from M18 `718,244 B`, re-verified; `stable30=ok`)* | **0** | Strict backend (M51): WebGPU `527`, WebGL2 `504`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **398,222 B** *(M51: `+51 B` vs M50 from `WS2-09` decal tangent fallback, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M51): WebGPU `583` (`toggleDiff=112912 reset=ok`), WebGL2 `608` (`toggleDiff=112687 reset=ok`) |
+| `fletch_web-optz.wasm` | **198,590 B** *(M53: `+812 B` vs M51 from `fletch_web_demo` split, `0` imports)* | **0** | Strict backend (M53): WebGPU `250`, WebGL2 `258`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `486` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M53: `+0 B` vs M51, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M53): WebGPU `510`, WebGL2 `509`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **398,222 B** *(M53: `+0 B` vs M51, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M53): WebGPU `621` (`toggleDiff=112130 reset=ok`), WebGL2 `596` (`toggleDiff=107825 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 

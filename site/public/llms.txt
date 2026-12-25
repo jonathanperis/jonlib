@@ -6,13 +6,13 @@ Canonical site: https://jonathanperis.dev/fletch/
 Repository: https://github.com/jonathanperis/fletch
 Releases: https://github.com/jonathanperis/fletch/releases
 Author: Jonathan Peris (https://jonathanperis.dev/)
-Current release: v0.1.0-alpha.1 (Blood 0.0.22)
+Current release: v0.1.0-alpha.2 (Blood 0.0.22)
 Full docs (single file): https://jonathanperis.dev/fletch/llms-full.txt
-Install: `blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch && blood pkg add math && blood pkg add image`
+Install: `blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch && blood pkg add math && blood pkg add image`
 
 ## Documentation
 
-- [Getting Started](https://jonathanperis.dev/fletch/docs/): Install Blood 0.0.22, add Fletch `v0.1.0-alpha.1`, repo layout, first headless frame and native window.
+- [Getting Started](https://jonathanperis.dev/fletch/docs/): Install Blood 0.0.22, add Fletch `v0.1.0-alpha.2`, repo layout, first headless frame and native window.
 - [Architecture & Effects](https://jonathanperis.dev/fletch/docs/architecture/): `caps: []` pure core boundary, `service`/`layer`/`provide` instead of ambient globals, generational handles, universal 400B PBR uniform block, Blood 0.0.22 idioms.
 - [Rendering & Shaders](https://jonathanperis.dev/fletch/docs/rendering/): Immediate-mode 2D batcher, 3D multi-light PBR, `PbrMaterialMaps`, 3x3 PCF shadows, skybox IBL, instancing, native 4x MSAA, WGSL shader bridge (CPU/MSL/GLSL/HLSL), 7 PostFx presets, `.obj`/`.glb` models, QEM LOD, immediate-mode UI, TrueType/SDF/OpenType typography.
 - [Simulation & Physics](https://jonathanperis.dev/fletch/docs/simulation/): `FixedStepLoop`, `TransformGraph3D`, Source-inspired `CollisionWorld2D/3D` + `service Collision2D/3D` + `world_synergy.blood`, `PhysicsWorld2D` + `SpatialGrid2D`, `PhysicsWorld3D` + `gjk3d.blood`, `Ragdoll3D`, `Cloth3D` XPBD cloth & rope, skeletal animation/blending/morphs, TwoBone/FABRIK/Aim IK, sprites, particles, trails.
@@ -23,4 +23,4 @@ Install: `blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fl
 
 ## Live Demos
 
-- [Interactive Wasm32 Demos](https://jonathanperis.dev/fletch/demos/): Terra Bot (398 KB, 0 imports), Nebula Drift (177 KB, 0 imports), Modern GPU Showcase (198 KB, 0 imports) running via WebGPU/WebGL2 + AudioWorklet.
+- [Interactive Wasm32 Demos](https://jonathanperis.dev/fletch/demos/): Terra Bot (398 KB, 0 imports), Nebula Drift (177 KB, 0 imports), Modern GPU Showcase (199 KB, 0 imports) running via WebGPU/WebGL2 + AudioWorklet.

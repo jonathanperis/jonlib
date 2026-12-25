@@ -16,7 +16,7 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`flac`** (`caps: []`, RFC 9639 lossless FLAC encoder/decoder).
 - **`abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, backend-only layout verification).
 
-*(Note: `pkg/fletch` and all 6 platform packages keep `caps: []` and `test_caps: []` with zero `pkg/audio`, `pkg/gpu`, or `pkg/objc` dependencies as of `v0.1.0-alpha.1` / M51.)*
+*(Note: `pkg/fletch` and all 6 platform packages keep `caps: []` and `test_caps: []` with zero `pkg/audio`, `pkg/gpu`, or `pkg/objc` dependencies as of `v0.1.0-alpha.2` / M53; `pkg/fletch_web` also carries zero `ffi:`.)*
 
 `fletch` fills the actual missing layer in Blood's ecosystem:
 1. Immediate-mode 2D (+ focused 3D) drawing batcher & API.
@@ -141,9 +141,10 @@ examples/
   terra_bot/       # native macOS Metal Terra Bot
   terra_bot_linux/ # native Linux Vulkan Terra Bot
   terra_bot_win/   # native Windows D3D11 Terra Bot
+  fletch_web_demo/ # standalone Wasm32 demo exports split out of pkg/fletch_web (PKG-04)
   terra_bot_web/   # playable zero-import Wasm32 web build of Terra Bot
 site/              # canonical Astro docs, benchmarks, and live Wasm32 demos (jonathanperis.dev/fletch/)
-CHANGELOG.md       # SemVer release notes starting at v0.1.0-alpha.1 (M51)
+CHANGELOG.md       # SemVer release notes starting at v0.1.0-alpha.1 (latest: v0.1.0-alpha.2)
 docs/
   BENCHMARKS.md    # M20B/M44A–M51 release benchmarks (Metal BunnyMark, 40 engine workloads, Wasm32 opt-z, 52/52 kernel --prove)
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
@@ -161,5 +162,5 @@ docs/
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `197,778` B raw for `fletch_web`, `177,418` B raw for playable `nebula_drift_web`, and `398,222` B raw for playable `terra_bot_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `198,590` B raw for `fletch_web_demo`, `177,418` B raw for playable `nebula_drift_web`, and `398,222` B raw for playable `terra_bot_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs 8 ASan suites — `fletch_mac`, `showcase`, `nebula_drift`, `nebula_core`, `terra_bot`, `terra_core`, `terra_bot_web`, and `fletch_ios`; `ubuntu-24.04` runs Lavapipe/Weston/X11 ASan for `fletch_linux`, `fletch_android`, `nebula_drift`, `nebula_core`, `terra_bot`, `terra_core`, and `terra_bot_web`, plus Android NDK C23 compile; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan; all three OS jobs enforce `52/52` strict `--prove` kernels in `.github/workflows/ci.yml`).

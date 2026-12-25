@@ -2,6 +2,40 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.2] - 2026-12-25
+
+Splits demo exports out of `pkg/fletch_web` (`PKG-04`), making all 7 published `pkg/*` manifests zero-capability (`caps: []`, `test_caps: []`) with `pkg/fletch_web` requiring zero `--allow-ffi`.
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **`pkg/fletch_web` library/demo split (`PKG-04`):** Moved the 7 `@export("fletch_web_*")` demo entrypoints and `ffi:` block out of `pkg/fletch_web` into `examples/fletch_web_demo/`. External pure-Blood Wasm32 consumers can now add `pkg/fletch_web` without `--allow-ffi`.
+- **Clean Modern GPU canvas label:** Removed internal milestone numbering from the demo canvas overlay (`"FLETCH WEBGPU/GL2"`).
+- **Wasm32 CI & site build:** Updated `.github/workflows/ci.yml` and `scripts/build-site-wasm.sh` to build `fletch_web_demo.root`.
+- **Version bump:** Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-alpha.2`.
+
+### Verified Snapshot (`v0.1.0-alpha.2`)
+
+- `blood check`: `ok: check`; `blood lint pkg/ examples/`: `0` findings.
+- `blood test --skip-tag display`: `203/203` passed, `0` failed, `26` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `55/55` passed.
+- Standalone `--prove`: `52/52` heavy kernels at `0 checked`.
+- macOS `--asan`: `8/8` suites clean.
+- `hello_frame.main`: `fnv1a=14484642444526898942`.
+- Wasm32 `--release --opt z`: `fletch_web` (`fletch_web_demo.root`) `198,590 B` (`+812 B`), `nebula_drift_web` `177,418 B` (`+0 B`), `terra_bot_web` `398,222 B` (`+0 B`) — all `0` imports, `stable30=ok`, Chrome 159 CDP `10/10` green.
+
 ## [0.1.0-alpha.1] - 2026-12-25
 
 First SemVer prerelease of **Fletch** on **Blood `0.0.22`** (milestones M0–M51).

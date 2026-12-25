@@ -1,13 +1,13 @@
 ---
 title: Verification & Benchmarks
-description: Canonical v0.1.0-alpha.1 verification snapshot — 52/52 loop-proved kernels, 203 tests, 55 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical v0.1.0-alpha.2 verification snapshot — 52/52 loop-proved kernels, 203 tests, 55 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-25` (`v0.1.0-alpha.1`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
+Measured on **`2026-12-25` (`v0.1.0-alpha.2`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
 
-## Verification Summary (`v0.1.0-alpha.1`)
+## Verification Summary (`v0.1.0-alpha.2`)
 
 | Gate | Result |
 |---|---|
@@ -18,8 +18,8 @@ Measured on **`2026-12-25` (`v0.1.0-alpha.1`)** on Apple M1 (`arm64`, Darwin `27
 | macOS ASan suites | **`8/8` passed** (`fletch_mac` `25`, `fletch_ios` `6`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) |
 | Bare C23 / ObjC-ARC `-Wall -Wextra -Werror` | `7/7` syntax/object checks clean (incl. `iphoneos` & `iphonesimulator`) |
 | Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
-| Wasm32 `--release --opt z` | `fletch_web` `197,778 B`, `nebula_drift_web` `177,418 B`, `terra_bot_web` `398,222 B` — all **`0` imports**, `stable30=ok` |
-| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU, Nebula `527`/`504`, Terra `583`/`608`, AudioWorklet `4096`) |
+| Wasm32 `--release --opt z` | `fletch_web` `198,590 B`, `nebula_drift_web` `177,418 B`, `terra_bot_web` `398,222 B` — all **`0` imports**, `stable30=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`10/10` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `484`/`486`, Nebula `510`/`509`, Terra `621`/`596`, AudioWorklet `4096`) |
 
 ## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed)
 

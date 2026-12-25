@@ -5,27 +5,27 @@ section: Platform & Proof
 order: 7
 ---
 
-All OS, GPU, and audio FFI lives strictly in thin backend packages. Every one of the 7 packages declares `version: "0.1.0-alpha.1"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency. Native C/Obj-C shims build cleanly across desktop/mobile targets (with `-Wall -Wextra`, dropping `-Werror` from shipped `package.blood` manifests for consumer compiler-version tolerance) and run under ASan where supported.
+All OS, GPU, and audio FFI lives strictly in thin backend packages. Every one of the 7 packages declares `version: "0.1.0-alpha.2"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency (`pkg/fletch_web` is a pure library with zero `ffi:`). Native C/Obj-C shims build cleanly across desktop/mobile targets (with `-Wall -Wextra`, dropping `-Werror` from shipped `package.blood` manifests for consumer compiler-version tolerance) and run under ASan where supported.
 
-## Adding a Backend (`v0.1.0-alpha.1`)
+## Adding a Backend (`v0.1.0-alpha.2`)
 
 ```sh
 # macOS (Metal + CoreAudio)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_mac --allow-ffi
 # Linux (Vulkan 1.0 + shaderc + Wayland/X11 + Pulse/ALSA)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_linux --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_linux --allow-ffi
 # Windows (D3D11 + WASAPI + XInput)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_win --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_win --allow-ffi
 # iOS (staticlib linked by Xcode host)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_ios --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_ios --allow-ffi
 # Android (NDK Vulkan host)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_android --allow-ffi
-# Wasm32 (zero JS host imports; no --allow-ffi needed)
-blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.1 --path pkg/fletch_web
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_android --allow-ffi
+# Wasm32 (pure library, zero JS host imports, zero --allow-ffi)
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.2 --path pkg/fletch_web
 ```
 
 - **iOS & Android host linking:** `pkg/fletch_ios` emits a staticlib (`--emit staticlib --emit-header`); compile and link `ios/fletch_ios.m` inside your Xcode project against `Metal`, `UIKit`, `QuartzCore`, `GameController`, `AudioToolbox`, and `Foundation`. Likewise, compile `android/fletch_android.c` in your Android NDK Gradle/CMake build (`aarch64-linux-android28+`) with Vulkan and `shaderc`.
-- **Wasm32 JS runtime:** Vendor `pkg/fletch_web/web/bridge.mjs` and `pkg/fletch_web/web/audio_worklet.js` alongside your `.wasm` artifact. (Splitting the showcase demo export out of `pkg/fletch_web` into its own standalone example package is planned for `v0.1.0-alpha.2`.)
+- **Wasm32 JS runtime:** Vendor `pkg/fletch_web/web/bridge.mjs` and `pkg/fletch_web/web/audio_worklet.js` alongside your `.wasm` artifact. Showcase demo exports live separately in `examples/fletch_web_demo/`.
 
 ## Target Matrix
 
@@ -59,7 +59,7 @@ Release Wasm32 uses LLVM ThinLTO and requires **matching Clang and LLD major ver
 export PATH="$HOME/.blood/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/opt/homebrew/bin:$PATH"
 
 BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
-  blood build fletch_web.root \
+  blood build fletch_web_demo.root \
     --target wasm32-unknown-unknown --emit cdylib --release --opt z \
     -o /tmp/fletch_web.wasm
 

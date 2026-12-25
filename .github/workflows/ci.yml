@@ -153,7 +153,7 @@ jobs:
           node --check pkg/fletch_web/web/verify.mjs
           node --check pkg/fletch_web/web/verify_browser.mjs
           BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
-            blood build fletch_web.root \
+            blood build fletch_web_demo.root \
               --target wasm32-unknown-unknown --emit cdylib --release --opt z \
               -o /tmp/fletch_web-optz.wasm
           BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \

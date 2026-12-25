@@ -1,7 +1,6 @@
 Package {
     name: "fletch_web"
-    version: "0.1.0-alpha.1"
-    entry: "fletch_web.root"
+    version: "0.1.0-alpha.2"
     caps: []
     test_caps: []
     deps: [
@@ -10,5 +9,4 @@ Package {
         Dep { name: "image", source: .Blood },
         Dep { name: "abi", source: .Blood },
     ]
-    ffi: Ffi { symbols: ["fletch_web_*"] }
 }
