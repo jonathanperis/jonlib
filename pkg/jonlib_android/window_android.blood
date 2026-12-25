@@ -346,7 +346,8 @@ pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
             tex_gen: cmd.texture.gen,
         })
     }
-    let aspect = if ctx.height > 0u32 { ctx.width.to_f32() / ctx.height.to_f32() } else { 1.0f32 }
+    let (aw, ah) = ctx.active_size()
+    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
     let vp = cam.view_projection(aspect)
     let rig = ctx.batch3d.light_rig
     let mat = ctx.batch3d.material
@@ -833,8 +834,8 @@ priv fn release_linux_window_state(move s: Shared<Mutex<AndroidContext>>) needs 
 pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_android.OffscreenControl needs { AndroidSys } {
     let state: Shared<Mutex<AndroidContext>> = new_linux_offscreen_state(width, height)
     defer release_linux_window_state(move state)
-    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
-    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().1 } }
     fn clear(c: jonlib.Rgba) {
         Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
     }
@@ -1028,8 +1029,8 @@ pub layer jonlib_android.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib
 pub layer jonlib_android.App(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_android.AppControl needs { AndroidSys } {
     let state: Shared<Mutex<AndroidContext>> = new_linux_window_state(title, width, height)
     defer release_linux_window_state(move state)
-    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
-    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().1 } }
     fn clear(c: jonlib.Rgba) {
         Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
     }

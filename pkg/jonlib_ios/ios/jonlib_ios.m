@@ -399,7 +399,9 @@ static const char *const kJonlibMetalShaderSource =
     "        float spec_w = (0.25f + 0.75f * metal) * smooth;\n"
     "        lit += (in.base_rgb * hemi * 0.5f + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
-    "    return tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "    float4 out_col = tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "    if (out_col.a <= 0.0f) discard_fragment();\n"
+    "    return out_col;\n"
     "}\n"
     "\n"
     "vertex float4 jonlib_vs_shadow(\n"
@@ -764,6 +766,7 @@ typedef struct JonlibShaderSlot {
     metalLayer.drawableSize = CGSizeMake((CGFloat)newW * s, (CGFloat)newH * s);
     [self pushEventKind:JONLIB_IOS_EV_RESIZE code:0u a:(float)newW b:(float)newH];
 }
+#endif
 
 - (void)dealloc {
     if (texSlots != NULL) {
@@ -802,8 +805,6 @@ typedef struct JonlibShaderSlot {
     free(stagedCmds);
     stagedCmds = NULL;
 }
-
-#endif
 @end
 
 #if TARGET_OS_IPHONE
@@ -818,18 +819,27 @@ typedef struct JonlibShaderSlot {
     }
     return self;
 }
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (newWindow == nil) {
+        for (NSUInteger i = 0u; i < _touchSlots.count; i++) _touchSlots[i] = [NSNull null];
+    }
+}
+- (void)clearTouchSlots {
+    for (NSUInteger i = 0u; i < _touchSlots.count; i++) _touchSlots[i] = [NSNull null];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
     JonlibIosCtx *c = ctx;
     if (c == nil || c->metalLayer == nil) return;
     CGFloat s = (self.window != nil && self.window.screen != nil && self.window.screen.scale > 0.0)
         ? self.window.screen.scale : 1.0;
-    uint32_t nw = (uint32_t)(self.bounds.size.width * s);
-    uint32_t nh = (uint32_t)(self.bounds.size.height * s);
-    if (nw > 0u && nh > 0u && (nw != c->width || nh != c->height)) {
+    uint32_t nw = (uint32_t)(self.bounds.size.width > 1.0 ? self.bounds.size.width : 1.0);
+    uint32_t nh = (uint32_t)(self.bounds.size.height > 1.0 ? self.bounds.size.height : 1.0);
+    if (nw != c->width || nh != c->height || (float)s != c->scale) {
         c->width = nw; c->height = nh; c->scale = (float)s;
         c->metalLayer.contentsScale = s;
-        c->metalLayer.drawableSize = CGSizeMake((CGFloat)nw, (CGFloat)nh);
+        c->metalLayer.drawableSize = CGSizeMake((CGFloat)nw * s, (CGFloat)nh * s);
         [c pushEventKind:JONLIB_IOS_EV_RESIZE code:0u a:(float)nw b:(float)nh];
     }
 }
@@ -1565,7 +1575,7 @@ uint64_t jonlib_ios_window_create(const char *title, uint32_t w, uint32_t h) {
         CAMetalLayer *layer = (CAMetalLayer *)view.layer;
         layer.device = ctx->device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        layer.framebufferOnly = YES;
+        layer.framebufferOnly = NO;
         layer.contentsScale = 1.0;
         layer.drawableSize = CGSizeMake((CGFloat)w, (CGFloat)h);
         ctx->offscreen = NO;
@@ -1680,6 +1690,9 @@ void jonlib_ios_destroy(uint64_t handle) {
         }
 #endif
         if (ctx->metalView != nil) {
+#if TARGET_OS_IPHONE
+            [(JonlibMetalView *)ctx->metalView clearTouchSlots];
+#endif
             ((JonlibMetalView *)ctx->metalView)->ctx = nil;
             ctx->metalView = nil;
         }
@@ -2481,7 +2494,16 @@ int32_t jonlib_ios_shader_draw_tex(
                 srcTex = ctx->whiteTex;
                 srcSamp = ctx->samplers[0];
             }
-            [enc setFragmentBytes:frame_bytes length:32u atIndex:0];
+            if (params_bytes != NULL && params_len > 4096u) {
+                [enc endEncoding];
+                return 0;
+            }
+            float frameFixed[8];
+            memcpy(frameFixed, frame_bytes, 32u);
+            frameFixed[0] = (float)target.width;
+            frameFixed[1] = (float)target.height;
+            frameFixed[3] = active_backing_scale(ctx);
+            [enc setFragmentBytes:frameFixed length:32u atIndex:0];
             if (params_bytes != NULL && params_len >= 16u) {
                 [enc setFragmentBytes:params_bytes length:params_len atIndex:1];
             } else {
@@ -3069,6 +3091,8 @@ int32_t jonlib_ios_flush_2d(uint64_t handle) {
         ctx->stagedVertCount = 0u;
         ctx->stagedIndexCount = 0u;
         ctx->stagedCmdLen = 0u;
+        ctx->stagedVStart = ctx->vbufOff[slot];
+        ctx->stagedIStart = ctx->ibufOff[slot];
         mark_active_cleared(ctx);
         return 1;
     }
@@ -3460,12 +3484,14 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
                 [cb waitUntilCompleted];
                 ctx->lastSubmittedCmdBuf = nil;
             } else {
-                dispatch_semaphore_t sem = ctx->frameSem;
-                [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
-                    (void)completed;
-                    dispatch_semaphore_signal(sem);
-                }];
-                ctx->semAcquired = NO;
+                if (ctx->semAcquired && ctx->frameSem != nil) {
+                    dispatch_semaphore_t sem = ctx->frameSem;
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+                        (void)completed;
+                        dispatch_semaphore_signal(sem);
+                    }];
+                    ctx->semAcquired = NO;
+                }
                 [cb commit];
                 ctx->lastSubmittedCmdBuf = cb;
             }

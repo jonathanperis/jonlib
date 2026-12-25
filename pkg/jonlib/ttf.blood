@@ -96,6 +96,8 @@ priv const MAX_COMPOUND_DEPTH: u32 = 8u32
 priv const MAX_GLYPH_COMPONENTS: u32 = 64u32
 priv const MAX_GLYPH_POINTS: u64 = 4096u64
 priv const MAX_GLYPH_DIM: i32 = 256
+priv const MAX_COMPOUND_VISITS: u32 = 1024u32
+priv const MAX_GLYPH_EDGES: u64 = 16384u64
 
 @derive(Copy)
 priv struct TtfTable {
@@ -344,7 +346,9 @@ priv fn cmap_lookup_fmt12(bytes: [u8], sub_off: u64, codepoint: u32) -> u16 fail
         let end_cp = read_u32_be(bytes, g + 4u64)?
         if codepoint >= start_cp && codepoint <= end_cp {
             let start_gid = read_u32_be(bytes, g + 8u64)?
-            return (start_gid + (codepoint - start_cp)).to_u16()
+            let gid = start_gid.to_u64() + (codepoint - start_cp).to_u64()
+            if gid > 0xFFFFu64 { return 0u16 }
+            return gid.to_u16()
         }
     }
     0u16
@@ -511,11 +515,14 @@ priv fn collect_glyph_edges(
     xform: Affine2D,
     scale: f32,
     depth: u32,
+    mut comp_budget: u32,
     mut edges: Vec<Edge>,
 ) -> () fails { TtfError } {
-    if depth > MAX_COMPOUND_DEPTH {
+    if depth > MAX_COMPOUND_DEPTH || comp_budget == 0u32 {
         fail TtfError.InvalidGlyph
     }
+    comp_budget -= 1u32
+    if edges.len() >= MAX_GLYPH_EDGES { return }
     let bounds = glyph_bounds(bytes, loca, glyf, loca_format, num_glyphs, gid)?
     let .Some((g_start, g_end)) = bounds else { return }
     if g_end - g_start < 10u64 {
@@ -680,7 +687,8 @@ priv fn collect_glyph_edges(
             dy: if is_xy { arg2.to_f32() } else { 0.0f32 },
         }
         let combined = xform.compose(child)
-        collect_glyph_edges(bytes, loca, glyf, loca_format, num_glyphs, sub_gid, combined, scale, depth + 1u32, mut edges)?
+        collect_glyph_edges(bytes, loca, glyf, loca_format, num_glyphs, sub_gid, combined, scale, depth + 1u32, mut comp_budget, mut edges)?
+        if edges.len() >= MAX_GLYPH_EDGES { break }
         if (flags & 0x0020u16) == 0u16 { break }
     }
 }
@@ -701,21 +709,21 @@ priv fn rasterize_edges(edges: [Edge]) -> (u32, u32, i32, i32, Vec<u8>) {
         min_y = std.f32.min(min_y, std.f32.min(e.y0, e.y1))
         max_y = std.f32.max(max_y, std.f32.max(e.y0, e.y1))
     }
-    let ix0 = std.f32.floor(min_x).to_i32()
-    let iy0 = std.f32.floor(min_y).to_i32()
-    let ix1 = std.f32.ceil(max_x).to_i32()
-    let iy1 = std.f32.ceil(max_y).to_i32()
-    let w = std.num.clamp(ix1 - ix0, 0, MAX_GLYPH_DIM)
-    let h = std.num.clamp(iy1 - iy0, 0, MAX_GLYPH_DIM)
+    let ix0 = std.f32.floor(min_x).to_i64()
+    let iy0 = std.f32.floor(min_y).to_i64()
+    let ix1 = std.f32.ceil(max_x).to_i64()
+    let iy1 = std.f32.ceil(max_y).to_i64()
+    let w = std.num.clamp(ix1 - ix0, 0i64, MAX_GLYPH_DIM.to_i64()).to_i32()
+    let h = std.num.clamp(iy1 - iy0, 0i64, MAX_GLYPH_DIM.to_i64()).to_i32()
     if w <= 0 || h <= 0 {
         let empty: Vec<u8> = []
         return (0u32, 0u32, 0, 0, empty)
     }
     let alpha: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64())
     for py in 0..h {
-        let fy0 = (iy0 + py).to_f32()
+        let fy0 = (iy0 + py.to_i64()).to_f32()
         for px in 0..w {
-            let fx0 = (ix0 + px).to_f32()
+            let fx0 = (ix0 + px.to_i64()).to_f32()
             let hits: u32 = 0u32
             for sy in 0..4u32 {
                 let sample_y = fy0 + (sy.to_f32() + 0.5f32) * 0.25f32
@@ -742,7 +750,7 @@ priv fn rasterize_edges(edges: [Edge]) -> (u32, u32, i32, i32, Vec<u8>) {
             alpha.push(((hits * 255u32 + 8u32) / 16u32).to_u8())
         }
     }
-    (w.to_u32(), h.to_u32(), ix0, iy0, alpha)
+    (w.to_u32(), h.to_u32(), std.num.clamp(ix0, -1048576i64, 1048576i64).to_i32(), std.num.clamp(iy0, -1048576i64, 1048576i64).to_i32(), alpha)
 }
 
 priv fn find_cp_for_gid(cps: [u32], gids: [u16], target: u16) -> Option<u32> {
@@ -816,7 +824,7 @@ priv fn rasterize_edges_sdf(edges: [Edge], spread_px: f32) -> (u32, u32, i32, i3
         let empty: Vec<u8> = []
         return (0u32, 0u32, 0, 0, empty)
     }
-    let spread = std.f32.clamp(spread_px, 1.0f32, 16.0f32)
+    let spread = if std.f32.is_finite(spread_px) { std.f32.clamp(spread_px, 1.0f32, 16.0f32) } else { 4.0f32 }
     let pad = std.f32.ceil(spread).to_i32()
     let min_x = edges[0u64].x0
     let max_x = edges[0u64].x0
@@ -829,21 +837,21 @@ priv fn rasterize_edges_sdf(edges: [Edge], spread_px: f32) -> (u32, u32, i32, i3
         min_y = std.f32.min(min_y, std.f32.min(e.y0, e.y1))
         max_y = std.f32.max(max_y, std.f32.max(e.y0, e.y1))
     }
-    let ix0 = std.f32.floor(min_x).to_i32() - pad
-    let iy0 = std.f32.floor(min_y).to_i32() - pad
-    let ix1 = std.f32.ceil(max_x).to_i32() + pad
-    let iy1 = std.f32.ceil(max_y).to_i32() + pad
-    let w = std.num.clamp(ix1 - ix0, 0, MAX_GLYPH_DIM)
-    let h = std.num.clamp(iy1 - iy0, 0, MAX_GLYPH_DIM)
+    let ix0 = std.f32.floor(min_x).to_i64() - pad.to_i64()
+    let iy0 = std.f32.floor(min_y).to_i64() - pad.to_i64()
+    let ix1 = std.f32.ceil(max_x).to_i64() + pad.to_i64()
+    let iy1 = std.f32.ceil(max_y).to_i64() + pad.to_i64()
+    let w = std.num.clamp(ix1 - ix0, 0i64, MAX_GLYPH_DIM.to_i64()).to_i32()
+    let h = std.num.clamp(iy1 - iy0, 0i64, MAX_GLYPH_DIM.to_i64()).to_i32()
     if w <= 0 || h <= 0 {
         let empty: Vec<u8> = []
         return (0u32, 0u32, 0, 0, empty)
     }
     let alpha: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64())
     for py in 0..h {
-        let sy = (iy0 + py).to_f32() + 0.5f32
+        let sy = (iy0 + py.to_i64()).to_f32() + 0.5f32
         for px in 0..w {
-            let sx = (ix0 + px).to_f32() + 0.5f32
+            let sx = (ix0 + px.to_i64()).to_f32() + 0.5f32
             let best_d = spread * 2.0f32
             let winding: i32 = 0
             for ei in 0..edges.len() {
@@ -865,7 +873,7 @@ priv fn rasterize_edges_sdf(edges: [Edge], spread_px: f32) -> (u32, u32, i32, i3
             alpha.push(encoded.to_u8())
         }
     }
-    (w.to_u32(), h.to_u32(), ix0, iy0, alpha)
+    (w.to_u32(), h.to_u32(), std.num.clamp(ix0, -1048576i64, 1048576i64).to_i32(), std.num.clamp(iy0, -1048576i64, 1048576i64).to_i32(), alpha)
 }
 
 priv fn pack_shelf_paged(
@@ -1012,7 +1020,7 @@ priv fn build_raster_items(
     use_sdf: bool,
     spread_px: f32,
 ) -> (TtfInfo, Vec<RasterGlyph>, Vec<KernPair>, f32) fails { TtfError } {
-    if size_px <= 0.0f32 { fail TtfError.UnsupportedFormat }
+    if !std.f32.is_finite(size_px) || size_px <= 0.0f32 { fail TtfError.UnsupportedFormat }
     let parsed = read_ttf_info_inner(ttf_bytes)?
     let info = parsed.0
     let hmtx = parsed.1
@@ -1032,6 +1040,7 @@ priv fn build_raster_items(
         let hm = glyph_metrics_hmtx(ttf_bytes, hmtx, num_hmetrics, gid)?
         let advance = hm.0.to_f32() * scale
         let edges: Vec<Edge> = []
+        let comp_budget: u32 = MAX_COMPOUND_VISITS
         collect_glyph_edges(
             ttf_bytes,
             loca,
@@ -1042,6 +1051,7 @@ priv fn build_raster_items(
             Affine2D.identity(),
             scale,
             0u32,
+            mut comp_budget,
             mut edges,
         )?
         let rast = if use_sdf { rasterize_edges_sdf(edges, spread_px) } else { rasterize_edges(edges) }
@@ -1139,7 +1149,7 @@ pub fn build_font_atlas_sdf(
     codepoints: [u32],
     spread_px: f32,
 ) -> FontAtlas fails { TtfError } {
-    let spread = std.f32.clamp(spread_px, 1.0f32, 16.0f32)
+    let spread = if std.f32.is_finite(spread_px) { std.f32.clamp(spread_px, 1.0f32, 16.0f32) } else { 4.0f32 }
     let built = build_raster_items(ttf_bytes, size_px, codepoints, true, spread)?
     let info = built.0
     let items = built.1
@@ -1402,9 +1412,9 @@ pub fn render_sdf_glyph_image(atlas: FontAtlas, cp: u32, scale: f32, tint: Rgba)
     let .Some(gi) = find_glyph_index(atlas, cp) else { return .None }
     let g = atlas.glyphs[gi]
     if g.width == 0u32 || g.height == 0u32 { return .None }
-    let s = std.f32.max(scale, 0.05f32)
-    let dw = std.num.max((g.width.to_f32() * s + 0.5f32).to_u32(), 1u32)
-    let dh = std.num.max((g.height.to_f32() * s + 0.5f32).to_u32(), 1u32)
+    let s = if std.f32.is_finite(scale) { std.f32.clamp(scale, 0.05f32, 64.0f32) } else { 1.0f32 }
+    let dw = std.num.clamp((g.width.to_f32() * s + 0.5f32).to_u32(), 1u32, 1024u32)
+    let dh = std.num.clamp((g.height.to_f32() * s + 0.5f32).to_u32(), 1u32, 1024u32)
     let pi = g.page.to_u64()
     let src = if pi < atlas.pages.len() { atlas.pages[pi] } else { atlas.atlas_image }
     if src.w == 0u32 || src.h == 0u32 { return .None }

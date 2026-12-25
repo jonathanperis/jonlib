@@ -234,6 +234,13 @@ int32_t jonlib_android_has_alsa(void);
 uint32_t jonlib_android_window_backend(uint64_t handle);
 uint32_t jonlib_android_vulkan_devices(uint64_t handle);
 
+#if defined(__ANDROID__)
+struct ANativeWindow;
+struct AInputEvent;
+int32_t jonlib_android_bind_window(uint64_t handle, struct ANativeWindow *nw);
+int32_t jonlib_android_handle_input_event(uint64_t handle, const struct AInputEvent *ev);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

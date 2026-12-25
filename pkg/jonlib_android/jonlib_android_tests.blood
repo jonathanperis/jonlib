@@ -81,4 +81,19 @@ test "M13.2 Android Vulkan encoder parity vs Headless.Software (2D, 3D PBR, shad
     }
     let rep = image.diff(sw, and_img, image.DiffOptions.within(4u8))?
     assert rep.mismatched <= 350u64
+
+    let fx_img = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
+        let rt = jonlib.load_render_texture_msaa(64u32, 48u32, 4u32)
+        assert jonlib.is_render_texture_valid(rt)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_triangle(math.Vec2.new(4.0f32, 4.0f32), math.Vec2.new(4.0f32, 40.0f32), math.Vec2.new(40.0f32, 40.0f32), jonlib.WHITE)
+        jonlib.end_texture_mode()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_postfx(jonlib.PostFxPass.bloom(0.5f32, 1.1f32, 2.0f32), jonlib.render_texture_color(rt), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.0f32)
+        assert jonlib.unload_render_texture(rt)
+        jonlib_android.OffscreenControl.snapshot_image()
+    }
+    let fx_px = jonlib.image_get_pixel(fx_img, 12u32, 32u32)
+    assert fx_px.r > 180u8
 }

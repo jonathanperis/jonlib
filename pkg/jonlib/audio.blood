@@ -619,7 +619,7 @@ pub fn Mixer.clear_master_effects(mut m: Mixer) {
 }
 
 priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u64) {
-    let buf: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
+    let buf: Vec<f32> = if kind == .Qoa { Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32) } else { [] }
     slot.alive = true
     slot.kind = kind
     slot.playing = false

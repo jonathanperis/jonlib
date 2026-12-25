@@ -860,17 +860,52 @@ priv fn tsw_eval_bin(op: str, a: shader.V, b: shader.V) -> shader.V {
         return out
     }
     if op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
-        let out = shader.vint(shader.K_U, n, 0u32, 0u32, 0u32, 0u32)
+        let is_signed = a.k == shader.K_I && op == ">>"
+        let rk = if is_signed { shader.K_I } else { shader.K_U }
+        let out = shader.vint(rk, n, 0u32, 0u32, 0u32, 0u32)
         for i in 0..n {
-            let x = a.to_kind(shader.K_U).u(i)
             let y = b.to_kind(shader.K_U).u(i)
             let sh = y & 31u32
-            let r = if op == "&" { x & y }
-                else if op == "|" { x | y }
-                else if op == "^" { x ^ y }
-                else if op == "<<" { x << sh }
-                else { x >> sh }
-            out.set_u(i, r)
+            if is_signed {
+                let xs = a.u(i).to_i32()
+                out.set_u(i, (xs >> sh.to_i32()).to_u32())
+            } else {
+                let x = a.to_kind(shader.K_U).u(i)
+                let r = if op == "&" { x & y }
+                    else if op == "|" { x | y }
+                    else if op == "^" { x ^ y }
+                    else if op == "<<" { x << sh }
+                    else { x >> sh }
+                out.set_u(i, r)
+            }
+        }
+        return out
+    }
+    let a_int = a.k == shader.K_I || a.k == shader.K_U || a.k == shader.K_A
+    let b_int = b.k == shader.K_I || b.k == shader.K_U || b.k == shader.K_A
+    if a_int && b_int && (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+        let is_i = a.k != shader.K_U && b.k != shader.K_U
+        let out = shader.vint(if is_i { shader.K_I } else { shader.K_U }, n, 0u32, 0u32, 0u32, 0u32)
+        for i in 0..n {
+            if is_i {
+                let x = a.to_kind(shader.K_I).u(i).to_i32()
+                let y = b.to_kind(shader.K_I).u(i).to_i32()
+                let r: i32 = if op == "+" { x.wrapping_add(y) }
+                    else if op == "-" { x.wrapping_sub(y) }
+                    else if op == "*" { x.wrapping_mul(y) }
+                    else if op == "/" { if y != 0 { x / y } else { 0 } }
+                    else { if y != 0 { x % y } else { 0 } }
+                out.set_u(i, r.to_u32())
+            } else {
+                let x = a.to_kind(shader.K_U).u(i)
+                let y = b.to_kind(shader.K_U).u(i)
+                let r: u32 = if op == "+" { x.wrapping_add(y) }
+                    else if op == "-" { x.wrapping_sub(y) }
+                    else if op == "*" { x.wrapping_mul(y) }
+                    else if op == "/" { if y != 0u32 { x / y } else { 0u32 } }
+                    else { if y != 0u32 { x % y } else { 0u32 } }
+                out.set_u(i, r)
+            }
         }
         return out
     }
@@ -1021,26 +1056,32 @@ priv fn tsw_apply_assign(
 ) {
     let .Some(li) = vm.find_local(local_base, name) else { return }
     let cur = vm.locals[li].val
-    let eff = if op == "=" {
-        rhs
-    } else if op == "+=" {
-        tsw_eval_bin("+", cur, rhs)
-    } else if op == "-=" {
-        tsw_eval_bin("-", cur, rhs)
-    } else if op == "*=" {
-        tsw_eval_bin("*", cur, rhs)
-    } else if op == "/=" {
-        tsw_eval_bin("/", cur, rhs)
-    } else {
-        tsw_eval_bin("%", cur, rhs)
-    }
     if swz.len() == 0u64 {
+        let eff = if op == "=" {
+            rhs
+        } else if op == "+=" {
+            tsw_eval_bin("+", cur, rhs)
+        } else if op == "-=" {
+            tsw_eval_bin("-", cur, rhs)
+        } else if op == "*=" {
+            tsw_eval_bin("*", cur, rhs)
+        } else if op == "/=" {
+            tsw_eval_bin("/", cur, rhs)
+        } else {
+            tsw_eval_bin("%", cur, rhs)
+        }
         vm.locals[li].val = eff
     } else {
         let updated = shader.vf(std.num.max(cur.n, 1u8), cur.as_f(0u8), cur.as_f(1u8), cur.as_f(2u8), cur.as_f(3u8))
+        let bin_op = if op == "+=" { "+" } else if op == "-=" { "-" } else if op == "*=" { "*" } else if op == "/=" { "/" } else { "%" }
         for si in 0..swz.len() {
             if tsw_lane_idx(swz.byte(si)) is .Some(dst_lane) {
-                let src_val = if op == "=" { rhs.as_f(si.to_u8()) } else { eff.as_f(dst_lane) }
+                let rv = rhs.as_f(si.to_u8())
+                let src_val = if op == "=" {
+                    rv
+                } else {
+                    tsw_eval_bin(bin_op, shader.vf(1u8, cur.as_f(dst_lane), 0.0f32, 0.0f32, 0.0f32), shader.vf(1u8, rv, 0.0f32, 0.0f32, 0.0f32)).as_f(0u8)
+                }
                 updated.set_f(dst_lane, src_val)
             }
         }
@@ -1169,12 +1210,14 @@ pub fn eval_textured_wgsl_to_fb(
     let min_y = std.num.max(std.f32.floor(dst.y).to_i32(), 0)
     let max_x = std.num.min(std.f32.ceil(dst.x + dst.w).to_i32(), fb.width.to_i32())
     let max_y = std.num.min(std.f32.ceil(dst.y + dst.h).to_i32(), fb.height.to_i32())
+    let total_steps: u64 = 0u64
+    let frame_budget: u64 = 4000000u64
     let y = min_y
-    while y < max_y {
+    while y < max_y && total_steps < frame_budget {
         let py = y.to_f32() + 0.5f32
         let v = py / fh
         let x = min_x
-        while x < max_x {
+        while x < max_x && total_steps < frame_budget {
             let px = x.to_f32() + 0.5f32
             let u = px / fw
             vm.steps = 0u64
@@ -1185,6 +1228,7 @@ pub fn eval_textured_wgsl_to_fb(
             vm.locals.push(TswLocal { name: p0_name.clone(), val: shader.vf(2u8, u, v, 0.0f32, 0.0f32) })
             vm.locals.push(TswLocal { name: p1_name.clone(), val: shader.vf(2u8, px, py, 0.0f32, 0.0f32) })
             let _ = tsw_exec_stmt(prog, mut vm, 0u64, entry.body, frame, schema, params, textures, tex)
+            total_steps = total_steps + vm.steps
             let c = vm.ret_val
             let r = shader.q8(tsw_clamp_f(c.as_f(0u8), 0.0f32, 1.0f32))
             let g = shader.q8(tsw_clamp_f(c.as_f(1u8), 0.0f32, 1.0f32))

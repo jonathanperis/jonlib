@@ -338,7 +338,8 @@ pub fn WinContext.flush_3d(mut ctx: WinContext) needs { WinSys } {
             tex_gen: cmd.texture.gen,
         })
     }
-    let aspect = if ctx.height > 0u32 { ctx.width.to_f32() / ctx.height.to_f32() } else { 1.0f32 }
+    let (aw, ah) = ctx.active_size()
+    let aspect = if ah > 0u32 { aw.to_f32() / ah.to_f32() } else { 1.0f32 }
     let vp = cam.view_projection(aspect)
     let rig = ctx.batch3d.light_rig
     let mat = ctx.batch3d.material
@@ -740,8 +741,8 @@ priv fn release_win_state(move s: Shared<Mutex<WinContext>>) needs { WinSys } {
 pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib_win.OffscreenControl needs { WinSys } {
     let state: Shared<Mutex<WinContext>> = new_win_offscreen_state(width, height)
     defer release_win_state(move state)
-    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
-    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().1 } }
     fn clear(c: jonlib.Rgba) { Shared.with_mutex(state) { mut ctx => ctx.clear(c) } }
     fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) } }
     fn end_mode_2d() { Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() } }
@@ -914,8 +915,8 @@ pub layer jonlib_win.Offscreen(width: u32, height: u32): jonlib.Draw, jonlib.Dra
 pub layer jonlib_win.Window(title: str, width: u32, height: u32): jonlib.Draw, jonlib.Draw3D, jonlib.Input, jonlib.Time, jonlib_win.WindowControl needs { WinSys } {
     let state: Shared<Mutex<WinContext>> = new_win_window_state(title, width, height)
     defer release_win_state(move state)
-    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.width } }
-    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.height } }
+    fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
+    fn height() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().1 } }
     fn clear(c: jonlib.Rgba) { Shared.with_mutex(state) { mut ctx => ctx.clear(c) } }
     fn begin_mode_2d(camera: jonlib.Camera2D) { Shared.with_mutex(state) { mut ctx => ctx.batch.begin_camera(camera) } }
     fn end_mode_2d() { Shared.with_mutex(state) { mut ctx => ctx.batch.end_camera() } }

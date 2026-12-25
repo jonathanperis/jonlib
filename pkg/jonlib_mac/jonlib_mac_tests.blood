@@ -793,4 +793,51 @@ test "M13.1 Metal vs Software parity for custom sample_tex WGSL shader and SDF_G
         jonlib_mac.Offscreen.snapshot_image()
     }
     assert image.diff(sw, mtl, image.DiffOptions.within(2u8))?.passed()
+
+    // Verify SDF_GLYPH_WGSL and clear_background inside an active RenderTexture2D on Metal.
+    let ttf = jonlib.gen_image_checked(32u32, 32u32, 8u32, 8u32, jonlib.Rgba.new(255u8, 255u8, 255u8, 255u8), jonlib.Rgba.new(255u8, 255u8, 255u8, 0u8))
+    let sdf_sw = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(ttf)
+        let sh = jonlib.load_sdf_shader()?
+        let _ = jonlib.set_shader_vec4(sh, "uv_rect", math.Vec4.new(0.0f32, 0.0f32, 1.0f32, 1.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "dst_rect", math.Vec4.new(0.0f32, 0.0f32, 32.0f32, 32.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "tint", math.Vec4.new(1.0f32, 0.85f32, 0.2f32, 1.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "edge", math.Vec4.new(0.5f32, 0.08f32, 0.0f32, 0.0f32))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib.Headless.snapshot_image()
+    }
+    let sdf_mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(ttf)
+        let sh = jonlib.load_sdf_shader()?
+        let _ = jonlib.set_shader_vec4(sh, "uv_rect", math.Vec4.new(0.0f32, 0.0f32, 1.0f32, 1.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "dst_rect", math.Vec4.new(0.0f32, 0.0f32, 32.0f32, 32.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "tint", math.Vec4.new(1.0f32, 0.85f32, 0.2f32, 1.0f32))
+        let _ = jonlib.set_shader_vec4(sh, "edge", math.Vec4.new(0.5f32, 0.08f32, 0.0f32, 0.0f32))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert image.diff(sdf_sw, sdf_mtl, image.DiffOptions.within(2u8))?.passed()
+
+    // M14 F13 regression: draw + clear inside an active RT must not rewind over encoded GPU vertices.
+    let rt_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(32u32, 32u32) } {
+        let rt = jonlib.load_render_texture(32u32, 32u32)
+        jonlib.begin_texture_mode(rt)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_rectangle(0, 0, 16, 16, jonlib.RED)
+        jonlib.clear_background(jonlib.BLUE)
+        jonlib.draw_rectangle(16, 16, 16, 16, jonlib.GOLD)
+        jonlib.end_texture_mode()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_rec(jonlib.render_texture_color(rt), dst, math.Vec2.ZERO, jonlib.WHITE)
+        assert jonlib.unload_render_texture(rt)
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    assert jonlib.image_get_pixel(rt_img, 4u32, 4u32).b > 200u8
+    assert jonlib.image_get_pixel(rt_img, 24u32, 24u32).r > 200u8
 }

@@ -468,6 +468,58 @@ pub fn RenderTextureSlotMap.remove(mut m: RenderTextureSlotMap, rt: RenderTextur
     .Some(tex)
 }
 
+priv struct TexShaderCacheEntry {
+    id: u32
+    gen: u32
+    prog: TexShaderProg
+}
+
+priv fn find_or_parse_tex_prog(mut cache: Vec<TexShaderCacheEntry>, shaders: ShaderSlotMap, id: ShaderId) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < cache.len() {
+        if cache[i].id == id.id && cache[i].gen == id.gen {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    let src = shaders.wgsl_source(id)
+    if src == "" { return .None }
+    let parsed: Option<TexShaderProg> = try {
+        .Some(parse_textured_wgsl(src)?)
+    } catch {
+        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => .None,
+    }
+    match parsed {
+        .Some(prog) => {
+            if cache.len() >= 64u64 {
+                cache.clear()
+            }
+            let idx = cache.len()
+            cache.push(TexShaderCacheEntry { id: id.id, gen: id.gen, prog: move prog })
+            .Some(idx)
+        }
+        .None => .None,
+    }
+}
+
+priv fn scale_opt_rect_2x(r: Option<RectF>) -> Option<RectF> {
+    match r {
+        .Some(rc) => .Some(scale_rect_2x(rc)),
+        .None => .None,
+    }
+}
+
+priv fn scale_rect_2x(r: RectF) -> RectF {
+    RectF { x: r.x * 2.0f32, y: r.y * 2.0f32, w: r.w * 2.0f32, h: r.h * 2.0f32 }
+}
+
+priv fn scale_scissor_2x(sc: Option<Rect>) -> Option<Rect> {
+    match sc {
+        .Some(r) => .Some(Rect { x: r.x * 2, y: r.y * 2, w: r.w * 2, h: r.h * 2 }),
+        .None => .None,
+    }
+}
+
 /// Explicit deterministic renderer bundling a framebuffer, zero-alloc 2D/3D batchers, textures, RTs, and shaders.
 pub struct SoftwareRenderer {
     pub fb: Framebuffer
@@ -477,6 +529,7 @@ pub struct SoftwareRenderer {
     pub render_targets: RenderTextureSlotMap
     pub target_stack: Vec<RenderTextureId>
     pub shaders: ShaderSlotMap
+    tex_progs: Vec<TexShaderCacheEntry>
     pub shadow_map: Vec<f32>
     pub shadow_size: u32 = 0u32
     pub shadow_active: bool = false
@@ -493,6 +546,7 @@ pub struct SoftwareRenderer {
 pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
     let target_stack: Vec<RenderTextureId> = Vec.with_capacity(4u64)
     let shadow_map: Vec<f32> = []
+    let tex_progs: Vec<TexShaderCacheEntry> = []
     SoftwareRenderer {
         fb: Framebuffer.new(width, height),
         batch: Batcher.new(),
@@ -501,6 +555,7 @@ pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
         render_targets: RenderTextureSlotMap.new(),
         target_stack,
         shaders: ShaderSlotMap.new(),
+        tex_progs,
         shadow_map,
         shadow_size: 0u32,
         shadow_active: false,
@@ -1100,15 +1155,29 @@ pub fn SoftwareRenderer.draw_shader_impl(
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
-            let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
-            match prev {
-                .Some(rfb) => {
-                    rfb.blend = r.blend_mode
-                    rfb.scissor = r.scissor
-                    composite_shader_pixels(mut rfb, rgba, w, h, dst)
-                    r.render_targets.slots[rt_i].fb = .Some(move rfb)
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        composite_shader_pixels(mut mfb, rgba, w, h, scale_opt_rect_2x(dst))
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
                 }
-                .None => {}
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        composite_shader_pixels(mut rfb, rgba, w, h, dst)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
             }
             return
         }
@@ -1130,15 +1199,29 @@ pub fn SoftwareRenderer.draw_postfx_impl(
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
-            let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
-            match prev {
-                .Some(rfb) => {
-                    rfb.blend = r.blend_mode
-                    rfb.scissor = r.scissor
-                    apply_postfx_cpu(mut rfb, r.textures, tex, dst, pass, time)
-                    r.render_targets.slots[rt_i].fb = .Some(move rfb)
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        apply_postfx_cpu(mut mfb, r.textures, tex, scale_rect_2x(dst), pass, time)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
                 }
-                .None => {}
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        apply_postfx_cpu(mut rfb, r.textures, tex, dst, pass, time)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
             }
             return
         }
@@ -1168,36 +1251,44 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
     let h = r.active_height()
     if w == 0u32 || h == 0u32 { return }
     let ptr = math.Vec2.new(0.5f32, 0.5f32)
+    let sv = r.shaders.schema_and_vals(id)
+    let .Some((schema, vals)) = sv else { return }
+    let prog_opt = find_or_parse_tex_prog(mut r.tex_progs, r.shaders, id)
+    let .Some(pi) = prog_opt else { return }
     if r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
-            let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
-            match prev {
-                .Some(rfb) => {
-                    rfb.blend = r.blend_mode
-                    rfb.scissor = r.scissor
-                    let _ = try {
-                        r.shaders.render_cpu_textured(id, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut rfb)?
-                        true
-                    } catch {
-                        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => false,
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
                     }
-                    r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    .None => {}
                 }
-                .None => {}
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut rfb)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
             }
             return
         }
     }
     r.fb.blend = r.blend_mode
     r.fb.scissor = r.scissor
-    let _ = try {
-        r.shaders.render_cpu_textured(id, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut r.fb)?
-        true
-    } catch {
-        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => false,
-    }
+    eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut r.fb)
 }
 
 pub fn SoftwareRenderer.snapshot_image(mut r: SoftwareRenderer) -> image.Image {

@@ -393,7 +393,9 @@ static const char *const kJonlibMetalShaderSource =
     "        float spec_w = (0.25f + 0.75f * metal) * smooth;\n"
     "        lit += (in.base_rgb * hemi * 0.5f + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
-    "    return tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "    float4 out_col = tex.sample(s, in.uv) * float4(clamp(lit, 0.0f, 1.0f), in.alpha);\n"
+    "    if (out_col.a <= 0.0f) discard_fragment();\n"
+    "    return out_col;\n"
     "}\n"
     "\n"
     "vertex float4 jonlib_vs_shadow(\n"
@@ -2318,7 +2320,16 @@ int32_t jonlib_mac_shader_draw_tex(
                 srcTex = ctx->whiteTex;
                 srcSamp = ctx->samplers[0];
             }
-            [enc setFragmentBytes:frame_bytes length:32u atIndex:0];
+            if (params_bytes != NULL && params_len > 4096u) {
+                [enc endEncoding];
+                return 0;
+            }
+            float frameFixed[8];
+            memcpy(frameFixed, frame_bytes, 32u);
+            frameFixed[0] = (float)target.width;
+            frameFixed[1] = (float)target.height;
+            frameFixed[3] = active_backing_scale(ctx);
+            [enc setFragmentBytes:frameFixed length:32u atIndex:0];
             if (params_bytes != NULL && params_len >= 16u) {
                 [enc setFragmentBytes:params_bytes length:params_len atIndex:1];
             } else {
@@ -2906,6 +2917,8 @@ int32_t jonlib_mac_flush_2d(uint64_t handle) {
         ctx->stagedVertCount = 0u;
         ctx->stagedIndexCount = 0u;
         ctx->stagedCmdLen = 0u;
+        ctx->stagedVStart = ctx->vbufOff[slot];
+        ctx->stagedIStart = ctx->ibufOff[slot];
         mark_active_cleared(ctx);
         return 1;
     }
@@ -3297,12 +3310,14 @@ int32_t jonlib_mac_end_frame(uint64_t handle) {
                 [cb waitUntilCompleted];
                 ctx->lastSubmittedCmdBuf = nil;
             } else {
-                dispatch_semaphore_t sem = ctx->frameSem;
-                [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
-                    (void)completed;
-                    dispatch_semaphore_signal(sem);
-                }];
-                ctx->semAcquired = NO;
+                if (ctx->semAcquired && ctx->frameSem != nil) {
+                    dispatch_semaphore_t sem = ctx->frameSem;
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+                        (void)completed;
+                        dispatch_semaphore_signal(sem);
+                    }];
+                    ctx->semAcquired = NO;
+                }
                 [cb commit];
                 ctx->lastSubmittedCmdBuf = cb;
             }

@@ -141,10 +141,13 @@ pub fn evaluate_skeleton_pose(
 
     if clip is .Some(c) {
         let t = if std.f32.is_finite(time_sec) { time_sec } else { 0.0f32 }
-        if c.duration > 1e-6f32 {
+        if c.duration > 1e-6f32 && std.f32.is_finite(c.duration) {
             if looping {
-                let cycles = std.f32.floor(t / c.duration)
-                t = t - cycles * c.duration
+                let dur64 = c.duration.to_f64()
+                let t64 = t.to_f64()
+                let cycles = std.f64.floor(t64 / dur64)
+                let rem = t64 - cycles * dur64
+                t = if std.f64.is_finite(rem) { std.f32.clamp(rem.to_f32(), 0.0f32, c.duration) } else { 0.0f32 }
             } else {
                 t = std.f32.clamp(t, 0.0f32, c.duration)
             }
@@ -220,8 +223,13 @@ pub fn skin_mesh_into(
         }
         let j = skin.joints[i]
         let w = skin.weights[i]
-        let wsum = w[0] + w[1] + w[2] + w[3]
-        if wsum <= 1e-6f32 {
+        let w0 = if std.f32.is_finite(w[0]) && w[0] > 0.0f32 { w[0] } else { 0.0f32 }
+        let w1 = if std.f32.is_finite(w[1]) && w[1] > 0.0f32 { w[1] } else { 0.0f32 }
+        let w2 = if std.f32.is_finite(w[2]) && w[2] > 0.0f32 { w[2] } else { 0.0f32 }
+        let w3 = if std.f32.is_finite(w[3]) && w[3] > 0.0f32 { w[3] } else { 0.0f32 }
+        let wf: [f32; 4] = [w0, w1, w2, w3]
+        let wsum = w0 + w1 + w2 + w3
+        if !std.f32.is_finite(wsum) || wsum <= 1e-6f32 {
             dst_verts[i] = bv
             continue
         }
@@ -233,7 +241,7 @@ pub fn skin_mesh_into(
         let ny: f32 = 0.0f32
         let nz: f32 = 0.0f32
         for k in 0..4u64 {
-            let wk = w[k] * inv_w
+            let wk = wf[k] * inv_w
             if wk <= 1e-6f32 { continue }
             let ji = j[k].to_u64()
             if ji >= mcount { continue }

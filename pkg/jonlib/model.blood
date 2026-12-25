@@ -121,6 +121,10 @@ priv fn parse_f32_slice(bytes: [u8], start: u64, end: u64) -> Option<f32> {
             p += 1u64
         }
         if exp_digits == 0u64 { return .None }
+        if val == 0.0 {
+            if p != end { return .None }
+            return .Some(0.0f32)
+        }
         let e = if exp_neg { -exp_val } else { exp_val }
         if e > 38 { return .Some(if neg { -1e38f32 } else { 1e38f32 }) }
         if e < -38 { return .Some(0.0f32) }
@@ -195,7 +199,8 @@ priv fn ensure_flat_normals(mut verts: Vec<Vertex3D>, idxs: [u32]) {
                 let p1 = verts[i1].pos
                 let p2 = verts[i2].pos
                 let fnrm = p1.sub(p0).cross(p2.sub(p0)).normalize_or_zero()
-                let safe_n = if fnrm.length_sq() < 1e-6f32 { math.Vec3.Y } else { fnrm }
+                let fsq = fnrm.length_sq()
+                let safe_n = if !std.f32.is_finite(fsq) || fsq < 1e-6f32 { math.Vec3.Y } else { fnrm }
                 if verts[i0].normal.length_sq() < 1e-6f32 { verts[i0].normal = safe_n }
                 if verts[i1].normal.length_sq() < 1e-6f32 { verts[i1].normal = safe_n }
                 if verts[i2].normal.length_sq() < 1e-6f32 { verts[i2].normal = safe_n }
@@ -390,10 +395,13 @@ priv fn read_acc_f32(bin: [u8], bv: GlbBufferView, acc: GlbAccessor, elem_i: u64
     let elem_bytes = cs * acc.components
     let stride = if bv.stride == 0u64 { elem_bytes } else { bv.stride }
     if elem_bytes > stride { fail ModelError.InvalidGlb }
-    let rel = acc.offset
-    if elem_i > (0xFFFFFFFFFFFFu64 - rel) / stride { fail ModelError.OutOfBounds }
-    let pos_in_view = rel + elem_i * stride + comp_i * cs
-    if pos_in_view > bv.length || cs > bv.length - pos_in_view { fail ModelError.OutOfBounds }
+    if acc.offset > bv.length { fail ModelError.OutOfBounds }
+    let rem = bv.length - acc.offset
+    if elem_i > rem / stride { fail ModelError.OutOfBounds }
+    let off = elem_i * stride
+    let comp_off = comp_i * cs
+    if comp_off > rem - off || cs > rem - off - comp_off { fail ModelError.OutOfBounds }
+    let pos_in_view = acc.offset + off + comp_off
     let pos = bv.offset + pos_in_view
     if pos > bin.len() || cs > bin.len() - pos { fail ModelError.OutOfBounds }
     match acc.component_type {
@@ -432,8 +440,12 @@ priv fn read_acc_index(bin: [u8], bv: GlbBufferView, acc: GlbAccessor, elem_i: u
     if cs == 0u64 || acc.components != 1u64 || elem_i >= acc.count { fail ModelError.OutOfBounds }
     let stride = if bv.stride == 0u64 { cs } else { bv.stride }
     if cs > stride { fail ModelError.InvalidGlb }
-    let pos_in_view = acc.offset + elem_i * stride
-    if pos_in_view > bv.length || cs > bv.length - pos_in_view { fail ModelError.OutOfBounds }
+    if acc.offset > bv.length { fail ModelError.OutOfBounds }
+    let rem = bv.length - acc.offset
+    if elem_i > rem / stride { fail ModelError.OutOfBounds }
+    let off = elem_i * stride
+    if cs > rem - off { fail ModelError.OutOfBounds }
+    let pos_in_view = acc.offset + off
     let pos = bv.offset + pos_in_view
     if pos > bin.len() || cs > bin.len() - pos { fail ModelError.OutOfBounds }
     match acc.component_type {
@@ -455,10 +467,10 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
     let img_idx: Option<u64> = .None
     if mat_val.get_view("pbrMetallicRoughness") is .Some(pbr) {
         if pbr.get_view("baseColorFactor") is .Some(bcf) && bcf.is_array() && bcf.len() >= 4u64 {
-            let r = match bcf.at_view(0u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-            let g = match bcf.at_view(1u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-            let b = match bcf.at_view(2u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-            let a = match bcf.at_view(3u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
+            let r = match bcf.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            let g = match bcf.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            let b = match bcf.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            let a = match bcf.at_view(3u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
             mat.albedo = Rgba.new(unit_to_u8(r), unit_to_u8(g), unit_to_u8(b), unit_to_u8(a))
         }
         mat.metallic = std.f32.clamp(json_f32_or(pbr, "metallicFactor", 1.0f32), 0.0f32, 1.0f32)
@@ -473,9 +485,9 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
         }
     }
     if mat_val.get_view("emissiveFactor") is .Some(ef) && ef.is_array() && ef.len() >= 3u64 {
-        let er = match ef.at_view(0u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let eg = match ef.at_view(1u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let eb = match ef.at_view(2u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
+        let er = match ef.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let eg = match ef.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let eb = match ef.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
         if er > 0.0f32 || eg > 0.0f32 || eb > 0.0f32 {
             mat.emissive = Rgba.new(unit_to_u8(er), unit_to_u8(eg), unit_to_u8(eb), 255u8)
             mat.emissive_strength = 1.0f32
@@ -505,24 +517,24 @@ priv fn parse_node_transform(node: view std.json.Value) -> math.Mat4 {
     }
     let t = math.Vec3.ZERO
     if node.get_view("translation") is .Some(tv) && tv.is_array() && tv.len() >= 3u64 {
-        let tx = match tv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let ty = match tv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let tz = match tv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
+        let tx = match tv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let ty = match tv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let tz = match tv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
         t = math.Vec3.new(tx, ty, tz)
     }
     let q = math.Quat.IDENTITY
     if node.get_view("rotation") is .Some(rv) && rv.is_array() && rv.len() >= 4u64 {
-        let qx = match rv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qy = match rv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qz = match rv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qw = match rv.at_view(3u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
+        let qx = match rv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qy = match rv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qz = match rv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qw = match rv.at_view(3u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
         q = math.Quat.from_xyzw(qx, qy, qz, qw).normalize_or_identity()
     }
     let s = math.Vec3.ONE
     if node.get_view("scale") is .Some(sv) && sv.is_array() && sv.len() >= 3u64 {
-        let sx = match sv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-        let sy = match sv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-        let sz = match sv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
+        let sx = match sv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+        let sy = match sv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+        let sz = match sv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
         s = math.Vec3.new(sx, sy, sz)
     }
     math.Mat4.from_scale_rotation_translation(s, q, t)
@@ -807,7 +819,8 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                 if scene_obj.get_view("nodes") is .Some(sn_v) && sn_v.is_array() {
                     for k in 0..sn_v.len() {
                         if sn_v.at_view(k) is .Some(nv) {
-                            if nv.as_u64() is .Some(ni) && ni < ncount {
+                            if nv.as_u64() is .Some(ni) && ni < ncount && !visited[ni] {
+                                visited[ni] = true
                                 stack_idx.push(ni)
                                 stack_depth.push(0u32)
                                 stack_mat.push(math.Mat4.IDENTITY)
@@ -819,24 +832,28 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
             }
         }
         if !seeded {
+            visited[0u64] = true
             stack_idx.push(0u64)
             stack_depth.push(0u32)
             stack_mat.push(math.Mat4.IDENTITY)
         }
-        while stack_idx.len() > 0u64 {
+        let total_verts: u64 = 0u64
+        while stack_idx.len() > 0u64 && parts.len() < 256u64 {
             let ni = stack_idx.try_pop() ?? 0u64
             let depth = stack_depth.try_pop() ?? 0u32
             let parent_m = stack_mat.try_pop() ?? math.Mat4.IDENTITY
-            if ni >= ncount || depth > 32u32 || visited[ni] { continue }
-            visited[ni] = true
+            if ni >= ncount || depth > 32u32 { continue }
             if nodes_v.at_view(ni) is .Some(node) && node.is_object() {
                 let world_m = parent_m.mul(parse_node_transform(node))
                 if node.get_view("mesh") is .Some(mv) {
                     if mv.as_u64() is .Some(mi) && mi < meshes_v.len() {
                         if meshes_v.at_view(mi) is .Some(mesh_obj) && mesh_obj.get_view("primitives") is .Some(prims_v) && prims_v.is_array() {
                             for pi in 0..prims_v.len() {
+                                if parts.len() >= 256u64 { break }
                                 if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
                                     let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats)?
+                                    total_verts = total_verts + p.0.vertices.len()
+                                    if total_verts > 1048576u64 { fail ModelError.OutOfBounds }
                                     parts.push(ParsedGlbPart { mesh: move p.0, material: p.1, image_index: p.2, transform: world_m })
                                 }
                             }
@@ -847,6 +864,7 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                     for ci in 0..ch_v.len() {
                         if ch_v.at_view(ci) is .Some(cv) {
                             if cv.as_u64() is .Some(child_i) && child_i < ncount && !visited[child_i] {
+                                visited[child_i] = true
                                 stack_idx.push(child_i)
                                 stack_depth.push(depth + 1u32)
                                 stack_mat.push(world_m)
@@ -982,8 +1000,13 @@ priv fn read_acc_u16(bin: [u8], bv: GlbBufferView, acc: GlbAccessor, elem_i: u64
     let elem_sz = cs * acc.components
     let stride = if bv.stride == 0u64 { elem_sz } else { bv.stride }
     if elem_sz > stride { fail ModelError.InvalidGlb }
-    let pos_in_view = acc.offset + elem_i * stride + lane * cs
-    if pos_in_view > bv.length || cs > bv.length - pos_in_view { fail ModelError.OutOfBounds }
+    if acc.offset > bv.length { fail ModelError.OutOfBounds }
+    let rem = bv.length - acc.offset
+    if elem_i > rem / stride { fail ModelError.OutOfBounds }
+    let off = elem_i * stride
+    let comp_off = lane * cs
+    if comp_off > rem - off || cs > rem - off - comp_off { fail ModelError.OutOfBounds }
+    let pos_in_view = acc.offset + off + comp_off
     let pos = bv.offset + pos_in_view
     if pos > bin.len() || cs > bin.len() - pos { fail ModelError.OutOfBounds }
     match acc.component_type {
@@ -1002,24 +1025,24 @@ priv fn parse_node_trs_fields(node: view std.json.Value) -> (math.Vec3, math.Qua
     }
     let t = math.Vec3.ZERO
     if node.get_view("translation") is .Some(tv) && tv.is_array() && tv.len() >= 3u64 {
-        let tx = match tv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let ty = match tv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let tz = match tv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
+        let tx = match tv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let ty = match tv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let tz = match tv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
         t = math.Vec3.new(tx, ty, tz)
     }
     let q = math.Quat.IDENTITY
     if node.get_view("rotation") is .Some(rv) && rv.is_array() && rv.len() >= 4u64 {
-        let qx = match rv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qy = match rv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qz = match rv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0f32 }
-        let qw = match rv.at_view(3u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
+        let qx = match rv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qy = match rv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qz = match rv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        let qw = match rv.at_view(3u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
         q = math.Quat.from_xyzw(qx, qy, qz, qw).normalize_or_identity()
     }
     let s = math.Vec3.ONE
     if node.get_view("scale") is .Some(sv) && sv.is_array() && sv.len() >= 3u64 {
-        let sx = match sv.at_view(0u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-        let sy = match sv.at_view(1u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
-        let sz = match sv.at_view(2u64) { .Some(x) => (x.as_f64() ?? 1.0).to_f32(), .None => 1.0f32 }
+        let sx = match sv.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+        let sy = match sv.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+        let sz = match sv.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
         s = math.Vec3.new(sx, sy, sz)
     }
     (t, q, s, has_matrix, mat)
@@ -1344,21 +1367,54 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
     if !meshes_v.is_array() || meshes_v.len() == 0u64 { fail ModelError.InvalidGlb }
     let parts: Vec<ParsedAnimatedGlbPart> = []
     if root.get_view("nodes") is .Some(nodes_v) && nodes_v.is_array() {
-        for ni in 0..nodes_v.len() {
+        let ncount = nodes_v.len()
+        let parent_of: Vec<i32> = Vec.filled(ncount, -1)
+        for pi_n in 0..ncount {
+            if nodes_v.at_view(pi_n) is .Some(pnv) && pnv.get_view("children") is .Some(ch_v) && ch_v.is_array() {
+                for ci in 0..ch_v.len() {
+                    if ch_v.at_view(ci) is .Some(cv) {
+                        if cv.as_u64() is .Some(child_i) && child_i < ncount && parent_of[child_i] < 0 {
+                            parent_of[child_i] = pi_n.to_i32()
+                        }
+                    }
+                }
+            }
+        }
+        let total_verts: u64 = 0u64
+        for ni in 0..ncount {
+            if parts.len() >= 256u64 { break }
             if nodes_v.at_view(ni) is .Some(nv) && nv.is_object() {
                 if nv.get_view("mesh") is .Some(mv) {
                     if mv.as_u64() is .Some(mi) && mi < meshes_v.len() {
                         if meshes_v.at_view(mi) is .Some(mesh_obj) && mesh_obj.get_view("primitives") is .Some(prims_v) && prims_v.is_array() {
+                            let chain: Vec<u64> = []
+                            let cur_n: i32 = ni.to_i32()
+                            let step: u32 = 0u32
+                            while cur_n >= 0 && cur_n.to_u64() < ncount && step < 32u32 {
+                                chain.push(cur_n.to_u64())
+                                cur_n = parent_of[cur_n.to_u64()]
+                                step += 1u32
+                            }
+                            let world_m = math.Mat4.IDENTITY
+                            while chain.len() > 0u64 {
+                                let anc = chain.try_pop() ?? 0u64
+                                if nodes_v.at_view(anc) is .Some(anv) && anv.is_object() {
+                                    world_m = world_m.mul(parse_node_transform(anv))
+                                }
+                            }
                             for pi in 0..prims_v.len() {
+                                if parts.len() >= 256u64 { break }
                                 if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
                                     let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats)?
+                                    total_verts = total_verts + p.0.vertices.len()
+                                    if total_verts > 1048576u64 { fail ModelError.OutOfBounds }
                                     let skin = parse_glb_skin_weights(prim_obj, bin, bvs, accs, p.0.vertices.len())?
                                     parts.push(ParsedAnimatedGlbPart {
                                         base_mesh: move p.0,
                                         skin,
                                         material: p.1,
                                         image_index: p.2,
-                                        transform: parse_node_transform(nv),
+                                        transform: world_m,
                                         node_index: ni.to_i32(),
                                     })
                                 }

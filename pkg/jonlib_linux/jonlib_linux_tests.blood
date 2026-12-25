@@ -239,10 +239,8 @@ test "M9 Linux X11 Vulkan swapchain presentation smoke check" {
     provide { LinuxSys, jonlib_linux.Window("Jonlib X11", 96u32, 64u32) } {
         let backend = jonlib_linux.WindowControl.window_backend()
         let sc = jonlib_linux.WindowControl.has_swapchain()
-        assert backend <= 2u32
-        if backend != 0u32 && jonlib_linux.WindowControl.vulkan_devices() > 0u32 {
-            assert sc
-        }
+        assert backend == 2u32
+        assert jonlib_linux.WindowControl.vulkan_devices() > 0u32 && sc
         let sh = jonlib.load_shader_wgsl("m9_win_wave", M9_VK_WAVE_WGSL)?
         for _f in 0..2 {
             jonlib_linux.WindowControl.begin_drawing()
@@ -272,13 +270,15 @@ priv fn render_vk_postfx_scene(pass: jonlib.PostFxPass, time: f32) needs { jonli
 
 @target(os: "linux")
 test "M10 Vulkan PostFX presets and custom sample_tex WGSL shader match Headless.Software" {
-    let passes: [jonlib.PostFxPass; 4] = [
+    let passes: [jonlib.PostFxPass; 6] = [
         jonlib.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32),
         jonlib.PostFxPass.crt(0.35f32, 0.12f32, 0.35f32),
         jonlib.PostFxPass.chromatic_aberration(2.0f32),
         jonlib.PostFxPass.vignette_grade(1.1f32, 1.15f32, 1.05f32, 0.4f32, jonlib.WHITE),
+        jonlib.PostFxPass.water_ripple(0.015f32, 12.0f32, 2.0f32),
+        jonlib.PostFxPass.edge_detect(1.6f32, jonlib.SKYBLUE),
     ]
-    for i in 0..4u64 {
+    for i in 0..6u64 {
         let p = passes[i]
         let sw = provide { jonlib.Headless.Software(64u32, 48u32) } {
             render_vk_postfx_scene(p, 0.5f32)
@@ -352,14 +352,44 @@ test "M11.2 Linux Vulkan parity for shadows, skybox IBL, instancing, mipmaps, an
         let ftex = jonlib.load_texture_from_image(chk)
         assert jonlib.gen_texture_mipmaps(ftex)
         jonlib.set_texture_filter(ftex, .Trilinear)
-        assert jonlib.unload_texture(ftex)
+        jonlib.draw_texture_pro(
+            ftex,
+            jonlib.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32),
+            jonlib.RectF.new(2.0f32, 2.0f32, 8.0f32, 8.0f32),
+            math.Vec2.ZERO,
+            0.0f32,
+            jonlib.WHITE,
+        )
         let rt = jonlib.load_render_texture_msaa(32u32, 32u32, 4u32)
         assert jonlib.is_render_texture_valid(rt)
         jonlib.begin_texture_mode(rt)
         jonlib.clear_background(jonlib.BLACK)
         jonlib.draw_triangle(math.Vec2.new(2.0f32, 2.0f32), math.Vec2.new(2.0f32, 28.0f32), math.Vec2.new(28.0f32, 28.0f32), jonlib.WHITE)
         jonlib.end_texture_mode()
+        jonlib.draw_texture_rec(
+            jonlib.render_texture_color(rt),
+            jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32),
+            math.Vec2.new(20.0f32, 2.0f32),
+            jonlib.WHITE,
+        )
+        let msaa_snap = jonlib_linux.OffscreenControl.snapshot_image()
+        let edge_px = jonlib.image_get_pixel(msaa_snap, 35u32, 17u32)
+        assert edge_px.r > 0u8 && edge_px.r < 255u8
+        assert jonlib.unload_texture(ftex)
         assert jonlib.unload_render_texture(rt)
+        // Re-render clean scene for parity diff against `sw`.
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.set_light_3d(jonlib.DirLight { dir: ld, color: jonlib.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        jonlib.begin_shadow_pass_3d(sc)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.begin_mode_3d(cam)
+        jonlib.set_ibl_3d(sky)
+        jonlib.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), jonlib.TextureId.NONE, jonlib.WHITE)
+        jonlib.draw_mesh_instanced_3d(cube_m, insts, jonlib.TextureId.NONE)
+        jonlib.draw_skybox_3d(sky)
+        jonlib.end_mode_3d()
         jonlib_linux.OffscreenControl.snapshot_image()
     }
     let rep = image.diff(sw, vk, image.DiffOptions.within(4u8))?
@@ -371,10 +401,8 @@ test "M12 Linux Wayland xdg-shell Vulkan swapchain smoke check" {
     provide { LinuxSys, jonlib_linux.Window("Jonlib Wayland", 96u32, 64u32) } {
         let backend = jonlib_linux.WindowControl.window_backend()
         let sc = jonlib_linux.WindowControl.has_swapchain()
-        assert backend <= 2u32
-        if backend == 1u32 && jonlib_linux.WindowControl.vulkan_devices() > 0u32 {
-            assert sc
-        }
+        assert backend == 1u32
+        assert jonlib_linux.WindowControl.vulkan_devices() > 0u32 && sc
         for _f in 0..2 {
             jonlib_linux.WindowControl.begin_drawing()
             jonlib.clear_background(jonlib.SLATE)

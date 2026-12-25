@@ -1972,13 +1972,17 @@ test "M13.1 pure-Blood CPU sample_tex WGSL evaluator matches Bloom/EdgeDetect an
     let fb_b_ref = Framebuffer.new(32u32, 32u32)
     let fb_b_wgsl = Framebuffer.new(32u32, 32u32)
     apply_postfx_cpu(mut fb_b_ref, textures, tid, dst, bloom, 0.0f32)
-    sm.render_cpu_textured(bloom_sh, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_b_wgsl)?
+    let bp = parse_textured_wgsl(sm.wgsl_source(bloom_sh))?
+    let .Some((bsc, bvals)) = sm.schema_and_vals(bloom_sh) else { assert false; return }
+    eval_textured_wgsl_to_fb(bp, bsc, bvals, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_b_wgsl)
     assert image.diff(fb_b_ref.to_image(), fb_b_wgsl.to_image(), image.DiffOptions.within(1u8))?.passed()
 
     let fb_e_ref = Framebuffer.new(32u32, 32u32)
     let fb_e_wgsl = Framebuffer.new(32u32, 32u32)
     apply_postfx_cpu(mut fb_e_ref, textures, tid, dst, edge, 0.0f32)
-    sm.render_cpu_textured(edge_sh, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_e_wgsl)?
+    let ep = parse_textured_wgsl(sm.wgsl_source(edge_sh))?
+    let .Some((esc, evals)) = sm.schema_and_vals(edge_sh) else { assert false; return }
+    eval_textured_wgsl_to_fb(ep, esc, evals, textures, tid, dst, 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_e_wgsl)
     assert image.diff(fb_e_ref.to_image(), fb_e_wgsl.to_image(), image.DiffOptions.within(1u8))?.passed()
 
     // Custom channel-swap + UV offset shader executes accurately on Headless.Software.
@@ -2284,4 +2288,98 @@ test "property: reorder_bidi_line preserves codepoint count for mixed scripts" (
     }
     let out = reorder_bidi_line(cps, .Auto)
     assert out.len() == cps.len()
+}
+
+test "M14.1 adversarial parser, numeric, bidi, shader_cpu, and MSAA RT regressions" {
+    // F14: QOA crafted huge declared_frames header must not OOM; returns cleanly.
+    let qoa_bomb: [u8; 16] = [
+        0x71u8, 0x6Fu8, 0x61u8, 0x66u8,
+        0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8,
+        2u8, 0x00u8, 0xBBu8, 0x80u8,
+        0x00u8, 0x14u8, 0x00u8, 0x28u8,
+    ]
+    let qs = QoaStream.open(qoa_bomb)?
+    assert qs.total_frames <= 5120u64
+
+    // F17: TTF NaN size_px rejected cleanly without trapping.
+    let ttf = build_synthetic_ttf()
+    let nan_res = try build_font_atlas_ascii(ttf, 0.0f32 / 0.0f32)
+    assert nan_res is .Err(TtfError.UnsupportedFormat)
+
+    // F18: GSUB/GPOS parsers reject/bound malicious aliased counts quickly.
+    let bad_gsub: Vec<u8> = []
+    push_u32_be(mut bad_gsub, 0x00010000u32)
+    push_u16_be(mut bad_gsub, 1u16)
+    push_u16_be(mut bad_gsub, 16u16)
+    push_u16_be(mut bad_gsub, 0u16)
+    push_u16_be(mut bad_gsub, 0u16)
+    push_u32_be(mut bad_gsub, 0x47535542u32)
+    push_u32_be(mut bad_gsub, 0u32)
+    push_u32_be(mut bad_gsub, 28u32)
+    push_u32_be(mut bad_gsub, 12u32)
+    for _i in 0..12 { bad_gsub.push(0u8) }
+    let gr = parse_gsub_ligatures(bad_gsub)?
+    assert gr.len() == 0u64
+
+    // H19: skeletal skinning ignores NaN / negative weights cleanly.
+    let bv = Vertex3D.new(math.Vec3.new(1.0f32, 2.0f32, 3.0f32), math.Vec3.Y, math.Vec2.ZERO, WHITE)
+    let skin = SkinWeights {
+        joints: [[0u16, 0u16, 0u16, 0u16]],
+        weights: [[0.0f32 / 0.0f32, 1.0f32, -2.0f32, 0.0f32]],
+    }
+    let mats: [math.Mat4; 1] = [math.Mat4.from_translation(math.Vec3.new(5.0f32, 0.0f32, 0.0f32))]
+    let dst_v: [Vertex3D; 1] = [bv]
+    let bm = Mesh3D { vertices: [bv], indices: [0u32] }
+    skin_mesh_into(bm, skin, mats, mut dst_v)
+    assert std.f32.is_finite(dst_v[0u64].pos.x) && approx_eq(dst_v[0u64].pos.x, 6.0f32, 0.01f32)
+
+    // H20: bidi keeps ASCII digits LTR inside RTL paragraph and bridges neutral space between RTL chars.
+    let rtl_digits: [u32; 6] = [0x05D0u32, 0x0020u32, 0x0032u32, 0x0030u32, 0x0032u32, 0x0036u32]
+    let rd_out = reorder_bidi_line(rtl_digits, .Auto)
+    assert rd_out[0u64] == 0x0032u32 && rd_out[1u64] == 0x0030u32 && rd_out[2u64] == 0x0032u32 && rd_out[3u64] == 0x0036u32
+    let ltr_rtl: [u32; 5] = [0x0041u32, 0x0020u32, 0x05D0u32, 0x0020u32, 0x05D1u32]
+    let lr_out = reorder_bidi_line(ltr_rtl, .Ltr)
+    assert lr_out[2u64] == 0x05D1u32 && lr_out[4u64] == 0x05D0u32
+
+    // H20: TextAlign.Justify expands word spacing on wrapped non-final line.
+    let cps: [u32; 4] = [32u32, 65u32, 79u32, 66u32]
+    let atlas = build_font_atlas(ttf, 20.0f32, cps)?
+    let opts_j = TextLayoutOptions { max_width: 56.0f32, align: .Justify, direction: .Ltr, line_height_scale: 1.0f32, letter_spacing: 0.0f32 }
+    let lay_j = layout_text_boxed(atlas, "A A A A A", opts_j)
+    assert lay_j.line_count >= 2u32
+
+    // P2: spatial_audio dist_sq overflow returns attenuated gain (not 1.0).
+    let huge = compute_spatial_params(AudioListener3D.default(), AudioSource3D.at(math.Vec3.new(1e25f32, 0.0f32, 0.0f32)))
+    assert std.f32.is_finite(huge.gain) && huge.gain < 0.5f32
+
+    // F7: PostFx drawn inside a 2x MSAA RenderTexture2D must survive resolve on Headless.Software.
+    let msaa_fx = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let src_t = load_texture_from_image(gen_image_color(8u32, 8u32, RED))
+        let rt = load_render_texture_msaa(32u32, 32u32, 4u32)
+        begin_texture_mode(rt)
+        clear_background(BLACK)
+        draw_postfx(PostFxPass.passthrough(), src_t, RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), 0.0f32)
+        end_texture_mode()
+        clear_background(BLACK)
+        draw_texture_rec(render_texture_color(rt), RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, WHITE)
+        let _ = unload_render_texture(rt)
+        let _ = unload_texture(src_t)
+        jonlib.Headless.snapshot_image()
+    }
+    assert image_get_pixel(msaa_fx, 16u32, 16u32).r > 220u8
+
+    // H14: shader_cpu integer division and compound swizzle assignment.
+    let swz_wgsl = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = (uv.x + px.x + sample_tex(uv).r) * 0.0;\n  let n = 5 / 2;\n  var v = vec3f(0.1, 0.2, 0.3);\n  v.yz += vec2f(0.3, 0.4);\n  return vec4f(f32(n) * 0.25 + k, v.y, v.z, 1.0);\n}\n"
+    let sm_s = ShaderSlotMap.new()
+    let sid_s = sm_s.load_wgsl("m14_swz", swz_wgsl)?
+    let .Some((sc_s, _vals_s)) = sm_s.schema_and_vals(sid_s) else { assert false; return }
+    let swz_prog = parse_textured_wgsl(swz_wgsl)?
+    let fb_s = Framebuffer.new(4u32, 4u32)
+    let ts_s = TextureSlotMap.new()
+    eval_textured_wgsl_to_fb(swz_prog, sc_s, [], ts_s, TextureId.NONE, RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32), 0.0f32, 1.0f32, math.Vec2.ZERO, 0.0f32, mut fb_s)
+    let sp = fb_s.get_pixel(1u32, 1u32)
+    // 5/2 == 2 -> 0.5 -> ~128; v.y = 0.2+0.3 = 0.5 -> ~128; v.z = 0.3+0.4 = 0.7 -> ~179
+    assert (sp.r.to_i32() - 128).abs() <= 2
+    assert (sp.g.to_i32() - 128).abs() <= 2
+    assert (sp.b.to_i32() - 179).abs() <= 2
 }

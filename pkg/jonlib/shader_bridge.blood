@@ -17,7 +17,7 @@ priv struct ShaderSlot {
     msl_source: str
     glsl_source: str
     hlsl_source: str
-    tex_prog: Option<TexShaderProg>
+    wgsl_source: str
     uses_texture: bool
     backend_slot: u32
     backend_gen: u32
@@ -49,7 +49,7 @@ priv fn next_shader_gen(gen: u32) -> u32 {
 pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> ShaderId fails { ShaderError } {
     let uses_texture = source.contains("sample_tex(")
     let effective_src = if uses_texture {
-        "fn sample_tex(uv: vec2f) -> vec4f { return vec4f(clamp(uv.x, 0.0, 1.0), 0.0009765625, 0.0, 1.0); }\n${source}"
+        "fn sample_tex(uv: vec2f) -> vec4f { return vec4f(clamp(uv.x, 0.0, 1.0), 0.0001220703125, 0.31415927, 1.0); }\n${source}"
     } else {
         source.clone()
     }
@@ -72,11 +72,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
     let msl = if uses_texture { rewrite_msl_with_texture(raw_msl) } else { raw_msl.clone() }
     let glsl = transpile_msl_to_glsl450(raw_msl)
     let hlsl = transpile_msl_to_hlsl50(raw_msl)
-    let tex_prog: Option<TexShaderProg> = if uses_texture {
-        .Some(parse_textured_wgsl(source)?)
-    } else {
-        .None
-    }
+    let wgsl_src = source.clone()
     if m.free_list.len() > 0u64 {
         let idx = m.free_list.try_pop() ?? 0u32
         let slot_i = idx.to_u64()
@@ -88,7 +84,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].msl_source = move msl
         m.slots[slot_i].glsl_source = move glsl
         m.slots[slot_i].hlsl_source = move hlsl
-        m.slots[slot_i].tex_prog = move tex_prog
+        m.slots[slot_i].wgsl_source = move wgsl_src
         m.slots[slot_i].uses_texture = uses_texture
         m.slots[slot_i].backend_slot = 0u32
         m.slots[slot_i].backend_gen = 0u32
@@ -106,7 +102,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         msl_source: move msl,
         glsl_source: move glsl,
         hlsl_source: move hlsl,
-        tex_prog: move tex_prog,
+        wgsl_source: move wgsl_src,
         uses_texture,
         backend_slot: 0u32,
         backend_gen: 0u32,
@@ -134,7 +130,7 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].msl_source = ""
     m.slots[idx].glsl_source = ""
     m.slots[idx].hlsl_source = ""
-    m.slots[idx].tex_prog = .None
+    m.slots[idx].wgsl_source = ""
     m.slots[idx].uses_texture = false
     m.slots[idx].backend_slot = 0u32
     m.slots[idx].backend_gen = 0u32
@@ -345,42 +341,18 @@ pub fn ShaderSlotMap.render_cpu(
     }
 }
 
-/// Evaluates a textured (`sample_tex(uv)`) WGSL fragment shader on CPU directly into `fb`.
-pub fn ShaderSlotMap.render_cpu_textured(
-    m: ShaderSlotMap,
-    id: ShaderId,
-    textures: TextureSlotMap,
-    tex: TextureId,
-    dst: RectF,
-    time: f32,
-    dpr: f32,
-    ptr: math.Vec2,
-    seed: f32,
-    mut fb: Framebuffer,
-) fails { ShaderError } {
-    if !m.is_valid(id) { fail ShaderError.InvalidShader }
+/// Returns the original WGSL source text for a live shader, or `""` for stale handles.
+pub fn ShaderSlotMap.wgsl_source(m: ShaderSlotMap, id: ShaderId) -> str {
+    if !m.is_valid(id) { return "" }
+    m.slots[id.id.to_u64()].wgsl_source.clone()
+}
+
+/// Returns the cloned schema and uniform values for a live shader (used by CPU evaluators).
+pub fn ShaderSlotMap.schema_and_vals(m: ShaderSlotMap, id: ShaderId) -> Option<(shader.Schema, Vec<shader.V>)> {
+    if !m.is_valid(id) { return .None }
     let idx = id.id.to_u64()
-    match m.slots[idx].tex_prog {
-        .Some(tprog) => {
-            match m.slots[idx].schema {
-                .Some(schema) => {
-                    eval_textured_wgsl_to_fb(
-                        tprog,
-                        schema,
-                        m.slots[idx].vals,
-                        textures,
-                        tex,
-                        dst,
-                        time,
-                        dpr,
-                        ptr,
-                        seed,
-                        mut fb,
-                    )
-                }
-                .None => fail ShaderError.InvalidShader,
-            }
-        }
-        .None => fail ShaderError.InvalidShader,
+    match m.slots[idx].schema {
+        .Some(sc) => .Some((sc.clone(), m.slots[idx].vals.clone())),
+        .None => .None,
     }
 }

@@ -90,4 +90,30 @@ test "M13.2 iOS Metal encoder parity vs Headless.Software (2D, 3D PBR, shadows, 
     }
     let edge_px = jonlib.image_get_pixel(msaa, 15u32, 15u32)
     assert edge_px.r > 0u8 && edge_px.r < 255u8
+
+    // Custom sample_tex WGSL shader on iOS Metal encoder vs Headless.Software.
+    let chk = jonlib.gen_image_checked(32u32, 32u32, 8u32, 8u32, jonlib.Rgba.rgb(200u8, 60u8, 120u8), jonlib.Rgba.rgb(40u8, 220u8, 90u8))
+    let custom_wgsl = "struct Params {\n  tint: vec3f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let c = sample_tex(uv);\n  return vec4f(clamp(c.rgb * params.tint + vec3f(k), vec3f(0.0), vec3f(1.0)), 1.0);\n}\n"
+    let dst = jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32)
+    let sh_sw = provide { jonlib.Headless.Software(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(chk)
+        let sh = jonlib.load_shader_wgsl("m14_ios_sw", custom_wgsl)?
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.5f32, 1.0f32, 0.5f32))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib.Headless.snapshot_image()
+    }
+    let sh_ios = provide { IosSys, jonlib_ios.Offscreen(32u32, 32u32) } {
+        let t = jonlib.load_texture_from_image(chk)
+        let sh = jonlib.load_shader_wgsl("m14_ios_mtl", custom_wgsl)?
+        assert jonlib.set_shader_vec3(sh, "tint", math.Vec3.new(0.5f32, 1.0f32, 0.5f32))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = jonlib.unload_shader(sh)
+        let _ = jonlib.unload_texture(t)
+        jonlib_ios.Offscreen.snapshot_image()
+    }
+    assert image.diff(sh_sw, sh_ios, image.DiffOptions.within(2u8))?.passed()
 }

@@ -168,7 +168,8 @@ priv fn vorbis_float32_unpack(val: u32) -> f32 {
     let exp = ((val & 0x7FE00000u32) >> 21u32).to_i32() - 788
     let signed_m = if sign { -mant } else { mant }
     let scale = std.f64.pow(2.0, exp.to_f64())
-    (signed_m * scale).to_f32()
+    let res = (signed_m * scale).to_f32()
+    if std.f32.is_finite(res) { res } else { 0.0f32 }
 }
 
 priv fn lookup1_values(entries: u64, dim: u64) -> u64 {
@@ -374,6 +375,7 @@ priv fn parse_codebook(mut br: BitReader) -> VorbisCodebook fails { AudioError }
         }
     }
     let trie = build_huff_trie_exact(lengths)?
+    if trie.left.len() > 262144u64 { fail AudioError.UnsupportedFormat }
     let lookup_type = br.read_bits(4u32)
     let min_val = 0.0f32
     let delta_val = 0.0f32
@@ -387,8 +389,10 @@ priv fn parse_codebook(mut br: BitReader) -> VorbisCodebook fails { AudioError }
         seq_p = br.read_bit() != 0u32
         lookup_values = if lookup_type == 1u32 { lookup1_values(entries, dim) } else { entries * dim }
         if lookup_values > 262144u64 { fail AudioError.UnsupportedFormat }
-        mults.reserve(lookup_values)
+        let init_cap = if lookup_values > 1024u64 { 1024u64 } else { lookup_values }
+        mults.reserve(init_cap)
         for _i in 0..lookup_values {
+            if br.eof { fail AudioError.InvalidOgg }
             mults.push(br.read_bits(val_bits).to_f32())
         }
     } else if lookup_type != 0u32 {
@@ -442,13 +446,19 @@ priv fn parse_floor1(mut br: BitReader) -> Floor1Cfg fails { AudioError } {
     }
     let multiplier = br.read_bits(2u32) + 1u32
     let rangebits = br.read_bits(4u32)
-    let x_list: Vec<u16> = [0u16, (1u32 << rangebits).to_u16()]
+    let x_max = (1u32 << rangebits).to_u16()
+    let x_list: Vec<u16> = [0u16, x_max]
     for pi in 0..partitions {
         let cls = part_classes[pi].to_u64()
         let dim = class_dims[cls].to_u64()
         for _j in 0..dim {
             if x_list.len() >= 65u64 { fail AudioError.InvalidOgg }
-            x_list.push(br.read_bits(rangebits).to_u16())
+            let xv = br.read_bits(rangebits).to_u16()
+            if xv == 0u16 || xv >= x_max { fail AudioError.InvalidOgg }
+            for k in 0..x_list.len() {
+                if x_list[k] == xv { fail AudioError.InvalidOgg }
+            }
+            x_list.push(xv)
         }
     }
     if br.eof { fail AudioError.InvalidOgg }
@@ -493,29 +503,30 @@ priv fn high_neighbor(x_list: [u16], idx: u64) -> u64 {
 }
 
 priv fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
-    let adx = x1 - x0
-    if adx == 0 { return y0 }
-    let dy = y1 - y0
-    let ady = if dy < 0 { -dy } else { dy }
-    let err = ady * (x - x0)
+    let adx = x1.to_i64() - x0.to_i64()
+    if adx == 0i64 { return y0 }
+    let dy = y1.to_i64() - y0.to_i64()
+    let ady = if dy < 0i64 { -dy } else { dy }
+    let err = ady * (x.to_i64() - x0.to_i64())
     let off = err / adx
-    if dy < 0 { y0 - off } else { y0 + off }
+    let res = if dy < 0i64 { y0.to_i64() - off } else { y0.to_i64() + off }
+    std.num.clamp(res, -1048576i64, 1048576i64).to_i32()
 }
 
 priv fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, mut curve: [f32]) {
     let limit = curve.len().to_i32()
     if x1 <= x0 || x0 >= limit { return }
-    let dy = y1 - y0
-    let adx = x1 - x0
-    let ady = if dy < 0 { -dy } else { dy }
+    let dy = y1.to_i64() - y0.to_i64()
+    let adx = x1.to_i64() - x0.to_i64()
+    let ady = if dy < 0i64 { -dy } else { dy }
     let base = dy / adx
-    let sy = if dy < 0 { base - 1 } else { base + 1 }
-    let rem_ady = ady - (if base < 0 { -base } else { base }) * adx
-    let err = 0
-    let y = y0
+    let sy = if dy < 0i64 { base - 1i64 } else { base + 1i64 }
+    let rem_ady = ady - (if base < 0i64 { -base } else { base }) * adx
+    let err: i64 = 0i64
+    let y = y0.to_i64()
     let x = x0
     if x >= 0 && x < limit {
-        curve[x.to_u64()] = curve[x.to_u64()] * floor1_from_db(if y < 0 { 0u64 } else { y.to_u64() })
+        curve[x.to_u64()] = curve[x.to_u64()] * floor1_from_db(if y < 0i64 { 0u64 } else { y.to_u64() })
     }
     x += 1
     while x < x1 && x < limit {
@@ -582,12 +593,12 @@ priv fn decode_floor1_packet(
     step2[1u64] = true
     let final_y: Vec<i32> = Vec.filled(values, 0)
     final_y[0u64] = fy[0u64]
-    final_y[1u64] = fy[1u64]
+    final_y[1u64] = std.num.clamp(fy[1u64], 0, rng)
     for i in 2..values {
         let lo = low_neighbor(fl.x_list, i)
         let hi = high_neighbor(fl.x_list, i)
         let pred = render_point(fl.x_list[lo].to_i32(), final_y[lo], fl.x_list[hi].to_i32(), final_y[hi], fl.x_list[i].to_i32())
-        let val = fy[i]
+        let val = std.num.clamp(fy[i], 0, rng)
         let highroom = rng - pred
         let lowroom = pred
         let room = if highroom < lowroom { highroom * 2 } else { lowroom * 2 }
@@ -610,6 +621,7 @@ priv fn decode_floor1_packet(
             step2[i] = false
             final_y[i] = pred
         }
+        final_y[i] = std.num.clamp(final_y[i], 0, rng)
     }
     .Some((final_y, step2))
 }
@@ -1239,9 +1251,9 @@ pub fn decode_ogg_vorbis(bytes: [u8]) -> SoundClip fails { AudioError } {
     }
 
     if last_granule >= 0i64 {
-        let max_floats = last_granule.to_u64() * 2u64
-        if max_floats < stereo_out.len() {
-            stereo_out.truncate(max_floats)
+        let lg = last_granule.to_u64()
+        if lg < stereo_out.len() / 2u64 {
+            stereo_out.truncate(lg * 2u64)
         }
     }
     SoundClip { sample_rate, channels: 2u32, samples: stereo_out }

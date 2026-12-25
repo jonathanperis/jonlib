@@ -78,13 +78,13 @@ pub fn compute_spatial_params(listener: AudioListener3D, source: AudioSource3D) 
     let right_len = right_raw.length()
     let right = if right_len > 1e-6f32 && std.f32.is_finite(right_len) { right_raw.scale(1.0f32 / right_len) } else { math.Vec3.X }
 
-    let delta = math.Vec3.new(spos.x - lpos.x, spos.y - lpos.y, spos.z - lpos.z)
-    let dist_sq = delta.dot(delta)
-    let dist = if dist_sq > 0.0f32 && std.f32.is_finite(dist_sq) { std.f32.sqrt(dist_sq) } else { 0.0f32 }
-    let dir = if dist > 1e-5f32 { delta.scale(1.0f32 / dist) } else { math.Vec3.ZERO }
-
     let min_d = safe_f32_clamp(source.min_distance, 0.01f32, 100000.0f32, 1.0f32)
     let max_d = std.f32.max(safe_f32_clamp(source.max_distance, 0.01f32, 100000.0f32, 50.0f32), min_d + 0.001f32)
+    let delta = math.Vec3.new(spos.x - lpos.x, spos.y - lpos.y, spos.z - lpos.z)
+    let dist_sq = delta.dot(delta)
+    let dist = if !std.f32.is_finite(dist_sq) { max_d } else if dist_sq > 0.0f32 { std.f32.sqrt(dist_sq) } else { 0.0f32 }
+    let dir = if dist > 1e-5f32 && std.f32.is_finite(dist_sq) { delta.scale(1.0f32 / dist) } else { math.Vec3.ZERO }
+
     let rolloff = safe_f32_clamp(source.rolloff, 0.0f32, 32.0f32, 1.0f32)
     let atten: f32 = match source.attenuation {
         .None => 1.0f32,

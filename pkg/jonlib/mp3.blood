@@ -152,8 +152,8 @@ priv fn mp3_hdr_crc(h1: u8) -> bool { (h1 & 1u8) == 0u8 }
 priv fn mp3_hdr_pad(h2: u8) -> u64 { if (h2 & 2u8) != 0u8 { 1u64 } else { 0u64 } }
 priv fn mp3_hdr_mono(h3: u8) -> bool { (h3 & 0xC0u8) == 0xC0u8 }
 priv fn mp3_hdr_ms(h3: u8) -> bool { (h3 & 0xE0u8) == 0x60u8 }
-priv fn mp3_hdr_i_stereo(h3: u8) -> bool { (h3 & 0x10u8) != 0u8 }
-priv fn mp3_hdr_test_ms(h3: u8) -> bool { (h3 & 0x20u8) != 0u8 }
+priv fn mp3_hdr_i_stereo(h3: u8) -> bool { (h3 & 0xD0u8) == 0x50u8 }
+priv fn mp3_hdr_test_ms(h3: u8) -> bool { (h3 & 0xE0u8) == 0x60u8 }
 priv fn mp3_hdr_my_sr(h1: u8, h2: u8) -> u8 {
     let sri = (h2 >> 2u8) & 3u8
     let m1 = (h1 >> 3u8) & 1u8
@@ -295,9 +295,10 @@ priv fn mp3_read_side_info(
                     g.n_long_sfb = 0u8
                     g.n_short_sfb = 39u8
                 } else {
+                    let m25_8 = mp3_hdr_my_sr(h1, h2) == 2u8
                     g.sfb_kind = 2u8
-                    g.n_long_sfb = if mpeg1 { 8u8 } else { 6u8 }
-                    g.n_short_sfb = 30u8
+                    g.n_long_sfb = if mpeg1 { 8u8 } else if m25_8 { 3u8 } else { 6u8 }
+                    g.n_short_sfb = if m25_8 { 33u8 } else { 30u8 }
                 }
             }
             tables = bs.get_bits(10) << 5u32
@@ -576,7 +577,7 @@ priv fn mp3_huffman(
         if (next_ptr.to_i64() * 8i64 - 24i64 + bs_sh.to_i64()) > limit_bits { break }
 
         np -= 1
-        if np == 0 {
+        if np <= 0 {
             np = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_i32() / 2
             sfb_i += 1u64
             if np <= 0 { break }
@@ -592,7 +593,7 @@ priv fn mp3_huffman(
             }
         }
         np -= 1
-        if np == 0 {
+        if np <= 0 {
             np = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_i32() / 2
             sfb_i += 1u64
             if np <= 0 { break }
@@ -1116,7 +1117,11 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
             pos += 1u64
             continue
         }
-        if out_sr == 0u32 { out_sr = sr }
+        if out_sr == 0u32 {
+            out_sr = sr
+        } else if sr != out_sr {
+            break
+        }
         let nch: u64 = if mp3_hdr_mono(h3) { 1u64 } else { 2u64 }
         let ngr: u64 = if mp3_hdr_mpeg1(h1) { 2u64 } else { 1u64 }
         let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
@@ -1169,7 +1174,9 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
                 }
                 for ch in 0..nch {
                     let g = grs[gbase + ch]
-                    let n_long: u64 = (if g.mixed_block_flag != 0u8 { 2u64 } else { 0u64 }) << (if mp3_hdr_my_sr(h1, h2) == 2u8 { 1u64 } else { 0u64 })
+                    let n_long: u64 = if g.mixed_block_flag != 0u8 {
+                        if mp3_hdr_my_sr(h1, h2) == 2u8 { 2u64 } else { 2u64 }
+                    } else { 0u64 }
                     let aa_bands: i32 = 31
                     if g.n_short_sfb != 0u8 {
                         aa_bands = n_long.to_i32() - 1

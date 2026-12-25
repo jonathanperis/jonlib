@@ -3,13 +3,14 @@
 // Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
 // so headless CI builds stay clean while full desktop environments get live backends.
 #include <errno.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+#if defined(__ELF__) && !defined(__ANDROID__) && (defined(__clang__) || defined(__GNUC__))
 #define JONLIB_ANDROID_DEP_LIB(lib) \
     __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"" lib "\"\n.previous")
 #else
@@ -334,6 +335,7 @@ typedef struct JonlibAndroidWindow {
 } JonlibAndroidWindow;
 
 typedef struct JonlibAndroidAudio {
+    pthread_mutex_t mu;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
@@ -350,7 +352,7 @@ typedef struct JonlibAndroidAudio {
 #endif
 } JonlibAndroidAudio;
 
-#if JONLIB_HAVE_WAYLAND || JONLIB_HAVE_X11
+#if JONLIB_HAVE_WAYLAND || JONLIB_HAVE_X11 || JONLIB_HAVE_ANDROID_NDK
 static void linux_push_event(
     JonlibAndroidWindow *win,
     uint32_t kind,
@@ -366,7 +368,9 @@ static void linux_push_event(
     win->ev_tail = (win->ev_tail + 1u) % JONLIB_ANDROID_EV_CAP;
     win->ev_count += 1u;
 }
+#endif
 
+#if JONLIB_HAVE_WAYLAND || JONLIB_HAVE_X11
 static uint32_t linux_non_empty_env(const char *name) {
     const char *v = getenv(name);
     return (v != NULL && v[0] != '\0') ? 1u : 0u;
@@ -1181,6 +1185,7 @@ static const char *const kJonlibVkFs3D =
     "        lit += (v_base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
     "    o_col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);\n"
+    "    if (o_col.a <= 0.0) discard;\n"
     "}\n";
 
 static const char *const kJonlibVkVsShadow =
@@ -3923,12 +3928,24 @@ int32_t jonlib_android_draw_skybox_3d(
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
-    VkRect2D sc = { .offset = { 0, 0 }, .extent = { aw, ah } };
+    int32_t sx0 = 0, sy0 = 0, sx1 = (int32_t)aw, sy1 = (int32_t)ah;
+    if (win->scissor_enabled) {
+        int32_t rx0 = win->scissor_x, ry0 = win->scissor_y;
+        int32_t rx1 = rx0 + win->scissor_w, ry1 = ry0 + win->scissor_h;
+        if (rx0 > sx0) sx0 = rx0;
+        if (ry0 > sy0) sy0 = ry0;
+        if (rx1 < sx1) sx1 = rx1;
+        if (ry1 < sy1) sy1 = ry1;
+    }
+    VkRect2D sc = {
+        .offset = { sx0, sy0 },
+        .extent = { (sx1 > sx0) ? (uint32_t)(sx1 - sx0) : 0u, (sy1 > sy0) ? (uint32_t)(sy1 - sy0) : 0u },
+    };
     vkCmdSetViewport(cb, 0u, 1u, &vp);
     vkCmdSetScissor(cb, 0u, 1u, &sc);
     VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_pipe_layout_3d, 0u, 2u, sets, 0u, NULL);
-    vkCmdDraw(cb, 3u, 1u, 0u, 0u);
+    if (sc.extent.width > 0u && sc.extent.height > 0u) vkCmdDraw(cb, 3u, 1u, 0u, 0u);
     vkCmdEndRenderPass(cb);
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
@@ -4111,7 +4128,8 @@ int32_t jonlib_android_shader_draw_tex(
         JonlibVkTexSlot *cand = &win->vk_tex[tex_slot];
         if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img) {
             src_view = cand->view;
-            uint32_t sidx = (uint32_t)(cand->filter & 1u) * 2u + (uint32_t)(cand->wrap & 1u);
+            uint32_t fidx = cand->filter <= 2u ? cand->filter : 1u;
+            uint32_t sidx = fidx * 2u + (uint32_t)(cand->wrap & 1u);
             src_samp = win->vk_samplers[sidx];
             ts_slot = cand;
         }
@@ -4132,9 +4150,12 @@ int32_t jonlib_android_shader_draw_tex(
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
 
     memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
-    memset(win->vk_sh_params_ptr, 0, 4096u);
-    if (params_bytes != NULL && params_len > 0u) {
-        size_t copy_n = params_len < 4096u ? params_len : 4096u;
+    size_t copy_n = (params_bytes != NULL && params_len > 0u) ? (params_len < 4096u ? params_len : 4096u) : 0u;
+    size_t clear_n = (copy_n + 255u) & ~(size_t)255u;
+    if (clear_n == 0u) clear_n = 256u;
+    if (clear_n > 4096u) clear_n = 4096u;
+    memset(win->vk_sh_params_ptr, 0, clear_n);
+    if (copy_n > 0u) {
         memcpy(win->vk_sh_params_ptr, params_bytes, copy_n);
     }
 
@@ -4274,6 +4295,7 @@ uint64_t jonlib_android_audio_create(uint32_t sample_rate, int32_t headless_null
     if (ac == NULL) {
         return 0u;
     }
+    (void)pthread_mutex_init(&ac->mu, NULL);
     ac->sample_rate = sr;
     ac->headless = headless_null;
     ac->cap_frames = sr;
@@ -4339,6 +4361,7 @@ void jonlib_android_audio_destroy(uint64_t handle) {
     }
 #endif
     ac->audio_live = 0;
+    (void)pthread_mutex_destroy(&ac->mu);
     free(ac->ring);
     ac->ring = NULL;
     free(ac);
@@ -4375,6 +4398,7 @@ uint32_t jonlib_android_audio_push(uint64_t handle, const float *pcm, size_t sam
     }
 #endif
 
+    (void)pthread_mutex_lock(&ac->mu);
     uint32_t space = ac->cap_frames - ac->count_frames;
     uint32_t take = (req < space) ? req : space;
     for (uint32_t i = 0u; i < take; i++) {
@@ -4384,12 +4408,17 @@ uint32_t jonlib_android_audio_push(uint64_t handle, const float *pcm, size_t sam
         ac->write_pos = (ac->write_pos + 1u) % ac->cap_frames;
     }
     ac->count_frames += take;
+    (void)pthread_mutex_unlock(&ac->mu);
     return take;
 }
 
 uint32_t jonlib_android_audio_queued_frames(uint64_t handle) {
     if (handle == 0u) return 0u;
-    return ((JonlibAndroidAudio *)(uintptr_t)handle)->count_frames;
+    JonlibAndroidAudio *ac = (JonlibAndroidAudio *)(uintptr_t)handle;
+    (void)pthread_mutex_lock(&ac->mu);
+    uint32_t q = ac->count_frames;
+    (void)pthread_mutex_unlock(&ac->mu);
+    return q;
 }
 
 int32_t jonlib_android_audio_is_live(uint64_t handle) {
@@ -4489,15 +4518,36 @@ int32_t jonlib_android_bind_window(uint64_t handle, ANativeWindow *nw) {
     if (w > 0 && h > 0) {
         win->width = (uint32_t)w;
         win->height = (uint32_t)h;
-        push_event(win, JONLIB_EV_RESIZE, 0u, (float)w, (float)h);
+        linux_push_event(win, JONLIB_EV_RESIZE, 0u, (float)w, (float)h);
     }
 #if JONLIB_HAVE_VULKAN
-    if (win->vk_instance != VK_NULL_HANDLE && win->vk_surface == VK_NULL_HANDLE) {
+    if (win->vk_instance != VK_NULL_HANDLE) {
+        if (win->vk_surface != VK_NULL_HANDLE) {
+#if JONLIB_HAVE_VK_RENDER
+            if (win->vk_dev != VK_NULL_HANDLE) {
+                (void)vkDeviceWaitIdle(win->vk_dev);
+                vk_destroy_swapchain(win);
+            }
+#endif
+            vkDestroySurfaceKHR(win->vk_instance, win->vk_surface, NULL);
+            win->vk_surface = VK_NULL_HANDLE;
+        }
         VkAndroidSurfaceCreateInfoKHR sci;
         memset(&sci, 0, sizeof(sci));
         sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
         sci.window = nw;
-        (void)vkCreateAndroidSurfaceKHR(win->vk_instance, &sci, NULL, &win->vk_surface);
+        if (vkCreateAndroidSurfaceKHR(win->vk_instance, &sci, NULL, &win->vk_surface) != VK_SUCCESS) {
+            win->vk_surface = VK_NULL_HANDLE;
+            return 0;
+        }
+#if JONLIB_HAVE_VK_RENDER
+        if (win->vk_dev != VK_NULL_HANDLE && win->vk_phys != VK_NULL_HANDLE) {
+            VkBool32 sup = VK_FALSE;
+            if (vkGetPhysicalDeviceSurfaceSupportKHR(win->vk_phys, win->vk_qfam, win->vk_surface, &sup) == VK_SUCCESS && sup == VK_TRUE) {
+                (void)vk_create_swapchain(win);
+            }
+        }
+#endif
     }
     return win->vk_surface != VK_NULL_HANDLE ? 1 : 0;
 #else
@@ -4513,11 +4563,11 @@ int32_t jonlib_android_handle_input_event(uint64_t handle, const AInputEvent *ev
         int32_t action = AKeyEvent_getAction(ev);
         int32_t code = AKeyEvent_getKeyCode(ev);
         if (action == AKEY_EVENT_ACTION_DOWN) {
-            push_event(win, JONLIB_EV_KEY_DOWN, (uint32_t)code, 0.0f, 0.0f);
+            linux_push_event(win, JONLIB_EV_KEY_DOWN, (uint32_t)code, 0.0f, 0.0f);
             return 1;
         }
         if (action == AKEY_EVENT_ACTION_UP) {
-            push_event(win, JONLIB_EV_KEY_UP, (uint32_t)code, 0.0f, 0.0f);
+            linux_push_event(win, JONLIB_EV_KEY_UP, (uint32_t)code, 0.0f, 0.0f);
             return 1;
         }
         return 0;
@@ -4528,13 +4578,13 @@ int32_t jonlib_android_handle_input_event(uint64_t handle, const AInputEvent *ev
         size_t ptr_idx = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
         size_t count = AMotionEvent_getPointerCount(ev);
         if (masked == AMOTION_EVENT_ACTION_CANCEL) {
-            push_event(win, JONLIB_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
+            linux_push_event(win, JONLIB_EV_TOUCH_CANCEL, 0u, 0.0f, 0.0f);
             return 1;
         }
         if (masked == AMOTION_EVENT_ACTION_MOVE) {
             for (size_t i = 0u; i < count; i++) {
                 int32_t pid = AMotionEvent_getPointerId(ev, i);
-                push_event(win, JONLIB_EV_TOUCH_MOVE, (uint32_t)(pid + 1), AMotionEvent_getX(ev, i), AMotionEvent_getY(ev, i));
+                linux_push_event(win, JONLIB_EV_TOUCH_MOVE, (uint32_t)(pid + 1), AMotionEvent_getX(ev, i), AMotionEvent_getY(ev, i));
             }
             return 1;
         }
@@ -4543,11 +4593,11 @@ int32_t jonlib_android_handle_input_event(uint64_t handle, const AInputEvent *ev
             float x = AMotionEvent_getX(ev, ptr_idx);
             float y = AMotionEvent_getY(ev, ptr_idx);
             if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
-                push_event(win, JONLIB_EV_TOUCH_DOWN, (uint32_t)(pid + 1), x, y);
+                linux_push_event(win, JONLIB_EV_TOUCH_DOWN, (uint32_t)(pid + 1), x, y);
                 return 1;
             }
             if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_POINTER_UP) {
-                push_event(win, JONLIB_EV_TOUCH_UP, (uint32_t)(pid + 1), x, y);
+                linux_push_event(win, JONLIB_EV_TOUCH_UP, (uint32_t)(pid + 1), x, y);
                 return 1;
             }
         }

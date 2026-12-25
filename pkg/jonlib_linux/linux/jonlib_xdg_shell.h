@@ -33,7 +33,28 @@ struct xdg_toplevel_listener {
     void (*close)(void *data, struct xdg_toplevel *toplevel);
 };
 
-static const struct wl_interface *jonlib_xdg_types[14];
+static const struct wl_interface jonlib_xdg_wm_base_interface;
+static const struct wl_interface jonlib_xdg_surface_interface;
+static const struct wl_interface jonlib_xdg_toplevel_interface;
+
+static const struct wl_interface *const jonlib_xdg_types[16] = {
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    &jonlib_xdg_surface_interface,
+    &wl_surface_interface,
+    &jonlib_xdg_toplevel_interface,
+    NULL,
+    &jonlib_xdg_surface_interface,
+    NULL,
+    &jonlib_xdg_toplevel_interface,
+    &wl_seat_interface,
+    NULL,
+    NULL,
+    NULL,
+};
 
 static const struct wl_message jonlib_xdg_wm_base_requests[] = {
     { "destroy", "", jonlib_xdg_types + 0 },
@@ -99,20 +120,7 @@ static const struct wl_interface jonlib_xdg_toplevel_interface = {
 };
 
 static inline void jonlib_xdg_init_types(void) {
-    jonlib_xdg_types[0] = NULL;
-    jonlib_xdg_types[1] = NULL;
-    jonlib_xdg_types[2] = NULL;
-    jonlib_xdg_types[3] = NULL;
-    jonlib_xdg_types[4] = NULL;
-    jonlib_xdg_types[5] = &jonlib_xdg_surface_interface;
-    jonlib_xdg_types[6] = &wl_surface_interface;
-    jonlib_xdg_types[7] = &jonlib_xdg_toplevel_interface;
-    jonlib_xdg_types[8] = NULL;
-    jonlib_xdg_types[9] = &jonlib_xdg_surface_interface;
-    jonlib_xdg_types[10] = NULL;
-    jonlib_xdg_types[11] = &jonlib_xdg_toplevel_interface;
-    jonlib_xdg_types[12] = &wl_seat_interface;
-    jonlib_xdg_types[13] = NULL;
+    (void)jonlib_xdg_types;
 }
 
 static inline int jonlib_xdg_wm_base_add_listener(

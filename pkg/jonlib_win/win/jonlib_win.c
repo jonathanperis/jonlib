@@ -386,7 +386,9 @@ static const char *const kJonlibHlslPs3D =
     "        float spec_w = (0.25 + 0.75 * metal) * sm;\n"
     "        lit += (i.base_rgb * hemi * 0.5 + env_s * spec_w) * sky_horizon.w;\n"
     "    }\n"
-    "    return u_tex.Sample(u_smp, i.uv) * float4(saturate(lit), i.alpha);\n"
+    "    float4 out_col = u_tex.Sample(u_smp, i.uv) * float4(saturate(lit), i.alpha);\n"
+    "    clip(out_col.a - 0.0001);\n"
+    "    return out_col;\n"
     "}\n";
 
 static const char *const kJonlibHlslShadow =
@@ -593,6 +595,7 @@ typedef struct JonlibWinCtx {
 } JonlibWinCtx;
 
 typedef struct JonlibWinAudio {
+    SRWLOCK mu;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
@@ -684,7 +687,7 @@ static LRESULT CALLBACK jonlib_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (c != NULL) win_push_event(c, JONLIB_WIN_EV_CLOSE, 0u, 0.0f, 0.0f);
             return 0;
         case WM_DESTROY:
-            PostQuitMessage(0);
+            if (c != NULL) PostQuitMessage(0);
             return 0;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
@@ -930,7 +933,7 @@ static int win_init_d3d(JonlibWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
             sd.AddressV = am;
             sd.AddressW = am;
             sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            sd.MaxLOD = (fi == 2u) ? D3D11_FLOAT32_MAX : 0.0f;
             if (FAILED(ID3D11Device_CreateSamplerState(c->dev, &sd, &c->samplers[fi * 2u + wi]))) return 0;
         }
     }
@@ -1154,12 +1157,17 @@ void jonlib_win_destroy(uint64_t handle) {
     if (c->vs3d != NULL) ID3D11VertexShader_Release(c->vs3d);
     if (c->il2d != NULL) ID3D11InputLayout_Release(c->il2d);
     if (c->vs2d != NULL) ID3D11VertexShader_Release(c->vs2d);
-    if (c->staging_tex != NULL) ID3D11Texture2D_Release(c->staging_tex);
+    if (c->hwnd != NULL) {
+        (void)SetWindowLongPtrA(c->hwnd, GWLP_USERDATA, 0);
+        c->d3d_ready = 0;
+        DestroyWindow(c->hwnd);
+        c->hwnd = NULL;
+    }
+    if (c->staging_tex != NULL) { ID3D11Texture2D_Release(c->staging_tex); c->staging_tex = NULL; }
     win_release_targets(c);
-    if (c->swap != NULL) IDXGISwapChain_Release(c->swap);
-    if (c->ic != NULL) ID3D11DeviceContext_Release(c->ic);
-    if (c->dev != NULL) ID3D11Device_Release(c->dev);
-    if (c->hwnd != NULL) DestroyWindow(c->hwnd);
+    if (c->swap != NULL) { IDXGISwapChain_Release(c->swap); c->swap = NULL; }
+    if (c->ic != NULL) { ID3D11DeviceContext_Release(c->ic); c->ic = NULL; }
+    if (c->dev != NULL) { ID3D11Device_Release(c->dev); c->dev = NULL; }
     free(c);
 }
 
@@ -1285,8 +1293,8 @@ int32_t jonlib_win_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, 
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready || slot >= c->tex_len) return 0;
     JonlibWinTexSlot *s = &c->tex[slot];
-    if (!s->alive || s->gen != gen || x + w > s->width || y + h > s->height) return 0;
-    if (len < (size_t)w * (size_t)h * 4u) return 0;
+    if (!s->alive || s->gen != gen || x > s->width || w > s->width - x || y > s->height || h > s->height - y) return 0;
+    if ((size_t)w > SIZE_MAX / 4u || (size_t)h > SIZE_MAX / 4u / (size_t)w || len < (size_t)w * (size_t)h * 4u) return 0;
     D3D11_BOX box;
     box.left = x; box.top = y; box.front = 0u;
     box.right = x + w; box.bottom = y + h; box.back = 1u;
@@ -2212,6 +2220,7 @@ uint64_t jonlib_win_audio_create(uint32_t sample_rate, int32_t headless_null) {
     JonlibWinAudio *a = (JonlibWinAudio *)calloc(1u, sizeof(JonlibWinAudio));
     if (a == NULL) return 0u;
     a->sample_rate = sr;
+    InitializeSRWLock(&a->mu);
     a->headless = headless_null;
     a->cap_frames = sr;
     a->ring = (float *)calloc((size_t)a->cap_frames * 2u, sizeof(float));
@@ -2273,6 +2282,7 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
         if (FAILED(IAudioClient_GetCurrentPadding(a->client, &pad)) || pad >= a->buf_frames) return 0u;
         uint32_t avail = a->buf_frames - pad;
         uint32_t take = req < avail ? req : avail;
+        if (take == 0u) return 0u;
         BYTE *dst = NULL;
         if (SUCCEEDED(IAudioRenderClient_GetBuffer(a->render, take, &dst)) && dst != NULL) {
             memcpy(dst, pcm, (size_t)take * 2u * sizeof(float));
@@ -2281,6 +2291,7 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
         }
         return 0u;
     }
+    AcquireSRWLockExclusive(&a->mu);
     uint32_t space = a->cap_frames - a->count_frames;
     uint32_t take = req < space ? req : space;
     for (uint32_t i = 0u; i < take; i++) {
@@ -2290,6 +2301,7 @@ uint32_t jonlib_win_audio_push(uint64_t handle, const float *pcm, size_t sample_
         a->write_pos = (a->write_pos + 1u) % a->cap_frames;
     }
     a->count_frames += take;
+    ReleaseSRWLockExclusive(&a->mu);
     return take;
 }
 
@@ -2297,6 +2309,7 @@ uint32_t jonlib_win_audio_pull_test(uint64_t handle, float *out_pcm, size_t samp
     if (handle == 0u || out_pcm == NULL || sample_count < 2u) return 0u;
     JonlibWinAudio *a = (JonlibWinAudio *)(uintptr_t)handle;
     uint32_t req = (uint32_t)(sample_count / 2u);
+    AcquireSRWLockExclusive(&a->mu);
     uint32_t take = req < a->count_frames ? req : a->count_frames;
     for (uint32_t i = 0u; i < take; i++) {
         uint32_t src = a->read_pos * 2u;
@@ -2305,11 +2318,17 @@ uint32_t jonlib_win_audio_pull_test(uint64_t handle, float *out_pcm, size_t samp
         a->read_pos = (a->read_pos + 1u) % a->cap_frames;
     }
     a->count_frames -= take;
+    ReleaseSRWLockExclusive(&a->mu);
     return take;
 }
 
 uint32_t jonlib_win_audio_queued_frames(uint64_t handle) {
-    return handle ? ((JonlibWinAudio *)(uintptr_t)handle)->count_frames : 0u;
+    if (!handle) return 0u;
+    JonlibWinAudio *a = (JonlibWinAudio *)(uintptr_t)handle;
+    AcquireSRWLockShared(&a->mu);
+    uint32_t q = a->count_frames;
+    ReleaseSRWLockShared(&a->mu);
+    return q;
 }
 
 int32_t jonlib_win_audio_is_live(uint64_t handle) {

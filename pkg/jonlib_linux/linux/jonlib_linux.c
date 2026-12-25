@@ -3,6 +3,7 @@
 // Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
 // so headless CI builds stay clean while full desktop environments get live backends.
 #include <errno.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -335,6 +336,7 @@ typedef struct JonlibLinuxWindow {
 } JonlibLinuxWindow;
 
 typedef struct JonlibLinuxAudio {
+    pthread_mutex_t mu;
     float *ring;
     uint32_t cap_frames;
     uint32_t read_pos;
@@ -1182,6 +1184,7 @@ static const char *const kJonlibVkFs3D =
     "        lit += (v_base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;\n"
     "    }\n"
     "    o_col = texture(u_tex, v_uv) * vec4(clamp(lit, 0.0, 1.0), v_alpha);\n"
+    "    if (o_col.a <= 0.0) discard;\n"
     "}\n";
 
 static const char *const kJonlibVkVsShadow =
@@ -3917,12 +3920,24 @@ int32_t jonlib_linux_draw_skybox_3d(
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, is_msaa ? win->vk_pipe_sky_msaa : win->vk_pipe_sky);
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
-    VkRect2D sc = { .offset = { 0, 0 }, .extent = { aw, ah } };
+    int32_t sx0 = 0, sy0 = 0, sx1 = (int32_t)aw, sy1 = (int32_t)ah;
+    if (win->scissor_enabled) {
+        int32_t rx0 = win->scissor_x, ry0 = win->scissor_y;
+        int32_t rx1 = rx0 + win->scissor_w, ry1 = ry0 + win->scissor_h;
+        if (rx0 > sx0) sx0 = rx0;
+        if (ry0 > sy0) sy0 = ry0;
+        if (rx1 < sx1) sx1 = rx1;
+        if (ry1 < sy1) sy1 = ry1;
+    }
+    VkRect2D sc = {
+        .offset = { sx0, sy0 },
+        .extent = { (sx1 > sx0) ? (uint32_t)(sx1 - sx0) : 0u, (sy1 > sy0) ? (uint32_t)(sy1 - sy0) : 0u },
+    };
     vkCmdSetViewport(cb, 0u, 1u, &vp);
     vkCmdSetScissor(cb, 0u, 1u, &sc);
     VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, win->vk_pipe_layout_3d, 0u, 2u, sets, 0u, NULL);
-    vkCmdDraw(cb, 3u, 1u, 0u, 0u);
+    if (sc.extent.width > 0u && sc.extent.height > 0u) vkCmdDraw(cb, 3u, 1u, 0u, 0u);
     vkCmdEndRenderPass(cb);
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
@@ -4105,7 +4120,8 @@ int32_t jonlib_linux_shader_draw_tex(
         JonlibVkTexSlot *cand = &win->vk_tex[tex_slot];
         if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img) {
             src_view = cand->view;
-            uint32_t sidx = (uint32_t)(cand->filter & 1u) * 2u + (uint32_t)(cand->wrap & 1u);
+            uint32_t fidx = cand->filter <= 2u ? cand->filter : 1u;
+            uint32_t sidx = fidx * 2u + (uint32_t)(cand->wrap & 1u);
             src_samp = win->vk_samplers[sidx];
             ts_slot = cand;
         }
@@ -4126,9 +4142,12 @@ int32_t jonlib_linux_shader_draw_tex(
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
 
     memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
-    memset(win->vk_sh_params_ptr, 0, 4096u);
-    if (params_bytes != NULL && params_len > 0u) {
-        size_t copy_n = params_len < 4096u ? params_len : 4096u;
+    size_t copy_n = (params_bytes != NULL && params_len > 0u) ? (params_len < 4096u ? params_len : 4096u) : 0u;
+    size_t clear_n = (copy_n + 255u) & ~(size_t)255u;
+    if (clear_n == 0u) clear_n = 256u;
+    if (clear_n > 4096u) clear_n = 4096u;
+    memset(win->vk_sh_params_ptr, 0, clear_n);
+    if (copy_n > 0u) {
         memcpy(win->vk_sh_params_ptr, params_bytes, copy_n);
     }
 
@@ -4268,6 +4287,7 @@ uint64_t jonlib_linux_audio_create(uint32_t sample_rate, int32_t headless_null) 
     if (ac == NULL) {
         return 0u;
     }
+    (void)pthread_mutex_init(&ac->mu, NULL);
     ac->sample_rate = sr;
     ac->headless = headless_null;
     ac->cap_frames = sr;
@@ -4333,6 +4353,7 @@ void jonlib_linux_audio_destroy(uint64_t handle) {
     }
 #endif
     ac->audio_live = 0;
+    (void)pthread_mutex_destroy(&ac->mu);
     free(ac->ring);
     ac->ring = NULL;
     free(ac);
@@ -4369,6 +4390,7 @@ uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sampl
     }
 #endif
 
+    (void)pthread_mutex_lock(&ac->mu);
     uint32_t space = ac->cap_frames - ac->count_frames;
     uint32_t take = (req < space) ? req : space;
     for (uint32_t i = 0u; i < take; i++) {
@@ -4378,12 +4400,17 @@ uint32_t jonlib_linux_audio_push(uint64_t handle, const float *pcm, size_t sampl
         ac->write_pos = (ac->write_pos + 1u) % ac->cap_frames;
     }
     ac->count_frames += take;
+    (void)pthread_mutex_unlock(&ac->mu);
     return take;
 }
 
 uint32_t jonlib_linux_audio_queued_frames(uint64_t handle) {
     if (handle == 0u) return 0u;
-    return ((JonlibLinuxAudio *)(uintptr_t)handle)->count_frames;
+    JonlibLinuxAudio *ac = (JonlibLinuxAudio *)(uintptr_t)handle;
+    (void)pthread_mutex_lock(&ac->mu);
+    uint32_t q = ac->count_frames;
+    (void)pthread_mutex_unlock(&ac->mu);
+    return q;
 }
 
 int32_t jonlib_linux_audio_is_live(uint64_t handle) {

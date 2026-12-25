@@ -409,7 +409,11 @@ priv fn rewrite_line_prefixes(src: str, is_hlsl: bool) -> str {
         }
         let line = src[cur..nl]
         let trimmed = strip_void_stmts(line)
-        if trimmed.starts_with("static ") {
+        if trimmed.starts_with("static inline ") {
+            out.push(trimmed[14u64..trimmed.len()])
+        } else if trimmed.starts_with("static ") {
+            out.push(trimmed[7u64..trimmed.len()])
+        } else if trimmed.starts_with("inline ") {
             out.push(trimmed[7u64..trimmed.len()])
         } else if trimmed.starts_with("constant ") {
             out.push(if is_hlsl { "static const " } else { "const " })
@@ -607,7 +611,10 @@ priv fn parse_u64_digits(s: str, from: u64) -> u64 {
     while i < n {
         let c = s.byte(i)
         if c >= '0' && c <= '9' {
-            acc = acc * 10u64 + (c - '0').to_u64()
+            let d = (c - '0').to_u64()
+            if acc <= (0xFFFFFFFFFFFFFFFFu64 - d) / 10u64 {
+                acc = acc * 10u64 + d
+            }
             i = i + 1u64
         } else {
             break
@@ -715,7 +722,7 @@ priv fn emit_hlsl_params(params: ParsedParams) -> str {
 }
 
 priv fn find_sample_tex_fn(body: str) -> Option<str> {
-    let marker = find_substr(body, "0.0009765625", 0u64) ?? return .None
+    let marker = find_substr(body, "0.0001220703125", 0u64) ?? return .None
     let back = marker
     while back > 0u64 {
         let p = back - 1u64
@@ -723,7 +730,11 @@ priv fn find_sample_tex_fn(body: str) -> Option<str> {
             let name_start = p + 14u64
             let ne = name_start
             while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
-            return .Some(body[name_start..ne].clone())
+            let slice_end = std.num.min(marker + 64u64, body.len())
+            if find_substr(body[p..slice_end], "0.31415927", 0u64) is .Some(_) {
+                return .Some(body[name_start..ne].clone())
+            }
+            return .None
         }
         back = p
     }
@@ -832,7 +843,8 @@ priv fn list_has_str(xs: [str], target: str) -> bool {
     false
 }
 
-priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra: str) -> str {
+priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra: str, depth: u32) -> str {
+    if depth > 32u32 { return src.clone() }
     let out = ""
     let i: u64 = 0u64
     let n = src.len()
@@ -846,10 +858,10 @@ priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra
             out.push(tok)
             if list_has_str(targets, tok) && i < n && src.byte(i) == '(' {
                 if find_matching_paren(src, i) is .Some(rp) {
-                    let inner = src[i + 1u64..rp]
-                    let is_def = prev_def || (rp + 1u64 < n && find_substr(src[rp + 1u64..std.num.min(rp + 6u64, n)], "{", 0u64) is .Some(_))
+                    let inner = src[i + 1u64..rp].clone()
+                    let is_def = prev_def
                     let extra = if is_def { def_extra } else { call_extra }
-                    let nested = rewrite_msl_fn_args(inner, targets, def_extra, call_extra)
+                    let nested = rewrite_msl_fn_args(inner, targets, def_extra, call_extra, depth + 1u32)
                     out.push("(")
                     out.push(nested)
                     if skip_ws(inner, 0u64) < inner.len() {
@@ -862,7 +874,7 @@ priv fn rewrite_msl_fn_args(src: str, targets: [str], def_extra: str, call_extra
                     continue
                 }
             }
-            prev_def = tok == "static" || tok == "inline"
+            prev_def = tok == "static" || tok == "inline" || tok == "float" || tok == "float2" || tok == "float3" || tok == "float4" || tok == "int" || tok == "uint" || tok == "bool" || tok == "void"
             continue
         }
         out.push(src[i..i + 1u64])
@@ -907,7 +919,7 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
         .None => return msl.clone(),
     }
     let body_end = body_start + parts.body.len()
-    let updated_body = rewrite_msl_fn_args(body, need, "texture2d<float> _src_tex, sampler _src_samp", "_src_tex, _src_samp")
+    let updated_body = rewrite_msl_fn_args(body, need, "texture2d<float> _src_tex, sampler _src_samp", "_src_tex, _src_samp", 0u32)
     let tail = msl[body_end..msl.len()].clone()
 
     // Add texture/sampler params to `shader_fs` and `shader_fs_pm`, plus pass them into the entry call.
@@ -948,8 +960,8 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
         out_tail.push(tail[pos..sig_rp])
         out_tail.push(", texture2d<float> _src_tex [[texture(0)]], sampler _src_samp [[sampler(0)]]")
         out_tail.push(tail[sig_rp..fn_ob])
-        let fs_body = tail[fn_ob..fe]
-        out_tail.push(rewrite_msl_fn_args(fs_body, entry_targets, "_src_tex, _src_samp", "_src_tex, _src_samp"))
+        let fs_body = tail[fn_ob..fe].clone()
+        out_tail.push(rewrite_msl_fn_args(fs_body, entry_targets, "_src_tex, _src_samp", "_src_tex, _src_samp", 0u32))
         tp = fe
     }
 
