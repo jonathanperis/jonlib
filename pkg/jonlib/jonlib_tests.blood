@@ -5977,7 +5977,6 @@ priv fn anim_blender_eval_zero_alloc(
     b: AnimBlender3D,
     skel: view Skeleton,
     clips: [AnimationClip],
-    bone_weights: [f32],
     mut pa: SkeletonPose,
     mut pb: SkeletonPose,
     mut po: SkeletonPose,
@@ -5985,12 +5984,12 @@ priv fn anim_blender_eval_zero_alloc(
     mut wm: [math.Mat4],
     mut sm: [math.Mat4],
 ) {
-    b.evaluate_into(skel, clips, bone_weights, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
+    b.evaluate_into(skel, clips, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
 }
 
 test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_connected, despawn cleanup, SAP parity, and zero-alloc step" {
-    // 1. Rigid Distance rod + bounded rope [min, max] + Spring tether + world pin.
-    let w = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 24u64, 128u64)
+    // 1. Rigid Distance rod + bounded rope [min, max] + zero-G slack rope + Spring tether + world pin.
+    let w = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 32u64, 128u64)
     let rod_a = w.spawn(Body3DDef.static_sphere(math.Vec3.new(0.0f32, 5.0f32, 0.0f32), 0.2f32))
     let rod_b = w.spawn(Body3DDef.sphere(math.Vec3.new(2.0f32, 5.0f32, 0.0f32), 0.25f32, 1.0f32))
     let rod_j = w.add_distance_joint(rod_a, rod_b, math.Vec3.ZERO, math.Vec3.ZERO, 2.0f32)
@@ -6002,7 +6001,7 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
         local_anchor_a: math.Vec3.new(-3.0f32, 5.0f32, 0.0f32),
         local_anchor_b: math.Vec3.ZERO,
         rest_length: 1.5f32,
-        min_length: 0.2f32,
+        min_length: 0.4f32,
         collide_connected: true,
     })
     let spr_b = w.spawn(Body3DDef.sphere(math.Vec3.new(4.0f32, 3.0f32, 0.0f32), 0.25f32, 1.0f32))
@@ -6013,7 +6012,7 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
     let bs_j = w.add_ball_socket_joint(Body3DId.NONE, pend_b, math.Vec3.new(8.0f32, 4.5f32, 0.0f32), math.Vec3.new(0.0f32, 0.5f32, 0.0f32))
     w.apply_impulse(pend_b, math.Vec3.new(1.5f32, 0.0f32, 0.4f32))
 
-    // 3. Hinge motor + twist angle limit + axis alignment.
+    // 3. Hinge motor + twist angle limit + axis alignment (positive motor drives toward +0.6 rad around +Y, T04).
     let hinge_b = w.spawn(Body3DDef.box_dyn(math.Vec3.new(-8.0f32, 5.0f32, 0.0f32), math.Vec3.new(0.6f32, 0.15f32, 0.15f32), 1.0f32))
     let hj = w.add_joint(Joint3DDef {
         kind: .Hinge,
@@ -6043,7 +6042,7 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
     let .Some((ra, rb)) = w.joint_world_anchors(rod_j) else { assert false; return }
     assert std.f32.abs(rb.sub(ra).length() - 2.0f32) < 0.08f32
     let .Some((pa, pb)) = w.joint_world_anchors(rope_j) else { assert false; return }
-    assert pb.sub(pa).length() <= 1.62f32 && pb.sub(pa).length() >= 0.15f32
+    assert pb.sub(pa).length() <= 1.62f32 && pb.sub(pa).length() >= 0.35f32
     let .Some((sa, sb)) = w.joint_world_anchors(spr_j) else { assert false; return }
     assert sb.is_finite() && sb.sub(sa).length() < 3.0f32
     let .Some((ba, bb)) = w.joint_world_anchors(bs_j) else { assert false; return }
@@ -6052,8 +6051,9 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
     let h_axis = hr.mul_vec3(math.Vec3.Y).normalize_or_zero()
     assert h_axis.y > 0.99f32
     let h_fwd = hr.mul_vec3(math.Vec3.X)
-    let twist = std.f32.atan2(h_fwd.z, h_fwd.x)
-    assert std.f32.abs(twist) > 0.1f32 && std.f32.abs(twist) < 0.85f32
+    // Right-handed rotation by +theta around +Y maps +X to (cos(theta), 0, -sin(theta)).
+    let twist = std.f32.atan2(-h_fwd.z, h_fwd.x)
+    assert twist >= 0.45f32 && twist <= 0.70f32
     assert w.contact_count() == 0u64
 
     // 5. Despawn automatically cleans up attached joints, clear() retires handles cleanly.
@@ -6066,7 +6066,64 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
     w.clear()
     assert w.joint_count() == 0u64 && !w.is_joint_valid(bs_j)
 
-    // 6. SAP-vs-brute parity with joints + NaN/Inf resilience.
+    // 6. Extended Review #12 regressions: negative motor, unlimited motor, rope slack & min_length push-out,
+    //    tilted/distinct hinge axes (J01), stiff damped spring (J02), tiny/huge dt (J03), asymmetric & locked hinges (J04),
+    //    and 2-link chain hitting floor (J05).
+    let w2 = PhysicsWorld3D.new(math.Vec3.ZERO, 24u64, 128u64)
+    let r_slk = w2.spawn(Body3DDef.sphere(math.Vec3.new(0.0f32, 0.2f32, 0.0f32), 0.2f32, 1.0f32))
+    let r_slk_j = w2.add_joint(Joint3DDef { kind: .Distance, body_a: Body3DId.NONE, body_b: r_slk, local_anchor_a: math.Vec3.ZERO, rest_length: 2.0f32, min_length: 0.8f32 })
+    let r_ok = w2.spawn(Body3DDef.sphere(math.Vec3.new(1.5f32, 1.2f32, 0.0f32), 0.2f32, 1.0f32))
+    let _r_ok_j = w2.add_joint(Joint3DDef { kind: .Distance, body_a: Body3DId.NONE, body_b: r_ok, local_anchor_a: math.Vec3.new(1.5f32, 0.0f32, 0.0f32), rest_length: 2.0f32, min_length: 0.5f32 })
+    let hm_neg = w2.spawn(Body3DDef.box_dyn(math.Vec3.new(4.0f32, 2.0f32, 0.0f32), math.Vec3.new(0.5f32, 0.15f32, 0.15f32), 1.0f32))
+    let _hm_neg_j = w2.add_joint(Joint3DDef { kind: .Hinge, body_a: Body3DId.NONE, body_b: hm_neg, local_anchor_a: math.Vec3.new(4.0f32, 2.0f32, 0.0f32), local_axis_a: math.Vec3.Y, local_axis_b: math.Vec3.Y, motor_speed: -3.0f32, max_motor_torque: 12.0f32, enable_limits: true, lower_angle: -0.6f32, upper_angle: 0.6f32 })
+    let hm_unlim = w2.spawn(Body3DDef.box_dyn(math.Vec3.new(-4.0f32, 2.0f32, 0.0f32), math.Vec3.new(0.5f32, 0.15f32, 0.15f32), 1.0f32))
+    let _hm_unlim_j = w2.add_joint(Joint3DDef { kind: .Hinge, body_a: Body3DId.NONE, body_b: hm_unlim, local_anchor_a: math.Vec3.new(-4.0f32, 2.0f32, 0.0f32), local_axis_a: math.Vec3.Y, local_axis_b: math.Vec3.Y, motor_speed: 4.0f32, max_motor_torque: 12.0f32, enable_limits: false })
+    let h_tilt_a = w2.spawn(Body3DDef { kind: .Static, shape: .Box { half_extents: math.Vec3.splat(0.25f32) }, pos: math.Vec3.new(8.0f32, 2.0f32, 0.0f32), rot: math.Quat.from_rotation_x(0.4f32) })
+    let h_tilt_b = w2.spawn(Body3DDef.box_dyn(math.Vec3.new(8.0f32, 2.0f32, 0.0f32), math.Vec3.splat(0.25f32), 1.0f32))
+    let _h_tilt_j = w2.add_joint(Joint3DDef { kind: .Hinge, body_a: h_tilt_a, body_b: h_tilt_b, local_axis_a: math.Vec3.Y, local_axis_b: math.Vec3.X, motor_speed: 2.0f32, max_motor_torque: 10.0f32, enable_limits: true, lower_angle: -0.3f32, upper_angle: 2.9f32 })
+    let h_lock = w2.spawn(Body3DDef.box_dyn(math.Vec3.new(12.0f32, 2.0f32, 0.0f32), math.Vec3.splat(0.25f32), 1.0f32))
+    let _h_lock_j = w2.add_joint(Joint3DDef { kind: .Hinge, body_a: Body3DId.NONE, body_b: h_lock, local_anchor_a: math.Vec3.new(12.0f32, 2.0f32, 0.0f32), local_axis_a: math.Vec3.Y, local_axis_b: math.Vec3.Y, motor_speed: 5.0f32, max_motor_torque: 20.0f32, enable_limits: true, lower_angle: 0.0f32, upper_angle: 0.0f32 })
+    let sp_stiff = w2.spawn(Body3DDef.sphere(math.Vec3.new(-8.0f32, 0.0f32, 0.0f32), 0.25f32, 1.0f32))
+    let _sp_stiff_j = w2.add_spring_joint(Body3DId.NONE, sp_stiff, math.Vec3.new(-8.0f32, 2.0f32, 0.0f32), math.Vec3.ZERO, 1.0f32, 5000.0f32, 500.0f32)
+    for _t in 0..45u64 {
+        let _ = w2.step(1.0f32 / 60.0f32, 6u32)
+    }
+    let .Some((sra, srb)) = w2.joint_world_anchors(r_slk_j) else { assert false; return }
+    assert srb.sub(sra).length() >= 0.72f32
+    let .Some(rok_p) = w2.position(r_ok) else { assert false; return }
+    assert std.f32.abs(rok_p.y - 1.2f32) < 1e-3f32
+    let .Some(hneg_r) = w2.rotation(hm_neg) else { assert false; return }
+    let hneg_f = hneg_r.mul_vec3(math.Vec3.X)
+    let neg_twist = std.f32.atan2(-hneg_f.z, hneg_f.x)
+    assert neg_twist <= -0.45f32 && neg_twist >= -0.70f32
+    let .Some(hun_r) = w2.rotation(hm_unlim) else { assert false; return }
+    let hun_f = hun_r.mul_vec3(math.Vec3.X)
+    let un_twist = std.f32.atan2(-hun_f.z, hun_f.x)
+    assert std.f32.abs(un_twist) > 1.0f32
+    let .Some(ht_r) = w2.rotation(h_tilt_b) else { assert false; return }
+    assert ht_r.is_finite() && std.f32.abs(ht_r.length() - 1.0f32) < 1e-3f32
+    let .Some(hl_r) = w2.rotation(h_lock) else { assert false; return }
+    let hl_f = hl_r.mul_vec3(math.Vec3.X)
+    assert std.f32.abs(std.f32.atan2(-hl_f.z, hl_f.x)) < 0.05f32
+    let .Some(sp_p) = w2.position(sp_stiff) else { assert false; return }
+    assert sp_p.is_finite() && sp_p.sub(math.Vec3.new(-8.0f32, 2.0f32, 0.0f32)).length() < 3.0f32
+    // Tiny & huge dt clamped cleanly without Inf/NaN velocities (J03).
+    let _ = w2.step(1e-7f32, 4u32)
+    let _ = w2.step(10.0f32, 4u32)
+    let .Some(sp_p2) = w2.position(sp_stiff) else { assert false; return }
+    let .Some(sp_v2) = w2.velocity(sp_stiff) else { assert false; return }
+    assert sp_p2.is_finite() && sp_v2.is_finite()
+    // 2-link vertical chain hitting floor stays finite and connected (J05).
+    let w3 = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 8u64, 64u64)
+    let _fl = w3.spawn(Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    let ch1 = w3.spawn(Body3DDef.sphere(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), 0.35f32, 1.0f32))
+    let ch2 = w3.spawn(Body3DDef.sphere(math.Vec3.new(0.0f32, 0.8f32, 0.0f32), 0.35f32, 1.0f32))
+    let cj = w3.add_ball_socket_joint(ch1, ch2, math.Vec3.new(0.0f32, -0.6f32, 0.0f32), math.Vec3.new(0.0f32, 0.6f32, 0.0f32))
+    for _t in 0..40u64 { let _ = w3.step(1.0f32 / 60.0f32, 6u32) }
+    let .Some((ca, cb)) = w3.joint_world_anchors(cj) else { assert false; return }
+    assert ca.is_finite() && cb.is_finite() && cb.sub(ca).length() < 0.12f32
+
+    // 7. SAP-vs-brute parity with joints + NaN/Inf resilience.
     let wb = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
     let ws = PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
     let ba1 = wb.spawn(Body3DDef.box_dyn(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), math.Vec3.splat(0.35f32), 1.0f32))
@@ -6088,15 +6145,16 @@ test "M39 PhysicsWorld3D Distance, Spring, BallSocket, Hinge joints, collide_con
 
 test "M39 SkeletonPose, blend_skeleton_poses_into masked blending, and AnimBlender3D zero-alloc crossfade" {
     let nodes: Vec<JointNode> = [
-        JointNode { parent: -1, translation: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: -1, translation: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: true, local_matrix: math.Mat4.from_translation(math.Vec3.new(10.0f32, 0.0f32, 0.0f32)) },
         JointNode { parent: 0, translation: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
         JointNode { parent: 1, translation: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
         JointNode { parent: 2, translation: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
     ]
+    let ibm0 = math.Mat4.from_translation(math.Vec3.new(-2.0f32, 0.0f32, 0.0f32))
     let skel = Skeleton {
         nodes,
         joint_nodes: [0u32, 1u32, 2u32, 3u32],
-        inverse_bind_matrices: Vec.filled(4u64, math.Mat4.IDENTITY),
+        inverse_bind_matrices: [ibm0, math.Mat4.IDENTITY, math.Mat4.IDENTITY, math.Mat4.IDENTITY],
     }
     let ch0 = AnimChannel {
         target_node: 1u32,
@@ -6116,13 +6174,14 @@ test "M39 SkeletonPose, blend_skeleton_poses_into masked blending, and AnimBlend
         quat_values: [],
         scalar_values: [],
     }
+    let qz_neg = math.Quat.from_rotation_z(1.0f32)
     let ch1_r = AnimChannel {
         target_node: 2u32,
         path: .Rotation,
         interp: .Linear,
         times: [0.0f32, 1.0f32],
         vec_values: [],
-        quat_values: [math.Quat.from_rotation_z(1.0f32), math.Quat.from_rotation_z(1.0f32)],
+        quat_values: [math.Quat.from_xyzw(-qz_neg.x, -qz_neg.y, -qz_neg.z, -qz_neg.w), math.Quat.from_xyzw(-qz_neg.x, -qz_neg.y, -qz_neg.z, -qz_neg.w)],
         scalar_values: [],
     }
     let clips: Vec<AnimationClip> = [
@@ -6132,6 +6191,7 @@ test "M39 SkeletonPose, blend_skeleton_poses_into masked blending, and AnimBlend
     let pa = SkeletonPose.for_skeleton(skel)
     let pb = SkeletonPose.for_skeleton(skel)
     let po = SkeletonPose.for_skeleton(skel)
+    let p_layer = SkeletonPose.for_skeleton(skel)
     let lm: Vec<math.Mat4> = Vec.filled(4u64, math.Mat4.IDENTITY)
     let wm: Vec<math.Mat4> = Vec.filled(4u64, math.Mat4.IDENTITY)
     let sm: Vec<math.Mat4> = Vec.filled(4u64, math.Mat4.IDENTITY)
@@ -6140,15 +6200,39 @@ test "M39 SkeletonPose, blend_skeleton_poses_into masked blending, and AnimBlend
     blender.crossfade_to(1u32, 0.4f32, true)
     assert blender.is_blending()
     blender.update(0.2f32, clips)
+    // Repeated per-frame crossfade_to(1) must be idempotent rather than stalling (A02).
+    blender.crossfade_to(1u32, 0.4f32, true)
     assert std.f32.abs(blender.blend_alpha() - 0.5f32) < 1e-4f32
-    anim_blender_eval_zero_alloc(blender, skel, clips, mask, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
-    // Node 1 blended at 0.5 between (0.4, 1.0, 0) and (0.0, 3.0, 0) -> y == 2.0.
+    anim_blender_eval_zero_alloc(blender, skel, clips, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
+    // Node 0 had has_matrix=true (translate +10,0,0), untouched by animation -> preserved in wm[0], ibm0 applied in sm[0] (A01, T05).
+    assert std.f32.abs(wm[0u64].w_axis.x - 10.0f32) < 1e-3f32
+    assert std.f32.abs(sm[0u64].w_axis.x - 8.0f32) < 1e-3f32
+    // Node 1 blended at 0.5 between (0.4, 1.0, 0) and (0.0, 3.0, 0) -> (0.2, 2.0, 0) (T05).
+    assert std.f32.abs(po.translations[1u64].x - 0.2f32) < 1e-3f32
     assert std.f32.abs(po.translations[1u64].y - 2.0f32) < 1e-3f32
-    // Node 2 masked to 0.0 keeps clip A identity rotation.
-    assert std.f32.abs(po.rotations[2u64].w - 1.0f32) < 1e-3f32
-    // Completing crossfade promotes clip 1 as current.
+    // Node 2 antipodal quat slerps shortest arc at alpha=0.5 (~0.5 rad around Z).
+    assert std.f32.abs(po.rotations[2u64].z - std.f32.sin(0.25f32)) < 1e-2f32
+    // Masked layer overlay preserves node 2 identity rotation even when layer clip rotates it (A04).
+    apply_masked_layer_into(pa, skel, .Some(clips[1u64]), 0.2f32, true, mask, 1.0f32, mut pb, mut p_layer)
+    assert std.f32.abs(p_layer.rotations[2u64].w - 1.0f32) < 1e-3f32
+    assert std.f32.abs(p_layer.translations[1u64].y - 3.0f32) < 1e-3f32
+    // Speed 0 pauses crossfade advance (A05).
+    blender.set_speed(0.0f32)
+    blender.update(0.2f32, clips)
+    assert std.f32.abs(blender.blend_alpha() - 0.5f32) < 1e-4f32
+    blender.set_speed(1.0f32)
+    // Mid-blend reversal swaps smoothly at C0 continuity without popping (A02).
+    blender.crossfade_to(0u32, 0.4f32, true)
+    assert blender.current_clip == 1u32 && blender.next_clip == .Some(0u32)
+    assert std.f32.abs(blender.blend_alpha() - 0.5f32) < 1e-4f32
+    // Reverse back to clip 1 and finish crossfade.
+    blender.crossfade_to(1u32, 0.4f32, true)
     blender.update(0.25f32, clips)
     assert !blender.is_blending() && blender.current_clip == 1u32
+    // Post-completion evaluate_into matches clip 1 directly (T05).
+    anim_blender_eval_zero_alloc(blender, skel, clips, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
+    assert std.f32.abs(po.translations[1u64].y - 3.0f32) < 1e-3f32
+    assert std.f32.abs(wm[0u64].w_axis.x - 10.0f32) < 1e-3f32
     // NaN dt & global weight safety.
     let nan = 0.0f32 / 0.0f32
     blender.update(nan, clips)
@@ -6174,10 +6258,50 @@ test "property: PhysicsWorld3D joints stay finite, satisfy SAP-vs-brute parity, 
     let j_kind_i = random.pick(4u64)
     let kind: Joint3DKind = match j_kind_i { 0u64 => .Distance, 1u64 => .Spring, 2u64 => .BallSocket, _ => .Hinge }
     let collide_c = random.pick(2u64) == 0u64
+    let en_lim = random.pick(2u64) == 0u64
+    let motor_s = (random.pick(21u64).to_f32() - 10.0f32) * 0.3f32
+    let min_l = if kind == .Distance && random.pick(2u64) == 0u64 { 0.25f32 } else { -1.0f32 }
+    let anc_x = (random.pick(5u64).to_f32() - 2.0f32) * 0.05f32
     let jids: Vec<Joint3DId> = Vec.with_capacity(n)
     for i in 1..n {
-        let d1 = Joint3DDef { kind, body_a: ib[i - 1u64], body_b: ib[i], rest_length: 0.9f32, stiffness: 30.0f32, damping: 4.0f32, collide_connected: collide_c }
-        let d2 = Joint3DDef { kind, body_a: is_a[i - 1u64], body_b: is_a[i], rest_length: 0.9f32, stiffness: 30.0f32, damping: 4.0f32, collide_connected: collide_c }
+        let d1 = Joint3DDef {
+            kind,
+            body_a: ib[i - 1u64],
+            body_b: ib[i],
+            local_anchor_a: math.Vec3.new(anc_x, 0.2f32, 0.0f32),
+            local_anchor_b: math.Vec3.new(-anc_x, -0.2f32, 0.0f32),
+            local_axis_a: math.Vec3.Y,
+            local_axis_b: math.Vec3.Y,
+            rest_length: 0.9f32,
+            min_length: min_l,
+            stiffness: 30.0f32,
+            damping: 4.0f32,
+            motor_speed: motor_s,
+            max_motor_torque: 8.0f32,
+            enable_limits: en_lim,
+            lower_angle: -0.7f32,
+            upper_angle: 0.7f32,
+            collide_connected: collide_c,
+        }
+        let d2 = Joint3DDef {
+            kind,
+            body_a: is_a[i - 1u64],
+            body_b: is_a[i],
+            local_anchor_a: math.Vec3.new(anc_x, 0.2f32, 0.0f32),
+            local_anchor_b: math.Vec3.new(-anc_x, -0.2f32, 0.0f32),
+            local_axis_a: math.Vec3.Y,
+            local_axis_b: math.Vec3.Y,
+            rest_length: 0.9f32,
+            min_length: min_l,
+            stiffness: 30.0f32,
+            damping: 4.0f32,
+            motor_speed: motor_s,
+            max_motor_torque: 8.0f32,
+            enable_limits: en_lim,
+            lower_angle: -0.7f32,
+            upper_angle: 0.7f32,
+            collide_connected: collide_c,
+        }
         let _ = wb.add_joint(d1)
         jids.push(ws.add_joint(d2))
     }
@@ -6189,9 +6313,19 @@ test "property: PhysicsWorld3D joints stay finite, satisfy SAP-vs-brute parity, 
     for i in 0..n {
         let .Some(pb) = wb.position(ib[i]) else { assert false; return }
         let .Some(ps) = ws.position(is_a[i]) else { assert false; return }
+        let .Some(rb) = wb.rotation(ib[i]) else { assert false; return }
         let .Some(rs) = ws.rotation(is_a[i]) else { assert false; return }
-        assert pb.is_finite() && ps.is_finite() && rs.is_finite()
+        let .Some(vb) = wb.velocity(ib[i]) else { assert false; return }
+        let .Some(vs) = ws.velocity(is_a[i]) else { assert false; return }
+        let .Some(ab) = wb.angular_velocity(ib[i]) else { assert false; return }
+        let .Some(as_) = ws.angular_velocity(is_a[i]) else { assert false; return }
+        assert pb.is_finite() && ps.is_finite() && rb.is_finite() && rs.is_finite()
+        assert vb.is_finite() && vs.is_finite() && ab.is_finite() && as_.is_finite()
+        assert std.f32.abs(rs.length() - 1.0f32) < 1e-3f32
         assert std.f32.abs(pb.x - ps.x) < 1e-4f32 && std.f32.abs(pb.y - ps.y) < 1e-4f32 && std.f32.abs(pb.z - ps.z) < 1e-4f32
+        assert std.f32.abs(rb.x - rs.x) < 1e-4f32 && std.f32.abs(rb.y - rs.y) < 1e-4f32 && std.f32.abs(rb.z - rs.z) < 1e-4f32 && std.f32.abs(rb.w - rs.w) < 1e-4f32
+        assert std.f32.abs(vb.x - vs.x) < 1e-4f32 && std.f32.abs(vb.y - vs.y) < 1e-4f32 && std.f32.abs(vb.z - vs.z) < 1e-4f32
+        assert std.f32.abs(ab.x - as_.x) < 1e-4f32 && std.f32.abs(ab.y - as_.y) < 1e-4f32 && std.f32.abs(ab.z - as_.z) < 1e-4f32
     }
     assert ws.despawn(is_a[0u64])
     assert !ws.is_joint_valid(jids[0u64])
@@ -6207,23 +6341,69 @@ test "property: blend_skeleton_poses_into and AnimBlender3D keep unit rotations 
     let a_s: Vec<math.Vec3> = Vec.with_capacity(n)
     let b_s: Vec<math.Vec3> = Vec.with_capacity(n)
     let mask: Vec<f32> = Vec.with_capacity(n)
-    for _i in 0..n {
+    let nan = 0.0f32 / 0.0f32
+    for i in 0..n {
         a_t.push(math.Vec3.new((random.pick(21u64).to_f32() - 10.0f32) * 0.2f32, 0.0f32, 0.0f32))
         b_t.push(math.Vec3.new(0.0f32, (random.pick(21u64).to_f32() - 10.0f32) * 0.2f32, 0.0f32))
         a_r.push(math.Quat.from_rotation_x((random.pick(63u64).to_f32() - 31.0f32) * 0.1f32))
-        b_r.push(math.Quat.from_rotation_y((random.pick(63u64).to_f32() - 31.0f32) * 0.1f32))
+        let br0 = math.Quat.from_rotation_y((random.pick(63u64).to_f32() - 31.0f32) * 0.1f32)
+        b_r.push(if (i % 2u64) == 1u64 { math.Quat.from_xyzw(-br0.x, -br0.y, -br0.z, -br0.w) } else { br0 })
         a_s.push(math.Vec3.ONE)
         b_s.push(math.Vec3.splat(0.5f32 + random.pick(15u64).to_f32() * 0.1f32))
-        mask.push(random.pick(11u64).to_f32() * 0.1f32)
+        mask.push(if random.pick(10u64) == 0u64 { nan } else { random.pick(11u64).to_f32() * 0.1f32 })
     }
     let o_t: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
     let o_r: Vec<math.Quat> = Vec.filled(n, math.Quat.IDENTITY)
     let o_s: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ONE)
-    let gw = random.pick(101u64).to_f32() * 0.01f32
+    let gw = if random.pick(8u64) == 0u64 { nan } else { random.pick(101u64).to_f32() * 0.01f32 }
     let out_n = blend_skeleton_poses_into(a_t, a_r, a_s, b_t, b_r, b_s, mask, gw, mut o_t, mut o_r, mut o_s)
     assert out_n == n
+    // Also check empty mask path cleanly uses gw across all bones (T06).
+    let out_n2 = blend_skeleton_poses_into(a_t, a_r, a_s, b_t, b_r, b_s, [], gw, mut o_t, mut o_r, mut o_s)
+    assert out_n2 == n
     for i in 0..n {
         assert o_t[i].is_finite() && o_s[i].is_finite() && o_r[i].is_finite()
         assert std.f32.abs(o_r[i].length() - 1.0f32) < 1e-3f32
+    }
+    // Fuzz AnimBlender3D state transitions including mid-blend interrupts, negative/NaN dt, and OOB clips (T06).
+    let nodes: Vec<JointNode> = [
+        JointNode { parent: -1, translation: math.Vec3.ZERO, rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 0, translation: math.Vec3.new(0.0f32, 1.0f32, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+    ]
+    let skel = Skeleton { nodes, joint_nodes: [0u32, 1u32], inverse_bind_matrices: [math.Mat4.IDENTITY, math.Mat4.IDENTITY] }
+    let clips: Vec<AnimationClip> = [
+        AnimationClip { name: "c0", duration: 0.8f32, channels: [AnimChannel { target_node: 1u32, path: .Translation, interp: .Linear, times: [0.0f32, 0.8f32], vec_values: [math.Vec3.ZERO, math.Vec3.X], quat_values: [], scalar_values: [] }] },
+        AnimationClip { name: "c1", duration: 0.5f32, channels: [AnimChannel { target_node: 1u32, path: .Rotation, interp: .Linear, times: [0.0f32, 0.5f32], vec_values: [], quat_values: [math.Quat.IDENTITY, math.Quat.from_rotation_y(1.2f32)], scalar_values: [] }] },
+        AnimationClip { name: "c2", duration: 1.0f32, channels: [] },
+    ]
+    let pa = SkeletonPose.for_skeleton(skel)
+    let pb = SkeletonPose.for_skeleton(skel)
+    let po = SkeletonPose.for_skeleton(skel)
+    let lm: Vec<math.Mat4> = Vec.filled(2u64, math.Mat4.IDENTITY)
+    let wm: Vec<math.Mat4> = Vec.filled(2u64, math.Mat4.IDENTITY)
+    let sm: Vec<math.Mat4> = Vec.filled(2u64, math.Mat4.IDENTITY)
+    let b = AnimBlender3D.new(0u32, true)
+    let ops = 3u64 + random.pick(8u64)
+    for _k in 0..ops {
+        let op = random.pick(5u64)
+        if op == 0u64 {
+            let target = match random.pick(4u64) { 0u64 => 0u32, 1u64 => 1u32, 2u64 => 2u32, _ => 99u32 }
+            let dur = match random.pick(4u64) { 0u64 => nan, 1u64 => -0.2f32, 2u64 => 0.0f32, _ => 0.3f32 }
+            b.crossfade_to(target, dur, random.pick(2u64) == 0u64)
+        } else if op == 1u64 {
+            let spd = match random.pick(4u64) { 0u64 => nan, 1u64 => -1.0f32, 2u64 => 0.0f32, _ => 1.5f32 }
+            b.set_speed(spd)
+        } else {
+            let dt = match random.pick(5u64) { 0u64 => nan, 1u64 => -0.1f32, 2u64 => 0.0f32, 3u64 => 0.1f32, _ => 0.4f32 }
+            b.update(dt, clips)
+        }
+        b.evaluate_into(skel, clips, mut pa, mut pb, mut po, mut lm, mut wm, mut sm)
+        assert std.f32.is_finite(b.current_time) && std.f32.is_finite(b.blend_alpha())
+        assert b.blend_alpha() >= 0.0f32 && b.blend_alpha() <= 1.0f32
+        for bi in 0..2u64 {
+            assert po.translations[bi].is_finite() && po.scales[bi].is_finite() && po.rotations[bi].is_finite()
+            assert std.f32.abs(po.rotations[bi].length() - 1.0f32) < 1e-3f32
+            assert wm[bi].w_axis.is_finite() && sm[bi].w_axis.is_finite()
+        }
     }
 }

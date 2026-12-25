@@ -83,14 +83,21 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
     }
     assert moved_any
     let .Some(wbp) = w.physics.position(w.walker_body) else { assert false; return }
+    let .Some(wbr) = w.physics.rotation(w.walker_body) else { assert false; return }
     assert std.f32.abs(wbp.x - w.walker_pos.x) < 1e-3f32
     assert std.f32.abs(wbp.y - w.body_y) < 1e-3f32
     assert std.f32.abs(wbp.z - w.walker_pos.y) < 1e-3f32
+    let rot_dot = std.f32.abs(wbr.x * w.body_rot.x + wbr.y * w.body_rot.y + wbr.z * w.body_rot.z + wbr.w * w.body_rot.w)
+    assert wbr.is_finite() && rot_dot > 0.999f32
     assert w.physics.joint_count() == 2u64
     assert w.physics.is_joint_valid(w.tow_joint) && w.physics.is_joint_valid(w.link_joint)
     let .Some((ta, tb)) = w.physics.joint_world_anchors(w.tow_joint) else { assert false; return }
     let .Some((la, lb)) = w.physics.joint_world_anchors(w.link_joint) else { assert false; return }
     assert ta.is_finite() && tb.is_finite() && la.is_finite() && lb.is_finite()
+    // Verify tow_joint rear hitch rotated with w.body_rot rather than staying stuck at world +Z (T01).
+    let expected_hitch = wbp.add(wbr.mul_vec3(math.Vec3.new(0.0f32, -0.10f32, 0.78f32)))
+    assert ta.sub(expected_hitch).length() < 1e-3f32
+    assert std.f32.abs(lb.sub(la).length() - 1.35f32) < 0.08f32
 
     // Drive 3D spatial audio playback directly from emitted footstep & beacon events.
     provide { jonlib.Headless.Audio(48000u32) } {
@@ -267,6 +274,17 @@ test "property: TerraWorld step_fixed keeps walker, 4-leg IK, FABRIK, drones, tr
         assert w.hud_trail.count() <= w.hud_trail.capacity()
         assert w.dust_emitter.active_count <= w.dust_emitter.capacity
         assert w.graph.world_matrix(w.turret_node) is .Some(_)
+        assert w.physics.joint_count() == 2u64
+        for ci in 0..6u64 {
+            let .Some(cp) = w.physics.position(w.crate_ids[ci]) else { assert false; return }
+            let .Some(cr) = w.physics.rotation(w.crate_ids[ci]) else { assert false; return }
+            assert cp.is_finite() && std.f32.abs(cp.x) <= 10.25f32 && std.f32.abs(cp.z) <= 10.25f32
+            assert cr.is_finite() && std.f32.abs(cr.length() - 1.0f32) < 1e-3f32
+        }
+        let .Some((ta, tb)) = w.physics.joint_world_anchors(w.tow_joint) else { assert false; return }
+        let .Some((la, lb)) = w.physics.joint_world_anchors(w.link_joint) else { assert false; return }
+        assert ta.is_finite() && tb.is_finite() && la.is_finite() && lb.is_finite()
+        assert std.f32.abs(lb.sub(la).length() - 1.35f32) < 0.15f32
     }
 }
 

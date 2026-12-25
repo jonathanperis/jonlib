@@ -91,6 +91,8 @@ jobs:
             jonlib.physics3d_sap_pairs \
             jonlib.physics3d_solve_contacts \
             jonlib.physics3d_solve_joints \
+            jonlib.solve_single_joint_vel \
+            jonlib.project_single_joint_pos \
             jonlib.blend_skeleton_poses_into; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
@@ -222,6 +224,8 @@ jobs:
             jonlib.physics3d_sap_pairs \
             jonlib.physics3d_solve_contacts \
             jonlib.physics3d_solve_joints \
+            jonlib.solve_single_joint_vel \
+            jonlib.project_single_joint_pos \
             jonlib.blend_skeleton_poses_into; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
@@ -341,6 +345,8 @@ jobs:
             'jonlib.physics3d_sap_pairs',
             'jonlib.physics3d_solve_contacts',
             'jonlib.physics3d_solve_joints',
+            'jonlib.solve_single_joint_vel',
+            'jonlib.project_single_joint_pos',
             'jonlib.blend_skeleton_poses_into'
           )
           foreach ($fn in $kernels) {

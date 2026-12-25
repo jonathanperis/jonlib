@@ -361,6 +361,11 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     hud_trail.set_taper(0.20f32, true)
 
     let physics = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    // Arena perimeter walls with inner faces at +-10.2 so coupled solver resolves bounds before joints (T03).
+    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(-10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
+    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
+    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, -10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
+    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, 10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
     let walker_body = physics.spawn(jonlib.Body3DDef {
         kind: .Kinematic,
         shape: .Sphere { radius: 1.15f32 },
@@ -513,6 +518,7 @@ pub fn TerraWorld.step_fixed(
         w.sim_time_f64 = 0.0
     }
     let prev_root = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
+    let prev_body_rot = w.body_rot
     w.sim_time_f64 = w.sim_time_f64 + dt.to_f64()
     w.sim_time = w.sim_time_f64.to_f32()
     w.step_count = w.step_count + 1u64
@@ -735,10 +741,21 @@ pub fn TerraWorld.step_fixed(
         )
     }
 
-    // Sync kinematic walker collider (prev_root + vel * dt lands on root_world), apply beacon pulse blast, and step physics.
+    // Sync kinematic walker collider (prev_root/rot + vel/ang_vel * dt lands on root_world/body_rot), apply beacon pulse blast, and step physics.
     let walker_vel_3d = root_world.sub(prev_root).scale(1.0f32 / dt)
+    let dq0 = w.body_rot.mul(prev_body_rot.conjugate()).normalize_or_identity()
+    let dq = if dq0.w < 0.0f32 { math.Quat.from_xyzw(-dq0.x, -dq0.y, -dq0.z, -dq0.w) } else { dq0 }
+    let dqv_len = math.Vec3.new(dq.x, dq.y, dq.z).length()
+    let dq_ang = 2.0f32 * std.f32.atan2(dqv_len, dq.w)
+    let walker_ang_vel = if dqv_len > 1e-6f32 && dq_ang > 1e-6f32 {
+        math.Vec3.new(dq.x / dqv_len, dq.y / dqv_len, dq.z / dqv_len).scale(dq_ang / dt)
+    } else {
+        math.Vec3.ZERO
+    }
     w.physics.set_position(w.walker_body, prev_root)
+    w.physics.set_rotation(w.walker_body, prev_body_rot)
     w.physics.set_velocity(w.walker_body, walker_vel_3d)
+    w.physics.set_angular_velocity(w.walker_body, walker_ang_vel)
     if beacon_pulse {
         for ci in 0..6u64 {
             let cid = w.crate_ids[ci]
@@ -756,6 +773,7 @@ pub fn TerraWorld.step_fixed(
         }
     }
     let _ = w.physics.step_on_terrain(w.terrain, dt, 6u32)
+    // Safety fallback only zeroes outward velocity; perimeter static walls own real collisions (T03).
     for ci in 0..6u64 {
         let cid = w.crate_ids[ci]
         if w.physics.position(cid) is .Some(bp) {
@@ -764,12 +782,26 @@ pub fn TerraWorld.step_fixed(
                 let nz = bp.z
                 let vx = bv.x
                 let vz = bv.z
-                let bounced = false
-                if nx < -10.2f32 { nx = -10.2f32; vx = std.f32.abs(vx) * 0.5f32; bounced = true }
-                if nx > 10.2f32 { nx = 10.2f32; vx = -std.f32.abs(vx) * 0.5f32; bounced = true }
-                if nz < -10.2f32 { nz = -10.2f32; vz = std.f32.abs(vz) * 0.5f32; bounced = true }
-                if nz > 10.2f32 { nz = 10.2f32; vz = -std.f32.abs(vz) * 0.5f32; bounced = true }
-                if bounced {
+                let clamped = false
+                if nx < -10.2f32 {
+                    nx = -10.2f32
+                    if vx < 0.0f32 { vx = 0.0f32 }
+                    clamped = true
+                } else if nx > 10.2f32 {
+                    nx = 10.2f32
+                    if vx > 0.0f32 { vx = 0.0f32 }
+                    clamped = true
+                }
+                if nz < -10.2f32 {
+                    nz = -10.2f32
+                    if vz < 0.0f32 { vz = 0.0f32 }
+                    clamped = true
+                } else if nz > 10.2f32 {
+                    nz = 10.2f32
+                    if vz > 0.0f32 { vz = 0.0f32 }
+                    clamped = true
+                }
+                if clamped {
                     w.physics.set_position(cid, math.Vec3.new(nx, bp.y, nz))
                     w.physics.set_velocity(cid, math.Vec3.new(vx, bv.y, vz))
                 }
@@ -836,6 +868,22 @@ pub fn TerraWorld.advance(
         acc.ray_hit = ev.ray_hit
     }
     (steps, acc)
+}
+
+/// Recomputes derived hierarchy transforms, IK legs/arm, beacon, scan ray, and walker physics body
+/// after restoring serialized simulation state (e.g., `terra_bot_web` `unpack_state`, T02).
+pub fn TerraWorld.sync_derived_pose(mut w: TerraWorld) {
+    w.beacon_pos = compute_beacon_pos(w.terrain, w.walker_pos, w.beacon_angle)
+    let root_world = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
+    let _ = w.graph.set_local(w.root_node, jonlib.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
+    let _ = w.graph.set_local_rot(w.turret_node, w.turret_rot)
+    let _ = w.graph.update_world_transforms()
+    solve_all_legs(mut w)
+    let _ = solve_arm_and_scan(mut w)
+    w.physics.set_position(w.walker_body, root_world)
+    w.physics.set_rotation(w.walker_body, w.body_rot)
+    w.physics.set_velocity(w.walker_body, math.Vec3.new(w.walker_vel.x, 0.0f32, w.walker_vel.y))
+    w.physics.set_angular_velocity(w.walker_body, math.Vec3.ZERO)
 }
 
 pub fn TerraWorld.cycle_camera(mut w: TerraWorld) {
@@ -999,8 +1047,14 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
     if w.physics.position(w.walker_body) is .Some(wp) {
         h = hash_vec3(h, wp)
     }
+    if w.physics.rotation(w.walker_body) is .Some(wr) {
+        h = hash_quat(h, wr)
+    }
     if w.physics.velocity(w.walker_body) is .Some(wv) {
         h = hash_vec3(h, wv)
+    }
+    if w.physics.angular_velocity(w.walker_body) is .Some(ww) {
+        h = hash_vec3(h, ww)
     }
     h = hash_mix_u64(h, w.physics.contact_count())
     h = hash_mix_u64(h, w.physics.joint_count())

@@ -322,12 +322,16 @@ priv fn draw_terra_geometry(
     }
     // 1d. Joint constraints rendered in both shadow and main passes (tow spring tether + rigid coupling rod).
     if w.physics.joint_world_anchors(w.tow_joint) is .Some((pa, pb)) {
-        if !in_shadow_pass { jonlib.set_material_3d(a.arm_mat) }
-        jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.065f32), jonlib.TextureId.NONE, jonlib.GOLD)
+        if pb.sub(pa).length_sq() > 1e-6f32 {
+            if !in_shadow_pass { jonlib.set_material_3d(a.arm_mat) }
+            jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.065f32), jonlib.TextureId.NONE, jonlib.GOLD)
+        }
     }
     if w.physics.joint_world_anchors(w.link_joint) is .Some((pa, pb)) {
-        if !in_shadow_pass { jonlib.set_material_3d(a.boulder_mat) }
-        jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.06f32), jonlib.TextureId.NONE, jonlib.SKYBLUE)
+        if pb.sub(pa).length_sq() > 1e-6f32 {
+            if !in_shadow_pass { jonlib.set_material_3d(a.boulder_mat) }
+            jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.06f32), jonlib.TextureId.NONE, jonlib.SKYBLUE)
+        }
     }
 
     // 2. Walker chassis & aimed turret driven directly by TransformGraph3D world matrices.

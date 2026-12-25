@@ -707,7 +707,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         if pw3_t.rotation(p3t_ids[bi]) is .Some(br) { p3t_sink = p3t_sink + br.x.to_f64() }
     }
 
-    // 27. M39 PhysicsWorld3D 64 dynamic bodies across 8 swinging 8-link BallSocket/Distance chains x 100 steps.
+    // 27. M39 PhysicsWorld3D 64 dynamic bodies across 8 swinging 8-link mixed-joint chains x 100 steps.
     let pw3_j = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 512u64)
     let p3j_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(64u64)
     for ch in 0..8u64 {
@@ -718,10 +718,25 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
             let bid = pw3_j.spawn(jonlib.Body3DDef.box_dyn(math.Vec3.new(cx, py, 0.0f32), math.Vec3.new(0.25f32, 0.35f32, 0.25f32), 1.0f32))
             if lk == 0u64 {
                 let _ = pw3_j.add_ball_socket_joint(jonlib.Body3DId.NONE, bid, math.Vec3.new(cx, py + 0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32))
-            } else if (lk % 2u64) == 0u64 {
-                let _ = pw3_j.add_ball_socket_joint(prev_id, bid, math.Vec3.new(0.0f32, -0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32))
+            } else if (lk % 4u64) == 1u64 {
+                let _ = pw3_j.add_joint(jonlib.Joint3DDef {
+                    kind: .Hinge,
+                    body_a: prev_id,
+                    body_b: bid,
+                    local_anchor_a: math.Vec3.new(0.0f32, -0.45f32, 0.0f32),
+                    local_anchor_b: math.Vec3.new(0.0f32, 0.45f32, 0.0f32),
+                    local_axis_a: math.Vec3.Z,
+                    local_axis_b: math.Vec3.Z,
+                    enable_limits: true,
+                    lower_angle: -0.9f32,
+                    upper_angle: 0.9f32,
+                })
+            } else if (lk % 4u64) == 2u64 {
+                let _ = pw3_j.add_spring_joint(prev_id, bid, math.Vec3.new(0.0f32, -0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32), 0.12f32, 48.0f32, 5.0f32)
+            } else if (lk % 4u64) == 3u64 {
+                let _ = pw3_j.add_distance_joint(prev_id, bid, math.Vec3.new(0.08f32, -0.45f32, 0.0f32), math.Vec3.new(-0.08f32, 0.45f32, 0.0f32), 0.18f32)
             } else {
-                let _ = pw3_j.add_distance_joint(prev_id, bid, math.Vec3.new(0.0f32, -0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32), 0.1f32)
+                let _ = pw3_j.add_ball_socket_joint(prev_id, bid, math.Vec3.new(0.0f32, -0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32))
             }
             pw3_j.apply_impulse(bid, math.Vec3.new(0.35f32, 0.0f32, 0.15f32))
             p3j_ids.push(bid)
@@ -740,27 +755,42 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         if pw3_j.rotation(p3j_ids[bi]) is .Some(br) { p3j_sink = p3j_sink + br.x.to_f64() }
     }
 
-    // 28. M39 blend_skeleton_poses_into 64-bone masked pose blend x 10,000.
-    let ba_t: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.new(0.1f32, 0.2f32, 0.3f32))
-    let bb_t: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.new(1.1f32, -0.4f32, 0.8f32))
-    let ba_r: Vec<math.Quat> = Vec.filled(64u64, math.Quat.from_rotation_y(0.3f32))
-    let bb_r: Vec<math.Quat> = Vec.filled(64u64, math.Quat.from_rotation_x(0.9f32))
-    let ba_s: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.ONE)
-    let bb_s: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.splat(1.25f32))
+    // 28. M39 blend_skeleton_poses_into 64-bone masked pose blend x 10,000 (varied antipodal quats + full output sinks, T07).
+    let ba_t: Vec<math.Vec3> = Vec.with_capacity(64u64)
+    let bb_t: Vec<math.Vec3> = Vec.with_capacity(64u64)
+    let ba_r: Vec<math.Quat> = Vec.with_capacity(64u64)
+    let bb_r: Vec<math.Quat> = Vec.with_capacity(64u64)
+    let ba_s: Vec<math.Vec3> = Vec.with_capacity(64u64)
+    let bb_s: Vec<math.Vec3> = Vec.with_capacity(64u64)
     let b_mask: Vec<f32> = Vec.with_capacity(64u64)
     for bi in 0..64u64 {
+        let bf = bi.to_f32()
+        ba_t.push(math.Vec3.new(0.1f32 + bf * 0.01f32, 0.2f32, 0.3f32))
+        bb_t.push(math.Vec3.new(1.1f32, -0.4f32 + bf * 0.015f32, 0.8f32))
+        let qa = math.Quat.from_rotation_y(0.3f32 + bf * 0.04f32)
+        let qb0 = math.Quat.from_rotation_x(0.9f32 + bf * 0.05f32)
+        let qb = if (bi % 2u64) == 1u64 { math.Quat.from_xyzw(-qb0.x, -qb0.y, -qb0.z, -qb0.w) } else { qb0 }
+        ba_r.push(qa)
+        bb_r.push(qb)
+        ba_s.push(math.Vec3.new(1.0f32, 1.0f32 + bf * 0.002f32, 1.0f32))
+        bb_s.push(math.Vec3.splat(1.15f32 + bf * 0.004f32))
         b_mask.push(if bi < 32u64 { 0.25f32 } else { 0.9f32 })
     }
     let bo_t: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.ZERO)
     let bo_r: Vec<math.Quat> = Vec.filled(64u64, math.Quat.IDENTITY)
     let bo_s: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.ONE)
-    let _ = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, 0.5f32, mut bo_t, mut bo_r, mut bo_s)
-    let t_ab0 = std.perf.now_ns()
     let ab_sink: f64 = 0.0
+    let ab_wn = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, 0.5f32, mut bo_t, mut bo_r, mut bo_s)
+    ab_sink = ab_sink + ab_wn.to_f64() + bo_t[0u64].x.to_f64() + bo_r[0u64].w.to_f64() + bo_s[0u64].y.to_f64()
+    let t_ab0 = std.perf.now_ns()
     for it in 0..10000u64 {
         let gw = (it % 101u64).to_f32() * 0.01f32
-        let _ = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, gw, mut bo_t, mut bo_r, mut bo_s)
-        ab_sink = ab_sink + (bo_t[it % 64u64].x + bo_r[it % 64u64].w).to_f64()
+        let bn = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, gw, mut bo_t, mut bo_r, mut bo_s)
+        let idx = it % 64u64
+        let t_o = bo_t[idx]
+        let r_o = bo_r[idx]
+        let s_o = bo_s[idx]
+        ab_sink = ab_sink + bn.to_f64() * 0.0001 + (t_o.x + t_o.y + t_o.z + r_o.x + r_o.y + r_o.z + r_o.w + s_o.x + s_o.y + s_o.z).to_f64()
     }
     let t_ab1 = std.perf.now_ns()
 

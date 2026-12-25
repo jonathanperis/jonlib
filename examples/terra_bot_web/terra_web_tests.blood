@@ -63,7 +63,7 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert st.cam_mode == 1u32 && st.step_count == 37u32
     assert hdr.tex_count == 2u32 && ehdr.has_skybox == 1u32 && ehdr.has_shadow == 1u32 && ehdr.shadow_map_size == 512u32
     assert ehdr.inst_count >= 18u32 && ehdr.inst_count <= 64u32
-    assert ehdr.shadow_d3_count >= 6u32 && ehdr.d3_ex_count >= 11u32
+    assert ehdr.shadow_d3_count >= 6u32 && ehdr.d3_ex_count >= 13u32
     let sh_inst_hits = 0u32
     for si in 0..ehdr.shadow_d3_count.to_u64() {
         if sd3[si].instance_count > 0u32 {
@@ -115,9 +115,30 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
         )
         assert std.f32.abs(ql - 1.0f32) < 1e-2f32
     }
+    let d13 = std.f32.sqrt(
+        (st.phys_pos[9u64] - st.phys_pos[3u64]) * (st.phys_pos[9u64] - st.phys_pos[3u64])
+            + (st.phys_pos[10u64] - st.phys_pos[4u64]) * (st.phys_pos[10u64] - st.phys_pos[4u64])
+            + (st.phys_pos[11u64] - st.phys_pos[5u64]) * (st.phys_pos[11u64] - st.phys_pos[5u64]),
+    )
+    assert std.f32.abs(d13 - 1.35f32) < 0.15f32
     let paused_v3 = hdr.v3_count
     assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert hdr.v3_count == paused_v3
+    // Verify unpack_state syncs derived pose (beacon/arm/hull/walker_body) on paused frames far from origin (T02).
+    let paused_u0_mvp_wx = u3[0u64].mvp_w[0u64]
+    let saved_wx = st.walker_x
+    let saved_wz = st.walker_z
+    let saved_yaw = st.walker_yaw
+    st.walker_x = 4.2f32
+    st.walker_z = -3.1f32
+    st.walker_yaw = -0.8f32
+    assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert std.f32.abs(st.walker_yaw - (-0.8f32)) < 1e-4f32
+    assert std.f32.abs(u3[0u64].mvp_w[0u64] - paused_u0_mvp_wx) > 1e-2f32
+    st.walker_x = saved_wx
+    st.walker_z = saved_wz
+    st.walker_yaw = saved_yaw
+    assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
 
     // Undersized export buffer returns 0 and MUST NOT mutate state (W09).
     let tiny_v3: Vec<jonlib_web.WebVertex3D> = Vec.filled(4u64, jonlib_web.WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })

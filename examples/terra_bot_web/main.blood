@@ -55,6 +55,14 @@ priv fn wrap_rad(a: f32) -> f32 {
     if r < 0.0f32 { r + TAU_F32 } else if r >= TAU_F32 { r - TAU_F32 } else { r }
 }
 
+priv fn wrap_rad_signed(a: f32) -> f32 {
+    if !std.f32.is_finite(a) { return 0.0f32 }
+    let pi: f32 = 3.1415927f32
+    let r = a - std.f32.floor((a + pi) / TAU_F32) * TAU_F32
+    if !std.f32.is_finite(r) { return 0.0f32 }
+    r
+}
+
 priv fn sanitize_phase(p: f32) -> f32 {
     wrap_rad(p)
 }
@@ -252,7 +260,7 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
         clamp_finite(s.walker_vx, -12.0f32, 12.0f32, 0.0f32),
         clamp_finite(s.walker_vz, -12.0f32, 12.0f32, 0.0f32),
     )
-    w.walker_yaw = wrap_rad(s.walker_yaw)
+    w.walker_yaw = wrap_rad_signed(s.walker_yaw)
     w.beacon_angle = wrap_rad(s.beacon_angle)
     w.last_pulse_idx = s.last_pulse_idx.to_u64()
     w.cam_mode = match s.cam_mode { 1u32 => .Orbital, 2u32 => .Overview, _ => .Follow }
@@ -348,8 +356,7 @@ priv fn unpack_state(s: WebTerraState) -> terra_core.TerraWorld {
         w.physics.set_velocity(cid, math.Vec3.new(vx, vy, vz))
         w.physics.set_angular_velocity(cid, math.Vec3.new(ax, ay, az))
     }
-    w.physics.set_position(w.walker_body, math.Vec3.new(wx, w.body_y, wz))
-    w.physics.set_velocity(w.walker_body, math.Vec3.new(w.walker_vel.x, 0.0f32, w.walker_vel.y))
+    w.sync_derived_pose()
     rebuild_trails(mut w)
     w
 }

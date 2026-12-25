@@ -287,6 +287,8 @@ if (terraPath) {
       const qlen = Math.hypot(qx, qy, qz, qw);
       assert.ok(Math.abs(qlen - 1.0) < 1e-2, `${label}: phys_rot[${pi}] norm=${qlen}`);
     }
+    const d13 = Math.hypot(f[129] - f[123], f[130] - f[124], f[131] - f[125]);
+    assert.ok(Math.abs(d13 - 1.35) < 0.15, `${label}: link_joint dist=${d13}`);
     return Float32Array.from(f.subarray(120, 198));
   };
   const physAfter1 = checkPhysFinite("after1");
@@ -296,7 +298,7 @@ if (terraPath) {
   const tsd3C = ehu[0], td3xC = ehu[1], tinstC = ehu[2], td2xC = ehu[3];
   assert.ok(tv3C > 1000 && ti3C > 3000, `unexpected terra v3/i3: ${tv3C}/${ti3C}`);
   assert.equal(ttexC, 2, `expected 2 uploaded textures (terrain_tex + dust_tex), got ${ttexC}`);
-  assert.ok(tsd3C >= 6 && td3xC >= 11 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
+  assert.ok(tsd3C >= 6 && td3xC >= 13 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
   assert.ok(tinstC >= 18 && tinstC <= 64, `expected 18 <= inst_count <= 64, got ${tinstC}`);
   const tsd3u = new Uint32Array(te.memory.buffer, tsd3.p, tsd3C * 8);
   const td3xu = new Uint32Array(te.memory.buffer, td3x.p, td3xC * 8);
