@@ -280,7 +280,10 @@ pub fn skin_mesh_into(
             let cof0 = c1.cross(c2)
             let cof1 = c2.cross(c0)
             let cof2 = c0.cross(c1)
-            let tn = cof0.scale(bv.normal.x).add(cof1.scale(bv.normal.y)).add(cof2.scale(bv.normal.z))
+            let det = c0.dot(cof0)
+            let tn_raw = cof0.scale(bv.normal.x).add(cof1.scale(bv.normal.y)).add(cof2.scale(bv.normal.z))
+            let tn_u = tn_raw.normalize_or_zero()
+            let tn = if det < 0.0f32 { tn_u.scale(-1.0f32) } else { tn_u }
             px = px + tp.x * wk
             py = py + tp.y * wk
             pz = pz + tp.z * wk
@@ -292,7 +295,7 @@ pub fn skin_mesh_into(
         let out_n = math.Vec3.new(nx, ny, nz).normalize_or_zero()
         dst_verts[i] = Vertex3D {
             pos: if out_pos.is_finite() { out_pos } else { bv.pos },
-            normal: if out_n.length_sq() > 1e-6f32 { out_n } else { bv.normal },
+            normal: if out_n.is_finite() && out_n.length_sq() > 1e-6f32 { out_n } else { bv.normal },
             uv: bv.uv,
             color: bv.color,
         }

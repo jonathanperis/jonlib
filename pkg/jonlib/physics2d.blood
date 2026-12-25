@@ -579,9 +579,10 @@ pub fn PhysicsWorld2D.apply_impulse(mut w: PhysicsWorld2D, id: Body2DId, impulse
 pub struct BroadphaseScratch2D {
     pub grid: SpatialGrid2D
     pub items: Vec<SpatialItem2D>
+    pub active_flags: Vec<u8>
     pub pair_a: Vec<u32>
     pub pair_b: Vec<u32>
-    pub max_pairs: u64
+    max_pairs: u64
 }
 
 pub fn BroadphaseScratch2D.new(
@@ -597,10 +598,15 @@ pub fn BroadphaseScratch2D.new(
     BroadphaseScratch2D {
         grid: SpatialGrid2D.new(origin, cols, rows, cell_size, bcap),
         items: Vec.with_capacity(bcap),
+        active_flags: Vec.with_capacity(bcap),
         pair_a: Vec.with_capacity(pcap),
         pair_b: Vec.with_capacity(pcap),
         max_pairs: pcap,
     }
+}
+
+pub fn BroadphaseScratch2D.max_pairs(bp: view BroadphaseScratch2D) -> u64 {
+    bp.max_pairs
 }
 
 priv fn physics2d_integrate(mut w: PhysicsWorld2D, n_bodies: u64, grav: math.Vec2, dt: f32) -> u32 {
@@ -723,96 +729,7 @@ priv fn physics2d_solve_and_correct(mut w: PhysicsWorld2D, grav: math.Vec2, dt: 
     n_contacts
 }
 
-/// Steps the simulation forward using `SpatialGrid2D` broadphase with zero heap allocations.
-pub fn PhysicsWorld2D.step_broadphase(
-    mut w: PhysicsWorld2D,
-    raw_dt: f32,
-    mut bp: BroadphaseScratch2D,
-) -> Physics2DStats {
-    w.contacts.clear()
-    let n_bodies = w.bodies.len()
-    if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
-        for elem in mut w.forces {
-            elem = math.Vec2.ZERO
-        }
-        return Physics2DStats {
-            body_count: w.live_count.to_u32(),
-            active_count: 0u32,
-            contact_count: 0u32,
-            sensor_count: 0u32,
-        }
-    }
-    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
-    let grav = if w.gravity.is_finite() { w.gravity } else { math.Vec2.ZERO }
-    let active_count = physics2d_integrate(mut w, n_bodies, grav, dt)
-
-    bp.items.clear()
-    for i in 0..n_bodies {
-        if i >= w.bodies.len() { break }
-        let b = w.bodies[i]
-        if !b.alive { continue }
-        let ext = shape_half_extents(b.shape)
-        bp.items.push(SpatialItem2D.from_center_extents(i.to_u32(), b.pos.x, b.pos.y, ext.0, ext.1))
-    }
-    let _ = bp.grid.rebuild(bp.items)
-    let n_pairs = bp.grid.query_pairs(mut bp.pair_a, mut bp.pair_b, bp.max_pairs).to_u64()
-
-    let sensor_count: u32 = 0u32
-    let ccap = w.contact_cap
-    for pi in 0..n_pairs {
-        if w.contacts.len() >= ccap || pi >= bp.pair_a.len() || pi >= bp.pair_b.len() { break }
-        let ia = bp.pair_a[pi].to_u64()
-        let ib = bp.pair_b[pi].to_u64()
-        if ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
-        let ba = w.bodies[ia]
-        let bb = w.bodies[ib]
-        if !ba.alive || !bb.alive { continue }
-        let is_sens = ba.is_sensor || bb.is_sensor
-        if !is_sens && ba.kind != .Dynamic && bb.kind != .Dynamic { continue }
-        if (ba.layer & bb.mask) == 0u32 || (bb.layer & ba.mask) == 0u32 { continue }
-        let hit = collide_shapes(ba.pos, ba.shape, bb.pos, bb.shape)
-        if hit.0 && std.f32.is_finite(hit.3) && hit.3 > 0.0f32 {
-            w.contacts.push(Contact2D {
-                body_a: Body2DId { id: ia.to_u32(), gen: ba.gen },
-                body_b: Body2DId { id: ib.to_u32(), gen: bb.gen },
-                normal: hit.1,
-                point: hit.2,
-                penetration: hit.3,
-                is_sensor: is_sens,
-            })
-            if is_sens && sensor_count < 0xFFFFFFFFu32 { sensor_count += 1u32 }
-        }
-    }
-
-    let n_contacts = physics2d_solve_and_correct(mut w, grav, dt)
-    Physics2DStats {
-        body_count: w.live_count.to_u32(),
-        active_count,
-        contact_count: n_contacts.to_u32(),
-        sensor_count,
-    }
-}
-
-/// Steps the simulation forward by `dt` seconds with zero heap allocations.
-pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats {
-    w.contacts.clear()
-    let n_bodies = w.bodies.len()
-    if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
-        for elem in mut w.forces {
-            elem = math.Vec2.ZERO
-        }
-        return Physics2DStats {
-            body_count: w.live_count.to_u32(),
-            active_count: 0u32,
-            contact_count: 0u32,
-            sensor_count: 0u32,
-        }
-    }
-    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
-    let grav = if w.gravity.is_finite() { w.gravity } else { math.Vec2.ZERO }
-    let active_count = physics2d_integrate(mut w, n_bodies, grav, dt)
-
-    // 2. Broadphase AABB reject + narrowphase manifold generation (bounded to contact_cap).
+priv fn physics2d_narrowphase_brute(mut w: PhysicsWorld2D, n_bodies: u64) -> u32 {
     let sensor_count: u32 = 0u32
     let ccap = w.contact_cap
     for i in 0..n_bodies {
@@ -842,7 +759,156 @@ pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats
             }
         }
     }
+    sensor_count
+}
 
+priv fn sort_contacts_within_body_a(mut contacts: Vec<Contact2D>) {
+    let n = contacts.len()
+    let run_start: u64 = 0u64
+    while run_start < n {
+        let a_id = contacts[run_start].body_a.id
+        let run_end = run_start + 1u64
+        while run_end < n && contacts[run_end].body_a.id == a_id {
+            run_end += 1u64
+        }
+        // Insertion sort tiny contiguous run by body_b.id for bit-for-bit Gauss-Seidel determinism.
+        let i = run_start + 1u64
+        while i < run_end {
+            if i >= contacts.len() { break }
+            let key = contacts[i]
+            let j = i
+            while j > run_start && j < contacts.len() && contacts[j - 1u64].body_b.id > key.body_b.id {
+                contacts[j] = contacts[j - 1u64]
+                j -= 1u64
+            }
+            if j < contacts.len() { contacts[j] = key }
+            i += 1u64
+        }
+        run_start = run_end
+    }
+}
+
+/// Steps the simulation forward using `SpatialGrid2D` broadphase with zero heap allocations.
+/// Falls back cleanly to brute-force narrowphase when capacity, finiteness, or `max_pairs` is exceeded.
+pub fn PhysicsWorld2D.step_broadphase(
+    mut w: PhysicsWorld2D,
+    raw_dt: f32,
+    mut bp: BroadphaseScratch2D,
+) -> Physics2DStats {
+    w.contacts.clear()
+    let n_bodies = w.bodies.len()
+    if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
+        for elem in mut w.forces {
+            elem = math.Vec2.ZERO
+        }
+        return Physics2DStats {
+            body_count: w.live_count.to_u32(),
+            active_count: 0u32,
+            contact_count: 0u32,
+            sensor_count: 0u32,
+        }
+    }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let grav = if w.gravity.is_finite() { w.gravity } else { math.Vec2.ZERO }
+    let active_count = physics2d_integrate(mut w, n_bodies, grav, dt)
+
+    let sensor_count: u32 = 0u32
+    let bp_cap = bp.grid.capacity()
+    let use_fallback = w.live_count > bp_cap
+    if !use_fallback {
+        bp.items.clear()
+        bp.active_flags.clear()
+        for i in 0..n_bodies {
+            if i >= w.bodies.len() { break }
+            let b = w.bodies[i]
+            if !b.alive { continue }
+            if bp.items.len() >= bp_cap {
+                use_fallback = true
+                break
+            }
+            let ext = shape_half_extents(b.shape)
+            let it = SpatialItem2D.from_center_extents(i.to_u32(), b.pos.x, b.pos.y, ext.0, ext.1)
+            if !std.f32.is_finite(it.min_x) || !std.f32.is_finite(it.min_y) || !std.f32.is_finite(it.max_x) || !std.f32.is_finite(it.max_y) {
+                use_fallback = true
+                break
+            }
+            bp.items.push(it)
+            let act: u8 = if b.kind == .Dynamic || b.is_sensor { 1u8 } else { 0u8 }
+            bp.active_flags.push(act)
+        }
+    }
+    if !use_fallback {
+        let rebuilt = bp.grid.rebuild(bp.items)
+        if rebuilt.to_u64() < bp.items.len() {
+            use_fallback = true
+        }
+    }
+    if !use_fallback {
+        let n_pairs = bp.grid.query_active_pairs(bp.active_flags, mut bp.pair_a, mut bp.pair_b, bp.max_pairs).to_u64()
+        if n_pairs >= bp.max_pairs {
+            use_fallback = true
+        } else {
+            let ccap = w.contact_cap
+            for pi in 0..n_pairs {
+                if w.contacts.len() >= ccap || pi >= bp.pair_a.len() || pi >= bp.pair_b.len() { break }
+                let ia = bp.pair_a[pi].to_u64()
+                let ib = bp.pair_b[pi].to_u64()
+                if ia >= w.bodies.len() || ib >= w.bodies.len() { continue }
+                let ba = w.bodies[ia]
+                let bb = w.bodies[ib]
+                if !ba.alive || !bb.alive { continue }
+                let is_sens = ba.is_sensor || bb.is_sensor
+                if !is_sens && ba.kind != .Dynamic && bb.kind != .Dynamic { continue }
+                if (ba.layer & bb.mask) == 0u32 || (bb.layer & ba.mask) == 0u32 { continue }
+                let hit = collide_shapes(ba.pos, ba.shape, bb.pos, bb.shape)
+                if hit.0 && std.f32.is_finite(hit.3) && hit.3 > 0.0f32 {
+                    w.contacts.push(Contact2D {
+                        body_a: Body2DId { id: ia.to_u32(), gen: ba.gen },
+                        body_b: Body2DId { id: ib.to_u32(), gen: bb.gen },
+                        normal: hit.1,
+                        point: hit.2,
+                        penetration: hit.3,
+                        is_sensor: is_sens,
+                    })
+                    if is_sens && sensor_count < 0xFFFFFFFFu32 { sensor_count += 1u32 }
+                }
+            }
+            sort_contacts_within_body_a(mut w.contacts)
+        }
+    }
+    if use_fallback {
+        w.contacts.clear()
+        sensor_count = physics2d_narrowphase_brute(mut w, n_bodies)
+    }
+
+    let n_contacts = physics2d_solve_and_correct(mut w, grav, dt)
+    Physics2DStats {
+        body_count: w.live_count.to_u32(),
+        active_count,
+        contact_count: n_contacts.to_u32(),
+        sensor_count,
+    }
+}
+
+/// Steps the simulation forward by `dt` seconds with zero heap allocations.
+pub fn PhysicsWorld2D.step(mut w: PhysicsWorld2D, raw_dt: f32) -> Physics2DStats {
+    w.contacts.clear()
+    let n_bodies = w.bodies.len()
+    if n_bodies > MAX_PHYSICS2D_BODIES || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
+        for elem in mut w.forces {
+            elem = math.Vec2.ZERO
+        }
+        return Physics2DStats {
+            body_count: w.live_count.to_u32(),
+            active_count: 0u32,
+            contact_count: 0u32,
+            sensor_count: 0u32,
+        }
+    }
+    let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
+    let grav = if w.gravity.is_finite() { w.gravity } else { math.Vec2.ZERO }
+    let active_count = physics2d_integrate(mut w, n_bodies, grav, dt)
+    let sensor_count = physics2d_narrowphase_brute(mut w, n_bodies)
     let n_contacts = physics2d_solve_and_correct(mut w, grav, dt)
     Physics2DStats {
         body_count: w.live_count.to_u32(),

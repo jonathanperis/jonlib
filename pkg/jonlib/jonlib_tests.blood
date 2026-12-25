@@ -4310,3 +4310,253 @@ test "property: CharacterController3D stays finite and never tunnels through sea
         assert st.pos.y >= -0.15f32 && st.pos.y <= 4.1f32
     }
 }
+
+test "M26A SpatialGrid2D straddling, boundary, radius overflow, invalid-lead, stamp wrap, and broadphase fallback" {
+    // Negative origin + non-power-of-two cell_size (24.0) tests f64 inv_cell precision & strict straddling.
+    let g = SpatialGrid2D.new(math.Vec2.new(-384.0f32, 0.0f32), 16u32, 16u32, 24.0f32, 4u64)
+    let items: Vec<SpatialItem2D> = [
+        // Invalid box before 4 valid items must NOT drop trailing valid item (A05).
+        SpatialItem2D.new(99u32, 10.0f32, 10.0f32, 5.0f32, 5.0f32),
+        // Straddles left edge (-384).
+        SpatialItem2D.new(1u32, -450.0f32, 10.0f32, -370.0f32, 20.0f32),
+        // Exact right-edge touch (0.0).
+        SpatialItem2D.new(2u32, -10.0f32, 10.0f32, 0.0f32, 20.0f32),
+        // Interior item very close to right boundary (-1e-6).
+        SpatialItem2D.new(3u32, -10.0f32, 30.0f32, -1.0e-6f32, 40.0f32),
+        // Pure interior item.
+        SpatialItem2D.new(4u32, -200.0f32, 100.0f32, -180.0f32, 120.0f32),
+    ]
+    let ins = g.rebuild(items)
+    assert ins == 4u32
+    let out: Vec<u32> = Vec.with_capacity(16u64)
+    // Query completely left of grid MUST still find straddling item 1 (A01).
+    assert g.query_point(math.Vec2.new(-420.0f32, 15.0f32), mut out, 16u64) == 1u32 && out[0u64] == 1u32
+    // Query at exact right edge MUST find item 2 (A01).
+    assert g.query_point(math.Vec2.new(0.0f32, 15.0f32), mut out, 16u64) == 1u32 && out[0u64] == 2u32
+    // Query inside right edge with non-power-of-two cell size MUST find item 3 (A06).
+    assert g.query_point(math.Vec2.new(-1.0e-6f32, 35.0f32), mut out, 16u64) == 1u32 && out[0u64] == 3u32
+    // Huge radius overflowing f32 center + radius MUST still find all 4 items (A02).
+    let g_big = SpatialGrid2D.new(math.Vec2.new(0.0f32, 0.0f32), 8u32, 8u32, 16.0f32, 8u64)
+    let big_items: Vec<SpatialItem2D> = [SpatialItem2D.new(7u32, 10.0f32, 10.0f32, 20.0f32, 20.0f32)]
+    let _ = g_big.rebuild(big_items)
+    assert g_big.query_radius(math.Vec2.new(2.0e38f32, 10.0f32), 2.0e38f32, mut out, 8u64) == 1u32 && out[0u64] == 7u32
+
+    // Static-static wall flood must NOT starve dynamic contacts, and live_count > bp.capacity falls back zero-alloc (A03, A08).
+    let w = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 120.0f32), 24u64, 128u64)
+    let bp = BroadphaseScratch2D.new(math.Vec2.ZERO, 16u32, 16u32, 16.0f32, 6u64, 4u64)
+    for k in 0..8u64 {
+        let _ = w.add_body(Body2DDef.static_box(math.Vec2.new(16.0f32 + k.to_f32() * 16.0f32, 80.0f32), 8.0f32, 8.0f32))
+    }
+    let dyn_id = w.add_body(Body2DDef.circle(math.Vec2.new(32.0f32, 70.0f32), 6.0f32, 1.0f32))
+    let st_bp = spatial_step_zero_alloc(mut w, mut bp)
+    assert st_bp.contact_count >= 1u32
+    assert w.get_body(dyn_id) is .Some(_)
+
+    // Dead-slot hole parity & bit-for-bit order parity between step and step_broadphase (A09).
+    let wa = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 200.0f32), 32u64, 256u64)
+    let wb = PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 200.0f32), 32u64, 256u64)
+    let bp2 = BroadphaseScratch2D.new(math.Vec2.new(-20.0f32, -20.0f32), 16u32, 16u32, 16.0f32, 32u64, 1024u64)
+    let fl = Body2DDef.static_box(math.Vec2.new(80.0f32, 140.0f32), 80.0f32, 10.0f32)
+    let _ = wa.add_body(fl); let _ = wb.add_body(fl)
+    let rm_a = wa.add_body(Body2DDef.circle(math.Vec2.new(40.0f32, 20.0f32), 5.0f32, 1.0f32))
+    let rm_b = wb.add_body(Body2DDef.circle(math.Vec2.new(40.0f32, 20.0f32), 5.0f32, 1.0f32))
+    let _ = wa.remove_body(rm_a); let _ = wb.remove_body(rm_b)
+    for k in 0..16u64 {
+        let d = Body2DDef.circle(math.Vec2.new(20.0f32 + (k % 4u64).to_f32() * 20.0f32, 30.0f32 + (k / 4u64).to_f32() * 18.0f32), 9.0f32, 1.0f32)
+        d.vel = math.Vec2.new(((k % 3u64).to_f32() - 1.0f32) * 30.0f32, 0.0f32)
+        let _ = wa.add_body(d); let _ = wb.add_body(d)
+    }
+    for _t in 0..30u64 {
+        let sa = wa.step(0.016f32)
+        let sb = wb.step_broadphase(0.016f32, mut bp2)
+        assert sa.contact_count == sb.contact_count
+    }
+    for k in 0..wa.bodies.len() {
+        assert wa.bodies[k].pos.x == wb.bodies[k].pos.x
+        assert wa.bodies[k].pos.y == wb.bodies[k].pos.y
+    }
+}
+
+test "M26A SpriteAnim bounds/NaN/cancellation, Character3D slopes/corners/coyote/mirrored, Reverb/LPF/TileMap fixes" {
+    // A26: Huge grid/range counts are capped safely without OOM.
+    let fake_tex = TextureId { id: 1u32, gen: 1u32, width: 128u32, height: 128u32 }
+    assert SpriteSheet.from_grid(fake_tex, 100000u32, 100000u32, 0.0f32, 0.0f32, math.Vec2.ZERO).frame_count() == 0u64
+    assert SpriteSheet.from_grid(TextureId.NONE, 4u32, 4u32, 0.0f32, 0.0f32, math.Vec2.ZERO).frame_count() == 0u64
+    assert SpriteClip.from_range(0u32, 0xFFFFFFFFu32, 10.0f32, .Loop).frames.len() == MAX_SPRITE_CLIP_STEPS
+
+    // A27: Huge dt / speed stays finite and bounded to frame duration.
+    let c4 = SpriteClip.from_range(0u32, 4u32, 60.0f32, .Loop)
+    let a_huge = SpriteAnimator.new(0u32)
+    let _ = a_huge.update(c4, 1.00001e38f32)
+    assert std.f32.is_finite(a_huge.elapsed) && a_huge.elapsed >= 0.0f32 && a_huge.elapsed < 0.02f32
+    a_huge.speed = 1.0e30f32
+    let _ = a_huge.update(c4, 1.000007e30f32)
+    assert std.f32.is_finite(a_huge.elapsed) && a_huge.elapsed >= 0.0f32 && a_huge.elapsed < 0.02f32
+
+    // A28: Long .Once clip (1500 frames) finishes completely in one huge dt.
+    let c_long = SpriteClip.from_range(0u32, 1500u32, 60.0f32, .Once)
+    let a_long = SpriteAnimator.new(0u32)
+    let _ = a_long.update(c_long, 100.0f32)
+    assert a_long.finished && a_long.step == 1499u32
+
+    // A30: last_event clears on quiet tick; paused state machine does not auto-transition.
+    assert c4.set_frame_event(1u64, 55u32)
+    let ae = SpriteAnimator.new(0u32)
+    assert ae.update(c4, 0.02f32) == 55u32 && ae.last_event == 55u32
+    assert ae.update(c4, 0.001f32) == 0u32 && ae.last_event == 0u32
+
+    // A31: Tiny positive fps falls back to 0.1s (not 1e-5s).
+    let c_tiny = SpriteClip.from_range(0u32, 2u32, 1.0e-40f32, .Once)
+    assert approx_eq(c_tiny.durations[0u64], 0.1f32, 0.001f32)
+
+    // A11: Steep 75-degree ramp MUST reject stair step-up (cannot climb cliff).
+    let rpos: Vec<math.Vec3> = []
+    let ridx: Vec<u32> = []
+    push_test_box_tris(mut rpos, mut ridx, math.Vec3.new(-6.0f32, -0.5f32, -6.0f32), math.Vec3.new(6.0f32, 0.0f32, 6.0f32))
+    // 75-deg ramp facing +Z rising from z=-1 to z=-2, y=0 to y=3.73.
+    rpos.push(math.Vec3.new(-3.0f32, 0.0f32, -1.0f32))
+    rpos.push(math.Vec3.new(3.0f32, 0.0f32, -1.0f32))
+    rpos.push(math.Vec3.new(3.0f32, 3.73f32, -2.0f32))
+    rpos.push(math.Vec3.new(-3.0f32, 3.73f32, -2.0f32))
+    let rb = 24u32
+    ridx.push(rb); ridx.push(rb + 1u32); ridx.push(rb + 2u32)
+    ridx.push(rb); ridx.push(rb + 2u32); ridx.push(rb + 3u32)
+    let ramp_bvh = Bvh3D.build_triangles(rpos, ridx)
+    let cfg = CharacterConfig3D.default()
+    let ws = CharacterWorkspace3D.with_capacity(16u64)
+    let st_r = CharacterState3D.at(math.Vec3.new(0.0f32, 0.1f32, 0.5f32))
+    for _i in 0..20u64 { st_r.step(cfg, CharacterInput3D.IDLE, ramp_bvh, mut ws, 0.016f32) }
+    let walk_z = CharacterInput3D { wish_vel: math.Vec3.new(0.0f32, 0.0f32, -3.5f32), jump_pressed: false, jump_held: false }
+    for _i in 0..80u64 { st_r.step(cfg, walk_z, ramp_bvh, mut ws, 0.016f32) }
+    assert st_r.pos.y < 0.25f32
+
+    // A13: 35-degree ramp exterior edge normal must NOT invert inward into ramp.
+    let c_edge = Capsule3D.new(math.Vec3.new(0.10f32, -0.35f32, 0.0f32), 1.8f32, 0.35f32)
+    let eh = capsule_triangle_hit(
+        c_edge,
+        math.Vec3.new(0.0f32, 0.0f32, -1.0f32),
+        math.Vec3.new(0.0f32, 0.0f32, 1.0f32),
+        math.Vec3.new(-1.0f32, -0.7f32, 0.0f32),
+        0u32,
+    )
+    assert eh.hit && eh.normal.x > 0.5f32
+
+    // A18: coyote_time=0 and jump_buffer_time=0 still allow grounded jump!
+    let cfg_z = cfg
+    cfg_z.coyote_time = 0.0f32
+    cfg_z.jump_buffer_time = 0.0f32
+    let st_j = CharacterState3D.at(math.Vec3.new(0.0f32, 0.1f32, 2.0f32))
+    for _i in 0..20u64 { st_j.step(cfg_z, CharacterInput3D.IDLE, ramp_bvh, mut ws, 0.016f32) }
+    assert st_j.grounded
+    let y0 = st_j.pos.y
+    st_j.step(cfg_z, CharacterInput3D { wish_vel: math.Vec3.ZERO, jump_pressed: true, jump_held: true }, ramp_bvh, mut ws, 0.016f32)
+    for _i in 0..6u64 { st_j.step(cfg_z, CharacterInput3D.IDLE, ramp_bvh, mut ws, 0.016f32) }
+    assert st_j.pos.y > y0 + 0.3f32
+
+    // A19: Idle grounded at 120Hz with Earth gravity and step_height == 0 never flickers.
+    let cfg_120 = cfg
+    cfg_120.step_height = 0.0f32
+    cfg_120.gravity = 9.8f32
+    let st_120 = CharacterState3D.at(math.Vec3.new(0.0f32, 0.05f32, 2.0f32))
+    for _i in 0..30u64 { st_120.step(cfg_120, CharacterInput3D.IDLE, ramp_bvh, mut ws, 1.0f32 / 120.0f32) }
+    for _i in 0..30u64 {
+        st_120.step(cfg_120, CharacterInput3D.IDLE, ramp_bvh, mut ws, 1.0f32 / 120.0f32)
+        assert st_120.grounded
+    }
+
+    // A32: Reverb tail energy is comparable across 22.05kHz and 96kHz (no double RT60 rate scaling).
+    let rev_e22 = 0.0f32
+    let rev_e96 = 0.0f32
+    let mr22 = Mixer.new(22050u32)
+    mr22.set_master_effect(0u32, AudioEffect.Reverb { room_size: 0.85f32, damping: 0.35f32, mix: 1.0f32 })
+    let imp22: Vec<f32> = Vec.filled(2048u64, 0.0f32); imp22[0u64] = 1.0f32; imp22[1u64] = 1.0f32
+    let _ = mr22.play(mr22.load_sound(SoundClip { sample_rate: 22050u32, channels: 2u32, samples: imp22 }), 1.0f32, 0.0f32, 1.0f32, false)
+    let buf22: Vec<f32> = Vec.filled(22050u64 * 2u64, 0.0f32)
+    let _ = mr22.render_interleaved(mut buf22)
+    for k in (11025u64 * 2u64)..(22050u64 * 2u64) { rev_e22 = rev_e22 + buf22[k] * buf22[k] }
+    let mr96 = Mixer.new(96000u32)
+    mr96.set_master_effect(0u32, AudioEffect.Reverb { room_size: 0.85f32, damping: 0.35f32, mix: 1.0f32 })
+    let imp96: Vec<f32> = Vec.filled(2048u64, 0.0f32); imp96[0u64] = 1.0f32; imp96[1u64] = 1.0f32
+    let _ = mr96.play(mr96.load_sound(SoundClip { sample_rate: 96000u32, channels: 2u32, samples: imp96 }), 1.0f32, 0.0f32, 1.0f32, false)
+    let buf96: Vec<f32> = Vec.filled(96000u64 * 2u64, 0.0f32)
+    let _ = mr96.render_interleaved(mut buf96)
+    for k in (48000u64 * 2u64)..(96000u64 * 2u64) { rev_e96 = rev_e96 + buf96[k] * buf96[k] }
+    let rms22 = std.f32.sqrt(rev_e22 / 22050.0f32)
+    let rms96 = std.f32.sqrt(rev_e96 / 96000.0f32)
+    assert rms22 > 1e-4f32 && rms96 > 1e-4f32 && rms96 < rms22 * 4.0f32 && rms22 < rms96 * 4.0f32
+
+    // A33: NaN sample in occluded 3D voice must NOT silence concurrent clean voice!
+    let mn = Mixer.new(48000u32)
+    mn.set_listener_3d(AudioListener3D.default())
+    let bad_samps: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+    bad_samps[0u64] = 0.0f32 / 0.0f32
+    let src_occ = AudioSource3D.at(math.Vec3.new(2.0f32, 0.0f32, 0.0f32))
+    src_occ.occlusion = 0.7f32
+    let _ = mn.play_3d(mn.load_sound(SoundClip { sample_rate: 48000u32, channels: 2u32, samples: bad_samps }), src_occ, 1.0f32, false)
+    let _ = mn.play(mn.load_sound(SoundClip.sine(48000u32, 440.0f32, 0.2f32, 0.5f32)), 0.8f32, 0.0f32, 1.0f32, false)
+    let nbuf: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let _ = mn.render_interleaved(mut nbuf)
+    let peak = 0.0f32
+    for k in 0..nbuf.len() {
+        assert std.f32.is_finite(nbuf[k])
+        peak = std.num.max(peak, std.f32.abs(nbuf[k]))
+    }
+    assert peak > 0.1f32
+
+    // A34: Post-snap tiny +X move +Y slide must NOT embed into solid col 6 and lock Y!
+    let tm = TileMap2D.new(12u32, 12u32, 16u32, 16u32)
+    for y in 0..12 { tm.set_solid(6, y.to_i32(), true) }
+    let r1 = tm.move_and_slide(RectF.new(80.0f32, 40.0f32, 10.1f32, 12.0f32), math.Vec2.new(12.0f32, 0.0f32))
+    let r2 = tm.move_and_slide(r1.rect, math.Vec2.new(5.0e-6f32, 12.0f32))
+    assert !r2.hit_y && r2.rect.y > 50.0f32
+
+    // A35: Mirrored bone (det < 0) keeps outward normal direction instead of flipping inside-out!
+    let v0 = Vertex3D.new(math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, WHITE)
+    let m0 = Mesh3D { vertices: [v0], indices: [] }
+    let sk = SkinWeights { joints: [[0u16, 0u16, 0u16, 0u16]], weights: [[1.0f32, 0.0f32, 0.0f32, 0.0f32]] }
+    let dst: Vec<Vertex3D> = [v0]
+    let mirror = math.Mat4.from_scale(math.Vec3.new(-1.0f32, 1.0f32, 1.0f32))
+    skin_mesh_into(m0, sk, [mirror], mut dst)
+    assert dst[0u64].normal.y > 0.99f32
+}
+
+test "property: SpatialGrid2D query_aabb and query_radius match O(N) brute force incl straddling" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let g = SpatialGrid2D.new(math.Vec2.new(-48.0f32, -48.0f32), 8u32, 8u32, 12.0f32, 32u64)
+    let n = random.pick(20u64) + 1u64
+    let items: Vec<SpatialItem2D> = Vec.with_capacity(n)
+    for i in 0..n {
+        let cx = random.pick(160u64).to_f32() - 80.0f32
+        let cy = random.pick(160u64).to_f32() - 80.0f32
+        let hw = random.pick(30u64).to_f32() + 1.0f32
+        let hh = random.pick(30u64).to_f32() + 1.0f32
+        items.push(SpatialItem2D.from_center_extents(i.to_u32(), cx, cy, hw, hh))
+    }
+    let _ = g.rebuild(items)
+    let qx = random.pick(180u64).to_f32() - 90.0f32
+    let qy = random.pick(180u64).to_f32() - 90.0f32
+    let qw = random.pick(40u64).to_f32()
+    let qh = random.pick(40u64).to_f32()
+    let out: Vec<u32> = Vec.with_capacity(64u64)
+    let got_a = g.query_aabb(math.Vec2.new(qx, qy), math.Vec2.new(qx + qw, qy + qh), mut out, 64u64)
+    let brute_a: u32 = 0u32
+    for i in 0..n {
+        let it = items[i]
+        if it.min_x <= qx + qw && it.max_x >= qx && it.min_y <= qy + qh && it.max_y >= qy { brute_a += 1u32 }
+    }
+    assert got_a == brute_a
+
+    let rad = random.pick(40u64).to_f32()
+    let got_r = g.query_radius(math.Vec2.new(qx, qy), rad, mut out, 64u64)
+    let brute_r: u32 = 0u32
+    let r64 = rad.to_f64()
+    for i in 0..n {
+        let it = items[i]
+        let cx64 = std.f64.clamp(qx.to_f64(), it.min_x.to_f64(), it.max_x.to_f64())
+        let cy64 = std.f64.clamp(qy.to_f64(), it.min_y.to_f64(), it.max_y.to_f64())
+        let dx = qx.to_f64() - cx64
+        let dy = qy.to_f64() - cy64
+        if dx * dx + dy * dy <= r64 * r64 { brute_r += 1u32 }
+    }
+    assert got_r == brute_r
+}

@@ -362,7 +362,7 @@ pub fn Bvh3D.raycast(bvh: view Bvh3D, ray: math.Ray, max_dist: f32) -> BvhHit {
             let li = ni + 1u64
             let ri = node.first_or_right.to_u64()
             let lh = if li < nodes.len() { bvh_ray_aabb(ray, nodes[li].bounds, best_t) } else { (false, 0.0f32) }
-            let rh = if ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
+            let rh = if ri > ni && ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
             if lh.0 && rh.0 {
                 // Push farther child first so nearer child is popped and pruned earlier.
                 if lh.1 <= rh.1 {
@@ -445,7 +445,7 @@ priv fn bvh_raycast_min_t(bvh: view Bvh3D, ray: math.Ray, min_t: f64, max_dist: 
             let li = ni + 1u64
             let ri = node.first_or_right.to_u64()
             let lh = if li < nodes.len() { bvh_ray_aabb(ray, nodes[li].bounds, best_t) } else { (false, 0.0f32) }
-            let rh = if ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
+            let rh = if ri > ni && ri < nodes.len() { bvh_ray_aabb(ray, nodes[ri].bounds, best_t) } else { (false, 0.0f32) }
             if lh.0 && rh.0 {
                 if lh.1 <= rh.1 {
                     if sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
@@ -541,7 +541,7 @@ pub fn Bvh3D.query_aabb(bvh: view Bvh3D, query: math.Aabb, mut out_tris: Vec<u32
 }
 
 /// Appends up to `max_out` candidate triangle indices whose leaf bounds overlap `query`.
-/// Zero heap allocations when `out_tris` is pre-reserved to `max_out`.
+/// Zero heap allocations when `out_tris` has spare capacity `>= max_out`.
 pub fn Bvh3D.query_aabb_capped(bvh: view Bvh3D, query: math.Aabb, mut out_tris: Vec<u32>, max_out: u64) -> u64 {
     let n_len = bvh.nodes.len()
     if n_len == 0u64 || max_out == 0u64 || query.is_empty() || !query.is_finite() { return 0u64 }
@@ -549,7 +549,7 @@ pub fn Bvh3D.query_aabb_capped(bvh: view Bvh3D, query: math.Aabb, mut out_tris: 
     let sp: u64 = 1u64
     let added: u64 = 0u64
     let t_len = bvh.tri_indices.len()
-    while sp > 0u64 && sp <= BVH_STACK_CAP && out_tris.len() < max_out {
+    while sp > 0u64 && sp <= BVH_STACK_CAP && added < max_out {
         sp -= 1u64
         let ni = stack[sp].to_u64()
         if ni >= n_len { continue }
@@ -559,7 +559,7 @@ pub fn Bvh3D.query_aabb_capped(bvh: view Bvh3D, query: math.Aabb, mut out_tris: 
             let start = node.first_or_right.to_u64()
             let count = node.tri_count.to_u64()
             for k in 0..count {
-                if out_tris.len() >= max_out { break }
+                if added >= max_out { break }
                 let slot = start + k
                 if slot < t_len {
                     out_tris.push(bvh.tri_indices[slot])
@@ -569,8 +569,8 @@ pub fn Bvh3D.query_aabb_capped(bvh: view Bvh3D, query: math.Aabb, mut out_tris: 
         } else {
             let ri = node.first_or_right.to_u64()
             let li = ni + 1u64
-            if ri < n_len && sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
-            if li < n_len && sp < BVH_STACK_CAP { stack[sp] = li.to_u32(); sp += 1u64 }
+            if ri > ni && ri < n_len && sp < BVH_STACK_CAP { stack[sp] = ri.to_u32(); sp += 1u64 }
+            if li > ni && li < n_len && sp < BVH_STACK_CAP { stack[sp] = li.to_u32(); sp += 1u64 }
         }
     }
     added

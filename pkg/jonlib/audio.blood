@@ -1062,21 +1062,21 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 } else {
                                     i0
                                 }
-                                let l0 = clip.samples[i0 * 2u64]
-                                let r0 = clip.samples[i0 * 2u64 + 1u64]
-                                let l1 = clip.samples[i1 * 2u64]
-                                let r1 = clip.samples[i1 * 2u64 + 1u64]
-                                let sl = l0 + (l1 - l0) * frac
-                                let sr = r0 + (r1 - r0) * frac
+                                let l0 = dsp_flush(clip.samples[i0 * 2u64])
+                                let r0 = dsp_flush(clip.samples[i0 * 2u64 + 1u64])
+                                let l1 = dsp_flush(clip.samples[i1 * 2u64])
+                                let r1 = dsp_flush(clip.samples[i1 * 2u64 + 1u64])
+                                let sl = dsp_flush(l0 + (l1 - l0) * frac)
+                                let sr = dsp_flush(r0 + (r1 - r0) * frac)
                                 if is_sp && lpf_a < 0.999f32 {
-                                    lpf_l = lpf_l + lpf_a * (sl - lpf_l)
-                                    lpf_r = lpf_r + lpf_a * (sr - lpf_r)
+                                    lpf_l = dsp_flush(lpf_l + lpf_a * (sl - lpf_l))
+                                    lpf_r = dsp_flush(lpf_r + lpf_a * (sr - lpf_r))
                                     sl = lpf_l
                                     sr = lpf_r
                                 }
                                 let base = fi * 2u64
-                                out[base] = out[base] + sl * gain_l
-                                out[base + 1u64] = out[base + 1u64] + sr * gain_r
+                                out[base] = dsp_flush(out[base] + sl * gain_l)
+                                out[base + 1u64] = dsp_flush(out[base + 1u64] + sr * gain_r)
                                 pos = pos + step
                             }
                             m.voices[vi].lpf_l = lpf_l
@@ -1125,13 +1125,13 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                     if i0 >= total_frames { i0 = 0u64 }
                                     let frac = (pos - i0.to_f64()).to_f32()
                                     let i1 = if i0 + 1u64 < total_frames { i0 + 1u64 } else if looping { 0u64 } else { i0 }
-                                    let l0 = clip.samples[i0 * 2u64]
-                                    let r0 = clip.samples[i0 * 2u64 + 1u64]
-                                    let sl = l0 + (clip.samples[i1 * 2u64] - l0) * frac
-                                    let sr = r0 + (clip.samples[i1 * 2u64 + 1u64] - r0) * frac
+                                    let l0 = dsp_flush(clip.samples[i0 * 2u64])
+                                    let r0 = dsp_flush(clip.samples[i0 * 2u64 + 1u64])
+                                    let sl = dsp_flush(l0 + (dsp_flush(clip.samples[i1 * 2u64]) - l0) * frac)
+                                    let sr = dsp_flush(r0 + (dsp_flush(clip.samples[i1 * 2u64 + 1u64]) - r0) * frac)
                                     let base = fi * 2u64
-                                    out[base] = out[base] + sl * gain_l
-                                    out[base + 1u64] = out[base + 1u64] + sr * gain_r
+                                    out[base] = dsp_flush(out[base] + sl * gain_l)
+                                    out[base + 1u64] = dsp_flush(out[base + 1u64] + sr * gain_r)
                                     pos = pos + step
                                 }
                                 m.music[mi].played_frames = pos
@@ -1177,11 +1177,11 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 if !still { break }
                                 let i0 = std.f64.floor(bpos).to_u64()
                                 if i0 >= bframes { i0 = 0u64 }
-                                let l0 = m.music[mi].pcm_buf[i0 * 2u64]
-                                let r0 = m.music[mi].pcm_buf[i0 * 2u64 + 1u64]
+                                let l0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64])
+                                let r0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64 + 1u64])
                                 let base = fi * 2u64
-                                out[base] = out[base] + l0 * gain_l
-                                out[base + 1u64] = out[base + 1u64] + r0 * gain_r
+                                out[base] = dsp_flush(out[base] + l0 * gain_l)
+                                out[base + 1u64] = dsp_flush(out[base + 1u64] + r0 * gain_r)
                                 bpos = bpos + step
                                 played = played + step
                             }
@@ -1287,10 +1287,11 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
             .Reverb { room_size, damping, mix } => {
                 if m.reverb_bufs[ei].len() >= m.reverb_total {
                     let room = safe_clamp(room_size, 0.0f32, 1.0f32, 0.5f32)
-                    let damp = safe_clamp(damping, 0.0f32, 0.95f32, 0.5f32)
+                    let raw_damp = safe_clamp(damping, 0.0f32, 0.95f32, 0.5f32)
+                    // Rate-scale damping pole (comb lengths are already scaled by scale_reverb_lengths, keeping RT60 invariant).
+                    let damp = std.f32.clamp(1.0f32 - std.f32.pow(1.0f32 - raw_damp, 44100.0f32 / sr_f), 0.0f32, 0.99f32)
                     let damp2 = 1.0f32 - damp
-                    let fb_44k = std.f32.clamp(0.70f32 + 0.28f32 * room, 0.70f32, 0.98f32)
-                    let fb = std.f32.clamp(std.f32.pow(fb_44k, 44100.0f32 / sr_f), 0.50f32, 0.992f32)
+                    let fb = std.f32.clamp(0.70f32 + 0.28f32 * room, 0.70f32, 0.98f32)
                     let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.3f32)
                     let dry = 1.0f32 - mx
                     let wet_gain = 1.6f32 * mx
