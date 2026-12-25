@@ -279,22 +279,36 @@ if (terraPath) {
   const hu = new Uint32Array(te.memory.buffer, thdr.p, 16);
   const ehu = new Uint32Array(te.memory.buffer, tehdr.p, 16);
   const tv3C = hu[0], ti3C = hu[1], ttexC = hu[7];
-  const tsd3C = ehu[0], td3xC = ehu[1], td2xC = ehu[3];
+  const tsd3C = ehu[0], td3xC = ehu[1], tinstC = ehu[2], td2xC = ehu[3];
   assert.ok(tv3C > 1000 && ti3C > 3000, `unexpected terra v3/i3: ${tv3C}/${ti3C}`);
   assert.equal(ttexC, 2, `expected 2 uploaded textures (terrain_tex + dust_tex), got ${ttexC}`);
-  assert.ok(tsd3C >= 2 && td3xC >= 6 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
-  assert.ok(ehu[2] >= 16, `expected inst_count >= 16, got ${ehu[2]}`);
+  assert.ok(tsd3C >= 4 && td3xC >= 9 && td2xC >= 1, `unexpected terra ext counts: ${Array.from(ehu).join(",")}`);
+  assert.ok(tinstC >= 12 && tinstC <= 64, `expected 12 <= inst_count <= 64, got ${tinstC}`);
+  const tsd3u = new Uint32Array(te.memory.buffer, tsd3.p, tsd3C * 8);
+  const td3xu = new Uint32Array(te.memory.buffer, td3x.p, td3xC * 8);
+  let shInst = 0, mnInst = 0;
+  for (let i = 0; i < tsd3C; i++) {
+    const fi = tsd3u[i * 8 + 4], ic = tsd3u[i * 8 + 5];
+    if (ic > 0) { assert.ok(fi + ic <= tinstC, `sd3 inst OOB: ${fi}+${ic}>${tinstC}`); shInst++; }
+  }
+  for (let i = 0; i < td3xC; i++) {
+    const fi = td3xu[i * 8 + 4], ic = td3xu[i * 8 + 5];
+    if (ic > 0) { assert.ok(fi + ic <= tinstC, `d3x inst OOB: ${fi}+${ic}>${tinstC}`); mnInst++; }
+  }
+  assert.ok(shInst >= 2 && mnInst >= 2, `expected instanced shadow/main draws >= 2, got ${shInst}/${mnInst}`);
   assert.equal(ehu[6], 1, "expected has_skybox == 1");
   assert.equal(ehu[7], 1, "expected has_shadow == 1");
   assert.equal(ehu[8], 512, `expected shadow_map_size == 512, got ${ehu[8]}`);
-  // Test KeyC (0 -> 1 -> 2 Overview peak v3/i3), KeyH (has_shadow 1 -> 0 -> 1), and KeyR reset (B10).
+  // Test KeyC (0 -> 1 -> 2 Overview peak v3/i3), KeyH (has_shadow 1 -> 0 -> 1), and KeyR reset (B10/W03).
   const writePressed = (mask) => { new Uint32Array(te.memory.buffer, inp.p, 8)[1] = mask; };
   writePressed(64);
   assert.equal(runTerra(), 1);
   assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 1, "expected cam_mode == 1 (Orbital)");
   writePressed(64);
   assert.equal(runTerra(), 1);
-  assert.equal(new Uint32Array(te.memory.buffer, thdr.p, 16)[14], 2, "expected cam_mode == 2 (Overview)");
+  const ovHdr = new Uint32Array(te.memory.buffer, thdr.p, 16);
+  assert.equal(ovHdr[14], 2, "expected cam_mode == 2 (Overview)");
+  assert.ok(ovHdr[0] >= tv3C && ovHdr[0] <= 16384 && ovHdr[1] >= ti3C && ovHdr[1] <= 49152, `unexpected Overview v3/i3: ${ovHdr[0]}/${ovHdr[1]}`);
   writePressed(128);
   assert.equal(runTerra(), 1);
   assert.equal(new Uint32Array(te.memory.buffer, tehdr.p, 16)[7], 0, "expected has_shadow == 0 after KeyH");

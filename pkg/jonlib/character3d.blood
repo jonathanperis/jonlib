@@ -9,14 +9,18 @@ pub struct Capsule3D {
 }
 
 priv fn capsule_safe_rh(c: Capsule3D) -> (f32, f32) {
-    let r = if std.f32.is_finite(c.radius) { std.f32.max(c.radius, 0.001f32) } else { 0.35f32 }
-    let h = if std.f32.is_finite(c.height) { std.f32.max(c.height, r * 2.0f32) } else { r * 2.0f32 }
+    let max_r = 1.0e38f32
+    let r = if std.f32.is_finite(c.radius) && c.radius > 0.001f32 && c.radius <= max_r { c.radius } else { 0.35f32 }
+    let min_h = r * 2.0f32
+    let h = if std.f32.is_finite(c.height) && c.height >= min_h && c.height <= 2.5e38f32 { c.height } else { min_h }
     (r, h)
 }
 
 pub fn Capsule3D.new(base: math.Vec3, height: f32, radius: f32) -> Capsule3D {
-    let r = if std.f32.is_finite(radius) && radius > 0.001f32 { radius } else { 0.35f32 }
-    let h = if std.f32.is_finite(height) && height >= r * 2.0f32 { height } else { r * 2.0f32 }
+    let max_r = 1.0e38f32
+    let r = if std.f32.is_finite(radius) && radius > 0.001f32 && radius <= max_r { radius } else { 0.35f32 }
+    let min_h = r * 2.0f32
+    let h = if std.f32.is_finite(height) && height >= min_h && height <= 2.5e38f32 { height } else { min_h }
     let b = if base.is_finite() { base } else { math.Vec3.ZERO }
     Capsule3D { base: b, height: h, radius: r }
 }
@@ -399,7 +403,7 @@ pub fn capsule_triangle_hit(
     capsule_tri_hit_oriented(cap, cap.center(), p0, p1, p2, tri_index)
 }
 
-/// Tests an upright `Capsule3D` against a triangle, orienting degenerate face normals toward `ref_center`.
+/// Tests an upright `Capsule3D` against a triangle, orienting face normals toward `ref_center`.
 pub fn capsule_triangle_hit_oriented(
     cap: Capsule3D,
     ref_center: math.Vec3,
@@ -589,13 +593,16 @@ priv fn depenetrate_pos(
         if !h.hit || h.penetration <= 1e-5f32 { break }
         if hits < 0xFFFFFFFFu32 { hits += 1u32 }
         let push_n = h.normal
+        let push_dist = h.penetration + skin * 0.25f32
         if horiz_only_wall_push && h.normal.y > 0.0f32 && h.normal.y < min_ground_ny {
-            let hn = math.Vec3.new(h.normal.x, 0.0f32, h.normal.z).normalize_or_zero()
-            if hn.length_sq() > 0.25f32 {
-                push_n = hn
+            let hlen_sq = h.normal.x * h.normal.x + h.normal.z * h.normal.z
+            if hlen_sq > 1e-4f32 {
+                let hlen = std.f32.sqrt(hlen_sq)
+                push_n = math.Vec3.new(h.normal.x / hlen, 0.0f32, h.normal.z / hlen)
+                push_dist = push_dist / std.f32.max(push_n.dot(h.normal), 0.12f32)
             }
         }
-        let push = push_n.scale(h.penetration + skin * 0.25f32)
+        let push = push_n.scale(push_dist)
         let next_p = cur.add(push)
         if !next_p.is_finite() { break }
         cur = next_p
@@ -635,8 +642,9 @@ pub fn CharacterState3D.step(
     if !std.f32.is_finite(st.jump_buffer) || st.jump_buffer < 0.0f32 { st.jump_buffer = 0.0f32 }
     if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 { return }
     let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
-    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 { config.radius } else { 0.35f32 }
-    let h = if std.f32.is_finite(config.height) && config.height >= r * 2.0f32 { config.height } else { r * 2.0f32 }
+    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 && config.radius <= 1.0e38f32 { config.radius } else { 0.35f32 }
+    let min_h = r * 2.0f32
+    let h = if std.f32.is_finite(config.height) && config.height >= min_h && config.height <= 2.5e38f32 { config.height } else { min_h }
     let safe_cfg = CharacterConfig3D {
         radius: r,
         height: h,
@@ -880,13 +888,16 @@ priv fn depenetrate_pos_terrain(
         if !h.hit || h.penetration <= 1e-5f32 { break }
         if hits < 0xFFFFFFFFu32 { hits += 1u32 }
         let push_n = h.normal
+        let push_dist = h.penetration + skin * 0.25f32
         if horiz_only_wall_push && h.normal.y > 0.0f32 && h.normal.y < min_ground_ny {
-            let hn = math.Vec3.new(h.normal.x, 0.0f32, h.normal.z).normalize_or_zero()
-            if hn.length_sq() > 0.25f32 {
-                push_n = hn
+            let hlen_sq = h.normal.x * h.normal.x + h.normal.z * h.normal.z
+            if hlen_sq > 1e-4f32 {
+                let hlen = std.f32.sqrt(hlen_sq)
+                push_n = math.Vec3.new(h.normal.x / hlen, 0.0f32, h.normal.z / hlen)
+                push_dist = push_dist / std.f32.max(push_n.dot(h.normal), 0.12f32)
             }
         }
-        let push = push_n.scale(h.penetration + skin * 0.25f32)
+        let push = push_n.scale(push_dist)
         let next_p = cur.add(push)
         if !next_p.is_finite() { break }
         cur = next_p
@@ -923,8 +934,9 @@ pub fn CharacterState3D.step_on_terrain(
     if !std.f32.is_finite(st.jump_buffer) || st.jump_buffer < 0.0f32 { st.jump_buffer = 0.0f32 }
     if !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 || !terrain.is_valid() { return }
     let dt = std.f32.clamp(raw_dt, 0.0f32, 0.05f32)
-    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 { config.radius } else { 0.35f32 }
-    let h = if std.f32.is_finite(config.height) && config.height >= r * 2.0f32 { config.height } else { r * 2.0f32 }
+    let r = if std.f32.is_finite(config.radius) && config.radius > 0.01f32 && config.radius <= 1.0e38f32 { config.radius } else { 0.35f32 }
+    let min_h = r * 2.0f32
+    let h = if std.f32.is_finite(config.height) && config.height >= min_h && config.height <= 2.5e38f32 { config.height } else { min_h }
     let safe_cfg = CharacterConfig3D {
         radius: r,
         height: h,

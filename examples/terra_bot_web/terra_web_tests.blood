@@ -61,17 +61,38 @@ test "M33 WebTerraState ABI, frame export, and continuous stereo audio" {
     assert terra_web_frame(mut st, inp, 0.016f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
     assert st.cam_mode == 1u32 && st.step_count == 37u32
     assert hdr.tex_count == 2u32 && ehdr.has_skybox == 1u32 && ehdr.has_shadow == 1u32 && ehdr.shadow_map_size == 512u32
-    assert ehdr.inst_count >= 16u32
+    assert ehdr.inst_count >= 12u32 && ehdr.inst_count <= 64u32
+    assert ehdr.shadow_d3_count >= 4u32 && ehdr.d3_ex_count >= 9u32
+    let sh_inst_hits = 0u32
+    for si in 0..ehdr.shadow_d3_count.to_u64() {
+        if sd3[si].instance_count > 0u32 {
+            assert sd3[si].first_instance + sd3[si].instance_count <= ehdr.inst_count
+            sh_inst_hits = sh_inst_hits + 1u32
+        }
+    }
+    let mn_inst_hits = 0u32
+    for mi in 0..ehdr.d3_ex_count.to_u64() {
+        if d3x[mi].instance_count > 0u32 {
+            assert d3x[mi].first_instance + d3x[mi].instance_count <= ehdr.inst_count
+            mn_inst_hits = mn_inst_hits + 1u32
+        }
+    }
+    assert sh_inst_hits >= 2u32 && mn_inst_hits >= 2u32
     assert hdr.v3_count > 1000u32 && hdr.i3_count > 3000u32
 
-    // dt == 0.0 pauses simulation cleanly (W04).
+    // dt == 0.0 pauses simulation cleanly with stable walker & camera state (W04/W03).
+    let prev_wx = st.walker_x
+    let prev_wz = st.walker_z
     let paused_inp = jonlib_web.WebInputPacket {
         key_mask: 4u32, key_pressed_mask: 0u32,
         mouse_x: 0.0f32, mouse_y: 0.0f32, mouse_buttons: 0u32,
         gp_axes_x: 0.0f32, gp_axes_y: 0.0f32, gp_buttons: 0u32,
     }
     assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
-    assert st.step_count == 37u32
+    assert st.step_count == 37u32 && st.walker_x == prev_wx && st.walker_z == prev_wz
+    let paused_v3 = hdr.v3_count
+    assert terra_web_frame(mut st, paused_inp, 0.0f32, 320u32, 240u32, mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr, mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+    assert hdr.v3_count == paused_v3
 
     // Undersized export buffer returns 0 and MUST NOT mutate state (W09).
     let tiny_v3: Vec<jonlib_web.WebVertex3D> = Vec.filled(4u64, jonlib_web.WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 })

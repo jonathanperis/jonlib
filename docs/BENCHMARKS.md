@@ -1,6 +1,6 @@
 # Jonlib Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M35**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2–4 at **M36A**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -21,46 +21,46 @@ M18–M19 only warmed 1 of the 3 Metal ring slots, charging `per_quad` for 2 buf
 
 ## 2. Pure-Blood CPU Engine Subsystems (`JONLIB_BENCH_ENGINE=1`, `--release`)
 
-All timed loops include pre-timing warmups and printed checksum sinks so LLVM cannot dead-code-eliminate work. Particle emitters run `life_min=0.4 / life_max=1.2` with re-bursting to exercise swap-remove churn; `move_and_slide` bounces inside the 64×64 maze interior for `100,000` steps; `InputReplay` averages `200` encode/decode iterations.
+All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminate work (with pre-timing warmups on BVH, particles, skin/morph, audio, physics, terrain/IK/trails/scatter/decals). Particle emitters run `life_min=0.4 / life_max=1.2` with re-bursting to exercise swap-remove churn; `move_and_slide` bounces inside the 64×64 maze interior for `100,000` steps; `InputReplay` averages `200` encode/decode iterations.
 
 | Subsystem | Workload | Time | Throughput / Note |
 |---|---|---:|---|
-| `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 1.355 ms | Flat iterative stack, zero recursion |
-| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **3.977 ms** | **18.74× speedup** vs. brute-force `74.541 ms` (`2000/2000` hits match, `warm=1,783`; `36/0` proved) |
-| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.886 ms** | `0.069 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
-| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.210 ms** | `12.10 µs` / tick (`active=4096`, zero alloc) |
-| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.494 ms** | `14.94 µs` / tick (`active=4096`, zero alloc) |
-| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **16.130 ms** | `80.65 µs` / mesh (per-joint cofactor `det < 0` + `normalize_or_zero` for mirrored bones; `30/0` proved) |
-| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.560 ms** | `12.80 µs` / mesh (`sink=1,035`; `12/0` proved) |
-| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **1.933 ms** | **518.8× realtime** (`(48128/48)/1.933`, `qoa_bytes=46,568`) |
+| `Bvh3D.build_mesh` | 48×24 torus (`2,304` tris, `1,415` nodes) | 1.150 ms | Flat iterative stack, zero recursion |
+| `Bvh3D.raycast` | 2,000 rays vs. 2,304-tri torus | **3.239 ms** | **21.94× speedup** vs. brute-force `71.069 ms` (`2000/2000` hits match, `warm=1,783`; `36/0` proved) |
+| `Frustum3D.cull_boxes` | 10,000 AABBs × 100 passes | **6.788 ms** | `0.068 ms` / 10k-box pass (`visible_sum=324,800`, `sink=35`) |
+| `ParticleEmitter2D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.212 ms** | `12.12 µs` / tick (`active=4096`, zero alloc) |
+| `ParticleEmitter3D.update` | 4,096 cap × 100 ticks (active churn + swap-remove) | **1.506 ms** | `15.06 µs` / tick (`active=4096`, zero alloc) |
+| `skin_mesh_into` | 1,024 verts, 4-bone LBS × 200 | **16.043 ms** | `80.21 µs` / mesh (per-joint cofactor `det < 0` + `normalize_or_zero` for mirrored bones; `30/0` proved) |
+| `blend_morph_targets_into` | 1,024 verts, 2 morph targets × 200 | **2.537 ms** | `12.69 µs` / mesh (`sink=1,035`; `12/0` proved) |
+| `Mixer.render_interleaved` | 8 spatial 3D voices + QOA streaming, `48,128` stereo frames | **1.927 ms** | **520.5× realtime** (`(48128/48)/1.927`, `qoa_bytes=46,568`) |
 | `InputReplay.to_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.012 ms** | Little-endian `"JRPL"` v1 (`enc_sum=8,804,000`) |
 | `InputReplay.from_bytes` | 1,000 frames (`44,020` B, N=200 avg) | **0.013 ms** | Full bounds/NaN/version validation (`dec_sum=200,000`) |
-| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **32.371 ms** | `0.162 ms` / search (`path_sum=15,800`, indexed binary heap; `36/0` proved) |
-| `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.680 ms** | `86.8 µs` / 4,096 springs (`acc=11,857,648`) |
-| `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.759 ms** | `17.6 ns` / move (`hits=2,082`, `sink=43,415,280`) |
-| `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps | **7.522 ms** | `37.6 µs` / step (`28,528` contacts, zero alloc; `3/0` + factored helpers proved) |
-| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames | **3.923 ms** | **255.6× realtime** (zero alloc once armed, `sink=-1588`) |
-| `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps | **2.870 ms** | **9.37× speedup** vs. `O(N²)` `26.906 ms` (`28.7 µs` / step; **`contacts=3529/3529` bit-for-bit parity** via `sort_contacts_within_body_a`; `13/0` proved) |
-| `step_sprite_animators` | 4,096 animators × 200 ticks | **6.471 ms** | `32.4 µs` / 4,096 (`7.9 ns` / animator, intra-frame fast path; `5/0` proved) |
-| `CharacterState3D.step` | 2,000 BVH-queried capsule steps | **3.409 ms** | `1.70 µs` / step (zero alloc direct `[u32; 64]` BVH traversal, `sink=77,244`) |
-| `TransformGraph3D.update_world_transforms` | 4,096-node 4-ary tree × 200 root-dirty passes | **53.944 ms** | **`65.8 ns` / node** (`819,200` world matrices; `27/0` proved) |
-| `FlowField2D.build_from_goals` | 64×64 double-wall maze × 200 rebuilds | **11.866 ms** | **`59.3 µs` / rebuild** (`797,600` reachable cells, `2.7×` faster than single A*; `122/0` proved) |
-| `step_flock_2d` | 512 boids × 100 steps (`SpatialGrid2D` + `FlowField2D`) | **17.170 ms** | `171.7 µs` / tick (`467,504` interactions, zero alloc; `22/0` proved) |
-| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps | **7.733 ms** | `38.7 µs` / step (`25,600` active steps, `physics2d_solve_joints` `17/0` proved) |
-| `TerrainField.raycast` | 64×64 rolling heightfield (`8,192` tris) × 2,000 pre-built grazing DDA rays | **0.684 ms** | **`342 ns` / ray** (`2000/2000` hits, `sink=47,503`) |
-| `solve_fabrik_3d` | 4-bone 3D chain × 10,000 warm-start tracking solves (coord sink) | **2.378 ms** | **`238 ns` / solve** (`10000/10000` reached, `sink=12,206`; `67/0` proved) |
-| `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (aged taper + O(1) strided sink) | **3.554 ms** | **`3.55 µs` / rebuild** (`256,000` verts, `sink=3,682`; `50/0` proved) |
-| `CharacterState3D.step_on_terrain` | 2,000 direct heightfield capsule steps (no BVH) | **3.240 ms** | **`1.62 µs` / step** (`sink=2,328`; `terrain_collide_capsule_cells` `41/0` proved) |
-| `gen_prop_scatter` | 128 slope/spacing-filtered props × 500 rebuilds | **18.088 ms** | **`36.2 µs` / rebuild** (`64,000` placed, `sink=138`; `8/0` proved) |
-| `decal_build_terrain_mesh_into` | 64 terrain-conforming 3×3 decals × 1,000 rebuilds | **39.360 ms** | **`39.4 µs` / rebuild** (`576,000` verts, `sink=1,319`; `72/0` proved) |
+| `GridAStar.find_path` | 64×64 double-wall maze × 200 diagonal searches | **32.240 ms** | `0.161 ms` / search (`path_sum=15,800`, indexed binary heap; `36/0` proved) |
+| `SpringVec3.step` + `ease` | 4,096 implicit-Euler springs × 100 ticks | **8.679 ms** | `86.8 µs` / 4,096 springs (`acc=11,857,648`) |
+| `TileMap2D.move_and_slide` | 100,000 interior bouncing swept AABB moves | **1.765 ms** | `17.7 ns` / move (`hits=2,082`, `sink=43,415,280`) |
+| `PhysicsWorld2D.step` | 128 dynamic circles & boxes × 200 steps | **7.409 ms** | `37.0 µs` / step (`28,528` contacts, zero alloc; `3/0` + factored helpers proved) |
+| `Mixer` (`Reverb`+`Chorus`+`SoftClip`) | Freeverb 8-comb/4-AP + quadrature chorus + Padé clip, `48,128` frames | **3.938 ms** | **254.6× realtime** (zero alloc once armed, `sink=-1588`) |
+| `PhysicsWorld2D.step_broadphase` | 512 dynamic circles & boxes × 100 steps | **2.887 ms** | **9.30× speedup** vs. `O(N²)` `26.838 ms` (`28.9 µs` / step; **`contacts=3529/3529` bit-for-bit parity** via `sort_contacts_within_body_a`; `13/0` proved) |
+| `step_sprite_animators` | 4,096 animators × 200 ticks | **6.472 ms** | `32.4 µs` / 4,096 (`7.9 ns` / animator, intra-frame fast path; `5/0` proved) |
+| `CharacterState3D.step` | 2,000 BVH-queried capsule steps | **3.494 ms** | `1.75 µs` / step (zero alloc direct `[u32; 64]` BVH traversal, `sink=77,244`) |
+| `TransformGraph3D.update_world_transforms` | 4,096-node 4-ary tree × 200 root-dirty passes | **53.878 ms** | **`65.8 ns` / node** (`819,200` world matrices; `27/0` proved) |
+| `FlowField2D.build_from_goals` | 64×64 double-wall maze × 200 rebuilds | **12.226 ms** | **`61.1 µs` / rebuild** (`797,600` reachable cells, `2.6×` faster than single A*; `122/0` proved) |
+| `step_flock_2d` | 512 boids × 100 steps (`SpatialGrid2D` + `FlowField2D`) | **17.166 ms** | `171.7 µs` / tick (`467,504` interactions, zero alloc; `22/0` proved) |
+| `PhysicsWorld2D` + joints | 128 bodies + 128 alternating distance/spring joints × 200 steps | **7.740 ms** | `38.7 µs` / step (`25,600` active steps, `physics2d_solve_joints` `17/0` proved) |
+| `TerrainField.raycast` | 64×64 rolling heightfield (`8,192` tris) × 2,000 pre-built grazing DDA rays | **0.696 ms** | **`348 ns` / ray** (`2000/2000` hits, `sink=47,503`) |
+| `solve_fabrik_3d` | 4-bone 3D chain × 10,000 warm-start tracking solves (coord sink) | **2.382 ms** | **`238 ns` / solve** (`10000/10000` reached, `sink=12,206`; `67/0` proved) |
+| `ribbon3d_build_mesh_into` | 128-point camera-facing 3D ribbon × 1,000 rebuilds (aged taper + O(1) strided sink) | **3.545 ms** | **`3.55 µs` / rebuild** (`256,000` verts, `sink=3,682`; `50/0` proved) |
+| `CharacterState3D.step_on_terrain` | 2,000 direct heightfield capsule steps (no BVH) | **3.270 ms** | **`1.63 µs` / step** (`sink=1,764`; `terrain_collide_capsule_cells` `43/0` proved) |
+| `gen_prop_scatter` | 128 slope/spacing-filtered props × 500 rebuilds | **25.108 ms** | **`50.2 µs` / rebuild** (`64,000` placed, `sink=1,131`; `8/0` proved) |
+| `decal_build_terrain_mesh_into` | 64 terrain-conforming 3×3 decals × 1,000 rebuilds | **45.020 ms** | **`45.0 µs` / rebuild** (`576,000` verts, `sink=2,702`; `76/0` proved) |
 
 ## 3. Wasm32 Release ThinLTO (`--release --opt z`)
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **199,412 B** *(M35: `+0 B`)* | **0** | Strict backend (M35): WebGPU `259`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `502`, M15 WebGL2 `486` |
-| `nebula_drift_web-optz.wasm` | **177,418 B** *(M35: `+0 B`, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M35): WebGPU `466`, WebGL2 `508`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **264,910 B** *(M35: `st=480 B`, instanced rocks/spires + decals, `6437v3/24672i3/4sd3/10d3x/1d2x/2tex`, `audio_peak=0.170`, `max_jump=0.0073`, `stable30=ok`)* | **0** | Strict backend (M35): WebGPU `585` (`toggleDiff=113506 reset=ok`), WebGL2 `653` (`toggleDiff=116565 reset=ok`) |
+| `jonlib_web-optz.wasm` | **199,412 B** *(M36A: `+0 B`)* | **0** | Strict backend (M36A): WebGPU `250`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `484`, M15 WebGL2 `486` |
+| `nebula_drift_web-optz.wasm` | **177,418 B** *(M36A: `+0 B`, `-75.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M36A): WebGPU `523`, WebGL2 `491`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **266,849 B** *(M36A: `st=480 B`, instanced rocks/spires + decals, `6365v3/24600i3/4sd3/10d3x/1d2x/2tex`, `audio_peak=0.170`, `max_jump=0.0073`, `stable30=ok`)* | **0** | Strict backend (M36A): WebGPU `534` (`toggleDiff=106483 reset=ok`), WebGL2 `571` (`toggleDiff=110939 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
@@ -98,9 +98,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `jonlib.solve_fabrik_3d` | **`100.0%` loop-proved** *(M30A)* | `67 proved, 0 checked` |
 | `jonlib.trail2d_build_mesh_into` | **`100.0%` loop-proved** *(M30A)* | `66 proved, 0 checked` |
 | `jonlib.ribbon3d_build_mesh_into` | **`100.0%` loop-proved** *(M30A)* | `50 proved, 0 checked` |
-| `jonlib.terrain_collide_capsule_cells` | **`100.0%` loop-proved** *(M35)* | `41 proved, 0 checked` |
-| `jonlib.gen_prop_scatter` | **`100.0%` loop-proved** *(M35)* | `8 proved, 0 checked` |
-| `jonlib.decal_build_terrain_mesh_into` | **`100.0%` loop-proved** *(M35)* | `72 proved, 0 checked` |
+| `jonlib.terrain_collide_capsule_cells` | **`100.0%` loop-proved** *(M36A)* | `43 proved, 0 checked` |
+| `jonlib.gen_prop_scatter` | **`100.0%` loop-proved** *(M36A)* | `8 proved, 0 checked` |
+| `jonlib.decal_build_terrain_mesh_into` | **`100.0%` loop-proved** *(M36A)* | `76 proved, 0 checked` |
 | `jonlib.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `jonlib.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 

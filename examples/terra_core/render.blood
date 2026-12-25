@@ -55,24 +55,24 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
     jonlib.set_texture_wrap(terrain_tex, .Repeat)
     jonlib.set_texture_filter(terrain_tex, .Bilinear)
 
-    let dust_img = jonlib.gen_image_gradient_radial(
-        16u32,
-        16u32,
-        0.2f32,
-        jonlib.Rgba.new(255u8, 245u8, 224u8, 255u8),
-        jonlib.Rgba.new(255u8, 245u8, 224u8, 0u8),
-    )
-    // Zero 1-px border so Clamp+Bilinear never draws a faint alpha≈19 square rim on billboards (R07).
-    for dy in 0..dust_img.h {
-        for dx in 0..dust_img.w {
-            if dx == 0u32 || dy == 0u32 || dx + 1u32 == dust_img.w || dy + 1u32 == dust_img.h {
-                let off = (dy.to_u64() * dust_img.w.to_u64() + dx.to_u64()) * 4u64
-                if off + 3u64 < dust_img.pixels.len() {
-                    dust_img.pixels[off + 3u64] = 0u8
-                }
-            }
+    let dust_pixels: Vec<u8> = Vec.filled(16u64 * 16u64 * 4u64, 0u8)
+    for dy in 0..16u32 {
+        for dx in 0..16u32 {
+            // Smoothstep radial alpha reaching 0 cleanly before the outer texel ring (no 59->0 cliff, D07).
+            let ux = (dx.to_f32() + 0.5f32) / 8.0f32 - 1.0f32
+            let uy = (dy.to_f32() + 0.5f32) / 8.0f32 - 1.0f32
+            let dist = std.f32.sqrt(ux * ux + uy * uy)
+            let t = std.f32.clamp((dist - 0.15f32) / 0.70f32, 0.0f32, 1.0f32)
+            let fade = 1.0f32 - t * t * (3.0f32 - 2.0f32 * t)
+            let alpha = (fade * 255.0f32 + 0.5f32).to_u8()
+            let off = (dy.to_u64() * 16u64 + dx.to_u64()) * 4u64
+            dust_pixels[off] = 255u8
+            dust_pixels[off + 1u64] = 245u8
+            dust_pixels[off + 2u64] = 224u8
+            dust_pixels[off + 3u64] = alpha
         }
     }
+    let dust_img = image.Image { w: 16u32, h: 16u32, pixels: dust_pixels }
     let dust_tex = jonlib.load_texture_from_image(dust_img)
     jonlib.set_texture_filter(dust_tex, .Bilinear)
 
@@ -82,56 +82,55 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
     let rock_mesh = jonlib.gen_mesh_sphere(0.42f32, 5u32, 6u32, jonlib.WHITE)
     let spire_mesh = jonlib.gen_mesh_cone(0.30f32, 1.35f32, 5u32, jonlib.WHITE)
 
+    // Single shared scatter pass strictly outside WALKER_LIMIT_XZ=8.2 so props never clip walker or each other (D06).
     let dummy_inst = jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)
-    let rock_buf = Vec.filled(14u64, dummy_inst.clone())
-    let rock_cfg = jonlib.PropScatterConfig {
+    let prop_buf = Vec.filled(24u64, dummy_inst)
+    let prop_cfg = jonlib.PropScatterConfig {
         seed: 2025u64,
-        min_x: -10.5f32,
-        max_x: 10.5f32,
-        min_z: -10.5f32,
-        max_z: 10.5f32,
+        min_x: -11.4f32,
+        max_x: 11.4f32,
+        min_z: -11.4f32,
+        max_z: 11.4f32,
         min_height: -4.0f32,
         max_height: 8.0f32,
-        min_slope_cos: 0.65f32,
-        min_spacing: 2.4f32,
+        min_slope_cos: 0.60f32,
+        min_spacing: 2.3f32,
         avoid_center: math.Vec2.ZERO,
-        avoid_radius: 4.2f32,
+        avoid_radius: 9.0f32,
         scale_min: 0.85f32,
-        scale_max: 1.45f32,
-        align_to_normal: 0.7f32,
+        scale_max: 1.35f32,
+        align_to_normal: 0.45f32,
         sink_y: -0.24f32,
-        max_attempts: 512u32,
+        max_attempts: 1024u32,
         tint_a: jonlib.Rgba.rgb(122u8, 128u8, 134u8),
         tint_b: jonlib.Rgba.rgb(168u8, 162u8, 152u8),
     }
-    let n_rocks = jonlib.gen_prop_scatter(w.terrain, rock_cfg, mut rock_buf)
-    let rock_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_rocks.to_u64())
-    for ri in 0..n_rocks.to_u64() { rock_instances.push(rock_buf[ri].clone()) }
-
-    let spire_buf = Vec.filled(10u64, dummy_inst)
-    let spire_cfg = jonlib.PropScatterConfig {
-        seed: 9091u64,
-        min_x: -10.5f32,
-        max_x: 10.5f32,
-        min_z: -10.5f32,
-        max_z: 10.5f32,
-        min_height: -4.0f32,
-        max_height: 8.0f32,
-        min_slope_cos: 0.72f32,
-        min_spacing: 2.8f32,
-        avoid_center: math.Vec2.ZERO,
-        avoid_radius: 5.2f32,
-        scale_min: 0.80f32,
-        scale_max: 1.35f32,
-        align_to_normal: 0.25f32,
-        sink_y: -0.58f32,
-        max_attempts: 512u32,
-        tint_a: jonlib.Rgba.rgb(52u8, 118u8, 86u8),
-        tint_b: jonlib.Rgba.rgb(86u8, 152u8, 108u8),
+    let n_props = jonlib.gen_prop_scatter(w.terrain, prop_cfg, mut prop_buf)
+    let rock_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_props.to_u64())
+    let spire_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_props.to_u64())
+    for pi in 0..n_props.to_u64() {
+        let base_inst = prop_buf[pi].clone()
+        if (pi % 2u64) == 0u64 {
+            rock_instances.push(base_inst)
+        } else {
+            let wx = base_inst.model_w[0]
+            let wz = base_inst.model_w[2]
+            let hy = w.terrain.sample_height_clamped(wx, wz)
+            let sx = math.Vec3.new(base_inst.model_x[0], base_inst.model_x[1], base_inst.model_x[2]).length()
+            let sp_y = hy + 0.56f32 * sx
+            let spire_tf = math.Mat4.from_cols(
+                math.Vec4.new(base_inst.model_x[0], base_inst.model_x[1], base_inst.model_x[2], base_inst.model_x[3]),
+                math.Vec4.new(base_inst.model_y[0], base_inst.model_y[1], base_inst.model_y[2], base_inst.model_y[3]),
+                math.Vec4.new(base_inst.model_z[0], base_inst.model_z[1], base_inst.model_z[2], base_inst.model_z[3]),
+                math.Vec4.new(wx, sp_y, wz, 1.0f32),
+            )
+            let shade = ((pi * 17u64) % 100u64).to_f32() / 100.0f32
+            let sr = (52.0f32 + shade * 34.0f32).to_u8()
+            let sg = (118.0f32 + shade * 34.0f32).to_u8()
+            let sb = (86.0f32 + shade * 22.0f32).to_u8()
+            spire_instances.push(jonlib.Instance3D.from_transform(spire_tf, jonlib.Rgba.rgb(sr, sg, sb)))
+        }
     }
-    let n_spires = jonlib.gen_prop_scatter(w.terrain, spire_cfg, mut spire_buf)
-    let spire_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_spires.to_u64())
-    for si in 0..n_spires.to_u64() { spire_instances.push(spire_buf[si].clone()) }
 
     let terrain_mat = jonlib.Material3D {
         albedo: jonlib.Rgba.rgb(138u8, 170u8, 126u8),
@@ -226,8 +225,8 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         spire_mesh,
         rock_instances,
         spire_instances,
-        decal_v_scratch: Vec.filled(32u64 * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE)),
-        decal_i_scratch: Vec.filled(32u64 * 24u64, 0u32),
+        decal_v_scratch: Vec.filled(w.decals.capacity() * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE)),
+        decal_i_scratch: Vec.filled(w.decals.capacity() * 24u64, 0u32),
         terrain_mat,
         rock_mat,
         spire_mat,

@@ -5432,10 +5432,10 @@ priv fn step_terrain_char_zero_alloc(mut st: CharacterState3D, cfg: CharacterCon
 }
 
 @budget(max_heap_allocs: 0)
-priv fn decal_update_and_build_zero_alloc(mut p: DecalPool3D, t: view TerrainField, mut vs: [Vertex3D], mut is: [u32]) -> (u32, u32) {
+priv fn decal_spawn_update_draw_zero_alloc(mut p: DecalPool3D, t: view TerrainField) needs { Draw3D } {
+    let _ = p.spawn_on_terrain(t, 0.5f32, -0.5f32, 0.8f32, 0.25f32, 2.0f32, SKYBLUE)
     p.update(0.05f32)
-    let raw: [Decal3D; 1] = [Decal3D { pos: math.Vec3.ZERO, normal: math.Vec3.Y, size: 1.0f32, yaw: 0.0f32, age: 0.1f32, lifetime: 2.0f32, color: WHITE }]
-    decal_build_terrain_mesh_into(raw, 1u64, t, 0.03f32, mut vs, mut is)
+    p.draw_on_terrain(t, TextureId.NONE, 0.03f32)
 }
 
 @budget(max_heap_allocs: 0)
@@ -5450,9 +5450,25 @@ test "M35 TerrainField sphere/capsule collision and CharacterState3D step_on_ter
     assert !flat.collide_sphere(math.Vec3.new(0.0f32, 1.2f32, 0.0f32), 0.5f32).hit
     assert !flat.collide_sphere(math.Vec3.new(20.0f32, 0.5f32, 0.0f32), 0.5f32).hit
 
-    // Underground recovery pushes cleanly back up.
+    // T02: tiny radius (0.001) and huge radius (> f32::MAX / 2) do not inflate or overflow.
+    assert !flat.collide_sphere(math.Vec3.new(-4.2f32, 0.5f32, 0.0f32), 0.001f32).hit
+    assert !flat.collide_sphere(math.Vec3.new(0.0f32, 0.5f32, 0.0f32), 2.0e38f32).hit
+
+    // T01: underground recovery on a steep slope projects along normal instead of inflating by 1/n.y.
+    let steep_hs: [f32; 4] = [0.0f32, 10.0f32, 0.0f32, 10.0f32]
+    let steep = TerrainField.new(2u32, 2u32, 1.0f32, math.Vec3.ZERO, steep_hs)
+    let surf_s = steep.sample_height_clamped(0.5f32, 0.5f32)
+    let steep_hit = steep.collide_capsule(Capsule3D.new(math.Vec3.new(0.5f32, surf_s - 5.0f32, 0.5f32), 1.4f32, 0.35f32), 0.0f32)
+    assert steep_hit.hit && steep_hit.penetration < 1.2f32
+
+    // Underground recovery on flat terrain pushes cleanly back up.
     let under = flat.collide_capsule(Capsule3D.new(math.Vec3.new(0.2f32, -1.0f32, 0.3f32), 1.6f32, 0.35f32), 0.0f32)
     assert under.hit && under.normal.y > 0.99f32 && under.penetration >= 1.49f32
+
+    // T05: raw NaN height in terrain_collide_capsule_cells sanitizes cleanly in underground fallback.
+    let nan_hs: [f32; 4] = [0.0f32 / 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let nan_hit = terrain_collide_capsule_cells(nan_hs, 2u32, 2u32, 1.0f32, math.Vec3.ZERO, Capsule3D.new(math.Vec3.new(0.2f32, -1.0f32, 0.2f32), 1.4f32, 0.3f32), 0.0f32)
+    assert nan_hit.hit && nan_hit.normal.is_finite() && std.f32.is_finite(nan_hit.penetration)
 
     // BVH parity on rolling heightfield.
     let hs: Vec<f32> = Vec.with_capacity(49u64)
@@ -5472,15 +5488,25 @@ test "M35 TerrainField sphere/capsule collision and CharacterState3D step_on_ter
     assert std.f32.abs(th.penetration - bh.penetration) < 0.02f32
     assert th.normal.dot(bh.normal) > 0.98f32
 
-    // CharacterState3D.step_on_terrain: landing, coyote/jump, zero-alloc wrapper.
+    // CharacterState3D.step_on_terrain: landing, invalid dt, coyote jump, steep-slope wall slide (T03/W07).
     let cfg = CharacterConfig3D.default()
     let st = CharacterState3D.at(math.Vec3.new(0.0f32, 1.5f32, 0.0f32))
+    let before_y = st.pos.y
+    st.step_on_terrain(cfg, CharacterInput3D.IDLE, flat, 0.0f32)
+    st.step_on_terrain(cfg, CharacterInput3D.IDLE, flat, 0.0f32 / 0.0f32)
+    assert st.pos.y == before_y
     for _i in 0..40u64 {
         step_terrain_char_zero_alloc(mut st, cfg, CharacterInput3D.IDLE, flat)
     }
     assert st.grounded && std.f32.abs(st.pos.y - 0.5f32) < 0.03f32
     st.step_on_terrain(cfg, CharacterInput3D { wish_vel: math.Vec3.new(2.0f32, 0.0f32, 0.0f32), jump_pressed: true, jump_held: true }, flat, 1.0f32 / 60.0f32)
     assert st.vel.y > 5.0f32 && !st.grounded
+    let wall_cfg = CharacterConfig3D { max_slope_deg: 5.0f32, step_height: 0.0f32 }
+    let ramp_hs: [f32; 4] = [0.0f32, 0.25f32, 0.0f32, 0.25f32]
+    let ramp = TerrainField.new(2u32, 2u32, 1.0f32, math.Vec3.ZERO, ramp_hs)
+    let wst = CharacterState3D.at(math.Vec3.new(0.25f32, ramp.sample_height_clamped(0.25f32, 0.5f32), 0.5f32))
+    wst.step_on_terrain(wall_cfg, CharacterInput3D { wish_vel: math.Vec3.new(3.0f32, 0.0f32, 0.0f32), jump_pressed: false, jump_held: false }, ramp, 1.0f32 / 60.0f32)
+    assert wst.pos.is_finite() && wst.vel.is_finite()
 }
 
 test "M35 gen_prop_scatter filters slope, altitude, avoid radius, spacing, and NaN" {
@@ -5493,7 +5519,7 @@ test "M35 gen_prop_scatter filters slope, altitude, avoid radius, spacing, and N
     }
     let t = TerrainField.new(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), hs)
     let cfg = PropScatterConfig {
-        seed: 55u64,
+        seed: 1u64,
         min_x: -3.5f32,
         max_x: 3.5f32,
         min_z: -3.5f32,
@@ -5518,10 +5544,14 @@ test "M35 gen_prop_scatter filters slope, altitude, avoid radius, spacing, and N
     let na = scatter_zero_alloc(t, cfg, mut out_a)
     let nb = scatter_zero_alloc(t, cfg, mut out_b)
     assert na == nb && na >= 3u32
+    // T08: small seed 1 must not pin first sample to (min_x, min_z).
+    assert !(out_a[0u64].model_w[0] == -3.5f32 && out_a[0u64].model_w[2] == -3.5f32)
     for i in 0..na.to_u64() {
         let a = out_a[i]
         let b = out_b[i]
         assert a.model_w[0] == b.model_w[0] && a.model_w[1] == b.model_w[1] && a.model_w[2] == b.model_w[2]
+        assert a.model_x[0] == b.model_x[0] && a.model_y[1] == b.model_y[1] && a.model_z[2] == b.model_z[2]
+        assert a.tint[0] == b.tint[0] && a.tint[1] == b.tint[1] && a.tint[2] == b.tint[2]
         assert a.model_w[0] * a.model_w[0] + a.model_w[2] * a.model_w[2] >= 1.2f32 * 1.2f32 - 1e-4f32
         assert a.model_w[1] >= -0.51f32 && a.model_w[1] <= 0.81f32
         assert t.sample_slope_cos(a.model_w[0], a.model_w[2]) >= 0.85f32 - 1e-4f32
@@ -5531,33 +5561,30 @@ test "M35 gen_prop_scatter filters slope, altitude, avoid radius, spacing, and N
             assert dx * dx + dz * dz >= 1.4f32 * 1.4f32 - 1e-3f32
         }
     }
-    // NaN bounds rejected cleanly.
+    // NaN / inverted bounds and empty out rejected cleanly.
     let bad = PropScatterConfig {
-        seed: 55u64,
-        min_x: 0.0f32 / 0.0f32,
-        max_x: 3.5f32,
-        min_z: -3.5f32,
-        max_z: 3.5f32,
-        min_height: -0.5f32,
-        max_height: 0.8f32,
-        min_slope_cos: 0.85f32,
-        min_spacing: 1.4f32,
-        avoid_center: math.Vec2.ZERO,
-        avoid_radius: 1.2f32,
-        scale_min: 0.8f32,
-        scale_max: 1.2f32,
-        align_to_normal: 0.5f32,
-        sink_y: 0.0f32,
-        max_attempts: 512u32,
-        tint_a: GRAY,
-        tint_b: WHITE,
+        seed: 55u64, min_x: 0.0f32 / 0.0f32, max_x: 3.5f32, min_z: -3.5f32, max_z: 3.5f32,
+        min_height: -0.5f32, max_height: 0.8f32, min_slope_cos: 0.85f32, min_spacing: 1.4f32,
+        avoid_center: math.Vec2.ZERO, avoid_radius: 1.2f32, scale_min: 0.8f32, scale_max: 1.2f32,
+        align_to_normal: 0.5f32, sink_y: 0.0f32, max_attempts: 512u32, tint_a: GRAY, tint_b: WHITE,
     }
+    let inv = PropScatterConfig {
+        seed: 55u64, min_x: 3.5f32, max_x: -3.5f32, min_z: -3.5f32, max_z: 3.5f32,
+        min_height: -0.5f32, max_height: 0.8f32, min_slope_cos: 0.85f32, min_spacing: 1.4f32,
+        avoid_center: math.Vec2.ZERO, avoid_radius: 1.2f32, scale_min: 0.8f32, scale_max: 1.2f32,
+        align_to_normal: 0.5f32, sink_y: 0.0f32, max_attempts: 512u32, tint_a: GRAY, tint_b: WHITE,
+    }
+    let empty_out: Vec<Instance3D> = []
     assert gen_prop_scatter(t, bad, mut out_a) == 0u32
+    assert gen_prop_scatter(t, inv, mut out_a) == 0u32
+    assert gen_prop_scatter(t, cfg, mut empty_out) == 0u32
 }
 
 test "M35 DecalPool3D chronological overwrite, compaction, zero-alloc mesh, and software draw" {
     let flat = TerrainField.flat(9u32, 9u32, 1.0f32, math.Vec3.new(-4.0f32, 0.0f32, -4.0f32), 0.0f32)
     let pool = DecalPool3D.with_capacity(3u64)
+    // D02: age exceeding clamped lifetime (3600s) must be rejected.
+    assert !pool.spawn(Decal3D { pos: math.Vec3.ZERO, normal: math.Vec3.Y, size: 1.0f32, yaw: 0.0f32, age: 4000.0f32, lifetime: 5000.0f32, color: WHITE })
     assert pool.spawn_on_terrain(flat, -1.0f32, 0.0f32, 0.8f32, 0.0f32, 2.0f32, GOLD)
     assert pool.spawn_on_terrain(flat, 0.0f32, 0.0f32, 0.8f32, 0.5f32, 0.4f32, RED)
     assert pool.spawn_on_terrain(flat, 1.0f32, 0.0f32, 0.8f32, 1.0f32, 2.0f32, SKYBLUE)
@@ -5565,7 +5592,10 @@ test "M35 DecalPool3D chronological overwrite, compaction, zero-alloc mesh, and 
     assert pool.spawn_on_terrain(flat, 2.0f32, 0.0f32, 0.8f32, 0.2f32, 2.0f32, GREEN)
     assert pool.count() == 3u64
     let .Some(d0) = pool.at(0u64) else { assert false; return }
-    assert std.f32.abs(d0.pos.x - 0.0f32) < 1e-4f32
+    let .Some(d1) = pool.at(1u64) else { assert false; return }
+    let .Some(d2) = pool.at(2u64) else { assert false; return }
+    assert std.f32.abs(d0.pos.x - 0.0f32) < 1e-4f32 && std.f32.abs(d1.pos.x - 1.0f32) < 1e-4f32 && std.f32.abs(d2.pos.x - 2.0f32) < 1e-4f32
+    assert pool.at(3u64) is .None
     // Updating by 0.5 expires d0 (0.4 lifetime), compacts remaining 2 in place.
     pool.update(0.5f32)
     assert pool.count() == 2u64
@@ -5573,19 +5603,30 @@ test "M35 DecalPool3D chronological overwrite, compaction, zero-alloc mesh, and 
     assert std.f32.abs(d_after.pos.x - 1.0f32) < 1e-4f32
     assert !pool.spawn_on_terrain(flat, 99.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, WHITE)
 
+    // D03: overflowing size/pos in raw decal_build_terrain_mesh_into is safely skipped (no NaN/Inf).
+    let huge_d: [Decal3D; 1] = [Decal3D { pos: math.Vec3.new(2e38f32, 0.0f32, 2e38f32), normal: math.Vec3.Y, size: 3e38f32, yaw: 0.785f32, age: 0.0f32, lifetime: 1.0f32, color: WHITE }]
     let vs = Vec.filled(27u64, Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, WHITE))
     let is = Vec.filled(72u64, 0u32)
-    let (nv, ni) = decal_update_and_build_zero_alloc(mut pool, flat, mut vs, mut is)
-    assert nv == 9u32 && ni == 24u32
+    let (hnv, hni) = decal_build_terrain_mesh_into(huge_d, 1u64, flat, 0.03f32, mut vs, mut is)
+    assert hnv == 0u32 && hni == 0u32
 
+    // W04 & W05: verify real zero-alloc pool spawn/update/draw renders colored non-black pixels.
     let img = provide { Headless.Software(64u32, 64u32) } {
         clear_background(BLACK)
-        begin_mode_3d(Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 4.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 20.0f32 })
-        pool.draw_on_terrain(flat, TextureId.NONE, 0.04f32)
+        begin_mode_3d(Camera3D { position: math.Vec3.new(1.0f32, 2.5f32, 3.0f32), target: math.Vec3.new(1.0f32, 0.0f32, 0.0f32), up: math.Vec3.Y, fovy: 50.0f32, projection: .Perspective, z_near: 0.1f32, z_far: 20.0f32 })
+        decal_spawn_update_draw_zero_alloc(mut pool, flat)
         end_mode_3d()
         Headless.snapshot_image()
     }
-    assert img.w == 64u32
+    let lit = 0u64
+    let pi = 0u64
+    while pi + 3u64 < img.pixels.len() {
+        if img.pixels[pi] > 10u8 || img.pixels[pi + 1u64] > 10u8 || img.pixels[pi + 2u64] > 10u8 {
+            lit = lit + 1u64
+        }
+        pi = pi + 4u64
+    }
+    assert lit > 40u64
 }
 
 test "property: TerrainField collide_capsule and CharacterState3D step_on_terrain stay finite" (seed: u64, mut random: std.Tape) {
@@ -5594,21 +5635,28 @@ test "property: TerrainField collide_capsule and CharacterState3D step_on_terrai
     for _i in 0..25u64 {
         hs.push((random.pick(41u64).to_f32() - 20.0f32) * 0.08f32)
     }
-    let t = TerrainField.new(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), hs)
+    let cs_tab: [f32; 3] = [0.5f32, 1.0f32, 1.5f32]
+    let t = TerrainField.new(5u32, 5u32, cs_tab[random.pick(3u64)], math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), hs)
     let px = (random.pick(31u64).to_f32() - 15.0f32) * 0.12f32
     let pz = (random.pick(31u64).to_f32() - 15.0f32) * 0.12f32
     let py = (random.pick(31u64).to_f32() - 15.0f32) * 0.2f32
-    let c = t.collide_capsule(Capsule3D.new(math.Vec3.new(px, py, pz), 1.4f32, 0.3f32), 0.01f32)
+    let skin = random.pick(6u64).to_f32() * 0.01f32
+    let c = t.collide_capsule(Capsule3D.new(math.Vec3.new(px, py, pz), 1.4f32, 0.3f32), skin)
     if c.hit {
-        assert c.normal.is_finite() && c.point.is_finite() && std.f32.is_finite(c.penetration) && c.penetration > 0.0f32
+        assert c.normal.is_finite() && std.f32.abs(c.normal.length() - 1.0f32) < 0.05f32
+        assert c.point.is_finite() && std.f32.is_finite(c.penetration) && c.penetration > 0.0f32
+    }
+    if t.sample_height(px, pz) is .Some(sy) {
+        if py < sy - 0.05f32 { assert c.hit }
     }
     let st = CharacterState3D.at(math.Vec3.new(px, py, pz))
     let cfg = CharacterConfig3D.default()
     let vx = (random.pick(21u64).to_f32() - 10.0f32) * 0.4f32
     let vz = (random.pick(21u64).to_f32() - 10.0f32) * 0.4f32
     let inp = CharacterInput3D { wish_vel: math.Vec3.new(vx, 0.0f32, vz), jump_pressed: random.pick(4u64) == 0u64, jump_held: random.pick(2u64) == 0u64 }
+    let dt = (1u64 + random.pick(3u64)).to_f32() / 60.0f32
     for _k in 0..8u64 {
-        st.step_on_terrain(cfg, inp, t, 1.0f32 / 60.0f32)
+        st.step_on_terrain(cfg, inp, t, dt)
     }
     assert st.pos.is_finite() && st.vel.is_finite() && st.ground_normal.is_finite()
 }
@@ -5620,18 +5668,20 @@ test "property: gen_prop_scatter obeys bounds, spacing, and determinism" (seed: 
     }
     let t = TerrainField.new(5u32, 5u32, 1.0f32, math.Vec3.new(-2.0f32, 0.0f32, -2.0f32), hs)
     let spacing = 0.5f32 + random.pick(10u64).to_f32() * 0.15f32
+    let avoid_r = random.pick(5u64).to_f32() * 0.2f32
+    let min_sl = 0.2f32 + random.pick(7u64).to_f32() * 0.1f32
     let cfg = PropScatterConfig {
         seed: seed + random.pick(1000u64),
         min_x: -1.9f32,
         max_x: 1.9f32,
         min_z: -1.9f32,
         max_z: 1.9f32,
-        min_height: -2.0f32,
-        max_height: 2.0f32,
-        min_slope_cos: 0.2f32,
+        min_height: -0.6f32,
+        max_height: 0.6f32,
+        min_slope_cos: min_sl,
         min_spacing: spacing,
         avoid_center: math.Vec2.ZERO,
-        avoid_radius: 0.0f32,
+        avoid_radius: avoid_r,
         scale_min: 0.7f32,
         scale_max: 1.3f32,
         align_to_normal: 0.5f32,
@@ -5641,17 +5691,26 @@ test "property: gen_prop_scatter obeys bounds, spacing, and determinism" (seed: 
         tint_b: WHITE,
     }
     let dummy = Instance3D.from_transform(math.Mat4.IDENTITY, WHITE)
-    let out = Vec.filled(8u64, dummy)
-    let n = gen_prop_scatter(t, cfg, mut out)
-    assert n <= 8u32
-    for i in 0..n.to_u64() {
-        let p = out[i]
+    let out1 = Vec.filled(8u64, dummy.clone())
+    let out2 = Vec.filled(8u64, dummy)
+    let n1 = gen_prop_scatter(t, cfg, mut out1)
+    let n2 = gen_prop_scatter(t, cfg, mut out2)
+    assert n1 == n2 && n1 <= 8u32
+    for i in 0..n1.to_u64() {
+        let p = out1[i]
+        let q = out2[i]
+        assert p.model_w[0] == q.model_w[0] && p.model_w[1] == q.model_w[1] && p.model_w[2] == q.model_w[2]
+        assert p.model_x[0] == q.model_x[0] && p.model_y[1] == q.model_y[1] && p.model_z[2] == q.model_z[2]
+        assert p.tint[0] == q.tint[0] && std.f32.is_finite(p.tint[0])
         assert std.f32.is_finite(p.model_w[0]) && std.f32.is_finite(p.model_w[1]) && std.f32.is_finite(p.model_w[2])
         assert p.model_w[0] >= -1.91f32 && p.model_w[0] <= 1.91f32
         assert p.model_w[2] >= -1.91f32 && p.model_w[2] <= 1.91f32
-        for j in (i + 1u64)..n.to_u64() {
-            let dx = p.model_w[0] - out[j].model_w[0]
-            let dz = p.model_w[2] - out[j].model_w[2]
+        assert p.model_w[1] >= -0.61f32 && p.model_w[1] <= 0.61f32
+        assert p.model_w[0] * p.model_w[0] + p.model_w[2] * p.model_w[2] >= avoid_r * avoid_r - 1e-3f32
+        assert t.sample_slope_cos(p.model_w[0], p.model_w[2]) >= min_sl - 1e-4f32
+        for j in (i + 1u64)..n1.to_u64() {
+            let dx = p.model_w[0] - out1[j].model_w[0]
+            let dz = p.model_w[2] - out1[j].model_w[2]
             assert dx * dx + dz * dz >= spacing * spacing - 1e-3f32
         }
     }
@@ -5663,14 +5722,20 @@ test "property: DecalPool3D stays bounded, finite, and expires cleanly" (seed: u
     let p = DecalPool3D.with_capacity(8u64)
     let ops = 1u64 + random.pick(20u64)
     for _i in 0..ops {
-        let wx = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
-        let wz = (random.pick(41u64).to_f32() - 20.0f32) * 0.1f32
+        let wx = (random.pick(39u64).to_f32() - 19.0f32) * 0.1f32
+        let wz = (random.pick(39u64).to_f32() - 19.0f32) * 0.1f32
         let sz = 0.2f32 + random.pick(15u64).to_f32() * 0.1f32
         let life = 0.2f32 + random.pick(10u64).to_f32() * 0.2f32
-        let _ = p.spawn_on_terrain(t, wx, wz, sz, random.pick(6u64).to_f32(), life, WHITE)
+        assert p.spawn_on_terrain(t, wx, wz, sz, random.pick(6u64).to_f32(), life, WHITE)
         assert p.count() <= 8u64
         p.update(random.pick(5u64).to_f32() * 0.1f32)
         assert p.count() <= 8u64
+        let prev_age = 1.0e9f32
+        for di in 0..p.count() {
+            let .Some(d) = p.at(di) else { assert false; return }
+            assert d.pos.is_finite() && d.normal.is_finite() && std.f32.is_finite(d.age) && d.age <= prev_age + 1e-5f32
+            prev_age = d.age
+        }
     }
     p.update(5.0f32)
     assert p.count() == 0u64

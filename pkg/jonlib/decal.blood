@@ -43,6 +43,13 @@ pub fn DecalPool3D.with_capacity(capacity: u64) -> DecalPool3D {
     DecalPool3D { items, cap, count: 0u64, v_scratch, i_scratch }
 }
 
+/// Allocates a decal pool without internal mesh scratch buffers (for callers using `draw_on_terrain_with_scratch`).
+pub fn DecalPool3D.without_scratch(capacity: u64) -> DecalPool3D {
+    let cap = std.num.clamp(capacity, 1u64, MAX_DECALS_CAP)
+    let items = Vec.filled(cap, blank_decal())
+    DecalPool3D { items, cap, count: 0u64, v_scratch: [], i_scratch: [] }
+}
+
 pub fn DecalPool3D.clear(mut p: DecalPool3D) {
     p.count = 0u64
 }
@@ -68,17 +75,18 @@ pub fn DecalPool3D.spawn(mut p: DecalPool3D, d: Decal3D) -> bool {
     if !d.pos.is_finite() || !std.f32.is_finite(d.size) || d.size <= 1e-4f32 || !std.f32.is_finite(d.lifetime) || d.lifetime <= 1e-4f32 {
         return false
     }
+    let safe_life = std.f32.clamp(d.lifetime, 1e-3f32, 3600.0f32)
     let safe_yaw = if std.f32.is_finite(d.yaw) { d.yaw } else { 0.0f32 }
     let safe_n = if d.normal.is_finite() && d.normal.length_sq() > 1e-6f32 { d.normal.normalize_or_zero() } else { math.Vec3.Y }
     let safe_age = if std.f32.is_finite(d.age) && d.age >= 0.0f32 { d.age } else { 0.0f32 }
-    if safe_age >= d.lifetime { return false }
+    if safe_age >= safe_life { return false }
     let clean = Decal3D {
         pos: d.pos,
         normal: safe_n,
         size: std.f32.clamp(d.size, 1e-3f32, 64.0f32),
         yaw: safe_yaw,
         age: safe_age,
-        lifetime: std.f32.clamp(d.lifetime, 1e-3f32, 3600.0f32),
+        lifetime: safe_life,
         color: d.color,
     }
     if p.count < p.cap {
@@ -161,57 +169,95 @@ pub fn decal_build_terrain_mesh_into(
     let d_len = decals.len()
     let v_len = out_verts.len()
     let i_len = out_indices.len()
-    let max_by_v = v_len / 9u64
-    let max_by_i = i_len / 24u64
-    let n = count
-    if d_len < n { n = d_len }
-    if max_by_v < n { n = max_by_v }
-    if max_by_i < n { n = max_by_i }
-    if n == 0u64 || n > 0xFFFFFFFFu64 / 9u64 {
+    let n = if count < d_len { count } else { d_len }
+    if n == 0u64 || v_len < 9u64 || i_len < 24u64 {
         return (0u32, 0u32)
     }
+    let max_fit_v = v_len / 9u64
+    let max_fit_i = i_len / 24u64
+    let max_fit = if max_fit_v < max_fit_i { max_fit_v } else { max_fit_i }
+    if max_fit == 0u64 { return (0u32, 0u32) }
     let base_bias = if std.f32.is_finite(y_bias) && y_bias > 0.0f32 {
         std.f32.clamp(y_bias, 0.002f32, 0.5f32)
     } else {
         0.025f32
     }
+    let t_orig = terrain.origin()
+    let t_max_x = t_orig.x + terrain.world_width()
+    let t_max_z = t_orig.z + terrain.world_depth()
+    // Monotonic non-wrapping layer offset capped strictly inside [base_bias, base_bias + 0.012m] (D01).
+    let lift_step = if n > 1u64 {
+        std.f32.min(0.00035f32, 0.012f32 / (n - 1u64).to_f32())
+    } else {
+        0.0f32
+    }
     let vi = 0u64
     let ii = 0u64
+    let emitted = 0u64
     for di in 0..n {
-        if di >= d_len { break }
+        if di >= d_len || emitted >= max_fit || vi > 0xFFFFFFFFu64 - 9u64 { break }
         let d = decals[di]
         if !d.pos.is_finite() || !std.f32.is_finite(d.size) || d.size <= 1e-4f32 || !std.f32.is_finite(d.lifetime) || d.lifetime <= 1e-4f32 {
             continue
         }
+        let safe_life = std.f32.clamp(d.lifetime, 1e-3f32, 3600.0f32)
         let age = if std.f32.is_finite(d.age) && d.age >= 0.0f32 { d.age } else { 0.0f32 }
-        if age >= d.lifetime { continue }
-        let fade = std.f32.clamp(1.0f32 - age / d.lifetime, 0.0f32, 1.0f32)
+        if age >= safe_life { continue }
+        let fade = std.f32.clamp(1.0f32 - age / safe_life, 0.0f32, 1.0f32)
         let alpha = (d.color.a.to_f32() * fade + 0.5f32).to_u8()
         if alpha == 0u8 { continue }
         let col = Rgba.new(d.color.r, d.color.g, d.color.b, alpha)
-        let half = d.size * 0.5f32
+        let half = std.f32.clamp(d.size, 1e-3f32, 64.0f32) * 0.5f32
+        let half64 = half.to_f64()
+        let px64 = d.pos.x.to_f64()
+        let pz64 = d.pos.z.to_f64()
+        if px64 < t_orig.x.to_f64() - half64 || px64 > t_max_x.to_f64() + half64 || pz64 < t_orig.z.to_f64() - half64 || pz64 > t_max_z.to_f64() + half64 {
+            continue
+        }
         let yaw = if std.f32.is_finite(d.yaw) { d.yaw } else { 0.0f32 }
         let cy = std.f32.cos(yaw)
         let sy = std.f32.sin(yaw)
-        let lift = base_bias + (di % 64u64).to_f32() * 0.0005f32
+        let lift = base_bias + di.to_f32() * lift_step
+        // Build orthonormal tangent basis from decal normal so slopes avoid XZ shear (D05).
+        let dn = if d.normal.is_finite() && d.normal.length_sq() > 1e-6f32 { d.normal.normalize_or_zero() } else { math.Vec3.Y }
+        let raw_rx = math.Vec3.new(cy, 0.0f32, -sy)
+        let proj_r = raw_rx.sub(dn.scale(raw_rx.dot(dn)))
+        let r_axis = if proj_r.length_sq() > 1e-5f32 {
+            proj_r.normalize_or_zero()
+        } else {
+            math.Vec3.new(1.0f32, 0.0f32, 0.0f32)
+        }
+        let f_axis = r_axis.cross(dn).normalize_or_zero()
+        let patch: [Vertex3D; 9] = [Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, col); 9]
+        let all_ok = true
+        for rz in 0..3u64 {
+            let vz = (rz.to_f32() - 1.0f32) * half
+            let uv_v = rz.to_f32() * 0.5f32
+            for rx in 0..3u64 {
+                let vx = (rx.to_f32() - 1.0f32) * half
+                let off_xz_x = r_axis.x * vx + f_axis.x * vz
+                let off_xz_z = r_axis.z * vx + f_axis.z * vz
+                let wx = std.f32.clamp(d.pos.x + off_xz_x, t_orig.x, t_max_x)
+                let wz = std.f32.clamp(d.pos.z + off_xz_z, t_orig.z, t_max_z)
+                let hy = terrain.sample_height_clamped(wx, wz)
+                let sn = terrain.sample_smooth_normal(wx, wz)
+                let vp = math.Vec3.new(wx + sn.x * lift, hy + sn.y * lift, wz + sn.z * lift)
+                if !vp.is_finite() || !sn.is_finite() {
+                    all_ok = false
+                }
+                let pi = rz * 3u64 + rx
+                if pi < 9u64 {
+                    patch[pi] = Vertex3D.new(vp, sn, math.Vec2.new(rx.to_f32() * 0.5f32, uv_v), col)
+                }
+            }
+        }
+        if !all_ok { continue }
         let base_v = vi
         if v_len >= 9u64 && vi <= v_len - 9u64 && i_len >= 24u64 && ii <= i_len - 24u64 {
-            for rz in 0..3u64 {
-                let vz = rz.to_f32() - 1.0f32
-                let uv_v = rz.to_f32() * 0.5f32
-                let lz = vz * half
-                for rx in 0..3u64 {
-                    let vx = rx.to_f32() - 1.0f32
-                    let lx = vx * half
-                    let wx = d.pos.x + lx * cy + lz * sy
-                    let wz = d.pos.z - lx * sy + lz * cy
-                    let hy = terrain.sample_height_clamped(wx, wz)
-                    let sn = terrain.sample_smooth_normal(wx, wz)
-                    let vp = math.Vec3.new(wx + sn.x * lift, hy + sn.y * lift, wz + sn.z * lift)
-                    let off = base_v + rz * 3u64 + rx
-                    if off < v_len {
-                        out_verts[off] = Vertex3D.new(vp, sn, math.Vec2.new(rx.to_f32() * 0.5f32, uv_v), col)
-                    }
+            for pi in 0..9u64 {
+                let off = base_v + pi
+                if off < v_len && pi < 9u64 {
+                    out_verts[off] = patch[pi]
                 }
             }
             let b = base_v.to_u32()
@@ -224,7 +270,6 @@ pub fn decal_build_terrain_mesh_into(
                 let b6 = b + 6u32
                 let b7 = b + 7u32
                 let b8 = b + 8u32
-                // Four CCW sub-quads matching heightfield winding so front-face shading agrees across backends.
                 out_indices[ii] = b
                 out_indices[ii + 1u64] = b3
                 out_indices[ii + 2u64] = b1
@@ -255,6 +300,7 @@ pub fn decal_build_terrain_mesh_into(
 
                 vi = vi + 9u64
                 ii = ii + 24u64
+                emitted = emitted + 1u64
             }
         }
     }
@@ -270,9 +316,15 @@ priv fn emit_decals_into_draw3d(
     mut v_scratch: [Vertex3D],
     mut i_scratch: [u32],
 ) needs { Draw3D } {
-    if count == 0u64 { return }
+    if count == 0u64 || items.len() == 0u64 { return }
+    let max_fit = std.num.min(v_scratch.len() / 9u64, i_scratch.len() / 24u64)
+    if max_fit == 0u64 { return }
+    let live_n = std.num.min(count, items.len())
+    // Prefer newest decals when caller scratch holds fewer entries than live_n (D04).
+    let start = if live_n > max_fit { live_n - max_fit } else { 0u64 }
+    let view_n = live_n - start
     let (nv, ni) = decal_build_terrain_mesh_into(
-        items, count, terrain, y_bias, mut v_scratch, mut i_scratch,
+        items[start..live_n], view_n, terrain, y_bias, mut v_scratch, mut i_scratch,
     )
     let nv64 = nv.to_u64()
     let ni64 = ni.to_u64()

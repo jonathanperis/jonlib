@@ -156,15 +156,17 @@ priv fn rebuild_trails(mut w: terra_core.TerraWorld) {
     }
     w.decals.clear()
     for fi in 0..4u64 {
-        let _ = w.decals.spawn_on_terrain(
-            w.terrain,
-            w.foot_curr[fi].x,
-            w.foot_curr[fi].z,
-            0.58f32,
-            w.walker_yaw,
-            4.5f32,
-            jonlib.Rgba.new(34u8, 44u8, 32u8, 175u8),
-        )
+        if !w.foot_swinging[fi] {
+            let _ = w.decals.spawn_on_terrain(
+                w.terrain,
+                w.foot_curr[fi].x,
+                w.foot_curr[fi].z,
+                0.58f32,
+                w.walker_yaw,
+                4.5f32,
+                jonlib.Rgba.new(34u8, 44u8, 32u8, 175u8),
+            )
+        }
     }
 }
 
@@ -346,7 +348,7 @@ pub fn terra_web_frame(
     // Apply R reset before C/H so simultaneous toggles compose identically to host_helpers (W09).
     if (input.key_pressed_mask & 256u32) != 0u32 {
         world = terra_core.TerraWorld.new(norm_seed.to_u64())
-        rebuild_trails(mut world)
+        world.decals.clear()
     }
     if (input.key_pressed_mask & 64u32) != 0u32 { world.cycle_camera() }
     if (input.key_pressed_mask & 128u32) != 0u32 { world.toggle_shadows() }
@@ -354,17 +356,6 @@ pub fn terra_web_frame(
     if !paused {
         let safe_dt = if std.f32.is_finite(dt) && dt > 0.0f32 { std.f32.clamp(dt, 0.0f32, 0.05f32) } else { 1.0f32 / 60.0f32 }
         let _ = world.step_fixed(mx, mz, turn, safe_dt)
-    }
-    if world.scan_hit.hit {
-        let _ = world.decals.spawn_on_terrain(
-            world.terrain,
-            world.scan_hit.point.x,
-            world.scan_hit.point.z,
-            0.85f32,
-            world.beacon_angle,
-            3.2f32,
-            jonlib.Rgba.new(72u8, 210u8, 255u8, 195u8),
-        )
     }
     push_web_hud_trail(mut world, w, h)
 

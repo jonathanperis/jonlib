@@ -395,7 +395,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         beacon_trail,
         arm_trail,
         hud_trail,
-        decals: jonlib.DecalPool3D.with_capacity(32u64),
+        decals: jonlib.DecalPool3D.without_scratch(64u64),
         dust_emitter: jonlib.ParticleEmitter3D.with_capacity(48u64, seed ^ 0xA5A5u64, make_dust_config()),
         cam_mode: .Follow,
         shadows_enabled: true,
@@ -849,7 +849,19 @@ pub fn TerraWorld.state_hash(w: view TerraWorld) -> u64 {
     h = hash_mix_u64(h, w.beacon_trail.count())
     h = hash_mix_u64(h, w.arm_trail.count())
     h = hash_mix_u64(h, w.hud_trail.count())
-    h = hash_mix_u64(h, w.decals.count())
+    let dn = w.decals.count()
+    h = hash_mix_u64(h, dn)
+    for di in 0..dn {
+        if w.decals.at(di) is .Some(d) {
+            h = hash_vec3(h, d.pos)
+            h = hash_f32(h, d.size)
+            h = hash_f32(h, d.yaw)
+            h = hash_f32(h, d.age)
+            h = hash_f32(h, d.lifetime)
+            let rgba_u64 = d.color.r.to_u64() | (d.color.g.to_u64() << 8u64) | (d.color.b.to_u64() << 16u64) | (d.color.a.to_u64() << 24u64)
+            h = hash_mix_u64(h, rgba_u64)
+        }
+    }
     h = hash_mix_u64(h, w.dust_emitter.active_count)
     h = hash_mix_u64(h, w.dust_emitter.rng_state)
     let cm = match w.cam_mode {

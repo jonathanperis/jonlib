@@ -535,14 +535,16 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_rt1 = std.perf.now_ns()
 
-    // 22. M35 Direct TerrainField character capsule steps (2,000 warmed steps).
+    // 22. M35 Direct TerrainField character capsule steps (2,000 warmed steps, matched wish_vel with #14).
     let tc_cfg = jonlib.CharacterConfig3D.default()
     let tc_st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 4.0f32, 0.0f32))
-    let tc_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(2.2f32, 0.0f32, -1.6f32), jump_pressed: false, jump_held: false }
+    let tc_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
+    let tc_warm: f64 = 0.0
     for _wi in 0..16u64 {
         tc_st.step_on_terrain(tc_cfg, tc_inp, terrain, 0.016f32)
+        tc_warm = tc_warm + tc_st.pos.y.to_f64()
     }
-    let tc_sink: f64 = 0.0
+    let tc_sink: f64 = tc_warm * 1e-6
     let t_tc0 = std.perf.now_ns()
     for it in 0..2000u64 {
         let s_in = if (it % 120u64) == 0u64 {
@@ -558,7 +560,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_tc1 = std.perf.now_ns()
 
-    // 23. M35 Deterministic prop scatter (128 props x 500 rebuilds).
+    // 23. M35 Deterministic prop scatter (128 props x 500 rebuilds, warmed + full transform/tint sink).
     let sc_buf = Vec.filled(128u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE))
     let sc_cfg = jonlib.PropScatterConfig {
         seed: 777u64,
@@ -580,44 +582,59 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         tint_a: jonlib.GRAY,
         tint_b: jonlib.WHITE,
     }
-    let _ = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+    let sc_warm_n = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+    let sc_sink: f64 = if sc_warm_n > 0u32 { sc_buf[0u64].model_w[0].to_f64() * 1e-6 } else { 0.0 }
     let sc_sum: u64 = 0u64
-    let sc_sink: f64 = 0.0
     let t_sc0 = std.perf.now_ns()
     for it in 0..500u64 {
         sc_cfg.seed = 777u64 + it
         let placed = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
         sc_sum = sc_sum + placed.to_u64()
         if placed > 0u32 {
-            let inst = sc_buf[(it % placed.to_u64())]
-            sc_sink = sc_sink + inst.model_w[0].to_f64() + inst.model_w[1].to_f64()
+            let inst = sc_buf[it % placed.to_u64()]
+            sc_sink = sc_sink
+                + inst.model_x[0].to_f64()
+                + inst.model_y[1].to_f64()
+                + inst.model_z[2].to_f64()
+                + inst.model_w[0].to_f64()
+                + inst.model_w[1].to_f64()
+                + inst.model_w[2].to_f64()
+                + inst.tint[0].to_f64()
         }
     }
     let t_sc1 = std.perf.now_ns()
 
-    // 24. M35 Terrain DecalPool3D mesh build (64 decals x 1,000 rebuilds).
-    let d_pool = jonlib.DecalPool3D.with_capacity(64u64)
+    // 24. M35 Terrain DecalPool3D mesh build (64 decals x 1,000 rebuilds, varying yaw/age + full vertex sink).
     let d_arr: Vec<jonlib.Decal3D> = Vec.with_capacity(64u64)
     for di in 0..64u64 {
         let a = di.to_f32() * 0.2f32
         let wx = std.f32.cos(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
         let wz = std.f32.sin(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
         let hy = terrain.sample_height_clamped(wx, wz)
-        let _ = d_pool.spawn(jonlib.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: jonlib.GOLD })
         d_arr.push(jonlib.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: jonlib.GOLD })
     }
     let dc_vs = Vec.filled(64u64 * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE))
     let dc_is = Vec.filled(64u64 * 24u64, 0u32)
-    let _ = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+    let (dc_wnv, _) = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+    let dc_sink: f64 = if dc_wnv > 0u32 { dc_vs[0u64].pos.x.to_f64() * 1e-6 } else { 0.0 }
     let dc_vsum: u64 = 0u64
-    let dc_sink: f64 = 0.0
     let t_dc0 = std.perf.now_ns()
     for it in 0..1000u64 {
+        d_arr[it % 64u64].yaw = it.to_f32() * 0.05f32
+        d_arr[it % 64u64].age = (it % 30u64).to_f32() * 0.1f32
         let (dnv, dni) = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
         dc_vsum = dc_vsum + dnv.to_u64()
         if dnv > 0u32 && dni > 0u32 {
             let v = dc_vs[(it * 19u64) % dnv.to_u64()]
-            dc_sink = dc_sink + v.pos.y.to_f64() + v.normal.y.to_f64() + dc_is[(it * 7u64) % dni.to_u64()].to_f64() * 1e-4
+            dc_sink = dc_sink
+                + v.pos.x.to_f64()
+                + v.pos.y.to_f64()
+                + v.pos.z.to_f64()
+                + v.normal.y.to_f64()
+                + v.uv.x.to_f64()
+                + v.uv.y.to_f64()
+                + v.color.a.to_f64() * 1e-3
+                + dc_is[(it * 7u64) % dni.to_u64()].to_f64() * 1e-4
         }
     }
     let t_dc1 = std.perf.now_ns()
