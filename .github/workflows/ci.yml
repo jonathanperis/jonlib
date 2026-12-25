@@ -61,13 +61,14 @@ jobs:
           blood profile jonlib.PhysicsWorld2D.step --prove
           if [ -n "${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}" ]; then
             NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-            "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=aarch64-linux-android28 -std=c23 -Wall -Wextra -Werror -fsyntax-only -I pkg/jonlib_android/android pkg/jonlib_android/android/jonlib_android.c
-            echo "ok: Android NDK C23 syntax check ($NDK)"
+            "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=aarch64-linux-android28 -std=c23 -Wall -Wextra -Werror -c -I pkg/jonlib_android/android pkg/jonlib_android/android/jonlib_android.c -o /tmp/jonlib_android_ndk.o
+            rm -f /tmp/jonlib_android_ndk.o
+            echo "ok: Android NDK C23 object compile ($NDK)"
           else
             echo "::error::ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME not set on runner"
             exit 1
           fi
-          xvfb-run -a blood test pkg/jonlib_linux/ -k 'M9 Linux X11 Vulkan swapchain'
+          ASAN_OPTIONS="verify_asan_link_order=0:detect_leaks=0" LD_PRELOAD="${LVP_SO}" xvfb-run -a blood test --asan pkg/jonlib_linux/ -k 'M9 Linux X11 Vulkan swapchain'
           WL_RT=$(mktemp -d)
           XDG_RUNTIME_DIR="$WL_RT" weston --backend=headless --socket=jonlib-wl --width=320 --height=240 >"$WL_RT/weston.log" 2>&1 &
           WL_PID=$!
@@ -76,7 +77,7 @@ jobs:
             [ -S "$WL_RT/jonlib-wl" ] && break
             sleep 0.1
           done
-          XDG_RUNTIME_DIR="$WL_RT" WAYLAND_DISPLAY=jonlib-wl blood test pkg/jonlib_linux/ -k 'M12 Linux Wayland xdg-shell'
+          ASAN_OPTIONS="verify_asan_link_order=0:detect_leaks=0" LD_PRELOAD="${LVP_SO}" XDG_RUNTIME_DIR="$WL_RT" WAYLAND_DISPLAY=jonlib-wl blood test --asan pkg/jonlib_linux/ -k 'M12 Linux Wayland xdg-shell'
           kill "$WL_PID" 2>/dev/null || true
           wait "$WL_PID" 2>/dev/null || true
           rm -rf "$WL_RT"
@@ -86,6 +87,10 @@ jobs:
 
       - name: Build and verify Wasm32 release ThinLTO
         run: |
+          node --check pkg/jonlib_web/web/bridge.mjs
+          node --check pkg/jonlib_web/web/audio_worklet.js
+          node --check pkg/jonlib_web/web/verify.mjs
+          node --check pkg/jonlib_web/web/verify_browser.mjs
           BLOOD_CC=clang BLOOD_WASM_LD=wasm-ld \
             blood build jonlib_web.root \
               --target wasm32-unknown-unknown --emit cdylib --release --opt z \

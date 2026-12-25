@@ -473,8 +473,28 @@ priv fn render_m20b_d3d_pbr_samplers_and_ao(use_ao: bool, unload_stale: bool) ne
     let em = jonlib.load_texture_from_image(em_img)
     jonlib.set_texture_wrap(em, .Repeat)
     jonlib.set_texture_filter(em, .Point)
-    let mr = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8)))
-    let nm = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8)))
+    let mr_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8))
+    let nm_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8))
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            let mr_lo = px < 4u64
+            mr_img.pixels[off] = if mr_lo { 0u8 } else { 255u8 }
+            mr_img.pixels[off + 1u64] = if mr_lo { 220u8 } else { 90u8 }
+            mr_img.pixels[off + 2u64] = if mr_lo { 20u8 } else { 180u8 }
+            mr_img.pixels[off + 3u64] = 255u8
+            nm_img.pixels[off] = if px < 4u64 { 196u8 } else { 64u8 }
+            nm_img.pixels[off + 1u64] = if py < 4u64 { 176u8 } else { 80u8 }
+            nm_img.pixels[off + 2u64] = 232u8
+            nm_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let mr = jonlib.load_texture_from_image(mr_img)
+    jonlib.set_texture_wrap(mr, .Repeat)
+    jonlib.set_texture_filter(mr, .Point)
+    let nm = jonlib.load_texture_from_image(nm_img)
+    jonlib.set_texture_wrap(nm, .Repeat)
+    jonlib.set_texture_filter(nm, .Bilinear)
     let quad = jonlib.Mesh3D {
         vertices: [
             jonlib.Vertex3D.new(math.Vec3.new(-1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 0.0f32), jonlib.WHITE),
@@ -524,6 +544,10 @@ test "M20B Windows D3D11 PBR samplers, use_mr_ao=false, and stale PBR fallback" 
         render_m20b_d3d_pbr_samplers_and_ao(true, false)
         jonlib_win.OffscreenControl.snapshot_image()
     }
+    let sw_stale = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m20b_d3d_pbr_samplers_and_ao(false, true)
+        jonlib.Headless.snapshot_image()
+    }
     let d3d_stale = provide { WinSys, jonlib_win.Offscreen(64u32, 48u32) } {
         render_m20b_d3d_pbr_samplers_and_ao(false, true)
         jonlib_win.OffscreenControl.snapshot_image()
@@ -532,9 +556,68 @@ test "M20B Windows D3D11 PBR samplers, use_mr_ao=false, and stale PBR fallback" 
     assert rep.mismatched <= 32u64
     let p_rep = jonlib.image_get_pixel(d3d_no_ao, 36u32, 24u32)
     assert p_rep.r < 160u8 && p_rep.g > 220u8 && p_rep.b > 220u8 && p_rep.b > p_rep.r + 80u8
-    let p_no_ao = jonlib.image_get_pixel(d3d_no_ao, 24u32, 24u32)
-    let p_ao = jonlib.image_get_pixel(d3d_ao, 24u32, 24u32)
+    let p_no_ao = jonlib.image_get_pixel(d3d_no_ao, 36u32, 24u32)
+    let p_ao = jonlib.image_get_pixel(d3d_ao, 36u32, 24u32)
     assert p_no_ao.r > p_ao.r
-    let rep_s = image.diff(d3d_no_ao, d3d_stale, image.DiffOptions.within(4u8))?
+    let rep_nm = image.diff(d3d_no_ao, d3d_stale, image.DiffOptions.within(4u8))?
+    assert rep_nm.mismatched > 100u64
+    let rep_s = image.diff(sw_stale, d3d_stale, image.DiffOptions.within(4u8))?
     assert rep_s.mismatched <= 32u64
+
+    // True 4 -> 260 instance grow inside same Offscreen (shadow + main) + mipmap-slot reuse test.
+    let insts_small: Vec<jonlib.Instance3D> = Vec.with_capacity(4u64)
+    for i in 0..4u64 {
+        let fx = i.to_f32() * 0.6f32 - 0.9f32
+        insts_small.push(jonlib.Instance3D.from_transform(
+            math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.25f32), math.Quat.IDENTITY, math.Vec3.new(fx, 0.0f32, 0.0f32)),
+            jonlib.SKYBLUE,
+        ))
+    }
+    let insts: Vec<jonlib.Instance3D> = Vec.with_capacity(260u64)
+    for i in 0..260u64 {
+        let fx = (i % 16u64).to_f32() * 0.25f32 - 2.0f32
+        let fy = (i / 16u64).to_f32() * 0.25f32 - 2.0f32
+        insts.push(jonlib.Instance3D.from_transform(
+            math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.18f32), math.Quat.IDENTITY, math.Vec3.new(fx, fy, 0.0f32)),
+            jonlib.ORANGE,
+        ))
+    }
+    let (inst_img, reuse_img) = provide { WinSys, jonlib_win.Offscreen(64u32, 48u32) } {
+        let cam3 = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        let cube = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
+        let sh_cfg = jonlib.ShadowConfig { light_vp: math.Mat4.IDENTITY, map_size: 128u32, bias: 0.002f32, strength: 0.6f32, enabled: true }
+        jonlib.begin_shadow_pass_3d(sh_cfg)
+        jonlib.draw_mesh_instanced_3d(cube, insts_small, jonlib.TextureId.NONE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.begin_mode_3d(cam3)
+        jonlib.draw_mesh_instanced_3d(cube, insts_small, jonlib.TextureId.NONE)
+        jonlib.end_mode_3d()
+        let _ = jonlib_win.OffscreenControl.snapshot_image()
+
+        jonlib.begin_shadow_pass_3d(sh_cfg)
+        jonlib.draw_mesh_instanced_3d(cube, insts, jonlib.TextureId.NONE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.begin_mode_3d(cam3)
+        jonlib.draw_mesh_instanced_3d(cube, insts, jonlib.TextureId.NONE)
+        jonlib.end_mode_3d()
+        let i_snap = jonlib_win.OffscreenControl.snapshot_image()
+
+        // Mipmap-slot reuse: generate mips on tex A, unload, load tex B reusing slot, update & draw.
+        let ta = jonlib.load_texture_from_image(jonlib.gen_image_color(8u32, 8u32, jonlib.RED))
+        assert jonlib.gen_texture_mipmaps(ta)
+        assert jonlib.unload_texture(ta)
+        let tb = jonlib.load_texture_from_image(jonlib.gen_image_color(8u32, 8u32, jonlib.BLUE))
+        assert jonlib.update_texture(tb, jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 80u8)))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_pro(tb, jonlib.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let r_snap = jonlib_win.OffscreenControl.snapshot_image()
+        assert jonlib.unload_texture(tb)
+        (i_snap, r_snap)
+    }
+    let lit_px = jonlib.image_get_pixel(inst_img, 32u32, 24u32)
+    assert lit_px.r > 20u8 || lit_px.g > 20u8 || lit_px.b > 20u8
+    let rpx = jonlib.image_get_pixel(reuse_img, 32u32, 24u32)
+    assert rpx.g > 180u8 && rpx.r < 40u8
 }

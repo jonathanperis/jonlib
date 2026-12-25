@@ -45,10 +45,10 @@ All timed loops include pre-timing warmups and printed checksum sinks so LLVM ca
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `jonlib_web-optz.wasm` | **184,253 B** *(down `-14,820 B` from M20B `199,073 B`; `-26,697 B` from M19)* | **0** | WebGPU `235`, WebGL2 `256`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
-| `nebula_drift_web-optz.wasm` | **166,504 B** *(down `-7,492 B` from M21 `173,996 B`; **`-76.8%`** from M18 `718,244 B`)* | **0** | WebGPU `541`, WebGL2 `447`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
+| `jonlib_web-optz.wasm` | **194,328 B** *(M24B: includes `reset_frame`/compaction/prune + `mix_sine_stereo_phase`; down from M20B `199,073 B`)* | **0** | Strict backend: WebGPU `235`, WebGL2 `240`, Canvas2D `197`, M15 WebGPU `570`, M15 WebGL2 `570` |
+| `nebula_drift_web-optz.wasm` | **172,222 B** *(M24B: **`-76.0%`** from M18 `718,244 B`; includes prebaked backdrop + compaction + wrapped audio)* | **0** | Strict backend: WebGPU `576`, WebGL2 `528`, `AudioWorklet` `4096` frames (`need=1`, `nebulaStarted=true`, `srcPeak=0.2005`, `peak=0.2005`) |
 
-- **M22 Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `320×240`, `GpuPassCanvas` + `export_m15_ext`):** `110.67 ms` total (**`1.107 ms/frame`**; `2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
+- **M24B Wasm32 frame timing (Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):** `1.142 ms/frame` (`2382v3/4d3/4u3/736v2/3d2/2tex/1rt/4d3x/4d2x`, `53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 - **Unified M15 GPU-Pass Web Host (`pkg/jonlib_web/web/bridge.mjs`):** Dropped `-498` lines of duplicated `createNebulaWebGpuBackend` / `createNebulaWebGl2Backend` / `WGSL_NEB_3D` code; `nebula_drift_web` now runs on `GpuPassCanvas` + `export_m15_ext` with zero CPU `Framebuffer` radar PIP and working `Point`/`Repeat` Perlin canyon sampling on both WebGPU and WebGL2.
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)

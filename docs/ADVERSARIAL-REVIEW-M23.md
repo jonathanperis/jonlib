@@ -3,7 +3,7 @@
 Date: `2026-12-25`
 Scope: Independent 4-axis adversarial audit across **M20B–M23**: Physics2D & spatial kernels, Audio DSP/SFX & WebAudio, WebGPU/WebGL2 & `GpuPassCanvas`, and Native GPU/FFI/CI.
 
-Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`). **M24A** resolves the live Linux CI break (`R01`) and all pure-Blood core findings (`R02`–`R23`, including `R02` audio NaN latch). **M24B** resolves WebGPU/WebGL2/`GpuPassCanvas`, WebAudio, and `nebula_drift_web` findings (`R24`–`R44`). **M24C** resolves native GPU/FFI/CI findings (`R45`–`R54`).
+Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`) — **54/54 resolved**. **M24A** resolves the live Linux CI break (`R01`) and all pure-Blood core findings (`R02`–`R23`, including `R02` audio NaN latch). **M24B** resolves WebGPU/WebGL2/`GpuPassCanvas`, WebAudio, and `nebula_drift_web` findings (`R24`–`R44`). **M24C** resolves native GPU/FFI/test/CI findings (`R45`–`R54`).
 
 ## Findings Matrix
 
@@ -53,13 +53,13 @@ Summary: **54 concrete findings** (`6 P0`, `29 P1`, `19 P2`). **M24A** resolves 
 | R42 | **P2** | Nebula Web | `pkg/jonlib_web/web/bridge.mjs:942-960` | Stuck keys on window `blur`; gamepad hardcoded to `pads[0]` | **Fixed (M24B)** |
 | R43 | **P2** | Nebula Web | `examples/nebula_core/game.blood:439-444,641-656` | Redundant 49 KB dummy backdrop allocation + copy every frame | **Fixed (M24B)** |
 | R44 | **P2** | Web / RT | `pkg/jonlib_web/runtime_web.blood:606-790,1224-1234` & `bridge.mjs` | RT 2D overlays always drew behind 3D; RT `draw_skybox_3d` cleared main skybox | **Fixed (M24B)** |
-| R45 | **P0** | Vulkan | `pkg/jonlib_android/android/jonlib_android.c:2271`, `jonlib_linux.c:2234` | Hardcoded `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR` fails Android/Wayland drivers advertising only `INHERIT` | Planned (M24C) |
-| R46 | **P1** | Vulkan | `jonlib_linux.c:1608-1622`, `jonlib_android.c:1645-1659` | `vk_end_once` ignored `vkEndCommandBuffer`/`vkWaitForFences` & silently dropped work on `vkResetFences` failure | Planned (M24C) |
-| R47 | **P1** | Vulkan | `jonlib_linux.c:2245-2254,4722-4787`, `jonlib_android.c:2282-2291,4766-4835` | Swapchain partial-init leak, permanently signaled semaphores on error, `SUBOPTIMAL` handling | Planned (M24C) |
-| R48 | **P1** | Android | `pkg/jonlib_android/android/jonlib_android.c:5110-5142` | `bind_window` unguarded `vk_create_swapchain` & stale offscreen target dimensions | Planned (M24C) |
-| R49 | **P1** | Vulkan | `jonlib_linux.c:2606-2698`, `jonlib_android.c:2643-2737` | MSAA partial-init mismatch leaving `vk_rp_msaa_load` alive & unchecked MSAA pipeline handles | Planned (M24C) |
-| R50 | **P1** | Win/Vk | `jonlib_win.c:1409-1431`, `jonlib_linux.c:3571-3579`, `jonlib_android.c:3615-3623` | D3D11 `tex_create` overflow guard missing; failed texture creation leaked slot on Win/Linux/Android | Planned (M24C) |
-| R51 | **P2** | Vulkan | `jonlib_linux.c:4718`, `jonlib_android.c:4760` | `end_frame` skipped empty `pending_clear` / presented stale frame | Planned (M24C) |
-| R52 | **P2** | Vulkan | `jonlib_linux.c:3079-3156,4605`, `jonlib_android.c:3116-3193,4649` | MSAA RT self-sampling compared image instead of `(tex_slot, tex_gen)` | Planned (M24C) |
-| R53 | **P2** | Metal/iOS | `jonlib_mac.m:3591-3676`, `jonlib_ios.m:3765-3850` | Offscreen `end_frame` ignored `cb.status`; `window_readback` crashed on `MTLStorageModePrivate` RT | Planned (M24C) |
-| R54 | **P2** | Tests / CI | `*_tests.blood` & `.github/workflows/ci.yml` | No-op 256-inst grow (fresh Offscreen), constant-color G27 `nm`/`mr`, untested `vk_stg_buf` grow & Win `mip_levels` reuse, swapchain `--asan`, Android NDK `-c`, JS `node --check` in CI | Planned (M24C) |
+| R45 | **P0** | Vulkan | `pkg/jonlib_android/android/jonlib_android.c:2271`, `jonlib_linux.c:2234` | Hardcoded `VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR` fails Android/Wayland drivers advertising only `INHERIT` | **Fixed (M24C)** |
+| R46 | **P1** | Vulkan | `jonlib_linux.c:1608-1622`, `jonlib_android.c:1645-1659` | `vk_end_once` ignored `vkEndCommandBuffer`/`vkWaitForFences` & silently dropped work on `vkResetFences` failure | **Fixed (M24C)** |
+| R47 | **P1** | Vulkan | `jonlib_linux.c:2245-2254,4722-4787`, `jonlib_android.c:2282-2291,4766-4835` | Swapchain partial-init leak, permanently signaled semaphores on error, `SUBOPTIMAL` handling | **Fixed (M24C)** |
+| R48 | **P1** | Android | `pkg/jonlib_android/android/jonlib_android.c:5110-5142` | `bind_window` unguarded `vk_create_swapchain` & stale offscreen target dimensions | **Fixed (M24C)** |
+| R49 | **P1** | Vulkan | `jonlib_linux.c:2606-2698`, `jonlib_android.c:2643-2737` | MSAA partial-init mismatch leaving `vk_rp_msaa_load` alive & unchecked MSAA pipeline handles | **Fixed (M24C)** |
+| R50 | **P1** | Win/Vk | `jonlib_win.c:1409-1431`, `jonlib_linux.c:3571-3579`, `jonlib_android.c:3615-3623` | D3D11 `tex_create` overflow guard missing; failed texture creation leaked slot on Win/Linux/Android | **Fixed (M24C)** |
+| R51 | **P2** | Vulkan | `jonlib_linux.c:4718`, `jonlib_android.c:4760` | `end_frame` skipped empty `pending_clear` / presented stale frame | **Fixed (M24C)** |
+| R52 | **P2** | Vulkan | `jonlib_linux.c:3079-3156,4605`, `jonlib_android.c:3116-3193,4649` | MSAA RT self-sampling compared image instead of `(tex_slot, tex_gen)` | **Fixed (M24C)** |
+| R53 | **P2** | Metal/iOS | `jonlib_mac.m:3591-3676`, `jonlib_ios.m:3765-3850` | Offscreen `end_frame` ignored `cb.status`; `window_readback` crashed on `MTLStorageModePrivate` RT | **Fixed (M24C)** |
+| R54 | **P2** | Tests / CI | `*_tests.blood` & `.github/workflows/ci.yml` | No-op 256-inst grow (fresh Offscreen), constant-color G27 `nm`/`mr`, untested `vk_stg_buf` grow & Win `mip_levels` reuse, swapchain `--asan`, Android NDK `-c`, JS `node --check` in CI | **Fixed (M24C)** |

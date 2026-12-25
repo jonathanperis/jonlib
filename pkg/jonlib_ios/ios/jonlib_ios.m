@@ -3756,6 +3756,7 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
         if (ctx->currentCmdBuf == nil && !ctx->offscreen && ctx->currentDrawable != nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
+        int32_t ok = 1;
         if (ctx->currentCmdBuf != nil) {
             id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
@@ -3765,6 +3766,9 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
             if (ctx->offscreen) {
                 [cb commit];
                 [cb waitUntilCompleted];
+                if (cb.status != MTLCommandBufferStatusCompleted) {
+                    ok = 0;
+                }
                 ctx->lastSubmittedCmdBuf = nil;
             } else {
                 if (ctx->semAcquired && ctx->frameSem != nil) {
@@ -3787,7 +3791,7 @@ int32_t jonlib_ios_end_frame(uint64_t handle) {
         ctx->pendingClear = NO;
         ctx->pendingDepthClear = NO;
         ctx->hasSubmitted = NO;
-        return 1;
+        return ok;
     }
 }
 
@@ -3806,7 +3810,9 @@ int32_t jonlib_ios_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t
             return 0;
         }
         if (ctx->pendingClear || ctx->currentCmdBuf != nil) {
-            jonlib_ios_end_frame(handle);
+            if (!jonlib_ios_end_frame(handle)) {
+                return 0;
+            }
         }
         [ctx->offscreenTex getBytes:out_rgba
                         bytesPerRow:rowBytes
@@ -3828,8 +3834,19 @@ int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
         }
         id<MTLTexture> target = active_target_texture(ctx);
         if (target == nil) return 0;
-        NSUInteger tw = target.width;
-        NSUInteger th = target.height;
+        id<MTLTexture> readTex = target;
+        if (ctx->rtDepth > 0) {
+            int32_t rti = ctx->rtStack[ctx->rtDepth - 1];
+            if (rti >= 0 && (size_t)rti < ctx->rtLen && ctx->rtSlots[rti].alive) {
+                JonlibRtSlot *rt = &ctx->rtSlots[rti];
+                if (rt->msaaSamples > 1u && (size_t)rt->tex_slot < ctx->texLen && ctx->texSlots[rt->tex_slot].alive) {
+                    readTex = ctx->texSlots[rt->tex_slot].tex;
+                }
+            }
+        }
+        if (readTex == nil || readTex.sampleCount > 1u) return 0;
+        NSUInteger tw = readTex.width;
+        NSUInteger th = readTex.height;
         size_t rowBytes = (size_t)tw * 4u;
         size_t needed = rowBytes * (size_t)th;
         if (out_len < needed) return 0;
@@ -3840,15 +3857,42 @@ int32_t jonlib_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t ou
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
         }
         if (ctx->currentCmdBuf != nil) {
-            [ctx->currentCmdBuf commit];
-            [ctx->currentCmdBuf waitUntilCompleted];
+            id<MTLCommandBuffer> cb = ctx->currentCmdBuf;
             ctx->currentCmdBuf = nil;
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted) return 0;
         }
-        [target getBytes:out_rgba
-             bytesPerRow:rowBytes
-              fromRegion:MTLRegionMake2D(0, 0, tw, th)
-             mipmapLevel:0];
-        if (target.pixelFormat == MTLPixelFormatBGRA8Unorm) {
+        if (readTex.storageMode == MTLStorageModeMemoryless) {
+            return 0;
+        } else if (readTex.storageMode == MTLStorageModePrivate) {
+            id<MTLBuffer> stg = [ctx->device newBufferWithLength:needed options:MTLResourceStorageModeShared];
+            if (stg == nil) return 0;
+            id<MTLCommandBuffer> bcb = [ctx->queue commandBuffer];
+            if (bcb == nil) return 0;
+            id<MTLBlitCommandEncoder> blit = [bcb blitCommandEncoder];
+            if (blit == nil) return 0;
+            [blit copyFromTexture:readTex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(tw, th, 1)
+                         toBuffer:stg
+                destinationOffset:0
+           destinationBytesPerRow:rowBytes
+         destinationBytesPerImage:needed];
+            [blit endEncoding];
+            [bcb commit];
+            [bcb waitUntilCompleted];
+            if (bcb.status != MTLCommandBufferStatusCompleted) return 0;
+            memcpy(out_rgba, stg.contents, needed);
+        } else {
+            [readTex getBytes:out_rgba
+                  bytesPerRow:rowBytes
+                   fromRegion:MTLRegionMake2D(0, 0, tw, th)
+                  mipmapLevel:0];
+        }
+        if (readTex.pixelFormat == MTLPixelFormatBGRA8Unorm) {
             for (size_t i = 0u; i < needed; i += 4u) {
                 uint8_t tmp = out_rgba[i];
                 out_rgba[i] = out_rgba[i + 2u];

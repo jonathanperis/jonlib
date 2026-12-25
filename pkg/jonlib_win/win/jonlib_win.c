@@ -1190,6 +1190,19 @@ static uint32_t win_alloc_tex_slot(JonlibWinCtx *c) {
     return slot;
 }
 
+static void win_reclaim_tex_slot(JonlibWinCtx *c, uint32_t slot) {
+    if (slot >= c->tex_len) return;
+    c->tex[slot].alive = 0u;
+    c->tex[slot].rt_owned = 0u;
+    c->tex[slot].mip_levels = 0u;
+    if (c->tex_free_len == c->tex_free_cap) {
+        size_t nc = c->tex_free_cap == 0u ? 16u : c->tex_free_cap * 2u;
+        uint32_t *nf = (uint32_t *)realloc(c->tex_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { c->tex_free = nf; c->tex_free_cap = nc; }
+    }
+    if (c->tex_free_len < c->tex_free_cap) c->tex_free[c->tex_free_len++] = slot;
+}
+
 uint64_t jonlib_win_offscreen_create(uint32_t w, uint32_t h) {
     if (w == 0u || h == 0u) return 0u;
     JonlibWinCtx *c = (JonlibWinCtx *)calloc(1u, sizeof(JonlibWinCtx));
@@ -1406,7 +1419,9 @@ uint32_t jonlib_win_poll_gamepads(JonlibWinGamepad *out_pads, size_t cap) {
 uint64_t jonlib_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len) {
     if (handle == 0u || w == 0u || h == 0u || rgba == NULL) return 0u;
     JonlibWinCtx *c = (JonlibWinCtx *)(uintptr_t)handle;
+    if ((size_t)w > SIZE_MAX / 4u || (size_t)h > SIZE_MAX / 4u / (size_t)w) return 0u;
     size_t need = (size_t)w * (size_t)h * 4u;
+    if ((uint64_t)w > UINT32_MAX / 4u || (uint64_t)need > UINT32_MAX) return 0u;
     if (!c->d3d_ready || len < need) return 0u;
     uint32_t slot = win_alloc_tex_slot(c);
     if (slot == UINT32_MAX) return 0u;
@@ -1425,9 +1440,14 @@ uint64_t jonlib_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const ui
     init_d.pSysMem = rgba;
     init_d.SysMemPitch = w * 4u;
     init_d.SysMemSlicePitch = (UINT)need;
-    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, &init_d, &s->tex))) return 0u;
+    if (FAILED(ID3D11Device_CreateTexture2D(c->dev, &td, &init_d, &s->tex))) {
+        win_reclaim_tex_slot(c, slot);
+        return 0u;
+    }
     if (FAILED(ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)s->tex, NULL, &s->srv))) {
-        ID3D11Texture2D_Release(s->tex); s->tex = NULL; return 0u;
+        ID3D11Texture2D_Release(s->tex); s->tex = NULL;
+        win_reclaim_tex_slot(c, slot);
+        return 0u;
     }
     s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u; s->mip_levels = 1u; s->alive = 1u;
     return (uint64_t)slot | ((uint64_t)s->gen << 32u);

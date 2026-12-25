@@ -1092,8 +1092,28 @@ priv fn render_m20b_pbr_samplers_and_ao(use_ao: bool, unload_stale: bool) needs 
     let em = jonlib.load_texture_from_image(em_img)
     jonlib.set_texture_wrap(em, .Repeat)
     jonlib.set_texture_filter(em, .Point)
-    let mr = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8)))
-    let nm = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8)))
+    let mr_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8))
+    let nm_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8))
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            let mr_lo = px < 4u64
+            mr_img.pixels[off] = if mr_lo { 0u8 } else { 255u8 }
+            mr_img.pixels[off + 1u64] = if mr_lo { 220u8 } else { 90u8 }
+            mr_img.pixels[off + 2u64] = if mr_lo { 20u8 } else { 180u8 }
+            mr_img.pixels[off + 3u64] = 255u8
+            nm_img.pixels[off] = if px < 4u64 { 196u8 } else { 64u8 }
+            nm_img.pixels[off + 1u64] = if py < 4u64 { 176u8 } else { 80u8 }
+            nm_img.pixels[off + 2u64] = 232u8
+            nm_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let mr = jonlib.load_texture_from_image(mr_img)
+    jonlib.set_texture_wrap(mr, .Repeat)
+    jonlib.set_texture_filter(mr, .Point)
+    let nm = jonlib.load_texture_from_image(nm_img)
+    jonlib.set_texture_wrap(nm, .Repeat)
+    jonlib.set_texture_filter(nm, .Bilinear)
     let quad = jonlib.Mesh3D {
         vertices: [
             jonlib.Vertex3D.new(math.Vec3.new(-1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 0.0f32), jonlib.WHITE),
@@ -1143,6 +1163,10 @@ test "M20B Metal dedicated PBR samplers, use_mr_ao=false, and stale PBR fallback
         render_m20b_pbr_samplers_and_ao(true, false)
         jonlib_mac.Offscreen.snapshot_image()
     }
+    let sw_stale = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m20b_pbr_samplers_and_ao(false, true)
+        jonlib.Headless.snapshot_image()
+    }
     let mtl_stale = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(64u32, 48u32) } {
         render_m20b_pbr_samplers_and_ao(false, true)
         jonlib_mac.Offscreen.snapshot_image()
@@ -1152,13 +1176,22 @@ test "M20B Metal dedicated PBR samplers, use_mr_ao=false, and stale PBR fallback
     // Right-half UV in [1.0, 1.5] must repeat cyan emissive (Clamp albedo must not bleed onto emissive!).
     let p_rep = jonlib.image_get_pixel(mtl_no_ao, 36u32, 24u32)
     assert p_rep.r < 160u8 && p_rep.g > 220u8 && p_rep.b > 220u8 && p_rep.b > p_rep.r + 80u8
-    // Disabling use_mr_ao keeps surface brighter than ao=mr.r=0.
-    let p_no_ao = jonlib.image_get_pixel(mtl_no_ao, 24u32, 24u32)
-    let p_ao = jonlib.image_get_pixel(mtl_ao, 24u32, 24u32)
+    // Disabling use_mr_ao keeps surface brighter than ao=mr.r=0 (at x=36, u≈1.125 -> px=1, mr.r=0, em.r=0).
+    let p_no_ao = jonlib.image_get_pixel(mtl_no_ao, 36u32, 24u32)
+    let p_ao = jonlib.image_get_pixel(mtl_ao, 36u32, 24u32)
     assert p_no_ao.r > p_ao.r
-    // Unloaded normal map must safely fall back without crashing or corrupting output.
-    let rep_s = image.diff(mtl_no_ao, mtl_stale, image.DiffOptions.within(4u8))?
+    // Non-uniform normal map must change shading vs stale fallback, and stale fallback matches Software.
+    let rep_nm = image.diff(mtl_no_ao, mtl_stale, image.DiffOptions.within(4u8))?
+    assert rep_nm.mismatched > 100u64
+    let rep_s = image.diff(sw_stale, mtl_stale, image.DiffOptions.within(4u8))?
     assert rep_s.mismatched <= 32u64
+    // Empty-clear-only offscreen readback must flush pending clear and return exact RGBA (R53).
+    let clr_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(16u32, 16u32) } {
+        jonlib.clear_background(jonlib.Rgba.new(42u8, 128u8, 210u8, 255u8))
+        jonlib_mac.Offscreen.snapshot_image()
+    }
+    let cp = jonlib.image_get_pixel(clr_img, 8u32, 8u32)
+    assert cp.r == 42u8 && cp.g == 128u8 && cp.b == 210u8 && cp.a == 255u8
 }
 
 priv fn draw_physics2d_arena(w: view jonlib.PhysicsWorld2D) needs { jonlib.Draw } {

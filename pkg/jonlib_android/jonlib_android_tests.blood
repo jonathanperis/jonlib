@@ -267,8 +267,28 @@ priv fn render_m20b_android_pbr_samplers_and_ao(use_ao: bool, unload_stale: bool
     let em = jonlib.load_texture_from_image(em_img)
     jonlib.set_texture_wrap(em, .Repeat)
     jonlib.set_texture_filter(em, .Point)
-    let mr = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8)))
-    let nm = jonlib.load_texture_from_image(jonlib.gen_image_color(4u32, 4u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8)))
+    let mr_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(0u8, 220u8, 20u8))
+    let nm_img = jonlib.gen_image_color(8u32, 8u32, jonlib.Rgba.rgb(128u8, 128u8, 255u8))
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            let mr_lo = px < 4u64
+            mr_img.pixels[off] = if mr_lo { 0u8 } else { 255u8 }
+            mr_img.pixels[off + 1u64] = if mr_lo { 220u8 } else { 90u8 }
+            mr_img.pixels[off + 2u64] = if mr_lo { 20u8 } else { 180u8 }
+            mr_img.pixels[off + 3u64] = 255u8
+            nm_img.pixels[off] = if px < 4u64 { 196u8 } else { 64u8 }
+            nm_img.pixels[off + 1u64] = if py < 4u64 { 176u8 } else { 80u8 }
+            nm_img.pixels[off + 2u64] = 232u8
+            nm_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let mr = jonlib.load_texture_from_image(mr_img)
+    jonlib.set_texture_wrap(mr, .Repeat)
+    jonlib.set_texture_filter(mr, .Point)
+    let nm = jonlib.load_texture_from_image(nm_img)
+    jonlib.set_texture_wrap(nm, .Repeat)
+    jonlib.set_texture_filter(nm, .Bilinear)
     let quad = jonlib.Mesh3D {
         vertices: [
             jonlib.Vertex3D.new(math.Vec3.new(-1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 0.0f32), jonlib.WHITE),
@@ -379,6 +399,10 @@ test "M20B Android Vulkan mip-after-update, 2D blend/scissor/wrap, sample_tex WG
         render_m20b_android_pbr_samplers_and_ao(true, false)
         jonlib_android.OffscreenControl.snapshot_image()
     }
+    let sw_stale = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        render_m20b_android_pbr_samplers_and_ao(false, true)
+        jonlib.Headless.snapshot_image()
+    }
     let and_stale = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
         render_m20b_android_pbr_samplers_and_ao(false, true)
         jonlib_android.OffscreenControl.snapshot_image()
@@ -387,12 +411,22 @@ test "M20B Android Vulkan mip-after-update, 2D blend/scissor/wrap, sample_tex WG
     assert rep.mismatched <= 32u64
     let p_rep = jonlib.image_get_pixel(and_no_ao, 36u32, 24u32)
     assert p_rep.r < 160u8 && p_rep.g > 220u8 && p_rep.b > 220u8 && p_rep.b > p_rep.r + 80u8
-    let p_no_ao = jonlib.image_get_pixel(and_no_ao, 24u32, 24u32)
-    let p_ao = jonlib.image_get_pixel(and_ao, 24u32, 24u32)
+    let p_no_ao = jonlib.image_get_pixel(and_no_ao, 36u32, 24u32)
+    let p_ao = jonlib.image_get_pixel(and_ao, 36u32, 24u32)
     assert p_no_ao.r > p_ao.r
-    let rep_s = image.diff(and_no_ao, and_stale, image.DiffOptions.within(4u8))?
+    let rep_nm = image.diff(and_no_ao, and_stale, image.DiffOptions.within(4u8))?
+    assert rep_nm.mismatched > 100u64
+    let rep_s = image.diff(sw_stale, and_stale, image.DiffOptions.within(4u8))?
     assert rep_s.mismatched <= 32u64
 
+    let insts_small: Vec<jonlib.Instance3D> = Vec.with_capacity(4u64)
+    for i in 0..4u64 {
+        let fx = i.to_f32() * 0.6f32 - 0.9f32
+        insts_small.push(jonlib.Instance3D.from_transform(
+            math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.25f32), math.Quat.IDENTITY, math.Vec3.new(fx, 0.0f32, 0.0f32)),
+            jonlib.SKYBLUE,
+        ))
+    }
     let insts: Vec<jonlib.Instance3D> = Vec.with_capacity(260u64)
     for i in 0..260u64 {
         let fx = (i % 16u64).to_f32() * 0.25f32 - 2.0f32
@@ -402,13 +436,56 @@ test "M20B Android Vulkan mip-after-update, 2D blend/scissor/wrap, sample_tex WG
             jonlib.ORANGE,
         ))
     }
-    let inst_img = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
+    let (inst_img, big_img, mut_img, clr_img) = provide { AndroidSys, jonlib_android.Offscreen(64u32, 48u32) } {
+        let cam3 = jonlib.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        let cube = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
+        let sh_cfg = jonlib.ShadowConfig { light_vp: math.Mat4.IDENTITY, map_size: 128u32, bias: 0.002f32, strength: 0.6f32, enabled: true }
+        jonlib.begin_shadow_pass_3d(sh_cfg)
+        jonlib.draw_mesh_instanced_3d(cube, insts_small, jonlib.TextureId.NONE)
+        jonlib.end_shadow_pass_3d()
         jonlib.clear_background(jonlib.BLACK)
-        jonlib.begin_mode_3d(jonlib.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 })
-        jonlib.draw_mesh_instanced_3d(jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE), insts, jonlib.TextureId.NONE)
+        jonlib.begin_mode_3d(cam3)
+        jonlib.draw_mesh_instanced_3d(cube, insts_small, jonlib.TextureId.NONE)
         jonlib.end_mode_3d()
-        jonlib_android.OffscreenControl.snapshot_image()
+        let _ = jonlib_android.OffscreenControl.snapshot_image()
+
+        jonlib.begin_shadow_pass_3d(sh_cfg)
+        jonlib.draw_mesh_instanced_3d(cube, insts, jonlib.TextureId.NONE)
+        jonlib.end_shadow_pass_3d()
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.begin_mode_3d(cam3)
+        jonlib.draw_mesh_instanced_3d(cube, insts, jonlib.TextureId.NONE)
+        jonlib.end_mode_3d()
+        let i_snap = jonlib_android.OffscreenControl.snapshot_image()
+
+        let big_tex = jonlib.load_texture_from_image(jonlib.gen_image_color(160u32, 160u32, jonlib.Rgba.rgb(20u8, 180u8, 220u8)))
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_pro(big_tex, jonlib.RectF.new(0.0f32, 0.0f32, 160.0f32, 160.0f32), jonlib.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let b_snap = jonlib_android.OffscreenControl.snapshot_image()
+        assert jonlib.unload_texture(big_tex)
+
+        let mut_tex = jonlib.load_texture_from_image(jonlib.gen_image_checked(8u32, 8u32, 4u32, 4u32, jonlib.Rgba.rgb(240u8, 30u8, 30u8), jonlib.Rgba.rgb(20u8, 230u8, 40u8)))
+        jonlib.set_texture_wrap(mut_tex, .Repeat)
+        jonlib.set_texture_filter(mut_tex, .Point)
+        jonlib.clear_background(jonlib.BLACK)
+        jonlib.draw_texture_pro(mut_tex, jonlib.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        jonlib.set_texture_wrap(mut_tex, .Clamp)
+        jonlib.set_texture_filter(mut_tex, .Bilinear)
+        jonlib.draw_texture_pro(mut_tex, jonlib.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), jonlib.RectF.new(32.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let m_snap = jonlib_android.OffscreenControl.snapshot_image()
+        assert jonlib.unload_texture(mut_tex)
+
+        jonlib.clear_background(jonlib.Rgba.new(42u8, 128u8, 210u8, 255u8))
+        let c_snap = jonlib_android.OffscreenControl.snapshot_image()
+        (i_snap, b_snap, m_snap, c_snap)
     }
     let lit_px = jonlib.image_get_pixel(inst_img, 32u32, 24u32)
     assert lit_px.r > 20u8 || lit_px.g > 20u8 || lit_px.b > 20u8
+    let bpx = jonlib.image_get_pixel(big_img, 32u32, 24u32)
+    assert bpx.b > 180u8 && bpx.g > 150u8
+    let m_rep = jonlib.image_get_pixel(mut_img, 24u32, 4u32)
+    let m_clp = jonlib.image_get_pixel(mut_img, 56u32, 4u32)
+    assert m_rep.g > 150u8 && m_clp.g > 150u8
+    let cpx = jonlib.image_get_pixel(clr_img, 32u32, 24u32)
+    assert cpx.r == 42u8 && cpx.g == 128u8 && cpx.b == 210u8 && cpx.a == 255u8
 }

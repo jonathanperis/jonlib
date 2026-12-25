@@ -1605,20 +1605,19 @@ static VkCommandBuffer vk_begin_once(JonlibLinuxWindow *win) {
     return win->vk_once_cb;
 }
 
-static void vk_end_once(JonlibLinuxWindow *win, VkCommandBuffer cb) {
-    vkEndCommandBuffer(cb);
+static int vk_end_once(JonlibLinuxWindow *win, VkCommandBuffer cb) {
+    if (vkEndCommandBuffer(cb) != VK_SUCCESS) return 0;
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1u,
+        .pCommandBuffers = &cb,
+    };
     if (win->vk_once_fence != VK_NULL_HANDLE && vkResetFences(win->vk_dev, 1u, &win->vk_once_fence) == VK_SUCCESS) {
-        VkSubmitInfo si = {
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1u,
-            .pCommandBuffers = &cb,
-        };
-        if (vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence) == VK_SUCCESS) {
-            (void)vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX);
-            return;
-        }
+        if (vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence) != VK_SUCCESS) return 0;
+        return vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS ? 1 : 0;
     }
-    vkQueueWaitIdle(win->vk_queue);
+    if (vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE) != VK_SUCCESS) return 0;
+    return vkQueueWaitIdle(win->vk_queue) == VK_SUCCESS ? 1 : 0;
 }
 
 static void vk_transition_image_ex(
@@ -1788,8 +1787,7 @@ static int vk_upload_tex_region(
         vk_transition_image(cb, slot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     slot->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vk_end_once(win, cb);
-    return 1;
+    return vk_end_once(win, cb);
 }
 
 static VkShaderModule vk_compile_glsl(JonlibLinuxWindow *win, shaderc_compiler_t comp, const char *src, shaderc_shader_kind kind) {
@@ -2175,6 +2173,75 @@ static void vk_active_target(
     }
 }
 
+static int vk_is_active_rt_tex(const JonlibLinuxWindow *win, uint32_t tex_slot, uint32_t tex_gen) {
+    if (win->vk_rt_depth <= 0 || tex_gen == 0u || tex_slot >= win->vk_tex_len) return 0;
+    int32_t rt_i = win->vk_rt_stack[win->vk_rt_depth - 1];
+    if (rt_i < 0 || (size_t)rt_i >= win->vk_rt_len) return 0;
+    const JonlibVkRtSlot *rt = &win->vk_rt[rt_i];
+    return (rt->alive && rt->tex_slot == tex_slot && win->vk_tex[tex_slot].gen == tex_gen) ? 1 : 0;
+}
+
+static void vk_reclaim_tex_slot(JonlibLinuxWindow *win, uint32_t slot) {
+    if (slot >= win->vk_tex_len) return;
+    win->vk_tex[slot].alive = 0u;
+    win->vk_tex[slot].rt_owned = 0u;
+    win->vk_tex[slot].mip_levels = 0u;
+    if (win->vk_tex_free_len == win->vk_tex_free_cap) {
+        size_t nc = win->vk_tex_free_cap == 0u ? 16u : win->vk_tex_free_cap * 2u;
+        uint32_t *nf = realloc(win->vk_tex_free, nc * sizeof(uint32_t));
+        if (nf != NULL) { win->vk_tex_free = nf; win->vk_tex_free_cap = nc; }
+    }
+    if (win->vk_tex_free_len < win->vk_tex_free_cap) win->vk_tex_free[win->vk_tex_free_len++] = slot;
+}
+
+static int vk_flush_main_clear(JonlibLinuxWindow *win) {
+    if (!win->vk_ready || !win->pending_clear || win->vk_fb == VK_NULL_HANDLE) return 1;
+    uint32_t aw = win->vk_color_w > 0u ? win->vk_color_w : win->width;
+    uint32_t ah = win->vk_color_h > 0u ? win->vk_color_h : win->height;
+    if (aw == 0u || ah == 0u) return 0;
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) return 0;
+    VkClearValue clears[2];
+    clears[0].color.float32[0] = (float)win->clear_rgba[0] / 255.0f;
+    clears[0].color.float32[1] = (float)win->clear_rgba[1] / 255.0f;
+    clears[0].color.float32[2] = (float)win->clear_rgba[2] / 255.0f;
+    clears[0].color.float32[3] = (float)win->clear_rgba[3] / 255.0f;
+    clears[1].depthStencil.depth = 1.0f;
+    clears[1].depthStencil.stencil = 0u;
+    VkRenderPassBeginInfo rpbi = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = win->vk_rp_clear,
+        .framebuffer = win->vk_fb,
+        .renderArea = { .offset = { 0, 0 }, .extent = { aw, ah } },
+        .clearValueCount = 2u,
+        .pClearValues = clears,
+    };
+    vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdEndRenderPass(cb);
+    win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    win->pending_clear = 0;
+    return vk_end_once(win, cb);
+}
+
+static int vk_recreate_sc_semaphores(JonlibLinuxWindow *win) {
+    if (win->vk_dev == VK_NULL_HANDLE) return 0;
+    (void)vkDeviceWaitIdle(win->vk_dev);
+    if (win->vk_sem_acq != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL); win->vk_sem_acq = VK_NULL_HANDLE; }
+    if (win->vk_sem_done != VK_NULL_HANDLE) { vkDestroySemaphore(win->vk_dev, win->vk_sem_done, NULL); win->vk_sem_done = VK_NULL_HANDLE; }
+    VkSemaphoreCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_acq) != VK_SUCCESS) {
+        win->vk_sem_acq = VK_NULL_HANDLE;
+        return 0;
+    }
+    if (vkCreateSemaphore(win->vk_dev, &smci, NULL, &win->vk_sem_done) != VK_SUCCESS) {
+        vkDestroySemaphore(win->vk_dev, win->vk_sem_acq, NULL);
+        win->vk_sem_acq = VK_NULL_HANDLE;
+        win->vk_sem_done = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
+}
+
 static void vk_destroy_swapchain(JonlibLinuxWindow *win) {
     if (win->vk_dev == VK_NULL_HANDLE) return;
     free(win->vk_sc_images);
@@ -2188,6 +2255,9 @@ static void vk_destroy_swapchain(JonlibLinuxWindow *win) {
 
 static int vk_create_swapchain(JonlibLinuxWindow *win) {
     if (win->vk_surface == VK_NULL_HANDLE || win->vk_dev == VK_NULL_HANDLE) return 0;
+    if (win->vk_sem_acq == VK_NULL_HANDLE || win->vk_sem_done == VK_NULL_HANDLE) {
+        if (!vk_recreate_sc_semaphores(win)) return 0;
+    }
     vk_destroy_swapchain(win);
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(win->vk_phys, win->vk_surface, &caps) != VK_SUCCESS) return 0;
@@ -2195,7 +2265,10 @@ static int vk_create_swapchain(JonlibLinuxWindow *win) {
     if (vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, NULL) != VK_SUCCESS || fmt_count == 0u) return 0;
     VkSurfaceFormatKHR *fmts = calloc(fmt_count, sizeof(VkSurfaceFormatKHR));
     if (fmts == NULL) return 0;
-    (void)vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, fmts);
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(win->vk_phys, win->vk_surface, &fmt_count, fmts) != VK_SUCCESS || fmt_count == 0u) {
+        free(fmts);
+        return 0;
+    }
     VkSurfaceFormatKHR chosen = fmts[0];
     for (uint32_t i = 0u; i < fmt_count; i++) {
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
@@ -2220,6 +2293,20 @@ static int vk_create_swapchain(JonlibLinuxWindow *win) {
     if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0u) {
         return 0;
     }
+    static const VkCompositeAlphaFlagBitsKHR kAlphaPref[4] = {
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+    };
+    VkCompositeAlphaFlagBitsKHR comp_alpha = (VkCompositeAlphaFlagBitsKHR)0;
+    for (uint32_t ai = 0u; ai < 4u; ai++) {
+        if ((caps.supportedCompositeAlpha & kAlphaPref[ai]) != 0u) {
+            comp_alpha = kAlphaPref[ai];
+            break;
+        }
+    }
+    if (comp_alpha == (VkCompositeAlphaFlagBitsKHR)0) return 0;
     VkSwapchainCreateInfoKHR sci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = win->vk_surface,
@@ -2231,7 +2318,7 @@ static int vk_create_swapchain(JonlibLinuxWindow *win) {
         .imageUsage = usage,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .compositeAlpha = comp_alpha,
         .presentMode = VK_PRESENT_MODE_FIFO_KHR,
         .clipped = VK_TRUE,
     };
@@ -2242,16 +2329,18 @@ static int vk_create_swapchain(JonlibLinuxWindow *win) {
     win->vk_sc_fmt = chosen.format;
     win->vk_sc_extent = ext;
     uint32_t sc_n = 0u;
-    (void)vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, NULL);
-    if (sc_n > 0u) {
-        win->vk_sc_images = calloc(sc_n, sizeof(VkImage));
-        if (win->vk_sc_images != NULL) {
-            (void)vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, win->vk_sc_images);
-            win->vk_sc_count = sc_n;
-        }
+    if (vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, NULL) != VK_SUCCESS || sc_n == 0u) {
+        vk_destroy_swapchain(win);
+        return 0;
     }
+    win->vk_sc_images = calloc(sc_n, sizeof(VkImage));
+    if (win->vk_sc_images == NULL || vkGetSwapchainImagesKHR(win->vk_dev, win->vk_swapchain, &sc_n, win->vk_sc_images) != VK_SUCCESS || sc_n == 0u) {
+        vk_destroy_swapchain(win);
+        return 0;
+    }
+    win->vk_sc_count = sc_n;
     win->vk_sc_dirty = 0;
-    return win->vk_sc_count > 0u;
+    return 1;
 }
 
 static const char *const kJonlibVkVsFsq =
@@ -2607,6 +2696,8 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         win->vk_rp_msaa_clear = vk_create_rp_ex(win, 0, win->vk_msaa_max);
         win->vk_rp_msaa_load = vk_create_rp_ex(win, 1, win->vk_msaa_max);
         if (win->vk_rp_msaa_clear == VK_NULL_HANDLE || win->vk_rp_msaa_load == VK_NULL_HANDLE) {
+            if (win->vk_rp_msaa_clear != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_clear, NULL); win->vk_rp_msaa_clear = VK_NULL_HANDLE; }
+            if (win->vk_rp_msaa_load != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_load, NULL); win->vk_rp_msaa_load = VK_NULL_HANDLE; }
             win->vk_msaa_max = VK_SAMPLE_COUNT_1_BIT;
         }
     }
@@ -2698,6 +2789,25 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
         if (win->vk_pipe2d[i] == VK_NULL_HANDLE || win->vk_pipe3d[i] == VK_NULL_HANDLE || win->vk_pipe3d_inst[i] == VK_NULL_HANDLE) goto fail;
     }
     if (win->vk_pipe_sky == VK_NULL_HANDLE || win->vk_pipe_shadow == VK_NULL_HANDLE || win->vk_pipe_shadow_inst == VK_NULL_HANDLE) goto fail;
+    if (win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT) {
+        int msaa_ok = (win->vk_pipe_sky_msaa != VK_NULL_HANDLE);
+        for (uint32_t i = 0u; i < 4u; i++) {
+            if (win->vk_pipe2d_msaa[i] == VK_NULL_HANDLE || win->vk_pipe3d_msaa[i] == VK_NULL_HANDLE || win->vk_pipe3d_inst_msaa[i] == VK_NULL_HANDLE) {
+                msaa_ok = 0;
+            }
+        }
+        if (!msaa_ok) {
+            for (uint32_t i = 0u; i < 4u; i++) {
+                if (win->vk_pipe2d_msaa[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe2d_msaa[i], NULL); win->vk_pipe2d_msaa[i] = VK_NULL_HANDLE; }
+                if (win->vk_pipe3d_msaa[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_msaa[i], NULL); win->vk_pipe3d_msaa[i] = VK_NULL_HANDLE; }
+                if (win->vk_pipe3d_inst_msaa[i] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe3d_inst_msaa[i], NULL); win->vk_pipe3d_inst_msaa[i] = VK_NULL_HANDLE; }
+            }
+            if (win->vk_pipe_sky_msaa != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_pipe_sky_msaa, NULL); win->vk_pipe_sky_msaa = VK_NULL_HANDLE; }
+            if (win->vk_rp_msaa_clear != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_clear, NULL); win->vk_rp_msaa_clear = VK_NULL_HANDLE; }
+            if (win->vk_rp_msaa_load != VK_NULL_HANDLE) { vkDestroyRenderPass(win->vk_dev, win->vk_rp_msaa_load, NULL); win->vk_rp_msaa_load = VK_NULL_HANDLE; }
+            win->vk_msaa_max = VK_SAMPLE_COUNT_1_BIT;
+        }
+    }
 
     if (!vk_create_buffer(win, sizeof(JonlibLinuxUniforms3D), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -2748,7 +2858,10 @@ static int vk_init_renderer(JonlibLinuxWindow *win, VkPhysicalDevice phys, uint3
             vkCmdEndRenderPass(init_cb);
             vk_transition_image_ex(init_cb, win->vk_dummy_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            vk_end_once(win, init_cb);
+            if (!vk_end_once(win, init_cb)) {
+                vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
+                goto fail;
+            }
         }
         vkDestroyFramebuffer(win->vk_dev, dfb, NULL);
     }
@@ -2982,9 +3095,9 @@ static int vk_submit_common(
             vkCmdEndRenderPass(cb);
             win->vk_shadow_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             win->vk_shadow_pending_clear = 0;
-            vk_end_once(win, cb);
+            return vk_end_once(win, cb);
         }
-        return 1;
+        return 0;
     }
 
     VkImage img = VK_NULL_HANDLE;
@@ -3076,7 +3189,7 @@ static int vk_submit_common(
         VkSampler em_s = win->vk_samplers[0];
         if ((pbr_flags & 1) != 0 && win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
             JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_normal_slot];
-            if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_normal_slot, win->pbr_normal_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
                 nm_v = ts->view;
                 nm_s = win->vk_samplers[fi * 2u + (uint32_t)(ts->wrap & 1u)];
@@ -3084,7 +3197,7 @@ static int vk_submit_common(
         }
         if ((pbr_flags & 2) != 0 && win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
             JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_mr_slot];
-            if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_mr_slot, win->pbr_mr_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
                 mr_v = ts->view;
                 mr_s = win->vk_samplers[fi * 2u + (uint32_t)(ts->wrap & 1u)];
@@ -3092,7 +3205,7 @@ static int vk_submit_common(
         }
         if ((pbr_flags & 4) != 0 && win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
             JonlibVkTexSlot *ts = &win->vk_tex[win->pbr_em_slot];
-            if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_em_slot, win->pbr_em_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
                 em_v = ts->view;
                 em_s = win->vk_samplers[fi * 2u + (uint32_t)(ts->wrap & 1u)];
@@ -3150,7 +3263,7 @@ static int vk_submit_common(
         VkDescriptorSet ds = win->vk_white.desc;
         if (cmds[i].tex_gen != 0u && cmds[i].tex_slot < win->vk_tex_len) {
             JonlibVkTexSlot *ts = &win->vk_tex[cmds[i].tex_slot];
-            if (ts->alive && ts->gen == cmds[i].tex_gen && ts->image != img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            if (ts->alive && ts->gen == cmds[i].tex_gen && ts->image != img && !vk_is_active_rt_tex(win, cmds[i].tex_slot, cmds[i].tex_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 ds = vk_lookup_desc(win, cmds[i].tex_slot, cmds[i].tex_gen);
             }
         }
@@ -3160,8 +3273,7 @@ static int vk_submit_common(
     vkCmdEndRenderPass(cb);
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
-    vk_end_once(win, cb);
-    return 1;
+    return vk_end_once(win, cb);
 }
 #endif // JONLIB_HAVE_VK_RENDER
 
@@ -3568,12 +3680,16 @@ uint64_t jonlib_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const 
     s->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!vk_create_image(win, w, h, VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT, &s->image, &s->memory, &s->view)) return 0u;
+            VK_IMAGE_ASPECT_COLOR_BIT, &s->image, &s->memory, &s->view)) {
+        vk_reclaim_tex_slot(win, slot);
+        return 0u;
+    }
     if (!vk_upload_tex_region(win, s, 0u, 0u, w, h, rgba, len) || !vk_alloc_tex_desc(win, s)) {
         if (s->view != VK_NULL_HANDLE) vkDestroyImageView(win->vk_dev, s->view, NULL);
         if (s->image != VK_NULL_HANDLE) vkDestroyImage(win->vk_dev, s->image, NULL);
         if (s->memory != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, s->memory, NULL);
         s->view = VK_NULL_HANDLE; s->image = VK_NULL_HANDLE; s->memory = VK_NULL_HANDLE;
+        vk_reclaim_tex_slot(win, slot);
         return 0u;
     }
     s->alive = 1u;
@@ -3715,7 +3831,12 @@ int32_t jonlib_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t ge
         mw = nw; mh = nh;
     }
     vk_transition_image_ex(cb, new_img, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    vk_end_once(win, cb);
+    if (!vk_end_once(win, cb)) {
+        vkDestroyImageView(win->vk_dev, new_view, NULL);
+        vkDestroyImage(win->vk_dev, new_img, NULL);
+        vkFreeMemory(win->vk_dev, new_mem, NULL);
+        return 0;
+    }
     vk_unbind_view_from_shared_descs(win, s->view);
     vkDestroyImageView(win->vk_dev, s->view, NULL);
     vkDestroyImage(win->vk_dev, s->image, NULL);
@@ -3832,10 +3953,17 @@ uint64_t jonlib_linux_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, ui
         return 0u;
     }
     VkCommandBuffer cb = vk_begin_once(win);
-    if (cb != VK_NULL_HANDLE) {
-        vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        vk_end_once(win, cb);
+    if (cb == VK_NULL_HANDLE) {
+        ts->alive = 1u;
+        (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        return 0u;
+    }
+    vk_transition_image(cb, ts->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ts->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (!vk_end_once(win, cb)) {
+        ts->alive = 1u;
+        (void)vk_tex_destroy_internal(handle, tslot, ts->gen, 1);
+        return 0u;
     }
     ts->alive = 1u;
 
@@ -4041,7 +4169,7 @@ int32_t jonlib_linux_rt_end(uint64_t handle) {
             vk_transition_image(cb, tx->image, tx->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             tx->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
-        vk_end_once(win, cb);
+        return vk_end_once(win, cb);
     }
     return 1;
 #else
@@ -4099,9 +4227,9 @@ int32_t jonlib_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t
             vkCmdEndRenderPass(cb);
             *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             *pend_clear = 0;
-            vk_end_once(win, cb);
+            return vk_end_once(win, cb);
         }
-        return 1;
+        return 0;
     }
 #endif
     win->clear_rgba[0] = r; win->clear_rgba[1] = g; win->clear_rgba[2] = b; win->clear_rgba[3] = a;
@@ -4118,6 +4246,7 @@ int32_t jonlib_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size
     if (rw == 0u || rh == 0u || (size_t)rw > SIZE_MAX / 4u || (size_t)rh > SIZE_MAX / 4u / (size_t)rw) return 0;
     size_t need = (size_t)rw * (size_t)rh * 4u;
     if (!win->vk_ready || out_len < need) return 0;
+    if (!vk_flush_main_clear(win)) return 0;
     VkBuffer dst = VK_NULL_HANDLE;
     VkDeviceMemory dst_mem = VK_NULL_HANDLE;
     if (!vk_create_buffer(win, (VkDeviceSize)need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -4138,7 +4267,11 @@ int32_t jonlib_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size
     vkCmdCopyImageToBuffer(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1u, &region);
     vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    vk_end_once(win, cb);
+    if (!vk_end_once(win, cb)) {
+        vkFreeMemory(win->vk_dev, dst_mem, NULL);
+        vkDestroyBuffer(win->vk_dev, dst, NULL);
+        return 0;
+    }
 
     void *ptr = NULL;
     if (vkMapMemory(win->vk_dev, dst_mem, 0u, (VkDeviceSize)need, 0u, &ptr) != VK_SUCCESS || ptr == NULL) {
@@ -4288,7 +4421,10 @@ int32_t jonlib_linux_shadow_end(uint64_t handle) {
             vk_transition_image_ex(cb, win->vk_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
                 win->vk_shadow_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             win->vk_shadow_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            vk_end_once(win, cb);
+            if (!vk_end_once(win, cb)) {
+                win->vk_shadow_active = 0;
+                return 0;
+            }
         }
         vk_update_env_shadow_view(win, win->vk_shadow_view);
     }
@@ -4412,8 +4548,7 @@ int32_t jonlib_linux_draw_skybox_3d(
     vkCmdEndRenderPass(cb);
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
-    vk_end_once(win, cb);
-    return 1;
+    return vk_end_once(win, cb);
 #else
     (void)handle; (void)sky_u; (void)env;
     return 0;
@@ -4605,7 +4740,7 @@ int32_t jonlib_linux_shader_draw_tex(
     JonlibVkTexSlot *ts_slot = NULL;
     if (tex_gen != 0u && tex_slot < win->vk_tex_len) {
         JonlibVkTexSlot *cand = &win->vk_tex[tex_slot];
-        if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img) {
+        if (cand->alive && cand->gen == tex_gen && cand->view != VK_NULL_HANDLE && cand->image != img && !vk_is_active_rt_tex(win, tex_slot, tex_gen)) {
             src_view = cand->view;
             uint32_t fidx = cand->filter <= 2u ? cand->filter : 1u;
             uint32_t sidx = fidx * 2u + (uint32_t)(cand->wrap & 1u);
@@ -4678,8 +4813,7 @@ int32_t jonlib_linux_shader_draw_tex(
     vkCmdEndRenderPass(cb);
     *layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     *pend_clear = 0;
-    vk_end_once(win, cb);
-    return 1;
+    return vk_end_once(win, cb);
 #else
     (void)handle; (void)slot; (void)gen; (void)tex_slot; (void)tex_gen;
     (void)frame_bytes; (void)frame_len; (void)params_bytes; (void)params_len;
@@ -4713,6 +4847,7 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
     JonlibLinuxWindow *win = (JonlibLinuxWindow *)(uintptr_t)handle;
     win->frame_open = 0;
 #if JONLIB_HAVE_VK_RENDER
+    if (!vk_flush_main_clear(win)) return 0;
     if (win->vk_ready && win->vk_swapchain != VK_NULL_HANDLE && win->vk_color_layout != VK_IMAGE_LAYOUT_UNDEFINED) {
         if (win->vk_sc_dirty) {
             vkDeviceWaitIdle(win->vk_dev);
@@ -4724,6 +4859,7 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
             win->vk_sc_dirty = 1;
             return 1;
         }
+        int subopt = (acq == VK_SUBOPTIMAL_KHR);
         if ((acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR) && img_idx < win->vk_sc_count) {
             VkCommandBuffer cb = vk_begin_once(win);
             if (cb != VK_NULL_HANDLE) {
@@ -4740,7 +4876,12 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
                 vk_transition_image(cb, win->vk_color_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 win->vk_color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 vk_transition_image(cb, win->vk_sc_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-                vkEndCommandBuffer(cb);
+                if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
+                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    (void)vk_recreate_sc_semaphores(win);
+                    win->vk_sc_dirty = 1;
+                    return 0;
+                }
                 VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
                 VkSubmitInfo si = {
                     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -4753,16 +4894,19 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
                     .pSignalSemaphores = &win->vk_sem_done,
                 };
                 VkResult sub = VK_ERROR_UNKNOWN;
+                VkResult wait_res = VK_SUCCESS;
                 if (win->vk_once_fence != VK_NULL_HANDLE && vkResetFences(win->vk_dev, 1u, &win->vk_once_fence) == VK_SUCCESS) {
                     sub = vkQueueSubmit(win->vk_queue, 1u, &si, win->vk_once_fence);
                     if (sub == VK_SUCCESS) {
-                        (void)vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX);
+                        wait_res = vkWaitForFences(win->vk_dev, 1u, &win->vk_once_fence, VK_TRUE, UINT64_MAX);
                     }
                 } else {
                     sub = vkQueueSubmit(win->vk_queue, 1u, &si, VK_NULL_HANDLE);
-                    (void)vkQueueWaitIdle(win->vk_queue);
+                    wait_res = vkQueueWaitIdle(win->vk_queue);
                 }
-                if (sub != VK_SUCCESS) {
+                if (sub != VK_SUCCESS || wait_res != VK_SUCCESS) {
+                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    (void)vk_recreate_sc_semaphores(win);
                     win->vk_sc_dirty = 1;
                     return 0;
                 }
@@ -4775,20 +4919,18 @@ int32_t jonlib_linux_end_frame(uint64_t handle) {
                     .pImageIndices = &img_idx,
                 };
                 VkResult pres = vkQueuePresentKHR(win->vk_queue, &pi);
-                if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
+                if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
+                    (void)vkDeviceWaitIdle(win->vk_dev);
+                    (void)vk_recreate_sc_semaphores(win);
+                    win->vk_sc_dirty = 1;
+                    return 0;
+                }
+                if (pres == VK_SUBOPTIMAL_KHR || subopt) {
                     win->vk_sc_dirty = 1;
                 }
             } else {
-                // Consume the signaled acquire semaphore before returning.
-                VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-                VkSubmitInfo drop_si = {
-                    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                    .waitSemaphoreCount = 1u,
-                    .pWaitSemaphores = &win->vk_sem_acq,
-                    .pWaitDstStageMask = &wait_stage,
-                };
-                (void)vkQueueSubmit(win->vk_queue, 1u, &drop_si, VK_NULL_HANDLE);
-                (void)vkQueueWaitIdle(win->vk_queue);
+                (void)vkDeviceWaitIdle(win->vk_dev);
+                (void)vk_recreate_sc_semaphores(win);
                 win->vk_sc_dirty = 1;
                 return 0;
             }
