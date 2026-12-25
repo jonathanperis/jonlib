@@ -11,17 +11,17 @@ priv fn build_parity_world() -> terra_core.TerraWorld {
     w
 }
 
-priv fn draw_sky_only() needs { jonlib.Draw, jonlib.Draw3D } {
+priv fn draw_sky_only() needs { fletch.Draw, fletch.Draw3D } {
     let w = build_parity_world()
     let assets = terra_core.TerraAssets.create(w)
-    jonlib.clear_background(jonlib.Rgba.rgb(36u8, 72u8, 126u8))
-    jonlib.begin_mode_3d(w.active_camera())
-    jonlib.draw_skybox_3d(assets.sky)
-    jonlib.end_mode_3d()
+    fletch.clear_background(fletch.Rgba.rgb(36u8, 72u8, 126u8))
+    fletch.begin_mode_3d(w.active_camera())
+    fletch.draw_skybox_3d(assets.sky)
+    fletch.end_mode_3d()
     assets.destroy()
 }
 
-priv fn draw_parity_terra(overview_noshd: bool) -> u32 needs { jonlib.Draw, jonlib.Draw3D } {
+priv fn draw_parity_terra(overview_noshd: bool) -> u32 needs { fletch.Draw, fletch.Draw3D } {
     let w = build_parity_world()
     if overview_noshd {
         w.cycle_camera()
@@ -52,25 +52,25 @@ priv fn count_diff_px(a: view image.Image, b: view image.Image, tol: u8) -> u64 
 }
 
 priv fn check_sw_delta() -> (image.Image, image.Image, u32, u32) {
-    let sky = provide { jonlib.Headless.Software(256u32, 192u32) } {
+    let sky = provide { fletch.Headless.Software(256u32, 192u32) } {
         draw_sky_only()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
-    let sw_follow = provide { jonlib.Headless.Software(256u32, 192u32) } {
+    let sw_follow = provide { fletch.Headless.Software(256u32, 192u32) } {
         let vc = draw_parity_terra(false)
-        (jonlib.Headless.snapshot_image(), vc)
+        (fletch.Headless.snapshot_image(), vc)
     }
-    let sw_noshd = provide { jonlib.Headless.Software(256u32, 192u32) } {
+    let sw_noshd = provide { fletch.Headless.Software(256u32, 192u32) } {
         let w = build_parity_world()
         w.toggle_shadows()
         let assets = terra_core.TerraAssets.create(w)
         let _ = terra_core.render_terra_frame(w, mut assets, 256u32, 192u32)
         assets.destroy()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
-    let sw_top = provide { jonlib.Headless.Software(256u32, 192u32) } {
+    let sw_top = provide { fletch.Headless.Software(256u32, 192u32) } {
         let vc = draw_parity_terra(true)
-        (jonlib.Headless.snapshot_image(), vc)
+        (fletch.Headless.snapshot_image(), vc)
     }
     // Defeat skybox-only vacuous coverage (R01): prove geometry & PCF shadow pass both change the frame.
     assert count_diff_px(sky, sw_follow.0, 2u8) > 10000u64
@@ -81,15 +81,15 @@ priv fn check_sw_delta() -> (image.Image, image.Image, u32, u32) {
 @target(os: "macos")
 test "M31 Terra Bot Metal frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
-    let mtl_f = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
-        assert jonlib_mac.Offscreen.is_active()
+    let mtl_f = provide { fletch_mac.MacSys, fletch_mac.Offscreen(256u32, 192u32) } {
+        assert fletch_mac.Offscreen.is_active()
         let vc = draw_parity_terra(false)
-        (jonlib_mac.Offscreen.snapshot_image(), vc)
+        (fletch_mac.Offscreen.snapshot_image(), vc)
     }
-    let mtl_t = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(256u32, 192u32) } {
-        assert jonlib_mac.Offscreen.is_active()
+    let mtl_t = provide { fletch_mac.MacSys, fletch_mac.Offscreen(256u32, 192u32) } {
+        assert fletch_mac.Offscreen.is_active()
         let vc = draw_parity_terra(true)
-        (jonlib_mac.Offscreen.snapshot_image(), vc)
+        (fletch_mac.Offscreen.snapshot_image(), vc)
     }
     assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == mtl_f.1
     assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == mtl_t.1
@@ -102,15 +102,15 @@ test "M31 Terra Bot Metal frame matches Headless.Software" {
 @target(os: "linux")
 test "M31 Terra Bot Vulkan frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
-    let vk_f = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
-        assert jonlib_linux.OffscreenControl.vulkan_is_active()
+    let vk_f = provide { fletch_linux.LinuxSys, fletch_linux.Offscreen(256u32, 192u32) } {
+        assert fletch_linux.OffscreenControl.vulkan_is_active()
         let vc = draw_parity_terra(false)
-        (jonlib_linux.OffscreenControl.snapshot_image(), vc)
+        (fletch_linux.OffscreenControl.snapshot_image(), vc)
     }
-    let vk_t = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(256u32, 192u32) } {
-        assert jonlib_linux.OffscreenControl.vulkan_is_active()
+    let vk_t = provide { fletch_linux.LinuxSys, fletch_linux.Offscreen(256u32, 192u32) } {
+        assert fletch_linux.OffscreenControl.vulkan_is_active()
         let vc = draw_parity_terra(true)
-        (jonlib_linux.OffscreenControl.snapshot_image(), vc)
+        (fletch_linux.OffscreenControl.snapshot_image(), vc)
     }
     assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == vk_f.1
     assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == vk_t.1
@@ -123,15 +123,15 @@ test "M31 Terra Bot Vulkan frame matches Headless.Software" {
 @target(os: "windows")
 test "M31 Terra Bot D3D11 frame matches Headless.Software" {
     let (sw_f, sw_t, vc_f, vc_t) = check_sw_delta()
-    let d3d_f = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
-        assert jonlib_win.OffscreenControl.d3d_is_active()
+    let d3d_f = provide { fletch_win.WinSys, fletch_win.Offscreen(256u32, 192u32) } {
+        assert fletch_win.OffscreenControl.d3d_is_active()
         let vc = draw_parity_terra(false)
-        (jonlib_win.OffscreenControl.snapshot_image(), vc)
+        (fletch_win.OffscreenControl.snapshot_image(), vc)
     }
-    let d3d_t = provide { jonlib_win.WinSys, jonlib_win.Offscreen(256u32, 192u32) } {
-        assert jonlib_win.OffscreenControl.d3d_is_active()
+    let d3d_t = provide { fletch_win.WinSys, fletch_win.Offscreen(256u32, 192u32) } {
+        assert fletch_win.OffscreenControl.d3d_is_active()
         let vc = draw_parity_terra(true)
-        (jonlib_win.OffscreenControl.snapshot_image(), vc)
+        (fletch_win.OffscreenControl.snapshot_image(), vc)
     }
     assert vc_f >= 1u32 && vc_f <= 16u32 && vc_f == d3d_f.1
     assert vc_t >= 1u32 && vc_t <= 16u32 && vc_t == d3d_t.1

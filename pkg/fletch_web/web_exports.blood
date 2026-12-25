@@ -1,0 +1,603 @@
+namespace fletch_web
+
+/// WGSL storage-buffer compatible 20-byte 2D vertex (`rgba` packed little-endian `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// WGSL storage-buffer compatible 36-byte 3D vertex (`rgba` packed little-endian `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// WGSL/C layout-verified 16-byte draw command span for WebGPU and WebGL2 command streams.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+/// 48-byte descriptor returned alongside the generated WebGPU/WebGL2 command buffers.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebGpuFrameDesc {
+    pub v2_count: u32
+    pub i2_count: u32
+    pub c2_count: u32
+    pub v3_count: u32
+    pub i3_count: u32
+    pub c3_count: u32
+    pub tex_w: u32
+    pub tex_h: u32
+    pub clear_rgba: u32
+    pub width: u32
+    pub height: u32
+    pub pad: u32
+}
+
+/// 400-byte 3D MVP + 4-light PBR uniform block matching Metal, Vulkan, and D3D11 layouts.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct WebUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
+}
+
+priv fn pack_web_rgba(c: fletch.Rgba) -> u32 {
+    c.r.to_u32() |
+        (c.g.to_u32() << 8u32) |
+        (c.b.to_u32() << 16u32) |
+        (c.a.to_u32() << 24u32)
+}
+
+priv fn web_light_kind_code(k: fletch.LightKind) -> f32 {
+    match k {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+}
+
+priv fn web_light_pos_kind(lt: fletch.Light3D) -> [f32; 4] {
+    [lt.position.x, lt.position.y, lt.position.z, web_light_kind_code(lt.kind)]
+}
+
+priv fn web_light_dir_range(lt: fletch.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn web_light_color_int(lt: fletch.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
+}
+
+priv fn web_light_cone(lt: fletch.Light3D) -> [f32; 4] {
+    [lt.inner_cos, lt.outer_cos, 0.0f32, 0.0f32]
+}
+
+@export("fletch_web_pack_uniforms_3d_size")
+pub fn fletch_web_pack_uniforms_3d_size() -> u32 {
+    400u32
+}
+
+/// Builds an animated 3D multi-light PBR + 2D HUD command stream for WebGPU and WebGL2 hosts.
+/// Returns `1` on success, or `0` if any caller-provided output buffer is too small.
+@export("fletch_web_build_gpu_scene")
+pub fn fletch_web_build_gpu_scene(
+    w: u32,
+    h: u32,
+    tick: u32,
+    mut out_v3: [WebVertex3D],
+    mut out_i3: [u32],
+    mut out_c3: [WebDrawCmd],
+    mut out_u3: WebUniforms3D,
+    mut out_v2: [WebVertex2D],
+    mut out_i2: [u32],
+    mut out_c2: [WebDrawCmd],
+    mut out_tex: [u8],
+    mut out_desc: WebGpuFrameDesc,
+) -> u32 {
+    if w == 0u32 || h == 0u32 { return 0u32 }
+    let tex_w: u32 = 16u32
+    let tex_h: u32 = 16u32
+    let tex_bytes = tex_w.to_u64() * tex_h.to_u64() * 4u64
+    if out_tex.len() < tex_bytes { return 0u32 }
+
+    let checker = fletch.gen_image_checked(tex_w, tex_h, 4u32, 4u32, fletch.RAYWHITE, fletch.SKYBLUE)
+    for i in 0..tex_bytes {
+        out_tex[i] = checker.pixels[i]
+    }
+    let checker_id = fletch.TextureId { id: 1u32, gen: 1u32, width: tex_w, height: tex_h }
+
+    let t = tick.to_f32() * 0.03f32
+    let sc = std.f32.sin_cos(t)
+    let cam = fletch.Camera3D {
+        position: math.Vec3.new(sc.0 * 5.2f32, 2.2f32, sc.1 * 5.2f32),
+        target: math.Vec3.new(0.0f32, 0.35f32, 0.0f32),
+        up: math.Vec3.Y,
+        fovy: 48.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 80.0f32,
+    }
+    let rig = fletch.LightRig {
+        lights: [
+            fletch.Light3D.directional(math.Vec3.new(0.45f32, 0.85f32, 0.5f32), fletch.Rgba.rgb(255u8, 248u8, 232u8), 0.72f32),
+            fletch.Light3D.point(math.Vec3.new(-2.8f32, 1.8f32, 2.4f32), fletch.Rgba.rgb(255u8, 150u8, 80u8), 1.35f32, 12.0f32),
+            fletch.Light3D.spot(math.Vec3.new(3.0f32, 3.6f32, 2.2f32), math.Vec3.new(-0.6f32, -0.8f32, -0.4f32), fletch.SKYBLUE, 1.5f32, 14.0f32, 18.0f32, 38.0f32),
+            fletch.Light3D.off(),
+        ],
+        ambient_color: fletch.Rgba.rgb(150u8, 175u8, 220u8),
+        ambient_strength: 0.24f32,
+    }
+
+    let b3 = fletch.Batcher3D.with_capacity(2048u64, 4096u64, 32u64)
+    b3.begin_camera(cam)
+    b3.push_plane(math.Vec3.new(0.0f32, -0.05f32, 0.0f32), math.Vec2.new(8.0f32, 8.0f32), fletch.Rgba.rgb(34u8, 42u8, 62u8))
+    let cube = fletch.gen_mesh_cube(1.25f32, 1.25f32, 1.25f32, fletch.WHITE)
+    let cube_xf = math.Mat4.from_scale_rotation_translation(
+        math.Vec3.ONE,
+        math.Quat.from_rotation_y(t * 1.1f32),
+        math.Vec3.new(-1.15f32, 0.65f32, 0.0f32),
+    )
+    b3.push_mesh(cube, cube_xf, checker_id, fletch.WHITE)
+    let torus = fletch.gen_mesh_torus(0.68f32, 0.22f32, 16u32, 12u32, fletch.GOLD)
+    let torus_xf = math.Mat4.from_scale_rotation_translation(
+        math.Vec3.ONE,
+        math.Quat.from_euler(.Yxz, 0.55f32 + t * 0.8f32, t * 1.3f32, 0.0f32),
+        math.Vec3.new(1.1f32, 0.9f32, 0.0f32),
+    )
+    b3.push_mesh(torus, torus_xf, fletch.TextureId.NONE, fletch.WHITE)
+    b3.end_camera()
+
+    if b3.vertices.len() > out_v3.len() || b3.indices.len() > out_i3.len() || b3.commands.len() > out_c3.len() {
+        return 0u32
+    }
+    for i in 0..b3.vertices.len() {
+        let v = b3.vertices[i]
+        out_v3[i] = WebVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_web_rgba(v.color),
+        }
+    }
+    for i in 0..b3.indices.len() { out_i3[i] = b3.indices[i] }
+    for i in 0..b3.commands.len() {
+        let c = b3.commands[i]
+        out_c3[i] = WebDrawCmd { first_index: c.first_index, index_count: c.index_count, tex_slot: c.texture.id, tex_gen: c.texture.gen }
+    }
+
+    let vp = cam.view_projection(w.to_f32() / h.to_f32())
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    out_u3 = WebUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [1.0f32, 1.0f32, 1.0f32, 1.0f32],
+        mat_pbr: [0.35f32, 0.35f32, 0.65f32, 0.0f32],
+        mat_emissive: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
+        l0_pos_kind: web_light_pos_kind(l0),
+        l0_dir_range: web_light_dir_range(l0),
+        l0_color_int: web_light_color_int(l0),
+        l0_cone: web_light_cone(l0),
+        l1_pos_kind: web_light_pos_kind(l1),
+        l1_dir_range: web_light_dir_range(l1),
+        l1_color_int: web_light_color_int(l1),
+        l1_cone: web_light_cone(l1),
+        l2_pos_kind: web_light_pos_kind(l2),
+        l2_dir_range: web_light_dir_range(l2),
+        l2_color_int: web_light_color_int(l2),
+        l2_cone: web_light_cone(l2),
+        l3_pos_kind: web_light_pos_kind(l3),
+        l3_dir_range: web_light_dir_range(l3),
+        l3_color_int: web_light_color_int(l3),
+        l3_cone: web_light_cone(l3),
+    }
+
+    let b2 = fletch.Batcher.with_capacity(1024u64, 1536u64, 32u64)
+    b2.push_rect_lines(fletch.RectF { x: 2.0f32, y: 2.0f32, w: w.to_f32() - 4.0f32, h: h.to_f32() - 4.0f32 }, 2.0f32, fletch.SKYBLUE)
+    b2.push_text("FLETCH WEB GPU", 10, 10, 8, fletch.RAYWHITE)
+    b2.push_quad(
+        fletch.Vertex2D { pos: math.Vec2.new(10.0f32, h.to_f32() - 34.0f32), uv: math.Vec2.new(0.0f32, 0.0f32), color: fletch.WHITE },
+        fletch.Vertex2D { pos: math.Vec2.new(34.0f32, h.to_f32() - 34.0f32), uv: math.Vec2.new(1.0f32, 0.0f32), color: fletch.WHITE },
+        fletch.Vertex2D { pos: math.Vec2.new(34.0f32, h.to_f32() - 10.0f32), uv: math.Vec2.new(1.0f32, 1.0f32), color: fletch.WHITE },
+        fletch.Vertex2D { pos: math.Vec2.new(10.0f32, h.to_f32() - 10.0f32), uv: math.Vec2.new(0.0f32, 1.0f32), color: fletch.WHITE },
+        checker_id,
+    )
+    if b2.vertices.len() > out_v2.len() || b2.indices.len() > out_i2.len() || b2.commands.len() > out_c2.len() {
+        return 0u32
+    }
+    for i in 0..b2.vertices.len() {
+        let v = b2.vertices[i]
+        out_v2[i] = WebVertex2D {
+            px: v.pos.x, py: v.pos.y,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_web_rgba(v.color),
+        }
+    }
+    for i in 0..b2.indices.len() { out_i2[i] = b2.indices[i] }
+    for i in 0..b2.commands.len() {
+        let c = b2.commands[i]
+        out_c2[i] = WebDrawCmd { first_index: c.first_index, index_count: c.index_count, tex_slot: c.texture.id, tex_gen: c.texture.gen }
+    }
+
+    out_desc = WebGpuFrameDesc {
+        v2_count: b2.vertices.len().to_u32(),
+        i2_count: b2.indices.len().to_u32(),
+        c2_count: b2.commands.len().to_u32(),
+        v3_count: b3.vertices.len().to_u32(),
+        i3_count: b3.indices.len().to_u32(),
+        c3_count: b3.commands.len().to_u32(),
+        tex_w,
+        tex_h,
+        clear_rgba: pack_web_rgba(fletch.Rgba.rgb(16u8, 22u8, 34u8)),
+        width: w,
+        height: h,
+        pad: 0u32,
+    }
+    1u32
+}
+
+/// Builds a full M15 GPU scene with 3x3 PCF shadows, procedural skybox + IBL,
+/// 8 hardware-instanced orbiting pillars, offscreen GPU `RenderTexture2D`,
+/// GPU `PostFxPass.bloom`, blend modes, and scissor-clipped HUD overlays.
+@export("fletch_web_build_m15_scene")
+pub fn fletch_web_build_m15_scene(
+    w: u32,
+    h: u32,
+    tick: u32,
+    mut out_v3: [WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [WebDraw3DItem],
+    mut out_u3: [WebUniforms3D],
+    mut out_v2: [WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [WebDraw2DItem],
+    mut out_tex_desc: [WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: WebSceneHeader,
+    mut out_shadow_d3: [WebDraw3DExItem],
+    mut out_d3_ex: [WebDraw3DExItem],
+    mut out_inst: [WebInstance3D],
+    mut out_d2_ex: [WebDraw2DExItem],
+    mut out_rt_desc: [WebRtDesc],
+    mut out_postfx: [WebPostFxCmd],
+    mut out_env: WebEnvShadowUniforms,
+    mut out_sky: WebSkyboxUniforms,
+    mut out_ext_hdr: WebM15ExtHeader,
+) -> u32 {
+    if w == 0u32 || h == 0u32 { return 0u32 }
+    provide { fletch_web.GpuPassCanvas(w, h) } {
+        let t = tick.to_f32() * 0.025f32
+        let sc_t = std.f32.sin_cos(t * 0.6f32)
+        let ld = math.Vec3.new(0.48f32, 0.78f32, 0.40f32).normalize_or_zero()
+        let sky = fletch.Skybox3D {
+            zenith: fletch.Rgba.rgb(20u8, 44u8, 128u8),
+            horizon: fletch.Rgba.rgb(168u8, 198u8, 240u8),
+            ground: fletch.Rgba.rgb(42u8, 40u8, 52u8),
+            sun_dir: ld,
+            ibl_strength: 0.35f32,
+            sun_glow: 0.75f32,
+        }
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(sc_t.0 * 9.5f32, 4.8f32, sc_t.1 * 9.5f32),
+            target: math.Vec3.new(0.0f32, 0.9f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 46.0f32,
+            projection: .Perspective,
+            z_near: 0.1f32,
+            z_far: 90.0f32,
+        }
+        let shadow_cfg = fletch.ShadowConfig.ortho_for_light(
+            ld, math.Vec3.ZERO, 8.5f32, 0.5f32, 26.0f32, 512u32, 0.008f32, 0.68f32,
+        )
+        let floor_m = fletch.gen_mesh_plane(18.0f32, 18.0f32, fletch.Rgba.rgb(198u8, 206u8, 224u8))
+        let hero_m = fletch.gen_mesh_torus(1.05f32, 0.34f32, 20u32, 14u32, fletch.GOLD)
+        let pillar_m = fletch.gen_mesh_cube(0.55f32, 1.9f32, 0.55f32, fletch.WHITE)
+        let hero_xf = math.Mat4.from_scale_rotation_translation(
+            math.Vec3.ONE,
+            math.Quat.from_euler(.Yxz, t * 0.7f32, 0.55f32 + t * 0.4f32, 0.0f32),
+            math.Vec3.new(0.0f32, 1.55f32, 0.0f32),
+        )
+        let insts: Vec<fletch.Instance3D> = Vec.with_capacity(8u64)
+        for ii in 0..8u64 {
+            let ang = ii.to_f32() * 0.7853982f32 + t * 0.35f32
+            let sc_a = std.f32.sin_cos(ang)
+            let h_scale = 0.75f32 + 0.35f32 * std.f32.abs(std.f32.sin(ang * 2.0f32))
+            let xf = math.Mat4.from_scale_rotation_translation(
+                math.Vec3.new(1.0f32, h_scale, 1.0f32),
+                math.Quat.from_rotation_y(-ang),
+                math.Vec3.new(sc_a.0 * 4.4f32, 0.95f32 * h_scale, sc_a.1 * 4.4f32),
+            )
+            let tint = fletch.color_from_hsv(ii.to_f32() * 45.0f32, 0.65f32, 0.95f32)
+            insts.push(fletch.Instance3D.from_transform(xf, tint))
+        }
+        let chk_tex = fletch.load_texture_from_image(
+            fletch.gen_image_checked(16u32, 16u32, 4u32, 4u32, fletch.RAYWHITE, fletch.Rgba.rgb(120u8, 165u8, 225u8)),
+        )
+        let norm_img = fletch.gen_image_checked(16u32, 16u32, 16u32, 16u32, fletch.Rgba.rgb(128u8, 128u8, 255u8), fletch.Rgba.rgb(128u8, 128u8, 255u8))
+        let mr_img = fletch.gen_image_checked(16u32, 16u32, 16u32, 16u32, fletch.WHITE, fletch.WHITE)
+        let em_img = fletch.gen_image_checked(16u32, 16u32, 16u32, 16u32, fletch.BLACK, fletch.BLACK)
+        for py in 0..16u64 {
+            for px in 0..16u64 {
+                let off = (py * 16u64 + px) * 4u64
+                let nx_v = std.f32.sin(px.to_f32() * 0.7853982f32) * 0.5f32
+                let ny_v = std.f32.cos(py.to_f32() * 0.7853982f32) * 0.5f32
+                norm_img.pixels[off] = (std.f32.clamp(nx_v * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+                norm_img.pixels[off + 1u64] = (std.f32.clamp(ny_v * 0.5f32 + 0.5f32, 0.0f32, 1.0f32) * 255.0f32).to_u8()
+                norm_img.pixels[off + 2u64] = 228u8
+                norm_img.pixels[off + 3u64] = 255u8
+                let stripe = (px + py) % 8u64
+                let ao_b: u8 = if stripe == 0u64 { 155u8 } else { 255u8 }
+                let rough_b: u8 = if stripe < 4u64 { 72u8 } else { 210u8 }
+                let metal_b: u8 = if stripe < 4u64 { 245u8 } else { 110u8 }
+                mr_img.pixels[off] = ao_b
+                mr_img.pixels[off + 1u64] = rough_b
+                mr_img.pixels[off + 2u64] = metal_b
+                mr_img.pixels[off + 3u64] = 255u8
+                if stripe == 0u64 {
+                    em_img.pixels[off] = 60u8
+                    em_img.pixels[off + 1u64] = 220u8
+                    em_img.pixels[off + 2u64] = 255u8
+                }
+                em_img.pixels[off + 3u64] = 255u8
+            }
+        }
+        let hero_norm_tex = fletch.load_texture_from_image(norm_img)
+        let hero_mr_tex = fletch.load_texture_from_image(mr_img)
+        let hero_em_tex = fletch.load_texture_from_image(em_img)
+        let hero_maps = fletch.PbrMaterialMaps {
+            normal_map: hero_norm_tex,
+            metallic_roughness_map: hero_mr_tex,
+            emissive_map: hero_em_tex,
+            normal_scale: 0.9f32,
+            occlusion_strength: 0.8f32,
+            use_mr_ao: true,
+        }
+        let rig = fletch.LightRig {
+            lights: [
+                fletch.Light3D.directional(ld, fletch.Rgba.rgb(255u8, 248u8, 232u8), 0.92f32),
+                fletch.Light3D.point(math.Vec3.new(-3.2f32, 2.5f32, 2.6f32), fletch.Rgba.rgb(255u8, 145u8, 80u8), 1.3f32, 14.0f32),
+                fletch.Light3D.spot(math.Vec3.new(3.4f32, 4.2f32, 2.4f32), math.Vec3.new(-0.6f32, -0.75f32, -0.45f32), fletch.SKYBLUE, 1.4f32, 16.0f32, 18.0f32, 40.0f32),
+                fletch.Light3D.off(),
+            ],
+            ambient_color: fletch.Rgba.rgb(130u8, 155u8, 210u8),
+            ambient_strength: 0.22f32,
+        }
+
+        // 1. Shadow depth pass (hero torus + 8 instanced pillars).
+        fletch.begin_shadow_pass_3d(shadow_cfg)
+        fletch.draw_mesh_3d(hero_m, hero_xf, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_instanced_3d(pillar_m, insts, fletch.TextureId.NONE)
+        fletch.end_shadow_pass_3d()
+
+        // 2. Offscreen GPU RenderTexture2D mini-scene (bright emblem for GPU PostFX Bloom).
+        let rt = fletch.load_render_texture(128u32, 96u32)
+        fletch.begin_texture_mode(rt)
+        fletch.clear_background(fletch.Rgba.rgb(14u8, 20u8, 42u8))
+        fletch.draw_rectangle_lines(2, 2, 124, 92, fletch.SKYBLUE)
+        fletch.draw_circle(64, 40, 20.0f32, fletch.GOLD)
+        fletch.draw_circle(64, 40, 10.0f32, fletch.WHITE)
+        fletch.draw_text("RT+FX", 44, 78, 8, fletch.RAYWHITE)
+        fletch.end_texture_mode()
+
+        // 3. Main 3D PBR + 3x3 PCF shadow + IBL + hardware instancing + GPU skybox.
+        fletch.clear_background(fletch.Rgba.rgb(14u8, 18u8, 34u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_ibl_3d(sky)
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.05f32, roughness: 0.72f32, specular: 0.35f32, emissive: fletch.BLACK, emissive_strength: 0.0f32 })
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, chk_tex, fletch.WHITE)
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.85f32, roughness: 0.55f32, specular: 0.9f32, emissive: fletch.WHITE, emissive_strength: 0.45f32 })
+        fletch.set_material_maps_3d(hero_maps)
+        fletch.draw_mesh_3d(hero_m, hero_xf, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.set_material_maps_3d(fletch.PbrMaterialMaps.default())
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.25f32, roughness: 0.42f32, specular: 0.65f32, emissive: fletch.BLACK, emissive_strength: 0.0f32 })
+        fletch.draw_mesh_instanced_3d(pillar_m, insts, fletch.TextureId.NONE)
+        fletch.draw_skybox_3d(sky)
+        fletch.end_mode_3d()
+
+        // 4. GPU PostFX Bloom compositing offscreen RT, plus Additive/Multiply blend & Scissor HUD.
+        let fx_dst = fletch.RectF.new(w.to_f32() - 140.0f32, 12.0f32, 128.0f32, 96.0f32)
+        fletch.draw_postfx(fletch.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32), fletch.render_texture_color(rt), fx_dst, t)
+        fletch.begin_blend_mode(.Additive)
+        fletch.draw_rectangle(14, h.to_i32() - 40, 44, 24, fletch.Rgba.new(90u8, 170u8, 255u8, 200u8))
+        fletch.end_blend_mode()
+        fletch.begin_blend_mode(.Multiply)
+        fletch.draw_rectangle(64, h.to_i32() - 40, 44, 24, fletch.Rgba.new(255u8, 190u8, 120u8, 255u8))
+        fletch.end_blend_mode()
+        fletch.begin_scissor_mode(114, h.to_i32() - 40, 26, 24)
+        fletch.draw_rectangle(108, h.to_i32() - 46, 56, 36, fletch.GOLD)
+        fletch.end_scissor_mode()
+        fletch.draw_rectangle(10, 8, 318, 28, fletch.Rgba.new(12u8, 18u8, 36u8, 165u8))
+        fletch.draw_text("FLETCH M15 WEBGPU/GL2", 14, 12, 8, fletch.RAYWHITE)
+        fletch.draw_text("PCF SHADOWS + IBL + INSTANCING + RT/FX", 14, 24, 8, fletch.SKYBLUE)
+
+        let ok_base = fletch_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = fletch_web.FrameControl.export_m15_ext(
+            mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+            mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+        )
+        let _ = fletch.unload_render_texture(rt)
+        let _ = fletch.unload_texture(hero_em_tex)
+        let _ = fletch.unload_texture(hero_mr_tex)
+        let _ = fletch.unload_texture(hero_norm_tex)
+        let _ = fletch.unload_texture(chk_tex)
+        if ok_base == 1u32 && ok_ext == 1u32 { 1u32 } else { 0u32 }
+    }
+}
+
+pub fn root() {}
+
+/// Renders a deterministic 3D + 2D + bitmap-text frame into caller-owned RGBA8 memory.
+/// Safe for single-threaded freestanding Wasm32 (zero `Shared<Mutex>` or OS calls).
+@export("fletch_web_render_demo_rgba")
+pub fn fletch_web_render_demo_rgba(w: u32, h: u32, tick: u32, mut out_rgba: [u8]) -> u64 {
+    if w == 0u32 || h == 0u32 { return 0u64 }
+    let fb = fletch.Framebuffer.new(w, h)
+    fb.clear(fletch.SLATE)
+    let textures = fletch.TextureSlotMap.new()
+
+    // 3D lit cube rotating by `tick`.
+    let angle = tick.to_f32() * 0.05f32
+    let sc = std.f32.sin_cos(angle)
+    let cam = fletch.Camera3D {
+        position: math.Vec3.new(sc.0 * 4.5f32, 2.0f32, sc.1 * 4.5f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 50.0f32,
+        projection: .Perspective,
+        z_near: 0.1f32,
+        z_far: 50.0f32,
+    }
+    let b3 = fletch.Batcher3D.with_capacity(256u64, 512u64, 16u64)
+    b3.begin_camera(cam)
+    b3.push_plane(math.Vec3.new(0.0f32, -0.8f32, 0.0f32), math.Vec2.new(6.0f32, 6.0f32), fletch.DARKBLUE)
+    b3.push_cube(math.Vec3.ZERO, math.Vec3.new(1.2f32, 1.2f32, 1.2f32), fletch.GOLD)
+    b3.end_camera()
+    b3.begin_camera(cam)
+    fb.rasterize_batch_3d(b3, textures)
+
+    // 2D border + bitmap label overlaid on top.
+    let b2 = fletch.Batcher.with_capacity(512u64, 768u64, 16u64)
+    b2.push_rect_lines(fletch.RectF { x: 1.0f32, y: 1.0f32, w: w.to_f32() - 2.0f32, h: h.to_f32() - 2.0f32 }, 1.0f32, fletch.SKYBLUE)
+    b2.push_text("WEB", 4, 4, 8, fletch.RAYWHITE)
+    fb.rasterize_batch(b2, textures)
+
+    let count = std.num.min(out_rgba.len(), fb.pixels.len())
+    for i in 0..count {
+        out_rgba[i] = fb.pixels[i]
+    }
+    fb.checksum()
+}
+
+/// Mixes a stereo `f32` sine tone directly into caller-owned Wasm/JS PCM memory (zero `Mixer` overhead).
+@export("fletch_web_mix_sine_stereo")
+pub fn fletch_web_mix_sine_stereo(sample_rate: u32, freq_hz: f32, mut out_pcm: [f32]) -> u64 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let frames = out_pcm.len() / 2u64
+    if frames == 0u64 { return 0u64 }
+    let f = if std.f32.is_finite(freq_hz) && freq_hz > 0.0f32 { freq_hz } else { 440.0f32 }
+    // Equal-power center pan of 0.5 gain matches previous `Mixer` output (~0.354 peak).
+    let amp = 0.3535534f32
+    let step = 6.2831853f32 * f / sr.to_f32()
+    for i in 0..frames {
+        let s = std.f32.sin(i.to_f32() * step) * amp
+        let o = i * 2u64
+        out_pcm[o] = s
+        out_pcm[o + 1u64] = s
+    }
+    frames
+}
+
+/// Phase-continuous variant of `fletch_web_mix_sine_stereo` returning wrapped end phase in `[0, TAU)`.
+@export("fletch_web_mix_sine_stereo_phase")
+pub fn fletch_web_mix_sine_stereo_phase(sample_rate: u32, freq_hz: f32, start_phase: f32, mut out_pcm: [f32]) -> f32 {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { std.num.clamp(sample_rate, 8000u32, 192000u32) }
+    let frames = out_pcm.len() / 2u64
+    let tau = 6.2831853f32
+    let phase: f32 = if std.f32.is_finite(start_phase) {
+        let wrapped = start_phase - std.f32.floor(start_phase / tau) * tau
+        if wrapped >= tau || wrapped < 0.0f32 { 0.0f32 } else { wrapped }
+    } else {
+        0.0f32
+    }
+    if frames == 0u64 { return phase }
+    let f = if std.f32.is_finite(freq_hz) && freq_hz > 0.0f32 { freq_hz } else { 440.0f32 }
+    let amp = 0.3535534f32
+    let step = tau * f / sr.to_f32()
+    for i in 0..frames {
+        let s = std.f32.sin(phase) * amp
+        let o = i * 2u64
+        out_pcm[o] = s
+        out_pcm[o + 1u64] = s
+        phase = phase + step
+        if phase >= tau {
+            phase = phase - std.f32.floor(phase / tau) * tau
+        }
+    }
+    if !std.f32.is_finite(phase) || phase >= tau || phase < 0.0f32 { 0.0f32 } else { phase }
+}
+
+/// Measures embedded 8x8 ASCII bitmap text width from raw UTF-8 bytes.
+@export("fletch_web_measure_ascii")
+pub fn fletch_web_measure_ascii(utf8: [u8], font_size: i32) -> i32 {
+    if utf8.len() == 0u64 { return 0 }
+    let scale = fletch.font_scale_for_size(font_size)
+    let cur: i32 = 0
+    let max_cols: i32 = 0
+    for i in 0..utf8.len() {
+        let b = utf8[i]
+        if b == '\n' {
+            if cur > max_cols { max_cols = cur }
+            cur = 0
+        } else if b != '\r' {
+            cur += 1
+        }
+    }
+    if cur > max_cols { max_cols = cur }
+    max_cols * fletch.FONT_GLYPH_W * scale
+}

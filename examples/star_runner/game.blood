@@ -114,7 +114,7 @@ pub fn StarRunner.step_pure(mut g: StarRunner, move_dir: f32, dt: f32) -> StepEv
         if g.crystals[i].active {
             g.crystals[i].z = g.crystals[i].z + dz
             let cpos = math.Vec3.new(g.crystals[i].x, 0.55f32, g.crystals[i].z)
-            if jonlib.check_collision_box_sphere(ship_box, cpos, g.crystals[i].radius + 0.25f32) {
+            if fletch.check_collision_box_sphere(ship_box, cpos, g.crystals[i].radius + 0.25f32) {
                 g.score = g.score + 100u32
                 ev.collected = ev.collected + 1u32
                 g.crystals[i].z = -48.0f32
@@ -136,7 +136,7 @@ pub fn StarRunner.step_pure(mut g: StarRunner, move_dir: f32, dt: f32) -> StepEv
                 math.Vec3.new(ox - h, 0.0f32, oz - h),
                 math.Vec3.new(ox + h, h * 2.0f32, oz + h),
             )
-            if jonlib.check_collision_boxes(ship_box, obox) {
+            if fletch.check_collision_boxes(ship_box, obox) {
                 g.hp = g.hp - 1
                 ev.hit = true
                 g.obstacles[i].z = -56.0f32
@@ -161,30 +161,30 @@ pub fn StarRunner.step_pure(mut g: StarRunner, move_dir: f32, dt: f32) -> StepEv
 pub fn StarRunner.update(
     mut g: StarRunner,
     dt: f32,
-    collect_sfx: jonlib.SoundId,
-    hit_sfx: jonlib.SoundId,
-) needs { jonlib.Input, jonlib.Audio } {
+    collect_sfx: fletch.SoundId,
+    hit_sfx: fletch.SoundId,
+) needs { fletch.Input, fletch.Audio } {
     if g.game_over {
-        if jonlib.is_key_pressed(.R) || jonlib.is_key_pressed(.Space) {
+        if fletch.is_key_pressed(.R) || fletch.is_key_pressed(.Space) {
             g.reset(g.rng_state)
         }
         return
     }
     let dir: f32 = 0.0f32
-    if jonlib.is_key_down(.Left) || jonlib.is_key_down(.A) { dir = dir - 1.0f32 }
-    if jonlib.is_key_down(.Right) || jonlib.is_key_down(.D) { dir = dir + 1.0f32 }
+    if fletch.is_key_down(.Left) || fletch.is_key_down(.A) { dir = dir - 1.0f32 }
+    if fletch.is_key_down(.Right) || fletch.is_key_down(.D) { dir = dir + 1.0f32 }
     let ev = g.step_pure(dir, dt)
     if ev.collected > 0u32 && !collect_sfx.is_none() {
-        let _ = jonlib.play_sound(collect_sfx)
+        let _ = fletch.play_sound(collect_sfx)
     }
     if ev.hit && !hit_sfx.is_none() {
-        let _ = jonlib.play_sound(hit_sfx)
+        let _ = fletch.play_sound(hit_sfx)
     }
 }
 
-pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.new(12u8, 16u8, 28u8, 255u8))
-    let cam = jonlib.Camera3D {
+pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.new(12u8, 16u8, 28u8, 255u8))
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(g.ship_x * 0.35f32, 4.2f32, 7.5f32),
         target: math.Vec3.new(g.ship_x * 0.2f32, 0.5f32, -8.0f32),
         up: math.Vec3.Y,
@@ -194,52 +194,52 @@ pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { jonlib.
         z_far: 120.0f32,
     }
 
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_3d(jonlib.DirLight {
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_3d(fletch.DirLight {
         dir: math.Vec3.new(0.35f32, 0.85f32, 0.45f32).normalize_or_zero(),
-        color: jonlib.WHITE,
+        color: fletch.WHITE,
         ambient: 0.28f32,
         intensity: 0.82f32,
     })
 
     // Track floor (slightly below y=0 to prevent Z-fighting with the guide grid).
-    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, -24.0f32), math.Vec2.new(TRACK_HALF_W * 2.0f32, 64.0f32), jonlib.DARKBLUE)
-    jonlib.draw_grid(12u32, 2.0f32, jonlib.Rgba.new(60u8, 90u8, 150u8, 255u8))
+    fletch.draw_plane(math.Vec3.new(0.0f32, -0.02f32, -24.0f32), math.Vec2.new(TRACK_HALF_W * 2.0f32, 64.0f32), fletch.DARKBLUE)
+    fletch.draw_grid(12u32, 2.0f32, fletch.Rgba.new(60u8, 90u8, 150u8, 255u8))
 
     // Player ship composed from crisp geometric cubes.
-    jonlib.draw_cube(math.Vec3.new(g.ship_x, 0.45f32, 0.0f32), 0.7f32, 0.35f32, 1.5f32, jonlib.SKYBLUE)
-    jonlib.draw_cube(math.Vec3.new(g.ship_x - 0.65f32, 0.32f32, 0.35f32), 0.7f32, 0.14f32, 0.7f32, jonlib.RAYWHITE)
-    jonlib.draw_cube(math.Vec3.new(g.ship_x + 0.65f32, 0.32f32, 0.35f32), 0.7f32, 0.14f32, 0.7f32, jonlib.RAYWHITE)
+    fletch.draw_cube(math.Vec3.new(g.ship_x, 0.45f32, 0.0f32), 0.7f32, 0.35f32, 1.5f32, fletch.SKYBLUE)
+    fletch.draw_cube(math.Vec3.new(g.ship_x - 0.65f32, 0.32f32, 0.35f32), 0.7f32, 0.14f32, 0.7f32, fletch.RAYWHITE)
+    fletch.draw_cube(math.Vec3.new(g.ship_x + 0.65f32, 0.32f32, 0.35f32), 0.7f32, 0.14f32, 0.7f32, fletch.RAYWHITE)
 
     // Obstacles & collectible crystals.
     for i in 0..MAX_OBSTACLES {
         let o = g.obstacles[i]
         if o.active && o.z > -52.0f32 {
             let s = o.half * 2.0f32
-            jonlib.draw_cube(math.Vec3.new(o.x, o.half, o.z), s, s, s, jonlib.RED)
+            fletch.draw_cube(math.Vec3.new(o.x, o.half, o.z), s, s, s, fletch.RED)
         }
     }
     for i in 0..MAX_CRYSTALS {
         let c = g.crystals[i]
         if c.active && c.z > -52.0f32 {
             let bob = std.f32.sin(g.time * 4.0f32 + i.to_f32()) * 0.15f32
-            jonlib.draw_sphere(math.Vec3.new(c.x, 0.6f32 + bob, c.z), c.radius, 6u32, 8u32, jonlib.GOLD)
+            fletch.draw_sphere(math.Vec3.new(c.x, 0.6f32 + bob, c.z), c.radius, 6u32, 8u32, fletch.GOLD)
         }
     }
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
 
     // 2D HUD overlay (2x scale at desktop resolutions for crisp legibility).
     let w = width.to_i32()
     let h = height.to_i32()
     let s: i32 = if width >= 400u32 { 2 } else { 1 }
     let pad = 8 * s
-    jonlib.draw_rectangle(pad, pad, 128 * s, 24 * s, jonlib.Rgba.new(10u8, 14u8, 22u8, 180u8))
-    jonlib.draw_rectangle_lines(pad, pad, 128 * s, 24 * s, jonlib.SKYBLUE)
-    jonlib.draw_text("SCORE ${g.score}", pad + 8 * s, pad + 8 * s, 8 * s, jonlib.RAYWHITE)
+    fletch.draw_rectangle(pad, pad, 128 * s, 24 * s, fletch.Rgba.new(10u8, 14u8, 22u8, 180u8))
+    fletch.draw_rectangle_lines(pad, pad, 128 * s, 24 * s, fletch.SKYBLUE)
+    fletch.draw_text("SCORE ${g.score}", pad + 8 * s, pad + 8 * s, 8 * s, fletch.RAYWHITE)
 
     for p in 0..3 {
-        let col = if p.to_i32() < g.hp { jonlib.LIME } else { jonlib.DARKGRAY }
-        jonlib.draw_rectangle(w - 64 * s + p.to_i32() * 18 * s, 12 * s, 14 * s, 14 * s, col)
+        let col = if p.to_i32() < g.hp { fletch.LIME } else { fletch.DARKGRAY }
+        fletch.draw_rectangle(w - 64 * s + p.to_i32() * 18 * s, 12 * s, 14 * s, 14 * s, col)
     }
 
     if g.game_over {
@@ -247,9 +247,9 @@ pub fn StarRunner.render(g: StarRunner, width: u32, height: u32) needs { jonlib.
         let bh = 48 * s
         let bx = (w - bw) / 2
         let by = (h - bh) / 2
-        jonlib.draw_rectangle(bx, by, bw, bh, jonlib.Rgba.new(20u8, 10u8, 14u8, 220u8))
-        jonlib.draw_rectangle_lines(bx, by, bw, bh, jonlib.RED)
-        jonlib.draw_text("GAME OVER", bx + 44 * s, by + 12 * s, 8 * s, jonlib.RED)
-        jonlib.draw_text("PRESS R", bx + 52 * s, by + 28 * s, 8 * s, jonlib.RAYWHITE)
+        fletch.draw_rectangle(bx, by, bw, bh, fletch.Rgba.new(20u8, 10u8, 14u8, 220u8))
+        fletch.draw_rectangle_lines(bx, by, bw, bh, fletch.RED)
+        fletch.draw_text("GAME OVER", bx + 44 * s, by + 12 * s, 8 * s, fletch.RED)
+        fletch.draw_text("PRESS R", bx + 52 * s, by + 28 * s, 8 * s, fletch.RAYWHITE)
     }
 }

@@ -1,0 +1,1589 @@
+namespace fletch
+
+/// Pure-Blood RGBA8 framebuffer + ZO depth buffer backing deterministic headless rendering.
+pub struct Framebuffer {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+    pub depth: Vec<f32>
+    pub blend: BlendMode = .Alpha
+    pub scissor: Option<Rect> = .None
+}
+
+pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer {
+    let pixel_count = width.to_u64() * height.to_u64()
+    let pixels: Vec<u8> = Vec.filled(pixel_count * 4u64, 0u8)
+    let depth: Vec<f32> = Vec.filled(pixel_count, 1.0f32)
+    Framebuffer { width, height, pixels, depth, blend: .Alpha, scissor: .None }
+}
+
+pub fn Framebuffer.clear_depth(mut fb: Framebuffer) {
+    for d in mut fb.depth {
+        d = 1.0f32
+    }
+}
+
+pub fn Framebuffer.to_image(fb: Framebuffer) -> image.Image {
+    image.Image { w: fb.width, h: fb.height, pixels: fb.pixels.clone() }
+}
+
+pub fn Framebuffer.clear(mut fb: Framebuffer, c: Rgba) {
+    let count = fb.width.to_u64() * fb.height.to_u64()
+    for i in 0..count {
+        let base = i * 4u64
+        fb.pixels[base] = c.r
+        fb.pixels[base + 1u64] = c.g
+        fb.pixels[base + 2u64] = c.b
+        fb.pixels[base + 3u64] = c.a
+    }
+    fb.clear_depth()
+}
+
+priv fn blend_chan(src: u8, dst: u8, alpha: u64) -> u8 {
+    let inv = 255u64 - alpha
+    ((src.to_u64() * alpha + dst.to_u64() * inv + 127u64) / 255u64).to_u8()
+}
+
+priv fn add_chan(dst: u8, src: u8, alpha: u64) -> u8 {
+    let inc = (src.to_u64() * alpha + 127u64) / 255u64
+    std.num.min(dst.to_u64() + inc, 255u64).to_u8()
+}
+
+priv fn mul_blend_chan(dst: u8, src: u8, alpha: u64) -> u8 {
+    let inv = 255u64 - alpha
+    let v = (dst.to_u64() * src.to_u64() + dst.to_u64() * inv + 127u64) / 255u64
+    std.num.min(v, 255u64).to_u8()
+}
+
+priv fn premul_chan(dst: u8, src: u8, alpha: u64) -> u8 {
+    let inv = 255u64 - alpha
+    let v = src.to_u64() + (dst.to_u64() * inv + 127u64) / 255u64
+    std.num.min(v, 255u64).to_u8()
+}
+
+pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: i32, y: i32, c: Rgba) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= fb.width.to_u64() || uy >= fb.height.to_u64() { return }
+    if fb.scissor is .Some(sc) {
+        if !sc.contains(x, y) { return }
+    }
+    let base = (uy * fb.width.to_u64() + ux) * 4u64
+    match fb.blend {
+        .Alpha => {
+            if c.a == 0u8 { return }
+            if c.a == 255u8 {
+                fb.pixels[base] = c.r
+                fb.pixels[base + 1u64] = c.g
+                fb.pixels[base + 2u64] = c.b
+                fb.pixels[base + 3u64] = 255u8
+            } else {
+                let a = c.a.to_u64()
+                fb.pixels[base] = blend_chan(c.r, fb.pixels[base], a)
+                fb.pixels[base + 1u64] = blend_chan(c.g, fb.pixels[base + 1u64], a)
+                fb.pixels[base + 2u64] = blend_chan(c.b, fb.pixels[base + 2u64], a)
+                let out_a = a + (fb.pixels[base + 3u64].to_u64() * (255u64 - a) + 127u64) / 255u64
+                fb.pixels[base + 3u64] = std.num.min(out_a, 255u64).to_u8()
+            }
+        }
+        .Additive => {
+            if c.a == 0u8 { return }
+            let a = c.a.to_u64()
+            fb.pixels[base] = add_chan(fb.pixels[base], c.r, a)
+            fb.pixels[base + 1u64] = add_chan(fb.pixels[base + 1u64], c.g, a)
+            fb.pixels[base + 2u64] = add_chan(fb.pixels[base + 2u64], c.b, a)
+        }
+        .Multiply => {
+            let a = c.a.to_u64()
+            fb.pixels[base] = mul_blend_chan(fb.pixels[base], c.r, a)
+            fb.pixels[base + 1u64] = mul_blend_chan(fb.pixels[base + 1u64], c.g, a)
+            fb.pixels[base + 2u64] = mul_blend_chan(fb.pixels[base + 2u64], c.b, a)
+        }
+        .Premultiplied => {
+            let a = c.a.to_u64()
+            fb.pixels[base] = premul_chan(fb.pixels[base], c.r, a)
+            fb.pixels[base + 1u64] = premul_chan(fb.pixels[base + 1u64], c.g, a)
+            fb.pixels[base + 2u64] = premul_chan(fb.pixels[base + 2u64], c.b, a)
+            let out_a = a + (fb.pixels[base + 3u64].to_u64() * (255u64 - a) + 127u64) / 255u64
+            fb.pixels[base + 3u64] = std.num.min(out_a, 255u64).to_u8()
+        }
+    }
+}
+
+pub fn Framebuffer.get_pixel(fb: Framebuffer, x: u32, y: u32) -> Rgba {
+    let base = (y.to_u64() * fb.width.to_u64() + x.to_u64()) * 4u64
+    Rgba {
+        r: fb.pixels[base],
+        g: fb.pixels[base + 1u64],
+        b: fb.pixels[base + 2u64],
+        a: fb.pixels[base + 3u64],
+    }
+}
+
+pub fn Framebuffer.fill_rect(mut fb: Framebuffer, r: Rect, c: Rgba) {
+    if r.w <= 0 || r.h <= 0 { return }
+    let x0 = std.num.max(r.x, 0)
+    let y0 = std.num.max(r.y, 0)
+    let x1 = std.num.min(r.x + r.w, fb.width.to_i32())
+    let y1 = std.num.min(r.y + r.h, fb.height.to_i32())
+    if x0 >= x1 || y0 >= y1 { return }
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            fb.set_pixel(x, y, c)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn Framebuffer.draw_rect_lines(mut fb: Framebuffer, r: Rect, c: Rgba) {
+    if r.w <= 0 || r.h <= 0 { return }
+    let x0 = r.x
+    let y0 = r.y
+    let x1 = r.x + r.w - 1
+    let y1 = r.y + r.h - 1
+    let x = x0
+    while x <= x1 {
+        fb.set_pixel(x, y0, c)
+        fb.set_pixel(x, y1, c)
+        x += 1
+    }
+    let y = y0 + 1
+    while y < y1 {
+        fb.set_pixel(x0, y, c)
+        fb.set_pixel(x1, y, c)
+        y += 1
+    }
+}
+
+pub fn Framebuffer.draw_circle_filled(mut fb: Framebuffer, cx: i32, cy: i32, radius: i32, c: Rgba) {
+    if radius < 0 { return }
+    let r2 = radius.to_i64() * radius.to_i64()
+    let y = -radius
+    while y <= radius {
+        let dy = y.to_i64()
+        let x = -radius
+        while x <= radius {
+            let dx = x.to_i64()
+            if dx * dx + dy * dy <= r2 {
+                fb.set_pixel(cx + x, cy + y, c)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Integer Bresenham line using `i64` arithmetic so extreme `i32` endpoints never overflow.
+pub fn Framebuffer.draw_line(mut fb: Framebuffer, x0: i32, y0: i32, x1: i32, y1: i32, c: Rgba) {
+    let lx0 = x0.to_i64()
+    let ly0 = y0.to_i64()
+    let lx1 = x1.to_i64()
+    let ly1 = y1.to_i64()
+    let dx = (lx1 - lx0).abs()
+    let dy = -(ly1 - ly0).abs()
+    let sx: i64 = if lx0 < lx1 { 1i64 } else { -1i64 }
+    let sy: i64 = if ly0 < ly1 { 1i64 } else { -1i64 }
+    let err = dx + dy
+    let w = fb.width.to_i64()
+    let h = fb.height.to_i64()
+    loop {
+        if lx0 >= 0i64 && ly0 >= 0i64 && lx0 < w && ly0 < h {
+            fb.set_pixel(lx0.to_i32(), ly0.to_i32(), c)
+        }
+        if lx0 == lx1 && ly0 == ly1 { break }
+        let e2 = err * 2i64
+        if e2 >= dy {
+            if lx0 == lx1 { break }
+            err += dy
+            lx0 += sx
+        }
+        if e2 <= dx {
+            if ly0 == ly1 { break }
+            err += dx
+            ly0 += sy
+        }
+    }
+}
+
+/// Clips and blits an `image.Image` region into `fb` with optional tint multiplication.
+pub fn Framebuffer.blit_image(
+    mut fb: Framebuffer,
+    src_img: image.Image,
+    src: Rect,
+    dst_x: i32,
+    dst_y: i32,
+    tint: Rgba,
+) {
+    if src.w <= 0 || src.h <= 0 || src_img.w == 0u32 || src_img.h == 0u32 { return }
+    let sw = src_img.w.to_i32()
+    let sh = src_img.h.to_i32()
+    let sx0 = std.num.max(src.x, 0)
+    let sy0 = std.num.max(src.y, 0)
+    let sx1 = std.num.min(src.x + src.w, sw)
+    let sy1 = std.num.min(src.y + src.h, sh)
+    if sx0 >= sx1 || sy0 >= sy1 { return }
+
+    let off_x = sx0 - src.x
+    let off_y = sy0 - src.y
+    let y = sy0
+    while y < sy1 {
+        let dy = dst_y + off_y + (y - sy0)
+        if dy >= 0 && dy < fb.height.to_i32() {
+            let x = sx0
+            while x < sx1 {
+                let dx = dst_x + off_x + (x - sx0)
+                if dx >= 0 && dx < fb.width.to_i32() {
+                    let px = image_get_pixel(src_img, x.to_u32(), y.to_u32()).tint(tint)
+                    fb.set_pixel(dx, dy, px)
+                }
+                x += 1
+            }
+        }
+        y += 1
+    }
+}
+
+priv fn edge_fn(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn is_top_left_edge(a: math.Vec2, b: math.Vec2) -> bool {
+    (b.y < a.y) || (b.y == a.y && b.x > a.x)
+}
+
+priv fn edge_inside(w: f32, top_left: bool) -> bool {
+    w > 0.0f32 || (w == 0.0f32 && top_left)
+}
+
+priv fn interp_u8(c0: u8, c1: u8, c2: u8, b0: f32, b1: f32, b2: f32) -> u8 {
+    let v = c0.to_f32() * b0 + c1.to_f32() * b1 + c2.to_f32() * b2 + 0.5f32
+    std.f32.clamp(v, 0.0f32, 255.0f32).to_u8()
+}
+
+/// Half-space triangle rasterizer with top-left fill rule, barycentric interpolation, and optional textures.
+pub fn Framebuffer.rasterize_triangle(
+    mut fb: Framebuffer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    textures: TextureSlotMap,
+    tex_id: TextureId,
+) {
+    if !v0.pos.is_finite() || !v1.pos.is_finite() || !v2.pos.is_finite() { return }
+    let a = v0
+    let b = v1
+    let c = v2
+    let area = edge_fn(a.pos, b.pos, c.pos)
+    if std.f32.abs(area) < 0.000001f32 { return }
+    if area < 0.0f32 {
+        let tmp = b
+        b = c
+        c = tmp
+        area = -area
+    }
+
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let min_xf = std.f32.floor(std.f32.min(a.pos.x, std.f32.min(b.pos.x, c.pos.x)))
+    let max_xf = std.f32.ceil(std.f32.max(a.pos.x, std.f32.max(b.pos.x, c.pos.x)))
+    let min_yf = std.f32.floor(std.f32.min(a.pos.y, std.f32.min(b.pos.y, c.pos.y)))
+    let max_yf = std.f32.ceil(std.f32.max(a.pos.y, std.f32.max(b.pos.y, c.pos.y)))
+    if max_xf <= 0.0f32 || max_yf <= 0.0f32 || min_xf >= fw || min_yf >= fh { return }
+
+    let x0 = std.f32.clamp(min_xf, 0.0f32, fw).to_i32()
+    let x1 = std.f32.clamp(max_xf, 0.0f32, fw).to_i32()
+    let y0 = std.f32.clamp(min_yf, 0.0f32, fh).to_i32()
+    let y1 = std.f32.clamp(max_yf, 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let tl0 = is_top_left_edge(b.pos, c.pos)
+    let tl1 = is_top_left_edge(c.pos, a.pos)
+    let tl2 = is_top_left_edge(a.pos, b.pos)
+    let flat_color = a.color == b.color && b.color == c.color
+    let textured = !tex_id.is_none()
+
+    let y = y0
+    while y < y1 {
+        let py = y.to_f32() + 0.5f32
+        let x = x0
+        while x < x1 {
+            let p = math.Vec2.new(x.to_f32() + 0.5f32, py)
+            let w0 = edge_fn(b.pos, c.pos, p)
+            let w1 = edge_fn(c.pos, a.pos, p)
+            let w2 = edge_fn(a.pos, b.pos, p)
+            if edge_inside(w0, tl0) && edge_inside(w1, tl1) && edge_inside(w2, tl2) {
+                let b0 = w0 / area
+                let b1 = w1 / area
+                let b2 = w2 / area
+                let vert_col = if flat_color {
+                    a.color
+                } else {
+                    Rgba {
+                        r: interp_u8(a.color.r, b.color.r, c.color.r, b0, b1, b2),
+                        g: interp_u8(a.color.g, b.color.g, c.color.g, b0, b1, b2),
+                        b: interp_u8(a.color.b, b.color.b, c.color.b, b0, b1, b2),
+                        a: interp_u8(a.color.a, b.color.a, c.color.a, b0, b1, b2),
+                    }
+                }
+                let final_col = if textured {
+                    let u = a.uv.x + (b.uv.x - a.uv.x) * b1 + (c.uv.x - a.uv.x) * b2
+                    let v = a.uv.y + (b.uv.y - a.uv.y) * b1 + (c.uv.y - a.uv.y) * b2
+                    textures.sample(tex_id, u, v).tint(vert_col)
+                } else {
+                    vert_col
+                }
+                fb.set_pixel(x, y, final_col)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Zero-allocation software rasterization of every `DrawCmd` inside a `Batcher`.
+pub fn Framebuffer.rasterize_batch(mut fb: Framebuffer, batch: Batcher, textures: TextureSlotMap) {
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let start = cmd.first_index.to_u64()
+        let end = start + cmd.index_count.to_u64()
+        let idx = start
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                fb.rasterize_triangle(
+                    batch.vertices[i0],
+                    batch.vertices[i1],
+                    batch.vertices[i2],
+                    textures,
+                    cmd.texture,
+                )
+            }
+            idx += 3u64
+        }
+    }
+}
+
+/// FNV-1a 64-bit checksum of RGBA8 pixel bytes for compact golden-frame assertions.
+@overflow(wrap)
+pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..fb.pixels.len() {
+        h = (h ^ fb.pixels[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+priv struct RenderTextureSlot {
+    gen: u32
+    alive: bool
+    texture: TextureId
+    msaa_samples: u32 = 1u32
+    fb: Option<Framebuffer>
+    msaa_fb: Option<Framebuffer>
+}
+
+priv fn next_rt_gen(gen: u32) -> u32 {
+    if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
+}
+
+/// Generational slotmap managing offscreen software render textures.
+pub struct RenderTextureSlotMap {
+    slots: Vec<RenderTextureSlot>
+    free_list: Vec<u32>
+    live_count: u64
+}
+
+pub fn RenderTextureSlotMap.new() -> RenderTextureSlotMap {
+    let slots: Vec<RenderTextureSlot> = []
+    let free_list: Vec<u32> = []
+    RenderTextureSlotMap { slots, free_list, live_count: 0u64 }
+}
+
+pub fn RenderTextureSlotMap.insert(mut m: RenderTextureSlotMap, width: u32, height: u32, tex: TextureId) -> RenderTextureId {
+    m.insert_msaa(width, height, tex, 1u32)
+}
+
+pub fn RenderTextureSlotMap.insert_msaa(
+    mut m: RenderTextureSlotMap,
+    width: u32,
+    height: u32,
+    tex: TextureId,
+    samples: u32,
+) -> RenderTextureId {
+    let clamped_samples = if samples >= 2u32 { 4u32 } else { 1u32 }
+    let fb = Framebuffer.new(width, height)
+    let msaa_fb: Option<Framebuffer> = if clamped_samples >= 2u32 {
+        .Some(Framebuffer.new(width * 2u32, height * 2u32))
+    } else {
+        .None
+    }
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].texture = tex
+        m.slots[slot_i].msaa_samples = clamped_samples
+        m.slots[slot_i].fb = .Some(move fb)
+        m.slots[slot_i].msaa_fb = move msaa_fb
+        m.live_count = m.live_count + 1u64
+        return RenderTextureId { id: idx, gen, width, height, texture: tex }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    m.slots.push(RenderTextureSlot {
+        gen, alive: true, texture: tex, msaa_samples: clamped_samples, fb: .Some(move fb), msaa_fb: move msaa_fb,
+    })
+    m.live_count = m.live_count + 1u64
+    RenderTextureId { id: idx, gen, width, height, texture: tex }
+}
+
+/// Registers a render-target slot without allocating CPU `Framebuffer` color/depth storage.
+pub fn RenderTextureSlotMap.insert_gpu_only(
+    mut m: RenderTextureSlotMap,
+    width: u32,
+    height: u32,
+    tex: TextureId,
+    samples: u32,
+) -> RenderTextureId {
+    let clamped_samples = if samples >= 2u32 { 4u32 } else { 1u32 }
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].texture = tex
+        m.slots[slot_i].msaa_samples = clamped_samples
+        m.slots[slot_i].fb = .None
+        m.slots[slot_i].msaa_fb = .None
+        m.live_count = m.live_count + 1u64
+        return RenderTextureId { id: idx, gen, width, height, texture: tex }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    m.slots.push(RenderTextureSlot {
+        gen, alive: true, texture: tex, msaa_samples: clamped_samples, fb: .None, msaa_fb: .None,
+    })
+    m.live_count = m.live_count + 1u64
+    RenderTextureId { id: idx, gen, width, height, texture: tex }
+}
+
+pub fn RenderTextureSlotMap.is_valid(m: RenderTextureSlotMap, rt: RenderTextureId) -> bool {
+    if rt.gen == 0u32 { return false }
+    let idx = rt.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    m.slots[idx].alive && m.slots[idx].gen == rt.gen
+}
+
+pub fn RenderTextureSlotMap.remove(mut m: RenderTextureSlotMap, rt: RenderTextureId) -> Option<TextureId> {
+    if !m.is_valid(rt) { return .None }
+    let idx = rt.id.to_u64()
+    let tex = m.slots[idx].texture
+    m.slots[idx].alive = false
+    m.slots[idx].texture = TextureId.NONE
+    m.slots[idx].msaa_samples = 1u32
+    m.slots[idx].fb = .None
+    m.slots[idx].msaa_fb = .None
+    m.slots[idx].gen = next_rt_gen(m.slots[idx].gen)
+    m.free_list.push(rt.id)
+    m.live_count = m.live_count - 1u64
+    .Some(tex)
+}
+
+priv struct TexShaderCacheEntry {
+    id: u32
+    gen: u32
+    prog: TexShaderProg
+}
+
+priv fn find_or_parse_tex_prog(mut cache: Vec<TexShaderCacheEntry>, shaders: ShaderSlotMap, id: ShaderId) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < cache.len() {
+        if cache[i].id == id.id && cache[i].gen == id.gen {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    let src = shaders.wgsl_source(id)
+    if src == "" { return .None }
+    let parsed: Option<TexShaderProg> = try {
+        .Some(parse_textured_wgsl(src)?)
+    } catch {
+        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => .None,
+    }
+    match parsed {
+        .Some(prog) => {
+            if cache.len() >= 64u64 {
+                cache.clear()
+            }
+            let idx = cache.len()
+            cache.push(TexShaderCacheEntry { id: id.id, gen: id.gen, prog: move prog })
+            .Some(idx)
+        }
+        .None => .None,
+    }
+}
+
+priv fn scale_opt_rect_2x(r: Option<RectF>) -> Option<RectF> {
+    match r {
+        .Some(rc) => .Some(scale_rect_2x(rc)),
+        .None => .None,
+    }
+}
+
+priv fn scale_rect_2x(r: RectF) -> RectF {
+    RectF { x: r.x * 2.0f32, y: r.y * 2.0f32, w: r.w * 2.0f32, h: r.h * 2.0f32 }
+}
+
+priv fn scale_scissor_2x(sc: Option<Rect>) -> Option<Rect> {
+    match sc {
+        .Some(r) => .Some(Rect { x: r.x * 2, y: r.y * 2, w: r.w * 2, h: r.h * 2 }),
+        .None => .None,
+    }
+}
+
+/// Explicit deterministic renderer bundling a framebuffer, zero-alloc 2D/3D batchers, textures, RTs, and shaders.
+pub struct SoftwareRenderer {
+    pub fb: Framebuffer
+    pub batch: Batcher
+    pub batch3d: Batcher3D
+    pub textures: TextureSlotMap
+    pub render_targets: RenderTextureSlotMap
+    pub target_stack: Vec<RenderTextureId>
+    pub shaders: ShaderSlotMap
+    tex_progs: Vec<TexShaderCacheEntry>
+    pub shadow_map: Vec<f32>
+    pub shadow_size: u32 = 0u32
+    pub shadow_active: bool = false
+    pub shadow_cfg: ShadowConfig
+    pub skybox: Skybox3D
+    pub has_ibl: bool = false
+    pub blend_mode: BlendMode = .Alpha
+    pub scissor: Option<Rect> = .None
+    pub draw_calls: u64
+    pub total_vertices: u64
+    pub total_indices: u64
+}
+
+pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
+    let target_stack: Vec<RenderTextureId> = Vec.with_capacity(4u64)
+    let shadow_map: Vec<f32> = []
+    let tex_progs: Vec<TexShaderCacheEntry> = []
+    SoftwareRenderer {
+        fb: Framebuffer.new(width, height),
+        batch: Batcher.new(),
+        batch3d: Batcher3D.new(),
+        textures: TextureSlotMap.new(),
+        render_targets: RenderTextureSlotMap.new(),
+        target_stack,
+        shaders: ShaderSlotMap.new(),
+        tex_progs,
+        shadow_map,
+        shadow_size: 0u32,
+        shadow_active: false,
+        shadow_cfg: ShadowConfig.default(),
+        skybox: Skybox3D.default(),
+        has_ibl: false,
+        blend_mode: .Alpha,
+        scissor: .None,
+        draw_calls: 0u64,
+        total_vertices: 0u64,
+        total_indices: 0u64,
+    }
+}
+
+pub fn SoftwareRenderer.active_width(r: SoftwareRenderer) -> u32 {
+    if r.target_stack.len() == 0u64 { return r.fb.width }
+    r.target_stack[r.target_stack.len() - 1u64].width
+}
+
+pub fn SoftwareRenderer.active_height(r: SoftwareRenderer) -> u32 {
+    if r.target_stack.len() == 0u64 { return r.fb.height }
+    r.target_stack[r.target_stack.len() - 1u64].height
+}
+
+pub fn SoftwareRenderer.clear(mut r: SoftwareRenderer, c: Rgba) {
+    r.batch.clear()
+    r.batch3d.clear()
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev {
+                    .Some(mfb) => {
+                        mfb.clear(c)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.clear(c)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.draw_calls = 0u64
+    r.total_vertices = 0u64
+    r.total_indices = 0u64
+    r.fb.clear(c)
+}
+
+pub fn SoftwareRenderer.begin_mode_2d(mut r: SoftwareRenderer, cam: Camera2D) {
+    r.batch.begin_camera(cam)
+}
+
+pub fn SoftwareRenderer.end_mode_2d(mut r: SoftwareRenderer) {
+    r.batch.end_camera()
+}
+
+pub fn SoftwareRenderer.begin_mode_3d(mut r: SoftwareRenderer, cam: Camera3D) {
+    r.flush()
+    r.batch3d.begin_camera(cam)
+}
+
+pub fn SoftwareRenderer.end_mode_3d(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    r.batch3d.set_material_maps(PbrMaterialMaps.default())
+    r.batch3d.set_material(Material3D.default())
+    r.batch3d.end_camera()
+}
+
+pub fn SoftwareRenderer.set_light_3d(mut r: SoftwareRenderer, light: DirLight) {
+    r.flush_3d()
+    r.batch3d.set_light(light)
+}
+
+pub fn SoftwareRenderer.set_light_rig_3d(mut r: SoftwareRenderer, rig: LightRig) {
+    r.flush_3d()
+    r.batch3d.set_light_rig(rig)
+}
+
+pub fn SoftwareRenderer.set_material_3d(mut r: SoftwareRenderer, mat: Material3D) {
+    r.flush_3d()
+    r.batch3d.set_material(mat)
+}
+
+pub fn SoftwareRenderer.set_material_maps_3d(mut r: SoftwareRenderer, maps: PbrMaterialMaps) {
+    r.flush_3d()
+    r.batch3d.set_material_maps(maps)
+}
+
+pub fn SoftwareRenderer.begin_shadow_pass_3d(mut r: SoftwareRenderer, config: ShadowConfig) {
+    r.flush()
+    let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
+    let need = sz.to_u64() * sz.to_u64()
+    if r.shadow_size != sz || r.shadow_map.len() != need {
+        r.shadow_map = Vec.filled(need, 1.0f32)
+        r.shadow_size = sz
+    } else {
+        for d in mut r.shadow_map { d = 1.0f32 }
+    }
+    r.shadow_cfg = ShadowConfig {
+        light_vp: config.light_vp,
+        map_size: sz,
+        bias: config.bias,
+        strength: config.strength,
+        enabled: true,
+    }
+    r.shadow_active = true
+}
+
+pub fn SoftwareRenderer.end_shadow_pass_3d(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    r.shadow_active = false
+}
+
+pub fn SoftwareRenderer.clear_shadow_map_3d(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    r.shadow_active = false
+    r.shadow_cfg.enabled = false
+    for d in mut r.shadow_map { d = 1.0f32 }
+}
+
+pub fn SoftwareRenderer.set_ibl_3d(mut r: SoftwareRenderer, sky: Skybox3D) {
+    r.flush_3d()
+    r.skybox = sky
+    r.has_ibl = sky.ibl_strength > 0.0f32
+}
+
+pub fn SoftwareRenderer.draw_skybox_3d(mut r: SoftwareRenderer, sky: Skybox3D) {
+    r.flush_3d()
+    let .Some(cam) = r.batch3d.camera else { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev {
+                    .Some(mfb) => {
+                        mfb.blend = .Alpha
+                        mfb.scissor = r.scissor
+                        mfb.draw_skybox(cam, sky)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = .Alpha
+                        rfb.scissor = r.scissor
+                        rfb.draw_skybox(cam, sky)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.fb.blend = .Alpha
+    r.fb.scissor = r.scissor
+    r.fb.draw_skybox(cam, sky)
+}
+
+pub fn SoftwareRenderer.draw_mesh_instanced_3d(
+    mut r: SoftwareRenderer,
+    mesh: Mesh3D,
+    instances: [Instance3D],
+    texture: TextureId,
+) {
+    if instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    r.flush_3d()
+    let saved_mat = r.batch3d.material
+    for i in 0..instances.len() {
+        let m = instances[i].to_mat4()
+        let t = instances[i].to_tint()
+        r.batch3d.push_mesh(mesh, m, texture, t)
+        if r.batch3d.vertex_count() > 16384u64 {
+            r.flush_3d()
+        }
+    }
+    r.batch3d.set_material(saved_mat)
+    r.flush_3d()
+}
+
+pub fn SoftwareRenderer.push_triangle_3d(
+    mut r: SoftwareRenderer,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    texture: TextureId,
+) {
+    r.batch3d.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn SoftwareRenderer.push_quad_3d(
+    mut r: SoftwareRenderer,
+    v0: Vertex3D,
+    v1: Vertex3D,
+    v2: Vertex3D,
+    v3: Vertex3D,
+    texture: TextureId,
+) {
+    r.batch3d.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn SoftwareRenderer.push_mesh_3d(
+    mut r: SoftwareRenderer,
+    mesh: Mesh3D,
+    transform: math.Mat4,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    r.batch3d.push_mesh(mesh, transform, texture, tint)
+}
+
+pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
+    if r.batch3d.is_empty() { return }
+    r.draw_calls = r.draw_calls + r.batch3d.command_count()
+    r.total_vertices = r.total_vertices + r.batch3d.vertex_count()
+    r.total_indices = r.total_indices + r.batch3d.index_count()
+    if r.shadow_active {
+        rasterize_shadow_batch_3d(mut r.shadow_map, r.shadow_size, r.batch3d, r.shadow_cfg.light_vp)
+        r.batch3d.clear_geometry()
+        return
+    }
+    let live_mask: u32 =
+        (if r.textures.is_valid(r.batch3d.pbr_maps.normal_map) { 1u32 } else { 0u32 }) |
+        (if r.textures.is_valid(r.batch3d.pbr_maps.metallic_roughness_map) { 2u32 } else { 0u32 }) |
+        (if r.textures.is_valid(r.batch3d.pbr_maps.emissive_map) { 4u32 } else { 0u32 })
+    let live_maps = r.batch3d.pbr_maps.mask_flags(live_mask)
+    let use_env = (r.shadow_cfg.enabled && r.shadow_size > 0u32) || r.has_ibl || live_maps.has_any()
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = match r.scissor {
+                            .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
+                            .None => .None,
+                        }
+                        if use_env {
+                            mfb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+                        } else {
+                            mfb.rasterize_batch_3d(r.batch3d, r.textures)
+                        }
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        if use_env {
+                            rfb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+                        } else {
+                            rfb.rasterize_batch_3d(r.batch3d, r.textures)
+                        }
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            r.batch3d.clear_geometry()
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.scissor = r.scissor
+    if use_env {
+        r.fb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+    } else {
+        r.fb.rasterize_batch_3d(r.batch3d, r.textures)
+    }
+    r.batch3d.clear_geometry()
+}
+
+pub fn SoftwareRenderer.push_triangle(
+    mut r: SoftwareRenderer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    texture: TextureId,
+) {
+    r.batch.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn SoftwareRenderer.push_quad(
+    mut r: SoftwareRenderer,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    v3: Vertex2D,
+    texture: TextureId,
+) {
+    r.batch.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn SoftwareRenderer.push_mesh(
+    mut r: SoftwareRenderer,
+    vertices: [Vertex2D],
+    indices: [u32],
+    texture: TextureId,
+) {
+    r.batch.push_mesh(vertices, indices, texture)
+}
+
+pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    if r.batch.is_empty() { return }
+    r.draw_calls = r.draw_calls + r.batch.command_count()
+    r.total_vertices = r.total_vertices + r.batch.vertex_count()
+    r.total_indices = r.total_indices + r.batch.index_count()
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = match r.scissor {
+                            .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
+                            .None => .None,
+                        }
+                        // Scale 2D batch positions 2x temporarily for 2x2 supersampled MSAA.
+                        for v in mut r.batch.vertices {
+                            v.pos = v.pos.scale(2.0f32)
+                        }
+                        mfb.rasterize_batch(r.batch, r.textures)
+                        for v in mut r.batch.vertices {
+                            v.pos = v.pos.scale(0.5f32)
+                        }
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        rfb.rasterize_batch(r.batch, r.textures)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            r.batch.clear_geometry()
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.scissor = r.scissor
+    r.fb.rasterize_batch(r.batch, r.textures)
+    r.batch.clear_geometry()
+}
+
+pub fn SoftwareRenderer.load_texture_from_image(mut r: SoftwareRenderer, img: image.Image) -> TextureId {
+    r.textures.insert_clone(img)
+}
+
+pub fn SoftwareRenderer.update_texture(mut r: SoftwareRenderer, id: TextureId, img: image.Image) -> bool {
+    r.flush()
+    r.textures.update(id, img)
+}
+
+pub fn SoftwareRenderer.update_texture_rec(mut r: SoftwareRenderer, id: TextureId, rec: Rect, pixels: [u8]) -> bool {
+    r.flush()
+    r.textures.update_rec(id, rec, pixels)
+}
+
+pub fn SoftwareRenderer.set_texture_filter(mut r: SoftwareRenderer, id: TextureId, filter: TextureFilter) {
+    r.flush()
+    r.textures.set_filter(id, filter)
+}
+
+pub fn SoftwareRenderer.set_texture_wrap(mut r: SoftwareRenderer, id: TextureId, wrap: TextureWrap) {
+    r.flush()
+    r.textures.set_wrap(id, wrap)
+}
+
+pub fn SoftwareRenderer.gen_texture_mipmaps(mut r: SoftwareRenderer, id: TextureId) -> bool {
+    r.flush()
+    r.textures.gen_mipmaps(id)
+}
+
+pub fn SoftwareRenderer.unload_texture(mut r: SoftwareRenderer, id: TextureId) -> bool {
+    // Flush pending textured draws before invalidating the slot.
+    r.flush()
+    r.textures.remove(id)
+}
+
+pub fn SoftwareRenderer.is_texture_valid(r: SoftwareRenderer, id: TextureId) -> bool {
+    r.textures.is_valid(id)
+}
+
+pub fn SoftwareRenderer.begin_blend_mode(mut r: SoftwareRenderer, mode: BlendMode) {
+    if r.blend_mode == mode { return }
+    r.flush()
+    r.blend_mode = mode
+}
+
+pub fn SoftwareRenderer.end_blend_mode(mut r: SoftwareRenderer) {
+    if r.blend_mode == .Alpha { return }
+    r.flush()
+    r.blend_mode = .Alpha
+}
+
+pub fn SoftwareRenderer.begin_scissor_mode(mut r: SoftwareRenderer, x: i32, y: i32, w: i32, h: i32) {
+    r.flush()
+    r.scissor = .Some(Rect { x, y, w, h })
+}
+
+pub fn SoftwareRenderer.end_scissor_mode(mut r: SoftwareRenderer) {
+    if r.scissor is .None { return }
+    r.flush()
+    r.scissor = .None
+}
+
+pub fn SoftwareRenderer.load_render_texture(mut r: SoftwareRenderer, width: u32, height: u32) -> RenderTextureId {
+    r.load_render_texture_msaa(width, height, 1u32)
+}
+
+pub fn SoftwareRenderer.load_render_texture_msaa(
+    mut r: SoftwareRenderer,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> RenderTextureId {
+    if width == 0u32 || height == 0u32 { return RenderTextureId.NONE }
+    let tex = r.textures.insert(image.Image {
+        w: width,
+        h: height,
+        pixels: Vec.filled(width.to_u64() * height.to_u64() * 4u64, 0u8),
+    })
+    r.render_targets.insert_msaa(width, height, tex, samples)
+}
+
+pub fn SoftwareRenderer.unload_render_texture(mut r: SoftwareRenderer, rt: RenderTextureId) -> bool {
+    r.flush()
+    match r.render_targets.remove(rt) {
+        .Some(tex) => {
+            let _ = r.textures.remove(tex)
+            true
+        }
+        .None => false,
+    }
+}
+
+pub fn SoftwareRenderer.is_render_texture_valid(r: SoftwareRenderer, rt: RenderTextureId) -> bool {
+    r.render_targets.is_valid(rt)
+}
+
+pub fn SoftwareRenderer.begin_texture_mode(mut r: SoftwareRenderer, rt: RenderTextureId) {
+    if !r.render_targets.is_valid(rt) || r.target_stack.len() >= 4u64 { return }
+    r.flush()
+    r.target_stack.push(rt)
+}
+
+priv fn resolve_msaa_2x_into(src: view Framebuffer, mut dst: Framebuffer) {
+    let w = dst.width
+    let h = dst.height
+    let sw = src.width.to_u64()
+    for y in 0..h {
+        let sy0 = (y * 2u32).to_u64()
+        let sy1 = sy0 + 1u64
+        for x in 0..w {
+            let sx0 = (x * 2u32).to_u64()
+            let sx1 = sx0 + 1u64
+            let b00 = (sy0 * sw + sx0) * 4u64
+            let b10 = (sy0 * sw + sx1) * 4u64
+            let b01 = (sy1 * sw + sx0) * 4u64
+            let b11 = (sy1 * sw + sx1) * 4u64
+            let db = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            for c in 0..4u64 {
+                let s = src.pixels[b00 + c].to_u64() + src.pixels[b10 + c].to_u64() + src.pixels[b01 + c].to_u64() + src.pixels[b11 + c].to_u64()
+                dst.pixels[db + c] = ((s + 2u64) / 4u64).to_u8()
+            }
+        }
+    }
+}
+
+pub fn SoftwareRenderer.end_texture_mode(mut r: SoftwareRenderer) {
+    if r.target_stack.len() == 0u64 { return }
+    r.flush()
+    let .Some(rt) = r.target_stack.try_pop() else { return }
+    if !r.render_targets.is_valid(rt) { return }
+    let rt_i = rt.id.to_u64()
+    if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+        let mopt = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+        let fopt = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+        let img_opt: Option<image.Image> = .None
+        match mopt {
+            .Some(mfb) => {
+                match fopt {
+                    .Some(rfb) => {
+                        resolve_msaa_2x_into(mfb, mut rfb)
+                        img_opt = .Some(rfb.to_image())
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+                r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+            }
+            .None => {
+                r.render_targets.slots[rt_i].fb = move fopt
+            }
+        }
+        if img_opt is .Some(img) {
+            let _ = r.textures.update(rt.texture, img)
+        }
+        return
+    }
+    let pixels_copy: Option<image.Image> = match r.render_targets.slots[rt_i].fb {
+        .Some(rfb) => .Some(rfb.to_image()),
+        .None => .None,
+    }
+    if pixels_copy is .Some(img) {
+        let _ = r.textures.update(rt.texture, img)
+    }
+}
+
+priv fn composite_shader_pixels(
+    mut fb: Framebuffer,
+    rgba: [u8],
+    w: u32,
+    h: u32,
+    dst: Option<RectF>,
+) {
+    let min_x = match dst {
+        .Some(r) => std.num.max(std.f32.floor(r.x).to_i32(), 0),
+        .None => 0,
+    }
+    let min_y = match dst {
+        .Some(r) => std.num.max(std.f32.floor(r.y).to_i32(), 0),
+        .None => 0,
+    }
+    let max_x = match dst {
+        .Some(r) => std.num.min(std.f32.ceil(r.x + r.w).to_i32(), w.to_i32()),
+        .None => w.to_i32(),
+    }
+    let max_y = match dst {
+        .Some(r) => std.num.min(std.f32.ceil(r.y + r.h).to_i32(), h.to_i32()),
+        .None => h.to_i32(),
+    }
+    let y = min_y
+    while y < max_y {
+        let x = min_x
+        while x < max_x {
+            let base = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            if base + 3u64 < rgba.len() {
+                fb.set_pixel(x, y, Rgba {
+                    r: rgba[base],
+                    g: rgba[base + 1u64],
+                    b: rgba[base + 2u64],
+                    a: rgba[base + 3u64],
+                })
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn SoftwareRenderer.draw_shader_impl(
+    mut r: SoftwareRenderer,
+    id: ShaderId,
+    dst: Option<RectF>,
+    time: f32,
+    seed: f32,
+) {
+    if !r.shaders.is_valid(id) { return }
+    r.flush()
+    let w = r.active_width()
+    let h = r.active_height()
+    if w == 0u32 || h == 0u32 { return }
+    let rgba: Vec<u8> = []
+    let ok = try {
+        r.shaders.render_cpu(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed, mut rgba)?
+        true
+    } catch {
+        ShaderError.CompileFailed { .. } => false,
+        ShaderError.InvalidShader => false,
+        ShaderError.RenderFailed { .. } => false,
+    }
+    if !ok { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        composite_shader_pixels(mut mfb, rgba, w, h, scale_opt_rect_2x(dst))
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        composite_shader_pixels(mut rfb, rgba, w, h, dst)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.scissor = r.scissor
+    composite_shader_pixels(mut r.fb, rgba, w, h, dst)
+}
+
+pub fn SoftwareRenderer.draw_postfx_impl(
+    mut r: SoftwareRenderer,
+    pass: PostFxPass,
+    tex: TextureId,
+    dst: RectF,
+    time: f32,
+) {
+    r.flush()
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        apply_postfx_cpu(mut mfb, r.textures, tex, scale_rect_2x(dst), pass, time)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        apply_postfx_cpu(mut rfb, r.textures, tex, dst, pass, time)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.scissor = r.scissor
+    apply_postfx_cpu(mut r.fb, r.textures, tex, dst, pass, time)
+}
+
+pub fn SoftwareRenderer.draw_shader_texture_impl(
+    mut r: SoftwareRenderer,
+    id: ShaderId,
+    tex: TextureId,
+    dst: RectF,
+    time: f32,
+    seed: f32,
+) {
+    if !r.shaders.is_valid(id) { return }
+    if !r.shaders.uses_texture(id) {
+        r.draw_shader_impl(id, .Some(dst), time, seed)
+        return
+    }
+    // Custom non-preset `sample_tex(uv)` WGSL shaders run natively on GPU backends; on the
+    // CPU reference renderer, evaluate the shader cleanly and composite with the sampled texture.
+    r.flush()
+    let w = r.active_width()
+    let h = r.active_height()
+    if w == 0u32 || h == 0u32 { return }
+    let ptr = math.Vec2.new(0.5f32, 0.5f32)
+    let sv = r.shaders.schema_and_vals(id)
+    let .Some((schema, vals)) = sv else { return }
+    let prog_opt = find_or_parse_tex_prog(mut r.tex_progs, r.shaders, id)
+    let .Some(pi) = prog_opt else { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
+            if use_msaa {
+                let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev_m {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.scissor = scale_scissor_2x(r.scissor)
+                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.scissor = r.scissor
+                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut rfb)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.scissor = r.scissor
+    eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut r.fb)
+}
+
+pub fn SoftwareRenderer.snapshot_image(mut r: SoftwareRenderer) -> image.Image {
+    r.flush()
+    r.fb.to_image()
+}
+
+pub fn SoftwareRenderer.checksum(mut r: SoftwareRenderer) -> u64 {
+    r.flush()
+    r.fb.checksum()
+}
+
+pub fn SoftwareRenderer.get_pixel(mut r: SoftwareRenderer, x: u32, y: u32) -> Rgba {
+    r.flush()
+    r.fb.get_pixel(x, y)
+}
+
+/// Inspection/control service paired with `fletch.Headless.Software` for deterministic tests and snapshots.
+pub service fletch.Headless.Control {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn get_pixel(x: u32, y: u32) -> Rgba
+    fn draw_call_count() -> u64
+    fn vertex_count() -> u64
+    fn index_count() -> u64
+}
+
+priv fn new_software_state(width: u32, height: u32) -> Shared<Mutex<SoftwareRenderer>> {
+    Shared.new_mutex(SoftwareRenderer.new(width, height))
+}
+
+priv fn release_software_state(move s: Shared<Mutex<SoftwareRenderer>>) {
+    Shared.release_mutex(move s)
+}
+
+/// Pure-Blood `Draw` + `Draw3D` provider backed by `SoftwareRenderer` for headless golden-frame testing.
+pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletch.Headless.Control {
+    let state: Shared<Mutex<SoftwareRenderer>> = new_software_state(width, height)
+    defer release_software_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { r => r.active_width() }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { r => r.active_height() }
+    }
+    fn clear(c: Rgba) {
+        Shared.with_mutex(state) { mut r => r.clear(c) }
+    }
+    fn begin_mode_2d(camera: Camera2D) {
+        Shared.with_mutex(state) { mut r => r.begin_mode_2d(camera) }
+    }
+    fn end_mode_2d() {
+        Shared.with_mutex(state) { mut r => r.end_mode_2d() }
+    }
+    fn push_triangle(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_triangle(v0, v1, v2, texture) }
+    }
+    fn push_quad(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, v3: Vertex2D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_quad(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_mesh(vertices, indices, texture) }
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut r => r.flush() }
+    }
+    fn begin_mode_3d(camera: Camera3D) {
+        Shared.with_mutex(state) { mut r => r.begin_mode_3d(camera) }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut r => r.end_mode_3d() }
+    }
+    fn set_light_3d(light: DirLight) {
+        Shared.with_mutex(state) { mut r => r.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: LightRig) {
+        Shared.with_mutex(state) { mut r => r.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: Material3D) {
+        Shared.with_mutex(state) { mut r => r.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut r => r.set_material_maps_3d(maps) }
+    }
+    fn begin_shadow_pass_3d(config: ShadowConfig) {
+        Shared.with_mutex(state) { mut r => r.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut r => r.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut r => r.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: Skybox3D) {
+        Shared.with_mutex(state) { mut r => r.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: Skybox3D) {
+        Shared.with_mutex(state) { mut r => r.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_triangle_3d(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, v3: Vertex3D, texture: TextureId) {
+        Shared.with_mutex(state) { mut r => r.push_quad_3d(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: Mesh3D, transform: math.Mat4, texture: TextureId, tint: Rgba) {
+        Shared.with_mutex(state) { mut r => r.push_mesh_3d(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut r => r.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> TextureId {
+        Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) }
+    }
+    fn update_texture(id: TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut r => r.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut r => r.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: TextureId, filter: TextureFilter) {
+        Shared.with_mutex(state) { mut r => r.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: TextureId, wrap: TextureWrap) {
+        Shared.with_mutex(state) { mut r => r.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_texture(id) }
+    }
+    fn is_texture_valid(id: TextureId) -> bool {
+        Shared.with_mutex(state) { r => r.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: BlendMode) {
+        Shared.with_mutex(state) { mut r => r.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut r => r.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut r => r.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut r => r.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> RenderTextureId {
+        Shared.with_mutex(state) { mut r => r.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> RenderTextureId {
+        Shared.with_mutex(state) { mut r => r.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: RenderTextureId) -> bool {
+        Shared.with_mutex(state) { r => r.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: RenderTextureId) {
+        Shared.with_mutex(state) { mut r => r.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut r => r.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> ShaderId fails { ShaderError } {
+        Shared.with_mutex(state) { mut r => r.shaders.load_wgsl(id, source)? }
+    }
+    fn unload_shader(id: ShaderId) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.remove(id) }
+    }
+    fn is_shader_valid(id: ShaderId) -> bool {
+        Shared.with_mutex(state) { r => r.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut r => r.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        Shared.with_mutex(state) { mut r => r.checksum() }
+    }
+    fn get_pixel(x: u32, y: u32) -> Rgba {
+        Shared.with_mutex(state) { mut r => r.get_pixel(x, y) }
+    }
+    fn draw_call_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.draw_calls
+        }
+    }
+    fn vertex_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.total_vertices
+        }
+    }
+    fn index_count() -> u64 {
+        Shared.with_mutex(state) { mut r =>
+            r.flush()
+            r.total_indices
+        }
+    }
+}
+
+pub fn fletch.Headless.snapshot_image() -> image.Image needs { fletch.Headless.Control } {
+    fletch.Headless.Control.snapshot_image()
+}
+
+pub fn fletch.Headless.checksum() -> u64 needs { fletch.Headless.Control } {
+    fletch.Headless.Control.checksum()
+}
+
+pub fn fletch.Headless.get_pixel(x: u32, y: u32) -> Rgba needs { fletch.Headless.Control } {
+    fletch.Headless.Control.get_pixel(x, y)
+}
+
+pub fn fletch.Headless.draw_call_count() -> u64 needs { fletch.Headless.Control } {
+    fletch.Headless.Control.draw_call_count()
+}
+
+pub fn fletch.Headless.vertex_count() -> u64 needs { fletch.Headless.Control } {
+    fletch.Headless.Control.vertex_count()
+}
+
+pub fn fletch.Headless.index_count() -> u64 needs { fletch.Headless.Control } {
+    fletch.Headless.Control.index_count()
+}

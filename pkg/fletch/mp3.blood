@@ -1,0 +1,1232 @@
+namespace fletch
+
+// Pure-Blood MPEG-1/2/2.5 Layer III (MP3) decoder (`caps: []`, zero FFI).
+// Bounds-checked everywhere; returns `AudioError.InvalidMp3` / `UnsupportedFormat` on hostile input.
+
+priv const MP3_MAX_FRAMES: u64 = 16384u64
+priv const MP3_MAX_OUT_SAMPLES: u64 = 48000u64 * 120u64 * 2u64
+priv const MP3_MAX_RESERVOIR: u64 = 511u64
+priv const MP3_MAX_PAYLOAD: u64 = 1440u64
+priv const MP3_MAINDATA_CAP: u64 = MP3_MAX_RESERVOIR + MP3_MAX_PAYLOAD
+priv const MP3_BITS_DEQUANT_OUT: i32 = -1
+priv const MP3_MAX_SCF: i32 = 255 + MP3_BITS_DEQUANT_OUT * 4 - 210
+priv const MP3_MAX_SCFI: i32 = (MP3_MAX_SCF + 3) & (~3)
+
+priv const MP3_SHORT_BLOCK: u8 = 2u8
+priv const MP3_STOP_BLOCK: u8 = 3u8
+
+priv const MP3_SCF_LONG: [u8; 184] = [
+    6u8,6u8,6u8,6u8,6u8,6u8,8u8,10u8,12u8,14u8,16u8,20u8,24u8,28u8,32u8,38u8,46u8,52u8,60u8,68u8,58u8,54u8,0u8,
+    12u8,12u8,12u8,12u8,12u8,12u8,16u8,20u8,24u8,28u8,32u8,40u8,48u8,56u8,64u8,76u8,90u8,2u8,2u8,2u8,2u8,2u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,8u8,10u8,12u8,14u8,16u8,20u8,24u8,28u8,32u8,38u8,46u8,52u8,60u8,68u8,58u8,54u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,8u8,10u8,12u8,14u8,16u8,18u8,22u8,26u8,32u8,38u8,46u8,54u8,62u8,70u8,76u8,36u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,8u8,10u8,12u8,14u8,16u8,20u8,24u8,28u8,32u8,38u8,46u8,52u8,60u8,68u8,58u8,54u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,8u8,8u8,10u8,12u8,16u8,20u8,24u8,28u8,34u8,42u8,50u8,54u8,76u8,158u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,10u8,12u8,16u8,18u8,22u8,28u8,34u8,40u8,46u8,54u8,54u8,192u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,8u8,10u8,12u8,16u8,20u8,24u8,30u8,38u8,46u8,56u8,68u8,84u8,102u8,26u8,0u8,
+]
+
+priv const MP3_SCF_SHORT: [u8; 320] = [
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,30u8,30u8,30u8,40u8,40u8,40u8,18u8,18u8,18u8,0u8,
+    8u8,8u8,8u8,8u8,8u8,8u8,8u8,8u8,8u8,12u8,12u8,12u8,16u8,16u8,16u8,20u8,20u8,20u8,24u8,24u8,24u8,28u8,28u8,28u8,36u8,36u8,36u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,26u8,26u8,26u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,14u8,14u8,14u8,18u8,18u8,18u8,26u8,26u8,26u8,32u8,32u8,32u8,42u8,42u8,42u8,18u8,18u8,18u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,32u8,32u8,32u8,44u8,44u8,44u8,12u8,12u8,12u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,30u8,30u8,30u8,40u8,40u8,40u8,18u8,18u8,18u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,22u8,22u8,22u8,30u8,30u8,30u8,56u8,56u8,56u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,6u8,6u8,6u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,16u8,16u8,16u8,20u8,20u8,20u8,26u8,26u8,26u8,66u8,66u8,66u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,12u8,12u8,12u8,16u8,16u8,16u8,20u8,20u8,20u8,26u8,26u8,26u8,34u8,34u8,34u8,42u8,42u8,42u8,12u8,12u8,12u8,0u8,
+]
+
+priv const MP3_SCF_MIXED: [u8; 320] = [
+    6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,30u8,30u8,30u8,40u8,40u8,40u8,18u8,18u8,18u8,0u8,0u8,0u8,0u8,
+    12u8,12u8,12u8,4u8,4u8,4u8,8u8,8u8,8u8,12u8,12u8,12u8,16u8,16u8,16u8,20u8,20u8,20u8,24u8,24u8,24u8,28u8,28u8,28u8,36u8,36u8,36u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,26u8,26u8,26u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,14u8,14u8,14u8,18u8,18u8,18u8,26u8,26u8,26u8,32u8,32u8,32u8,42u8,42u8,42u8,18u8,18u8,18u8,0u8,0u8,0u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,32u8,32u8,32u8,44u8,44u8,44u8,12u8,12u8,12u8,0u8,0u8,0u8,0u8,
+    6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,24u8,24u8,24u8,30u8,30u8,30u8,40u8,40u8,40u8,18u8,18u8,18u8,0u8,0u8,0u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,18u8,18u8,18u8,22u8,22u8,22u8,30u8,30u8,30u8,56u8,56u8,56u8,0u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,4u8,4u8,4u8,6u8,6u8,6u8,6u8,6u8,6u8,10u8,10u8,10u8,12u8,12u8,12u8,14u8,14u8,14u8,16u8,16u8,16u8,20u8,20u8,20u8,26u8,26u8,26u8,66u8,66u8,66u8,0u8,0u8,
+    4u8,4u8,4u8,4u8,4u8,4u8,6u8,6u8,4u8,4u8,4u8,6u8,6u8,6u8,8u8,8u8,8u8,12u8,12u8,12u8,16u8,16u8,16u8,20u8,20u8,20u8,26u8,26u8,26u8,34u8,34u8,34u8,42u8,42u8,42u8,12u8,12u8,12u8,0u8,0u8,
+]
+
+priv const MP3_SCF_PARTS: [u8; 84] = [
+    6u8,5u8,5u8,5u8,6u8,5u8,5u8,5u8,6u8,5u8,7u8,3u8,11u8,10u8,0u8,0u8,7u8,7u8,7u8,0u8,6u8,6u8,6u8,3u8,8u8,8u8,5u8,0u8,
+    8u8,9u8,6u8,12u8,6u8,9u8,9u8,9u8,6u8,9u8,12u8,6u8,15u8,18u8,0u8,0u8,6u8,15u8,12u8,0u8,6u8,12u8,9u8,6u8,6u8,18u8,9u8,0u8,
+    9u8,9u8,6u8,12u8,9u8,9u8,9u8,9u8,9u8,9u8,12u8,6u8,18u8,18u8,0u8,0u8,12u8,12u8,12u8,0u8,12u8,9u8,9u8,6u8,15u8,12u8,9u8,0u8,
+]
+
+priv const MP3_PREAMP: [u8; 10] = [1u8,1u8,1u8,1u8,2u8,2u8,3u8,3u8,3u8,2u8]
+
+priv const MP3_AA0: [f32; 8] = [0.85749293f32,0.88174200f32,0.94962865f32,0.98331459f32,0.99551782f32,0.99916056f32,0.99989920f32,0.99999316f32]
+priv const MP3_AA1: [f32; 8] = [0.51449576f32,0.47173197f32,0.31337745f32,0.18191320f32,0.09457419f32,0.04096558f32,0.01419856f32,0.00369997f32]
+
+priv const MP3_MDCT_WIN0: [f32; 18] = [
+    0.99904822f32,0.99144486f32,0.97629601f32,0.95371695f32,0.92387953f32,0.88701083f32,0.84339145f32,0.79335334f32,0.73727734f32,
+    0.04361938f32,0.13052619f32,0.21643961f32,0.30070580f32,0.38268343f32,0.46174861f32,0.53729961f32,0.60876143f32,0.67559021f32,
+]
+priv const MP3_MDCT_WIN1: [f32; 18] = [
+    1.0f32,1.0f32,1.0f32,1.0f32,1.0f32,1.0f32,0.99144486f32,0.92387953f32,0.79335334f32,
+    0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.13052619f32,0.38268343f32,0.60876143f32,
+]
+
+priv const MP3_HZ: [u32; 3] = [44100u32, 48000u32, 32000u32]
+priv const MP3_L3_HALFRATE_M2: [u16; 15] = [0u16,4u16,8u16,12u16,16u16,20u16,24u16,28u16,32u16,40u16,48u16,56u16,64u16,72u16,80u16]
+priv const MP3_L3_HALFRATE_M1: [u16; 15] = [0u16,16u16,20u16,24u16,28u16,32u16,40u16,48u16,56u16,64u16,80u16,96u16,112u16,128u16,160u16]
+
+priv struct Mp3Bs {
+    buf: Vec<u8>
+    pos: i64
+    limit: i64
+}
+
+priv fn Mp3Bs.get_bits(mut bs: Mp3Bs, n: i32) -> u32 {
+    if n <= 0 || n > 24 { return 0u32 }
+    let s = (bs.pos & 7i64).to_i32()
+    let byte_i = (bs.pos >> 3i64).to_u64()
+    bs.pos += n.to_i64()
+    if bs.pos > bs.limit || byte_i >= bs.buf.len() { return 0u32 }
+    let shl = n + s - 8
+    let next = (bs.buf[byte_i].to_u32()) & (255u32 >> s.to_u32())
+    let cache: u32 = 0u32
+    let p = byte_i + 1u64
+    while shl > 0 {
+        cache = cache | (next << shl.to_u32())
+        next = if p < bs.buf.len() { bs.buf[p].to_u32() } else { 0u32 }
+        p += 1u64
+        shl -= 8
+    }
+    cache | (next >> (-shl).to_u32())
+}
+
+@derive(Copy)
+priv struct Mp3GrInfo {
+    sfb_kind: u8
+    sfb_sr: u8
+    part_23_length: u16
+    big_values: u16
+    scalefac_compress: u16
+    global_gain: u8
+    block_type: u8
+    mixed_block_flag: u8
+    n_long_sfb: u8
+    n_short_sfb: u8
+    table_select: [u8; 3]
+    region_count: [u8; 3]
+    subblock_gain: [u8; 3]
+    preflag: u8
+    scalefac_scale: u8
+    count1_table: u8
+    scfsi: u8
+}
+
+priv fn mp3_gr_zero() -> Mp3GrInfo {
+    Mp3GrInfo {
+        sfb_kind: 0u8, sfb_sr: 0u8, part_23_length: 0u16, big_values: 0u16, scalefac_compress: 0u16,
+        global_gain: 0u8, block_type: 0u8, mixed_block_flag: 0u8, n_long_sfb: 0u8, n_short_sfb: 0u8,
+        table_select: [0u8; 3], region_count: [0u8; 3], subblock_gain: [0u8; 3],
+        preflag: 0u8, scalefac_scale: 0u8, count1_table: 0u8, scfsi: 0u8,
+    }
+}
+
+priv fn mp3_sfb_at(kind: u8, sr: u8, idx: u64) -> u8 {
+    let sri = std.num.clamp(sr.to_u64(), 0u64, 7u64)
+    if kind == 0u8 {
+        if idx < 23u64 { MP3_SCF_LONG[sri * 23u64 + idx] } else { 0u8 }
+    } else if kind == 1u8 {
+        if idx < 40u64 { MP3_SCF_SHORT[sri * 40u64 + idx] } else { 0u8 }
+    } else {
+        if idx < 40u64 { MP3_SCF_MIXED[sri * 40u64 + idx] } else { 0u8 }
+    }
+}
+
+priv fn mp3_hdr_valid(h0: u8, h1: u8, h2: u8) -> bool {
+    let layer = (h1 >> 1u8) & 3u8
+    let bri = h2 >> 4u8
+    let sri = (h2 >> 2u8) & 3u8
+    h0 == 0xFFu8 && ((h1 & 0xF0u8) == 0xF0u8 || (h1 & 0xFEu8) == 0xE2u8) &&
+        layer == 1u8 && bri != 0u8 && bri != 15u8 && sri != 3u8
+}
+
+priv fn mp3_hdr_mpeg1(h1: u8) -> bool { (h1 & 0x08u8) != 0u8 }
+priv fn mp3_hdr_not_m25(h1: u8) -> bool { (h1 & 0x10u8) != 0u8 }
+priv fn mp3_hdr_crc(h1: u8) -> bool { (h1 & 1u8) == 0u8 }
+priv fn mp3_hdr_pad(h2: u8) -> u64 { if (h2 & 2u8) != 0u8 { 1u64 } else { 0u64 } }
+priv fn mp3_hdr_mono(h3: u8) -> bool { (h3 & 0xC0u8) == 0xC0u8 }
+priv fn mp3_hdr_ms(h3: u8) -> bool { (h3 & 0xE0u8) == 0x60u8 }
+priv fn mp3_hdr_i_stereo(h3: u8) -> bool { (h3 & 0xD0u8) == 0x50u8 }
+priv fn mp3_hdr_test_ms(h3: u8) -> bool { (h3 & 0xE0u8) == 0x60u8 }
+priv fn mp3_hdr_my_sr(h1: u8, h2: u8) -> u8 {
+    let sri = (h2 >> 2u8) & 3u8
+    let m1 = (h1 >> 3u8) & 1u8
+    let nm25 = (h1 >> 4u8) & 1u8
+    sri + (m1 + nm25) * 3u8
+}
+
+priv fn mp3_hdr_sr(h1: u8, h2: u8) -> u32 {
+    let sri = ((h2 >> 2u8) & 3u8).to_u64()
+    if sri >= 3u64 { return 0u32 }
+    let sr = MP3_HZ[sri]
+    let s1 = if mp3_hdr_mpeg1(h1) { 0u32 } else { 1u32 }
+    let s2 = if mp3_hdr_not_m25(h1) { 0u32 } else { 1u32 }
+    (sr >> s1) >> s2
+}
+
+priv fn mp3_hdr_bitrate_kbps(h1: u8, h2: u8) -> u32 {
+    let bri = (h2 >> 4u8).to_u64()
+    if bri >= 15u64 { return 0u32 }
+    let half = if mp3_hdr_mpeg1(h1) { MP3_L3_HALFRATE_M1[bri] } else { MP3_L3_HALFRATE_M2[bri] }
+    half.to_u32() * 2u32
+}
+
+priv fn mp3_hdr_frame_samples(h1: u8) -> u64 {
+    if (h1 & 14u8) == 2u8 { 576u64 } else { 1152u64 }
+}
+
+priv fn mp3_hdr_frame_bytes(h1: u8, h2: u8) -> u64 {
+    let sr = mp3_hdr_sr(h1, h2).to_u64()
+    if sr == 0u64 { return 0u64 }
+    let br = mp3_hdr_bitrate_kbps(h1, h2).to_u64()
+    (mp3_hdr_frame_samples(h1) * br * 125u64) / sr
+}
+
+priv fn mp3_skip_id3v2(bytes: [u8]) -> u64 {
+    if bytes.len() < 10u64 { return 0u64 }
+    if bytes[0u64] != 'I' || bytes[1u64] != 'D' || bytes[2u64] != '3' { return 0u64 }
+    let b6 = bytes[6u64]
+    let b7 = bytes[7u64]
+    let b8 = bytes[8u64]
+    let b9 = bytes[9u64]
+    if ((b6 | b7 | b8 | b9) & 0x80u8) != 0u8 { return 0u64 }
+    let sz = (b6.to_u64() << 21u64) | (b7.to_u64() << 14u64) | (b8.to_u64() << 7u64) | b9.to_u64()
+    let footer: u64 = if (bytes[5u64] & 0x10u8) != 0u8 { 10u64 } else { 0u64 }
+    let total = 10u64 + sz + footer
+    if total <= bytes.len() { total } else { bytes.len() }
+}
+
+priv fn mp3_ldexp_q2(y: f32, exp_q2: i32) -> f32 {
+    let v = y
+    let rem = exp_q2
+    let guard: i32 = 0
+    while guard < 16 {
+        guard += 1
+        let e = std.num.min(120, rem)
+        let shift_r = (e >> 2)
+        let mult: u32 = if shift_r >= 0 && shift_r < 31 {
+            (1u32 << 30u32) >> shift_r.to_u32()
+        } else if shift_r < 0 && (-shift_r) < 31 {
+            (1u32 << 30u32) << (-shift_r).to_u32()
+        } else {
+            0u32
+        }
+        v = v * MP3_EXPFRAC[(e & 3).to_u64()] * mult.to_f32()
+        rem -= e
+        if rem <= 0 { break }
+    }
+    v
+}
+
+priv fn mp3_pow_43(x: i32) -> f32 {
+    if x < 0 { return 0.0f32 }
+    if x < 129 {
+        return MP3_POW43[(16 + x).to_u64()]
+    }
+    let mult = 256.0f32
+    let vx = x
+    if vx < 1024 {
+        mult = 16.0f32
+        vx = vx << 3
+    }
+    let sign = (2 * vx) & 64
+    let num = (vx & 63) - sign
+    let den = (vx & (~63)) + sign
+    if den == 0 { return 0.0f32 }
+    let frac = num.to_f32() / den.to_f32()
+    let idx = 16 + ((vx + sign) >> 6)
+    let base = if idx >= 0 && idx.to_u64() < MP3_POW43.len() { MP3_POW43[idx.to_u64()] } else { 0.0f32 }
+    base * (1.0f32 + frac * (4.0f32 / 3.0f32 + frac * (2.0f32 / 9.0f32))) * mult
+}
+
+priv fn mp3_read_side_info(
+    mut bs: Mp3Bs,
+    h1: u8,
+    h2: u8,
+    h3: u8,
+    mut grs: Vec<Mp3GrInfo>,
+) -> Option<i32> {
+    let mono = mp3_hdr_mono(h3)
+    let mpeg1 = mp3_hdr_mpeg1(h1)
+    let gr_count: u64 = if mono { 1u64 } else { 2u64 }
+    let raw_sr = mp3_hdr_my_sr(h1, h2)
+    let sr_idx: u8 = if raw_sr != 0u8 { raw_sr - 1u8 } else { 0u8 }
+    let scfsi: u32 = 0u32
+    let main_data_begin: i32 = 0
+    if mpeg1 {
+        gr_count = gr_count * 2u64
+        main_data_begin = bs.get_bits(9).to_i32()
+        scfsi = bs.get_bits(7 + gr_count.to_i32())
+    } else {
+        main_data_begin = (bs.get_bits(8 + gr_count.to_i32()) >> gr_count.to_u32()).to_i32()
+    }
+    let part_23_sum: i64 = 0i64
+    for gi in 0..gr_count {
+        if mono { scfsi = scfsi << 4u32 }
+        let g = mp3_gr_zero()
+        g.part_23_length = bs.get_bits(12).to_u16()
+        part_23_sum += g.part_23_length.to_i64()
+        g.big_values = bs.get_bits(9).to_u16()
+        if g.big_values > 288u16 { return .None }
+        g.global_gain = bs.get_bits(8).to_u8()
+        g.scalefac_compress = bs.get_bits(if mpeg1 { 4 } else { 9 }).to_u16()
+        g.sfb_kind = 0u8
+        g.sfb_sr = sr_idx
+        g.n_long_sfb = 22u8
+        g.n_short_sfb = 0u8
+        let tables: u32 = 0u32
+        if bs.get_bits(1) != 0u32 {
+            g.block_type = bs.get_bits(2).to_u8()
+            if g.block_type == 0u8 { return .None }
+            g.mixed_block_flag = bs.get_bits(1).to_u8()
+            g.region_count[0] = 7u8
+            g.region_count[1] = 255u8
+            if g.block_type == MP3_SHORT_BLOCK {
+                scfsi = scfsi & 0x0F0Fu32
+                if g.mixed_block_flag == 0u8 {
+                    g.region_count[0] = 8u8
+                    g.sfb_kind = 1u8
+                    g.n_long_sfb = 0u8
+                    g.n_short_sfb = 39u8
+                } else {
+                    let m25_8 = mp3_hdr_my_sr(h1, h2) == 2u8
+                    g.sfb_kind = 2u8
+                    g.n_long_sfb = if mpeg1 { 8u8 } else if m25_8 { 3u8 } else { 6u8 }
+                    g.n_short_sfb = if m25_8 { 33u8 } else { 30u8 }
+                }
+            }
+            tables = bs.get_bits(10) << 5u32
+            g.subblock_gain[0] = bs.get_bits(3).to_u8()
+            g.subblock_gain[1] = bs.get_bits(3).to_u8()
+            g.subblock_gain[2] = bs.get_bits(3).to_u8()
+        } else {
+            g.block_type = 0u8
+            g.mixed_block_flag = 0u8
+            tables = bs.get_bits(15)
+            g.region_count[0] = bs.get_bits(4).to_u8()
+            g.region_count[1] = bs.get_bits(3).to_u8()
+            g.region_count[2] = 255u8
+        }
+        g.table_select[0] = (tables >> 10u32).to_u8()
+        g.table_select[1] = ((tables >> 5u32) & 31u32).to_u8()
+        g.table_select[2] = (tables & 31u32).to_u8()
+        g.preflag = if mpeg1 { bs.get_bits(1).to_u8() } else if g.scalefac_compress >= 500u16 { 1u8 } else { 0u8 }
+        g.scalefac_scale = bs.get_bits(1).to_u8()
+        g.count1_table = bs.get_bits(1).to_u8()
+        g.scfsi = ((scfsi >> 12u32) & 15u32).to_u8()
+        scfsi = scfsi << 4u32
+        grs[gi] = g
+    }
+    if part_23_sum + bs.pos > bs.limit + main_data_begin.to_i64() * 8i64 {
+        return .None
+    }
+    .Some(main_data_begin)
+}
+
+priv fn mp3_decode_scalefactors(
+    h1: u8,
+    h3: u8,
+    mut ist_pos: Vec<u8>,
+    ist_off: u64,
+    mut bs: Mp3Bs,
+    g: Mp3GrInfo,
+    mut scf: Vec<f32>,
+    ch: u64,
+) {
+    let mpeg1 = mp3_hdr_mpeg1(h1)
+    let p_row: u64 = (if g.n_short_sfb != 0u8 { 1u64 } else { 0u64 }) + (if g.n_long_sfb == 0u8 { 1u64 } else { 0u64 })
+    let part_base: u64 = p_row * 28u64
+    let scf_size: [u8; 4] = [0u8; 4]
+    let iscf: [u8; 43] = [0u8; 43]
+    let scf_shift = g.scalefac_scale.to_i32() + 1
+    let scfsi: i32 = g.scfsi.to_i32()
+    if mpeg1 {
+        let part = MP3_SCFC_DEC[(g.scalefac_compress & 15u16).to_u64()]
+        scf_size[0] = part >> 2u8
+        scf_size[1] = part >> 2u8
+        scf_size[2] = part & 3u8
+        scf_size[3] = part & 3u8
+    } else {
+        let ist: u64 = if mp3_hdr_i_stereo(h3) && ch != 0u64 { 1u64 } else { 0u64 }
+        let sfc: i32 = g.scalefac_compress.to_i32() >> ist.to_i32()
+        let k: u64 = ist * 12u64
+        while sfc >= 0 && k + 3u64 < 24u64 {
+            let modprod: i32 = 1
+            let i: i32 = 3
+            while i >= 0 {
+                let m = MP3_M2_MOD[k + i.to_u64()].to_i32()
+                if m <= 0 { break }
+                scf_size[i.to_u64()] = ((sfc / modprod) % m).to_u8()
+                modprod = modprod * m
+                i -= 1
+            }
+            sfc -= modprod
+            k += 4u64
+        }
+        part_base = part_base + k
+        scfsi = -16
+    }
+
+    let pos_i: u64 = 0u64
+    let i: u64 = 0u64
+    let cur_scfsi = scfsi
+    while i < 4u64 && part_base + i < 84u64 {
+        let cnt = MP3_SCF_PARTS[part_base + i].to_u64()
+        if cnt == 0u64 { break }
+        if (cur_scfsi & 8) != 0 {
+            for k in 0..cnt {
+                if pos_i + k < 40u64 && ist_off + pos_i + k < ist_pos.len() {
+                    iscf[pos_i + k] = ist_pos[ist_off + pos_i + k]
+                }
+            }
+        } else {
+            let bits = scf_size[i].to_i32()
+            if bits == 0 {
+                for k in 0..cnt {
+                    if pos_i + k < 40u64 { iscf[pos_i + k] = 0u8 }
+                    if ist_off + pos_i + k < ist_pos.len() { ist_pos[ist_off + pos_i + k] = 0u8 }
+                }
+            } else {
+                let max_scf = if cur_scfsi < 0 { (1i32 << bits) - 1 } else { -1 }
+                for k in 0..cnt {
+                    let s = bs.get_bits(bits).to_i32()
+                    if ist_off + pos_i + k < ist_pos.len() {
+                        ist_pos[ist_off + pos_i + k] = if s == max_scf { 255u8 } else { s.to_u8() }
+                    }
+                    if pos_i + k < 40u64 { iscf[pos_i + k] = s.to_u8() }
+                }
+            }
+        }
+        pos_i += cnt
+        i += 1u64
+        cur_scfsi = cur_scfsi * 2
+    }
+    if pos_i + 2u64 < 43u64 {
+        iscf[pos_i] = 0u8
+        iscf[pos_i + 1u64] = 0u8
+        iscf[pos_i + 2u64] = 0u8
+    }
+
+    if g.n_short_sfb != 0u8 {
+        let sh = 3 - scf_shift
+        let si: u64 = 0u64
+        while si + 2u64 < g.n_short_sfb.to_u64() {
+            let base = g.n_long_sfb.to_u64() + si
+            if base + 2u64 < 40u64 {
+                iscf[base] = (iscf[base].to_i32() + (g.subblock_gain[0].to_i32() << sh)).to_u8()
+                iscf[base + 1u64] = (iscf[base + 1u64].to_i32() + (g.subblock_gain[1].to_i32() << sh)).to_u8()
+                iscf[base + 2u64] = (iscf[base + 2u64].to_i32() + (g.subblock_gain[2].to_i32() << sh)).to_u8()
+            }
+            si += 3u64
+        }
+    } else if g.preflag != 0u8 {
+        for pi in 0..10u64 {
+            iscf[11u64 + pi] = (iscf[11u64 + pi].to_u32() + MP3_PREAMP[pi].to_u32()).to_u8()
+        }
+    }
+
+    let ms_adj = if mp3_hdr_ms(h3) { 2 } else { 0 }
+    let gain_exp = g.global_gain.to_i32() + MP3_BITS_DEQUANT_OUT * 4 - 210 - ms_adj
+    let gain = mp3_ldexp_q2((1u32 << (MP3_MAX_SCFI / 4).to_u32()).to_f32(), MP3_MAX_SCFI - gain_exp)
+    let total_sfb = g.n_long_sfb.to_u64() + g.n_short_sfb.to_u64()
+    for bi in 0..40u64 { scf[bi] = 0.0f32 }
+    for bi in 0..std.num.min(total_sfb, 39u64) {
+        scf[bi] = mp3_ldexp_q2(gain, iscf[bi].to_i32() << scf_shift)
+    }
+}
+
+priv fn mp3_huff_byte(buf: [u8], end_byte: u64, idx: u64) -> u32 {
+    if idx < end_byte && idx < buf.len() { buf[idx].to_u32() } else { 0u32 }
+}
+
+priv fn mp3_huffman(
+    mut grbuf: Vec<f32>,
+    dst_base: u64,
+    mut bs: Mp3Bs,
+    g: Mp3GrInfo,
+    scf: [f32],
+    limit_bits: i64,
+) {
+    let dst = dst_base
+    for z in 0..576u64 {
+        if dst_base + z < grbuf.len() { grbuf[dst_base + z] = 0.0f32 }
+    }
+    let ireg: u64 = 0u64
+    let big_val_cnt = g.big_values.to_i32()
+    let sfb_i: u64 = 0u64
+    let scf_i: u64 = 0u64
+    let next_ptr: u64 = if bs.pos >= 0i64 { (bs.pos / 8i64).to_u64() } else { 0u64 }
+    let end_byte: u64 = if bs.limit >= 0i64 { (bs.limit / 8i64).to_u64() } else { 0u64 }
+    let bs_sh: i32 = (bs.pos & 7i64).to_i32() - 8
+    let bs_cache: u32 = 0u32
+    for pf in 0..4u64 {
+        bs_cache = (bs_cache << 8u32) | mp3_huff_byte(bs.buf, end_byte, next_ptr + pf)
+    }
+    bs_cache = bs_cache << (bs.pos & 7i64).to_u32()
+    next_ptr += 4u64
+    let one = 0.0f32
+
+    while big_val_cnt > 0 && (next_ptr.to_i64() * 8i64 - 24i64 + bs_sh.to_i64()) <= limit_bits && ireg < 3u64 {
+        let tab_num = g.table_select[ireg].to_u64() & 31u64
+        let sfb_cnt = g.region_count[ireg].to_i32()
+        ireg += 1u64
+        let cb_base = MP3_TABINDEX[tab_num].to_i64()
+        let linbits = MP3_LINBITS[tab_num].to_i32()
+        loop {
+            let np = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_i32() / 2
+            sfb_i += 1u64
+            if np <= 0 { break }
+            let pairs = std.num.min(big_val_cnt, np)
+            one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1u64
+            let pi = 0
+            while pi < pairs {
+                if (next_ptr.to_i64() * 8i64 - 24i64 + bs_sh.to_i64()) > limit_bits { break }
+                let w: i32 = 5
+                let idx0 = cb_base + (bs_cache >> (32 - w).to_u32()).to_i64()
+                let leaf: i32 = if idx0 >= 0i64 && idx0.to_u64() < MP3_HUFF_TABS.len() {
+                    MP3_HUFF_TABS[idx0.to_u64()].to_i32()
+                } else { 0 }
+                let guard: i32 = 0
+                while leaf < 0 && guard < 16 {
+                    guard += 1
+                    bs_cache = bs_cache << w.to_u32()
+                    bs_sh += w
+                    w = leaf & 7
+                    if w <= 0 || w > 31 { break }
+                    let idxn = cb_base + (bs_cache >> (32 - w).to_u32()).to_i64() - (leaf >> 3).to_i64()
+                    leaf = if idxn >= 0i64 && idxn.to_u64() < MP3_HUFF_TABS.len() {
+                        MP3_HUFF_TABS[idxn.to_u64()].to_i32()
+                    } else { 0 }
+                }
+                let consume = leaf >> 8
+                if consume > 0 && consume < 32 {
+                    bs_cache = bs_cache << consume.to_u32()
+                    bs_sh += consume
+                }
+                let cur_leaf = leaf
+                for _j in 0..2 {
+                    let lsb = cur_leaf & 15
+                    let sign_neg = (bs_cache & 0x80000000u32) != 0u32
+                    let val: f32 = 0.0f32
+                    if linbits > 0 && lsb == 15 {
+                        let extra = (bs_cache >> (32 - linbits).to_u32()).to_i32()
+                        bs_cache = bs_cache << linbits.to_u32()
+                        bs_sh += linbits
+                        while bs_sh >= 0 && next_ptr < end_byte {
+                            bs_cache = bs_cache | (mp3_huff_byte(bs.buf, end_byte, next_ptr) << bs_sh.to_u32())
+                            next_ptr += 1u64
+                            bs_sh -= 8
+                        }
+                        sign_neg = (bs_cache & 0x80000000u32) != 0u32
+                        let mag = lsb + extra
+                        val = one * mp3_pow_43(mag) * (if sign_neg { -1.0f32 } else { 1.0f32 })
+                    } else {
+                        let pidx = 16 + lsb - (if sign_neg { 16 } else { 0 })
+                        val = MP3_POW43[pidx.to_u64()] * one
+                    }
+                    if dst < dst_base + 576u64 && dst < grbuf.len() {
+                        grbuf[dst] = val
+                    }
+                    dst += 1u64
+                    if lsb != 0 {
+                        bs_cache = bs_cache << 1u32
+                        bs_sh += 1
+                    }
+                    cur_leaf = cur_leaf >> 4
+                }
+                while bs_sh >= 0 && next_ptr < end_byte {
+                    bs_cache = bs_cache | (mp3_huff_byte(bs.buf, end_byte, next_ptr) << bs_sh.to_u32())
+                    next_ptr += 1u64
+                    bs_sh -= 8
+                }
+                pi += 1
+            }
+            big_val_cnt -= np
+            sfb_cnt -= 1
+            if big_val_cnt <= 0 || sfb_cnt < 0 { break }
+        }
+    }
+
+    let np = 1 - big_val_cnt
+    let c1_guard: i32 = 0
+    while dst < dst_base + 576u64 && c1_guard < 160 {
+        c1_guard += 1
+        let p4 = (bs_cache >> 28u32).to_u64()
+        let leaf: i32 = if g.count1_table != 0u8 {
+            MP3_TAB33[p4].to_i32()
+        } else {
+            let l0 = MP3_TAB32[p4].to_i32()
+            if (l0 & 8) == 0 {
+                let w = l0 & 3
+                let off = (l0 >> 3).to_u64() + (if w > 0 { ((bs_cache << 4u32) >> (32 - w).to_u32()).to_u64() } else { 0u64 })
+                if off < MP3_TAB32.len() { MP3_TAB32[off].to_i32() } else { 0 }
+            } else { l0 }
+        }
+        let cons = leaf & 7
+        if cons > 0 {
+            bs_cache = bs_cache << cons.to_u32()
+            bs_sh += cons
+        }
+        if (next_ptr.to_i64() * 8i64 - 24i64 + bs_sh.to_i64()) > limit_bits { break }
+
+        np -= 1
+        if np <= 0 {
+            np = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_i32() / 2
+            sfb_i += 1u64
+            if np <= 0 { break }
+            one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1u64
+        }
+        for s in 0..2u32 {
+            if (leaf & (128u32 >> s).to_i32()) != 0 {
+                let val = if (bs_cache & 0x80000000u32) != 0u32 { -one } else { one }
+                if dst + s.to_u64() < dst_base + 576u64 { grbuf[dst + s.to_u64()] = val }
+                bs_cache = bs_cache << 1u32
+                bs_sh += 1
+            }
+        }
+        np -= 1
+        if np <= 0 {
+            np = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_i32() / 2
+            sfb_i += 1u64
+            if np <= 0 { break }
+            one = if scf_i < scf.len() { scf[scf_i] } else { 0.0f32 }
+            scf_i += 1u64
+        }
+        for s in 2..4u32 {
+            if (leaf & (128u32 >> s).to_i32()) != 0 {
+                let val = if (bs_cache & 0x80000000u32) != 0u32 { -one } else { one }
+                if dst + s.to_u64() < dst_base + 576u64 { grbuf[dst + s.to_u64()] = val }
+                bs_cache = bs_cache << 1u32
+                bs_sh += 1
+            }
+        }
+        dst += 4u64
+        while bs_sh >= 0 && next_ptr < end_byte {
+            bs_cache = bs_cache | (mp3_huff_byte(bs.buf, end_byte, next_ptr) << bs_sh.to_u32())
+            next_ptr += 1u64
+            bs_sh -= 8
+        }
+    }
+    bs.pos = limit_bits
+}
+
+priv fn mp3_midside_stereo(mut grbuf: Vec<f32>, off: u64, n: u64) {
+    for i in 0..n {
+        if off + i + 576u64 < grbuf.len() {
+            let a = grbuf[off + i]
+            let b = grbuf[off + i + 576u64]
+            grbuf[off + i] = a + b
+            grbuf[off + i + 576u64] = a - b
+        }
+    }
+}
+
+priv fn mp3_intensity_stereo(
+    mut grbuf: Vec<f32>,
+    mut ist_pos: Vec<u8>,
+    g0: Mp3GrInfo,
+    g1: Mp3GrInfo,
+    h1: u8,
+    h3: u8,
+) {
+    let mpeg1 = mp3_hdr_mpeg1(h1)
+    let n_sfb = g0.n_long_sfb.to_u64() + g0.n_short_sfb.to_u64()
+    let max_band: [i32; 3] = [-1, -1, -1]
+    let off = 0u64
+    for i in 0..n_sfb {
+        let len = mp3_sfb_at(g0.sfb_kind, g0.sfb_sr, i).to_u64()
+        let k = 0u64
+        while k + 1u64 < len {
+            if off + k + 1u64 < 576u64 {
+                if grbuf[576u64 + off + k] != 0.0f32 || grbuf[576u64 + off + k + 1u64] != 0.0f32 {
+                    max_band[i % 3u64] = i.to_i32()
+                    break
+                }
+            }
+            k += 2u64
+        }
+        off += len
+    }
+    if g0.n_long_sfb != 0u8 {
+        let mx = std.num.max(std.num.max(max_band[0], max_band[1]), max_band[2])
+        max_band[0] = mx; max_band[1] = mx; max_band[2] = mx
+    }
+    let max_blocks: u64 = if g0.n_short_sfb != 0u8 { 3u64 } else { 1u64 }
+    for bi in 0..max_blocks {
+        let def_pos: u8 = if mpeg1 { 3u8 } else { 0u8 }
+        if n_sfb >= max_blocks {
+            let itop = n_sfb - max_blocks + bi
+            if itop >= max_blocks && 39u64 + itop < ist_pos.len() {
+                let prev = itop - max_blocks
+                ist_pos[39u64 + itop] = if max_band[bi] >= prev.to_i32() { def_pos } else { ist_pos[39u64 + prev] }
+            }
+        }
+    }
+    let m2_sh = (g1.scalefac_compress & 1u16).to_i32()
+    let max_pos: u32 = if mpeg1 { 7u32 } else { 64u32 }
+    let s_scale = if mp3_hdr_test_ms(h3) { 1.41421356f32 } else { 1.0f32 }
+    let loff = 0u64
+    let i = 0u64
+    while i < 39u64 {
+        let len = mp3_sfb_at(g0.sfb_kind, g0.sfb_sr, i).to_u64()
+        if len == 0u64 { break }
+        let ipos = ist_pos[39u64 + i].to_u32()
+        if i.to_i32() > max_band[i % 3u64] && ipos < max_pos {
+            let kl = 1.0f32
+            let kr = 1.0f32
+            if mpeg1 {
+                kl = MP3_PAN[(2u32 * ipos).to_u64()]
+                kr = MP3_PAN[(2u32 * ipos + 1u32).to_u64()]
+            } else {
+                kr = mp3_ldexp_q2(1.0f32, ((ipos + 1u32) >> 1u32).to_i32() << m2_sh)
+                if (ipos & 1u32) != 0u32 { kl = kr; kr = 1.0f32 }
+            }
+            for j in 0..len {
+                if loff + j + 576u64 < grbuf.len() {
+                    let v = grbuf[loff + j]
+                    grbuf[loff + j + 576u64] = v * kr * s_scale
+                    grbuf[loff + j] = v * kl * s_scale
+                }
+            }
+        } else if mp3_hdr_test_ms(h3) {
+            mp3_midside_stereo(mut grbuf, loff, len)
+        }
+        loff += len
+        i += 1u64
+    }
+}
+
+priv fn mp3_reorder(mut grbuf: Vec<f32>, base: u64, mut scratch: Vec<f32>, g: Mp3GrInfo) {
+    let sfb_i = g.n_long_sfb.to_u64()
+    let src = base
+    let dst = 0u64
+    loop {
+        let len = mp3_sfb_at(g.sfb_kind, g.sfb_sr, sfb_i).to_u64()
+        if len == 0u64 { break }
+        for i in 0..len {
+            if src + 2u64 * len < base + 576u64 && dst + 2u64 < scratch.len() {
+                scratch[dst] = grbuf[src]
+                scratch[dst + 1u64] = grbuf[src + len]
+                scratch[dst + 2u64] = grbuf[src + 2u64 * len]
+            }
+            src += 1u64
+            dst += 3u64
+        }
+        sfb_i += 3u64
+        src += 2u64 * len
+    }
+    let copied = std.num.min(dst, 576u64)
+    for i in 0..copied {
+        if base + i < grbuf.len() && i < scratch.len() {
+            grbuf[base + i] = scratch[i]
+        }
+    }
+}
+
+priv fn mp3_antialias(mut grbuf: Vec<f32>, base: u64, nbands: i32) {
+    let off = base
+    let rem = nbands
+    while rem > 0 {
+        for i in 0..8u64 {
+            let ui = off + 18u64 + i
+            let di = off + 17u64 - i
+            if ui < grbuf.len() && di < grbuf.len() {
+                let u = grbuf[ui]
+                let d = grbuf[di]
+                grbuf[ui] = u * MP3_AA0[i] - d * MP3_AA1[i]
+                grbuf[di] = u * MP3_AA1[i] + d * MP3_AA0[i]
+            }
+        }
+        off += 18u64
+        rem -= 1
+    }
+}
+
+priv fn mp3_dct3_9(mut y: [f32; 9]) {
+    let s0 = y[0]; let s2 = y[2]; let s4 = y[4]; let s6 = y[6]; let s8 = y[8]
+    let t0 = s0 + s6 * 0.5f32
+    s0 = s0 - s6
+    let t4 = (s4 + s2) * 0.93969262f32
+    let t2 = (s8 + s2) * 0.76604444f32
+    s6 = (s4 - s8) * 0.17364818f32
+    s4 = s4 + s8 - s2
+
+    s2 = s0 - s4 * 0.5f32
+    y[4] = s4 + s0
+    s8 = t0 - t2 + s6
+    s0 = t0 - t4 + t2
+    s4 = t0 + t4 - s6
+
+    let s1 = y[1]; let s3 = y[3]; let s5 = y[5]; let s7 = y[7]
+    s3 = s3 * 0.86602540f32
+    t0 = (s5 + s1) * 0.98480775f32
+    t4 = (s5 - s7) * 0.34202014f32
+    t2 = (s1 + s7) * 0.64278761f32
+    s1 = (s1 - s5 - s7) * 0.86602540f32
+
+    s5 = t0 - s3 - t2
+    s7 = t4 - s3 - t0
+    s3 = t4 + s3 - t2
+
+    y[0] = s4 - s7
+    y[1] = s2 + s1
+    y[2] = s0 - s3
+    y[3] = s8 + s5
+    y[5] = s8 - s5
+    y[6] = s0 + s3
+    y[7] = s2 - s1
+    y[8] = s4 + s7
+}
+
+priv fn mp3_imdct36(mut grbuf: Vec<f32>, g_off: u64, mut ovl_buf: Vec<f32>, o_off: u64, win_stop: bool, nbands: u64) {
+    let go = g_off
+    let oo = o_off
+    for _j in 0..nbands {
+        let co: [f32; 9] = [0.0f32; 9]
+        let si: [f32; 9] = [0.0f32; 9]
+        co[0] = -grbuf[go]
+        si[0] = grbuf[go + 17u64]
+        for i in 0..4u64 {
+            si[8u64 - 2u64 * i] = grbuf[go + 4u64 * i + 1u64] - grbuf[go + 4u64 * i + 2u64]
+            co[1u64 + 2u64 * i] = grbuf[go + 4u64 * i + 1u64] + grbuf[go + 4u64 * i + 2u64]
+            si[7u64 - 2u64 * i] = grbuf[go + 4u64 * i + 4u64] - grbuf[go + 4u64 * i + 3u64]
+            co[2u64 + 2u64 * i] = -(grbuf[go + 4u64 * i + 3u64] + grbuf[go + 4u64 * i + 4u64])
+        }
+        mp3_dct3_9(mut co)
+        mp3_dct3_9(mut si)
+        si[1] = -si[1]; si[3] = -si[3]; si[5] = -si[5]; si[7] = -si[7]
+        for i in 0..9u64 {
+            let ovl = ovl_buf[oo + i]
+            let sum = co[i] * MP3_TWID9[9u64 + i] + si[i] * MP3_TWID9[i]
+            ovl_buf[oo + i] = co[i] * MP3_TWID9[i] - si[i] * MP3_TWID9[9u64 + i]
+            let w0 = if win_stop { MP3_MDCT_WIN1[i] } else { MP3_MDCT_WIN0[i] }
+            let w1 = if win_stop { MP3_MDCT_WIN1[9u64 + i] } else { MP3_MDCT_WIN0[9u64 + i] }
+            grbuf[go + i] = ovl * w0 - sum * w1
+            grbuf[go + 17u64 - i] = ovl * w1 + sum * w0
+        }
+        go += 18u64
+        oo += 9u64
+    }
+}
+
+priv fn mp3_idct3(x0: f32, x1: f32, x2: f32) -> (f32, f32, f32) {
+    let m1 = x1 * 0.86602540f32
+    let a1 = x0 - x2 * 0.5f32
+    (a1 + m1, x0 + x2, a1 - m1)
+}
+
+priv fn mp3_imdct12(
+    tmp: [f32; 18],
+    x_off: u64,
+    mut dst: Vec<f32>,
+    d_off: u64,
+    mut ovl_buf: Vec<f32>,
+    o_off: u64,
+) {
+    let c = mp3_idct3(-tmp[x_off], tmp[x_off + 6u64] + tmp[x_off + 3u64], tmp[x_off + 12u64] + tmp[x_off + 9u64])
+    let s = mp3_idct3(tmp[x_off + 15u64], tmp[x_off + 12u64] - tmp[x_off + 9u64], tmp[x_off + 6u64] - tmp[x_off + 3u64])
+    let co: [f32; 3] = [c.0, c.1, c.2]
+    let si: [f32; 3] = [s.0, -s.1, s.2]
+    for i in 0..3u64 {
+        let ovl = ovl_buf[o_off + i]
+        let sum = co[i] * MP3_TWID3[3u64 + i] + si[i] * MP3_TWID3[i]
+        ovl_buf[o_off + i] = co[i] * MP3_TWID3[i] - si[i] * MP3_TWID3[3u64 + i]
+        dst[d_off + i] = ovl * MP3_TWID3[2u64 - i] - sum * MP3_TWID3[5u64 - i]
+        dst[d_off + 5u64 - i] = ovl * MP3_TWID3[5u64 - i] + sum * MP3_TWID3[2u64 - i]
+    }
+}
+
+priv fn mp3_imdct_short(mut grbuf: Vec<f32>, g_off: u64, mut ovl_buf: Vec<f32>, o_off: u64, nbands: u64) {
+    let go = g_off
+    let oo = o_off
+    for _b in 0..nbands {
+        let tmp: [f32; 18] = [0.0f32; 18]
+        for i in 0..18u64 { tmp[i] = grbuf[go + i] }
+        for i in 0..6u64 { grbuf[go + i] = ovl_buf[oo + i] }
+        let c0 = mp3_idct3(-tmp[0], tmp[6] + tmp[3], tmp[12] + tmp[9])
+        let s0 = mp3_idct3(tmp[15], tmp[12] - tmp[9], tmp[6] - tmp[3])
+        let co0: [f32; 3] = [c0.0, c0.1, c0.2]
+        let si0: [f32; 3] = [s0.0, -s0.1, s0.2]
+        for i in 0..3u64 {
+            let ovl = ovl_buf[oo + 6u64 + i]
+            let sum = co0[i] * MP3_TWID3[3u64 + i] + si0[i] * MP3_TWID3[i]
+            ovl_buf[oo + 6u64 + i] = co0[i] * MP3_TWID3[i] - si0[i] * MP3_TWID3[3u64 + i]
+            grbuf[go + 6u64 + i] = ovl * MP3_TWID3[2u64 - i] - sum * MP3_TWID3[5u64 - i]
+            grbuf[go + 11u64 - i] = ovl * MP3_TWID3[5u64 - i] + sum * MP3_TWID3[2u64 - i]
+        }
+        mp3_imdct12(tmp, 1u64, mut grbuf, go + 12u64, mut ovl_buf, oo + 6u64)
+        let c2 = mp3_idct3(-tmp[2], tmp[8] + tmp[5], tmp[14] + tmp[11])
+        let s2 = mp3_idct3(tmp[17], tmp[14] - tmp[11], tmp[8] - tmp[5])
+        let co2: [f32; 3] = [c2.0, c2.1, c2.2]
+        let si2: [f32; 3] = [s2.0, -s2.1, s2.2]
+        for i in 0..3u64 {
+            let ovl = ovl_buf[oo + 6u64 + i]
+            let sum = co2[i] * MP3_TWID3[3u64 + i] + si2[i] * MP3_TWID3[i]
+            ovl_buf[oo + 6u64 + i] = co2[i] * MP3_TWID3[i] - si2[i] * MP3_TWID3[3u64 + i]
+            ovl_buf[oo + i] = ovl * MP3_TWID3[2u64 - i] - sum * MP3_TWID3[5u64 - i]
+            ovl_buf[oo + 5u64 - i] = ovl * MP3_TWID3[5u64 - i] + sum * MP3_TWID3[2u64 - i]
+        }
+        go += 18u64
+        oo += 9u64
+    }
+}
+
+priv fn mp3_change_sign(mut grbuf: Vec<f32>, base: u64) {
+    let b: u64 = 0u64
+    let off = base + 18u64
+    while b < 32u64 {
+        let i: u64 = 1u64
+        while i < 18u64 {
+            grbuf[off + i] = -grbuf[off + i]
+            i += 2u64
+        }
+        off += 36u64
+        b += 2u64
+    }
+}
+
+priv fn mp3_dct_ii(mut grbuf: Vec<f32>, base: u64, n: u64) {
+    for k in 0..n {
+        let y = base + k
+        let t: [f32; 32] = [0.0f32; 32]
+        for i in 0..8u64 {
+            let x0 = grbuf[y + i * 18u64]
+            let x1 = grbuf[y + (15u64 - i) * 18u64]
+            let x2 = grbuf[y + (16u64 + i) * 18u64]
+            let x3 = grbuf[y + (31u64 - i) * 18u64]
+            let t0 = x0 + x3
+            let t1 = x1 + x2
+            let t2 = (x1 - x2) * MP3_DCT_SEC[3u64 * i]
+            let t3 = (x0 - x3) * MP3_DCT_SEC[3u64 * i + 1u64]
+            let s2 = MP3_DCT_SEC[3u64 * i + 2u64]
+            t[i] = t0 + t1
+            t[8u64 + i] = (t0 - t1) * s2
+            t[16u64 + i] = t3 + t2
+            t[24u64 + i] = (t3 - t2) * s2
+        }
+        for row in 0..4u64 {
+            let rb = row * 8u64
+            let x0 = t[rb]; let x1 = t[rb + 1u64]; let x2 = t[rb + 2u64]; let x3 = t[rb + 3u64]
+            let x4 = t[rb + 4u64]; let x5 = t[rb + 5u64]; let x6 = t[rb + 6u64]; let x7 = t[rb + 7u64]
+            let xt = x0 - x7; x0 = x0 + x7
+            x7 = x1 - x6; x1 = x1 + x6
+            x6 = x2 - x5; x2 = x2 + x5
+            x5 = x3 - x4; x3 = x3 + x4
+            x4 = x0 - x3; x0 = x0 + x3
+            x3 = x1 - x2; x1 = x1 + x2
+            t[rb] = x0 + x1
+            t[rb + 4u64] = (x0 - x1) * 0.70710677f32
+            x5 = x5 + x6
+            x6 = (x6 + x7) * 0.70710677f32
+            x7 = x7 + xt
+            x3 = (x3 + x4) * 0.70710677f32
+            x5 = x5 - x7 * 0.198912367f32
+            x7 = x7 + x5 * 0.382683432f32
+            x5 = x5 - x7 * 0.198912367f32
+            x0 = xt - x6; xt = xt + x6
+            t[rb + 1u64] = (xt + x7) * 0.50979561f32
+            t[rb + 2u64] = (x4 + x3) * 0.54119611f32
+            t[rb + 3u64] = (x0 - x5) * 0.60134488f32
+            t[rb + 5u64] = (x0 + x5) * 0.89997619f32
+            t[rb + 6u64] = (x4 - x3) * 1.30656302f32
+            t[rb + 7u64] = (xt - x7) * 2.56291556f32
+        }
+        let oy = y
+        for i in 0..7u64 {
+            grbuf[oy] = t[i]
+            grbuf[oy + 18u64] = t[16u64 + i] + t[24u64 + i] + t[25u64 + i]
+            grbuf[oy + 36u64] = t[8u64 + i] + t[9u64 + i]
+            grbuf[oy + 54u64] = t[17u64 + i] + t[24u64 + i] + t[25u64 + i]
+            oy += 72u64
+        }
+        grbuf[oy] = t[7]
+        grbuf[oy + 18u64] = t[23] + t[31]
+        grbuf[oy + 36u64] = t[15]
+        grbuf[oy + 54u64] = t[31]
+    }
+}
+
+priv fn mp3_scale_f32(s: f32) -> f32 {
+    if std.f32.is_finite(s) { std.f32.clamp(s * (1.0f32 / 32768.0f32), -1.0f32, 1.0f32) } else { 0.0f32 }
+}
+
+priv fn mp3_synth_pair(mut pcm: Vec<f32>, p_off: u64, nch: u64, lins: [f32], z: u64) {
+    let a = (lins[z + 14u64 * 64u64] - lins[z]) * 29.0f32 +
+        (lins[z + 64u64] + lins[z + 13u64 * 64u64]) * 213.0f32 +
+        (lins[z + 12u64 * 64u64] - lins[z + 2u64 * 64u64]) * 459.0f32 +
+        (lins[z + 3u64 * 64u64] + lins[z + 11u64 * 64u64]) * 2037.0f32 +
+        (lins[z + 10u64 * 64u64] - lins[z + 4u64 * 64u64]) * 5153.0f32 +
+        (lins[z + 5u64 * 64u64] + lins[z + 9u64 * 64u64]) * 6574.0f32 +
+        (lins[z + 8u64 * 64u64] - lins[z + 6u64 * 64u64]) * 37489.0f32 +
+        lins[z + 7u64 * 64u64] * 75038.0f32
+    pcm[p_off] = mp3_scale_f32(a)
+    let z2 = z + 2u64
+    let b = lins[z2 + 14u64 * 64u64] * 104.0f32 +
+        lins[z2 + 12u64 * 64u64] * 1567.0f32 +
+        lins[z2 + 10u64 * 64u64] * 9727.0f32 +
+        lins[z2 + 8u64 * 64u64] * 64019.0f32 +
+        lins[z2 + 6u64 * 64u64] * -9975.0f32 +
+        lins[z2 + 4u64 * 64u64] * -45.0f32 +
+        lins[z2 + 2u64 * 64u64] * 146.0f32 +
+        lins[z2] * -5.0f32
+    pcm[p_off + 16u64 * nch] = mp3_scale_f32(b)
+}
+
+priv fn mp3_synth_granule(
+    mut qmf: Vec<f32>,
+    mut grbuf: Vec<f32>,
+    nbands: u64,
+    nch: u64,
+    mut pcm: Vec<f32>,
+    pcm_base: u64,
+    mut lins: Vec<f32>,
+) {
+    for ch in 0..nch {
+        mp3_dct_ii(mut grbuf, ch * 576u64, nbands)
+    }
+    for i in 0..960u64 { lins[i] = qmf[i] }
+    for i in 960u64..(960u64 + 64u64 * nbands) {
+        if i < lins.len() { lins[i] = 0.0f32 }
+    }
+    let band: u64 = 0u64
+    while band < nbands {
+        let xl = band
+        let xr = band + 576u64 * (nch - 1u64)
+        let l_base = band * 64u64
+        let zlin = l_base + 15u64 * 64u64
+        let dl = pcm_base + 32u64 * nch * band
+        let dr = dl + (nch - 1u64)
+
+        lins[zlin + 60u64] = grbuf[xl + 288u64]
+        lins[zlin + 61u64] = grbuf[xr + 288u64]
+        lins[zlin + 62u64] = grbuf[xl]
+        lins[zlin + 63u64] = grbuf[xr]
+        lins[zlin + 124u64] = grbuf[xl + 289u64]
+        lins[zlin + 125u64] = grbuf[xr + 289u64]
+        lins[zlin + 126u64] = grbuf[xl + 1u64]
+        lins[zlin + 127u64] = grbuf[xr + 1u64]
+
+        mp3_synth_pair(mut pcm, dr, nch, lins, l_base + 61u64)
+        mp3_synth_pair(mut pcm, dr + 32u64 * nch, nch, lins, l_base + 125u64)
+        mp3_synth_pair(mut pcm, dl, nch, lins, l_base + 60u64)
+        mp3_synth_pair(mut pcm, dl + 32u64 * nch, nch, lins, l_base + 124u64)
+
+        let wi: u64 = 0u64
+        let i: i64 = 14i64
+        while i >= 0i64 {
+            let ui = i.to_u64()
+            lins[zlin + 4u64 * ui] = grbuf[xl + 18u64 * (31u64 - ui)]
+            lins[zlin + 4u64 * ui + 1u64] = grbuf[xr + 18u64 * (31u64 - ui)]
+            lins[zlin + 4u64 * ui + 2u64] = grbuf[xl + 1u64 + 18u64 * (31u64 - ui)]
+            lins[zlin + 4u64 * ui + 3u64] = grbuf[xr + 1u64 + 18u64 * (31u64 - ui)]
+            let p_hi = zlin + 4u64 * (ui + 16u64)
+            lins[p_hi] = grbuf[xl + 1u64 + 18u64 * (1u64 + ui)]
+            lins[p_hi + 1u64] = grbuf[xr + 1u64 + 18u64 * (1u64 + ui)]
+            let p_lo = (zlin.to_i64() + 4i64 * (i - 16i64)).to_u64()
+            lins[p_lo + 2u64] = grbuf[xl + 18u64 * (1u64 + ui)]
+            lins[p_lo + 3u64] = grbuf[xr + 18u64 * (1u64 + ui)]
+
+            let a: [f32; 4] = [0.0f32; 4]
+            let b: [f32; 4] = [0.0f32; 4]
+            for k in 0..8u64 {
+                let w0 = MP3_SYNTH_WIN[wi]; wi += 1u64
+                let w1 = MP3_SYNTH_WIN[wi]; wi += 1u64
+                let vz = (zlin.to_i64() + 4i64 * i - k.to_i64() * 64i64).to_u64()
+                let vy = (zlin.to_i64() + 4i64 * i - (15i64 - k.to_i64()) * 64i64).to_u64()
+                for j in 0..4u64 {
+                    let zv = lins[vz + j]
+                    let yv = lins[vy + j]
+                    let bv = zv * w1 + yv * w0
+                    let av = if k == 0u64 || k == 2u64 || k == 4u64 || k == 6u64 {
+                        zv * w0 - yv * w1
+                    } else {
+                        yv * w1 - zv * w0
+                    }
+                    if k == 0u64 {
+                        b[j] = bv; a[j] = av
+                    } else {
+                        b[j] = b[j] + bv; a[j] = a[j] + av
+                    }
+                }
+            }
+            pcm[dr + (15u64 - ui) * nch] = mp3_scale_f32(a[1])
+            pcm[dr + (17u64 + ui) * nch] = mp3_scale_f32(b[1])
+            pcm[dl + (15u64 - ui) * nch] = mp3_scale_f32(a[0])
+            pcm[dl + (17u64 + ui) * nch] = mp3_scale_f32(b[0])
+            pcm[dr + (47u64 - ui) * nch] = mp3_scale_f32(a[3])
+            pcm[dr + (49u64 + ui) * nch] = mp3_scale_f32(b[3])
+            pcm[dl + (47u64 - ui) * nch] = mp3_scale_f32(a[2])
+            pcm[dl + (49u64 + ui) * nch] = mp3_scale_f32(b[2])
+            i -= 1i64
+        }
+        band += 2u64
+    }
+    if nch == 1u64 {
+        let i = 0u64
+        while i < 960u64 {
+            qmf[i] = lins[nbands * 64u64 + i]
+            i += 2u64
+        }
+    } else {
+        for i in 0..960u64 { qmf[i] = lins[nbands * 64u64 + i] }
+    }
+}
+
+/// Decodes MPEG-1/2/2.5 Layer III (MP3) bytes into interleaved stereo `f32` PCM (`[-1.0, 1.0]`).
+/// Rejects malformed or unsupported data with `AudioError.InvalidMp3` / `UnsupportedFormat`; never traps.
+pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
+    let start = mp3_skip_id3v2(bytes)
+    let end = bytes.len()
+    if end >= start + 128u64 && bytes[end - 128u64] == 'T' && bytes[end - 127u64] == 'A' && bytes[end - 126u64] == 'G' {
+        end -= 128u64
+    }
+    if end <= start + 4u64 { fail AudioError.InvalidMp3 }
+
+    let qmf: Vec<f32> = Vec.filled(960u64, 0.0f32)
+    let mdct_ovl: Vec<f32> = Vec.filled(2u64 * 32u64 * 9u64, 0.0f32)
+    let grbuf: Vec<f32> = Vec.filled(2u64 * 576u64, 0.0f32)
+    let scf: Vec<f32> = Vec.filled(40u64, 0.0f32)
+    let lins: Vec<f32> = Vec.filled((15u64 + 18u64) * 64u64, 0.0f32)
+    let ist_pos: Vec<u8> = Vec.filled(2u64 * 39u64, 0u8)
+    let reserv: Vec<u8> = []
+    let out_samples: Vec<f32> = []
+    let out_sr: u32 = 0u32
+    let frame_count: u64 = 0u64
+
+    let pos = start
+    while pos + 4u64 <= end && frame_count < MP3_MAX_FRAMES {
+        if !mp3_hdr_valid(bytes[pos], bytes[pos + 1u64], bytes[pos + 2u64]) {
+            pos += 1u64
+            continue
+        }
+        let h1 = bytes[pos + 1u64]
+        let h2 = bytes[pos + 2u64]
+        let h3 = bytes[pos + 3u64]
+        let sr = mp3_hdr_sr(h1, h2)
+        let fbytes = mp3_hdr_frame_bytes(h1, h2)
+        let fsize = fbytes + mp3_hdr_pad(h2)
+        if sr == 0u32 || fsize < 20u64 || pos + fsize > end {
+            pos += 1u64
+            continue
+        }
+        if out_sr == 0u32 {
+            out_sr = sr
+        } else if sr != out_sr {
+            break
+        }
+        let nch: u64 = if mp3_hdr_mono(h3) { 1u64 } else { 2u64 }
+        let ngr: u64 = if mp3_hdr_mpeg1(h1) { 2u64 } else { 1u64 }
+        let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
+        if hdr_sz >= fsize { pos += fsize; continue }
+
+        let side_vec: Vec<u8> = Vec.with_capacity(fsize - hdr_sz)
+        for bi in hdr_sz..fsize { side_vec.push(bytes[pos + bi]) }
+        let side_bs = Mp3Bs { buf: side_vec, pos: 0i64, limit: ((fsize - hdr_sz) * 8u64).to_i64() }
+        let grs: Vec<Mp3GrInfo> = Vec.filled(4u64, mp3_gr_zero())
+        let .Some(main_data_begin) = mp3_read_side_info(mut side_bs, h1, h2, h3, mut grs) else {
+            pos += fsize
+            continue
+        }
+
+        let side_used = if side_bs.pos >= 0i64 { (side_bs.pos / 8i64).to_u64() } else { 0u64 }
+        let frame_main_len = if fsize - hdr_sz > side_used { fsize - hdr_sz - side_used } else { 0u64 }
+        let mdb = main_data_begin.to_u64()
+        let bytes_have = std.num.min(reserv.len(), mdb)
+        let r_start = if reserv.len() > mdb { reserv.len() - mdb } else { 0u64 }
+        let maindata: Vec<u8> = Vec.with_capacity(std.num.min(bytes_have + frame_main_len, MP3_MAINDATA_CAP))
+        for ri in 0..bytes_have {
+            if r_start + ri < reserv.len() { maindata.push(reserv[r_start + ri]) }
+        }
+        for fi in 0..frame_main_len {
+            if pos + hdr_sz + side_used + fi < end {
+                maindata.push(bytes[pos + hdr_sz + side_used + fi])
+            }
+        }
+        let main_bs = Mp3Bs { buf: maindata, pos: 0i64, limit: (maindata.len() * 8u64).to_i64() }
+
+        let can_decode = reserv.len() >= mdb
+        if can_decode {
+            let fsamps = mp3_hdr_frame_samples(h1)
+            if out_samples.len() + fsamps * 2u64 > MP3_MAX_OUT_SAMPLES { break }
+            let frame_pcm: Vec<f32> = Vec.filled(fsamps * nch, 0.0f32)
+            for gr_i in 0..ngr {
+                let gbase = gr_i * nch
+                for ch in 0..nch {
+                    let g = grs[gbase + ch]
+                    let lim = main_bs.pos + g.part_23_length.to_i64()
+                    mp3_decode_scalefactors(h1, h3, mut ist_pos, ch * 39u64, mut main_bs, g, mut scf, ch)
+                    mp3_huffman(mut grbuf, ch * 576u64, mut main_bs, g, scf, lim)
+                }
+                if nch == 2u64 {
+                    if mp3_hdr_i_stereo(h3) {
+                        mp3_intensity_stereo(mut grbuf, mut ist_pos, grs[gbase], grs[gbase + 1u64], h1, h3)
+                    } else if mp3_hdr_ms(h3) {
+                        mp3_midside_stereo(mut grbuf, 0u64, 576u64)
+                    }
+                }
+                for ch in 0..nch {
+                    let g = grs[gbase + ch]
+                    let n_long: u64 = if g.mixed_block_flag != 0u8 {
+                        if mp3_hdr_my_sr(h1, h2) == 2u8 { 2u64 } else { 2u64 }
+                    } else { 0u64 }
+                    let aa_bands: i32 = 31
+                    if g.n_short_sfb != 0u8 {
+                        aa_bands = n_long.to_i32() - 1
+                        mp3_reorder(mut grbuf, ch * 576u64 + n_long * 18u64, mut lins, g)
+                    }
+                    mp3_antialias(mut grbuf, ch * 576u64, aa_bands)
+                    let ovl_base = ch * 288u64
+                    if n_long > 0u64 {
+                        mp3_imdct36(mut grbuf, ch * 576u64, mut mdct_ovl, ovl_base, false, n_long)
+                    }
+                    if g.block_type == MP3_SHORT_BLOCK {
+                        mp3_imdct_short(mut grbuf, ch * 576u64 + n_long * 18u64, mut mdct_ovl, ovl_base + n_long * 9u64, 32u64 - n_long)
+                    } else {
+                        mp3_imdct36(mut grbuf, ch * 576u64 + n_long * 18u64, mut mdct_ovl, ovl_base + n_long * 9u64, g.block_type == MP3_STOP_BLOCK, 32u64 - n_long)
+                    }
+                    mp3_change_sign(mut grbuf, ch * 576u64)
+                }
+                mp3_synth_granule(mut qmf, mut grbuf, 18u64, nch, mut frame_pcm, gr_i * 576u64 * nch, mut lins)
+            }
+            if nch == 1u64 {
+                for si in 0..fsamps {
+                    let s = frame_pcm[si]
+                    out_samples.push(s)
+                    out_samples.push(s)
+                }
+            } else {
+                for si in 0..(fsamps * 2u64) {
+                    out_samples.push(frame_pcm[si])
+                }
+            }
+            frame_count += 1u64
+        }
+
+        // Save trailing bytes into the bit reservoir.
+        let r_pos: u64 = if main_bs.pos >= 0i64 { ((main_bs.pos + 7i64) / 8i64).to_u64() } else { 0u64 }
+        let rem: u64 = if main_bs.buf.len() > r_pos { main_bs.buf.len() - r_pos } else { 0u64 }
+        if rem > MP3_MAX_RESERVOIR {
+            r_pos += rem - MP3_MAX_RESERVOIR
+            rem = MP3_MAX_RESERVOIR
+        }
+        let next_res: Vec<u8> = Vec.with_capacity(rem)
+        for ri in 0..rem {
+            next_res.push(main_bs.buf[r_pos + ri])
+        }
+        reserv = move next_res
+        pos += fsize
+    }
+
+    if out_sr == 0u32 || out_samples.len() == 0u64 {
+        fail AudioError.InvalidMp3
+    }
+    SoundClip { sample_rate: out_sr, channels: 2u32, samples: out_samples }
+}

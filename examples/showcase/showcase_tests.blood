@@ -22,19 +22,19 @@ priv fn spectrum_dft_zero_alloc(mut s: SpectrumState) {
 
 test "all 21 showcase scenes render deterministically in Headless.Software" {
     for idx in 0u32..SCENE_COUNT {
-        let a = provide { jonlib.Headless.Software(128u32, 96u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
+        let a = provide { fletch.Headless.Software(128u32, 96u32), fletch.Input.Test, fletch.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 120u64, 128.0f32, 96.0f32)
             s.step(0.016f32, 128.0f32, 96.0f32, false)
             s.render(128u32, 96u32, false)
-            let img = jonlib.Headless.snapshot_image()
+            let img = fletch.Headless.snapshot_image()
             s.cleanup()
             img
         }
-        let b = provide { jonlib.Headless.Software(128u32, 96u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
+        let b = provide { fletch.Headless.Software(128u32, 96u32), fletch.Input.Test, fletch.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 120u64, 128.0f32, 96.0f32)
             s.step(0.016f32, 128.0f32, 96.0f32, false)
             s.render(128u32, 96u32, false)
-            let img = jonlib.Headless.snapshot_image()
+            let img = fletch.Headless.snapshot_image()
             s.cleanup()
             img
         }
@@ -64,7 +64,7 @@ test "hot loops allocate zero heap bytes under @budget(max_heap_allocs: 0)" {
 }
 
 test "cellular automata recycles texture slots across 20 upload/unload cycles" {
-    provide { jonlib.Headless.Software(128u32, 96u32) } {
+    provide { fletch.Headless.Software(128u32, 96u32) } {
         let ca = AutomataState.new(0u32)
         let first_id: u32 = 0u32
         for f in 0..20u64 {
@@ -75,7 +75,7 @@ test "cellular automata recycles texture slots across 20 upload/unload cycles" {
             } else {
                 assert ca.tex.id == first_id
             }
-            assert jonlib.is_texture_valid(ca.tex)
+            assert fletch.is_texture_valid(ca.tex)
         }
         ca.unload()
         assert ca.tex.is_none()
@@ -83,21 +83,21 @@ test "cellular automata recycles texture slots across 20 upload/unload cycles" {
 }
 
 test "audio_sound_multi saturates 32 voices and steals cleanly" {
-    provide { jonlib.Headless.Audio(48000u32) } {
-        let sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.5f32, 0.1f32))
+    provide { fletch.Headless.Audio(48000u32) } {
+        let sfx = fletch.load_sound_clip(fletch.SoundClip.sine(48000u32, 440.0f32, 0.5f32, 0.1f32))
         for i in 0..40 {
-            let _ = jonlib.play_sound_ex(sfx, 0.3f32, 0.0f32, 0.8f32 + i.to_f32() * 0.02f32, false)
+            let _ = fletch.play_sound_ex(sfx, 0.3f32, 0.0f32, 0.8f32 + i.to_f32() * 0.02f32, false)
         }
-        assert jonlib.active_voices() == jonlib.MAX_VOICES.to_u32()
+        assert fletch.active_voices() == fletch.MAX_VOICES.to_u32()
         let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
-        let rendered = jonlib.Headless.audio_render_frames(mut pcm)
+        let rendered = fletch.Headless.audio_render_frames(mut pcm)
         assert rendered == 256u64
-        assert jonlib.unload_sound(sfx)
+        assert fletch.unload_sound(sfx)
     }
 }
 
 test "core_3d_picking hits center cube and misses empty margin" {
-    let cam = jonlib.Camera3D {
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(0.0f32, 2.2f32, 8.8f32),
         target: math.Vec3.new(0.0f32, 1.4f32, 0.0f32),
         up: math.Vec3.Y,
@@ -117,17 +117,17 @@ test "Metal offscreen matches Headless.Software on key showcase scenes" {
     let scenes: [u32; 4] = [3u32, 12u32, 19u32, 20u32]
     for i in 0..4u64 {
         let idx = scenes[i]
-        let sw = provide { jonlib.Headless.Software(96u32, 72u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
+        let sw = provide { fletch.Headless.Software(96u32, 72u32), fletch.Input.Test, fletch.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 60u64, 96.0f32, 72.0f32)
             s.render(96u32, 72u32, false)
-            let img = jonlib.Headless.snapshot_image()
+            let img = fletch.Headless.snapshot_image()
             s.cleanup()
             img
         }
-        let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(96u32, 72u32), jonlib.Input.Test, jonlib.Headless.Audio(48000u32) } {
+        let mtl = provide { fletch_mac.MacSys, fletch_mac.Offscreen(96u32, 72u32), fletch.Input.Test, fletch.Headless.Audio(48000u32) } {
             let s = ShowcaseState.new(idx, 60u64, 96.0f32, 72.0f32)
             s.render(96u32, 72u32, false)
-            let img = jonlib_mac.Offscreen.snapshot_image()
+            let img = fletch_mac.Offscreen.snapshot_image()
             s.cleanup()
             img
         }
@@ -138,25 +138,25 @@ test "Metal offscreen matches Headless.Software on key showcase scenes" {
 
 @target(os: "macos")
 test "Metal ASan stress: 5000 bunnies and 15-frame cellular automata texture churn" {
-    provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(320u32, 240u32) } {
-        let tex = jonlib.load_texture_from_image(make_bunny_image())
+    provide { fletch_mac.MacSys, fletch_mac.Offscreen(320u32, 240u32) } {
+        let tex = fletch.load_texture_from_image(make_bunny_image())
         let b = BunnyMarkState.new(5000u64, 320.0f32, 240.0f32, 99u64)
         b.step(0.016f32, 320.0f32, 240.0f32)
-        jonlib.clear_background(jonlib.SLATE)
+        fletch.clear_background(fletch.SLATE)
         b.render_bulk(tex)
-        jonlib_mac.Offscreen.present()
-        jonlib.clear_background(jonlib.SLATE)
+        fletch_mac.Offscreen.present()
+        fletch.clear_background(fletch.SLATE)
         b.render_per_quad(tex)
-        jonlib_mac.Offscreen.present()
-        assert jonlib.unload_texture(tex)
+        fletch_mac.Offscreen.present()
+        assert fletch.unload_texture(tex)
 
         let ca = AutomataState.new(2u32)
         for _f in 0..15u64 {
             ca.step_rows(3u32)
             ca.upload_and_draw(320.0f32, 240.0f32)
-            jonlib_mac.Offscreen.present()
+            fletch_mac.Offscreen.present()
         }
         ca.unload()
-        assert jonlib_mac.Offscreen.checksum() != 0u64
+        assert fletch_mac.Offscreen.checksum() != 0u64
     }
 }

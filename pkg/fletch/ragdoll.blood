@@ -1,0 +1,756 @@
+namespace fletch
+
+/// Physics limb definition mapping a `PhysicsWorld3D` rigid body to a `Skeleton` node index.
+/// `rest_pos` is the bone origin in the ragdoll root frame; `local_offset` is the body center offset
+/// relative to the bone origin in the bone-local frame.
+@derive(Copy)
+pub struct RagdollLimbDef {
+    pub bone_node: u32
+    pub shape: Shape3D
+    pub rest_pos: math.Vec3 = math.Vec3.ZERO
+    pub local_offset: math.Vec3 = math.Vec3.ZERO
+    pub mass: f32
+    pub restitution: f32
+    pub friction: f32
+}
+
+/// Articulated constraint linking two limbs in a `Ragdoll3D` (`collide_connected` forced `false`).
+pub struct RagdollJointDef {
+    pub parent_limb: u32
+    pub child_limb: u32
+    pub kind: Joint3DKind
+    pub local_anchor_parent: math.Vec3
+    pub local_anchor_child: math.Vec3
+    pub local_axis_parent: math.Vec3
+    pub local_axis_child: math.Vec3
+    pub enable_limits: bool
+    pub lower_angle: f32
+    pub upper_angle: f32
+}
+
+priv fn RagdollJointDef.duplicate(jd: view RagdollJointDef) -> RagdollJointDef {
+    RagdollJointDef {
+        parent_limb: jd.parent_limb,
+        child_limb: jd.child_limb,
+        kind: jd.kind,
+        local_anchor_parent: jd.local_anchor_parent,
+        local_anchor_child: jd.local_anchor_child,
+        local_axis_parent: jd.local_axis_parent,
+        local_axis_child: jd.local_axis_child,
+        enable_limits: jd.enable_limits,
+        lower_angle: jd.lower_angle,
+        upper_angle: jd.upper_angle,
+    }
+}
+
+priv const RAGDOLL_MAX_SCRATCH_NODES: u64 = 4096u64
+
+/// Articulated 3D ragdoll composing `PhysicsWorld3D` rigid bodies/joints with `Skeleton` and `SkeletonPose`.
+/// Kinematic velocity is tracked internally without double-integrating bodies during `PhysicsWorld3D.step`.
+pub struct Ragdoll3D {
+    limbs: Vec<Body3DId>
+    joints: Vec<Joint3DId>
+    joint_defs: Vec<RagdollJointDef>
+    joint_refs_a: Vec<math.Vec3>
+    joint_refs_b: Vec<math.Vec3>
+    bone_nodes: Vec<u32>
+    local_offsets: Vec<math.Vec3>
+    masses: Vec<f32>
+    prev_pose_pos: Vec<math.Vec3>
+    prev_pose_rot: Vec<math.Quat>
+    pose_vel: Vec<math.Vec3>
+    pose_ang_vel: Vec<math.Vec3>
+    has_prev_pose: Vec<bool>
+    pub is_dynamic: bool
+    scratch_local: Vec<math.Mat4>
+    scratch_world: Vec<math.Mat4>
+}
+
+pub fn Ragdoll3D.limb_count(r: view Ragdoll3D) -> u64 {
+    r.limbs.len()
+}
+
+pub fn Ragdoll3D.joint_count(r: view Ragdoll3D) -> u64 {
+    r.joints.len()
+}
+
+pub fn Ragdoll3D.configured_joint_count(r: view Ragdoll3D) -> u64 {
+    r.joint_defs.len()
+}
+
+pub fn Ragdoll3D.limb_id(r: view Ragdoll3D, idx: u64) -> Body3DId {
+    if idx < r.limbs.len() { r.limbs[idx] } else { Body3DId.NONE }
+}
+
+pub fn Ragdoll3D.limb_bone_node(r: view Ragdoll3D, idx: u64) -> u32 {
+    if idx < r.bone_nodes.len() { r.bone_nodes[idx] } else { 0u32 }
+}
+
+pub fn Ragdoll3D.joint_id(r: view Ragdoll3D, idx: u64) -> Joint3DId {
+    if idx < r.joints.len() { r.joints[idx] } else { Joint3DId.NONE }
+}
+
+pub fn Ragdoll3D.is_alive(r: view Ragdoll3D, w: view PhysicsWorld3D) -> bool {
+    if r.limbs.len() == 0u64 { return false }
+    for i in 0..r.limbs.len() {
+        if !w.is_alive(r.limbs[i]) { return false }
+    }
+    true
+}
+
+priv fn ortho_ref_for_axis(axis: math.Vec3) -> math.Vec3 {
+    let a = if axis.is_finite() && axis.length_sq() > 1e-8f32 { axis.normalize_or_zero() } else { math.Vec3.Y }
+    let ref_v = if std.f32.abs(a.y) < 0.9f32 { math.Vec3.Y } else { math.Vec3.X }
+    let t = ref_v.cross(a).normalize_or_zero()
+    if t.length_sq() > 1e-8f32 { t } else { math.Vec3.X }
+}
+
+priv fn mat4_is_finite_r(m: math.Mat4) -> bool {
+    m.x_axis.is_finite() && m.y_axis.is_finite() && m.z_axis.is_finite() && m.w_axis.is_finite()
+}
+
+priv fn attach_ragdoll_joints(mut r: Ragdoll3D, mut w: PhysicsWorld3D) {
+    for j in 0..r.joints.len() {
+        let _ = w.remove_joint(r.joints[j])
+    }
+    r.joints.clear()
+    let l_len = r.limbs.len()
+    for i in 0..r.joint_defs.len() {
+        let jd: view RagdollJointDef = r.joint_defs[i]
+        let pa = jd.parent_limb.to_u64()
+        let ch = jd.child_limb.to_u64()
+        if pa >= l_len || ch >= l_len || pa == ch { continue }
+        let ba = r.limbs[pa]
+        let bb = r.limbs[ch]
+        if !w.is_alive(ba) || !w.is_alive(bb) { continue }
+        let jid = w.add_joint(Joint3DDef {
+            kind: jd.kind,
+            body_a: ba,
+            body_b: bb,
+            local_anchor_a: jd.local_anchor_parent,
+            local_anchor_b: jd.local_anchor_child,
+            local_axis_a: jd.local_axis_parent,
+            local_axis_b: jd.local_axis_child,
+            use_explicit_refs: true,
+            ref_a: r.joint_refs_a[i],
+            ref_b: r.joint_refs_b[i],
+            enable_limits: jd.enable_limits,
+            lower_angle: jd.lower_angle,
+            upper_angle: jd.upper_angle,
+            collide_connected: false,
+        })
+        if !jid.is_none() {
+            r.joints.push(jid)
+        }
+    }
+}
+
+/// Spawns an articulated ragdoll from explicit limb and joint definitions.
+/// `limb_defs[i].rest_pos` defines the bone origin in root frame; `local_offset` is the body-center offset in bone-local frame.
+pub fn Ragdoll3D.spawn_from_defs(
+    mut w: PhysicsWorld3D,
+    limb_defs: [RagdollLimbDef],
+    joint_defs: [RagdollJointDef],
+    root_pos: math.Vec3,
+    root_rot: math.Quat,
+    start_dynamic: bool,
+) -> Ragdoll3D {
+    let rp = if root_pos.is_finite() { root_pos } else { math.Vec3.ZERO }
+    let rq = if root_rot.is_finite() { root_rot.normalize_or_identity() } else { math.Quat.IDENTITY }
+    let n = limb_defs.len()
+    let limbs: Vec<Body3DId> = Vec.with_capacity(n)
+    let bone_nodes: Vec<u32> = Vec.with_capacity(n)
+    let local_offsets: Vec<math.Vec3> = Vec.with_capacity(n)
+    let masses: Vec<f32> = Vec.with_capacity(n)
+    let prev_pose_pos: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let prev_pose_rot: Vec<math.Quat> = Vec.filled(n, math.Quat.IDENTITY)
+    let pose_vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let pose_ang_vel: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let has_prev_pose: Vec<bool> = Vec.filled(n, false)
+    let kind: Body3DKind = if start_dynamic { .Dynamic } else { .Kinematic }
+    let max_node = std.num.min(n, RAGDOLL_MAX_SCRATCH_NODES)
+    let any_live = false
+    for i in 0..n {
+        let ld = limb_defs[i]
+        let rpos = if ld.rest_pos.is_finite() { ld.rest_pos } else { math.Vec3.ZERO }
+        let off = if ld.local_offset.is_finite() { ld.local_offset } else { math.Vec3.ZERO }
+        let m = if std.f32.is_finite(ld.mass) && ld.mass > 0.0f32 { ld.mass } else { 1.0f32 }
+        let wpos = rp.add(rq.mul_vec3(rpos.add(off)))
+        let bid = w.spawn(Body3DDef {
+            kind,
+            shape: ld.shape,
+            pos: wpos,
+            rot: rq,
+            mass: m,
+            restitution: ld.restitution,
+            friction: ld.friction,
+            linear_damping: 0.12f32,
+            angular_damping: 0.25f32,
+        })
+        if !bid.is_none() { any_live = true }
+        limbs.push(bid)
+        bone_nodes.push(ld.bone_node)
+        local_offsets.push(off)
+        masses.push(m)
+        let bn = ld.bone_node.to_u64()
+        if bn < RAGDOLL_MAX_SCRATCH_NODES && bn + 1u64 > max_node {
+            max_node = bn + 1u64
+        }
+    }
+    let saved_jdefs: Vec<RagdollJointDef> = Vec.with_capacity(joint_defs.len())
+    let joint_refs_a: Vec<math.Vec3> = Vec.with_capacity(joint_defs.len())
+    let joint_refs_b: Vec<math.Vec3> = Vec.with_capacity(joint_defs.len())
+    for j in 0..joint_defs.len() {
+        let jd: view RagdollJointDef = joint_defs[j]
+        let pa = jd.parent_limb.to_u64()
+        let ch = jd.child_limb.to_u64()
+        if pa >= n || ch >= n || pa == ch { continue }
+        saved_jdefs.push(jd.duplicate())
+        // Capture anatomical bind-pose hinge references relative to limb rest orientation (G03).
+        let ra = ortho_ref_for_axis(jd.local_axis_parent)
+        let rb = ortho_ref_for_axis(jd.local_axis_child)
+        joint_refs_a.push(ra)
+        joint_refs_b.push(rb)
+    }
+    let rag = Ragdoll3D {
+        limbs,
+        joints: Vec.with_capacity(saved_jdefs.len()),
+        joint_defs: saved_jdefs,
+        joint_refs_a,
+        joint_refs_b,
+        bone_nodes,
+        local_offsets,
+        masses,
+        prev_pose_pos,
+        prev_pose_rot,
+        pose_vel,
+        pose_ang_vel,
+        has_prev_pose,
+        is_dynamic: start_dynamic && any_live,
+        scratch_local: Vec.filled(max_node, math.Mat4.IDENTITY),
+        scratch_world: Vec.filled(max_node, math.Mat4.IDENTITY),
+    }
+    if rag.is_dynamic {
+        attach_ragdoll_joints(mut rag, mut w)
+    }
+    rag
+}
+
+/// Builds a 10-node `-Z`-forward humanoid `Skeleton` matching `Ragdoll3D.spawn_humanoid_preset`:
+/// `0: pelvis`, `1: torso`, `2: chest`, `3: head`, `4: arm_l`, `5: arm_r`,
+/// `6: thigh_l`, `7: calf_l`, `8: thigh_r`, `9: calf_r`.
+pub fn Ragdoll3D.humanoid_skeleton(raw_scale: f32) -> Skeleton {
+    let s = if std.f32.is_finite(raw_scale) { std.f32.clamp(raw_scale, 0.2f32, 10.0f32) } else { 1.0f32 }
+    let nodes: Vec<JointNode> = [
+        JointNode { parent: -1, translation: math.Vec3.new(0.0f32, 0.95f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 0, translation: math.Vec3.new(0.0f32, 0.24f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 1, translation: math.Vec3.new(0.0f32, 0.24f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 2, translation: math.Vec3.new(0.0f32, 0.28f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 2, translation: math.Vec3.new(-0.30f32 * s, -0.12f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 2, translation: math.Vec3.new(0.30f32 * s, -0.12f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 0, translation: math.Vec3.new(-0.14f32 * s, -0.26f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 6, translation: math.Vec3.new(0.0f32, -0.44f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 0, translation: math.Vec3.new(0.14f32 * s, -0.26f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+        JointNode { parent: 8, translation: math.Vec3.new(0.0f32, -0.44f32 * s, 0.0f32), rotation: math.Quat.IDENTITY, scale: math.Vec3.ONE, has_matrix: false, local_matrix: math.Mat4.IDENTITY },
+    ]
+    let joint_nodes: Vec<u32> = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32]
+    let ibms: Vec<math.Mat4> = Vec.filled(10u64, math.Mat4.IDENTITY)
+    Skeleton { nodes, joint_nodes, inverse_bind_matrices: ibms }
+}
+
+/// Spawns a symmetric `-Z`-forward 10-limb, 9-joint articulated humanoid ragdoll preset.
+/// Masses scale proportionally to volume (`s^3`). Unused `.BallSocket` limit angles are zeroed.
+pub fn Ragdoll3D.spawn_humanoid_preset(
+    mut w: PhysicsWorld3D,
+    root_pos: math.Vec3,
+    root_rot: math.Quat,
+    raw_scale: f32,
+    start_dynamic: bool,
+) -> Ragdoll3D {
+    let s = if std.f32.is_finite(raw_scale) { std.f32.clamp(raw_scale, 0.2f32, 10.0f32) } else { 1.0f32 }
+    let ms = std.f32.clamp(s * s * s, 0.008f32, 1000.0f32)
+    let limbs: [RagdollLimbDef; 10] = [
+        // 0: pelvis
+        RagdollLimbDef { bone_node: 0u32, shape: .Box { half_extents: math.Vec3.new(0.18f32 * s, 0.10f32 * s, 0.11f32 * s) }, rest_pos: math.Vec3.new(0.0f32, 0.95f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 12.0f32 * ms, restitution: 0.05f32, friction: 0.7f32 },
+        // 1: torso
+        RagdollLimbDef { bone_node: 1u32, shape: .Box { half_extents: math.Vec3.new(0.16f32 * s, 0.12f32 * s, 0.10f32 * s) }, rest_pos: math.Vec3.new(0.0f32, 1.19f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 10.0f32 * ms, restitution: 0.05f32, friction: 0.7f32 },
+        // 2: chest
+        RagdollLimbDef { bone_node: 2u32, shape: .Box { half_extents: math.Vec3.new(0.20f32 * s, 0.12f32 * s, 0.11f32 * s) }, rest_pos: math.Vec3.new(0.0f32, 1.43f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 14.0f32 * ms, restitution: 0.05f32, friction: 0.7f32 },
+        // 3: head
+        RagdollLimbDef { bone_node: 3u32, shape: .Sphere { radius: 0.12f32 * s }, rest_pos: math.Vec3.new(0.0f32, 1.71f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 5.0f32 * ms, restitution: 0.1f32, friction: 0.6f32 },
+        // 4: arm_l (shoulder pivot near top of arm)
+        RagdollLimbDef { bone_node: 4u32, shape: .Box { half_extents: math.Vec3.new(0.065f32 * s, 0.22f32 * s, 0.065f32 * s) }, rest_pos: math.Vec3.new(-0.30f32 * s, 1.31f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 3.5f32 * ms, restitution: 0.05f32, friction: 0.6f32 },
+        // 5: arm_r
+        RagdollLimbDef { bone_node: 5u32, shape: .Box { half_extents: math.Vec3.new(0.065f32 * s, 0.22f32 * s, 0.065f32 * s) }, rest_pos: math.Vec3.new(0.30f32 * s, 1.31f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 3.5f32 * ms, restitution: 0.05f32, friction: 0.6f32 },
+        // 6: thigh_l
+        RagdollLimbDef { bone_node: 6u32, shape: .Box { half_extents: math.Vec3.new(0.08f32 * s, 0.20f32 * s, 0.08f32 * s) }, rest_pos: math.Vec3.new(-0.14f32 * s, 0.69f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 7.0f32 * ms, restitution: 0.05f32, friction: 0.7f32 },
+        // 7: calf_l
+        RagdollLimbDef { bone_node: 7u32, shape: .Box { half_extents: math.Vec3.new(0.07f32 * s, 0.20f32 * s, 0.07f32 * s) }, rest_pos: math.Vec3.new(-0.14f32 * s, 0.25f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 4.5f32 * ms, restitution: 0.05f32, friction: 0.75f32 },
+        // 8: thigh_r
+        RagdollLimbDef { bone_node: 8u32, shape: .Box { half_extents: math.Vec3.new(0.08f32 * s, 0.20f32 * s, 0.08f32 * s) }, rest_pos: math.Vec3.new(0.14f32 * s, 0.69f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 7.0f32 * ms, restitution: 0.05f32, friction: 0.7f32 },
+        // 9: calf_r
+        RagdollLimbDef { bone_node: 9u32, shape: .Box { half_extents: math.Vec3.new(0.07f32 * s, 0.20f32 * s, 0.07f32 * s) }, rest_pos: math.Vec3.new(0.14f32 * s, 0.25f32 * s, 0.0f32), local_offset: math.Vec3.ZERO, mass: 4.5f32 * ms, restitution: 0.05f32, friction: 0.75f32 },
+    ]
+    let joints: [RagdollJointDef; 9] = [
+        RagdollJointDef { parent_limb: 0u32, child_limb: 1u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(0.0f32, 0.12f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, -0.12f32 * s, 0.0f32), local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        // Spine bends forward (-Z) up to 0.55 rad and arches back (+Z) up to 0.45 rad.
+        RagdollJointDef { parent_limb: 1u32, child_limb: 2u32, kind: .Hinge, local_anchor_parent: math.Vec3.new(0.0f32, 0.12f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, -0.12f32 * s, 0.0f32), local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: true, lower_angle: -0.55f32, upper_angle: 0.45f32 },
+        RagdollJointDef { parent_limb: 2u32, child_limb: 3u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(0.0f32, 0.14f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, -0.14f32 * s, 0.0f32), local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        RagdollJointDef { parent_limb: 2u32, child_limb: 4u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(-0.23f32 * s, 0.08f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.07f32 * s, 0.20f32 * s, 0.0f32), local_axis_parent: math.Vec3.Z, local_axis_child: math.Vec3.Z, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        RagdollJointDef { parent_limb: 2u32, child_limb: 5u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(0.23f32 * s, 0.08f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(-0.07f32 * s, 0.20f32 * s, 0.0f32), local_axis_parent: math.Vec3.Z, local_axis_child: math.Vec3.Z, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        RagdollJointDef { parent_limb: 0u32, child_limb: 6u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(-0.14f32 * s, -0.10f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, 0.16f32 * s, 0.0f32), local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        // Knee axis NEG_X bends calf naturally backward toward +Z for a -Z-facing humanoid.
+        RagdollJointDef { parent_limb: 6u32, child_limb: 7u32, kind: .Hinge, local_anchor_parent: math.Vec3.new(0.0f32, -0.22f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, 0.22f32 * s, 0.0f32), local_axis_parent: math.Vec3.NEG_X, local_axis_child: math.Vec3.NEG_X, enable_limits: true, lower_angle: 0.0f32, upper_angle: 2.1f32 },
+        RagdollJointDef { parent_limb: 0u32, child_limb: 8u32, kind: .BallSocket, local_anchor_parent: math.Vec3.new(0.14f32 * s, -0.10f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, 0.16f32 * s, 0.0f32), local_axis_parent: math.Vec3.X, local_axis_child: math.Vec3.X, enable_limits: false, lower_angle: 0.0f32, upper_angle: 0.0f32 },
+        RagdollJointDef { parent_limb: 8u32, child_limb: 9u32, kind: .Hinge, local_anchor_parent: math.Vec3.new(0.0f32, -0.22f32 * s, 0.0f32), local_anchor_child: math.Vec3.new(0.0f32, 0.22f32 * s, 0.0f32), local_axis_parent: math.Vec3.NEG_X, local_axis_child: math.Vec3.NEG_X, enable_limits: true, lower_angle: 0.0f32, upper_angle: 2.1f32 },
+    ]
+    Ragdoll3D.spawn_from_defs(mut w, limbs, joints, root_pos, root_rot, start_dynamic)
+}
+
+// Orthonormal Gram-Schmidt decomposition preserving reflections cleanly via signed scale (G07).
+priv fn mat4_decompose_trs(m: math.Mat4) -> (math.Vec3, math.Quat, math.Vec3) {
+    let t = m.w_axis.truncate()
+    let safe_t = if t.is_finite() { t } else { math.Vec3.ZERO }
+    let c0 = m.x_axis.truncate()
+    let c1 = m.y_axis.truncate()
+    let c2 = m.z_axis.truncate()
+    let sx = if c0.is_finite() && c0.length_sq() > 1e-12f32 { c0.length() } else { 1.0f32 }
+    let sy = if c1.is_finite() && c1.length_sq() > 1e-12f32 { c1.length() } else { 1.0f32 }
+    let sz = if c2.is_finite() && c2.length_sq() > 1e-12f32 { c2.length() } else { 1.0f32 }
+    let x = if c0.is_finite() && c0.length_sq() > 1e-12f32 { c0.scale(1.0f32 / sx) } else { math.Vec3.X }
+    let y0 = if c1.is_finite() && c1.length_sq() > 1e-12f32 { c1.scale(1.0f32 / sy) } else { math.Vec3.Y }
+    let z0 = if c2.is_finite() && c2.length_sq() > 1e-12f32 { c2.scale(1.0f32 / sz) } else { math.Vec3.Z }
+    if x.dot(y0.cross(z0)) < 0.0f32 {
+        sx = -sx
+        x = x.neg()
+    }
+    // Gram-Schmidt orthonormalize so sheared / non-uniformly scaled parents yield valid SO(3) rotations.
+    let y_proj = y0.sub(x.scale(x.dot(y0)))
+    let y = if y_proj.length_sq() > 1e-12f32 {
+        y_proj.normalize_or_zero()
+    } else {
+        ortho_ref_for_axis(x)
+    }
+    let z = x.cross(y).normalize_or_zero()
+    if z.length_sq() < 1e-12f32 {
+        return (safe_t, math.Quat.IDENTITY, math.Vec3.new(sx, sy, sz))
+    }
+    let m00 = x.x.to_f64(); let m10 = x.y.to_f64(); let m20 = x.z.to_f64()
+    let m01 = y.x.to_f64(); let m11 = y.y.to_f64(); let m21 = y.z.to_f64()
+    let m02 = z.x.to_f64(); let m12 = z.y.to_f64(); let m22 = z.z.to_f64()
+    let tr = m00 + m11 + m22
+    let q = if tr > 0.0 {
+        let s = std.f64.sqrt(tr + 1.0) * 2.0
+        math.Quat.from_xyzw(((m21 - m12) / s).to_f32(), ((m02 - m20) / s).to_f32(), ((m10 - m01) / s).to_f32(), (0.25 * s).to_f32()).normalize_or_identity()
+    } else if m00 > m11 && m00 > m22 {
+        let s = std.f64.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        math.Quat.from_xyzw((0.25 * s).to_f32(), ((m01 + m10) / s).to_f32(), ((m02 + m20) / s).to_f32(), ((m21 - m12) / s).to_f32()).normalize_or_identity()
+    } else if m11 > m22 {
+        let s = std.f64.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        math.Quat.from_xyzw(((m01 + m10) / s).to_f32(), (0.25 * s).to_f32(), ((m12 + m21) / s).to_f32(), ((m02 - m20) / s).to_f32()).normalize_or_identity()
+    } else {
+        let s = std.f64.sqrt(1.0 + m22 - m00 - m11) * 2.0
+        math.Quat.from_xyzw(((m02 + m20) / s).to_f32(), ((m12 + m21) / s).to_f32(), (0.25 * s).to_f32(), ((m10 - m01) / s).to_f32()).normalize_or_identity()
+    }
+    (safe_t, if q.is_finite() { q } else { math.Quat.IDENTITY }, math.Vec3.new(sx, sy, sz))
+}
+
+priv fn quat_delta_omega(q_prev: math.Quat, q_next: math.Quat, dt: f32) -> math.Vec3 {
+    if !std.f32.is_finite(dt) || dt <= 1e-5f32 { return math.Vec3.ZERO }
+    let qp = if q_prev.is_finite() { q_prev.normalize_or_identity() } else { math.Quat.IDENTITY }
+    let qn = if q_next.is_finite() { q_next.normalize_or_identity() } else { math.Quat.IDENTITY }
+    let dq = qn.mul(qp.conjugate()).normalize_or_identity()
+    let sx = if dq.w < 0.0f32 { -dq.x } else { dq.x }
+    let sy = if dq.w < 0.0f32 { -dq.y } else { dq.y }
+    let sz = if dq.w < 0.0f32 { -dq.z } else { dq.z }
+    let sw = if dq.w < 0.0f32 { -dq.w } else { dq.w }
+    let sin_half = std.f32.sqrt(sx * sx + sy * sy + sz * sz)
+    if sin_half <= 1e-5f32 { return math.Vec3.ZERO }
+    let angle = 2.0f32 * std.f32.atan2(sin_half, std.f32.clamp(sw, 0.0f32, 1.0f32))
+    let inv_s = 1.0f32 / sin_half
+    let omega = math.Vec3.new(sx * inv_s, sy * inv_s, sz * inv_s).scale(angle / dt)
+    if !omega.is_finite() { return math.Vec3.ZERO }
+    let l64 = std.f64.sqrt(
+        omega.x.to_f64() * omega.x.to_f64()
+            + omega.y.to_f64() * omega.y.to_f64()
+            + omega.z.to_f64() * omega.z.to_f64(),
+    )
+    if std.f64.is_finite(l64) && l64 > 30.0 {
+        omega.scale((30.0 / l64).to_f32())
+    } else if std.f64.is_finite(l64) {
+        omega
+    } else {
+        math.Vec3.ZERO
+    }
+}
+
+priv fn node_local_mat(nd: view JointNode, pose: view SkeletonPose, i: u64, pose_n: u64, ta_len: u64) -> math.Mat4 {
+    let keep_matrix = nd.has_matrix && (i >= ta_len || !pose.trs_active[i])
+    let m = if keep_matrix {
+        nd.local_matrix
+    } else if i < pose_n {
+        let t = if pose.translations[i].is_finite() { pose.translations[i] } else { math.Vec3.ZERO }
+        let r = if pose.rotations[i].is_finite() { pose.rotations[i].normalize_or_identity() } else { math.Quat.IDENTITY }
+        let sc = if pose.scales[i].is_finite() { pose.scales[i] } else { math.Vec3.ONE }
+        math.Mat4.from_scale_rotation_translation(sc, r, t)
+    } else if nd.has_matrix {
+        nd.local_matrix
+    } else {
+        let t = if nd.translation.is_finite() { nd.translation } else { math.Vec3.ZERO }
+        let r = if nd.rotation.is_finite() { nd.rotation.normalize_or_identity() } else { math.Quat.IDENTITY }
+        let sc = if nd.scale.is_finite() { nd.scale } else { math.Vec3.ONE }
+        math.Mat4.from_scale_rotation_translation(sc, r, t)
+    }
+    if mat4_is_finite_r(m) { m } else { math.Mat4.IDENTITY }
+}
+
+priv fn compute_pose_world_mats_into(
+    skel: view Skeleton,
+    pose: view SkeletonPose,
+    root_m: math.Mat4,
+    mut local_mats: [math.Mat4],
+    mut world_mats: [math.Mat4],
+) {
+    let n = skel.nodes.len()
+    if n == 0u64 || local_mats.len() < n || world_mats.len() < n { return }
+    let pose_n = std.num.min(pose.translations.len(), std.num.min(pose.rotations.len(), pose.scales.len()))
+    let ta_len = pose.trs_active.len()
+    for i in 0..n {
+        let nd: view JointNode = skel.nodes[i]
+        local_mats[i] = node_local_mat(nd, pose, i, pose_n, ta_len)
+    }
+    for i in 0..n {
+        let acc = local_mats[i]
+        let p = skel.nodes[i].parent
+        let visited: [i32; 32] = [-1; 32]
+        visited[0u64] = i.to_i32()
+        let v_n = 1u64
+        let depth = 0u32
+        while p >= 0 && p.to_u64() < n && depth < 32u32 {
+            let seen = for vi in 0..v_n {
+                if vi < 32u64 && visited[vi] == p { break true }
+            } else {
+                false
+            }
+            if seen { break }
+            if v_n < 32u64 {
+                visited[v_n] = p
+                v_n = v_n + 1u64
+            }
+            let cand = local_mats[p.to_u64()].mul(acc)
+            acc = if mat4_is_finite_r(cand) { cand } else { math.Mat4.IDENTITY }
+            p = skel.nodes[p.to_u64()].parent
+            depth = depth + 1u32
+        }
+        let wm = root_m.mul(acc)
+        world_mats[i] = if mat4_is_finite_r(wm) { wm } else { math.Mat4.IDENTITY }
+    }
+}
+
+/// Drives ragdoll limbs kinematically to match an animated `SkeletonPose`.
+/// Stores finite-difference velocities internally without integrating kinematic bodies inside `PhysicsWorld3D.step` (G01).
+pub fn Ragdoll3D.set_kinematic_pose(
+    mut r: Ragdoll3D,
+    mut w: PhysicsWorld3D,
+    skel: view Skeleton,
+    pose: view SkeletonPose,
+    root_pos: math.Vec3,
+    root_rot: math.Quat,
+    dt: f32,
+) {
+    if r.is_dynamic || !root_pos.is_finite() || !root_rot.is_finite() { return }
+    let n = skel.nodes.len()
+    if n == 0u64 || n > RAGDOLL_MAX_SCRATCH_NODES { return }
+    if r.scratch_local.len() < n {
+        r.scratch_local.reserve(n - r.scratch_local.len())
+        while r.scratch_local.len() < n { r.scratch_local.push(math.Mat4.IDENTITY) }
+    }
+    if r.scratch_world.len() < n {
+        r.scratch_world.reserve(n - r.scratch_world.len())
+        while r.scratch_world.len() < n { r.scratch_world.push(math.Mat4.IDENTITY) }
+    }
+    let root_m = math.Mat4.from_rotation_translation(root_rot.normalize_or_identity(), root_pos)
+    compute_pose_world_mats_into(skel, pose, root_m, mut r.scratch_local, mut r.scratch_world)
+    let safe_dt = if std.f32.is_finite(dt) && dt > 1e-5f32 { dt } else { 0.0f32 }
+    for i in 0..r.limbs.len() {
+        let bid = r.limbs[i]
+        if !w.is_alive(bid) { continue }
+        let ni = r.bone_nodes[i].to_u64()
+        if ni >= n { continue }
+        let wm = r.scratch_world[ni]
+        let tgt_p = wm.transform_point3(r.local_offsets[i])
+        let (_t, tgt_q, _sc) = mat4_decompose_trs(wm)
+        if !tgt_p.is_finite() || !tgt_q.is_finite() { continue }
+        if safe_dt > 0.0f32 && r.has_prev_pose[i] {
+            let dp = tgt_p.sub(r.prev_pose_pos[i])
+            let v = dp.scale(1.0f32 / safe_dt)
+            let v_len64 = std.f64.sqrt(
+                v.x.to_f64() * v.x.to_f64()
+                    + v.y.to_f64() * v.y.to_f64()
+                    + v.z.to_f64() * v.z.to_f64(),
+            )
+            r.pose_vel[i] = if std.f64.is_finite(v_len64) && v_len64 > 40.0 {
+                v.scale((40.0 / v_len64).to_f32())
+            } else if std.f64.is_finite(v_len64) {
+                v
+            } else {
+                math.Vec3.ZERO
+            }
+            r.pose_ang_vel[i] = quat_delta_omega(r.prev_pose_rot[i], tgt_q, safe_dt)
+        } else {
+            r.pose_vel[i] = math.Vec3.ZERO
+            r.pose_ang_vel[i] = math.Vec3.ZERO
+        }
+        r.prev_pose_pos[i] = tgt_p
+        r.prev_pose_rot[i] = tgt_q
+        r.has_prev_pose[i] = true
+        // Keep kinematic body velocities at zero so PhysicsWorld3D.step never double-integrates (G01).
+        w.set_position(bid, tgt_p)
+        w.set_rotation(bid, tgt_q)
+        w.set_velocity(bid, math.Vec3.ZERO)
+        w.set_angular_velocity(bid, math.Vec3.ZERO)
+    }
+}
+
+/// Switches all ragdoll limbs to `Dynamic`, inheriting cached kinematic velocities if requested, and attaches joints.
+/// Preserves anatomical bind-pose hinge references captured at spawn (G03).
+pub fn Ragdoll3D.activate_dynamic(mut r: Ragdoll3D, mut w: PhysicsWorld3D, inherit_velocity: bool) -> bool {
+    if r.is_dynamic {
+        return r.is_alive(w)
+    }
+    let any_live = false
+    for i in 0..r.limbs.len() {
+        let bid = r.limbs[i]
+        if !w.is_alive(bid) { continue }
+        any_live = true
+        let _ = w.set_body_kind(bid, .Dynamic, r.masses[i])
+        if inherit_velocity && r.has_prev_pose[i] {
+            w.set_velocity(bid, r.pose_vel[i])
+            w.set_angular_velocity(bid, r.pose_ang_vel[i])
+        } else {
+            w.set_velocity(bid, math.Vec3.ZERO)
+            w.set_angular_velocity(bid, math.Vec3.ZERO)
+        }
+    }
+    if any_live {
+        attach_ragdoll_joints(mut r, mut w)
+        r.is_dynamic = true
+    } else {
+        r.joints.clear()
+        r.is_dynamic = false
+    }
+    any_live
+}
+
+/// Removes active ragdoll joints, zeroes limb velocities, and switches limbs back to `Kinematic` animation control.
+pub fn Ragdoll3D.deactivate_kinematic(mut r: Ragdoll3D, mut w: PhysicsWorld3D) {
+    for j in 0..r.joints.len() {
+        let _ = w.remove_joint(r.joints[j])
+    }
+    r.joints.clear()
+    for i in 0..r.limbs.len() {
+        let bid = r.limbs[i]
+        if w.is_alive(bid) {
+            let _ = w.set_body_kind(bid, .Kinematic, r.masses[i])
+        }
+        r.pose_vel[i] = math.Vec3.ZERO
+        r.pose_ang_vel[i] = math.Vec3.ZERO
+        r.has_prev_pose[i] = false
+    }
+    r.is_dynamic = false
+}
+
+/// Applies a world-space impulse to limb `limb_idx` at `world_pt`.
+pub fn Ragdoll3D.apply_limb_impulse(
+    r: view Ragdoll3D,
+    mut w: PhysicsWorld3D,
+    limb_idx: u64,
+    impulse: math.Vec3,
+    world_pt: math.Vec3,
+) {
+    if limb_idx >= r.limbs.len() { return }
+    w.apply_impulse_at_point(r.limbs[limb_idx], impulse, world_pt)
+}
+
+priv fn find_first_live_limb_for_node(
+    r: view Ragdoll3D,
+    w: view PhysicsWorld3D,
+    node_idx: u64,
+) -> Option<u64> {
+    for i in 0..r.limbs.len() {
+        if r.bone_nodes[i].to_u64() == node_idx && w.is_alive(r.limbs[i]) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Writes ragdoll limb transforms back into `out_pose` local TRS relative to `root_pos`/`root_rot` and parent world matrices.
+/// Handles non-topological hierarchies, child-before-parent limb order, unmapped intermediate bones,
+/// `local_offset`, and mirrored/scaled parents with zero heap allocations when `world_scratch.len() >= skel.nodes.len()`.
+pub fn Ragdoll3D.sync_to_pose_into(
+    r: view Ragdoll3D,
+    w: view PhysicsWorld3D,
+    skel: view Skeleton,
+    root_pos: math.Vec3,
+    root_rot: math.Quat,
+    mut out_pose: SkeletonPose,
+    mut world_scratch: [math.Mat4],
+) -> u64 {
+    let n = skel.nodes.len()
+    let pose_n = std.num.min(out_pose.translations.len(), std.num.min(out_pose.rotations.len(), out_pose.scales.len()))
+    if n == 0u64 || pose_n < n || world_scratch.len() < n { return 0u64 }
+    let ta_len = out_pose.trs_active.len()
+    let rp = if root_pos.is_finite() { root_pos } else { math.Vec3.ZERO }
+    let rq = if root_rot.is_finite() { root_rot.normalize_or_identity() } else { math.Quat.IDENTITY }
+    let root_m = math.Mat4.from_rotation_translation(rq, rp)
+    let inv_root = match root_m.try_inverse() { .Some(im) => im, .None => math.Mat4.IDENTITY }
+
+    // Pass 1: seed world_scratch with cycle-guarded root_m * local_chain (G02, G05, G06).
+    for i in 0..n {
+        let acc = node_local_mat(skel.nodes[i], out_pose, i, pose_n, ta_len)
+        let p = skel.nodes[i].parent
+        let visited: [i32; 32] = [-1; 32]
+        visited[0u64] = i.to_i32()
+        let v_n = 1u64
+        let depth = 0u32
+        while p >= 0 && p.to_u64() < n && depth < 32u32 {
+            let seen = for vi in 0..v_n {
+                if vi < 32u64 && visited[vi] == p { break true }
+            } else {
+                false
+            }
+            if seen { break }
+            if v_n < 32u64 {
+                visited[v_n] = p
+                v_n = v_n + 1u64
+            }
+            let pm = node_local_mat(skel.nodes[p.to_u64()], out_pose, p.to_u64(), pose_n, ta_len)
+            let cand = pm.mul(acc)
+            acc = if mat4_is_finite_r(cand) { cand } else { math.Mat4.IDENTITY }
+            p = skel.nodes[p.to_u64()].parent
+            depth = depth + 1u32
+        }
+        let wm = root_m.mul(acc)
+        world_scratch[i] = if mat4_is_finite_r(wm) { wm } else { math.Mat4.IDENTITY }
+    }
+
+    // Pass 2: overwrite mapped bone world transforms (subtracting bone-local offset, deduping duplicate bone_nodes).
+    for i in 0..r.limbs.len() {
+        let ni = r.bone_nodes[i].to_u64()
+        if ni >= n { continue }
+        let .Some(first_li) = find_first_live_limb_for_node(r, w, ni) else { continue }
+        if first_li != i { continue }
+        let bid = r.limbs[i]
+        let .Some(wp) = w.position(bid) else { continue }
+        let .Some(wq) = w.rotation(bid) else { continue }
+        if !wp.is_finite() || !wq.is_finite() { continue }
+        let uq = wq.normalize_or_identity()
+        let bone_pos = wp.sub(uq.mul_vec3(r.local_offsets[i]))
+        if bone_pos.is_finite() {
+            world_scratch[ni] = math.Mat4.from_rotation_translation(uq, bone_pos)
+        }
+    }
+
+    // Pass 3: propagate unmapped intermediate bones from their nearest mapped ancestor (G06).
+    for i in 0..n {
+        if find_first_live_limb_for_node(r, w, i) is .Some(_) { continue }
+        let chain: [u64; 32] = [0u64; 32]
+        let c_n = 0u64
+        let visited: [i32; 32] = [-1; 32]
+        visited[0u64] = i.to_i32()
+        let v_n = 1u64
+        let cur = i
+        let found_anc = false
+        let anc_idx = 0u64
+        while c_n < 32u64 {
+            let p = skel.nodes[cur].parent
+            if p < 0 || p.to_u64() >= n { break }
+            let pu = p.to_u64()
+            let seen = for vi in 0..v_n {
+                if vi < 32u64 && visited[vi] == p { break true }
+            } else {
+                false
+            }
+            if seen { break }
+            if v_n < 32u64 { visited[v_n] = p; v_n = v_n + 1u64 }
+            chain[c_n] = cur
+            c_n = c_n + 1u64
+            if find_first_live_limb_for_node(r, w, pu) is .Some(_) {
+                found_anc = true
+                anc_idx = pu
+                break
+            }
+            cur = pu
+        }
+        if found_anc {
+            let wm = world_scratch[anc_idx]
+            let ci = c_n
+            while ci > 0u64 {
+                ci = ci - 1u64
+                let node_k = chain[ci]
+                let lm = node_local_mat(skel.nodes[node_k], out_pose, node_k, pose_n, ta_len)
+                let cand = wm.mul(lm)
+                wm = if mat4_is_finite_r(cand) { cand } else { wm }
+            }
+            world_scratch[i] = wm
+        }
+    }
+
+    // Pass 4: extract parent-local TRS preserving local scale and respecting has_matrix/trs_active (G02, G06, G07, G14).
+    let synced = 0u64
+    for i in 0..r.limbs.len() {
+        let ni = r.bone_nodes[i].to_u64()
+        if ni >= n { continue }
+        let .Some(first_li) = find_first_live_limb_for_node(r, w, ni) else { continue }
+        if first_li != i { continue }
+        let p = skel.nodes[ni].parent
+        let parent_inv = if p >= 0 && p.to_u64() < n && p.to_u64() != ni {
+            match world_scratch[p.to_u64()].try_inverse() { .Some(im) => im, .None => continue }
+        } else {
+            inv_root
+        }
+        let lm = parent_inv.mul(world_scratch[ni])
+        if !mat4_is_finite_r(lm) { continue }
+        let (lt, lq, ls) = mat4_decompose_trs(lm)
+        if !lt.is_finite() || !lq.is_finite() || !ls.is_finite() { continue }
+        out_pose.translations[ni] = lt
+        out_pose.rotations[ni] = lq
+        out_pose.scales[ni] = ls
+        if ni < ta_len {
+            out_pose.trs_active[ni] = true
+            synced = synced + 1u64
+        } else if !skel.nodes[ni].has_matrix {
+            synced = synced + 1u64
+        }
+    }
+    synced
+}
+
+/// Removes all joints, despawns all limbs, and clears internal buffers, returning the count of despawned bodies.
+pub fn Ragdoll3D.despawn(mut r: Ragdoll3D, mut w: PhysicsWorld3D) -> u32 {
+    for j in 0..r.joints.len() {
+        let _ = w.remove_joint(r.joints[j])
+    }
+    r.joints.clear()
+    let removed = 0u32
+    for i in 0..r.limbs.len() {
+        if w.despawn(r.limbs[i]) {
+            removed = removed + 1u32
+        }
+    }
+    r.limbs.clear()
+    r.joint_defs.clear()
+    r.joint_refs_a.clear()
+    r.joint_refs_b.clear()
+    r.bone_nodes.clear()
+    r.local_offsets.clear()
+    r.masses.clear()
+    r.prev_pose_pos.clear()
+    r.prev_pose_rot.clear()
+    r.pose_vel.clear()
+    r.pose_ang_vel.clear()
+    r.has_prev_pose.clear()
+    r.is_dynamic = false
+    removed
+}

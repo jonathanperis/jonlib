@@ -187,15 +187,15 @@ pub fn build_showcase_ttf() -> Vec<u8> {
 // Scene 17: text_font_loading + text_writing_anim + text_rectangle_bounds
 // ---------------------------------------------------------------------------
 
-pub fn render_font_loading(atlas: Option<jonlib.FontAtlas>, w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 30u8))
+pub fn render_font_loading(atlas: Option<fletch.FontAtlas>, w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(16u8, 20u8, 30u8))
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     if atlas is .Some(a) {
-        jonlib.draw_text_ttf(a, "JONLIB", math.Vec2.new(80.0f32 * sx, 90.0f32 * sy), jonlib.GOLD)
-        jonlib.draw_text_ttf(a, "ABBA IO", math.Vec2.new(80.0f32 * sx, 200.0f32 * sy), jonlib.SKYBLUE)
+        fletch.draw_text_ttf(a, "FLETCH", math.Vec2.new(80.0f32 * sx, 90.0f32 * sy), fletch.GOLD)
+        fletch.draw_text_ttf(a, "ABBA IO", math.Vec2.new(80.0f32 * sx, 200.0f32 * sy), fletch.SKYBLUE)
     } else {
-        jonlib.draw_text("JONLIB", (80.0f32 * sx).to_i32(), (90.0f32 * sy).to_i32(), 32, jonlib.GOLD)
+        fletch.draw_text("FLETCH", (80.0f32 * sx).to_i32(), (90.0f32 * sy).to_i32(), 32, fletch.GOLD)
     }
 
     // Typewriter reveal animation (text_writing_anim)
@@ -207,23 +207,23 @@ pub fn render_font_loading(atlas: Option<jonlib.FontAtlas>, w: f32, h: f32, time
         "BLOOD",
         "BLOOD 0.0",
         "BLOOD 0.0.22",
-        "BLOOD 0.0.22 + JONLIB",
+        "BLOOD 0.0.22 + FLETCH",
     ]
     let stage_idx = ((time * 2.5f32).to_i32() % 8).to_u64()
-    let box = jonlib.RectF.new(60.0f32 * sx, 340.0f32 * sy, 680.0f32 * sx, 160.0f32 * sy)
-    jonlib.draw_rectangle_rec(box, jonlib.Rgba.rgb(24u8, 32u8, 48u8))
-    jonlib.draw_rectangle_lines_ex(box, std.f32.max(2.0f32 * sx, 1.0f32), jonlib.SKYBLUE)
+    let box = fletch.RectF.new(60.0f32 * sx, 340.0f32 * sy, 680.0f32 * sx, 160.0f32 * sy)
+    fletch.draw_rectangle_rec(box, fletch.Rgba.rgb(24u8, 32u8, 48u8))
+    fletch.draw_rectangle_lines_ex(box, std.f32.max(2.0f32 * sx, 1.0f32), fletch.SKYBLUE)
     let fs = if w >= 400.0f32 { 24 } else { 8 }
-    jonlib.draw_text(stages[stage_idx], (84.0f32 * sx).to_i32(), (380.0f32 * sy).to_i32(), fs, jonlib.RAYWHITE)
-    jonlib.draw_text("PURE-BLOOD TTF + 4X4 ATLAS", (84.0f32 * sx).to_i32(), (440.0f32 * sy).to_i32(), if w >= 400.0f32 { 16 } else { 8 }, jonlib.LIME)
+    fletch.draw_text(stages[stage_idx], (84.0f32 * sx).to_i32(), (380.0f32 * sy).to_i32(), fs, fletch.RAYWHITE)
+    fletch.draw_text("PURE-BLOOD TTF + 4X4 ATLAS", (84.0f32 * sx).to_i32(), (440.0f32 * sy).to_i32(), if w >= 400.0f32 { 16 } else { 8 }, fletch.LIME)
 }
 
 // ---------------------------------------------------------------------------
 // Scene 18: audio_sound_multi (32-voice mixer saturation & stealing visualizer)
 // ---------------------------------------------------------------------------
 
-pub fn render_audio_multi(w: f32, h: f32, active_voices: u32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 16u8, 28u8))
+pub fn render_audio_multi(w: f32, h: f32, active_voices: u32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(14u8, 16u8, 28u8))
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     let slots: u32 = 32u32
@@ -239,12 +239,12 @@ pub fn render_audio_multi(w: f32, h: f32, active_voices: u32, time: f32) needs {
         let wave = 0.45f32 + 0.5f32 * std.f32.abs(std.f32.sin(time * 3.8f32 + i.to_f32() * 0.35f32))
         let bh = if on { max_bh * wave } else { 14.0f32 * sy }
         let x = pad + i.to_f32() * (bw + gap)
-        let col = if on { jonlib.color_from_hsv(i.to_f32() * 10.5f32, 0.85f32, 0.96f32) } else { jonlib.DARKGRAY }
-        jonlib.draw_rectangle_rec(jonlib.RectF.new(x, base_y - bh, bw, bh), col)
+        let col = if on { fletch.color_from_hsv(i.to_f32() * 10.5f32, 0.85f32, 0.96f32) } else { fletch.DARKGRAY }
+        fletch.draw_rectangle_rec(fletch.RectF.new(x, base_y - bh, bw, bh), col)
     }
     if w >= 400.0f32 {
-        jonlib.draw_text("ACTIVE VOICES: ${active_voices} / 32", 40, 64, 24, jonlib.RAYWHITE)
-        jonlib.draw_text("SPACE OR AUTO-TICK TRIGGERS POLYPHONIC CHORDS", 40, 102, 16, jonlib.GRAY)
+        fletch.draw_text("ACTIVE VOICES: ${active_voices} / 32", 40, 64, 24, fletch.RAYWHITE)
+        fletch.draw_text("SPACE OR AUTO-TICK TRIGGERS POLYPHONIC CHORDS", 40, 102, 16, fletch.GRAY)
     }
 }
 
@@ -256,18 +256,18 @@ pub const SPEC_FRAMES: u64 = 256u64
 pub const SPEC_BANDS: u64 = 16u64
 
 pub struct SpectrumState {
-    pub mixer: jonlib.Mixer
-    pub chord_ids: [jonlib.SoundId; 3]
+    pub mixer: fletch.Mixer
+    pub chord_ids: [fletch.SoundId; 3]
     pub pcm: Vec<f32>
     pub bands: Vec<f32>
 }
 
 pub fn SpectrumState.new(sample_rate: u32) -> SpectrumState {
     let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
-    let mixer = jonlib.Mixer.new(sr)
-    let c0 = mixer.load_sound(jonlib.SoundClip.sine(sr, 220.0f32, 1.0f32, 0.32f32))
-    let c1 = mixer.load_sound(jonlib.SoundClip.sine(sr, 440.0f32, 1.0f32, 0.28f32))
-    let c2 = mixer.load_sound(jonlib.SoundClip.sine(sr, 659.25f32, 1.0f32, 0.22f32))
+    let mixer = fletch.Mixer.new(sr)
+    let c0 = mixer.load_sound(fletch.SoundClip.sine(sr, 220.0f32, 1.0f32, 0.32f32))
+    let c1 = mixer.load_sound(fletch.SoundClip.sine(sr, 440.0f32, 1.0f32, 0.28f32))
+    let c2 = mixer.load_sound(fletch.SoundClip.sine(sr, 659.25f32, 1.0f32, 0.22f32))
     let _ = mixer.play(c0, 1.0f32, -0.5f32, 1.0f32, true)
     let _ = mixer.play(c1, 1.0f32, 0.0f32, 1.0f32, true)
     let _ = mixer.play(c2, 1.0f32, 0.5f32, 1.0f32, true)
@@ -301,8 +301,8 @@ pub fn SpectrumState.step(mut s: SpectrumState) {
     compute_spectrum_16(mut s)
 }
 
-pub fn SpectrumState.render(s: SpectrumState, w: f32, h: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 14u8, 24u8))
+pub fn SpectrumState.render(s: SpectrumState, w: f32, h: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 14u8, 24u8))
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     // Top panel: live stereo waveform polyline
@@ -316,7 +316,7 @@ pub fn SpectrumState.render(s: SpectrumState, w: f32, h: f32) needs { jonlib.Dra
         let sample = s.pcm[i * 2u64]
         let p = math.Vec2.new(x0 + i.to_f32() * step_x, mid_y - sample * amp)
         if i > 0u64 {
-            jonlib.draw_line_ex(prev, p, std.f32.max(2.0f32 * sx, 1.0f32), jonlib.SKYBLUE)
+            fletch.draw_line_ex(prev, p, std.f32.max(2.0f32 * sx, 1.0f32), fletch.SKYBLUE)
         }
         prev = p
     }
@@ -329,8 +329,8 @@ pub fn SpectrumState.render(s: SpectrumState, w: f32, h: f32) needs { jonlib.Dra
         let mag = s.bands[k]
         let bh = std.f32.max(mag * max_bh, 6.0f32 * sy)
         let bx = x0 + k.to_f32() * (bw + gap)
-        let col = jonlib.color_from_hsv(k.to_f32() * 19.0f32, 0.88f32, 0.98f32)
-        jonlib.draw_rectangle_rec(jonlib.RectF.new(bx, base_y - bh, bw, bh), col)
+        let col = fletch.color_from_hsv(k.to_f32() * 19.0f32, 0.88f32, 0.98f32)
+        fletch.draw_rectangle_rec(fletch.RectF.new(bx, base_y - bh, bw, bh), col)
     }
-    jonlib.draw_rectangle_lines_ex(jonlib.RectF.new(x0 - 8.0f32 * sx, 84.0f32 * sy, span_w + 16.0f32 * sx, 210.0f32 * sy), std.f32.max(2.0f32 * sx, 1.0f32), jonlib.GRAY)
+    fletch.draw_rectangle_lines_ex(fletch.RectF.new(x0 - 8.0f32 * sx, 84.0f32 * sy, span_w + 16.0f32 * sx, 210.0f32 * sy), std.f32.max(2.0f32 * sx, 1.0f32), fletch.GRAY)
 }

@@ -1,0 +1,26 @@
+Package {
+    name: "fletch_android"
+    version: "0.1.0"
+    entry: "fletch_android.root"
+    caps: []
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "fletch" },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "abi", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["fletch_android_*"]
+        linux: Link {
+            c_sources: ["android/fletch_android.c"]
+            include_dirs: ["android"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            libs: [
+                "m",
+                "optional=vulkan",
+                "optional=shaderc",
+            ]
+        }
+    }
+}

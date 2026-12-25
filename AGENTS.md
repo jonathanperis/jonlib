@@ -1,4 +1,4 @@
-# Jonlib (Blood)
+# Fletch (Blood)
 
 Raylib-inspired immediate-mode game/graphics library **native to Blood `0.0.22`**. Previously written in Bend 2 (preserved at git tag `archive/bend2`).
 
@@ -16,7 +16,7 @@ Raylib-inspired immediate-mode game/graphics library **native to Blood `0.0.22`*
 - **Finish gate:** `blood check && blood lint pkg/ examples/` (always pass paths to `blood lint` so it doesn't lint `.blood/pkgs/`).
 - **Run demo:** `blood run hello_frame.main`.
 - **Hot-loop proof:** `blood profile <fn> --prove` (standalone — cannot mix with `--fn`/`--static`/`--asm`/`--release`).
-- **Packages:** `pkg/jonlib` stays pure (`caps: []`, zero FFI). Isolate OS/GPU/audio C or Obj-C shims in dedicated backend packages (e.g., `pkg/jonlib_mac` with explicit minimal `ffi`).
+- **Packages:** `pkg/fletch` stays pure (`caps: []`, zero FFI). Isolate OS/GPU/audio C or Obj-C shims in dedicated backend packages (e.g., `pkg/fletch_mac` with explicit minimal `ffi`).
 
 ## Non-Negotiable Conventions
 

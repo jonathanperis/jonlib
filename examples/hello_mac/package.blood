@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "hello_mac.main"
     deps: [
-        Dep { name: "jonlib" },
-        Dep { name: "jonlib_mac", caps: [.Fs], allow_ffi: true },
+        Dep { name: "fletch" },
+        Dep { name: "fletch_mac", caps: [.Fs], allow_ffi: true },
         Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },
     ]

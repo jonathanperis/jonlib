@@ -38,8 +38,8 @@ priv fn write_parity_pngs(
     let sw_path = std.sys.Env.var_non_empty("TERRA_SW_PNG") ?? "${gpu_path}.sw.png"
     try {
         let diff_rep = image.diff(sw_img, gpu_img, image.DiffOptions.within(3u8))?
-        let gpu_png = jonlib.image_encode_png(gpu_img)?
-        let sw_png = jonlib.image_encode_png(sw_img)?
+        let gpu_png = fletch.image_encode_png(gpu_img)?
+        let sw_png = fletch.image_encode_png(sw_img)?
         std.sys.Fs.write_atomic(gpu_path, gpu_png)?
         std.sys.Fs.write_atomic(sw_path, sw_png)?
         std.sys.Stdio.write_out(
@@ -74,24 +74,24 @@ priv fn write_parity_pngs(
     }
 }
 
-priv fn top_up_audio(target_q: u32) needs { jonlib_win.AudioControl } {
-    let cur_q = jonlib_win.AudioControl.queued_frames()
+priv fn top_up_audio(target_q: u32) needs { fletch_win.AudioControl } {
+    let cur_q = fletch_win.AudioControl.queued_frames()
     if cur_q < target_q {
-        let _ = jonlib_win.AudioControl.pump_audio((target_q - cur_q).to_u64())
+        let _ = fletch_win.AudioControl.pump_audio((target_q - cur_q).to_u64())
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.sys.Env.var_non_empty("TERRA_HEADLESS_PNG") is .Some(d3d_path) {
         let .Some(max_mismatch) = parse_max_mismatch() else { return 1u8 }
-        let d3d_res: Option<(image.Image, u32)> = provide { jonlib_win.WinSys, jonlib_win.Offscreen(640u32, 480u32) } {
-            if !jonlib_win.OffscreenControl.d3d_is_active() {
+        let d3d_res: Option<(image.Image, u32)> = provide { fletch_win.WinSys, fletch_win.Offscreen(640u32, 480u32) } {
+            if !fletch_win.OffscreenControl.d3d_is_active() {
                 .None
             } else {
                 let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
                 let assets = terra_core.TerraAssets.create(w)
                 let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
-                let img = jonlib_win.OffscreenControl.snapshot_image()
+                let img = fletch_win.OffscreenControl.snapshot_image()
                 assets.destroy()
                 .Some((img, vc))
             }
@@ -100,11 +100,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             std.sys.Stdio.eprintln("terra_bot_win: D3D11 Offscreen failed to initialize")
             return 1u8
         }
-        let sw_res = provide { jonlib.Headless.Software(640u32, 480u32) } {
+        let sw_res = provide { fletch.Headless.Software(640u32, 480u32) } {
             let w = terra_core.make_demo_world(42u64, 640u32, 480u32)
             let assets = terra_core.TerraAssets.create(w)
             let vc = terra_core.render_terra_frame(w, mut assets, 640u32, 480u32)
-            let img = jonlib.Headless.snapshot_image()
+            let img = fletch.Headless.snapshot_image()
             assets.destroy()
             (img, vc)
         }
@@ -113,41 +113,41 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
 
     let .Some(smoke_frames) = parse_smoke_frames() else { return 1u8 }
     let result = provide {
-        jonlib_win.WinSys,
-        jonlib_win.Window("Terra Bot - Jonlib M34", 960u32, 640u32),
-        jonlib_win.WasapiAudio(48000u32, false),
+        fletch_win.WinSys,
+        fletch_win.Window("Terra Bot - Fletch M34", 960u32, 640u32),
+        fletch_win.WasapiAudio(48000u32, false),
     } {
-        if !jonlib_win.WindowControl.d3d_is_active() {
+        if !fletch_win.WindowControl.d3d_is_active() {
             (false, 0u32, 0u32, 0u64, false, 0u32, 0u64, true)
         } else {
-            jonlib.set_gamepad_deadzone(0.15f32)
-            let step_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
-            let pulse_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
+            fletch.set_gamepad_deadzone(0.15f32)
+            let step_sfx = fletch.load_sound_clip(fletch.SoundClip.sfx(48000u32, .Hit))
+            let pulse_sfx = fletch.load_sound_clip(fletch.SoundClip.sfx(48000u32, .Powerup))
             let w = terra_core.TerraWorld.new(42u64)
             let assets = terra_core.TerraAssets.create(w)
             let frames: u64 = 0u64
             let vis_last: u32 = 0u32
             let any_frame_failed = false
 
-            while !jonlib.window_should_close() {
-                jonlib_win.WindowControl.poll_events()
-                if jonlib.window_should_close() { break }
+            while !fletch.window_should_close() {
+                fletch_win.WindowControl.poll_events()
+                if fletch.window_should_close() { break }
                 let (should_quit, sw, sh) = terra_core.step_terra_host_frame(mut w, step_sfx, pulse_sfx, smoke_frames, frames)
                 if should_quit { break }
                 top_up_audio(2400u32)
-                jonlib_win.WindowControl.begin_drawing()
+                fletch_win.WindowControl.begin_drawing()
                 vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
-                jonlib_win.WindowControl.end_drawing()
-                if jonlib_win.WindowControl.last_frame_failed() { any_frame_failed = true }
+                fletch_win.WindowControl.end_drawing()
+                if fletch_win.WindowControl.last_frame_failed() { any_frame_failed = true }
                 frames = frames + 1u64
                 if smoke_frames > 0u64 && frames >= smoke_frames { break }
             }
-            let live = jonlib_win.AudioControl.is_audio_live()
-            let sw_f = jonlib.screen_width()
-            let sh_f = jonlib.screen_height()
+            let live = fletch_win.AudioControl.is_audio_live()
+            let sw_f = fletch.screen_width()
+            let sh_f = fletch.screen_height()
             assets.destroy()
-            let _ = jonlib.unload_sound(step_sfx)
-            let _ = jonlib.unload_sound(pulse_sfx)
+            let _ = fletch.unload_sound(step_sfx)
+            let _ = fletch.unload_sound(pulse_sfx)
             (true, sw_f, sh_f, frames, live, vis_last, w.step_count, any_frame_failed)
         }
     }

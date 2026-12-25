@@ -4,118 +4,118 @@ namespace showcase
 // Scene 6: core_2d_camera
 // ---------------------------------------------------------------------------
 
-pub fn render_core_2d_camera(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(220u8, 226u8, 238u8))
+pub fn render_core_2d_camera(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(220u8, 226u8, 238u8))
     let px = 400.0f32 + std.f32.sin(time * 0.9f32) * 240.0f32
-    let cam = jonlib.Camera2D {
+    let cam = fletch.Camera2D {
         offset: math.Vec2.new(w * 0.5f32, h * 0.58f32),
         target: math.Vec2.new(px + 20.0f32, 280.0f32),
         rotation: std.f32.sin(time * 0.55f32) * 8.0f32,
         zoom: if w >= 400.0f32 { 1.0f32 + 0.18f32 * std.f32.sin(time * 0.8f32) } else { 0.35f32 },
     }
-    jonlib.begin_mode_2d(cam)
+    fletch.begin_mode_2d(cam)
     // Ground plane
-    jonlib.draw_rectangle(-400, 320, 1800, 360, jonlib.DARKGRAY)
+    fletch.draw_rectangle(-400, 320, 1800, 360, fletch.DARKGRAY)
     // Skyline buildings
     for i in 0..20 {
         let bx = -100 + i.to_i32() * 68
         let bh = 80 + ((i.to_i32() * 37) % 190)
         let hue = (i.to_f32() * 19.0f32) + 180.0f32
-        jonlib.draw_rectangle(bx, 320 - bh, 58, bh, jonlib.color_from_hsv(hue, 0.35f32, 0.78f32))
-        jonlib.draw_rectangle_lines(bx, 320 - bh, 58, bh, jonlib.SLATE)
+        fletch.draw_rectangle(bx, 320 - bh, 58, bh, fletch.color_from_hsv(hue, 0.35f32, 0.78f32))
+        fletch.draw_rectangle_lines(bx, 320 - bh, 58, bh, fletch.SLATE)
     }
     // Player block
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(px, 280.0f32, 40.0f32, 40.0f32), jonlib.RED)
-    jonlib.draw_line_ex(math.Vec2.new(px + 20.0f32, 0.0f32), math.Vec2.new(px + 20.0f32, 600.0f32), 2.0f32, jonlib.LIME.fade(0.6f32))
-    jonlib.end_mode_2d()
+    fletch.draw_rectangle_rec(fletch.RectF.new(px, 280.0f32, 40.0f32, 40.0f32), fletch.RED)
+    fletch.draw_line_ex(math.Vec2.new(px + 20.0f32, 0.0f32), math.Vec2.new(px + 20.0f32, 600.0f32), 2.0f32, fletch.LIME.fade(0.6f32))
+    fletch.end_mode_2d()
     // Screen-space vignette borders
-    jonlib.draw_rectangle_lines_ex(jonlib.RectF.new(2.0f32, 2.0f32, w - 4.0f32, h - 4.0f32), 3.0f32, jonlib.RED.fade(0.6f32))
+    fletch.draw_rectangle_lines_ex(fletch.RectF.new(2.0f32, 2.0f32, w - 4.0f32, h - 4.0f32), 3.0f32, fletch.RED.fade(0.6f32))
 }
 
 // ---------------------------------------------------------------------------
 // Scene 7: core_2d_camera_mouse_zoom
 // ---------------------------------------------------------------------------
 
-pub fn render_core_2d_camera_mouse_zoom(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 20u8, 28u8))
+pub fn render_core_2d_camera_mouse_zoom(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(18u8, 20u8, 28u8))
     let anchor_screen = math.Vec2.new(
         w * (0.5f32 + 0.18f32 * std.f32.cos(time * 0.7f32)),
         h * (0.5f32 + 0.14f32 * std.f32.sin(time * 0.9f32)),
     )
     let zoom = (if w >= 400.0f32 { 1.0f32 } else { 0.45f32 }) * (1.25f32 + 0.75f32 * std.f32.sin(time * 0.8f32))
-    let cam_base = jonlib.Camera2D {
+    let cam_base = fletch.Camera2D {
         offset: math.Vec2.new(w * 0.5f32, h * 0.5f32),
         target: math.Vec2.ZERO,
         rotation: 0.0f32,
         zoom: 1.0f32,
     }
-    let anchor_world = jonlib.get_screen_to_world_2d(anchor_screen, cam_base)
-    let cam = jonlib.Camera2D {
+    let anchor_world = fletch.get_screen_to_world_2d(anchor_screen, cam_base)
+    let cam = fletch.Camera2D {
         offset: anchor_screen,
         target: anchor_world,
         rotation: 0.0f32,
         zoom,
     }
-    jonlib.begin_mode_2d(cam)
+    fletch.begin_mode_2d(cam)
     for gx in 0..=24 {
         let x = (gx.to_i32() - 12).to_f32() * 40.0f32
-        jonlib.draw_line_ex(math.Vec2.new(x, -480.0f32), math.Vec2.new(x, 480.0f32), 1.5f32, jonlib.Rgba.rgb(48u8, 56u8, 76u8))
+        fletch.draw_line_ex(math.Vec2.new(x, -480.0f32), math.Vec2.new(x, 480.0f32), 1.5f32, fletch.Rgba.rgb(48u8, 56u8, 76u8))
     }
     for gy in 0..=24 {
         let y = (gy.to_i32() - 12).to_f32() * 40.0f32
-        jonlib.draw_line_ex(math.Vec2.new(-480.0f32, y), math.Vec2.new(480.0f32, y), 1.5f32, jonlib.Rgba.rgb(48u8, 56u8, 76u8))
+        fletch.draw_line_ex(math.Vec2.new(-480.0f32, y), math.Vec2.new(480.0f32, y), 1.5f32, fletch.Rgba.rgb(48u8, 56u8, 76u8))
     }
-    jonlib.draw_circle_v(math.Vec2.ZERO, 44.0f32, jonlib.GOLD)
-    jonlib.draw_circle_v(anchor_world, 16.0f32, jonlib.SKYBLUE)
-    jonlib.end_mode_2d()
-    let roundtrip = jonlib.get_world_to_screen_2d(anchor_world, cam)
-    jonlib.draw_circle_lines_v(roundtrip, 22.0f32, jonlib.LIME)
+    fletch.draw_circle_v(math.Vec2.ZERO, 44.0f32, fletch.GOLD)
+    fletch.draw_circle_v(anchor_world, 16.0f32, fletch.SKYBLUE)
+    fletch.end_mode_2d()
+    let roundtrip = fletch.get_world_to_screen_2d(anchor_world, cam)
+    fletch.draw_circle_lines_v(roundtrip, 22.0f32, fletch.LIME)
 }
 
 // ---------------------------------------------------------------------------
 // Scene 8: core_2d_camera_platformer
 // ---------------------------------------------------------------------------
 
-pub fn render_core_2d_camera_platformer(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(24u8, 30u8, 46u8))
-    let platforms: [jonlib.RectF; 5] = [
-        jonlib.RectF.new(-100.0f32, 420.0f32, 1000.0f32, 120.0f32),
-        jonlib.RectF.new(120.0f32, 310.0f32, 180.0f32, 24.0f32),
-        jonlib.RectF.new(360.0f32, 230.0f32, 220.0f32, 24.0f32),
-        jonlib.RectF.new(640.0f32, 300.0f32, 160.0f32, 24.0f32),
-        jonlib.RectF.new(-20.0f32, 240.0f32, 120.0f32, 24.0f32),
+pub fn render_core_2d_camera_platformer(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(24u8, 30u8, 46u8))
+    let platforms: [fletch.RectF; 5] = [
+        fletch.RectF.new(-100.0f32, 420.0f32, 1000.0f32, 120.0f32),
+        fletch.RectF.new(120.0f32, 310.0f32, 180.0f32, 24.0f32),
+        fletch.RectF.new(360.0f32, 230.0f32, 220.0f32, 24.0f32),
+        fletch.RectF.new(640.0f32, 300.0f32, 160.0f32, 24.0f32),
+        fletch.RectF.new(-20.0f32, 240.0f32, 120.0f32, 24.0f32),
     ]
     let px = 400.0f32 + std.f32.sin(time * 0.85f32) * 280.0f32
     let arc = std.f32.abs(std.f32.sin(time * 2.1f32))
     let py = 380.0f32 - arc * 190.0f32
-    let player = jonlib.RectF.new(px - 18.0f32, py - 36.0f32, 36.0f32, 36.0f32)
+    let player = fletch.RectF.new(px - 18.0f32, py - 36.0f32, 36.0f32, 36.0f32)
     let hit_any = false
     for i in 0..5u64 {
-        if jonlib.check_collision_recs(player, platforms[i]) { hit_any = true }
+        if fletch.check_collision_recs(player, platforms[i]) { hit_any = true }
     }
-    let cam = jonlib.Camera2D {
+    let cam = fletch.Camera2D {
         offset: math.Vec2.new(w * 0.5f32, h * 0.62f32),
         target: math.Vec2.new(px, py - 24.0f32),
         rotation: 0.0f32,
         zoom: if w >= 400.0f32 { 0.95f32 } else { 0.34f32 },
     }
-    jonlib.begin_mode_2d(cam)
+    fletch.begin_mode_2d(cam)
     for i in 0..5u64 {
         let p = platforms[i]
-        let col = if jonlib.check_collision_recs(player, p) { jonlib.ORANGE } else { jonlib.GRAY }
-        jonlib.draw_rectangle_rec(p, col)
+        let col = if fletch.check_collision_recs(player, p) { fletch.ORANGE } else { fletch.GRAY }
+        fletch.draw_rectangle_rec(p, col)
     }
-    jonlib.draw_rectangle_rec(player, if hit_any { jonlib.LIME } else { jonlib.SKYBLUE })
-    jonlib.draw_rectangle_lines_ex(player, 2.0f32, jonlib.RAYWHITE)
-    jonlib.end_mode_2d()
+    fletch.draw_rectangle_rec(player, if hit_any { fletch.LIME } else { fletch.SKYBLUE })
+    fletch.draw_rectangle_lines_ex(player, 2.0f32, fletch.RAYWHITE)
+    fletch.end_mode_2d()
 }
 
 // ---------------------------------------------------------------------------
 // Scene 9: shapes_splines_drawing
 // ---------------------------------------------------------------------------
 
-pub fn render_splines_drawing(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 32u8))
+pub fn render_splines_drawing(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 32u8))
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     let bob = std.f32.sin(time * 1.8f32) * 55.0f32
@@ -127,30 +127,30 @@ pub fn render_splines_drawing(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
         math.Vec2.new(660.0f32 * sx, (360.0f32 - bob * 0.5f32) * sy),
         math.Vec2.new(740.0f32 * sx, 220.0f32 * sy),
     ]
-    jonlib.draw_line_strip(pts, jonlib.GRAY.fade(0.6f32))
-    jonlib.draw_spline_catmull_rom(pts, std.f32.max(4.0f32 * sx, 1.5f32), jonlib.SKYBLUE)
-    jonlib.draw_bezier_cubic(
+    fletch.draw_line_strip(pts, fletch.GRAY.fade(0.6f32))
+    fletch.draw_spline_catmull_rom(pts, std.f32.max(4.0f32 * sx, 1.5f32), fletch.SKYBLUE)
+    fletch.draw_bezier_cubic(
         math.Vec2.new(80.0f32 * sx, 510.0f32 * sy),
         math.Vec2.new(260.0f32 * sx, (360.0f32 - bob * 1.4f32) * sy),
         math.Vec2.new(540.0f32 * sx, (600.0f32 - 80.0f32 + bob) * sy),
         math.Vec2.new(720.0f32 * sx, 490.0f32 * sy),
         std.f32.max(4.0f32 * sx, 1.5f32),
         32u32,
-        jonlib.GOLD,
+        fletch.GOLD,
     )
     for i in 0..6u64 {
-        jonlib.draw_circle_v(pts[i], std.f32.max(7.0f32 * sx, 2.5f32), jonlib.ORANGE)
+        fletch.draw_circle_v(pts[i], std.f32.max(7.0f32 * sx, 2.5f32), fletch.ORANGE)
     }
     let t = time * 0.35f32 - std.f32.floor(time * 0.35f32)
-    let marker = jonlib.catmull_rom_eval(pts[0u64], pts[1u64], pts[2u64], pts[3u64], t)
-    jonlib.draw_circle_v(marker, std.f32.max(10.0f32 * sx, 3.0f32), jonlib.LIME)
+    let marker = fletch.catmull_rom_eval(pts[0u64], pts[1u64], pts[2u64], pts[3u64], t)
+    fletch.draw_circle_v(marker, std.f32.max(10.0f32 * sx, 3.0f32), fletch.LIME)
 }
 
 // ---------------------------------------------------------------------------
 // Scene 10: shapes_top_down_lights (raycast visibility fan over occluders)
 // ---------------------------------------------------------------------------
 
-priv fn ray_aabb_2d(ox: f32, oy: f32, dx: f32, dy: f32, box: jonlib.RectF, max_t: f32) -> f32 {
+priv fn ray_aabb_2d(ox: f32, oy: f32, dx: f32, dy: f32, box: fletch.RectF, max_t: f32) -> f32 {
     let tmin: f32 = 0.0f32
     let tmax: f32 = max_t
     if std.f32.abs(dx) < 1e-6f32 {
@@ -178,7 +178,7 @@ priv fn ray_aabb_2d(ox: f32, oy: f32, dx: f32, dy: f32, box: jonlib.RectF, max_t
     if tmin >= 0.0f32 && tmin < max_t { tmin } else { max_t }
 }
 
-pub fn render_top_down_lights(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
+pub fn render_top_down_lights(w: f32, h: f32, time: f32) needs { fletch.Draw } {
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     let tile = std.f32.max(40.0f32 * sx, 8.0f32)
@@ -188,15 +188,15 @@ pub fn render_top_down_lights(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
     for ry in 0..rows {
         for rx in 0..cols {
             let even = ((rx + ry) & 1) == 0
-            let col = if even { jonlib.Rgba.rgb(42u8, 52u8, 72u8) } else { jonlib.Rgba.rgb(28u8, 36u8, 50u8) }
-            jonlib.draw_rectangle_rec(jonlib.RectF.new(rx.to_f32() * tile, ry.to_f32() * tile, tile, tile), col)
+            let col = if even { fletch.Rgba.rgb(42u8, 52u8, 72u8) } else { fletch.Rgba.rgb(28u8, 36u8, 50u8) }
+            fletch.draw_rectangle_rec(fletch.RectF.new(rx.to_f32() * tile, ry.to_f32() * tile, tile, tile), col)
         }
     }
-    let boxes: [jonlib.RectF; 4] = [
-        jonlib.RectF.new(170.0f32 * sx, 140.0f32 * sy, 110.0f32 * sx, 80.0f32 * sy),
-        jonlib.RectF.new(500.0f32 * sx, 160.0f32 * sy, 100.0f32 * sx, 110.0f32 * sy),
-        jonlib.RectF.new(230.0f32 * sx, 380.0f32 * sy, 130.0f32 * sx, 75.0f32 * sy),
-        jonlib.RectF.new(470.0f32 * sx, 390.0f32 * sy, 140.0f32 * sx, 70.0f32 * sy),
+    let boxes: [fletch.RectF; 4] = [
+        fletch.RectF.new(170.0f32 * sx, 140.0f32 * sy, 110.0f32 * sx, 80.0f32 * sy),
+        fletch.RectF.new(500.0f32 * sx, 160.0f32 * sy, 100.0f32 * sx, 110.0f32 * sy),
+        fletch.RectF.new(230.0f32 * sx, 380.0f32 * sy, 130.0f32 * sx, 75.0f32 * sy),
+        fletch.RectF.new(470.0f32 * sx, 390.0f32 * sy, 140.0f32 * sx, 70.0f32 * sy),
     ]
     let light_pos = math.Vec2.new(
         (400.0f32 + std.f32.cos(time * 0.9f32) * 140.0f32) * sx,
@@ -208,7 +208,7 @@ pub fn render_top_down_lights(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
 
     let first_hit = math.Vec2.ZERO
     let prev_hit = math.Vec2.ZERO
-    let light_col = jonlib.Rgba.new(255u8, 224u8, 128u8, 155u8)
+    let light_col = fletch.Rgba.new(255u8, 224u8, 128u8, 155u8)
     for i in 0u32..rays {
         let a = i.to_f32() * step
         let sc = std.f32.sin_cos(a)
@@ -221,17 +221,17 @@ pub fn render_top_down_lights(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
         if i == 0u32 {
             first_hit = hit
         } else {
-            jonlib.draw_triangle(light_pos, prev_hit, hit, light_col)
+            fletch.draw_triangle(light_pos, prev_hit, hit, light_col)
         }
         prev_hit = hit
     }
-    jonlib.draw_triangle(light_pos, prev_hit, first_hit, light_col)
+    fletch.draw_triangle(light_pos, prev_hit, first_hit, light_col)
 
     for b in 0..4u64 {
-        jonlib.draw_rectangle_rec(boxes[b], jonlib.Rgba.rgb(18u8, 22u8, 32u8))
-        jonlib.draw_rectangle_lines_ex(boxes[b], std.f32.max(2.0f32 * sx, 1.0f32), jonlib.GRAY)
+        fletch.draw_rectangle_rec(boxes[b], fletch.Rgba.rgb(18u8, 22u8, 32u8))
+        fletch.draw_rectangle_lines_ex(boxes[b], std.f32.max(2.0f32 * sx, 1.0f32), fletch.GRAY)
     }
-    jonlib.draw_circle_v(light_pos, std.f32.max(10.0f32 * sx, 3.0f32), jonlib.GOLD)
+    fletch.draw_circle_v(light_pos, std.f32.max(10.0f32 * sx, 3.0f32), fletch.GOLD)
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +247,7 @@ pub struct AutomataState {
     pub prev_row: Vec<u8>
     pub next_row: Vec<u8>
     pub img: image.Image
-    pub tex: jonlib.TextureId
+    pub tex: fletch.TextureId
 }
 
 priv fn rule_preset(idx: u32) -> u8 {
@@ -263,15 +263,15 @@ pub fn AutomataState.new(rule_idx: u32) -> AutomataState {
     let prev_row: Vec<u8> = Vec.filled(CA_W.to_u64(), 0u8)
     let next_row: Vec<u8> = Vec.filled(CA_W.to_u64(), 0u8)
     prev_row[(CA_W / 2u32).to_u64()] = 1u8
-    let img = jonlib.gen_image_color(CA_W, CA_H, jonlib.Rgba.rgb(14u8, 18u8, 28u8))
-    jonlib.image_set_pixel(mut img, CA_W / 2u32, 0u32, jonlib.GOLD)
+    let img = fletch.gen_image_color(CA_W, CA_H, fletch.Rgba.rgb(14u8, 18u8, 28u8))
+    fletch.image_set_pixel(mut img, CA_W / 2u32, 0u32, fletch.GOLD)
     AutomataState {
         rule: rule_preset(rule_idx),
         row_idx: 1u32,
         prev_row,
         next_row,
         img,
-        tex: jonlib.TextureId.NONE,
+        tex: fletch.TextureId.NONE,
     }
 }
 
@@ -289,11 +289,11 @@ pub fn AutomataState.step_rows(mut s: AutomataState, count: u32) {
             s.row_idx = 1u32
             for cell in mut s.prev_row { cell = 0u8 }
             s.prev_row[w / 2u64] = 1u8
-            s.img = jonlib.gen_image_color(CA_W, CA_H, jonlib.Rgba.rgb(14u8, 18u8, 28u8))
-            jonlib.image_set_pixel(mut s.img, CA_W / 2u32, 0u32, jonlib.GOLD)
+            s.img = fletch.gen_image_color(CA_W, CA_H, fletch.Rgba.rgb(14u8, 18u8, 28u8))
+            fletch.image_set_pixel(mut s.img, CA_W / 2u32, 0u32, fletch.GOLD)
         }
         let hue = s.row_idx.to_f32() * 2.4f32
-        let alive_col = jonlib.color_from_hsv(hue, 0.8f32, 0.98f32)
+        let alive_col = fletch.color_from_hsv(hue, 0.8f32, 0.98f32)
         for x in 0u64..w {
             let left = if x > 0u64 { s.prev_row[x - 1u64] } else { 0u8 }
             let mid = s.prev_row[x]
@@ -302,7 +302,7 @@ pub fn AutomataState.step_rows(mut s: AutomataState, count: u32) {
             let alive = (s.rule >> pattern) & 1u8
             s.next_row[x] = alive
             if alive != 0u8 {
-                jonlib.image_set_pixel(mut s.img, x.to_u32(), s.row_idx, alive_col)
+                fletch.image_set_pixel(mut s.img, x.to_u32(), s.row_idx, alive_col)
             }
         }
         for x in 0u64..w {
@@ -313,30 +313,30 @@ pub fn AutomataState.step_rows(mut s: AutomataState, count: u32) {
 }
 
 /// Explicitly unloads and re-uploads the texture every frame to stress GPU slot recycling.
-pub fn AutomataState.upload_and_draw(mut s: AutomataState, w: f32, h: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 20u8))
+pub fn AutomataState.upload_and_draw(mut s: AutomataState, w: f32, h: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 12u8, 20u8))
     if !s.tex.is_none() {
-        let _ = jonlib.unload_texture(s.tex)
-        s.tex = jonlib.TextureId.NONE
+        let _ = fletch.unload_texture(s.tex)
+        s.tex = fletch.TextureId.NONE
     }
-    s.tex = jonlib.load_texture_from_image(s.img)
+    s.tex = fletch.load_texture_from_image(s.img)
     let pad = std.f32.min(w, h) * 0.06f32
-    let dst = jonlib.RectF.new(pad, pad, w - pad * 2.0f32, h - pad * 2.0f32)
-    jonlib.draw_texture_pro(
+    let dst = fletch.RectF.new(pad, pad, w - pad * 2.0f32, h - pad * 2.0f32)
+    fletch.draw_texture_pro(
         s.tex,
-        jonlib.RectF.new(0.0f32, 0.0f32, CA_W.to_f32(), CA_H.to_f32()),
+        fletch.RectF.new(0.0f32, 0.0f32, CA_W.to_f32(), CA_H.to_f32()),
         dst,
         math.Vec2.ZERO,
         0.0f32,
-        jonlib.WHITE,
+        fletch.WHITE,
     )
-    jonlib.draw_rectangle_lines_ex(dst, 2.0f32, jonlib.SKYBLUE)
+    fletch.draw_rectangle_lines_ex(dst, 2.0f32, fletch.SKYBLUE)
 }
 
-pub fn AutomataState.unload(mut s: AutomataState) needs { jonlib.Draw } {
+pub fn AutomataState.unload(mut s: AutomataState) needs { fletch.Draw } {
     if !s.tex.is_none() {
-        let _ = jonlib.unload_texture(s.tex)
-        s.tex = jonlib.TextureId.NONE
+        let _ = fletch.unload_texture(s.tex)
+        s.tex = fletch.TextureId.NONE
     }
 }
 
@@ -345,31 +345,31 @@ pub fn AutomataState.unload(mut s: AutomataState) needs { jonlib.Draw } {
 // ---------------------------------------------------------------------------
 
 pub fn render_srcrec_composite_transforms(
-    sprite: jonlib.TextureId,
+    sprite: fletch.TextureId,
     w: f32,
     h: f32,
     time: f32,
-) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.SLATE)
+) needs { fletch.Draw } {
+    fletch.clear_background(fletch.SLATE)
     let sx = w / 800.0f32
     let sy = h / 600.0f32
     // Left panel: rotated + flipped sub-rect sprite blits.
     let angle = time * 40.0f32
-    jonlib.draw_texture_pro(
+    fletch.draw_texture_pro(
         sprite,
-        jonlib.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32),
-        jonlib.RectF.new(170.0f32 * sx, 220.0f32 * sy, 140.0f32 * sx, 140.0f32 * sy),
+        fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32),
+        fletch.RectF.new(170.0f32 * sx, 220.0f32 * sy, 140.0f32 * sx, 140.0f32 * sy),
         math.Vec2.new(70.0f32 * sx, 70.0f32 * sy),
         angle,
-        jonlib.WHITE,
+        fletch.WHITE,
     )
-    jonlib.draw_texture_pro(
+    fletch.draw_texture_pro(
         sprite,
-        jonlib.RectF.new(0.0f32, 0.0f32, -16.0f32, 32.0f32),
-        jonlib.RectF.new(170.0f32 * sx, 430.0f32 * sy, 90.0f32 * sx, 120.0f32 * sy),
+        fletch.RectF.new(0.0f32, 0.0f32, -16.0f32, 32.0f32),
+        fletch.RectF.new(170.0f32 * sx, 430.0f32 * sy, 90.0f32 * sx, 120.0f32 * sy),
         math.Vec2.new(45.0f32 * sx, 60.0f32 * sy),
         -angle * 0.5f32,
-        jonlib.GOLD,
+        fletch.GOLD,
     )
 
     // Top-right panel: Bend 2 `composite.bend` triangle + outline + line.
@@ -377,28 +377,28 @@ pub fn render_srcrec_composite_transforms(
     let by = 70.0f32 * sy
     let pw = 310.0f32 * sx
     let ph = 210.0f32 * sy
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(bx, by, pw, ph), jonlib.Rgba.rgb(18u8, 26u8, 40u8))
+    fletch.draw_rectangle_rec(fletch.RectF.new(bx, by, pw, ph), fletch.Rgba.rgb(18u8, 26u8, 40u8))
     let ta = math.Vec2.new(bx + 24.0f32 * sx, by + ph - 32.0f32 * sy)
     let tb = math.Vec2.new(bx + pw * 0.5f32, by + 24.0f32 * sy)
     let tc = math.Vec2.new(bx + pw - 24.0f32 * sx, by + ph - 32.0f32 * sy)
-    jonlib.draw_triangle(ta, tb, tc, jonlib.Rgba.rgb(40u8, 170u8, 100u8))
-    jonlib.draw_triangle_lines(ta, tb, tc, jonlib.Rgba.rgb(230u8, 240u8, 255u8))
-    jonlib.draw_line_ex(
+    fletch.draw_triangle(ta, tb, tc, fletch.Rgba.rgb(40u8, 170u8, 100u8))
+    fletch.draw_triangle_lines(ta, tb, tc, fletch.Rgba.rgb(230u8, 240u8, 255u8))
+    fletch.draw_line_ex(
         math.Vec2.new(bx + 16.0f32 * sx, by + ph - 16.0f32 * sy),
         math.Vec2.new(bx + pw - 16.0f32 * sx, by + ph - 16.0f32 * sy),
         std.f32.max(3.0f32 * sy, 1.0f32),
-        jonlib.Rgba.rgb(255u8, 210u8, 40u8),
+        fletch.Rgba.rgb(255u8, 210u8, 40u8),
     )
 
     // Bottom-right panel: Bend 2 `transforms.bend` cropped/upscaled pixel-art 'J'.
     let tx = 430.0f32 * sx
     let ty = 320.0f32 * sy
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(tx, ty, pw, ph), jonlib.Rgba.rgb(32u8, 24u8, 64u8))
+    fletch.draw_rectangle_rec(fletch.RectF.new(tx, ty, pw, ph), fletch.Rgba.rgb(32u8, 24u8, 64u8))
     let px = 30.0f32 * std.f32.min(sx, sy)
     let gx = tx + pw * 0.5f32 - px * 2.0f32
     let gy = ty + ph * 0.5f32 - px * 2.5f32
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(gx, gy, px * 4.0f32, px), jonlib.RAYWHITE)
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(gx + px * 2.0f32, gy + px, px, px * 4.0f32), jonlib.ORANGE)
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(gx, gy + px * 4.0f32, px * 3.0f32, px), jonlib.ORANGE)
-    jonlib.draw_rectangle_rec(jonlib.RectF.new(gx, gy + px * 3.0f32, px, px), jonlib.ORANGE)
+    fletch.draw_rectangle_rec(fletch.RectF.new(gx, gy, px * 4.0f32, px), fletch.RAYWHITE)
+    fletch.draw_rectangle_rec(fletch.RectF.new(gx + px * 2.0f32, gy + px, px, px * 4.0f32), fletch.ORANGE)
+    fletch.draw_rectangle_rec(fletch.RectF.new(gx, gy + px * 4.0f32, px * 3.0f32, px), fletch.ORANGE)
+    fletch.draw_rectangle_rec(fletch.RectF.new(gx, gy + px * 3.0f32, px, px), fletch.ORANGE)
 }

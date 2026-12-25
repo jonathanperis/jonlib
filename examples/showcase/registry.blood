@@ -47,10 +47,10 @@ pub struct ShowcaseState {
     pub automata: AutomataState
     pub spectrum: SpectrumState
     pub studio: StudioState
-    pub ttf_atlas: Option<jonlib.FontAtlas>
-    pub bunny_tex: jonlib.TextureId
-    pub sprite_tex: jonlib.TextureId
-    pub sfx_id: jonlib.SoundId
+    pub ttf_atlas: Option<fletch.FontAtlas>
+    pub bunny_tex: fletch.TextureId
+    pub sprite_tex: fletch.TextureId
+    pub sfx_id: fletch.SoundId
     pub last_voices: u32
     pub cursor: math.Vec2
 }
@@ -60,21 +60,21 @@ pub fn ShowcaseState.new(
     initial_bunnies: u64,
     w: f32,
     h: f32,
-) -> ShowcaseState needs { jonlib.Draw, jonlib.Audio } {
-    let bunny_tex = jonlib.load_texture_from_image(make_bunny_image())
-    let sprite_tex = jonlib.load_texture_from_image(
-        jonlib.gen_image_checked(32u32, 32u32, 8u32, 8u32, jonlib.RAYWHITE, jonlib.SKYBLUE),
+) -> ShowcaseState needs { fletch.Draw, fletch.Audio } {
+    let bunny_tex = fletch.load_texture_from_image(make_bunny_image())
+    let sprite_tex = fletch.load_texture_from_image(
+        fletch.gen_image_checked(32u32, 32u32, 8u32, 8u32, fletch.RAYWHITE, fletch.SKYBLUE),
     )
     let ttf_bytes = build_showcase_ttf()
     let cps: [u32; 8] = [32u32, 65u32, 66u32, 73u32, 74u32, 76u32, 78u32, 79u32]
-    let atlas_opt: Option<jonlib.FontAtlas> = try {
-        let a = jonlib.build_font_atlas(ttf_bytes, if w >= 400.0f32 { 72.0f32 } else { 20.0f32 }, cps)?
+    let atlas_opt: Option<fletch.FontAtlas> = try {
+        let a = fletch.build_font_atlas(ttf_bytes, if w >= 400.0f32 { 72.0f32 } else { 20.0f32 }, cps)?
         let _ = a.upload()
         .Some(a)
     } catch {
-        jonlib.TtfError.Truncated | jonlib.TtfError.BadMagic | jonlib.TtfError.MissingTable | jonlib.TtfError.UnsupportedFormat | jonlib.TtfError.InvalidGlyph | jonlib.TtfError.AtlasFull => .None,
+        fletch.TtfError.Truncated | fletch.TtfError.BadMagic | fletch.TtfError.MissingTable | fletch.TtfError.UnsupportedFormat | fletch.TtfError.InvalidGlyph | fletch.TtfError.AtlasFull => .None,
     }
-    let sfx_id = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 440.0f32, 0.25f32, 0.14f32))
+    let sfx_id = fletch.load_sound_clip(fletch.SoundClip.sine(48000u32, 440.0f32, 0.25f32, 0.14f32))
     let spec = SpectrumState.new(48000u32)
     spec.step()
     ShowcaseState {
@@ -96,61 +96,61 @@ pub fn ShowcaseState.new(
     }
 }
 
-pub fn ShowcaseState.cleanup(mut s: ShowcaseState) needs { jonlib.Draw, jonlib.Audio } {
+pub fn ShowcaseState.cleanup(mut s: ShowcaseState) needs { fletch.Draw, fletch.Audio } {
     s.studio.cleanup()
     s.automata.unload()
     match s.ttf_atlas {
         .Some(a) => {
             if !a.texture.is_none() {
-                let _ = jonlib.unload_texture(a.texture)
+                let _ = fletch.unload_texture(a.texture)
             }
         }
         .None => {}
     }
     s.ttf_atlas = .None
     if !s.bunny_tex.is_none() {
-        let _ = jonlib.unload_texture(s.bunny_tex)
-        s.bunny_tex = jonlib.TextureId.NONE
+        let _ = fletch.unload_texture(s.bunny_tex)
+        s.bunny_tex = fletch.TextureId.NONE
     }
     if !s.sprite_tex.is_none() {
-        let _ = jonlib.unload_texture(s.sprite_tex)
-        s.sprite_tex = jonlib.TextureId.NONE
+        let _ = fletch.unload_texture(s.sprite_tex)
+        s.sprite_tex = fletch.TextureId.NONE
     }
     if !s.sfx_id.is_none() {
-        let _ = jonlib.unload_sound(s.sfx_id)
-        s.sfx_id = jonlib.SoundId.NONE
+        let _ = fletch.unload_sound(s.sfx_id)
+        s.sfx_id = fletch.SoundId.NONE
     }
 }
 
-pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interactive: bool) needs { jonlib.Input, jonlib.Audio } {
+pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interactive: bool) needs { fletch.Input, fletch.Audio } {
     let clamped_dt = if dt > 0.0f32 && dt < 0.1f32 { dt } else { 0.016f32 }
     s.time = s.time + clamped_dt
     s.frame = s.frame + 1u64
     if interactive {
-        if jonlib.is_key_pressed(.Right) || jonlib.is_key_pressed(.Tab) {
+        if fletch.is_key_pressed(.Right) || fletch.is_key_pressed(.Tab) {
             s.scene_idx = (s.scene_idx + 1u32) % SCENE_COUNT
         }
-        if jonlib.is_key_pressed(.Left) {
+        if fletch.is_key_pressed(.Left) {
             s.scene_idx = (s.scene_idx + SCENE_COUNT - 1u32) % SCENE_COUNT
         }
         if s.scene_idx == 0u32 {
-            if jonlib.is_key_down(.Up) || jonlib.is_mouse_button_down(.Left) {
-                let mp = jonlib.get_mouse_position()
+            if fletch.is_key_down(.Up) || fletch.is_mouse_button_down(.Left) {
+                let mp = fletch.get_mouse_position()
                 s.bunnies.spawn(200u64, mp.x, mp.y)
             }
-            if jonlib.is_key_pressed(.Down) {
+            if fletch.is_key_pressed(.Down) {
                 s.bunnies.clear()
                 s.bunnies.spawn(500u64, w * 0.5f32, h * 0.5f32)
             }
         }
         if s.scene_idx == 16u32 {
-            s.cursor = jonlib.get_mouse_position()
+            s.cursor = fletch.get_mouse_position()
         }
-        if s.scene_idx == 18u32 && jonlib.is_key_pressed(.Space) {
+        if s.scene_idx == 18u32 && fletch.is_key_pressed(.Space) {
             for k in 0..8 {
                 let pitch = 0.75f32 + k.to_f32() * 0.12f32
                 let pan = -0.8f32 + k.to_f32() * 0.22f32
-                let _ = jonlib.play_sound_ex(s.sfx_id, 0.45f32, pan, pitch, false)
+                let _ = fletch.play_sound_ex(s.sfx_id, 0.45f32, pan, pitch, false)
             }
         }
     } else if s.scene_idx == 16u32 {
@@ -167,9 +167,9 @@ pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interac
         11u32 => s.automata.step_rows(2u32),
         18u32 => {
             if !interactive && (s.frame % 6u64) == 1u64 {
-                let _ = jonlib.play_sound_ex(s.sfx_id, 0.25f32, 0.0f32, 1.0f32 + (s.frame % 7u64).to_f32() * 0.1f32, false)
+                let _ = fletch.play_sound_ex(s.sfx_id, 0.25f32, 0.0f32, 1.0f32 + (s.frame % 7u64).to_f32() * 0.1f32, false)
             }
-            s.last_voices = jonlib.active_voices()
+            s.last_voices = fletch.active_voices()
         }
         19u32 => s.spectrum.step(),
         20u32 => s.studio.step(clamped_dt, s.time, interactive),
@@ -177,12 +177,12 @@ pub fn ShowcaseState.step(mut s: ShowcaseState, dt: f32, w: f32, h: f32, interac
     }
 }
 
-pub fn ShowcaseState.render(mut s: ShowcaseState, width: u32, height: u32, show_hud: bool) needs { jonlib.Draw, jonlib.Draw3D } {
+pub fn ShowcaseState.render(mut s: ShowcaseState, width: u32, height: u32, show_hud: bool) needs { fletch.Draw, fletch.Draw3D } {
     let w = width.to_f32()
     let h = height.to_f32()
     match s.scene_idx {
         0u32 => {
-            jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
+            fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
             s.bunnies.render_bulk(s.bunny_tex)
         }
         1u32 => s.stars.render(w, h),
@@ -210,13 +210,13 @@ pub fn ShowcaseState.render(mut s: ShowcaseState, width: u32, height: u32, show_
     if show_hud && width >= 400u32 {
         let name = scene_name(s.scene_idx)
         let bar_h = 34
-        jonlib.draw_rectangle(0, 0, width.to_i32(), bar_h, jonlib.Rgba.new(8u8, 10u8, 18u8, 195u8))
-        jonlib.draw_rectangle_lines(0, 0, width.to_i32(), bar_h, jonlib.SKYBLUE.fade(0.55f32))
+        fletch.draw_rectangle(0, 0, width.to_i32(), bar_h, fletch.Rgba.new(8u8, 10u8, 18u8, 195u8))
+        fletch.draw_rectangle_lines(0, 0, width.to_i32(), bar_h, fletch.SKYBLUE.fade(0.55f32))
         let label = if s.scene_idx == 0u32 {
             "[${s.scene_idx + 1u32}/${SCENE_COUNT}] ${name} (${s.bunnies.bunnies.len()} bunnies)"
         } else {
             "[${s.scene_idx + 1u32}/${SCENE_COUNT}] ${name}"
         }
-        jonlib.draw_text(label, 12, 9, 16, jonlib.RAYWHITE)
+        fletch.draw_text(label, 12, 9, 16, fletch.RAYWHITE)
     }
 }

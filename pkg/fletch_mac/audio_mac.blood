@@ -1,0 +1,194 @@
+namespace fletch_mac
+
+/// Converts a Blood `pkg/audio` stereo `audio.Buffer` into a `fletch.SoundClip`.
+pub fn clip_from_audio_buffer(buf: audio.Buffer) -> fletch.SoundClip {
+    fletch.SoundClip {
+        sample_rate: buf.sample_rate,
+        channels: 2u32,
+        samples: buf.samples.clone(),
+    }
+}
+
+/// Decodes RIFF/WAVE bytes via Blood's `pkg/audio` decoder into a `fletch.SoundClip`.
+pub fn decode_wav_via_blood_audio(bytes: [u8]) -> fletch.SoundClip fails { audio.Error } {
+    let buf = audio.decode_wav(bytes)?
+    clip_from_audio_buffer(buf)
+}
+
+pub struct MacAudioState {
+    pub handle: u64
+    pub mixer: fletch.Mixer
+    pub scratch: Vec<f32>
+}
+
+pub fn MacAudioState.new(sample_rate: u32, headless: bool) -> MacAudioState needs { MacSys } {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let handle = MacSys.audio_create(sr, if headless { 1 } else { 0 })
+    let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+    MacAudioState {
+        handle,
+        mixer: fletch.Mixer.new(sr),
+        scratch,
+    }
+}
+
+pub fn MacAudioState.destroy(move s: MacAudioState) needs { MacSys } {
+    if s.handle != 0u64 {
+        MacSys.audio_destroy(s.handle)
+    }
+}
+
+pub fn MacAudioState.pump(mut s: MacAudioState, frames: u64) -> u64 needs { MacSys } {
+    if s.handle == 0u64 || frames == 0u64 { return 0u64 }
+    let remaining = frames
+    let total_pushed: u64 = 0u64
+    let max_chunk: u64 = s.scratch.len() / 2u64
+    while remaining > 0u64 && max_chunk > 0u64 {
+        let chunk = std.num.min(remaining, max_chunk)
+        let n = chunk * 2u64
+        let _ = s.mixer.render_interleaved(mut s.scratch[0..n])
+        let pushed = MacSys.audio_push(s.handle, s.scratch[0..n]).to_u64()
+        total_pushed = total_pushed + pushed
+        if pushed < chunk { break }
+        remaining = remaining - chunk
+    }
+    total_pushed
+}
+
+/// Control service paired with `fletch_mac.CoreAudio`.
+pub service fletch_mac.AudioControl {
+    fn pump_audio(frames: u64) -> u64
+    fn queued_frames() -> u32
+    fn is_audio_live() -> bool
+    fn pull_test_frames(frames: u64) -> Vec<f32>
+}
+
+priv fn new_audio_state(sample_rate: u32, headless: bool) -> Shared<Mutex<MacAudioState>> needs { MacSys } {
+    Shared.new_mutex(MacAudioState.new(sample_rate, headless))
+}
+
+priv fn release_audio_state(move s: Shared<Mutex<MacAudioState>>) needs { MacSys } {
+    Shared.release_mutex_with(move s) { move a => a.destroy() }
+}
+
+/// CoreAudio `AudioQueue` output layer bridging `fletch.Mixer` to macOS audio hardware.
+pub layer fletch_mac.CoreAudio(sample_rate: u32, headless: bool): fletch.Audio, fletch_mac.AudioControl needs { MacSys } {
+    let state: Shared<Mutex<MacAudioState>> = new_audio_state(sample_rate, headless)
+    defer release_audio_state(move state)
+    fn load_sound_wav(bytes: [u8]) -> fletch.SoundId fails { fletch.AudioError } {
+        let clip = fletch.SoundClip.from_wav_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_qoa(bytes: [u8]) -> fletch.SoundId fails { fletch.AudioError } {
+        let clip = fletch.SoundClip.from_qoa_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_flac(bytes: [u8]) -> fletch.SoundId fails { fletch.AudioError } {
+        let clip = fletch.SoundClip.from_flac_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_ogg(bytes: [u8]) -> fletch.SoundId fails { fletch.AudioError } {
+        let clip = fletch.SoundClip.from_ogg_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_mp3(bytes: [u8]) -> fletch.SoundId fails { fletch.AudioError } {
+        let clip = fletch.SoundClip.from_mp3_bytes(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound(move clip) }
+    }
+    fn load_sound_clip(clip: fletch.SoundClip) -> fletch.SoundId {
+        Shared.with_mutex(state) { mut s => s.mixer.load_sound_clone(clip) }
+    }
+    fn unload_sound(id: fletch.SoundId) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.unload_sound(id) }
+    }
+    fn is_sound_valid(id: fletch.SoundId) -> bool {
+        Shared.with_mutex(state) { s => s.mixer.is_sound_valid(id) }
+    }
+    fn play_sound(id: fletch.SoundId) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, 1.0f32, 0.0f32, 1.0f32, false) }
+    }
+    fn play_sound_ex(id: fletch.SoundId, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play(id, volume, pan, pitch, looping) }
+    }
+    fn stop_sound(id: fletch.SoundId) {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_sound(id) }
+    }
+    fn stop_all_sounds() {
+        Shared.with_mutex(state) { mut s => s.mixer.stop_all() }
+    }
+    fn pause_voice(voice_idx: i32) { Shared.with_mutex(state) { mut s => s.mixer.pause_voice(voice_idx) } }
+    fn resume_voice(voice_idx: i32) { Shared.with_mutex(state) { mut s => s.mixer.resume_voice(voice_idx) } }
+    fn is_voice_playing(voice_idx: i32) -> bool { Shared.with_mutex(state) { s => s.mixer.is_voice_playing(voice_idx) } }
+    fn is_sound_playing(id: fletch.SoundId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_sound_playing(id) } }
+    fn set_voice_volume(voice_idx: i32, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_volume(voice_idx, volume) } }
+    fn set_voice_pan(voice_idx: i32, pan: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pan(voice_idx, pan) } }
+    fn set_voice_pitch(voice_idx: i32, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_voice_pitch(voice_idx, pitch) } }
+    fn set_listener_3d(listener: fletch.AudioListener3D) { Shared.with_mutex(state) { mut s => s.mixer.set_listener_3d(listener) } }
+    fn play_sound_3d(id: fletch.SoundId, source: fletch.AudioSource3D, volume: f32, looping: bool) -> i32 { Shared.with_mutex(state) { mut s => s.mixer.play_3d(id, source, volume, looping) } }
+    fn update_voice_3d(voice_idx: i32, source: fletch.AudioSource3D) { Shared.with_mutex(state) { mut s => s.mixer.update_voice_3d(voice_idx, source) } }
+    fn load_music_qoa(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_qoa(bytes)? } }
+    fn load_music_wav(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_wav(bytes)? } }
+    fn load_music_ogg(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_ogg(bytes)? } }
+    fn load_music_mp3(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_mp3(bytes)? } }
+    fn unload_music(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
+    fn is_music_valid(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
+    fn play_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }
+    fn pause_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.pause_music(id) } }
+    fn resume_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.resume_music(id) } }
+    fn stop_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.stop_music(id) } }
+    fn seek_music(id: fletch.MusicId, seconds: f32) -> bool { Shared.with_mutex(state) { mut s => s.mixer.seek_music(id, seconds) } }
+    fn is_music_playing(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_playing(id) } }
+    fn set_music_volume(id: fletch.MusicId, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_volume(id, volume) } }
+    fn set_music_pitch(id: fletch.MusicId, pitch: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_pitch(id, pitch) } }
+    fn set_music_pan(id: fletch.MusicId, pan: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_music_pan(id, pan) } }
+    fn set_music_looping(id: fletch.MusicId, looping: bool) { Shared.with_mutex(state) { mut s => s.mixer.set_music_looping(id, looping) } }
+    fn get_music_time_length(id: fletch.MusicId) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_music_time_length(id) } }
+    fn get_music_time_played(id: fletch.MusicId) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_music_time_played(id) } }
+    fn update_music_stream(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.update_music_stream(id) } }
+    fn set_master_effect(slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_master_effect(slot, effect) } }
+    fn clear_master_effects() { Shared.with_mutex(state) { mut s => s.mixer.clear_master_effects() } }
+    fn set_master_volume(volume: f32) {
+        Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) }
+    }
+    fn active_voices() -> u32 {
+        Shared.with_mutex(state) { s => s.mixer.active_voice_count() }
+    }
+    fn pump_audio(frames: u64) -> u64 {
+        Shared.with_mutex(state) { mut s => s.pump(frames) }
+    }
+    fn queued_frames() -> u32 {
+        Shared.with_mutex(state) { s =>
+            if s.handle != 0u64 { MacSys.audio_queued_frames(s.handle) } else { 0u32 }
+        }
+    }
+    fn is_audio_live() -> bool {
+        Shared.with_mutex(state) { s =>
+            s.handle != 0u64 && MacSys.audio_is_live(s.handle) != 0
+        }
+    }
+    fn pull_test_frames(frames: u64) -> Vec<f32> {
+        Shared.with_mutex(state) { s =>
+            let out: Vec<f32> = Vec.filled(frames * 2u64, 0.0f32)
+            if s.handle != 0u64 {
+                let _ = MacSys.audio_pull_test(s.handle, mut out)
+            }
+            out
+        }
+    }
+}
+
+pub fn pump_audio(frames: u64) -> u64 needs { fletch_mac.AudioControl } {
+    fletch_mac.AudioControl.pump_audio(frames)
+}
+
+pub fn queued_frames() -> u32 needs { fletch_mac.AudioControl } {
+    fletch_mac.AudioControl.queued_frames()
+}
+
+pub fn is_audio_live() -> bool needs { fletch_mac.AudioControl } {
+    fletch_mac.AudioControl.is_audio_live()
+}
+
+pub fn pull_test_frames(frames: u64) -> Vec<f32> needs { fletch_mac.AudioControl } {
+    fletch_mac.AudioControl.pull_test_frames(frames)
+}

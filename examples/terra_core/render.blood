@@ -1,37 +1,37 @@
 namespace terra_core
 
 pub struct TerraAssets {
-    pub chunk_meshes: Vec<jonlib.Mesh3D>
+    pub chunk_meshes: Vec<fletch.Mesh3D>
     pub vis_scratch: Vec<u8>
-    pub terrain_tex: jonlib.TextureId
-    pub dust_tex: jonlib.TextureId
-    pub cube_mesh: jonlib.Mesh3D
-    pub sphere_mesh: jonlib.Mesh3D
-    pub drone_mesh: jonlib.Mesh3D
-    pub rock_mesh: jonlib.Mesh3D
-    pub spire_mesh: jonlib.Mesh3D
-    pub rock_instances: Vec<jonlib.Instance3D>
-    pub spire_instances: Vec<jonlib.Instance3D>
-    pub crate_buf: Vec<jonlib.Instance3D>
-    pub boulder_buf: Vec<jonlib.Instance3D>
-    pub decal_v_scratch: Vec<jonlib.Vertex3D>
+    pub terrain_tex: fletch.TextureId
+    pub dust_tex: fletch.TextureId
+    pub cube_mesh: fletch.Mesh3D
+    pub sphere_mesh: fletch.Mesh3D
+    pub drone_mesh: fletch.Mesh3D
+    pub rock_mesh: fletch.Mesh3D
+    pub spire_mesh: fletch.Mesh3D
+    pub rock_instances: Vec<fletch.Instance3D>
+    pub spire_instances: Vec<fletch.Instance3D>
+    pub crate_buf: Vec<fletch.Instance3D>
+    pub boulder_buf: Vec<fletch.Instance3D>
+    pub decal_v_scratch: Vec<fletch.Vertex3D>
     pub decal_i_scratch: Vec<u32>
-    pub terrain_mat: jonlib.Material3D
-    pub rock_mat: jonlib.Material3D
-    pub spire_mat: jonlib.Material3D
-    pub crate_mat: jonlib.Material3D
-    pub boulder_mat: jonlib.Material3D
-    pub chassis_mat: jonlib.Material3D
-    pub leg_mat: jonlib.Material3D
-    pub arm_mat: jonlib.Material3D
-    pub beacon_mat: jonlib.Material3D
-    pub drone_mat: jonlib.Material3D
-    pub fx_mat: jonlib.Material3D
-    pub sky: jonlib.Skybox3D
+    pub terrain_mat: fletch.Material3D
+    pub rock_mat: fletch.Material3D
+    pub spire_mat: fletch.Material3D
+    pub crate_mat: fletch.Material3D
+    pub boulder_mat: fletch.Material3D
+    pub chassis_mat: fletch.Material3D
+    pub leg_mat: fletch.Material3D
+    pub arm_mat: fletch.Material3D
+    pub beacon_mat: fletch.Material3D
+    pub drone_mat: fletch.Material3D
+    pub fx_mat: fletch.Material3D
+    pub sky: fletch.Skybox3D
 }
 
 priv fn make_bright_terrain_tex() -> image.Image {
-    let raw = jonlib.gen_image_perlin_noise(32u32, 32u32, 0.24f32, 2.0f32, 5.0f32, 113u32)
+    let raw = fletch.gen_image_perlin_noise(32u32, 32u32, 0.24f32, 2.0f32, 5.0f32, 113u32)
     let pixels: Vec<u8> = Vec.filled(raw.pixels.len(), 255u8)
     let i = 0u64
     while i + 3u64 < raw.pixels.len() {
@@ -47,17 +47,17 @@ priv fn make_bright_terrain_tex() -> image.Image {
     image.Image { w: raw.w, h: raw.h, pixels }
 }
 
-pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw } {
+pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { fletch.Draw } {
     let n_chunks = w.chunk_metas.len()
-    let chunk_meshes: Vec<jonlib.Mesh3D> = Vec.with_capacity(n_chunks)
+    let chunk_meshes: Vec<fletch.Mesh3D> = Vec.with_capacity(n_chunks)
     for ci in 0..n_chunks {
-        chunk_meshes.push(w.terrain.build_chunk_mesh(w.chunk_metas[ci], jonlib.WHITE))
+        chunk_meshes.push(w.terrain.build_chunk_mesh(w.chunk_metas[ci], fletch.WHITE))
     }
     let vis_scratch: Vec<u8> = Vec.filled(n_chunks, 0u8)
 
-    let terrain_tex = jonlib.load_texture_from_image(make_bright_terrain_tex())
-    jonlib.set_texture_wrap(terrain_tex, .Repeat)
-    jonlib.set_texture_filter(terrain_tex, .Bilinear)
+    let terrain_tex = fletch.load_texture_from_image(make_bright_terrain_tex())
+    fletch.set_texture_wrap(terrain_tex, .Repeat)
+    fletch.set_texture_filter(terrain_tex, .Bilinear)
 
     let dust_pixels: Vec<u8> = Vec.filled(16u64 * 16u64 * 4u64, 0u8)
     for dy in 0..16u32 {
@@ -77,19 +77,19 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         }
     }
     let dust_img = image.Image { w: 16u32, h: 16u32, pixels: dust_pixels }
-    let dust_tex = jonlib.load_texture_from_image(dust_img)
-    jonlib.set_texture_filter(dust_tex, .Bilinear)
+    let dust_tex = fletch.load_texture_from_image(dust_img)
+    fletch.set_texture_filter(dust_tex, .Bilinear)
 
-    let cube_mesh = jonlib.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, jonlib.WHITE)
-    let sphere_mesh = jonlib.gen_mesh_sphere(1.0f32, 8u32, 10u32, jonlib.WHITE)
-    let drone_mesh = jonlib.gen_mesh_cone(0.18f32, 0.44f32, 6u32, jonlib.WHITE)
-    let rock_mesh = jonlib.gen_mesh_sphere(0.42f32, 5u32, 6u32, jonlib.WHITE)
-    let spire_mesh = jonlib.gen_mesh_cone(0.30f32, 1.35f32, 5u32, jonlib.WHITE)
+    let cube_mesh = fletch.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, fletch.WHITE)
+    let sphere_mesh = fletch.gen_mesh_sphere(1.0f32, 8u32, 10u32, fletch.WHITE)
+    let drone_mesh = fletch.gen_mesh_cone(0.18f32, 0.44f32, 6u32, fletch.WHITE)
+    let rock_mesh = fletch.gen_mesh_sphere(0.42f32, 5u32, 6u32, fletch.WHITE)
+    let spire_mesh = fletch.gen_mesh_cone(0.30f32, 1.35f32, 5u32, fletch.WHITE)
 
     // Single shared scatter pass strictly outside WALKER_LIMIT_XZ=8.2 so props never clip walker or each other (D06).
-    let dummy_inst = jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)
+    let dummy_inst = fletch.Instance3D.from_transform(math.Mat4.IDENTITY, fletch.WHITE)
     let prop_buf = Vec.filled(24u64, dummy_inst)
-    let prop_cfg = jonlib.PropScatterConfig {
+    let prop_cfg = fletch.PropScatterConfig {
         seed: 2025u64,
         min_x: -11.4f32,
         max_x: 11.4f32,
@@ -106,12 +106,12 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         align_to_normal: 0.45f32,
         sink_y: -0.24f32,
         max_attempts: 1024u32,
-        tint_a: jonlib.Rgba.rgb(122u8, 128u8, 134u8),
-        tint_b: jonlib.Rgba.rgb(168u8, 162u8, 152u8),
+        tint_a: fletch.Rgba.rgb(122u8, 128u8, 134u8),
+        tint_b: fletch.Rgba.rgb(168u8, 162u8, 152u8),
     }
-    let n_props = jonlib.gen_prop_scatter(w.terrain, prop_cfg, mut prop_buf)
-    let rock_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_props.to_u64())
-    let spire_instances: Vec<jonlib.Instance3D> = Vec.with_capacity(n_props.to_u64())
+    let n_props = fletch.gen_prop_scatter(w.terrain, prop_cfg, mut prop_buf)
+    let rock_instances: Vec<fletch.Instance3D> = Vec.with_capacity(n_props.to_u64())
+    let spire_instances: Vec<fletch.Instance3D> = Vec.with_capacity(n_props.to_u64())
     for pi in 0..n_props.to_u64() {
         let base_inst = prop_buf[pi].clone()
         if (pi % 2u64) == 0u64 {
@@ -132,102 +132,102 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
             let sr = (52.0f32 + shade * 34.0f32).to_u8()
             let sg = (118.0f32 + shade * 34.0f32).to_u8()
             let sb = (86.0f32 + shade * 22.0f32).to_u8()
-            spire_instances.push(jonlib.Instance3D.from_transform(spire_tf, jonlib.Rgba.rgb(sr, sg, sb)))
+            spire_instances.push(fletch.Instance3D.from_transform(spire_tf, fletch.Rgba.rgb(sr, sg, sb)))
         }
     }
 
-    let terrain_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(138u8, 170u8, 126u8),
+    let terrain_mat = fletch.Material3D {
+        albedo: fletch.Rgba.rgb(138u8, 170u8, 126u8),
         metallic: 0.04f32,
         roughness: 0.86f32,
         specular: 0.22f32,
-        emissive: jonlib.Rgba.rgb(16u8, 24u8, 18u8),
+        emissive: fletch.Rgba.rgb(16u8, 24u8, 18u8),
         emissive_strength: 0.14f32,
     }
-    let rock_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let rock_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.08f32,
         roughness: 0.88f32,
         specular: 0.25f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let spire_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let spire_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.05f32,
         roughness: 0.78f32,
         specular: 0.22f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let crate_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let crate_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.12f32,
         roughness: 0.62f32,
         specular: 0.35f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let boulder_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let boulder_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.10f32,
         roughness: 0.84f32,
         specular: 0.28f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let chassis_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(218u8, 228u8, 242u8),
+    let chassis_mat = fletch.Material3D {
+        albedo: fletch.Rgba.rgb(218u8, 228u8, 242u8),
         metallic: 0.55f32,
         roughness: 0.34f32,
         specular: 0.72f32,
-        emissive: jonlib.Rgba.rgb(14u8, 32u8, 56u8),
+        emissive: fletch.Rgba.rgb(14u8, 32u8, 56u8),
         emissive_strength: 0.18f32,
     }
-    let leg_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let leg_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.42f32,
         roughness: 0.40f32,
         specular: 0.65f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let arm_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let arm_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.35f32,
         roughness: 0.38f32,
         specular: 0.70f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let beacon_mat = jonlib.Material3D {
-        albedo: jonlib.GOLD,
+    let beacon_mat = fletch.Material3D {
+        albedo: fletch.GOLD,
         metallic: 0.25f32,
         roughness: 0.20f32,
         specular: 0.90f32,
-        emissive: jonlib.Rgba.rgb(255u8, 198u8, 60u8),
+        emissive: fletch.Rgba.rgb(255u8, 198u8, 60u8),
         emissive_strength: 0.78f32,
     }
-    let drone_mat = jonlib.Material3D {
-        albedo: jonlib.SKYBLUE,
+    let drone_mat = fletch.Material3D {
+        albedo: fletch.SKYBLUE,
         metallic: 0.65f32,
         roughness: 0.28f32,
         specular: 0.85f32,
-        emissive: jonlib.Rgba.rgb(32u8, 128u8, 210u8),
+        emissive: fletch.Rgba.rgb(32u8, 128u8, 210u8),
         emissive_strength: 0.36f32,
     }
-    let fx_mat = jonlib.Material3D {
-        albedo: jonlib.WHITE,
+    let fx_mat = fletch.Material3D {
+        albedo: fletch.WHITE,
         metallic: 0.0f32,
         roughness: 1.0f32,
         specular: 0.0f32,
-        emissive: jonlib.BLANK,
+        emissive: fletch.BLANK,
         emissive_strength: 0.0f32,
     }
-    let sky = jonlib.Skybox3D {
-        zenith: jonlib.Rgba.rgb(36u8, 78u8, 148u8),
-        horizon: jonlib.Rgba.rgb(184u8, 212u8, 236u8),
-        ground: jonlib.Rgba.rgb(72u8, 84u8, 68u8),
+    let sky = fletch.Skybox3D {
+        zenith: fletch.Rgba.rgb(36u8, 78u8, 148u8),
+        horizon: fletch.Rgba.rgb(184u8, 212u8, 236u8),
+        ground: fletch.Rgba.rgb(72u8, 84u8, 68u8),
         sun_dir: math.Vec3.new(0.45f32, 0.78f32, 0.42f32).normalize_or_zero(),
         ibl_strength: 0.45f32,
         sun_glow: 0.55f32,
@@ -245,9 +245,9 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
         spire_mesh,
         rock_instances,
         spire_instances,
-        crate_buf: Vec.filled(3u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)),
-        boulder_buf: Vec.filled(3u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE)),
-        decal_v_scratch: Vec.filled(w.decals.capacity() * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE)),
+        crate_buf: Vec.filled(3u64, fletch.Instance3D.from_transform(math.Mat4.IDENTITY, fletch.WHITE)),
+        boulder_buf: Vec.filled(3u64, fletch.Instance3D.from_transform(math.Mat4.IDENTITY, fletch.WHITE)),
+        decal_v_scratch: Vec.filled(w.decals.capacity() * 9u64, fletch.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, fletch.WHITE)),
         decal_i_scratch: Vec.filled(w.decals.capacity() * 24u64, 0u32),
         terrain_mat,
         rock_mat,
@@ -264,33 +264,33 @@ pub fn TerraAssets.create(w: view TerraWorld) -> TerraAssets needs { jonlib.Draw
     }
 }
 
-pub fn TerraAssets.destroy(move a: TerraAssets) needs { jonlib.Draw } {
-    let _ = jonlib.unload_texture(a.terrain_tex)
-    let _ = jonlib.unload_texture(a.dust_tex)
+pub fn TerraAssets.destroy(move a: TerraAssets) needs { fletch.Draw } {
+    let _ = fletch.unload_texture(a.terrain_tex)
+    let _ = fletch.unload_texture(a.dust_tex)
 }
 
 priv fn draw_terra_geometry(
     w: view TerraWorld,
     mut a: TerraAssets,
-    cam: jonlib.Camera3D,
+    cam: fletch.Camera3D,
     in_shadow_pass: bool,
-) needs { jonlib.Draw3D } {
+) needs { fletch.Draw3D } {
     // 1. Frustum-culled terrain chunks (skip material flushes during depth-only shadow pass, R10).
-    if !in_shadow_pass { jonlib.set_material_3d(a.terrain_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.terrain_mat) }
     let n_chunks = std.num.min(a.chunk_meshes.len(), a.vis_scratch.len())
     for ci in 0..n_chunks {
         if !in_shadow_pass && a.vis_scratch[ci] == 0u8 { continue }
-        jonlib.draw_mesh_3d(a.chunk_meshes[ci], math.Mat4.IDENTITY, a.terrain_tex, jonlib.WHITE)
+        fletch.draw_mesh_3d(a.chunk_meshes[ci], math.Mat4.IDENTITY, a.terrain_tex, fletch.WHITE)
     }
 
     // 1b. Instanced boulders and pine/crystal spires scattered over TerrainField.
     if a.rock_instances.len() > 0u64 {
-        if !in_shadow_pass { jonlib.set_material_3d(a.rock_mat) }
-        jonlib.draw_mesh_instanced_3d(a.rock_mesh, a.rock_instances, jonlib.TextureId.NONE)
+        if !in_shadow_pass { fletch.set_material_3d(a.rock_mat) }
+        fletch.draw_mesh_instanced_3d(a.rock_mesh, a.rock_instances, fletch.TextureId.NONE)
     }
     if a.spire_instances.len() > 0u64 {
-        if !in_shadow_pass { jonlib.set_material_3d(a.spire_mat) }
-        jonlib.draw_mesh_instanced_3d(a.spire_mesh, a.spire_instances, jonlib.TextureId.NONE)
+        if !in_shadow_pass { fletch.set_material_3d(a.spire_mat) }
+        fletch.draw_mesh_instanced_3d(a.spire_mesh, a.spire_instances, fletch.TextureId.NONE)
     }
 
     // 1c. Dynamic rigid-body crates & tumbling boulders driven directly by PhysicsWorld3D.
@@ -301,104 +301,104 @@ priv fn draw_terra_geometry(
             let wt = b.world_transform()
             if w.crate_is_box[pi] && c_n < a.crate_buf.len() {
                 let tf = wt.mul(math.Mat4.from_scale(math.Vec3.splat(0.72f32)))
-                let col = if pi == 0u64 { jonlib.Rgba.rgb(218u8, 136u8, 62u8) } else if pi == 1u64 { jonlib.Rgba.rgb(202u8, 152u8, 86u8) } else { jonlib.Rgba.rgb(186u8, 118u8, 54u8) }
-                a.crate_buf[c_n] = jonlib.Instance3D.from_transform(tf, col)
+                let col = if pi == 0u64 { fletch.Rgba.rgb(218u8, 136u8, 62u8) } else if pi == 1u64 { fletch.Rgba.rgb(202u8, 152u8, 86u8) } else { fletch.Rgba.rgb(186u8, 118u8, 54u8) }
+                a.crate_buf[c_n] = fletch.Instance3D.from_transform(tf, col)
                 c_n = c_n + 1u64
             } else if !w.crate_is_box[pi] && b_n < a.boulder_buf.len() {
                 let tf = wt.mul(math.Mat4.from_scale(math.Vec3.splat(0.9048f32)))
-                let col = jonlib.Rgba.rgb(112u8, 118u8, 128u8)
-                a.boulder_buf[b_n] = jonlib.Instance3D.from_transform(tf, col)
+                let col = fletch.Rgba.rgb(112u8, 118u8, 128u8)
+                a.boulder_buf[b_n] = fletch.Instance3D.from_transform(tf, col)
                 b_n = b_n + 1u64
             }
         }
     }
     if c_n > 0u64 {
-        if !in_shadow_pass { jonlib.set_material_3d(a.crate_mat) }
-        jonlib.draw_mesh_instanced_3d(a.cube_mesh, a.crate_buf[0..c_n], jonlib.TextureId.NONE)
+        if !in_shadow_pass { fletch.set_material_3d(a.crate_mat) }
+        fletch.draw_mesh_instanced_3d(a.cube_mesh, a.crate_buf[0..c_n], fletch.TextureId.NONE)
     }
     if b_n > 0u64 {
-        if !in_shadow_pass { jonlib.set_material_3d(a.boulder_mat) }
-        jonlib.draw_mesh_instanced_3d(a.rock_mesh, a.boulder_buf[0..b_n], jonlib.TextureId.NONE)
+        if !in_shadow_pass { fletch.set_material_3d(a.boulder_mat) }
+        fletch.draw_mesh_instanced_3d(a.rock_mesh, a.boulder_buf[0..b_n], fletch.TextureId.NONE)
     }
     // 1d. Joint constraints rendered in both shadow and main passes (tow spring tether + rigid coupling rod).
     if w.physics.joint_world_anchors(w.tow_joint) is .Some((pa, pb)) {
         if pb.sub(pa).length_sq() > 1e-6f32 {
-            if !in_shadow_pass { jonlib.set_material_3d(a.arm_mat) }
-            jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.065f32), jonlib.TextureId.NONE, jonlib.GOLD)
+            if !in_shadow_pass { fletch.set_material_3d(a.arm_mat) }
+            fletch.draw_mesh_3d(a.cube_mesh, fletch.ik_segment_transform(pa, pb, math.Vec3.Y, 0.065f32), fletch.TextureId.NONE, fletch.GOLD)
         }
     }
     if w.physics.joint_world_anchors(w.link_joint) is .Some((pa, pb)) {
         if pb.sub(pa).length_sq() > 1e-6f32 {
-            if !in_shadow_pass { jonlib.set_material_3d(a.boulder_mat) }
-            jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(pa, pb, math.Vec3.Y, 0.06f32), jonlib.TextureId.NONE, jonlib.SKYBLUE)
+            if !in_shadow_pass { fletch.set_material_3d(a.boulder_mat) }
+            fletch.draw_mesh_3d(a.cube_mesh, fletch.ik_segment_transform(pa, pb, math.Vec3.Y, 0.06f32), fletch.TextureId.NONE, fletch.SKYBLUE)
         }
     }
 
     // 2. Walker chassis & aimed turret driven directly by TransformGraph3D world matrices.
-    if !in_shadow_pass { jonlib.set_material_3d(a.chassis_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.chassis_mat) }
     if w.graph.world_matrix(w.root_node) is .Some(root_m) {
         let hull_tf = root_m.mul(math.Mat4.from_scale(math.Vec3.new(1.52f32, 0.50f32, 1.48f32)))
-        jonlib.draw_mesh_3d(a.cube_mesh, hull_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+        fletch.draw_mesh_3d(a.cube_mesh, hull_tf, fletch.TextureId.NONE, fletch.WHITE)
     }
     if w.graph.world_matrix(w.turret_node) is .Some(turret_m) {
         let tur_tf = turret_m.mul(math.Mat4.from_scale(math.Vec3.new(0.76f32, 0.34f32, 0.90f32)))
-        jonlib.draw_mesh_3d(a.cube_mesh, tur_tf, jonlib.TextureId.NONE, jonlib.Rgba.rgb(64u8, 82u8, 108u8))
+        fletch.draw_mesh_3d(a.cube_mesh, tur_tf, fletch.TextureId.NONE, fletch.Rgba.rgb(64u8, 82u8, 108u8))
         let visor_tf = turret_m.mul(math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.04f32, -0.45f32)))
             .mul(math.Mat4.from_scale(math.Vec3.new(0.56f32, 0.12f32, 0.08f32)))
-        jonlib.draw_mesh_3d(a.cube_mesh, visor_tf, jonlib.TextureId.NONE, jonlib.SKYBLUE)
+        fletch.draw_mesh_3d(a.cube_mesh, visor_tf, fletch.TextureId.NONE, fletch.SKYBLUE)
     }
 
     // 3. Four two-bone IK legs + knee/foot pads.
-    if !in_shadow_pass { jonlib.set_material_3d(a.leg_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.leg_mat) }
     for i in 0..4u64 {
         let ik = w.leg_ik[i]
-        jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(ik.root, ik.mid, math.Vec3.Y, 0.16f32), jonlib.TextureId.NONE, jonlib.RAYWHITE)
-        jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(ik.mid, ik.tip, math.Vec3.Y, 0.12f32), jonlib.TextureId.NONE, jonlib.SKYBLUE)
+        fletch.draw_mesh_3d(a.cube_mesh, fletch.ik_segment_transform(ik.root, ik.mid, math.Vec3.Y, 0.16f32), fletch.TextureId.NONE, fletch.RAYWHITE)
+        fletch.draw_mesh_3d(a.cube_mesh, fletch.ik_segment_transform(ik.mid, ik.tip, math.Vec3.Y, 0.12f32), fletch.TextureId.NONE, fletch.SKYBLUE)
         let knee_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.11f32, 0.11f32, 0.11f32), math.Quat.IDENTITY, ik.mid)
-        jonlib.draw_mesh_3d(a.sphere_mesh, knee_tf, jonlib.TextureId.NONE, jonlib.RAYWHITE)
+        fletch.draw_mesh_3d(a.sphere_mesh, knee_tf, fletch.TextureId.NONE, fletch.RAYWHITE)
         let foot_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.14f32, 0.08f32, 0.14f32), math.Quat.IDENTITY, ik.tip)
-        jonlib.draw_mesh_3d(a.sphere_mesh, foot_tf, jonlib.TextureId.NONE, jonlib.GOLD)
+        fletch.draw_mesh_3d(a.sphere_mesh, foot_tf, fletch.TextureId.NONE, fletch.GOLD)
     }
 
     // 4. Four-segment FABRIK manipulator arm + elbow/wrist joint caps (R15).
-    if !in_shadow_pass { jonlib.set_material_3d(a.arm_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.arm_mat) }
     for si in 0..ARM_SEGS {
-        let seg_col = if (si % 2u64) == 0u64 { jonlib.Rgba.rgb(255u8, 128u8, 72u8) } else { jonlib.GOLD }
+        let seg_col = if (si % 2u64) == 0u64 { fletch.Rgba.rgb(255u8, 128u8, 72u8) } else { fletch.GOLD }
         let thick = 0.15f32 - si.to_f32() * 0.018f32
-        jonlib.draw_mesh_3d(a.cube_mesh, jonlib.ik_segment_transform(w.arm_joints[si], w.arm_joints[si + 1u64], math.Vec3.Y, thick), jonlib.TextureId.NONE, seg_col)
+        fletch.draw_mesh_3d(a.cube_mesh, fletch.ik_segment_transform(w.arm_joints[si], w.arm_joints[si + 1u64], math.Vec3.Y, thick), fletch.TextureId.NONE, seg_col)
         if si > 0u64 {
             let jr = 0.105f32 - si.to_f32() * 0.010f32
             let j_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(jr, jr, jr), math.Quat.IDENTITY, w.arm_joints[si])
-            jonlib.draw_mesh_3d(a.sphere_mesh, j_tf, jonlib.TextureId.NONE, jonlib.RAYWHITE)
+            fletch.draw_mesh_3d(a.sphere_mesh, j_tf, fletch.TextureId.NONE, fletch.RAYWHITE)
         }
     }
 
     // 5. Beacon orb & scout drone flock hovering above TerrainField.
-    if !in_shadow_pass { jonlib.set_material_3d(a.beacon_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.beacon_mat) }
     let b_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.28f32, 0.28f32, 0.28f32), math.Quat.IDENTITY, w.beacon_pos)
-    jonlib.draw_mesh_3d(a.sphere_mesh, b_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+    fletch.draw_mesh_3d(a.sphere_mesh, b_tf, fletch.TextureId.NONE, fletch.WHITE)
 
-    if !in_shadow_pass { jonlib.set_material_3d(a.drone_mat) }
+    if !in_shadow_pass { fletch.set_material_3d(a.drone_mat) }
     for bi in 0..w.boids.len() {
         let b = w.boids[bi]
         let by = w.terrain.sample_height_clamped(b.pos.x, b.pos.y) + 2.85f32 + std.f32.sin(w.sim_time * 3.0f32 + bi.to_f32() * 0.9f32) * 0.28f32
         let yaw = if b.vel.length_sq() > 1e-4f32 { std.f32.atan2(b.vel.x, b.vel.y) } else { 0.0f32 }
         let q = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(1.5707963f32)).normalize_or_identity()
         let d_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, q, math.Vec3.new(b.pos.x, by, b.pos.y))
-        jonlib.draw_mesh_3d(a.drone_mesh, d_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+        fletch.draw_mesh_3d(a.drone_mesh, d_tf, fletch.TextureId.NONE, fletch.WHITE)
     }
 
     if !in_shadow_pass {
         // Bind neutral matte material so laser, hit marker, decals, trails, and dust preserve exact vertex hues (R02).
-        jonlib.set_material_3d(a.fx_mat)
+        fletch.set_material_3d(a.fx_mat)
         w.decals.draw_on_terrain_with_scratch(w.terrain, a.dust_tex, 0.03f32, mut a.decal_v_scratch, mut a.decal_i_scratch)
         if w.scan_hit.hit {
-            jonlib.draw_line_3d(w.scan_origin, w.scan_hit.point, jonlib.SKYBLUE)
+            fletch.draw_line_3d(w.scan_origin, w.scan_hit.point, fletch.SKYBLUE)
             let h_tf = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.18f32, 0.18f32, 0.18f32), math.Quat.IDENTITY, w.scan_hit.point)
-            jonlib.draw_mesh_3d(a.sphere_mesh, h_tf, jonlib.TextureId.NONE, jonlib.SKYBLUE)
+            fletch.draw_mesh_3d(a.sphere_mesh, h_tf, fletch.TextureId.NONE, fletch.SKYBLUE)
         }
-        w.beacon_trail.draw(cam.position, jonlib.TextureId.NONE)
-        w.arm_trail.draw(cam.position, jonlib.TextureId.NONE)
+        w.beacon_trail.draw(cam.position, fletch.TextureId.NONE)
+        w.arm_trail.draw(cam.position, fletch.TextureId.NONE)
         w.dust_emitter.draw_billboards(cam, a.dust_tex)
     }
 }
@@ -408,44 +408,44 @@ pub fn render_terra_frame(
     mut a: TerraAssets,
     screen_w: u32,
     screen_h: u32,
-) -> u32 needs { jonlib.Draw, jonlib.Draw3D } {
+) -> u32 needs { fletch.Draw, fletch.Draw3D } {
     let cam = w.active_camera()
     let aspect = if screen_h > 0u32 { screen_w.to_f32() / screen_h.to_f32() } else { 1.3333f32 }
-    let frustum = jonlib.Frustum3D.from_camera(cam, aspect)
-    let vis_chunks = jonlib.cull_terrain_chunks(w.chunk_metas, frustum, mut a.vis_scratch)
+    let frustum = fletch.Frustum3D.from_camera(cam, aspect)
+    let vis_chunks = fletch.cull_terrain_chunks(w.chunk_metas, frustum, mut a.vis_scratch)
 
     let sun_dir = math.Vec3.new(0.45f32, 0.78f32, 0.42f32).normalize_or_zero()
-    let rig = jonlib.LightRig {
+    let rig = fletch.LightRig {
         lights: [
-            jonlib.Light3D.directional(sun_dir, jonlib.Rgba.rgb(255u8, 244u8, 218u8), 0.92f32),
-            jonlib.Light3D.point(w.beacon_pos, jonlib.GOLD, 1.85f32, 11.0f32),
-            jonlib.Light3D.point(math.Vec3.new(w.walker_pos.x - 2.5f32, w.body_y + 2.5f32, w.walker_pos.y + 3.0f32), jonlib.SKYBLUE, 0.65f32, 18.0f32),
-            jonlib.Light3D.off(),
+            fletch.Light3D.directional(sun_dir, fletch.Rgba.rgb(255u8, 244u8, 218u8), 0.92f32),
+            fletch.Light3D.point(w.beacon_pos, fletch.GOLD, 1.85f32, 11.0f32),
+            fletch.Light3D.point(math.Vec3.new(w.walker_pos.x - 2.5f32, w.body_y + 2.5f32, w.walker_pos.y + 3.0f32), fletch.SKYBLUE, 0.65f32, 18.0f32),
+            fletch.Light3D.off(),
         ],
-        ambient_color: jonlib.Rgba.rgb(122u8, 146u8, 180u8),
+        ambient_color: fletch.Rgba.rgb(122u8, 146u8, 180u8),
         ambient_strength: 0.36f32,
     }
 
     if w.shadows_enabled {
         // Stable world-centered ortho box covers [-12,+12] arena with zero shadow swimming/clipping (R09).
-        let scfg = jonlib.ShadowConfig.ortho_for_light(sun_dir, math.Vec3.ZERO, 17.5f32, 1.0f32, 48.0f32, 512u32, 0.006f32, 0.55f32)
-        jonlib.begin_shadow_pass_3d(scfg)
+        let scfg = fletch.ShadowConfig.ortho_for_light(sun_dir, math.Vec3.ZERO, 17.5f32, 1.0f32, 48.0f32, 512u32, 0.006f32, 0.55f32)
+        fletch.begin_shadow_pass_3d(scfg)
         draw_terra_geometry(w, mut a, cam, true)
-        jonlib.end_shadow_pass_3d()
+        fletch.end_shadow_pass_3d()
     } else {
-        jonlib.clear_shadow_map_3d()
+        fletch.clear_shadow_map_3d()
     }
 
-    jonlib.clear_background(jonlib.Rgba.rgb(36u8, 72u8, 126u8))
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_ibl_3d(a.sky)
-    jonlib.set_light_rig_3d(rig)
-    jonlib.draw_skybox_3d(a.sky)
+    fletch.clear_background(fletch.Rgba.rgb(36u8, 72u8, 126u8))
+    fletch.begin_mode_3d(cam)
+    fletch.set_ibl_3d(a.sky)
+    fletch.set_light_rig_3d(rig)
+    fletch.draw_skybox_3d(a.sky)
     draw_terra_geometry(w, mut a, cam, false)
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
 
     // 2D HUD tracking swoosh + compact telemetry.
-    w.hud_trail.draw(jonlib.TextureId.NONE)
+    w.hud_trail.draw(fletch.TextureId.NONE)
     let scale: i32 = if screen_w >= 480u32 { 16 } else { 8 }
     let pad: i32 = if screen_w >= 480u32 { 12 } else { 6 }
     let cam_lbl = match w.cam_mode {
@@ -456,11 +456,11 @@ pub fn render_terra_frame(
     let sh_lbl = if w.shadows_enabled { "PCF" } else { "OFF" }
     let reach_lbl = if w.arm_result.reached { "LOCK" } else { "EXT" }
     if screen_w >= 320u32 {
-        jonlib.draw_rectangle(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(12u8, 20u8, 34u8, 185u8))
-        jonlib.draw_rectangle_lines(pad - 6, pad - 5, 290, scale + 36, jonlib.Rgba.new(102u8, 191u8, 255u8, 120u8))
-        jonlib.draw_text("TERRA BOT", pad, pad, scale, jonlib.RAYWHITE)
-        jonlib.draw_text("CHUNKS ${vis_chunks}/${w.chunk_metas.len()}  CAM ${cam_lbl}  SHD ${sh_lbl}", pad, pad + scale + 4, 8, jonlib.GOLD)
-        jonlib.draw_text("ARM ${reach_lbl}  DRONES ${w.boids.len()}", pad, pad + scale + 16, 8, jonlib.SKYBLUE)
+        fletch.draw_rectangle(pad - 6, pad - 5, 290, scale + 36, fletch.Rgba.new(12u8, 20u8, 34u8, 185u8))
+        fletch.draw_rectangle_lines(pad - 6, pad - 5, 290, scale + 36, fletch.Rgba.new(102u8, 191u8, 255u8, 120u8))
+        fletch.draw_text("TERRA BOT", pad, pad, scale, fletch.RAYWHITE)
+        fletch.draw_text("CHUNKS ${vis_chunks}/${w.chunk_metas.len()}  CAM ${cam_lbl}  SHD ${sh_lbl}", pad, pad + scale + 4, 8, fletch.GOLD)
+        fletch.draw_text("ARM ${reach_lbl}  DRONES ${w.boids.len()}", pad, pad + scale + 16, 8, fletch.SKYBLUE)
     } else if screen_w >= 120u32 {
         let cam_s = match w.cam_mode {
             .Follow => "F",
@@ -468,11 +468,11 @@ pub fn render_terra_frame(
             .Overview => "T",
         }
         let bw = std.num.min(screen_w.to_i32() - pad, 176)
-        jonlib.draw_rectangle(pad - 3, pad - 3, bw, 34, jonlib.Rgba.new(12u8, 20u8, 34u8, 185u8))
-        jonlib.draw_rectangle_lines(pad - 3, pad - 3, bw, 34, jonlib.Rgba.new(102u8, 191u8, 255u8, 120u8))
-        jonlib.draw_text("TERRA BOT", pad, pad, 8, jonlib.RAYWHITE)
-        jonlib.draw_text("C${vis_chunks}/${w.chunk_metas.len()} ${cam_s} ${sh_lbl} ${reach_lbl}", pad, pad + 11, 8, jonlib.GOLD)
-        jonlib.draw_text("DRN ${w.boids.len()}", pad, pad + 21, 8, jonlib.SKYBLUE)
+        fletch.draw_rectangle(pad - 3, pad - 3, bw, 34, fletch.Rgba.new(12u8, 20u8, 34u8, 185u8))
+        fletch.draw_rectangle_lines(pad - 3, pad - 3, bw, 34, fletch.Rgba.new(102u8, 191u8, 255u8, 120u8))
+        fletch.draw_text("TERRA BOT", pad, pad, 8, fletch.RAYWHITE)
+        fletch.draw_text("C${vis_chunks}/${w.chunk_metas.len()} ${cam_s} ${sh_lbl} ${reach_lbl}", pad, pad + 11, 8, fletch.GOLD)
+        fletch.draw_text("DRN ${w.boids.len()}", pad, pad + 21, 8, fletch.SKYBLUE)
     }
     vis_chunks
 }

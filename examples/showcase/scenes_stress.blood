@@ -39,19 +39,19 @@ pub struct Bunny {
     pub y: f32
     pub sx: f32
     pub sy: f32
-    pub color: jonlib.Rgba
+    pub color: fletch.Rgba
 }
 
 pub struct BunnyMarkState {
     pub bunnies: Vec<Bunny>
     pub rng: Rng
-    pub verts: Vec<jonlib.Vertex2D>
+    pub verts: Vec<fletch.Vertex2D>
     pub indices: Vec<u32>
 }
 
 pub fn BunnyMarkState.new(initial_count: u64, w: f32, h: f32, seed: u64) -> BunnyMarkState {
     let bunnies: Vec<Bunny> = Vec.with_capacity(initial_count)
-    let verts: Vec<jonlib.Vertex2D> = Vec.with_capacity(initial_count * 4u64)
+    let verts: Vec<fletch.Vertex2D> = Vec.with_capacity(initial_count * 4u64)
     let indices: Vec<u32> = Vec.with_capacity(initial_count * 6u64)
     let s = BunnyMarkState { bunnies, rng: Rng.new(seed), verts, indices }
     if initial_count > 0u64 {
@@ -67,7 +67,7 @@ pub fn BunnyMarkState.spawn(mut s: BunnyMarkState, count: u64, x: f32, y: f32) {
         let r = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
         let g = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
         let b = s.rng.range_f32(80.0f32, 255.0f32).to_u8()
-        s.bunnies.push(Bunny { x, y, sx, sy, color: jonlib.Rgba.rgb(r, g, b) })
+        s.bunnies.push(Bunny { x, y, sx, sy, color: fletch.Rgba.rgb(r, g, b) })
     }
 }
 
@@ -110,15 +110,15 @@ pub fn BunnyMarkState.step(mut s: BunnyMarkState, dt: f32, w: f32, h: f32) {
 }
 
 /// Idiomatic per-bunny `draw_texture` path stressing `Draw` service dispatch overhead.
-pub fn BunnyMarkState.render_per_quad(s: BunnyMarkState, tex: jonlib.TextureId) needs { jonlib.Draw } {
+pub fn BunnyMarkState.render_per_quad(s: BunnyMarkState, tex: fletch.TextureId) needs { fletch.Draw } {
     for i in 0..s.bunnies.len() {
         let b = s.bunnies[i]
-        jonlib.draw_texture_v(tex, math.Vec2.new(b.x, b.y), b.color)
+        fletch.draw_texture_v(tex, math.Vec2.new(b.x, b.y), b.color)
     }
 }
 
 /// Bulk mesh submission path filling pre-allocated buffers and calling `Draw.push_mesh` once.
-pub fn BunnyMarkState.render_bulk(mut s: BunnyMarkState, tex: jonlib.TextureId) needs { jonlib.Draw } {
+pub fn BunnyMarkState.render_bulk(mut s: BunnyMarkState, tex: fletch.TextureId) needs { fletch.Draw } {
     let n = s.bunnies.len()
     if n == 0u64 || tex.is_none() || n * 4u64 > 0xFFFFFFFFu64 { return }
     s.verts.clear()
@@ -133,10 +133,10 @@ pub fn BunnyMarkState.render_bulk(mut s: BunnyMarkState, tex: jonlib.TextureId) 
         let x1 = x0 + tw
         let y1 = y0 + th
         let c = b.color
-        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x0, y0), math.Vec2.new(0.0f32, 0.0f32), c))
-        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x1, y0), math.Vec2.new(1.0f32, 0.0f32), c))
-        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x1, y1), math.Vec2.new(1.0f32, 1.0f32), c))
-        s.verts.push(jonlib.Vertex2D.textured(math.Vec2.new(x0, y1), math.Vec2.new(0.0f32, 1.0f32), c))
+        s.verts.push(fletch.Vertex2D.textured(math.Vec2.new(x0, y0), math.Vec2.new(0.0f32, 0.0f32), c))
+        s.verts.push(fletch.Vertex2D.textured(math.Vec2.new(x1, y0), math.Vec2.new(1.0f32, 0.0f32), c))
+        s.verts.push(fletch.Vertex2D.textured(math.Vec2.new(x1, y1), math.Vec2.new(1.0f32, 1.0f32), c))
+        s.verts.push(fletch.Vertex2D.textured(math.Vec2.new(x0, y1), math.Vec2.new(0.0f32, 1.0f32), c))
         s.indices.push(base)
         s.indices.push(base + 1u32)
         s.indices.push(base + 2u32)
@@ -144,24 +144,24 @@ pub fn BunnyMarkState.render_bulk(mut s: BunnyMarkState, tex: jonlib.TextureId) 
         s.indices.push(base + 2u32)
         s.indices.push(base + 3u32)
     }
-    jonlib.Draw.push_mesh(s.verts, s.indices, tex)
+    fletch.Draw.push_mesh(s.verts, s.indices, tex)
 }
 
 /// Crisp 16x16 procedural bunny sprite (ears, face, eyes, nose, dark outline).
 pub fn make_bunny_image() -> image.Image {
-    let img = jonlib.gen_image_color(16u32, 16u32, jonlib.BLANK)
-    let ink = jonlib.Rgba.rgb(28u8, 28u8, 36u8)
-    let fur = jonlib.RAYWHITE
-    let ear = jonlib.PINK
+    let img = fletch.gen_image_color(16u32, 16u32, fletch.BLANK)
+    let ink = fletch.Rgba.rgb(28u8, 28u8, 36u8)
+    let fur = fletch.RAYWHITE
+    let ear = fletch.PINK
     // Left and right ears
     for y in 1u32..7u32 {
         for x in 3u32..6u32 {
             let c = if x == 4u32 && y >= 2u32 && y <= 5u32 { ear } else if x == 3u32 || x == 5u32 || y == 1u32 { ink } else { fur }
-            jonlib.image_set_pixel(mut img, x, y, c)
+            fletch.image_set_pixel(mut img, x, y, c)
         }
         for x in 10u32..13u32 {
             let c = if x == 11u32 && y >= 2u32 && y <= 5u32 { ear } else if x == 10u32 || x == 12u32 || y == 1u32 { ink } else { fur }
-            jonlib.image_set_pixel(mut img, x, y, c)
+            fletch.image_set_pixel(mut img, x, y, c)
         }
     }
     // Rounded head & body
@@ -170,15 +170,15 @@ pub fn make_bunny_image() -> image.Image {
             let corner = (x == 2u32 || x == 13u32) && (y == 6u32 || y == 14u32)
             if !corner {
                 let border = x == 2u32 || x == 13u32 || y == 6u32 || y == 14u32
-                jonlib.image_set_pixel(mut img, x, y, if border { ink } else { fur })
+                fletch.image_set_pixel(mut img, x, y, if border { ink } else { fur })
             }
         }
     }
     // Eyes + pink nose
-    jonlib.image_set_pixel(mut img, 5u32, 9u32, ink)
-    jonlib.image_set_pixel(mut img, 10u32, 9u32, ink)
-    jonlib.image_set_pixel(mut img, 7u32, 11u32, ear)
-    jonlib.image_set_pixel(mut img, 8u32, 11u32, ear)
+    fletch.image_set_pixel(mut img, 5u32, 9u32, ink)
+    fletch.image_set_pixel(mut img, 10u32, 9u32, ink)
+    fletch.image_set_pixel(mut img, 7u32, 11u32, ear)
+    fletch.image_set_pixel(mut img, 8u32, 11u32, ear)
     img
 }
 
@@ -234,8 +234,8 @@ pub fn StarfieldState.step(mut s: StarfieldState, dt: f32) {
     }
 }
 
-pub fn StarfieldState.render(s: StarfieldState, w: f32, h: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(4u8, 6u8, 14u8))
+pub fn StarfieldState.render(s: StarfieldState, w: f32, h: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(4u8, 6u8, 14u8))
     let cx = w * 0.5f32
     let cy = h * 0.5f32
     let scale = std.f32.min(w, h) * 0.48f32
@@ -250,9 +250,9 @@ pub fn StarfieldState.render(s: StarfieldState, w: f32, h: f32) needs { jonlib.D
         if sx >= -20.0f32 && sx <= w + 20.0f32 && sy >= -20.0f32 && sy <= h + 20.0f32 {
             let bright = std.f32.clamp(1.0f32 - st.z, 0.15f32, 1.0f32)
             let c_val = (bright * 255.0f32).to_u8()
-            let streak_col = jonlib.Rgba.new(c_val, c_val, 255u8, (bright * 220.0f32).to_u8())
-            jonlib.draw_line_ex(math.Vec2.new(px, py), math.Vec2.new(sx, sy), 1.0f32 + bright * 1.4f32, streak_col)
-            jonlib.draw_circle_v(math.Vec2.new(sx, sy), 0.8f32 + bright * 1.8f32, jonlib.RAYWHITE.with_alpha(c_val))
+            let streak_col = fletch.Rgba.new(c_val, c_val, 255u8, (bright * 220.0f32).to_u8())
+            fletch.draw_line_ex(math.Vec2.new(px, py), math.Vec2.new(sx, sy), 1.0f32 + bright * 1.4f32, streak_col)
+            fletch.draw_circle_v(math.Vec2.new(sx, sy), 0.8f32 + bright * 1.8f32, fletch.RAYWHITE.with_alpha(c_val))
         }
     }
 }
@@ -272,7 +272,7 @@ pub struct Particle {
     pub life: f32
     pub max_life: f32
     pub radius: f32
-    pub color: jonlib.Rgba
+    pub color: fletch.Rgba
 }
 
 pub struct ParticleState {
@@ -294,7 +294,7 @@ priv fn respawn_particle(mut rng: Rng, cx: f32, cy: f32) -> Particle {
         life: max_life,
         max_life,
         radius: rng.range_f32(2.5f32, 7.5f32),
-        color: jonlib.color_from_hsv(hue, 0.85f32, 1.0f32),
+        color: fletch.color_from_hsv(hue, 0.85f32, 1.0f32),
     }
 }
 
@@ -335,13 +335,13 @@ pub fn ParticleState.step(mut s: ParticleState, dt: f32, cx: f32, cy: f32) {
     }
 }
 
-pub fn ParticleState.render(s: ParticleState) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(12u8, 12u8, 22u8))
+pub fn ParticleState.render(s: ParticleState) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(12u8, 12u8, 22u8))
     for i in 0..s.particles.len() {
         let p = s.particles[i]
         let t = std.f32.clamp(p.life / p.max_life, 0.0f32, 1.0f32)
         let c = p.color.fade(t * 0.85f32)
-        jonlib.draw_circle_v(math.Vec2.new(p.x, p.y), p.radius * (0.4f32 + 0.8f32 * t), c)
+        fletch.draw_circle_v(math.Vec2.new(p.x, p.y), p.radius * (0.4f32 + 0.8f32 * t), c)
     }
 }
 
@@ -380,8 +380,8 @@ priv fn hilbert_point(index: u32, order: u32) -> math.Vec2 {
     math.Vec2.new(x, y)
 }
 
-pub fn render_hilbert_curve(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 18u8, 28u8))
+pub fn render_hilbert_curve(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(14u8, 18u8, 28u8))
     let order: u32 = 5u32
     let total: u32 = 1024u32 // 4^5
     let side = (1u32 << order).to_f32()
@@ -398,7 +398,7 @@ pub fn render_hilbert_curve(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
         let p_raw = hilbert_point(i, order)
         let curr = math.Vec2.new(ox + p_raw.x * cell, oy + p_raw.y * cell)
         let hue = (i.to_f32() / total.to_f32()) * 360.0f32 + hue_shift
-        jonlib.draw_line_ex(prev, curr, thick, jonlib.color_from_hsv(hue, 0.9f32, 0.98f32))
+        fletch.draw_line_ex(prev, curr, thick, fletch.color_from_hsv(hue, 0.9f32, 0.98f32))
         prev = curr
     }
 }
@@ -415,7 +415,7 @@ priv fn draw_tree_branch(
     depth: u32,
     max_depth: u32,
     sway: f32,
-) needs { jonlib.Draw } {
+) needs { fletch.Draw } {
     if depth == 0u32 || length < 1.5f32 { return }
     let sc = std.f32.sin_cos(angle)
     let end = math.Vec2.new(pos.x + sc.1 * length, pos.y + sc.0 * length)
@@ -423,15 +423,15 @@ priv fn draw_tree_branch(
     let hue = 28.0f32 + t * 115.0f32
     let sat = 0.55f32 + t * 0.4f32
     let val = 0.58f32 + t * 0.4f32
-    jonlib.draw_line_ex(pos, end, thickness, jonlib.color_from_hsv(hue, sat, val))
+    fletch.draw_line_ex(pos, end, thickness, fletch.color_from_hsv(hue, sat, val))
     let next_len = length * 0.72f32
     let next_t = std.f32.max(thickness * 0.72f32, 1.0f32)
     draw_tree_branch(end, angle - 0.36f32 + sway, next_len, next_t, depth - 1u32, max_depth, sway)
     draw_tree_branch(end, angle + 0.34f32 + sway, next_len, next_t, depth - 1u32, max_depth, sway)
 }
 
-pub fn render_recursive_tree(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 34u8))
+pub fn render_recursive_tree(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(16u8, 22u8, 34u8))
     let trunk_len = h * 0.24f32
     let sway = std.f32.sin(time * 1.4f32) * 0.08f32
     let thick = std.f32.clamp(h * 0.016f32, 2.0f32, 10.0f32)
@@ -450,8 +450,8 @@ pub fn render_recursive_tree(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
 // Scene 5: shapes_kaleidoscope
 // ---------------------------------------------------------------------------
 
-pub fn render_kaleidoscope(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 10u8, 20u8))
+pub fn render_kaleidoscope(w: f32, h: f32, time: f32) needs { fletch.Draw } {
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 10u8, 20u8))
     let cx = w * 0.5f32
     let cy = h * 0.5f32
     let center = math.Vec2.new(cx, cy)
@@ -464,7 +464,7 @@ pub fn render_kaleidoscope(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
         let inner = max_r * (0.2f32 + rf * 0.26f32)
         let outer = inner + max_r * 0.12f32
         let hue = rf * 95.0f32 + time * 45.0f32
-        jonlib.draw_ring(center, inner, outer, time * 30.0f32, 300.0f32 + time * 30.0f32, 32u32, jonlib.color_from_hsv(hue, 0.75f32, 0.65f32).fade(0.45f32))
+        fletch.draw_ring(center, inner, outer, time * 30.0f32, 300.0f32 + time * 30.0f32, 32u32, fletch.color_from_hsv(hue, 0.75f32, 0.65f32).fade(0.45f32))
     }
 
     for i in 0u32..slices {
@@ -477,11 +477,11 @@ pub fn render_kaleidoscope(w: f32, h: f32, time: f32) needs { jonlib.Draw } {
         let mid_r = max_r * 0.48f32
         let left = math.Vec2.new(cx + sc1.1 * mid_r, cy + sc1.0 * mid_r)
         let right = math.Vec2.new(cx + sc2.1 * mid_r, cy + sc2.0 * mid_r)
-        let c1 = jonlib.color_from_hsv(i.to_f32() * 30.0f32 + time * 60.0f32, 0.9f32, 0.95f32).fade(0.75f32)
-        let c2 = jonlib.color_from_hsv(i.to_f32() * 30.0f32 + 150.0f32 - time * 45.0f32, 0.85f32, 0.95f32).fade(0.75f32)
-        jonlib.draw_triangle(center, left, tip, c1)
-        jonlib.draw_triangle(center, tip, right, c2)
-        jonlib.draw_circle_sector(tip, max_r * 0.09f32, 0.0f32, 240.0f32, 8u32, jonlib.RAYWHITE.fade(0.7f32))
+        let c1 = fletch.color_from_hsv(i.to_f32() * 30.0f32 + time * 60.0f32, 0.9f32, 0.95f32).fade(0.75f32)
+        let c2 = fletch.color_from_hsv(i.to_f32() * 30.0f32 + 150.0f32 - time * 45.0f32, 0.85f32, 0.95f32).fade(0.75f32)
+        fletch.draw_triangle(center, left, tip, c1)
+        fletch.draw_triangle(center, tip, right, c2)
+        fletch.draw_circle_sector(tip, max_r * 0.09f32, 0.0f32, 240.0f32, 8u32, fletch.RAYWHITE.fade(0.7f32))
     }
-    jonlib.draw_circle_v(center, max_r * 0.1f32, jonlib.GOLD)
+    fletch.draw_circle_v(center, max_r * 0.1f32, fletch.GOLD)
 }

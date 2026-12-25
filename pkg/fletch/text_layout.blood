@@ -1,0 +1,1072 @@
+namespace fletch
+
+/// Horizontal alignment mode for boxed multi-line text layout.
+@derive(Copy, Eq)
+pub enum TextAlign {
+    Left
+    Center
+    Right
+    Justify
+}
+
+/// Base paragraph direction for lightweight bidirectional reordering.
+@derive(Copy, Eq)
+pub enum TextDirection {
+    Auto
+    Ltr
+    Rtl
+}
+
+/// Configuration for word-wrapped, aligned, and bidi-aware text layout.
+@derive(Copy)
+pub struct TextLayoutOptions {
+    pub max_width: f32
+    pub align: TextAlign
+    pub direction: TextDirection
+    pub line_height_scale: f32
+    pub letter_spacing: f32
+}
+
+pub fn TextLayoutOptions.defaults(max_width: f32) -> TextLayoutOptions {
+    TextLayoutOptions {
+        max_width,
+        align: .Left,
+        direction: .Auto,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+    }
+}
+
+/// OpenType GSUB Type 4 (LigatureSubst Format 1) substitution rule over glyph IDs.
+pub struct LigatureRule {
+    pub components: Vec<u16>
+    pub ligature_glyph: u16
+}
+
+/// OpenType GPOS Type 2 (PairPos Format 1) horizontal X-advance kerning pair over glyph IDs.
+@derive(Copy, Eq)
+pub struct GposKernPair {
+    pub left_glyph: u16
+    pub right_glyph: u16
+    pub x_advance: f32
+}
+
+/// Single positioned glyph emitted by `layout_text_boxed`.
+@derive(Copy)
+pub struct PositionedGlyph {
+    pub codepoint: u32
+    pub x: f32
+    pub y: f32
+    pub line: u32
+    pub glyph_index: u32
+    pub is_mark: bool
+}
+
+/// Laid-out multi-line text metrics and glyph positions relative to `(0, 0)`.
+pub struct TextLayout {
+    pub line_count: u32
+    pub line_widths: Vec<f32>
+    pub glyphs: Vec<PositionedGlyph>
+    pub bounds: math.Vec2
+}
+
+priv const TL_NO_GLYPH: u32 = 0xFFFFFFFFu32
+priv const MAX_GSUB_RULES: u64 = 512u64
+priv const MAX_GPOS_PAIRS: u64 = 1024u64
+priv const MAX_LIGATURE_COMPONENTS: u64 = 16u64
+priv const MAX_OT_STEPS: u64 = 65536u64
+
+priv fn tl_read_u16_be(bytes: [u8], off: u64) -> Option<u16> {
+    if bytes.len() < 2u64 || off > bytes.len() - 2u64 { return .None }
+    .Some((bytes[off].to_u16() << 8u16) | bytes[off + 1u64].to_u16())
+}
+
+priv fn tl_read_i16_be(bytes: [u8], off: u64) -> Option<i16> {
+    match tl_read_u16_be(bytes, off) {
+        .Some(v) => {
+            let vi = v.to_i32()
+            let si = if vi >= 32768 { vi - 65536 } else { vi }
+            .Some(si.to_i16())
+        }
+        .None => .None,
+    }
+}
+
+priv fn tl_read_u32_be(bytes: [u8], off: u64) -> Option<u32> {
+    if bytes.len() < 4u64 || off > bytes.len() - 4u64 { return .None }
+    .Some(
+        (bytes[off].to_u32() << 24u32)
+            | (bytes[off + 1u64].to_u32() << 16u32)
+            | (bytes[off + 2u64].to_u32() << 8u32)
+            | bytes[off + 3u64].to_u32(),
+    )
+}
+
+priv fn tl_find_sfnt_table(bytes: [u8], tag: u32) -> Option<(u64, u64)> {
+    if bytes.len() < 12u64 { return .None }
+    let num_tables = match tl_read_u16_be(bytes, 4u64) {
+        .Some(n) => n.to_u64(),
+        .None => return .None,
+    }
+    let dir_limit = if num_tables > 256u64 { 256u64 } else { num_tables }
+    let i: u64 = 0u64
+    while i < dir_limit {
+        let rec = 12u64 + i * 16u64
+        if rec + 16u64 > bytes.len() { return .None }
+        let rec_tag = tl_read_u32_be(bytes, rec)
+        if rec_tag is .Some(t) && t == tag {
+            let off = match tl_read_u32_be(bytes, rec + 8u64) {
+                .Some(v) => v.to_u64(),
+                .None => return .None,
+            }
+            let len = match tl_read_u32_be(bytes, rec + 12u64) {
+                .Some(v) => v.to_u64(),
+                .None => return .None,
+            }
+            if off > bytes.len() || len > bytes.len() - off { return .None }
+            return .Some((off, len))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn tl_parse_coverage(bytes: [u8], cov_off: u64, table_end: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if cov_off >= table_end || table_end - cov_off < 4u64 { return out }
+    let fmt = match tl_read_u16_be(bytes, cov_off) {
+        .Some(v) => v,
+        .None => return out,
+    }
+    let count = match tl_read_u16_be(bytes, cov_off + 2u64) {
+        .Some(v) => v.to_u64(),
+        .None => return out,
+    }
+    if fmt == 1u16 {
+        let i: u64 = 0u64
+        while i < count && out.len() < 1024u64 {
+            let p = cov_off + 4u64 + i * 2u64
+            if p + 2u64 > table_end { break }
+            if tl_read_u16_be(bytes, p) is .Some(gid) {
+                out.push(gid)
+            }
+            i += 1u64
+        }
+    } else if fmt == 2u16 {
+        let i: u64 = 0u64
+        while i < count && out.len() < 1024u64 {
+            let p = cov_off + 4u64 + i * 6u64
+            if p + 6u64 > table_end { break }
+            let start_g = match tl_read_u16_be(bytes, p) {
+                .Some(v) => v.to_u32(),
+                .None => break,
+            }
+            let end_g = match tl_read_u16_be(bytes, p + 2u64) {
+                .Some(v) => v.to_u32(),
+                .None => break,
+            }
+            if end_g >= start_g {
+                let g = start_g
+                while g <= end_g && out.len() < 1024u64 {
+                    out.push(g.to_u16())
+                    g += 1u32
+                }
+            }
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Parses OpenType `GSUB` Lookup Type 4 (LigatureSubst Format 1) rules from raw SFNT/TTF bytes.
+/// Returns an empty list if no `GSUB` table is present; returns `TtfError.Truncated` on malformed headers.
+pub fn parse_gsub_ligatures(ttf_bytes: [u8]) -> Vec<LigatureRule> fails { TtfError } {
+    let rules: Vec<LigatureRule> = []
+    if ttf_bytes.len() < 12u64 { fail TtfError.Truncated }
+    let gsub_tag: u32 = 0x47535542u32
+    let (gsub_off, gsub_len) = match tl_find_sfnt_table(ttf_bytes, gsub_tag) {
+        .Some(pair) => pair,
+        .None => return rules,
+    }
+    let gsub_end = gsub_off + gsub_len
+    if gsub_len < 10u64 { fail TtfError.Truncated }
+    let lookup_list_rel = match tl_read_u16_be(ttf_bytes, gsub_off + 8u64) {
+        .Some(v) => v.to_u64(),
+        .None => fail TtfError.Truncated,
+    }
+    if lookup_list_rel == 0u64 || lookup_list_rel > gsub_len - 2u64 { return rules }
+    let ll_off = gsub_off + lookup_list_rel
+    let lookup_count = match tl_read_u16_be(ttf_bytes, ll_off) {
+        .Some(v) => v.to_u64(),
+        .None => return rules,
+    }
+    let steps: u64 = 0u64
+    let li: u64 = 0u64
+    while li < lookup_count && rules.len() < MAX_GSUB_RULES && steps < MAX_OT_STEPS {
+        steps += 1u64
+        let lo_ptr = ll_off + 2u64 + li * 2u64
+        if lo_ptr + 2u64 > gsub_end { break }
+        let lookup_rel = match tl_read_u16_be(ttf_bytes, lo_ptr) {
+            .Some(v) => v.to_u64(),
+            .None => break,
+        }
+        let l_off = ll_off + lookup_rel
+        if l_off + 6u64 > gsub_end {
+            li += 1u64
+            continue
+        }
+        let lookup_type = match tl_read_u16_be(ttf_bytes, l_off) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let sub_count = match tl_read_u16_be(ttf_bytes, l_off + 4u64) {
+            .Some(v) => v.to_u64(),
+            .None => break,
+        }
+        if lookup_type == 4u16 {
+            let si: u64 = 0u64
+            while si < sub_count && rules.len() < MAX_GSUB_RULES && steps < MAX_OT_STEPS {
+                steps += 1u64
+                let sp = l_off + 6u64 + si * 2u64
+                if sp + 2u64 > gsub_end { break }
+                let st_rel = match tl_read_u16_be(ttf_bytes, sp) {
+                    .Some(v) => v.to_u64(),
+                    .None => break,
+                }
+                let st_off = l_off + st_rel
+                if st_off + 6u64 > gsub_end {
+                    si += 1u64
+                    continue
+                }
+                let st_fmt = match tl_read_u16_be(ttf_bytes, st_off) {
+                    .Some(v) => v,
+                    .None => break,
+                }
+                if st_fmt == 1u16 {
+                    let cov_rel = match tl_read_u16_be(ttf_bytes, st_off + 2u64) {
+                        .Some(v) => v.to_u64(),
+                        .None => break,
+                    }
+                    let set_count = match tl_read_u16_be(ttf_bytes, st_off + 4u64) {
+                        .Some(v) => v.to_u64(),
+                        .None => break,
+                    }
+                    let cov = tl_parse_coverage(ttf_bytes, st_off + cov_rel, gsub_end)
+                    let ci: u64 = 0u64
+                    while ci < set_count && ci < cov.len() && rules.len() < MAX_GSUB_RULES && steps < MAX_OT_STEPS {
+                        steps += 1u64
+                        let lsp = st_off + 6u64 + ci * 2u64
+                        if lsp + 2u64 > gsub_end { break }
+                        let ls_rel = match tl_read_u16_be(ttf_bytes, lsp) {
+                            .Some(v) => v.to_u64(),
+                            .None => break,
+                        }
+                        let ls_off = st_off + ls_rel
+                        if ls_off + 2u64 > gsub_end {
+                            ci += 1u64
+                            continue
+                        }
+                        let lig_count = match tl_read_u16_be(ttf_bytes, ls_off) {
+                            .Some(v) => v.to_u64(),
+                            .None => break,
+                        }
+                        let gi: u64 = 0u64
+                        while gi < lig_count && rules.len() < MAX_GSUB_RULES && steps < MAX_OT_STEPS {
+                            steps += 1u64
+                            let lp = ls_off + 2u64 + gi * 2u64
+                            if lp + 2u64 > gsub_end { break }
+                            let lig_rel = match tl_read_u16_be(ttf_bytes, lp) {
+                                .Some(v) => v.to_u64(),
+                                .None => break,
+                            }
+                            let lig_off = ls_off + lig_rel
+                            if lig_off + 4u64 > gsub_end {
+                                gi += 1u64
+                                continue
+                            }
+                            let lig_glyph = match tl_read_u16_be(ttf_bytes, lig_off) {
+                                .Some(v) => v,
+                                .None => break,
+                            }
+                            let comp_count = match tl_read_u16_be(ttf_bytes, lig_off + 2u64) {
+                                .Some(v) => v.to_u64(),
+                                .None => break,
+                            }
+                            if comp_count >= 2u64 && comp_count <= MAX_LIGATURE_COMPONENTS {
+                                let extra = comp_count - 1u64
+                                if lig_off + 4u64 + extra * 2u64 <= gsub_end {
+                                    let comps: Vec<u16> = []
+                                    comps.push(cov[ci])
+                                    let ki: u64 = 0u64
+                                    while ki < extra {
+                                        if tl_read_u16_be(ttf_bytes, lig_off + 4u64 + ki * 2u64) is .Some(cg) {
+                                            comps.push(cg)
+                                        }
+                                        ki += 1u64
+                                    }
+                                    if comps.len() == comp_count {
+                                        rules.push(LigatureRule { components: move comps, ligature_glyph: lig_glyph })
+                                    }
+                                }
+                            }
+                            gi += 1u64
+                        }
+                        ci += 1u64
+                    }
+                }
+                si += 1u64
+            }
+        }
+        li += 1u64
+    }
+    rules
+}
+
+priv fn tl_value_record_size(fmt: u16) -> u64 {
+    let sz: u64 = 0u64
+    let bit: u16 = 0u16
+    while bit < 8u16 {
+        if (fmt & (1u16 << bit)) != 0u16 {
+            sz += 2u64
+        }
+        bit += 1u16
+    }
+    sz
+}
+
+priv fn tl_value_x_advance(bytes: [u8], off: u64, fmt: u16, table_end: u64) -> i16 {
+    if (fmt & 0x0004u16) == 0u16 { return 0i16 }
+    let skip: u64 = 0u64
+    if (fmt & 0x0001u16) != 0u16 { skip += 2u64 }
+    if (fmt & 0x0002u16) != 0u16 { skip += 2u64 }
+    let p = off + skip
+    if p + 2u64 > table_end { return 0i16 }
+    match tl_read_i16_be(bytes, p) {
+        .Some(v) => v,
+        .None => 0i16,
+    }
+}
+
+/// Parses OpenType `GPOS` Lookup Type 2 (PairPos Format 1) horizontal X-advance kerning pairs.
+/// Returns an empty list if no `GPOS` table exists; returns `TtfError.Truncated` on malformed headers.
+pub fn parse_gpos_kerning(ttf_bytes: [u8], units_per_em: u16, size_px: f32) -> Vec<GposKernPair> fails { TtfError } {
+    let pairs: Vec<GposKernPair> = []
+    if ttf_bytes.len() < 12u64 { fail TtfError.Truncated }
+    let gpos_tag: u32 = 0x47504F53u32
+    let (gpos_off, gpos_len) = match tl_find_sfnt_table(ttf_bytes, gpos_tag) {
+        .Some(pair) => pair,
+        .None => return pairs,
+    }
+    let gpos_end = gpos_off + gpos_len
+    if gpos_len < 10u64 { fail TtfError.Truncated }
+    let upm = if units_per_em == 0u16 { 1000.0f32 } else { units_per_em.to_f32() }
+    let scale = size_px / upm
+    let lookup_list_rel = match tl_read_u16_be(ttf_bytes, gpos_off + 8u64) {
+        .Some(v) => v.to_u64(),
+        .None => fail TtfError.Truncated,
+    }
+    if lookup_list_rel == 0u64 || lookup_list_rel > gpos_len - 2u64 { return pairs }
+    let ll_off = gpos_off + lookup_list_rel
+    let lookup_count = match tl_read_u16_be(ttf_bytes, ll_off) {
+        .Some(v) => v.to_u64(),
+        .None => return pairs,
+    }
+    let steps: u64 = 0u64
+    let li: u64 = 0u64
+    while li < lookup_count && pairs.len() < MAX_GPOS_PAIRS && steps < MAX_OT_STEPS {
+        steps += 1u64
+        let lo_ptr = ll_off + 2u64 + li * 2u64
+        if lo_ptr + 2u64 > gpos_end { break }
+        let lookup_rel = match tl_read_u16_be(ttf_bytes, lo_ptr) {
+            .Some(v) => v.to_u64(),
+            .None => break,
+        }
+        let l_off = ll_off + lookup_rel
+        if l_off + 6u64 > gpos_end {
+            li += 1u64
+            continue
+        }
+        let lookup_type = match tl_read_u16_be(ttf_bytes, l_off) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let sub_count = match tl_read_u16_be(ttf_bytes, l_off + 4u64) {
+            .Some(v) => v.to_u64(),
+            .None => break,
+        }
+        if lookup_type == 2u16 {
+            let si: u64 = 0u64
+            while si < sub_count && pairs.len() < MAX_GPOS_PAIRS && steps < MAX_OT_STEPS {
+                steps += 1u64
+                let sp = l_off + 6u64 + si * 2u64
+                if sp + 2u64 > gpos_end { break }
+                let st_rel = match tl_read_u16_be(ttf_bytes, sp) {
+                    .Some(v) => v.to_u64(),
+                    .None => break,
+                }
+                let st_off = l_off + st_rel
+                if st_off + 10u64 > gpos_end {
+                    si += 1u64
+                    continue
+                }
+                let st_fmt = match tl_read_u16_be(ttf_bytes, st_off) {
+                    .Some(v) => v,
+                    .None => break,
+                }
+                if st_fmt == 1u16 {
+                    let cov_rel = match tl_read_u16_be(ttf_bytes, st_off + 2u64) {
+                        .Some(v) => v.to_u64(),
+                        .None => break,
+                    }
+                    let vf1 = match tl_read_u16_be(ttf_bytes, st_off + 4u64) {
+                        .Some(v) => v,
+                        .None => break,
+                    }
+                    let vf2 = match tl_read_u16_be(ttf_bytes, st_off + 6u64) {
+                        .Some(v) => v,
+                        .None => break,
+                    }
+                    let set_count = match tl_read_u16_be(ttf_bytes, st_off + 8u64) {
+                        .Some(v) => v.to_u64(),
+                        .None => break,
+                    }
+                    let sz1 = tl_value_record_size(vf1)
+                    let sz2 = tl_value_record_size(vf2)
+                    let pair_size = 2u64 + sz1 + sz2
+                    let cov = tl_parse_coverage(ttf_bytes, st_off + cov_rel, gpos_end)
+                    let ci: u64 = 0u64
+                    while ci < set_count && ci < cov.len() && pairs.len() < MAX_GPOS_PAIRS && steps < MAX_OT_STEPS {
+                        steps += 1u64
+                        let psp = st_off + 10u64 + ci * 2u64
+                        if psp + 2u64 > gpos_end { break }
+                        let ps_rel = match tl_read_u16_be(ttf_bytes, psp) {
+                            .Some(v) => v.to_u64(),
+                            .None => break,
+                        }
+                        let ps_off = st_off + ps_rel
+                        if ps_off + 2u64 > gpos_end {
+                            ci += 1u64
+                            continue
+                        }
+                        let pair_count = match tl_read_u16_be(ttf_bytes, ps_off) {
+                            .Some(v) => v.to_u64(),
+                            .None => break,
+                        }
+                        let pi: u64 = 0u64
+                        while pi < pair_count && pairs.len() < MAX_GPOS_PAIRS && steps < MAX_OT_STEPS {
+                            steps += 1u64
+                            let pr = ps_off + 2u64 + pi * pair_size
+                            if pr + pair_size > gpos_end { break }
+                            let second_g = match tl_read_u16_be(ttf_bytes, pr) {
+                                .Some(v) => v,
+                                .None => break,
+                            }
+                            let xadv = tl_value_x_advance(ttf_bytes, pr + 2u64, vf1, gpos_end)
+                            if xadv != 0i16 {
+                                pairs.push(GposKernPair {
+                                    left_glyph: cov[ci],
+                                    right_glyph: second_g,
+                                    x_advance: xadv.to_f32() * scale,
+                                })
+                            }
+                            pi += 1u64
+                        }
+                        ci += 1u64
+                    }
+                }
+                si += 1u64
+            }
+        }
+        li += 1u64
+    }
+    pairs
+}
+
+/// Applies greedy longest-match OpenType ligature rules to a sequence of glyph IDs.
+pub fn apply_ligature_rules(glyph_ids: [u16], rules: [LigatureRule]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let i: u64 = 0u64
+    while i < glyph_ids.len() {
+        let best_len: u64 = 0u64
+        let best_glyph: u16 = 0u16
+        let ri: u64 = 0u64
+        while ri < rules.len() {
+            let comps: [u16] = rules[ri].components
+            let clen = comps.len()
+            if clen >= 2u64 && clen > best_len && i + clen <= glyph_ids.len() {
+                let matched = true
+                let ki: u64 = 0u64
+                while ki < clen {
+                    if glyph_ids[i + ki] != comps[ki] {
+                        matched = false
+                        break
+                    }
+                    ki += 1u64
+                }
+                if matched {
+                    best_len = clen
+                    best_glyph = rules[ri].ligature_glyph
+                }
+            }
+            ri += 1u64
+        }
+        if best_len >= 2u64 {
+            out.push(best_glyph)
+            i += best_len
+        } else {
+            out.push(glyph_ids[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Returns true if `cp` is a common Unicode combining diacritical mark (zero advance).
+pub fn is_combining_mark(cp: u32) -> bool {
+    (cp >= 0x0300u32 && cp <= 0x036Fu32)
+        || (cp >= 0x0483u32 && cp <= 0x0489u32)
+        || (cp >= 0x0591u32 && cp <= 0x05BDu32)
+        || cp == 0x05BFu32
+        || cp == 0x05C1u32
+        || cp == 0x05C2u32
+        || cp == 0x05C4u32
+        || cp == 0x05C5u32
+        || cp == 0x05C7u32
+        || (cp >= 0x0610u32 && cp <= 0x061Au32)
+        || (cp >= 0x064Bu32 && cp <= 0x065Fu32)
+        || cp == 0x0670u32
+        || (cp >= 0x06D6u32 && cp <= 0x06DCu32)
+        || (cp >= 0x06DFu32 && cp <= 0x06E4u32)
+        || cp == 0x06E7u32
+        || cp == 0x06E8u32
+        || (cp >= 0x06EAu32 && cp <= 0x06EDu32)
+        || (cp >= 0x1AB0u32 && cp <= 0x1AFFu32)
+        || (cp >= 0x1DC0u32 && cp <= 0x1DFFu32)
+        || (cp >= 0x20D0u32 && cp <= 0x20FFu32)
+        || (cp >= 0xFE20u32 && cp <= 0xFE2Fu32)
+}
+
+/// Returns true for strongly right-to-left scripts (Hebrew, Arabic, Syriac, Thaana, presentation forms).
+pub fn bidi_is_rtl(cp: u32) -> bool {
+    (cp >= 0x0590u32 && cp <= 0x05FFu32)
+        || (cp >= 0x0600u32 && cp <= 0x06FFu32)
+        || (cp >= 0x0700u32 && cp <= 0x07BFu32)
+        || (cp >= 0x0860u32 && cp <= 0x08FFu32)
+        || (cp >= 0xFB1Du32 && cp <= 0xFDFFu32)
+        || (cp >= 0xFE70u32 && cp <= 0xFEFFu32)
+}
+
+priv fn bidi_is_strong_ltr(cp: u32) -> bool {
+    (cp >= 0x0030u32 && cp <= 0x0039u32)
+        || (cp >= 0x0041u32 && cp <= 0x005Au32)
+        || (cp >= 0x0061u32 && cp <= 0x007Au32)
+        || (cp >= 0x00C0u32 && cp <= 0x02AFu32)
+        || (cp >= 0x0370u32 && cp <= 0x052Fu32)
+}
+
+/// Mirrors paired ASCII/guillemet delimiters inside RTL runs.
+pub fn bidi_mirror_bracket(cp: u32) -> u32 {
+    if cp == 0x0028u32 { return 0x0029u32 }
+    if cp == 0x0029u32 { return 0x0028u32 }
+    if cp == 0x005Bu32 { return 0x005Du32 }
+    if cp == 0x005Du32 { return 0x005Bu32 }
+    if cp == 0x007Bu32 { return 0x007Du32 }
+    if cp == 0x007Du32 { return 0x007Bu32 }
+    if cp == 0x003Cu32 { return 0x003Eu32 }
+    if cp == 0x003Eu32 { return 0x003Cu32 }
+    if cp == 0x00ABu32 { return 0x00BBu32 }
+    if cp == 0x00BBu32 { return 0x00ABu32 }
+    if cp == 0x2039u32 { return 0x203Au32 }
+    if cp == 0x203Au32 { return 0x2039u32 }
+    cp
+}
+
+priv fn resolve_base_rtl(cps: [u32], dir: TextDirection) -> bool {
+    match dir {
+        .Ltr => false,
+        .Rtl => true,
+        .Auto => {
+            let i: u64 = 0u64
+            while i < cps.len() {
+                let cp = cps[i]
+                if !is_combining_mark(cp) {
+                    if bidi_is_rtl(cp) { return true }
+                    if bidi_is_strong_ltr(cp) { return false }
+                }
+                i += 1u64
+            }
+            false
+        }
+    }
+}
+
+/// Performs lightweight visual reordering of a single line of Unicode codepoints,
+/// preserving combining marks directly after their base character and mirroring RTL brackets.
+pub fn reorder_bidi_line(cps: [u32], dir: TextDirection) -> Vec<u32> {
+    let n = cps.len()
+    let out: Vec<u32> = []
+    if n == 0u64 { return out }
+    let base_rtl = resolve_base_rtl(cps, dir)
+    if !base_rtl {
+        let has_rtl = false
+        let hi: u64 = 0u64
+        while hi < n {
+            if bidi_is_rtl(cps[hi]) {
+                has_rtl = true
+                break
+            }
+            hi += 1u64
+        }
+        if !has_rtl {
+            let ci: u64 = 0u64
+            while ci < n {
+                out.push(cps[ci])
+                ci += 1u64
+            }
+            return out
+        }
+    }
+
+    // Group codepoints into base+combining-mark clusters so accents stay bound to their base.
+    let c_starts: Vec<u64> = []
+    let c_lens: Vec<u64> = []
+    let c_cls: Vec<u8> = [] // 0 = neutral, 1 = LTR/EN, 2 = RTL
+    let idx: u64 = 0u64
+    while idx < n {
+        let start = idx
+        let base_cp = cps[idx]
+        idx += 1u64
+        while idx < n && is_combining_mark(cps[idx]) {
+            idx += 1u64
+        }
+        let cls: u8 = if bidi_is_rtl(base_cp) {
+            2u8
+        } else if bidi_is_strong_ltr(base_cp) {
+            1u8
+        } else {
+            0u8
+        }
+        c_starts.push(start)
+        c_lens.push(idx - start)
+        c_cls.push(cls)
+    }
+
+    let cc = c_starts.len()
+    let c_rtl: Vec<bool> = []
+    let ri_fix: u64 = 0u64
+    while ri_fix < cc {
+        if c_cls[ri_fix] == 2u8 {
+            c_rtl.push(true)
+        } else if c_cls[ri_fix] == 1u8 {
+            c_rtl.push(false)
+        } else {
+            let prev_strong: u8 = 0u8
+            let pi = ri_fix
+            while pi > 0u64 {
+                pi -= 1u64
+                if c_cls[pi] != 0u8 { prev_strong = c_cls[pi]; break }
+            }
+            let next_strong: u8 = 0u8
+            let ni = ri_fix + 1u64
+            while ni < cc {
+                if c_cls[ni] != 0u8 { next_strong = c_cls[ni]; break }
+                ni += 1u64
+            }
+            if prev_strong == 2u8 && next_strong == 2u8 {
+                c_rtl.push(true)
+            } else if prev_strong == 1u8 && next_strong == 1u8 {
+                c_rtl.push(false)
+            } else {
+                c_rtl.push(base_rtl)
+            }
+        }
+        ri_fix += 1u64
+    }
+
+    let cc = c_starts.len()
+    // Build runs of identical direction.
+    let r_starts: Vec<u64> = []
+    let r_lens: Vec<u64> = []
+    let r_rtl: Vec<bool> = []
+    let ci: u64 = 0u64
+    while ci < cc {
+        let rs = ci
+        let rd = c_rtl[ci]
+        ci += 1u64
+        while ci < cc && c_rtl[ci] == rd {
+            ci += 1u64
+        }
+        r_starts.push(rs)
+        r_lens.push(ci - rs)
+        r_rtl.push(rd)
+    }
+
+    // Emit runs in visual order (reverse run order when base direction is RTL).
+    let rc = r_starts.len()
+    let ri_step: u64 = 0u64
+    while ri_step < rc {
+        let ri = if base_rtl { rc - 1u64 - ri_step } else { ri_step }
+        let rs = r_starts[ri]
+        let rl = r_lens[ri]
+        let rd = r_rtl[ri]
+        let k: u64 = 0u64
+        while k < rl {
+            let ck = if rd { rs + rl - 1u64 - k } else { rs + k }
+            let cs = c_starts[ck]
+            let cl = c_lens[ck]
+            let j: u64 = 0u64
+            while j < cl {
+                let cp = cps[cs + j]
+                let mapped = if rd && j == 0u64 { bidi_mirror_bracket(cp) } else { cp }
+                out.push(mapped)
+                j += 1u64
+            }
+            k += 1u64
+        }
+        ri_step += 1u64
+    }
+    out
+}
+
+priv fn tl_find_glyph(atlas: FontAtlas, cp: u32) -> Option<u64> {
+    if cp < 128u32 {
+        let idx = atlas.ascii_map[cp.to_u64()]
+        if idx == TL_NO_GLYPH { return .None }
+        return .Some(idx.to_u64())
+    }
+    let i: u64 = 0u64
+    while i < atlas.glyphs.len() {
+        if atlas.glyphs[i].codepoint == cp { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn tl_kern_amount(atlas: FontAtlas, left: u32, right: u32) -> f32 {
+    let i: u64 = 0u64
+    while i < atlas.kerning.len() {
+        let kp = atlas.kerning[i]
+        if kp.left == left && kp.right == right { return kp.amount }
+        i += 1u64
+    }
+    0.0f32
+}
+
+priv fn tl_page_texture(atlas: FontAtlas, page: u32) -> TextureId {
+    let pi = page.to_u64()
+    if pi < atlas.page_textures.len() {
+        let pt = atlas.page_textures[pi]
+        if !pt.is_none() { return pt }
+    }
+    atlas.texture
+}
+
+priv fn tl_measure_line_cps(atlas: FontAtlas, cps: [u32], letter_spacing: f32) -> f32 {
+    let w: f32 = 0.0f32
+    let prev: u32 = TL_NO_GLYPH
+    let i: u64 = 0u64
+    while i < cps.len() {
+        let cp = cps[i]
+        if is_combining_mark(cp) {
+            i += 1u64
+            continue
+        }
+        if tl_find_glyph(atlas, cp) is .Some(gi) {
+            if prev != TL_NO_GLYPH {
+                w = w + tl_kern_amount(atlas, prev, cp) + letter_spacing
+            }
+            w = w + atlas.glyphs[gi].advance
+            prev = cp
+        }
+        i += 1u64
+    }
+    w
+}
+
+priv fn tl_is_space(cp: u32) -> bool {
+    cp == 0x0020u32 || cp == 0x0009u32
+}
+
+/// Breaks UTF-8 text into wrapped lines, applies lightweight bidi reordering, attaches combining
+/// marks over their base glyph, and computes aligned glyph coordinates inside `options.max_width`.
+pub fn layout_text_boxed(atlas: FontAtlas, text: str, options: TextLayoutOptions) -> TextLayout {
+    let raw: [u8] = text
+    let all_lines_cps: Vec<Vec<u32>> = []
+    let hard_break: Vec<bool> = []
+    let lh_scale = if std.f32.is_finite(options.line_height_scale) && options.line_height_scale > 0.1f32 {
+        options.line_height_scale
+    } else {
+        1.0f32
+    }
+    let line_h = atlas.line_height * lh_scale
+    let wrap_w = if std.f32.is_finite(options.max_width) && options.max_width > 0.0f32 {
+        options.max_width
+    } else {
+        0.0f32
+    }
+
+    let ls = if std.f32.is_finite(options.letter_spacing) { options.letter_spacing } else { 0.0f32 }
+    // Decode UTF-8 stream and wrap per paragraph.
+    let cursor: u64 = 0u64
+    let nl: u32 = 0x000Au32
+    let cr: u32 = 0x000Du32
+    let para: Vec<u32> = []
+    while cursor <= raw.len() {
+        let at_end = cursor == raw.len()
+        let cp: u32 = nl
+        if !at_end {
+            let dec = decode_utf8_next(raw, cursor)
+            cp = dec.0
+            cursor = dec.1
+        }
+        if cp == cr { continue }
+        if cp == nl || at_end {
+            if wrap_w <= 0.0f32 || para.len() == 0u64 {
+                let reordered = reorder_bidi_line(para, options.direction)
+                all_lines_cps.push(move reordered)
+                hard_break.push(true)
+            } else {
+                let cur_line: Vec<u32> = []
+                let cur_w: f32 = 0.0f32
+                let last_base_cp: u32 = TL_NO_GLYPH
+                let pi: u64 = 0u64
+                while pi < para.len() {
+                    let is_ws = tl_is_space(para[pi])
+                    let tok: Vec<u32> = []
+                    let tok_w: f32 = 0.0f32
+                    let tok_first: u32 = TL_NO_GLYPH
+                    let tok_last: u32 = TL_NO_GLYPH
+                    while pi < para.len() && tl_is_space(para[pi]) == is_ws {
+                        let tc = para[pi]
+                        tok.push(tc)
+                        if !is_combining_mark(tc) {
+                            if tl_find_glyph(atlas, tc) is .Some(tgi) {
+                                if tok_last != TL_NO_GLYPH {
+                                    tok_w = tok_w + tl_kern_amount(atlas, tok_last, tc) + ls
+                                } else {
+                                    tok_first = tc
+                                }
+                                tok_w = tok_w + atlas.glyphs[tgi].advance
+                                tok_last = tc
+                            }
+                        }
+                        pi += 1u64
+                    }
+                    let join_w: f32 = if last_base_cp != TL_NO_GLYPH && tok_first != TL_NO_GLYPH {
+                        tl_kern_amount(atlas, last_base_cp, tok_first) + ls
+                    } else { 0.0f32 }
+                    let tw = cur_w + join_w + tok_w
+                    if tw <= wrap_w || cur_line.len() == 0u64 {
+                        if tw > wrap_w && !is_ws {
+                            let wi: u64 = 0u64
+                            while wi < tok.len() {
+                                let cs = wi
+                                let base_c = tok[cs]
+                                wi += 1u64
+                                while wi < tok.len() && is_combining_mark(tok[wi]) {
+                                    wi += 1u64
+                                }
+                                let cw: f32 = 0.0f32
+                                let has_g = false
+                                if !is_combining_mark(base_c) {
+                                    if tl_find_glyph(atlas, base_c) is .Some(cgi) {
+                                        cw = atlas.glyphs[cgi].advance
+                                        has_g = true
+                                    }
+                                }
+                                let jw: f32 = if has_g && last_base_cp != TL_NO_GLYPH {
+                                    tl_kern_amount(atlas, last_base_cp, base_c) + ls
+                                } else { 0.0f32 }
+                                if cur_line.len() > 0u64 && cur_w + jw + cw > wrap_w {
+                                    while cur_line.len() > 0u64 && tl_is_space(cur_line[cur_line.len() - 1u64]) {
+                                        let _ = cur_line.pop() ?? 0u32
+                                    }
+                                    let re = reorder_bidi_line(cur_line, options.direction)
+                                    all_lines_cps.push(move re)
+                                    hard_break.push(false)
+                                    cur_line = []
+                                    cur_w = 0.0f32
+                                    last_base_cp = TL_NO_GLYPH
+                                    jw = 0.0f32
+                                }
+                                let b2 = cs
+                                while b2 < wi {
+                                    cur_line.push(tok[b2])
+                                    b2 += 1u64
+                                }
+                                if has_g {
+                                    cur_w = cur_w + jw + cw
+                                    last_base_cp = base_c
+                                }
+                            }
+                        } else {
+                            let tk: u64 = 0u64
+                            while tk < tok.len() {
+                                cur_line.push(tok[tk])
+                                tk += 1u64
+                            }
+                            cur_w = tw
+                            if tok_last != TL_NO_GLYPH { last_base_cp = tok_last }
+                        }
+                    } else {
+                        while cur_line.len() > 0u64 && tl_is_space(cur_line[cur_line.len() - 1u64]) {
+                            let _ = cur_line.pop() ?? 0u32
+                        }
+                        let re = reorder_bidi_line(cur_line, options.direction)
+                        all_lines_cps.push(move re)
+                        hard_break.push(false)
+                        cur_line = []
+                        cur_w = 0.0f32
+                        last_base_cp = TL_NO_GLYPH
+                        if !is_ws {
+                            let tk: u64 = 0u64
+                            while tk < tok.len() {
+                                cur_line.push(tok[tk])
+                                tk += 1u64
+                            }
+                            cur_w = tok_w
+                            last_base_cp = tok_last
+                        }
+                    }
+                }
+                if cur_line.len() > 0u64 {
+                    let re = reorder_bidi_line(cur_line, options.direction)
+                    all_lines_cps.push(move re)
+                    hard_break.push(true)
+                }
+            }
+            para = []
+            if at_end { break }
+        } else {
+            para.push(cp)
+        }
+    }
+
+    let line_widths: Vec<f32> = []
+    let glyphs: Vec<PositionedGlyph> = []
+    let max_line_w: f32 = 0.0f32
+    let li: u64 = 0u64
+    while li < all_lines_cps.len() {
+        let lcps: [u32] = all_lines_cps[li]
+        let lw = tl_measure_line_cps(atlas, lcps, options.letter_spacing)
+        line_widths.push(lw)
+        if lw > max_line_w { max_line_w = lw }
+
+        let target_w = if wrap_w > lw { wrap_w } else { lw }
+        let start_x: f32 = match options.align {
+            .Left => 0.0f32,
+            .Justify => 0.0f32,
+            .Center => (target_w - lw) * 0.5f32,
+            .Right => target_w - lw,
+        }
+        let spaces: u32 = 0u32
+        let si: u64 = 0u64
+        while si < lcps.len() {
+            if tl_is_space(lcps[si]) { spaces += 1u32 }
+            si += 1u64
+        }
+        let extra_space: f32 = if options.align == .Justify && !hard_break[li] && spaces > 0u32 && wrap_w > lw {
+            (wrap_w - lw) / spaces.to_f32()
+        } else {
+            0.0f32
+        }
+
+        let pen_x = start_x
+        let last_base_x = start_x
+        let baseline_y = li.to_f32() * line_h + atlas.ascent
+        let prev_cp: u32 = TL_NO_GLYPH
+        let gi_i: u64 = 0u64
+        while gi_i < lcps.len() {
+            let cp = lcps[gi_i]
+            let is_mk = is_combining_mark(cp)
+            if tl_find_glyph(atlas, cp) is .Some(gi) {
+                let g = atlas.glyphs[gi]
+                if is_mk {
+                    glyphs.push(PositionedGlyph {
+                        codepoint: cp,
+                        x: last_base_x + g.bearing_x.to_f32(),
+                        y: baseline_y + g.bearing_y.to_f32(),
+                        line: li.to_u32(),
+                        glyph_index: gi.to_u32(),
+                        is_mark: true,
+                    })
+                } else {
+                    if prev_cp != TL_NO_GLYPH {
+                        pen_x = pen_x + tl_kern_amount(atlas, prev_cp, cp) + options.letter_spacing
+                    }
+                    last_base_x = pen_x
+                    glyphs.push(PositionedGlyph {
+                        codepoint: cp,
+                        x: pen_x + g.bearing_x.to_f32(),
+                        y: baseline_y + g.bearing_y.to_f32(),
+                        line: li.to_u32(),
+                        glyph_index: gi.to_u32(),
+                        is_mark: false,
+                    })
+                    pen_x = pen_x + g.advance
+                    if tl_is_space(cp) {
+                        pen_x = pen_x + extra_space
+                    }
+                    prev_cp = cp
+                }
+            }
+            gi_i += 1u64
+        }
+        li += 1u64
+    }
+
+    let total_h = all_lines_cps.len().to_f32() * line_h
+    let bound_w = if wrap_w > 0.0f32 { std.f32.max(max_line_w, 0.0f32) } else { max_line_w }
+    TextLayout {
+        line_count: all_lines_cps.len().to_u32(),
+        line_widths: move line_widths,
+        glyphs: move glyphs,
+        bounds: math.Vec2.new(bound_w, total_h),
+    }
+}
+
+/// Measures wrapped multi-line text bounds using `layout_text_boxed`.
+pub fn measure_text_wrapped(atlas: FontAtlas, text: str, options: TextLayoutOptions) -> math.Vec2 {
+    layout_text_boxed(atlas, text, options).bounds
+}
+
+/// Draws word-wrapped, aligned, and bidi-reordered text inside `rect` using `atlas`.
+pub fn draw_text_boxed(
+    atlas: FontAtlas,
+    text: str,
+    rect: RectF,
+    options: TextLayoutOptions,
+    tint: Rgba,
+) needs { Draw } {
+    let eff = TextLayoutOptions {
+        max_width: if options.max_width > 0.0f32 { options.max_width } else { rect.w },
+        align: options.align,
+        direction: options.direction,
+        line_height_scale: options.line_height_scale,
+        letter_spacing: options.letter_spacing,
+    }
+    let layout = layout_text_boxed(atlas, text, eff)
+    let i: u64 = 0u64
+    while i < layout.glyphs.len() {
+        let pg = layout.glyphs[i]
+        let g = atlas.glyphs[pg.glyph_index.to_u64()]
+        let ptex = tl_page_texture(atlas, g.page)
+        if g.width > 0u32 && g.height > 0u32 && !ptex.is_none() {
+            let py = rect.y + pg.y
+            if rect.h <= 0.0f32 || (py + g.height.to_f32() >= rect.y && py <= rect.y + rect.h) {
+                draw_texture_rec(
+                    ptex,
+                    RectF {
+                        x: g.atlas_x.to_f32(),
+                        y: g.atlas_y.to_f32(),
+                        w: g.width.to_f32(),
+                        h: g.height.to_f32(),
+                    },
+                    math.Vec2.new(rect.x + pg.x, py),
+                    tint,
+                )
+            }
+        }
+        i += 1u64
+    }
+}

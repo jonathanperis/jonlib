@@ -1,0 +1,403 @@
+namespace fletch
+
+/// Typed errors raised when loading, validating, compiling, or running a WGSL fragment shader.
+@derive(Eq, Show)
+pub enum ShaderError {
+    CompileFailed { message: str }
+    InvalidShader
+    RenderFailed { message: str }
+}
+
+priv struct ShaderSlot {
+    gen: u32
+    alive: bool
+    shader_obj: Option<shader.Shader>
+    schema: Option<shader.Schema>
+    vals: Vec<shader.V>
+    raw_msl: Option<str>
+    wgsl_source: str
+    uses_texture: bool
+    backend_slot: u32
+    backend_gen: u32
+}
+
+/// Generational slotmap managing WGSL fragment shaders (`pkg/shader`) for both CPU and Metal backends.
+pub struct ShaderSlotMap {
+    slots: Vec<ShaderSlot>
+    free_list: Vec<u32>
+    live_count: u64
+}
+
+pub fn ShaderSlotMap.new() -> ShaderSlotMap {
+    let slots: Vec<ShaderSlot> = []
+    let free_list: Vec<u32> = []
+    ShaderSlotMap { slots, free_list, live_count: 0u64 }
+}
+
+pub fn ShaderSlotMap.len(m: ShaderSlotMap) -> u64 {
+    m.live_count
+}
+
+priv fn next_shader_gen(gen: u32) -> u32 {
+    if gen == 0xFFFFFFFFu32 { 1u32 } else { gen + 1u32 }
+}
+
+/// Parses and validates a WGSL fragment shader (`pkg/shader`).
+/// MSL 3.x, GLSL 450, and HLSL 5.0 codegen run lazily on demand via `*_source()` so CPU/Wasm builds avoid unused emitter weight.
+pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> ShaderId fails { ShaderError } {
+    let uses_texture = source.contains("sample_tex(")
+    let effective_src = if uses_texture {
+        "fn sample_tex(uv: vec2f) -> vec4f { return vec4f(clamp(uv.x, 0.0, 1.0), 0.0001220703125, 0.31415927, 1.0); }\n${source}"
+    } else {
+        source.clone()
+    }
+    let sh = try { shader.load_source(id, effective_src)? } catch {
+        e => fail ShaderError.CompileFailed { message: e.text() }
+    }
+    // Derive the public Schema + default param values directly because `Shader.schema` is sealed in v0.0.22.
+    let extra_head: u64 = if uses_texture { 1u64 } else { 0u64 }
+    let head = shader.line_count(shader.WGSL_HOST) + shader.line_count(shader.WGSL_PRELUDE) + extra_head
+    let prog = try { shader.parse(shader.assemble(effective_src))? } catch {
+        e => fail ShaderError.CompileFailed { message: e.text() }
+    }
+    let schema = try { shader.derive_schema(source, prog, head)? } catch {
+        e => fail ShaderError.CompileFailed { message: e.text() }
+    }
+    let vals = shader.default_values(schema)
+    let wgsl_src = source.clone()
+    if m.free_list.len() > 0u64 {
+        let idx = m.free_list.try_pop() ?? 0u32
+        let slot_i = idx.to_u64()
+        let gen = m.slots[slot_i].gen
+        m.slots[slot_i].alive = true
+        m.slots[slot_i].shader_obj = .Some(move sh)
+        m.slots[slot_i].schema = .Some(move schema)
+        m.slots[slot_i].vals = move vals
+        m.slots[slot_i].raw_msl = .None
+        m.slots[slot_i].wgsl_source = move wgsl_src
+        m.slots[slot_i].uses_texture = uses_texture
+        m.slots[slot_i].backend_slot = 0u32
+        m.slots[slot_i].backend_gen = 0u32
+        m.live_count = m.live_count + 1u64
+        return ShaderId { id: idx, gen }
+    }
+    let idx = m.slots.len().to_u32()
+    let gen = 1u32
+    m.slots.push(ShaderSlot {
+        gen,
+        alive: true,
+        shader_obj: .Some(move sh),
+        schema: .Some(move schema),
+        vals: move vals,
+        raw_msl: .None,
+        wgsl_source: move wgsl_src,
+        uses_texture,
+        backend_slot: 0u32,
+        backend_gen: 0u32,
+    })
+    m.live_count = m.live_count + 1u64
+    ShaderId { id: idx, gen }
+}
+
+pub fn ShaderSlotMap.is_valid(m: ShaderSlotMap, id: ShaderId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    m.slots[idx].alive && m.slots[idx].gen == id.gen
+}
+
+pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
+    if id.gen == 0u32 { return false }
+    let idx = id.id.to_u64()
+    if idx >= m.slots.len() { return false }
+    if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return false }
+    m.slots[idx].alive = false
+    m.slots[idx].shader_obj = .None
+    m.slots[idx].schema = .None
+    m.slots[idx].vals.clear()
+    m.slots[idx].raw_msl = .None
+    m.slots[idx].wgsl_source = ""
+    m.slots[idx].uses_texture = false
+    m.slots[idx].backend_slot = 0u32
+    m.slots[idx].backend_gen = 0u32
+    m.slots[idx].gen = next_shader_gen(m.slots[idx].gen)
+    m.free_list.push(id.id)
+    m.live_count = m.live_count - 1u64
+    true
+}
+
+priv fn shader_raw_msl(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    if !m.is_valid(id) { return .None }
+    let idx = id.id.to_u64()
+    if m.slots[idx].raw_msl is .Some(cached) {
+        return .Some(cached.clone())
+    }
+    match m.slots[idx].shader_obj {
+        .Some(sh) => try { .Some(sh.msl()?) } catch {
+            err => {
+                let _ = err.text()
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn shader_raw_msl_mut(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    if !m.is_valid(id) { fail ShaderError.InvalidShader }
+    let idx = id.id.to_u64()
+    if m.slots[idx].raw_msl is .Some(cached) {
+        return cached.clone()
+    }
+    let raw = match m.slots[idx].shader_obj {
+        .Some(sh) => try { sh.msl()? } catch {
+            err => fail ShaderError.CompileFailed { message: err.text() }
+        },
+        .None => fail ShaderError.InvalidShader,
+    }
+    m.slots[idx].raw_msl = .Some(raw.clone())
+    raw
+}
+
+/// Lazily type-checks and emits MSL 3.x (cached on the slot), propagating real `pkg/shader` diagnostics.
+pub fn ShaderSlotMap.emit_msl_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    if m.slots[id.id.to_u64()].uses_texture {
+        rewrite_msl_with_texture(raw)
+    } else {
+        raw
+    }
+}
+
+/// Lazily type-checks and transpiles GLSL 450 (caching raw MSL on the slot), propagating real diagnostics.
+pub fn ShaderSlotMap.emit_glsl450_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    transpile_msl_to_glsl450(raw)
+}
+
+/// Lazily type-checks and transpiles HLSL 5.0 (caching raw MSL on the slot), propagating real diagnostics.
+pub fn ShaderSlotMap.emit_hlsl50_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
+    let raw = shader_raw_msl_mut(mut m, id)?
+    transpile_msl_to_hlsl50(raw)
+}
+
+pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    let raw = shader_raw_msl(m, id)?
+    if m.slots[id.id.to_u64()].uses_texture {
+        .Some(rewrite_msl_with_texture(raw))
+    } else {
+        .Some(raw)
+    }
+}
+
+pub fn ShaderSlotMap.glsl450_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    let raw = shader_raw_msl(m, id)?
+    .Some(transpile_msl_to_glsl450(raw))
+}
+
+pub fn ShaderSlotMap.hlsl50_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
+    let raw = shader_raw_msl(m, id)?
+    .Some(transpile_msl_to_hlsl50(raw))
+}
+
+pub fn ShaderSlotMap.uses_texture(m: ShaderSlotMap, id: ShaderId) -> bool {
+    if !m.is_valid(id) { return false }
+    m.slots[id.id.to_u64()].uses_texture
+}
+
+pub fn ShaderSlotMap.set_backend_handle(mut m: ShaderSlotMap, id: ShaderId, slot: u32, gen: u32) -> bool {
+    if !m.is_valid(id) { return false }
+    let idx = id.id.to_u64()
+    m.slots[idx].backend_slot = slot
+    m.slots[idx].backend_gen = gen
+    true
+}
+
+pub fn ShaderSlotMap.backend_handle(m: ShaderSlotMap, id: ShaderId) -> Option<(u32, u32)> {
+    if !m.is_valid(id) { return .None }
+    let idx = id.id.to_u64()
+    if m.slots[idx].backend_gen == 0u32 { return .None }
+    .Some((m.slots[idx].backend_slot, m.slots[idx].backend_gen))
+}
+
+priv fn set_param_value(mut m: ShaderSlotMap, id: ShaderId, name: str, val: shader.V) -> bool {
+    if !m.is_valid(id) { return false }
+    let idx = id.id.to_u64()
+    match m.slots[idx].schema {
+        .Some(schema) => {
+            let .Some(pi) = schema.find(name) else { return false }
+            if pi >= m.slots[idx].vals.len() { return false }
+            let cur = m.slots[idx].vals[pi]
+            if cur.k != val.k || cur.n != val.n { return false }
+            m.slots[idx].vals[pi] = shader.V {
+                k: cur.k,
+                n: cur.n,
+                f0: val.f0, f1: val.f1, f2: val.f2, f3: val.f3,
+                u0: val.u0, u1: val.u1, u2: val.u2, u3: val.u3,
+                ai: 0i64,
+                af: 0.0,
+            }
+            true
+        }
+        .None => false,
+    }
+}
+
+pub fn ShaderSlotMap.set_f32(mut m: ShaderSlotMap, id: ShaderId, name: str, value: f32) -> bool {
+    set_param_value(mut m, id, name, shader.vf1(value))
+}
+
+pub fn ShaderSlotMap.set_vec2(mut m: ShaderSlotMap, id: ShaderId, name: str, v: math.Vec2) -> bool {
+    set_param_value(mut m, id, name, shader.vf(2u8, v.x, v.y, 0.0f32, 0.0f32))
+}
+
+pub fn ShaderSlotMap.set_vec3(mut m: ShaderSlotMap, id: ShaderId, name: str, v: math.Vec3) -> bool {
+    set_param_value(mut m, id, name, shader.vf(3u8, v.x, v.y, v.z, 0.0f32))
+}
+
+pub fn ShaderSlotMap.set_vec4(mut m: ShaderSlotMap, id: ShaderId, name: str, v: math.Vec4) -> bool {
+    set_param_value(mut m, id, name, shader.vf(4u8, v.x, v.y, v.z, v.w))
+}
+
+pub fn ShaderSlotMap.set_color(mut m: ShaderSlotMap, id: ShaderId, name: str, c: Rgba) -> bool {
+    if !m.is_valid(id) { return false }
+    let idx = id.id.to_u64()
+    let lanes: u8 = match m.slots[idx].schema {
+        .Some(schema) => {
+            let .Some(pi) = schema.find(name) else { return false }
+            if pi >= m.slots[idx].vals.len() { return false }
+            m.slots[idx].vals[pi].n
+        }
+        .None => return false,
+    }
+    let rf = c.r.to_f32() / 255.0f32
+    let gf = c.g.to_f32() / 255.0f32
+    let bf = c.b.to_f32() / 255.0f32
+    let af = c.a.to_f32() / 255.0f32
+    if lanes == 3u8 {
+        return set_param_value(mut m, id, name, shader.vf(3u8, rf, gf, bf, 0.0f32))
+    } else if lanes == 4u8 {
+        return set_param_value(mut m, id, name, shader.vf(4u8, rf, gf, bf, af))
+    }
+    false
+}
+
+/// Packs the 32-byte `Frame` uniform buffer (`[[buffer(0)]]`) matching `shader.pack_frame`.
+pub fn pack_shader_frame_bytes(
+    w: u32,
+    h: u32,
+    time: f32,
+    dpr: f32,
+    ptr: math.Vec2,
+    seed: f32,
+) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(32u64, 0u8)
+    let fs: [f32; 8] = [w.to_f32(), h.to_f32(), time, dpr, ptr.x, ptr.y, seed, 0.0f32]
+    for i in 0..8u64 {
+        let bits = std.f32.to_bits(fs[i])
+        out[i * 4u64] = (bits & 0xFFu32).to_u8()
+        out[i * 4u64 + 1u64] = ((bits >> 8u32) & 0xFFu32).to_u8()
+        out[i * 4u64 + 2u64] = ((bits >> 16u32) & 0xFFu32).to_u8()
+        out[i * 4u64 + 3u64] = ((bits >> 24u32) & 0xFFu32).to_u8()
+    }
+    out
+}
+
+priv fn align_up_u64(v: u64, align: u64) -> u64 {
+    let rem = v % align
+    if rem == 0u64 { v } else { v + (align - rem) }
+}
+
+/// Packs WGSL `struct Params` values (`[[buffer(1)]]`) using standard WGSL uniform alignment rules.
+pub fn pack_shader_params_bytes(vals: [shader.V]) -> Vec<u8> {
+    let cursor: u64 = 0u64
+    let offsets: Vec<u64> = Vec.with_capacity(vals.len())
+    for i in 0..vals.len() {
+        let n = vals[i].n
+        let align: u64 = if n <= 1u8 { 4u64 } else if n == 2u8 { 8u64 } else { 16u64 }
+        let size: u64 = if n <= 1u8 { 4u64 } else if n == 2u8 { 8u64 } else if n == 3u8 { 12u64 } else { 16u64 }
+        cursor = align_up_u64(cursor, align)
+        offsets.push(cursor)
+        cursor = cursor + size
+    }
+    let total = align_up_u64(if cursor == 0u64 { 16u64 } else { cursor }, 16u64)
+    let out: Vec<u8> = Vec.filled(total, 0u8)
+    for i in 0..vals.len() {
+        let v = vals[i]
+        let base = offsets[i]
+        let lanes = std.num.clamp(v.n.to_u64(), 1u64, 4u64)
+        for li in 0..lanes {
+            let bits: u32 = if v.k == shader.K_F {
+                std.f32.to_bits(v.f(li.to_u8()))
+            } else {
+                v.u(li.to_u8())
+            }
+            let at = base + li * 4u64
+            if at + 3u64 < out.len() {
+                out[at] = (bits & 0xFFu32).to_u8()
+                out[at + 1u64] = ((bits >> 8u32) & 0xFFu32).to_u8()
+                out[at + 2u64] = ((bits >> 16u32) & 0xFFu32).to_u8()
+                out[at + 3u64] = ((bits >> 24u32) & 0xFFu32).to_u8()
+            }
+        }
+    }
+    out
+}
+
+pub fn ShaderSlotMap.pack_uniforms(
+    m: ShaderSlotMap,
+    id: ShaderId,
+    w: u32,
+    h: u32,
+    time: f32,
+    dpr: f32,
+    ptr: math.Vec2,
+    seed: f32,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    if !m.is_valid(id) { return .None }
+    let idx = id.id.to_u64()
+    let frame = pack_shader_frame_bytes(w, h, time, dpr, ptr, seed)
+    let params = pack_shader_params_bytes(m.slots[idx].vals)
+    .Some((frame, params))
+}
+
+/// Evaluates `id` via `pkg/shader`'s deterministic CPU reference interpreter into straight-alpha RGBA8 bytes.
+pub fn ShaderSlotMap.render_cpu(
+    m: ShaderSlotMap,
+    id: ShaderId,
+    w: u32,
+    h: u32,
+    time: f32,
+    dpr: f32,
+    ptr: math.Vec2,
+    seed: f32,
+    mut out: Vec<u8>,
+) fails { ShaderError } {
+    if !m.is_valid(id) { fail ShaderError.InvalidShader }
+    let idx = id.id.to_u64()
+    match m.slots[idx].shader_obj {
+        .Some(sh) => {
+            let frame = shader.frame_values(w.to_u64(), h.to_u64(), time, dpr, ptr.x, ptr.y, seed)
+            try { sh.render_frame(m.slots[idx].vals.clone(), frame, mut out)? } catch {
+                e => fail ShaderError.RenderFailed { message: e.text() }
+            }
+        }
+        .None => fail ShaderError.InvalidShader,
+    }
+}
+
+/// Returns the original WGSL source text for a live shader, or `""` for stale handles.
+pub fn ShaderSlotMap.wgsl_source(m: ShaderSlotMap, id: ShaderId) -> str {
+    if !m.is_valid(id) { return "" }
+    m.slots[id.id.to_u64()].wgsl_source.clone()
+}
+
+/// Returns the cloned schema and uniform values for a live shader (used by CPU evaluators).
+pub fn ShaderSlotMap.schema_and_vals(m: ShaderSlotMap, id: ShaderId) -> Option<(shader.Schema, Vec<shader.V>)> {
+    if !m.is_valid(id) { return .None }
+    let idx = id.id.to_u64()
+    match m.slots[idx].schema {
+        .Some(sc) => .Some((sc.clone(), m.slots[idx].vals.clone())),
+        .None => .None,
+    }
+}

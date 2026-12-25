@@ -1,0 +1,267 @@
+namespace fletch
+
+/// 20-byte tightly packed 2D vertex shared by the software rasterizer and Metal backend.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vertex2D {
+    pub pos: math.Vec2
+    pub uv: math.Vec2
+    pub color: Rgba
+}
+
+pub fn Vertex2D.solid(pos: math.Vec2, color: Rgba) -> Vertex2D {
+    Vertex2D { pos, uv: math.Vec2.ZERO, color }
+}
+
+pub fn Vertex2D.textured(pos: math.Vec2, uv: math.Vec2, color: Rgba) -> Vertex2D {
+    Vertex2D { pos, uv, color }
+}
+
+/// Draw call span into a `Batcher`'s index buffer, coalesced by consecutive matching `texture`.
+@derive(Copy, Eq, Show)
+pub struct DrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub texture: TextureId
+}
+
+/// Zero-allocation immediate-mode 2D vertex/index batcher reusing pre-allocated buffers across frames.
+pub struct Batcher {
+    pub vertices: Vec<Vertex2D>
+    pub indices: Vec<u32>
+    pub commands: Vec<DrawCmd>
+    pub camera: Option<Camera2D> = .None
+}
+
+pub fn Batcher.with_capacity(max_verts: u64, max_indices: u64, max_cmds: u64) -> Batcher {
+    let vertices: Vec<Vertex2D> = Vec.with_capacity(max_verts)
+    let indices: Vec<u32> = Vec.with_capacity(max_indices)
+    let commands: Vec<DrawCmd> = Vec.with_capacity(max_cmds)
+    Batcher { vertices, indices, commands, camera: .None }
+}
+
+pub fn Batcher.new() -> Batcher {
+    Batcher.with_capacity(4096u64, 6144u64, 256u64)
+}
+
+/// Clears geometry, commands, and active camera while retaining backing buffer capacities.
+pub fn Batcher.clear(mut b: Batcher) {
+    b.vertices.clear()
+    b.indices.clear()
+    b.commands.clear()
+    b.camera = .None
+}
+
+/// Clears geometry and commands while preserving the active `Camera2D` (used during mid-mode flushes).
+pub fn Batcher.clear_geometry(mut b: Batcher) {
+    b.vertices.clear()
+    b.indices.clear()
+    b.commands.clear()
+}
+
+pub fn Batcher.begin_camera(mut b: Batcher, cam: Camera2D) {
+    b.camera = .Some(cam)
+}
+
+pub fn Batcher.end_camera(mut b: Batcher) {
+    b.camera = .None
+}
+
+pub fn Batcher.vertex_count(b: Batcher) -> u64 {
+    b.vertices.len()
+}
+
+pub fn Batcher.index_count(b: Batcher) -> u64 {
+    b.indices.len()
+}
+
+pub fn Batcher.command_count(b: Batcher) -> u64 {
+    b.commands.len()
+}
+
+pub fn Batcher.is_empty(b: Batcher) -> bool {
+    b.indices.len() == 0u64
+}
+
+priv fn apply_camera(v: Vertex2D, cam: Option<Camera2D>) -> Vertex2D {
+    match cam {
+        .Some(c) => Vertex2D { pos: c.world_to_screen(v.pos), uv: v.uv, color: v.color },
+        .None => v,
+    }
+}
+
+priv fn append_cmd(mut b: Batcher, texture: TextureId, added_indices: u32) {
+    if added_indices == 0u32 { return }
+    let cmd_len = b.commands.len()
+    if cmd_len > 0u64 {
+        let last_idx = cmd_len - 1u64
+        if b.commands[last_idx].texture == texture {
+            b.commands[last_idx].index_count = b.commands[last_idx].index_count + added_indices
+            return
+        }
+    }
+    let first = (b.indices.len() - added_indices.to_u64()).to_u32()
+    b.commands.push(DrawCmd { first_index: first, index_count: added_indices, texture })
+}
+
+pub fn Batcher.push_triangle(mut b: Batcher, v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, texture: TextureId) {
+    let base_u64 = b.vertices.len()
+    if base_u64 + 3u64 > 0xFFFFFFFFu64 { return }
+    let base = base_u64.to_u32()
+    let cam = b.camera
+    b.vertices.push(apply_camera(v0, cam))
+    b.vertices.push(apply_camera(v1, cam))
+    b.vertices.push(apply_camera(v2, cam))
+    b.indices.push(base)
+    b.indices.push(base + 1u32)
+    b.indices.push(base + 2u32)
+    append_cmd(mut b, texture, 3u32)
+}
+
+pub fn Batcher.push_quad(
+    mut b: Batcher,
+    v0: Vertex2D,
+    v1: Vertex2D,
+    v2: Vertex2D,
+    v3: Vertex2D,
+    texture: TextureId,
+) {
+    let base_u64 = b.vertices.len()
+    if base_u64 + 4u64 > 0xFFFFFFFFu64 { return }
+    let base = base_u64.to_u32()
+    let cam = b.camera
+    b.vertices.push(apply_camera(v0, cam))
+    b.vertices.push(apply_camera(v1, cam))
+    b.vertices.push(apply_camera(v2, cam))
+    b.vertices.push(apply_camera(v3, cam))
+    b.indices.push(base)
+    b.indices.push(base + 1u32)
+    b.indices.push(base + 2u32)
+    b.indices.push(base)
+    b.indices.push(base + 2u32)
+    b.indices.push(base + 3u32)
+    append_cmd(mut b, texture, 6u32)
+}
+
+pub fn Batcher.push_mesh(mut b: Batcher, vertices: [Vertex2D], indices: [u32], texture: TextureId) {
+    let v_len = vertices.len()
+    let i_len = indices.len()
+    if v_len == 0u64 || i_len < 3u64 || i_len % 3u64 != 0u64 { return }
+    let base_u64 = b.vertices.len()
+    if base_u64 + v_len > 0xFFFFFFFFu64 { return }
+    // Validate indices before appending so invalid mesh data never traps or leaves partial geometry.
+    for k in 0..i_len {
+        if indices[k].to_u64() >= v_len { return }
+    }
+    let base = base_u64.to_u32()
+    let cam = b.camera
+    for i in 0..v_len {
+        b.vertices.push(apply_camera(vertices[i], cam))
+    }
+    for k in 0..i_len {
+        b.indices.push(base + indices[k])
+    }
+    append_cmd(mut b, texture, i_len.to_u32())
+}
+
+pub fn Batcher.push_rect(mut b: Batcher, r: RectF, c: Rgba) {
+    if r.w <= 0.0f32 || r.h <= 0.0f32 { return }
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    b.push_quad(
+        Vertex2D.solid(math.Vec2.new(r.x, r.y), c),
+        Vertex2D.solid(math.Vec2.new(x1, r.y), c),
+        Vertex2D.solid(math.Vec2.new(x1, y1), c),
+        Vertex2D.solid(math.Vec2.new(r.x, y1), c),
+        TextureId.NONE,
+    )
+}
+
+/// Emits 4 non-overlapping edge quads so translucent outlines never double-blend at corners.
+pub fn Batcher.push_rect_lines(mut b: Batcher, r: RectF, line_thick: f32, c: Rgba) {
+    if r.w <= 0.0f32 || r.h <= 0.0f32 || line_thick <= 0.0f32 { return }
+    let t = std.f32.min(line_thick, std.f32.min(r.w * 0.5f32, r.h * 0.5f32))
+    let x0 = r.x
+    let y0 = r.y
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    // Top and bottom span full width.
+    b.push_rect(RectF { x: x0, y: y0, w: r.w, h: t }, c)
+    b.push_rect(RectF { x: x0, y: y1 - t, w: r.w, h: t }, c)
+    // Left and right span only the inner height to avoid corner overlap.
+    let inner_h = r.h - 2.0f32 * t
+    if inner_h > 0.0f32 {
+        b.push_rect(RectF { x: x0, y: y0 + t, w: t, h: inner_h }, c)
+        b.push_rect(RectF { x: x1 - t, y: y0 + t, w: t, h: inner_h }, c)
+    }
+}
+
+pub fn Batcher.push_line_ex(mut b: Batcher, start: math.Vec2, end: math.Vec2, thickness: f32, c: Rgba) {
+    if thickness <= 0.0f32 { return }
+    let q = thick_line_vertices(start, end, thickness, c)
+    b.push_quad(q.0, q.1, q.2, q.3, TextureId.NONE)
+}
+
+pub fn Batcher.push_circle(mut b: Batcher, center: math.Vec2, radius: f32, c: Rgba) {
+    if radius <= 0.0f32 { return }
+    let segs = auto_circle_segments(radius)
+    let step = std.f32.TAU / segs.to_f32()
+    let center_v = Vertex2D.solid(center, c)
+    for i in 0..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1u32).to_f32() * step
+        let sc0 = std.f32.sin_cos(a0)
+        let sc1 = std.f32.sin_cos(a1)
+        let p0 = math.Vec2.new(center.x + sc0.1 * radius, center.y + sc0.0 * radius)
+        let p1 = math.Vec2.new(center.x + sc1.1 * radius, center.y + sc1.0 * radius)
+        b.push_triangle(center_v, Vertex2D.solid(p0, c), Vertex2D.solid(p1, c), TextureId.NONE)
+    }
+}
+
+pub fn Batcher.push_textured_quad(
+    mut b: Batcher,
+    tex: TextureId,
+    src: RectF,
+    dst: RectF,
+    origin: math.Vec2,
+    rotation: f32,
+    tint: Rgba,
+) {
+    if tex.is_none() || tex.width == 0u32 || tex.height == 0u32 { return }
+    let tw = tex.width.to_f32()
+    let th = tex.height.to_f32()
+    let flip_x = src.w < 0.0f32
+    let flip_y = src.h < 0.0f32
+    let abs_w = std.f32.abs(src.w)
+    let abs_h = std.f32.abs(src.h)
+    let u_min = src.x / tw
+    let u_max = (src.x + abs_w) / tw
+    let v_min = src.y / th
+    let v_max = (src.y + abs_h) / th
+    let u0 = if flip_x { u_max } else { u_min }
+    let u1 = if flip_x { u_min } else { u_max }
+    let v0 = if flip_y { v_max } else { v_min }
+    let v1 = if flip_y { v_min } else { v_max }
+
+    let lx0 = -origin.x
+    let ly0 = -origin.y
+    let lx1 = dst.w - origin.x
+    let ly1 = dst.h - origin.y
+
+    let sc = if rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(rotation * DEG_TO_RAD) }
+    let s = sc.0
+    let c = sc.1
+
+    let p0 = math.Vec2.new(dst.x + lx0 * c - ly0 * s, dst.y + lx0 * s + ly0 * c)
+    let p1 = math.Vec2.new(dst.x + lx1 * c - ly0 * s, dst.y + lx1 * s + ly0 * c)
+    let p2 = math.Vec2.new(dst.x + lx1 * c - ly1 * s, dst.y + lx1 * s + ly1 * c)
+    let p3 = math.Vec2.new(dst.x + lx0 * c - ly1 * s, dst.y + lx0 * s + ly1 * c)
+
+    b.push_quad(
+        Vertex2D.textured(p0, math.Vec2.new(u0, v0), tint),
+        Vertex2D.textured(p1, math.Vec2.new(u1, v0), tint),
+        Vertex2D.textured(p2, math.Vec2.new(u1, v1), tint),
+        Vertex2D.textured(p3, math.Vec2.new(u0, v1), tint),
+        tex,
+    )
+}

@@ -5,15 +5,15 @@ namespace showcase
 // ---------------------------------------------------------------------------
 
 pub fn render_geometric_shapes(
-    sprite: jonlib.TextureId,
+    sprite: fletch.TextureId,
     w: u32,
     h: u32,
     time: f32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 22u8, 36u8))
+) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.rgb(16u8, 22u8, 36u8))
     let angle = time * 0.45f32
     let sc = std.f32.sin_cos(angle)
-    let cam = jonlib.Camera3D {
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(sc.0 * 9.0f32, 4.8f32, sc.1 * 9.0f32),
         target: math.Vec3.new(0.0f32, 0.8f32, 0.0f32),
         up: math.Vec3.Y,
@@ -22,30 +22,30 @@ pub fn render_geometric_shapes(
         z_near: 0.1f32,
         z_far: 100.0f32,
     }
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_3d(jonlib.DirLight {
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_3d(fletch.DirLight {
         dir: math.Vec3.new(0.45f32, 0.85f32, 0.35f32).normalize_or_zero(),
-        color: jonlib.WHITE,
+        color: fletch.WHITE,
         ambient: 0.30f32,
         intensity: 0.78f32,
     })
     // Offset plane slightly below y=0 to avoid Z-fighting with draw_grid.
-    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), jonlib.Rgba.rgb(28u8, 42u8, 68u8))
-    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(72u8, 96u8, 140u8))
+    fletch.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), fletch.Rgba.rgb(28u8, 42u8, 68u8))
+    fletch.draw_grid(12u32, 1.0f32, fletch.Rgba.rgb(72u8, 96u8, 140u8))
 
-    let cube_mesh = jonlib.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, jonlib.WHITE)
+    let cube_mesh = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.WHITE)
     let rot_m = math.Mat4.from_translation(math.Vec3.new(-2.4f32, 1.1f32, 0.0f32))
         .mul(math.Mat4.from_rotation_y(time * 0.9f32))
         .mul(math.Mat4.from_rotation_x(time * 0.5f32))
-    jonlib.draw_mesh_3d(cube_mesh, rot_m, jonlib.TextureId.NONE, jonlib.SKYBLUE)
+    fletch.draw_mesh_3d(cube_mesh, rot_m, fletch.TextureId.NONE, fletch.SKYBLUE)
 
-    jonlib.draw_sphere(math.Vec3.new(0.0f32, 1.0f32 + std.f32.sin(time * 1.8f32) * 0.25f32, 0.0f32), 0.9f32, 8u32, 12u32, jonlib.GOLD)
-    jonlib.draw_cube(math.Vec3.new(2.4f32, 0.75f32, 0.0f32), 1.3f32, 1.5f32, 1.3f32, jonlib.ORANGE)
-    jonlib.draw_cube(math.Vec3.new(0.0f32, 0.5f32, -2.5f32), 2.2f32, 1.0f32, 0.8f32, jonlib.LIME)
+    fletch.draw_sphere(math.Vec3.new(0.0f32, 1.0f32 + std.f32.sin(time * 1.8f32) * 0.25f32, 0.0f32), 0.9f32, 8u32, 12u32, fletch.GOLD)
+    fletch.draw_cube(math.Vec3.new(2.4f32, 0.75f32, 0.0f32), 1.3f32, 1.5f32, 1.3f32, fletch.ORANGE)
+    fletch.draw_cube(math.Vec3.new(0.0f32, 0.5f32, -2.5f32), 2.2f32, 1.0f32, 0.8f32, fletch.LIME)
     if !sprite.is_none() {
-        jonlib.draw_billboard_3d(cam, sprite, math.Vec3.new(0.0f32, 2.3f32, 2.2f32), math.Vec2.new(1.1f32, 1.1f32), jonlib.WHITE)
+        fletch.draw_billboard_3d(cam, sprite, math.Vec3.new(0.0f32, 2.3f32, 2.2f32), math.Vec2.new(1.1f32, 1.1f32), fletch.WHITE)
     }
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
     let _ = w
     let _ = h
 }
@@ -54,9 +54,9 @@ pub fn render_geometric_shapes(
 // Scene 14: models_box_collisions
 // ---------------------------------------------------------------------------
 
-pub fn render_box_collisions(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.rgb(18u8, 22u8, 34u8))
-    let cam = jonlib.Camera3D {
+pub fn render_box_collisions(time: f32) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(0.0f32, 6.2f32, 9.2f32),
         target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32),
         up: math.Vec3.Y,
@@ -77,18 +77,18 @@ pub fn render_box_collisions(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
     )
     let sphere_pos = math.Vec3.new(1.9f32, 0.85f32, 0.0f32)
     let sphere_r: f32 = 0.85f32
-    let hit_box = jonlib.check_collision_boxes(player_box, enemy_box)
-    let hit_sphere = jonlib.check_collision_box_sphere(player_box, sphere_pos, sphere_r)
-    let player_col = if hit_box || hit_sphere { jonlib.RED } else { jonlib.LIME }
+    let hit_box = fletch.check_collision_boxes(player_box, enemy_box)
+    let hit_sphere = fletch.check_collision_box_sphere(player_box, sphere_pos, sphere_r)
+    let player_col = if hit_box || hit_sphere { fletch.RED } else { fletch.LIME }
 
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_3d(jonlib.DirLight.default())
-    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 8.0f32), jonlib.Rgba.rgb(28u8, 36u8, 54u8))
-    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(66u8, 80u8, 110u8))
-    jonlib.draw_cube(enemy_box_pos, 1.6f32, 1.8f32, 1.6f32, if hit_box { jonlib.ORANGE } else { jonlib.GRAY })
-    jonlib.draw_sphere(sphere_pos, sphere_r, 8u32, 12u32, if hit_sphere { jonlib.ORANGE } else { jonlib.SKYBLUE })
-    jonlib.draw_cube(player_pos, 1.4f32, 1.4f32, 1.4f32, player_col)
-    jonlib.end_mode_3d()
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_3d(fletch.DirLight.default())
+    fletch.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 8.0f32), fletch.Rgba.rgb(28u8, 36u8, 54u8))
+    fletch.draw_grid(12u32, 1.0f32, fletch.Rgba.rgb(66u8, 80u8, 110u8))
+    fletch.draw_cube(enemy_box_pos, 1.6f32, 1.8f32, 1.6f32, if hit_box { fletch.ORANGE } else { fletch.GRAY })
+    fletch.draw_sphere(sphere_pos, sphere_r, 8u32, 12u32, if hit_sphere { fletch.ORANGE } else { fletch.SKYBLUE })
+    fletch.draw_cube(player_pos, 1.4f32, 1.4f32, 1.4f32, player_col)
+    fletch.end_mode_3d()
 }
 
 // ---------------------------------------------------------------------------
@@ -110,11 +110,11 @@ priv fn is_maze_wall(gx: i32, gz: i32) -> bool {
     ((gx * 7 + gz * 13) % 11) == 0 && gx != 7 && gz != 7
 }
 
-pub fn render_cubicmap(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.rgb(12u8, 16u8, 28u8))
+pub fn render_cubicmap(time: f32) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.rgb(12u8, 16u8, 28u8))
     let orbit = time * 0.28f32 + 0.65f32
     let sc = std.f32.sin_cos(orbit)
-    let cam = jonlib.Camera3D {
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(sc.0 * 14.5f32, 11.5f32, sc.1 * 14.5f32),
         target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32),
         up: math.Vec3.Y,
@@ -123,15 +123,15 @@ pub fn render_cubicmap(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
         z_near: 0.2f32,
         z_far: 120.0f32,
     }
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_3d(jonlib.DirLight {
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_3d(fletch.DirLight {
         dir: math.Vec3.new(0.4f32, 0.88f32, 0.3f32).normalize_or_zero(),
-        color: jonlib.WHITE,
+        color: fletch.WHITE,
         ambient: 0.30f32,
         intensity: 0.78f32,
     })
     let half = (MAZE_SIZE.to_f32() - 1.0f32) * 0.5f32
-    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(17.0f32, 17.0f32), jonlib.Rgba.rgb(34u8, 44u8, 66u8))
+    fletch.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(17.0f32, 17.0f32), fletch.Rgba.rgb(34u8, 44u8, 66u8))
     for gz in 0..MAZE_SIZE {
         for gx in 0..MAZE_SIZE {
             if is_maze_wall(gx, gz) {
@@ -140,12 +140,12 @@ pub fn render_cubicmap(time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
                 let border = gx == 0 || gz == 0 || gx == MAZE_SIZE - 1 || gz == MAZE_SIZE - 1
                 let h = if border { 1.4f32 } else { 0.85f32 + (((gx + gz) % 3).to_f32() * 0.28f32) }
                 let hue = (gx * 16 + gz * 9).to_f32()
-                let col = if border { jonlib.SKYBLUE } else { jonlib.color_from_hsv(hue, 0.52f32, 0.88f32) }
-                jonlib.draw_cube(math.Vec3.new(wx, h * 0.5f32, wz), 0.96f32, h, 0.96f32, col)
+                let col = if border { fletch.SKYBLUE } else { fletch.color_from_hsv(hue, 0.52f32, 0.88f32) }
+                fletch.draw_cube(math.Vec3.new(wx, h * 0.5f32, wz), 0.96f32, h, 0.96f32, col)
             }
         }
     }
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
 }
 
 // ---------------------------------------------------------------------------
@@ -158,8 +158,8 @@ pub struct PickResult {
     pub distance: f32
 }
 
-pub fn pick_cube_at(cursor: math.Vec2, cam: jonlib.Camera3D, w: u32, h: u32) -> PickResult {
-    let .Some(ray) = jonlib.get_screen_to_world_ray(cursor, cam, w, h) else {
+pub fn pick_cube_at(cursor: math.Vec2, cam: fletch.Camera3D, w: u32, h: u32) -> PickResult {
+    let .Some(ray) = fletch.get_screen_to_world_ray(cursor, cam, w, h) else {
         return PickResult { hit_index: -1, distance: 0.0f32 }
     }
     let best_idx: i32 = -1
@@ -174,7 +174,7 @@ pub fn pick_cube_at(cursor: math.Vec2, cam: jonlib.Camera3D, w: u32, h: u32) -> 
             math.Vec3.new(cx - 0.6f32, cy - 0.6f32, -0.6f32),
             math.Vec3.new(cx + 0.6f32, cy + 0.6f32, 0.6f32),
         )
-        if jonlib.check_collision_ray_box(ray, box) is .Some(t) {
+        if fletch.check_collision_ray_box(ray, box) is .Some(t) {
             if t >= 0.0f32 && t < best_t {
                 best_t = t
                 best_idx = idx_i
@@ -187,9 +187,9 @@ pub fn pick_cube_at(cursor: math.Vec2, cam: jonlib.Camera3D, w: u32, h: u32) -> 
     }
 }
 
-pub fn render_3d_picking(w: u32, h: u32, time: f32, cursor: math.Vec2) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.rgb(16u8, 20u8, 32u8))
-    let cam = jonlib.Camera3D {
+pub fn render_3d_picking(w: u32, h: u32, time: f32, cursor: math.Vec2) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.rgb(16u8, 20u8, 32u8))
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(0.0f32, 2.2f32, 8.8f32),
         target: math.Vec3.new(0.0f32, 1.4f32, 0.0f32),
         up: math.Vec3.Y,
@@ -199,10 +199,10 @@ pub fn render_3d_picking(w: u32, h: u32, time: f32, cursor: math.Vec2) needs { j
         z_far: 100.0f32,
     }
     let pick = pick_cube_at(cursor, cam, w, h)
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_3d(jonlib.DirLight.default())
-    jonlib.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), jonlib.Rgba.rgb(28u8, 36u8, 52u8))
-    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(60u8, 76u8, 108u8))
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_3d(fletch.DirLight.default())
+    fletch.draw_plane(math.Vec3.new(0.0f32, -0.02f32, 0.0f32), math.Vec2.new(12.0f32, 12.0f32), fletch.Rgba.rgb(28u8, 36u8, 52u8))
+    fletch.draw_grid(12u32, 1.0f32, fletch.Rgba.rgb(60u8, 76u8, 108u8))
     for idx in 0..9 {
         let idx_i = idx.to_i32()
         let col = (idx_i % 3) - 1
@@ -210,18 +210,18 @@ pub fn render_3d_picking(w: u32, h: u32, time: f32, cursor: math.Vec2) needs { j
         let cx = col.to_f32() * 2.2f32
         let cy = 0.8f32 + row.to_f32() * 1.6f32 + 0.8f32
         let c = if idx_i == pick.hit_index {
-            jonlib.GOLD
+            fletch.GOLD
         } else {
-            jonlib.color_from_hsv(idx_i.to_f32() * 34.0f32 + 120.0f32, 0.65f32, 0.85f32)
+            fletch.color_from_hsv(idx_i.to_f32() * 34.0f32 + 120.0f32, 0.65f32, 0.85f32)
         }
         let s = if idx_i == pick.hit_index { 1.32f32 + std.f32.sin(time * 6.0f32) * 0.06f32 } else { 1.2f32 }
-        jonlib.draw_cube(math.Vec3.new(cx, cy, 0.0f32), s, s, s, c)
+        fletch.draw_cube(math.Vec3.new(cx, cy, 0.0f32), s, s, s, c)
     }
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
 
     // Crosshair at ray pick cursor
-    jonlib.draw_circle_lines_v(cursor, if w >= 400u32 { 10.0f32 } else { 4.0f32 }, if pick.hit_index >= 0 { jonlib.GOLD } else { jonlib.LIME })
+    fletch.draw_circle_lines_v(cursor, if w >= 400u32 { 10.0f32 } else { 4.0f32 }, if pick.hit_index >= 0 { fletch.GOLD } else { fletch.LIME })
     if pick.hit_index >= 0 && w >= 400u32 {
-        jonlib.draw_text("HIT CUBE #${pick.hit_index} DIST=${pick.distance.to_i32()}", 16, h.to_i32() - 32, 16, jonlib.GOLD)
+        fletch.draw_text("HIT CUBE #${pick.hit_index} DIST=${pick.distance.to_i32()}", 16, h.to_i32() - 32, 16, fletch.GOLD)
     }
 }

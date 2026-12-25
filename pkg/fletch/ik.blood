@@ -1,0 +1,625 @@
+namespace fletch
+
+pub const MAX_IK_CHAIN: u64 = 128u64
+pub const MAX_IK_ITERS: u32 = 64u32
+
+@derive(Copy)
+pub struct TwoBoneIk3D {
+    pub root: math.Vec3
+    pub mid: math.Vec3
+    pub tip: math.Vec3
+    pub bend_normal: math.Vec3
+    pub reached: bool
+}
+
+@derive(Copy)
+pub struct TwoBoneIk2D {
+    pub root: math.Vec2
+    pub mid: math.Vec2
+    pub tip: math.Vec2
+    pub reached: bool
+}
+
+@derive(Copy)
+pub struct FabrikResult {
+    pub iterations: u32
+    pub residual: f32
+    pub reached: bool
+}
+
+priv fn norm3_f64(x: f64, y: f64, z: f64) -> (bool, f64, f64, f64, f64) {
+    let lsq = x * x + y * y + z * z
+    if !std.f64.is_finite(lsq) || lsq <= 1e-18 {
+        return (false, 0.0, 0.0, 0.0, 0.0)
+    }
+    let len = std.f64.sqrt(lsq)
+    let inv = 1.0 / len
+    (true, x * inv, y * inv, z * inv, len)
+}
+
+priv fn fallback_perp_f64(dx: f64, dy: f64, dz: f64) -> (f64, f64, f64) {
+    let ax = if std.f64.abs(dy) < 0.9 { 0.0 } else { 1.0 }
+    let ay = if std.f64.abs(dy) < 0.9 { 1.0 } else { 0.0 }
+    let az = 0.0
+    let cx = dy * az - dz * ay
+    let cy = dz * ax - dx * az
+    let cz = dx * ay - dy * ax
+    let (ok, nx, ny, nz, _) = norm3_f64(cx, cy, cz)
+    if ok { (nx, ny, nz) } else { (1.0, 0.0, 0.0) }
+}
+
+priv fn clamp_res_f32(res: f64) -> f32 {
+    if !std.f64.is_finite(res) { return std.f32.MAX }
+    let f = res.to_f32()
+    if std.f32.is_finite(f) { f } else { std.f32.MAX }
+}
+
+priv fn try_vec3_f32(x: f64, y: f64, z: f64) -> Option<math.Vec3> {
+    let v = math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32())
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// Cancellation-free Law of Cosines + Heron's formula for `sin_a`.
+priv fn law_of_cosines_sincos(l1: f64, l2: f64, d_eff: f64) -> (f64, f64) {
+    if d_eff <= 1e-12 {
+        return (0.0, 1.0)
+    }
+    let denom = 2.0 * l1 * d_eff
+    let num = (l1 - l2) * (l1 + l2) + d_eff * d_eff
+    let cos_a = std.f64.clamp(num / denom, -1.0, 1.0)
+    let s = 0.5 * (l1 + l2 + d_eff)
+    let area_sq = std.f64.max(0.0, s * (s - l1) * (s - l2) * (s - d_eff))
+    let sin_raw = (2.0 * std.f64.sqrt(area_sq)) / (l1 * d_eff)
+    let sin_a = std.f64.clamp(sin_raw, 0.0, 1.0)
+    (cos_a, sin_a)
+}
+
+/// Analytical 3D two-bone inverse kinematics solver using cancellation-free `f64` math.
+/// Preserves exact segment lengths `len_upper` and `len_lower` and stays finite on degenerate inputs.
+pub fn solve_two_bone_ik_3d(
+    root: math.Vec3,
+    len_upper: f32,
+    len_lower: f32,
+    target: math.Vec3,
+    pole: math.Vec3,
+) -> TwoBoneIk3D {
+    let safe_root = if root.is_finite() { root } else { math.Vec3.ZERO }
+    if !root.is_finite() || !target.is_finite() || !std.f32.is_finite(len_upper) || !std.f32.is_finite(len_lower) {
+        return TwoBoneIk3D { root: safe_root, mid: safe_root, tip: safe_root, bend_normal: math.Vec3.Y, reached: false }
+    }
+    if len_upper <= 1e-6f32 || len_lower <= 1e-6f32 {
+        return TwoBoneIk3D { root: safe_root, mid: safe_root, tip: safe_root, bend_normal: math.Vec3.Y, reached: false }
+    }
+
+    let l1 = len_upper.to_f64()
+    let l2 = len_lower.to_f64()
+    let rx = root.x.to_f64()
+    let ry = root.y.to_f64()
+    let rz = root.z.to_f64()
+    let (has_dir, ux, uy, uz, dist) = norm3_f64(
+        target.x.to_f64() - rx,
+        target.y.to_f64() - ry,
+        target.z.to_f64() - rz,
+    )
+    let dir_x = if has_dir { ux } else { 0.0 }
+    let dir_y = if has_dir { uy } else { 1.0 }
+    let dir_z = if has_dir { uz } else { 0.0 }
+
+    let min_reach = std.f64.abs(l1 - l2)
+    let max_reach = l1 + l2
+    let reach_eps = 1e-4 * max_reach
+    let reached = dist >= min_reach - reach_eps && dist <= max_reach + reach_eps
+
+    let bdir_x = 0.0
+    let bdir_y = 0.0
+    let bdir_z = 0.0
+    let has_pole = false
+    if pole.is_finite() {
+        let px = pole.x.to_f64() - rx
+        let py = pole.y.to_f64() - ry
+        let pz = pole.z.to_f64() - rz
+        let proj = px * dir_x + py * dir_y + pz * dir_z
+        let (ok, nx, ny, nz, _) = norm3_f64(px - dir_x * proj, py - dir_y * proj, pz - dir_z * proj)
+        if ok {
+            bdir_x = nx; bdir_y = ny; bdir_z = nz; has_pole = true
+        }
+    }
+    if !has_pole {
+        let (fx, fy, fz) = fallback_perp_f64(dir_x, dir_y, dir_z)
+        bdir_x = fx; bdir_y = fy; bdir_z = fz
+    }
+
+    let bnx = dir_y * bdir_z - dir_z * bdir_y
+    let bny = dir_z * bdir_x - dir_x * bdir_z
+    let bnz = dir_x * bdir_y - dir_y * bdir_x
+    let (bn_ok, fbx, fby, fbz, _) = norm3_f64(bnx, bny, bnz)
+    let bend_normal = if bn_ok {
+        math.Vec3.new(fbx.to_f32(), fby.to_f32(), fbz.to_f32())
+    } else {
+        math.Vec3.Y
+    }
+
+    // Exact folded case when equal-length bones target `root`.
+    if min_reach <= 1e-12 && dist <= 1e-12 {
+        let .Some(mid_v) = try_vec3_f32(rx + bdir_x * l1, ry + bdir_y * l1, rz + bdir_z * l1) else {
+            return TwoBoneIk3D { root: safe_root, mid: safe_root, tip: safe_root, bend_normal, reached: false }
+        }
+        return TwoBoneIk3D { root: safe_root, mid: mid_v, tip: safe_root, bend_normal, reached: true }
+    }
+
+    let d_eff = std.f64.clamp(dist, min_reach, max_reach)
+    let (cos_a, sin_a) = law_of_cosines_sincos(l1, l2, d_eff)
+    let mx = rx + dir_x * (l1 * cos_a) + bdir_x * (l1 * sin_a)
+    let my = ry + dir_y * (l1 * cos_a) + bdir_y * (l1 * sin_a)
+    let mz = rz + dir_z * (l1 * cos_a) + bdir_z * (l1 * sin_a)
+
+    let tip_dx = rx + dir_x * d_eff - mx
+    let tip_dy = ry + dir_y * d_eff - my
+    let tip_dz = rz + dir_z * d_eff - mz
+    let (tip_ok, tnx, tny, tnz, _) = norm3_f64(tip_dx, tip_dy, tip_dz)
+    let ex = if tip_ok { mx + tnx * l2 } else { mx - bdir_x * l2 }
+    let ey = if tip_ok { my + tny * l2 } else { my - bdir_y * l2 }
+    let ez = if tip_ok { mz + tnz * l2 } else { mz - bdir_z * l2 }
+
+    let .Some(mid_v) = try_vec3_f32(mx, my, mz) else {
+        return TwoBoneIk3D { root: safe_root, mid: safe_root, tip: safe_root, bend_normal, reached: false }
+    }
+    let .Some(tip_v) = try_vec3_f32(ex, ey, ez) else {
+        return TwoBoneIk3D { root: safe_root, mid: safe_root, tip: safe_root, bend_normal, reached: false }
+    }
+    TwoBoneIk3D { root: safe_root, mid: mid_v, tip: tip_v, bend_normal, reached }
+}
+
+/// Analytical 2D two-bone inverse kinematics solver using cancellation-free `f64` math.
+pub fn solve_two_bone_ik_2d(
+    root: math.Vec2,
+    len_upper: f32,
+    len_lower: f32,
+    target: math.Vec2,
+    bend_sign: f32,
+) -> TwoBoneIk2D {
+    let safe_root = if root.is_finite() { root } else { math.Vec2.ZERO }
+    if !root.is_finite() || !target.is_finite() || !std.f32.is_finite(len_upper) || !std.f32.is_finite(len_lower) {
+        return TwoBoneIk2D { root: safe_root, mid: safe_root, tip: safe_root, reached: false }
+    }
+    if len_upper <= 1e-6f32 || len_lower <= 1e-6f32 {
+        return TwoBoneIk2D { root: safe_root, mid: safe_root, tip: safe_root, reached: false }
+    }
+    let l1 = len_upper.to_f64()
+    let l2 = len_lower.to_f64()
+    let rx = root.x.to_f64()
+    let ry = root.y.to_f64()
+    let dx = target.x.to_f64() - rx
+    let dy = target.y.to_f64() - ry
+    let dist = std.f64.sqrt(dx * dx + dy * dy)
+    let has_dir = std.f64.is_finite(dist) && dist > 1e-9
+    let dir_x = if has_dir { dx / dist } else { 1.0 }
+    let dir_y = if has_dir { dy / dist } else { 0.0 }
+    let sign = if std.f32.is_finite(bend_sign) && bend_sign < 0.0f32 { -1.0 } else { 1.0 }
+    let perp_x = -dir_y * sign
+    let perp_y = dir_x * sign
+
+    let min_reach = std.f64.abs(l1 - l2)
+    let max_reach = l1 + l2
+    let reach_eps = 1e-4 * max_reach
+    let reached = dist >= min_reach - reach_eps && dist <= max_reach + reach_eps
+
+    if min_reach <= 1e-12 && dist <= 1e-12 {
+        let mid_v = math.Vec2.new((rx + perp_x * l1).to_f32(), (ry + perp_y * l1).to_f32())
+        if !mid_v.is_finite() {
+            return TwoBoneIk2D { root: safe_root, mid: safe_root, tip: safe_root, reached: false }
+        }
+        return TwoBoneIk2D { root: safe_root, mid: mid_v, tip: safe_root, reached: true }
+    }
+
+    let d_eff = std.f64.clamp(dist, min_reach, max_reach)
+    let (cos_a, sin_a) = law_of_cosines_sincos(l1, l2, d_eff)
+    let mx = rx + dir_x * (l1 * cos_a) + perp_x * (l1 * sin_a)
+    let my = ry + dir_y * (l1 * cos_a) + perp_y * (l1 * sin_a)
+    let tdx = rx + dir_x * d_eff - mx
+    let tdy = ry + dir_y * d_eff - my
+    let tdlen = std.f64.sqrt(tdx * tdx + tdy * tdy)
+    let ex = if std.f64.is_finite(tdlen) && tdlen > 1e-12 { mx + (tdx / tdlen) * l2 } else { mx - perp_x * l2 }
+    let ey = if std.f64.is_finite(tdlen) && tdlen > 1e-12 { my + (tdy / tdlen) * l2 } else { my - perp_y * l2 }
+    let mid_v = math.Vec2.new(mx.to_f32(), my.to_f32())
+    let tip_v = math.Vec2.new(ex.to_f32(), ey.to_f32())
+    if !mid_v.is_finite() || !tip_v.is_finite() {
+        return TwoBoneIk2D { root: safe_root, mid: safe_root, tip: safe_root, reached: false }
+    }
+    TwoBoneIk2D { root: safe_root, mid: mid_v, tip: tip_v, reached }
+}
+
+/// Zero-allocation FABRIK multi-bone 3D IK solver (`100.0%` loop-proved kernel).
+/// Handles 1-bone and 2-bone chains analytically, folds inner dead-zone chains cleanly,
+/// and never writes non-finite `f32` coordinates back into `joints`.
+pub fn solve_fabrik_3d(
+    mut joints: [math.Vec3],
+    lengths: [f32],
+    target: math.Vec3,
+    pole: math.Vec3,
+    tolerance: f32,
+    max_iters: u32,
+) -> FabrikResult {
+    let n = joints.len()
+    let l_len = lengths.len()
+    if n < 2u64 || n > MAX_IK_CHAIN || l_len != n - 1u64 || !target.is_finite() {
+        return FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false }
+    }
+    let seg_count = n - 1u64
+    let tol = if std.f32.is_finite(tolerance) && tolerance >= 0.0f32 {
+        std.f64.max(tolerance.to_f64(), 1e-7)
+    } else {
+        1e-3
+    }
+
+    for i in 0..n {
+        if i < n && !joints[i].is_finite() {
+            return FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false }
+        }
+    }
+    let total_len = 0.0
+    let max_len = 0.0
+    let max_idx = 0u64
+    for i in 0..seg_count {
+        if i < l_len {
+            let lv = lengths[i]
+            if !std.f32.is_finite(lv) || lv <= 1e-6f32 {
+                return FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false }
+            }
+            let l64 = lv.to_f64()
+            total_len = total_len + l64
+            if l64 > max_len {
+                max_len = l64
+                max_idx = i
+            }
+        }
+    }
+    if !std.f64.is_finite(total_len) || total_len <= 1e-9 {
+        return FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false }
+    }
+
+    let root = joints[0u64]
+    let rx = root.x.to_f64()
+    let ry = root.y.to_f64()
+    let rz = root.z.to_f64()
+    let tx = target.x.to_f64()
+    let ty = target.y.to_f64()
+    let tz = target.z.to_f64()
+
+    // Respect `max_iters == 0u32` without mutating `joints`.
+    if max_iters == 0u32 {
+        let ex = joints[seg_count].x.to_f64() - tx
+        let ey = joints[seg_count].y.to_f64() - ty
+        let ez = joints[seg_count].z.to_f64() - tz
+        let res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+        return FabrikResult { iterations: 0u32, residual: clamp_res_f32(res), reached: res <= tol }
+    }
+    let iters_cap = if max_iters > MAX_IK_ITERS { MAX_IK_ITERS } else { max_iters }
+
+    let (has_dir, dx, dy, dz, root_dist) = norm3_f64(tx - rx, ty - ry, tz - rz)
+    let dir_x = if has_dir { dx } else { 0.0 }
+    let dir_y = if has_dir { dy } else { 1.0 }
+    let dir_z = if has_dir { dz } else { 0.0 }
+
+    // 1-bone chain: exact analytic point along `target - root`.
+    if seg_count == 1u64 && l_len >= 1u64 && n >= 2u64 {
+        let l0 = lengths[0u64].to_f64()
+        if try_vec3_f32(rx + dir_x * l0, ry + dir_y * l0, rz + dir_z * l0) is .Some(p1) {
+            joints[1u64] = p1
+        }
+        let ex = joints[1u64].x.to_f64() - tx
+        let ey = joints[1u64].y.to_f64() - ty
+        let ez = joints[1u64].z.to_f64() - tz
+        let res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+        return FabrikResult { iterations: 1u32, residual: clamp_res_f32(res), reached: res <= tol }
+    }
+
+    // 2-bone chain: exact analytic solve avoids collinear 180-deg fold stalls.
+    if seg_count == 2u64 && l_len >= 2u64 && n >= 3u64 {
+        let two = solve_two_bone_ik_3d(root, lengths[0u64], lengths[1u64], target, pole)
+        if two.mid.is_finite() && two.tip.is_finite() {
+            joints[1u64] = two.mid
+            joints[2u64] = two.tip
+        }
+        let ex = joints[2u64].x.to_f64() - tx
+        let ey = joints[2u64].y.to_f64() - ty
+        let ez = joints[2u64].z.to_f64() - tz
+        let res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+        return FabrikResult { iterations: 1u32, residual: clamp_res_f32(res), reached: two.reached && res <= tol }
+    }
+
+    // Outer unreachable target: stretch straight along `target - root`.
+    if root_dist >= total_len {
+        let acc = 0.0
+        for i in 0..seg_count {
+            if i < l_len && i + 1u64 < n {
+                acc = acc + lengths[i].to_f64()
+                if try_vec3_f32(rx + dir_x * acc, ry + dir_y * acc, rz + dir_z * acc) is .Some(pv) {
+                    joints[i + 1u64] = pv
+                }
+            }
+        }
+        let ex = joints[seg_count].x.to_f64() - tx
+        let ey = joints[seg_count].y.to_f64() - ty
+        let ez = joints[seg_count].z.to_f64() - tz
+        let res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+        return FabrikResult { iterations: 1u32, residual: clamp_res_f32(res), reached: res <= tol }
+    }
+
+    // Inner dead-zone for asymmetric chains: extend longest link toward target and fold others back.
+    let inner_dead = if 2.0 * max_len > total_len { 2.0 * max_len - total_len } else { 0.0 }
+    if root_dist < inner_dead {
+        let acc = 0.0
+        for i in 0..seg_count {
+            if i < l_len && i + 1u64 < n {
+                let sgn = if i == max_idx { 1.0 } else { -1.0 }
+                acc = acc + sgn * lengths[i].to_f64()
+                if try_vec3_f32(rx + dir_x * acc, ry + dir_y * acc, rz + dir_z * acc) is .Some(pv) {
+                    joints[i + 1u64] = pv
+                }
+            }
+        }
+        let ex = joints[seg_count].x.to_f64() - tx
+        let ey = joints[seg_count].y.to_f64() - ty
+        let ez = joints[seg_count].z.to_f64() - tz
+        let res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+        return FabrikResult { iterations: 1u32, residual: clamp_res_f32(res), reached: res <= tol }
+    }
+
+    // Nudge collinear interior joints toward `pole` so folded straight chains escape the saddle.
+    let bx = 0.0
+    let by = 0.0
+    let bz = 0.0
+    let have_bend = false
+    if pole.is_finite() {
+        let px = pole.x.to_f64() - rx
+        let py = pole.y.to_f64() - ry
+        let pz = pole.z.to_f64() - rz
+        let proj = px * dir_x + py * dir_y + pz * dir_z
+        let (ok, nx, ny, nz, _) = norm3_f64(px - dir_x * proj, py - dir_y * proj, pz - dir_z * proj)
+        if ok { bx = nx; by = ny; bz = nz; have_bend = true }
+    }
+    if !have_bend {
+        let (fx, fy, fz) = fallback_perp_f64(dir_x, dir_y, dir_z)
+        bx = fx; by = fy; bz = fz
+    }
+    if seg_count >= 2u64 {
+        let max_off = 0.0
+        for i in 1..seg_count {
+            if i < n {
+                let qx = joints[i].x.to_f64() - rx
+                let qy = joints[i].y.to_f64() - ry
+                let qz = joints[i].z.to_f64() - rz
+                let proj = qx * dir_x + qy * dir_y + qz * dir_z
+                let ox = qx - dir_x * proj
+                let oy = qy - dir_y * proj
+                let oz = qz - dir_z * proj
+                let off = std.f64.sqrt(ox * ox + oy * oy + oz * oz)
+                if off > max_off { max_off = off }
+            }
+        }
+        if max_off < total_len * 1e-3 {
+            let nudge = std.f64.max(total_len * 0.15, (total_len - root_dist) * 0.5)
+            for i in 1..seg_count {
+                if i < n {
+                    let frac = i.to_f64() / seg_count.to_f64()
+                    let arch = 4.0 * frac * (1.0 - frac) * nudge
+                    let jp = joints[i]
+                    if try_vec3_f32(jp.x.to_f64() + bx * arch, jp.y.to_f64() + by * arch, jp.z.to_f64() + bz * arch) is .Some(np) {
+                        joints[i] = np
+                    }
+                }
+            }
+        }
+    }
+
+    let it = 0u32
+    let last_res = root_dist
+    let reached = false
+    while it < iters_cap {
+        it = it + 1u32
+        if seg_count < n {
+            joints[seg_count] = target
+        }
+        let step = 0u64
+        while step < seg_count {
+            let idx = seg_count - 1u64 - step
+            let next_idx = idx + 1u64
+            if idx < n && next_idx < n && idx < l_len {
+                let len = lengths[idx].to_f64()
+                let p_cur = joints[idx]
+                let p_nxt = joints[next_idx]
+                let (ok, ndx, ndy, ndz, _) = norm3_f64(
+                    p_cur.x.to_f64() - p_nxt.x.to_f64(),
+                    p_cur.y.to_f64() - p_nxt.y.to_f64(),
+                    p_cur.z.to_f64() - p_nxt.z.to_f64(),
+                )
+                let u_x = if ok { ndx } else { -dir_x }
+                let u_y = if ok { ndy } else { -dir_y }
+                let u_z = if ok { ndz } else { -dir_z }
+                if try_vec3_f32(
+                    p_nxt.x.to_f64() + u_x * len,
+                    p_nxt.y.to_f64() + u_y * len,
+                    p_nxt.z.to_f64() + u_z * len,
+                ) is .Some(pv) {
+                    joints[idx] = pv
+                }
+            }
+            step = step + 1u64
+        }
+
+        joints[0u64] = root
+        for i in 0..seg_count {
+            if i < l_len && i + 1u64 < n {
+                let len = lengths[i].to_f64()
+                let p_a = joints[i]
+                let p_b = joints[i + 1u64]
+                let (ok, ndx, ndy, ndz, _) = norm3_f64(
+                    p_b.x.to_f64() - p_a.x.to_f64(),
+                    p_b.y.to_f64() - p_a.y.to_f64(),
+                    p_b.z.to_f64() - p_a.z.to_f64(),
+                )
+                let u_x = if ok { ndx } else { dir_x }
+                let u_y = if ok { ndy } else { dir_y }
+                let u_z = if ok { ndz } else { dir_z }
+                if try_vec3_f32(
+                    p_a.x.to_f64() + u_x * len,
+                    p_a.y.to_f64() + u_y * len,
+                    p_a.z.to_f64() + u_z * len,
+                ) is .Some(pv) {
+                    joints[i + 1u64] = pv
+                }
+            }
+        }
+
+        if seg_count < n {
+            let ex = joints[seg_count].x.to_f64() - tx
+            let ey = joints[seg_count].y.to_f64() - ty
+            let ez = joints[seg_count].z.to_f64() - tz
+            last_res = std.f64.sqrt(ex * ex + ey * ey + ez * ez)
+            if last_res <= tol {
+                reached = true
+                break
+            }
+        }
+    }
+    FabrikResult { iterations: it, residual: clamp_res_f32(last_res), reached }
+}
+
+/// Projects `up_hint` orthogonal to unit vector `(fx, fy, fz)` for stable antiparallel rotation.
+priv fn antiparallel_axis_f64(fx: f64, fy: f64, fz: f64, up_hint: math.Vec3) -> math.Vec3 {
+    if up_hint.is_finite() {
+        let (uok, ux, uy, uz, _) = norm3_f64(up_hint.x.to_f64(), up_hint.y.to_f64(), up_hint.z.to_f64())
+        if uok {
+            let dot = ux * fx + uy * fy + uz * fz
+            let (pok, px, py, pz, _) = norm3_f64(ux - fx * dot, uy - fy * dot, uz - fz * dot)
+            if pok {
+                return math.Vec3.new(px.to_f32(), py.to_f32(), pz.to_f32())
+            }
+        }
+    }
+    let (ax, ay, az) = fallback_perp_f64(fx, fy, fz)
+    math.Vec3.new(ax.to_f32(), ay.to_f32(), az.to_f32())
+}
+
+priv fn safe_arc_quat(from_v: math.Vec3, to_v: math.Vec3, up_hint: math.Vec3) -> math.Quat {
+    if !from_v.is_finite() || !to_v.is_finite() {
+        return math.Quat.IDENTITY
+    }
+    let (fok, fx, fy, fz, _) = norm3_f64(from_v.x.to_f64(), from_v.y.to_f64(), from_v.z.to_f64())
+    let (tok, tx, ty, tz, _) = norm3_f64(to_v.x.to_f64(), to_v.y.to_f64(), to_v.z.to_f64())
+    if !fok || !tok {
+        return math.Quat.IDENTITY
+    }
+    let d = std.f64.clamp(fx * tx + fy * ty + fz * tz, -1.0, 1.0)
+    if d < -0.999999 {
+        let axis = antiparallel_axis_f64(fx, fy, fz, up_hint)
+        return math.Quat.from_axis_angle(axis, std.f32.PI).normalize_or_identity()
+    }
+    let fv = math.Vec3.new(fx.to_f32(), fy.to_f32(), fz.to_f32())
+    let tv = math.Vec3.new(tx.to_f32(), ty.to_f32(), tz.to_f32())
+    math.Quat.from_rotation_arc(fv, tv).normalize_or_identity()
+}
+
+/// Computes an aim quaternion rotating `current_forward` toward `target - origin`, clamped to `max_angle_rad`.
+/// Returns `Quat.IDENTITY` for `NaN` or `<= 0` `max_angle_rad`.
+pub fn solve_aim_ik_3d(
+    origin: math.Vec3,
+    current_forward: math.Vec3,
+    target: math.Vec3,
+    up_hint: math.Vec3,
+    max_angle_rad: f32,
+) -> math.Quat {
+    if !origin.is_finite() || !current_forward.is_finite() || !target.is_finite() {
+        return math.Quat.IDENTITY
+    }
+    if std.f32.is_nan(max_angle_rad) || max_angle_rad <= 0.0f32 {
+        return math.Quat.IDENTITY
+    }
+    let (fok, fx, fy, fz, _) = norm3_f64(current_forward.x.to_f64(), current_forward.y.to_f64(), current_forward.z.to_f64())
+    let (tok, tx, ty, tz, _) = norm3_f64(
+        target.x.to_f64() - origin.x.to_f64(),
+        target.y.to_f64() - origin.y.to_f64(),
+        target.z.to_f64() - origin.z.to_f64(),
+    )
+    if !fok || !tok {
+        return math.Quat.IDENTITY
+    }
+    let max_a = if max_angle_rad >= std.f32.PI { std.f64.PI } else { max_angle_rad.to_f64() }
+    let d = std.f64.clamp(fx * tx + fy * ty + fz * tz, -1.0, 1.0)
+    let angle = std.f64.acos(d)
+    if angle <= 1e-7 {
+        return math.Quat.IDENTITY
+    }
+    let rot_angle = if angle < max_a { angle } else { max_a }
+    if d < -0.999999 {
+        let axis = antiparallel_axis_f64(fx, fy, fz, up_hint)
+        return math.Quat.from_axis_angle(axis, rot_angle.to_f32()).normalize_or_identity()
+    }
+    let cx = fy * tz - fz * ty
+    let cy = fz * tx - fx * tz
+    let cz = fx * ty - fy * tx
+    let (aok, ax, ay, az, _) = norm3_f64(cx, cy, cz)
+    if !aok {
+        return math.Quat.IDENTITY
+    }
+    math.Quat.from_axis_angle(math.Vec3.new(ax.to_f32(), ay.to_f32(), az.to_f32()), rot_angle.to_f32()).normalize_or_identity()
+}
+
+/// Converts a solved `TwoBoneIk3D` pose into world-space `(upper, lower)` bone rotations.
+pub fn solve_two_bone_rotations(
+    rest_upper_dir: math.Vec3,
+    rest_lower_dir: math.Vec3,
+    solved: TwoBoneIk3D,
+) -> (math.Quat, math.Quat) {
+    let (uok, ux, uy, uz, _) = norm3_f64(
+        solved.mid.x.to_f64() - solved.root.x.to_f64(),
+        solved.mid.y.to_f64() - solved.root.y.to_f64(),
+        solved.mid.z.to_f64() - solved.root.z.to_f64(),
+    )
+    let (lok, lx, ly, lz, _) = norm3_f64(
+        solved.tip.x.to_f64() - solved.mid.x.to_f64(),
+        solved.tip.y.to_f64() - solved.mid.y.to_f64(),
+        solved.tip.z.to_f64() - solved.mid.z.to_f64(),
+    )
+    let u_dir = if uok { math.Vec3.new(ux.to_f32(), uy.to_f32(), uz.to_f32()) } else { math.Vec3.ZERO }
+    let l_dir = if lok { math.Vec3.new(lx.to_f32(), ly.to_f32(), lz.to_f32()) } else { math.Vec3.ZERO }
+    let q_upper = safe_arc_quat(rest_upper_dir, u_dir, solved.bend_normal)
+    let q_lower = safe_arc_quat(rest_lower_dir, l_dir, solved.bend_normal)
+    (q_upper, q_lower)
+}
+
+/// Builds a TRS transform placing a unit `+Y` bone mesh (`length = 1`) from `a` to `b`.
+pub fn ik_segment_transform(a: math.Vec3, b: math.Vec3, up_hint: math.Vec3, thickness: f32) -> math.Mat4 {
+    if !a.is_finite() || !b.is_finite() || !std.f32.is_finite(thickness) || thickness <= 1e-5f32 {
+        return math.Mat4.IDENTITY
+    }
+    let dx = b.x.to_f64() - a.x.to_f64()
+    let dy = b.y.to_f64() - a.y.to_f64()
+    let dz = b.z.to_f64() - a.z.to_f64()
+    let (ok, nx, ny, nz, len64) = norm3_f64(dx, dy, dz)
+    if !ok || len64 <= 1e-5 {
+        return math.Mat4.from_scale_rotation_translation(
+            math.Vec3.new(thickness, 1e-5f32, thickness),
+            math.Quat.IDENTITY,
+            a,
+        )
+    }
+    let len_f32 = len64.to_f32()
+    let .Some(mid) = try_vec3_f32(
+        a.x.to_f64() + dx * 0.5,
+        a.y.to_f64() + dy * 0.5,
+        a.z.to_f64() + dz * 0.5,
+    ) else {
+        return math.Mat4.IDENTITY
+    }
+    if !std.f32.is_finite(len_f32) {
+        return math.Mat4.IDENTITY
+    }
+    let rot = safe_arc_quat(math.Vec3.Y, math.Vec3.new(nx.to_f32(), ny.to_f32(), nz.to_f32()), up_hint)
+    math.Mat4.from_scale_rotation_translation(
+        math.Vec3.new(thickness, len_f32, thickness),
+        rot,
+        mid,
+    )
+}

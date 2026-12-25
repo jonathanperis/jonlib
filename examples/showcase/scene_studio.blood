@@ -30,9 +30,9 @@ priv fn pad4_space(mut out: Vec<u8>) {
 
 /// Builds a valid binary glTF 2.0 (`.glb`) textured cube with an embedded PNG texture.
 pub fn build_studio_cube_glb() -> Vec<u8> {
-    let png_img = jonlib.gen_image_checked(16u32, 16u32, 4u32, 4u32, jonlib.RAYWHITE, jonlib.SKYBLUE)
+    let png_img = fletch.gen_image_checked(16u32, 16u32, 4u32, 4u32, fletch.RAYWHITE, fletch.SKYBLUE)
     let png_bytes: Vec<u8> = try {
-        jonlib.image_encode_png(png_img)?
+        fletch.image_encode_png(png_img)?
     } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
     }
@@ -125,86 +125,86 @@ priv fn make_studio_qoa_bytes() -> Vec<u8> {
         pcm.push(v)
         pcm.push(v * 0.9f32)
     }
-    jonlib.qoa_encode_stereo_f32(sr, pcm)
+    fletch.qoa_encode_stereo_f32(sr, pcm)
 }
 
 pub struct StudioState {
-    pub glb_model: Option<jonlib.Model3D>
-    pub obj_model: Option<jonlib.Model3D>
-    pub torus: jonlib.Mesh3D
-    pub brass_mat: jonlib.Material3D
-    pub noise_tex: jonlib.TextureId
-    pub rt: jonlib.RenderTextureId
-    pub shader_id: jonlib.ShaderId
-    pub music_id: jonlib.MusicId
-    pub cam: jonlib.Camera3D
+    pub glb_model: Option<fletch.Model3D>
+    pub obj_model: Option<fletch.Model3D>
+    pub torus: fletch.Mesh3D
+    pub brass_mat: fletch.Material3D
+    pub noise_tex: fletch.TextureId
+    pub rt: fletch.RenderTextureId
+    pub shader_id: fletch.ShaderId
+    pub music_id: fletch.MusicId
+    pub cam: fletch.Camera3D
     pub dsp_mode: u32
 }
 
-pub fn StudioState.new() -> StudioState needs { jonlib.Draw, jonlib.Audio } {
+pub fn StudioState.new() -> StudioState needs { fletch.Draw, fletch.Audio } {
     let glb_bytes = build_studio_cube_glb()
-    let glb_opt: Option<jonlib.Model3D> = try {
-        .Some(jonlib.load_glb_bytes(glb_bytes)?)
+    let glb_opt: Option<fletch.Model3D> = try {
+        .Some(fletch.load_glb_bytes(glb_bytes)?)
     } catch {
-        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => .None,
+        fletch.ModelError.InvalidObj | fletch.ModelError.InvalidGlb | fletch.ModelError.InvalidJson | fletch.ModelError.UnsupportedFormat | fletch.ModelError.OutOfBounds | fletch.ModelError.ImageDecodeFailed => .None,
     }
     let obj_bytes: Vec<u8> = []
     for i in 0..STUDIO_OBJ_SRC.len() { obj_bytes.push(STUDIO_OBJ_SRC.byte(i)) }
-    let obj_opt: Option<jonlib.Model3D> = try {
-        let om = jonlib.load_obj_bytes(obj_bytes)?
+    let obj_opt: Option<fletch.Model3D> = try {
+        let om = fletch.load_obj_bytes(obj_bytes)?
         if om.parts.len() > 0u64 {
-            om.parts[0u64].material = jonlib.Material3D {
-                albedo: jonlib.ORANGE,
+            om.parts[0u64].material = fletch.Material3D {
+                albedo: fletch.ORANGE,
                 metallic: 0.25f32,
                 roughness: 0.32f32,
                 specular: 0.65f32,
-                emissive: jonlib.BLACK,
+                emissive: fletch.BLACK,
                 emissive_strength: 0.0f32,
             }
         }
         .Some(move om)
     } catch {
-        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => .None,
+        fletch.ModelError.InvalidObj | fletch.ModelError.InvalidGlb | fletch.ModelError.InvalidJson | fletch.ModelError.UnsupportedFormat | fletch.ModelError.OutOfBounds | fletch.ModelError.ImageDecodeFailed => .None,
     }
     let brass_mat = match materials.find("brass_brushed") {
-        .Some(spec) => jonlib.Material3D.from_blood_material(spec),
-        .None => jonlib.Material3D {
-            albedo: jonlib.GOLD,
+        .Some(spec) => fletch.Material3D.from_blood_material(spec),
+        .None => fletch.Material3D {
+            albedo: fletch.GOLD,
             metallic: 0.85f32,
             roughness: 0.28f32,
             specular: 0.8f32,
-            emissive: jonlib.BLACK,
+            emissive: fletch.BLACK,
             emissive_strength: 0.0f32,
         },
     }
-    let noise_img = jonlib.gen_image_simplex_noise(32u32, 32u32, 0.14f32, 0.0f32, 0.0f32, 7u32)
-    let noise_tex = jonlib.load_texture_from_image(noise_img)
-    let rt = jonlib.load_render_texture(128u32, 96u32)
+    let noise_img = fletch.gen_image_simplex_noise(32u32, 32u32, 0.14f32, 0.0f32, 0.0f32, 7u32)
+    let noise_tex = fletch.load_texture_from_image(noise_img)
+    let rt = fletch.load_render_texture(128u32, 96u32)
     let sh_id = try {
-        jonlib.load_shader_wgsl("studio_plasma", STUDIO_WGSL)?
+        fletch.load_shader_wgsl("studio_plasma", STUDIO_WGSL)?
     } catch {
-        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        fletch.ShaderError.CompileFailed { .. } | fletch.ShaderError.InvalidShader | fletch.ShaderError.RenderFailed { .. } => fletch.ShaderId.NONE,
     }
     let qoa = make_studio_qoa_bytes()
     let mid = try {
-        jonlib.load_music_qoa(qoa)?
+        fletch.load_music_qoa(qoa)?
     } catch {
-        jonlib.AudioError.InvalidWav | jonlib.AudioError.InvalidQoa | jonlib.AudioError.InvalidFlac | jonlib.AudioError.InvalidOgg | jonlib.AudioError.InvalidMp3 | jonlib.AudioError.InvalidMusic | jonlib.AudioError.UnsupportedFormat | jonlib.AudioError.InvalidSound => jonlib.MusicId.NONE,
+        fletch.AudioError.InvalidWav | fletch.AudioError.InvalidQoa | fletch.AudioError.InvalidFlac | fletch.AudioError.InvalidOgg | fletch.AudioError.InvalidMp3 | fletch.AudioError.InvalidMusic | fletch.AudioError.UnsupportedFormat | fletch.AudioError.InvalidSound => fletch.MusicId.NONE,
     }
     if !mid.is_none() {
-        jonlib.set_music_looping(mid, true)
-        jonlib.set_music_volume(mid, 0.25f32)
+        fletch.set_music_looping(mid, true)
+        fletch.set_music_volume(mid, 0.25f32)
     }
     StudioState {
         glb_model: glb_opt,
         obj_model: obj_opt,
-        torus: jonlib.gen_mesh_torus(0.75f32, 0.24f32, 20u32, 14u32, jonlib.WHITE),
+        torus: fletch.gen_mesh_torus(0.75f32, 0.24f32, 20u32, 14u32, fletch.WHITE),
         brass_mat,
         noise_tex,
         rt,
         shader_id: sh_id,
         music_id: mid,
-        cam: jonlib.Camera3D {
+        cam: fletch.Camera3D {
             position: math.Vec3.new(0.0f32, 2.2f32, 6.2f32),
             target: math.Vec3.new(0.0f32, 0.3f32, 0.0f32),
             up: math.Vec3.Y,
@@ -217,107 +217,107 @@ pub fn StudioState.new() -> StudioState needs { jonlib.Draw, jonlib.Audio } {
     }
 }
 
-pub fn StudioState.cleanup(mut s: StudioState) needs { jonlib.Draw, jonlib.Audio } {
-    if s.glb_model is .Some(m) { jonlib.unload_model(m) }
+pub fn StudioState.cleanup(mut s: StudioState) needs { fletch.Draw, fletch.Audio } {
+    if s.glb_model is .Some(m) { fletch.unload_model(m) }
     s.glb_model = .None
-    if s.obj_model is .Some(m) { jonlib.unload_model(m) }
+    if s.obj_model is .Some(m) { fletch.unload_model(m) }
     s.obj_model = .None
     if !s.noise_tex.is_none() {
-        let _ = jonlib.unload_texture(s.noise_tex)
-        s.noise_tex = jonlib.TextureId.NONE
+        let _ = fletch.unload_texture(s.noise_tex)
+        s.noise_tex = fletch.TextureId.NONE
     }
     if !s.rt.is_none() {
-        let _ = jonlib.unload_render_texture(s.rt)
-        s.rt = jonlib.RenderTextureId.NONE
+        let _ = fletch.unload_render_texture(s.rt)
+        s.rt = fletch.RenderTextureId.NONE
     }
     if !s.shader_id.is_none() {
-        let _ = jonlib.unload_shader(s.shader_id)
-        s.shader_id = jonlib.ShaderId.NONE
+        let _ = fletch.unload_shader(s.shader_id)
+        s.shader_id = fletch.ShaderId.NONE
     }
     if !s.music_id.is_none() {
-        let _ = jonlib.unload_music(s.music_id)
-        s.music_id = jonlib.MusicId.NONE
+        let _ = fletch.unload_music(s.music_id)
+        s.music_id = fletch.MusicId.NONE
     }
 }
 
-pub fn StudioState.step(mut s: StudioState, dt: f32, time: f32, interactive: bool) needs { jonlib.Input, jonlib.Audio } {
+pub fn StudioState.step(mut s: StudioState, dt: f32, time: f32, interactive: bool) needs { fletch.Input, fletch.Audio } {
     if !s.music_id.is_none() {
-        if !jonlib.is_music_playing(s.music_id) {
-            jonlib.play_music(s.music_id)
+        if !fletch.is_music_playing(s.music_id) {
+            fletch.play_music(s.music_id)
         }
-        jonlib.update_music_stream(s.music_id)
+        fletch.update_music_stream(s.music_id)
     }
     if interactive {
-        if jonlib.is_key_pressed(.Key0) || jonlib.is_gamepad_button_pressed(0u32, .FaceUp) {
+        if fletch.is_key_pressed(.Key0) || fletch.is_gamepad_button_pressed(0u32, .FaceUp) {
             s.dsp_mode = 0u32
-            jonlib.clear_master_effects()
-        } else if jonlib.is_key_pressed(.Key1) || jonlib.is_gamepad_button_pressed(0u32, .FaceDown) {
+            fletch.clear_master_effects()
+        } else if fletch.is_key_pressed(.Key1) || fletch.is_gamepad_button_pressed(0u32, .FaceDown) {
             s.dsp_mode = 1u32
-            jonlib.set_master_effect(0u32, .LowPass { cutoff_hz: 620.0f32 })
-        } else if jonlib.is_key_pressed(.Key2) || jonlib.is_gamepad_button_pressed(0u32, .FaceRight) {
+            fletch.set_master_effect(0u32, .LowPass { cutoff_hz: 620.0f32 })
+        } else if fletch.is_key_pressed(.Key2) || fletch.is_gamepad_button_pressed(0u32, .FaceRight) {
             s.dsp_mode = 2u32
-            jonlib.set_master_effect(0u32, .Delay { delay_ms: 180.0f32, feedback: 0.45f32, mix: 0.45f32 })
+            fletch.set_master_effect(0u32, .Delay { delay_ms: 180.0f32, feedback: 0.45f32, mix: 0.45f32 })
         }
-        let gx = jonlib.get_gamepad_axis_movement(0u32, .LeftX)
-        let gy = jonlib.get_gamepad_axis_movement(0u32, .LeftY)
+        let gx = fletch.get_gamepad_axis_movement(0u32, .LeftX)
+        let gy = fletch.get_gamepad_axis_movement(0u32, .LeftY)
         if std.f32.abs(gx) > 0.01f32 || std.f32.abs(gy) > 0.01f32 {
-            jonlib.update_camera_pro(mut s.cam, math.Vec3.new(-gy * dt * 3.0f32, gx * dt * 3.0f32, 0.0f32), math.Vec3.ZERO, 0.0f32)
+            fletch.update_camera_pro(mut s.cam, math.Vec3.new(-gy * dt * 3.0f32, gx * dt * 3.0f32, 0.0f32), math.Vec3.ZERO, 0.0f32)
         }
     }
     let sc = std.f32.sin_cos(time * 0.45f32)
     s.cam.position = math.Vec3.new(sc.0 * 6.0f32, 2.15f32, sc.1 * 6.0f32)
 }
 
-pub fn StudioState.render(s: view StudioState, width: u32, height: u32, time: f32) needs { jonlib.Draw, jonlib.Draw3D } {
-    jonlib.clear_background(jonlib.Rgba.rgb(14u8, 18u8, 28u8))
+pub fn StudioState.render(s: view StudioState, width: u32, height: u32, time: f32) needs { fletch.Draw, fletch.Draw3D } {
+    fletch.clear_background(fletch.Rgba.rgb(14u8, 18u8, 28u8))
 
-    let rig = jonlib.LightRig {
+    let rig = fletch.LightRig {
         lights: [
-            jonlib.Light3D.directional(math.Vec3.new(0.45f32, 0.85f32, 0.5f32), jonlib.Rgba.rgb(255u8, 248u8, 232u8), 0.72f32),
-            jonlib.Light3D.point(math.Vec3.new(-2.8f32, 1.8f32, 2.4f32), jonlib.Rgba.rgb(255u8, 150u8, 80u8), 1.35f32, 12.0f32),
-            jonlib.Light3D.spot(math.Vec3.new(3.0f32, 3.6f32, 2.2f32), math.Vec3.new(-0.6f32, -0.8f32, -0.4f32), jonlib.SKYBLUE, 1.5f32, 14.0f32, 18.0f32, 38.0f32),
-            jonlib.Light3D.off(),
+            fletch.Light3D.directional(math.Vec3.new(0.45f32, 0.85f32, 0.5f32), fletch.Rgba.rgb(255u8, 248u8, 232u8), 0.72f32),
+            fletch.Light3D.point(math.Vec3.new(-2.8f32, 1.8f32, 2.4f32), fletch.Rgba.rgb(255u8, 150u8, 80u8), 1.35f32, 12.0f32),
+            fletch.Light3D.spot(math.Vec3.new(3.0f32, 3.6f32, 2.2f32), math.Vec3.new(-0.6f32, -0.8f32, -0.4f32), fletch.SKYBLUE, 1.5f32, 14.0f32, 18.0f32, 38.0f32),
+            fletch.Light3D.off(),
         ],
-        ambient_color: jonlib.Rgba.rgb(150u8, 175u8, 220u8),
+        ambient_color: fletch.Rgba.rgb(150u8, 175u8, 220u8),
         ambient_strength: 0.24f32,
     }
 
     // Mini RenderTexture2D pass showing a shader backdrop.
     if !s.rt.is_none() {
-        jonlib.begin_texture_mode(s.rt)
-        jonlib.clear_background(jonlib.DARKBLUE)
+        fletch.begin_texture_mode(s.rt)
+        fletch.clear_background(fletch.DARKBLUE)
         if !s.shader_id.is_none() {
-            jonlib.draw_shader(s.shader_id, time, 0.0f32)
+            fletch.draw_shader(s.shader_id, time, 0.0f32)
         }
-        jonlib.draw_rectangle_lines(0, 0, s.rt.width.to_i32(), s.rt.height.to_i32(), jonlib.RAYWHITE)
-        jonlib.end_texture_mode()
+        fletch.draw_rectangle_lines(0, 0, s.rt.width.to_i32(), s.rt.height.to_i32(), fletch.RAYWHITE)
+        fletch.end_texture_mode()
     }
 
-    jonlib.begin_mode_3d(s.cam)
-    jonlib.set_light_rig_3d(rig)
-    jonlib.set_material_3d(jonlib.Material3D.default())
-    jonlib.draw_grid(12u32, 1.0f32, jonlib.Rgba.rgb(52u8, 62u8, 86u8))
+    fletch.begin_mode_3d(s.cam)
+    fletch.set_light_rig_3d(rig)
+    fletch.set_material_3d(fletch.Material3D.default())
+    fletch.draw_grid(12u32, 1.0f32, fletch.Rgba.rgb(52u8, 62u8, 86u8))
 
     // Left: procedural glTF 2.0 (.glb) textured cube.
     if s.glb_model is .Some(m) {
-        jonlib.draw_model_ex(m, math.Vec3.new(-1.85f32, 0.7f32, 0.0f32), math.Vec3.Y, time * 35.0f32, math.Vec3.ONE, jonlib.WHITE)
+        fletch.draw_model_ex(m, math.Vec3.new(-1.85f32, 0.7f32, 0.0f32), math.Vec3.Y, time * 35.0f32, math.Vec3.ONE, fletch.WHITE)
     }
 
     // Center: torus shaded with calibrated OpenPBR `pkg/materials` brass spec.
-    jonlib.set_material_3d(s.brass_mat)
+    fletch.set_material_3d(s.brass_mat)
     let torus_xf = math.Mat4.from_scale_rotation_translation(
         math.Vec3.ONE,
         math.Quat.from_euler(.Yxz, 0.55f32 + time * 0.6f32, time * 0.9f32, 0.0f32),
         math.Vec3.new(0.0f32, 0.95f32, 0.0f32),
     )
-    jonlib.draw_mesh_3d(s.torus, torus_xf, jonlib.TextureId.NONE, jonlib.WHITE)
+    fletch.draw_mesh_3d(s.torus, torus_xf, fletch.TextureId.NONE, fletch.WHITE)
 
     // Right: procedural Wavefront (.obj) pyramid (colored via part.material on load).
     if s.obj_model is .Some(m) {
-        jonlib.draw_model_ex(m, math.Vec3.new(1.9f32, 0.0f32, 0.0f32), math.Vec3.Y, -time * 28.0f32, math.Vec3.ONE, jonlib.WHITE)
+        fletch.draw_model_ex(m, math.Vec3.new(1.9f32, 0.0f32, 0.0f32), math.Vec3.Y, -time * 28.0f32, math.Vec3.ONE, fletch.WHITE)
     }
-    jonlib.set_material_3d(jonlib.Material3D.default())
-    jonlib.end_mode_3d()
+    fletch.set_material_3d(fletch.Material3D.default())
+    fletch.end_mode_3d()
 
     // Corner panels (when rendering at full desktop/snapshot resolution).
     let w = width.to_f32()
@@ -326,31 +326,31 @@ pub fn StudioState.render(s: view StudioState, width: u32, height: u32, time: f3
         let pw = std.f32.min(128.0f32, w * 0.2f32)
         let ph = pw * 0.75f32
         if !s.rt.is_none() {
-            jonlib.draw_texture_pro(
-                jonlib.render_texture_color(s.rt),
-                jonlib.RectF.new(0.0f32, 0.0f32, s.rt.width.to_f32(), s.rt.height.to_f32()),
-                jonlib.RectF.new(14.0f32, h - ph - 14.0f32, pw, ph),
+            fletch.draw_texture_pro(
+                fletch.render_texture_color(s.rt),
+                fletch.RectF.new(0.0f32, 0.0f32, s.rt.width.to_f32(), s.rt.height.to_f32()),
+                fletch.RectF.new(14.0f32, h - ph - 14.0f32, pw, ph),
                 math.Vec2.ZERO,
                 0.0f32,
-                jonlib.WHITE,
+                fletch.WHITE,
             )
         }
         if !s.noise_tex.is_none() {
             let nw = std.f32.min(80.0f32, w * 0.14f32)
-            jonlib.draw_texture_pro(
+            fletch.draw_texture_pro(
                 s.noise_tex,
-                jonlib.RectF.new(0.0f32, 0.0f32, s.noise_tex.width.to_f32(), s.noise_tex.height.to_f32()),
-                jonlib.RectF.new(w - nw - 14.0f32, h - nw - 14.0f32, nw, nw),
+                fletch.RectF.new(0.0f32, 0.0f32, s.noise_tex.width.to_f32(), s.noise_tex.height.to_f32()),
+                fletch.RectF.new(w - nw - 14.0f32, h - nw - 14.0f32, nw, nw),
                 math.Vec2.ZERO,
                 0.0f32,
-                jonlib.WHITE,
+                fletch.WHITE,
             )
-            jonlib.draw_rectangle_lines(
+            fletch.draw_rectangle_lines(
                 (w - nw - 14.0f32).to_i32(),
                 (h - nw - 14.0f32).to_i32(),
                 nw.to_i32(),
                 nw.to_i32(),
-                jonlib.SKYBLUE,
+                fletch.SKYBLUE,
             )
         }
         if width >= 400u32 {
@@ -359,7 +359,7 @@ pub fn StudioState.render(s: view StudioState, width: u32, height: u32, time: f3
                 2u32 => "DSP: DELAY [0=DRY 1=LP 2=DELAY]",
                 _ => "DSP: DRY [0=DRY 1=LP 2=DELAY]",
             }
-            jonlib.draw_text("GLB + OBJ + OPENPBR + WGSL + QOA | ${dsp_label}", 14, 44, 14, jonlib.RAYWHITE)
+            fletch.draw_text("GLB + OBJ + OPENPBR + WGSL + QOA | ${dsp_label}", 14, 44, 14, fletch.RAYWHITE)
         }
     }
 }

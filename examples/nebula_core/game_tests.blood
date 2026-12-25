@@ -27,21 +27,21 @@ test "Nebula Drift deterministic simulation, QOA music, DSP toggle, and zero-all
     assert step_hot_bench() > 0u64
 
     let qoa = build_nebula_qoa_loop()
-    provide { jonlib.Headless.Audio(48000u32) } {
-        let mid = jonlib.load_music_qoa(qoa)?
-        jonlib.set_music_looping(mid, true)
-        jonlib.play_music(mid)
-        assert jonlib.is_music_playing(mid)
+    provide { fletch.Headless.Audio(48000u32) } {
+        let mid = fletch.load_music_qoa(qoa)?
+        fletch.set_music_looping(mid, true)
+        fletch.play_music(mid)
+        assert fletch.is_music_playing(mid)
         g.cycle_dsp()
         apply_dsp_preset(g.dsp_preset)
-        jonlib.update_music_stream(mid)
+        fletch.update_music_stream(mid)
         let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
-        assert jonlib.Headless.audio_render_frames(mut pcm) == 256u64
+        assert fletch.Headless.audio_render_frames(mut pcm) == 256u64
         g.cycle_dsp()
         apply_dsp_preset(g.dsp_preset)
         let pcm2: Vec<f32> = Vec.filled(512u64, 0.0f32)
-        assert jonlib.Headless.audio_render_frames(mut pcm2) == 256u64
-        assert jonlib.unload_music(mid)
+        assert fletch.Headless.audio_render_frames(mut pcm2) == 256u64
+        assert fletch.unload_music(mid)
     }
 }
 
@@ -60,49 +60,49 @@ test "property: Nebula Drift step_pure never produces NaN or escapes corridor" (
     }
 }
 
-priv fn step_nebula_from_input(mut g: NebulaState) needs { jonlib.Input, jonlib.Time } {
+priv fn step_nebula_from_input(mut g: NebulaState) needs { fletch.Input, fletch.Time } {
     let sx: f32 = 0.0f32
     let sy: f32 = 0.0f32
-    if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { sx = sx - 1.0f32 }
-    if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { sx = sx + 1.0f32 }
-    if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { sy = sy + 1.0f32 }
-    if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { sy = sy - 1.0f32 }
-    let boost = jonlib.is_key_down(.Space)
-    if jonlib.is_key_pressed(.C) { g.cycle_camera() }
-    let _ = g.step_pure(sx, sy, boost, jonlib.get_frame_time())
+    if fletch.is_key_down(.A) || fletch.is_key_down(.Left) { sx = sx - 1.0f32 }
+    if fletch.is_key_down(.D) || fletch.is_key_down(.Right) { sx = sx + 1.0f32 }
+    if fletch.is_key_down(.W) || fletch.is_key_down(.Up) { sy = sy + 1.0f32 }
+    if fletch.is_key_down(.S) || fletch.is_key_down(.Down) { sy = sy - 1.0f32 }
+    let boost = fletch.is_key_down(.Space)
+    if fletch.is_key_pressed(.C) { g.cycle_camera() }
+    let _ = g.step_pure(sx, sy, boost, fletch.get_frame_time())
 }
 
 test "M17B Nebula Drift live Input matches binary InputReplay via Headless.Replay" {
-    let rec = jonlib.InputRecorder.new(42u64)
-    let live_res = provide { jonlib.Input.Test, jonlib.Time.Test(60u32), jonlib.Headless.Software(96u32, 72u32) } {
+    let rec = fletch.InputRecorder.new(42u64)
+    let live_res = provide { fletch.Input.Test, fletch.Time.Test(60u32), fletch.Headless.Software(96u32, 72u32) } {
         let g = NebulaState.new(42u64)
         for i in 0..20u64 {
-            jonlib.Input.Test.begin_frame()
-            jonlib.Input.Test.set_key(.D, i < 10u64)
-            jonlib.Input.Test.set_key(.A, i >= 10u64 && i < 16u64)
-            jonlib.Input.Test.set_key(.W, (i % 4u64) < 2u64)
-            jonlib.Input.Test.set_key(.Space, i >= 5u64 && i < 12u64)
-            jonlib.Input.Test.set_key(.C, i == 8u64)
-            jonlib.Time.Test.step(0.016f32)
-            rec.record_current(jonlib.get_frame_time())
+            fletch.Input.Test.begin_frame()
+            fletch.Input.Test.set_key(.D, i < 10u64)
+            fletch.Input.Test.set_key(.A, i >= 10u64 && i < 16u64)
+            fletch.Input.Test.set_key(.W, (i % 4u64) < 2u64)
+            fletch.Input.Test.set_key(.Space, i >= 5u64 && i < 12u64)
+            fletch.Input.Test.set_key(.C, i == 8u64)
+            fletch.Time.Test.step(0.016f32)
+            rec.record_current(fletch.get_frame_time())
             step_nebula_from_input(mut g)
         }
         let assets = NebulaAssets.create()
         render_nebula_frame(g, assets, 96u32, 72u32)
         assets.destroy()
-        (g.score, g.ship_x, g.ship_y, g.shield, g.time, jonlib.Headless.checksum())
+        (g.score, g.ship_x, g.ship_y, g.shield, g.time, fletch.Headless.checksum())
     }
     let raw = rec.finish().to_bytes()
-    let parsed = jonlib.InputReplay.from_bytes(raw)?
-    let rep_res = provide { jonlib.Headless.Replay(parsed), jonlib.Headless.Software(96u32, 72u32) } {
+    let parsed = fletch.InputReplay.from_bytes(raw)?
+    let rep_res = provide { fletch.Headless.Replay(parsed), fletch.Headless.Software(96u32, 72u32) } {
         let g = NebulaState.new(42u64)
-        while jonlib.Headless.Replay.advance_frame() {
+        while fletch.Headless.Replay.advance_frame() {
             step_nebula_from_input(mut g)
         }
         let assets = NebulaAssets.create()
         render_nebula_frame(g, assets, 96u32, 72u32)
         assets.destroy()
-        (g.score, g.ship_x, g.ship_y, g.shield, g.time, jonlib.Headless.checksum())
+        (g.score, g.ship_x, g.ship_y, g.shield, g.time, fletch.Headless.checksum())
     }
     assert live_res.0 == rep_res.0
     assert live_res.1 == rep_res.1
@@ -120,24 +120,24 @@ test "M20A Nebula Drift game_over freezes motion and Cockpit renders cleanly" {
     let _ = g.step_pure(1.0f32, 1.0f32, true, 0.032f32)
     assert g.ship_x == sx0
     g.cam_mode = .Cockpit
-    let img = provide { jonlib.Headless.Software(64u32, 48u32) } {
+    let img = provide { fletch.Headless.Software(64u32, 48u32) } {
         let assets = NebulaAssets.create()
         render_nebula_frame(g, assets, 64u32, 48u32)
         assets.destroy()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
     assert img.w == 64u32 && img.h == 48u32
 }
 
 test "M21 procedural nebula backdrop matches NEBULA_BG_WGSL and renders without pkg/shader" {
-    let wgsl_img = provide { jonlib.Headless.Software(128u32, 96u32) } {
-        let s = jonlib.load_shader_wgsl("neb_par", NEBULA_BG_WGSL)?
-        assert jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
-        assert jonlib.set_shader_f32(s, "warp", 0.9f32)
-        jonlib.clear_background(jonlib.BLACK)
-        jonlib.draw_shader(s, 1.25f32, 1.0f32)
-        let _ = jonlib.unload_shader(s)
-        jonlib.Headless.snapshot_image()
+    let wgsl_img = provide { fletch.Headless.Software(128u32, 96u32) } {
+        let s = fletch.load_shader_wgsl("neb_par", NEBULA_BG_WGSL)?
+        assert fletch.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
+        assert fletch.set_shader_f32(s, "warp", 0.9f32)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_shader(s, 1.25f32, 1.0f32)
+        let _ = fletch.unload_shader(s)
+        fletch.Headless.snapshot_image()
     }
     let proc_img = render_nebula_backdrop_image(128u32, 96u32, 1.25f32)
     let rep = image.diff(wgsl_img, proc_img, image.DiffOptions.within(2u8))?
@@ -145,11 +145,11 @@ test "M21 procedural nebula backdrop matches NEBULA_BG_WGSL and renders without 
 
     let g = NebulaState.new(42u64)
     g.time = 1.25f32
-    let frame_img = provide { jonlib.Headless.Software(96u32, 72u32) } {
+    let frame_img = provide { fletch.Headless.Software(96u32, 72u32) } {
         let assets = NebulaAssets.create_procedural()
         render_nebula_frame_procedural(g, assets, 96u32, 72u32)
         assets.destroy_procedural()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
     assert frame_img.w == 96u32 && frame_img.h == 72u32
 }

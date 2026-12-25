@@ -12,40 +12,40 @@ priv fn parse_u64_ascii(s: str) -> u64 {
     acc
 }
 
-priv fn top_up_audio(target_q: u32) needs { jonlib_mac.AudioControl } {
-    let cur_q = jonlib_mac.queued_frames()
+priv fn top_up_audio(target_q: u32) needs { fletch_mac.AudioControl } {
+    let cur_q = fletch_mac.queued_frames()
     if cur_q < target_q {
-        let _ = jonlib_mac.pump_audio((target_q - cur_q).to_u64())
+        let _ = fletch_mac.pump_audio((target_q - cur_q).to_u64())
     }
 }
 
 priv fn write_png(path: str, img: image.Image) -> u64 needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
-    let png = jonlib.image_encode_png(img)?
+    let png = fletch.image_encode_png(img)?
     std.sys.Fs.write_atomic(path, png)?
     png.len()
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     if std.sys.Env.var_non_empty("NEBULA_HEADLESS_PNG") is .Some(mtl_path) {
-        let mtl_img = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(640u32, 480u32) } {
+        let mtl_img = provide { fletch_mac.MacSys, fletch_mac.Offscreen(640u32, 480u32) } {
             let g = nebula_core.NebulaState.new(42u64)
             let _ = g.step_pure(0.22f32, 0.08f32, true, 0.016f32)
             for _i in 0..18u64 { let _ = g.step_pure(0.15f32, 0.04f32, false, 0.016f32) }
             g.score = 300u32
             let assets = nebula_core.NebulaAssets.create()
             nebula_core.render_nebula_frame(g, assets, 640u32, 480u32)
-            let img = jonlib_mac.Offscreen.snapshot_image()
+            let img = fletch_mac.Offscreen.snapshot_image()
             assets.destroy()
             img
         }
-        let sw_img = provide { jonlib.Headless.Software(640u32, 480u32) } {
+        let sw_img = provide { fletch.Headless.Software(640u32, 480u32) } {
             let g = nebula_core.NebulaState.new(42u64)
             let _ = g.step_pure(0.22f32, 0.08f32, true, 0.016f32)
             for _i in 0..18u64 { let _ = g.step_pure(0.15f32, 0.04f32, false, 0.016f32) }
             g.score = 300u32
             let assets = nebula_core.NebulaAssets.create()
             nebula_core.render_nebula_frame(g, assets, 640u32, 480u32)
-            let img = jonlib.Headless.snapshot_image()
+            let img = fletch.Headless.snapshot_image()
             assets.destroy()
             img
         }
@@ -58,19 +58,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 "nebula_drift snapshots: metal=${mn}B (${mtl_path}) sw=${sn}B (${sw_path}) mismatched=${diff_rep.mismatched}\n",
             )?
             if std.sys.Env.var_non_empty("NEBULA_POSTFX_PNG") is .Some(pfx_path) {
-                let pfx_mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(640u32, 480u32) } {
-                    let rt = jonlib.load_texture_from_image(mtl_img)
-                    jonlib.clear_background(jonlib.BLACK)
-                    jonlib.draw_postfx(jonlib.PostFxPass.crt(0.32f32, 0.08f32, 0.35f32), rt, jonlib.RectF.new(0.0f32, 0.0f32, 640.0f32, 480.0f32), 0.0f32)
-                    let _ = jonlib.unload_texture(rt)
-                    jonlib_mac.Offscreen.snapshot_image()
+                let pfx_mtl = provide { fletch_mac.MacSys, fletch_mac.Offscreen(640u32, 480u32) } {
+                    let rt = fletch.load_texture_from_image(mtl_img)
+                    fletch.clear_background(fletch.BLACK)
+                    fletch.draw_postfx(fletch.PostFxPass.crt(0.32f32, 0.08f32, 0.35f32), rt, fletch.RectF.new(0.0f32, 0.0f32, 640.0f32, 480.0f32), 0.0f32)
+                    let _ = fletch.unload_texture(rt)
+                    fletch_mac.Offscreen.snapshot_image()
                 }
-                let pfx_sw = provide { jonlib.Headless.Software(640u32, 480u32) } {
-                    let rt = jonlib.load_texture_from_image(sw_img)
-                    jonlib.clear_background(jonlib.BLACK)
-                    jonlib.draw_postfx(jonlib.PostFxPass.crt(0.32f32, 0.08f32, 0.35f32), rt, jonlib.RectF.new(0.0f32, 0.0f32, 640.0f32, 480.0f32), 0.0f32)
-                    let _ = jonlib.unload_texture(rt)
-                    jonlib.Headless.snapshot_image()
+                let pfx_sw = provide { fletch.Headless.Software(640u32, 480u32) } {
+                    let rt = fletch.load_texture_from_image(sw_img)
+                    fletch.clear_background(fletch.BLACK)
+                    fletch.draw_postfx(fletch.PostFxPass.crt(0.32f32, 0.08f32, 0.35f32), rt, fletch.RectF.new(0.0f32, 0.0f32, 640.0f32, 480.0f32), 0.0f32)
+                    let _ = fletch.unload_texture(rt)
+                    fletch.Headless.snapshot_image()
                 }
                 let pn = write_png(pfx_path, pfx_mtl)?
                 let pdiff = image.diff(pfx_sw, pfx_mtl, image.DiffOptions.within(3u8))?
@@ -94,28 +94,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         .None => 0u64,
     }
     let result = provide {
-        jonlib_mac.MacSys,
-        jonlib_mac.Window("Nebula Drift — Jonlib M9", 960u32, 640u32),
-        jonlib_mac.CoreAudio(48000u32, false),
+        fletch_mac.MacSys,
+        fletch_mac.Window("Nebula Drift — Fletch M9", 960u32, 640u32),
+        fletch_mac.CoreAudio(48000u32, false),
     } {
         let qoa_bytes = nebula_core.build_nebula_qoa_loop()
         let music = try {
-            let mid = jonlib.load_music_qoa(qoa_bytes)?
-            jonlib.set_music_looping(mid, true)
-            jonlib.play_music(mid)
+            let mid = fletch.load_music_qoa(qoa_bytes)?
+            fletch.set_music_looping(mid, true)
+            fletch.play_music(mid)
             mid
         } catch {
-            jonlib.AudioError.InvalidWav | jonlib.AudioError.InvalidQoa | jonlib.AudioError.InvalidFlac | jonlib.AudioError.InvalidOgg | jonlib.AudioError.InvalidMp3 | jonlib.AudioError.InvalidMusic | jonlib.AudioError.UnsupportedFormat | jonlib.AudioError.InvalidSound => jonlib.MusicId.NONE,
+            fletch.AudioError.InvalidWav | fletch.AudioError.InvalidQoa | fletch.AudioError.InvalidFlac | fletch.AudioError.InvalidOgg | fletch.AudioError.InvalidMp3 | fletch.AudioError.InvalidMusic | fletch.AudioError.UnsupportedFormat | fletch.AudioError.InvalidSound => fletch.MusicId.NONE,
         }
-        let ring_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 987.77f32, 0.08f32, 0.25f32))
-        let hit_sfx = jonlib.load_sound_clip(jonlib.SoundClip.sine(48000u32, 130.81f32, 0.14f32, 0.35f32))
+        let ring_sfx = fletch.load_sound_clip(fletch.SoundClip.sine(48000u32, 987.77f32, 0.08f32, 0.25f32))
+        let hit_sfx = fletch.load_sound_clip(fletch.SoundClip.sine(48000u32, 130.81f32, 0.14f32, 0.35f32))
         let game = nebula_core.NebulaState.new(42u64)
         let assets = nebula_core.NebulaAssets.create()
         let frames: u64 = 0u64
 
-        while !jonlib.window_should_close() {
-            jonlib_mac.begin_drawing()
-            let dt = jonlib.get_frame_time()
+        while !fletch.window_should_close() {
+            fletch_mac.begin_drawing()
+            let dt = fletch.get_frame_time()
             let step_dt = if dt > 0.0f32 { dt } else { 0.016f32 }
             let sx: f32 = 0.0f32
             let sy: f32 = 0.0f32
@@ -128,47 +128,47 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                     nebula_core.apply_dsp_preset(game.dsp_preset)
                 }
             } else {
-                if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { sx = sx - 1.0f32 }
-                if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { sx = sx + 1.0f32 }
-                if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { sy = sy + 1.0f32 }
-                if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { sy = sy - 1.0f32 }
-                boost = jonlib.is_key_down(.Space)
-                if jonlib.is_gamepad_available(0u32) {
-                    sx = sx + jonlib.get_gamepad_axis_movement(0u32, .LeftX)
-                    sy = sy - jonlib.get_gamepad_axis_movement(0u32, .LeftY)
-                    if jonlib.is_gamepad_button_down(0u32, .FaceDown) { boost = true }
-                    if jonlib.is_gamepad_button_pressed(0u32, .FaceUp) { game.cycle_camera() }
-                    if jonlib.is_gamepad_button_pressed(0u32, .FaceRight) {
+                if fletch.is_key_down(.A) || fletch.is_key_down(.Left) { sx = sx - 1.0f32 }
+                if fletch.is_key_down(.D) || fletch.is_key_down(.Right) { sx = sx + 1.0f32 }
+                if fletch.is_key_down(.W) || fletch.is_key_down(.Up) { sy = sy + 1.0f32 }
+                if fletch.is_key_down(.S) || fletch.is_key_down(.Down) { sy = sy - 1.0f32 }
+                boost = fletch.is_key_down(.Space)
+                if fletch.is_gamepad_available(0u32) {
+                    sx = sx + fletch.get_gamepad_axis_movement(0u32, .LeftX)
+                    sy = sy - fletch.get_gamepad_axis_movement(0u32, .LeftY)
+                    if fletch.is_gamepad_button_down(0u32, .FaceDown) { boost = true }
+                    if fletch.is_gamepad_button_pressed(0u32, .FaceUp) { game.cycle_camera() }
+                    if fletch.is_gamepad_button_pressed(0u32, .FaceRight) {
                         game.cycle_dsp()
                         nebula_core.apply_dsp_preset(game.dsp_preset)
                     }
                 }
-                if jonlib.is_key_pressed(.C) { game.cycle_camera() }
-                if jonlib.is_key_pressed(.F) {
+                if fletch.is_key_pressed(.C) { game.cycle_camera() }
+                if fletch.is_key_pressed(.F) {
                     game.cycle_dsp()
                     nebula_core.apply_dsp_preset(game.dsp_preset)
                 }
-                if jonlib.is_key_pressed(.R) && game.game_over { game = nebula_core.NebulaState.new(42u64 + frames) }
+                if fletch.is_key_pressed(.R) && game.game_over { game = nebula_core.NebulaState.new(42u64 + frames) }
             }
             let (scored, hit) = game.step_pure(sx, sy, boost, step_dt)
-            if scored { let _ = jonlib.play_sound(ring_sfx) }
-            if hit { let _ = jonlib.play_sound(hit_sfx) }
-            if !music.is_none() { jonlib.update_music_stream(music) }
+            if scored { let _ = fletch.play_sound(ring_sfx) }
+            if hit { let _ = fletch.play_sound(hit_sfx) }
+            if !music.is_none() { fletch.update_music_stream(music) }
             top_up_audio(3072u32)
-            nebula_core.render_nebula_frame(game, assets, jonlib.screen_width(), jonlib.screen_height())
-            jonlib_mac.end_drawing()
+            nebula_core.render_nebula_frame(game, assets, fletch.screen_width(), fletch.screen_height())
+            fletch_mac.end_drawing()
             frames = frames + 1u64
             if smoke_frames > 0u64 && frames >= smoke_frames {
                 break
             }
         }
-        let live = jonlib_mac.is_audio_live()
-        let w = jonlib.screen_width()
-        let h = jonlib.screen_height()
+        let live = fletch_mac.is_audio_live()
+        let w = fletch.screen_width()
+        let h = fletch.screen_height()
         assets.destroy()
-        if !music.is_none() { let _ = jonlib.unload_music(music) }
-        let _ = jonlib.unload_sound(ring_sfx)
-        let _ = jonlib.unload_sound(hit_sfx)
+        if !music.is_none() { let _ = fletch.unload_music(music) }
+        let _ = fletch.unload_sound(ring_sfx)
+        let _ = fletch.unload_sound(hit_sfx)
         (w, h, frames, live, game.score)
     }
     if smoke_frames > 0u64 {

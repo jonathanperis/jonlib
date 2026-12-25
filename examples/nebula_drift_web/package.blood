@@ -5,8 +5,8 @@ Package {
     caps: []
     test_caps: []
     deps: [
-        Dep { name: "jonlib" },
-        Dep { name: "jonlib_web" },
+        Dep { name: "fletch" },
+        Dep { name: "fletch_web" },
         Dep { name: "nebula_core" },
         Dep { name: "math", source: .Blood },
         Dep { name: "image", source: .Blood },

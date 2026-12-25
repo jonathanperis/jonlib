@@ -1,0 +1,1172 @@
+namespace fletch
+
+/// Tightly packed straight-alpha RGBA8 pixel color (4 bytes, C-layout).
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8 = 255u8
+}
+
+pub const BLANK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+pub const BLACK: Rgba = Rgba { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+pub const WHITE: Rgba = Rgba { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+pub const RAYWHITE: Rgba = Rgba { r: 245u8, g: 245u8, b: 245u8, a: 255u8 }
+pub const LIGHTGRAY: Rgba = Rgba { r: 200u8, g: 200u8, b: 200u8, a: 255u8 }
+pub const GRAY: Rgba = Rgba { r: 130u8, g: 130u8, b: 130u8, a: 255u8 }
+pub const DARKGRAY: Rgba = Rgba { r: 80u8, g: 80u8, b: 80u8, a: 255u8 }
+pub const RED: Rgba = Rgba { r: 230u8, g: 41u8, b: 55u8, a: 255u8 }
+pub const MAROON: Rgba = Rgba { r: 190u8, g: 33u8, b: 55u8, a: 255u8 }
+pub const ORANGE: Rgba = Rgba { r: 255u8, g: 161u8, b: 0u8, a: 255u8 }
+pub const GOLD: Rgba = Rgba { r: 255u8, g: 203u8, b: 0u8, a: 255u8 }
+pub const YELLOW: Rgba = Rgba { r: 253u8, g: 249u8, b: 0u8, a: 255u8 }
+pub const GREEN: Rgba = Rgba { r: 0u8, g: 228u8, b: 48u8, a: 255u8 }
+pub const LIME: Rgba = Rgba { r: 0u8, g: 158u8, b: 47u8, a: 255u8 }
+pub const DARKGREEN: Rgba = Rgba { r: 0u8, g: 117u8, b: 44u8, a: 255u8 }
+pub const SKYBLUE: Rgba = Rgba { r: 102u8, g: 191u8, b: 255u8, a: 255u8 }
+pub const BLUE: Rgba = Rgba { r: 0u8, g: 121u8, b: 241u8, a: 255u8 }
+pub const DARKBLUE: Rgba = Rgba { r: 0u8, g: 82u8, b: 172u8, a: 255u8 }
+pub const PURPLE: Rgba = Rgba { r: 200u8, g: 122u8, b: 255u8, a: 255u8 }
+pub const VIOLET: Rgba = Rgba { r: 135u8, g: 60u8, b: 190u8, a: 255u8 }
+pub const PINK: Rgba = Rgba { r: 255u8, g: 109u8, b: 194u8, a: 255u8 }
+pub const MAGENTA: Rgba = Rgba { r: 255u8, g: 0u8, b: 255u8, a: 255u8 }
+pub const SLATE: Rgba = Rgba { r: 24u8, g: 28u8, b: 36u8, a: 255u8 }
+
+pub fn Rgba.new(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+pub fn Rgba.rgb(r: u8, g: u8, b: u8) -> Rgba {
+    Rgba { r, g, b, a: 255u8 }
+}
+
+pub fn Rgba.with_alpha(c: Rgba, a: u8) -> Rgba {
+    Rgba { r: c.r, g: c.g, b: c.b, a }
+}
+
+pub fn Rgba.fade(c: Rgba, alpha: f32) -> Rgba {
+    let clamped = std.f32.clamp(alpha, 0.0f32, 1.0f32)
+    let a = (c.a.to_f32() * clamped + 0.5f32).to_u8()
+    Rgba { r: c.r, g: c.g, b: c.b, a }
+}
+
+priv fn mul_u8(a: u8, b: u8) -> u8 {
+    ((a.to_u64() * b.to_u64() + 127u64) / 255u64).to_u8()
+}
+
+pub fn Rgba.tint(c: Rgba, tint: Rgba) -> Rgba {
+    if tint == WHITE { return c }
+    Rgba {
+        r: mul_u8(c.r, tint.r),
+        g: mul_u8(c.g, tint.g),
+        b: mul_u8(c.b, tint.b),
+        a: mul_u8(c.a, tint.a),
+    }
+}
+
+pub fn Rgba.to_linear(c: Rgba) -> color.Rgba {
+    color.Rgba.new(
+        color.from_srgb_u8(c.r),
+        color.from_srgb_u8(c.g),
+        color.from_srgb_u8(c.b),
+        c.a.to_f32() / 255.0f32,
+    )
+}
+
+pub fn Rgba.from_linear(c: color.Rgba) -> Rgba {
+    let a = (std.f32.clamp(c.a, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8()
+    Rgba {
+        r: color.to_srgb_u8(c.r),
+        g: color.to_srgb_u8(c.g),
+        b: color.to_srgb_u8(c.b),
+        a,
+    }
+}
+
+/// Converts HSV (`hue` in degrees, `saturation` and `value` in `[0, 1]`) to opaque sRGB `Rgba`.
+pub fn color_from_hsv(hue: f32, saturation: f32, value: f32) -> Rgba {
+    let h = hue - std.f32.floor(hue / 360.0f32) * 360.0f32
+    let s = std.f32.clamp(saturation, 0.0f32, 1.0f32)
+    let v = std.f32.clamp(value, 0.0f32, 1.0f32)
+    let c = v * s
+    let sector = h / 60.0f32
+    let k = sector - std.f32.floor(sector / 2.0f32) * 2.0f32
+    let x = c * (1.0f32 - std.f32.abs(k - 1.0f32))
+    let m = v - c
+    let rgb = if sector < 1.0f32 {
+        (c, x, 0.0f32)
+    } else if sector < 2.0f32 {
+        (x, c, 0.0f32)
+    } else if sector < 3.0f32 {
+        (0.0f32, c, x)
+    } else if sector < 4.0f32 {
+        (0.0f32, x, c)
+    } else if sector < 5.0f32 {
+        (x, 0.0f32, c)
+    } else {
+        (c, 0.0f32, x)
+    }
+    Rgba.rgb(
+        std.f32.clamp((rgb.0 + m) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        std.f32.clamp((rgb.1 + m) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        std.f32.clamp((rgb.2 + m) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+    )
+}
+
+/// Integer axis-aligned screen rectangle.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+}
+
+pub fn Rect.contains(r: Rect, px: i32, py: i32) -> bool {
+    r.w > 0 && r.h > 0 && px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0 &&
+        a.x < b.x + b.w && a.x + a.w > b.x &&
+        a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn Rect.to_f32(r: Rect) -> RectF {
+    RectF {
+        x: r.x.to_f32(),
+        y: r.y.to_f32(),
+        w: r.w.to_f32(),
+        h: r.h.to_f32(),
+    }
+}
+
+/// Floating-point axis-aligned rectangle matching Raylib's `Rectangle`.
+@repr(C)
+@derive(Copy, Eq)
+pub struct RectF {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn RectF.new(x: f32, y: f32, w: f32, h: f32) -> RectF {
+    RectF { x, y, w, h }
+}
+
+pub fn RectF.from_rect(r: Rect) -> RectF {
+    r.to_f32()
+}
+
+pub fn RectF.contains(r: RectF, p: math.Vec2) -> bool {
+    r.w > 0.0f32 && r.h > 0.0f32 &&
+        p.x >= r.x && p.y >= r.y &&
+        p.x < r.x + r.w && p.y < r.y + r.h
+}
+
+pub fn RectF.intersects(a: RectF, b: RectF) -> bool {
+    a.w > 0.0f32 && a.h > 0.0f32 && b.w > 0.0f32 && b.h > 0.0f32 &&
+        a.x < b.x + b.w && a.x + a.w > b.x &&
+        a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn RectF.intersection(a: RectF, b: RectF) -> Option<RectF> {
+    if !a.intersects(b) { return .None }
+    let x0 = std.f32.max(a.x, b.x)
+    let y0 = std.f32.max(a.y, b.y)
+    let x1 = std.f32.min(a.x + a.w, b.x + b.w)
+    let y1 = std.f32.min(a.y + a.h, b.y + b.h)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(RectF { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// Raylib-style generational texture handle (`Copy`, checked by an internal slotmap).
+@derive(Copy, Eq, Show)
+pub struct TextureId {
+    pub id: u32
+    pub gen: u32
+    pub width: u32
+    pub height: u32
+}
+
+pub const TextureId.NONE: TextureId = TextureId { id: 0u32, gen: 0u32, width: 0u32, height: 0u32 }
+
+pub fn TextureId.is_none(t: TextureId) -> bool {
+    t.gen == 0u32
+}
+
+/// Generational offscreen render-texture handle pairing a target slot with its sampled `TextureId`.
+@derive(Copy, Eq, Show)
+pub struct RenderTextureId {
+    pub id: u32
+    pub gen: u32
+    pub width: u32
+    pub height: u32
+    pub texture: TextureId
+}
+
+pub const RenderTextureId.NONE: RenderTextureId = RenderTextureId {
+    id: 0u32,
+    gen: 0u32,
+    width: 0u32,
+    height: 0u32,
+    texture: TextureId.NONE,
+}
+
+pub fn RenderTextureId.is_none(rt: RenderTextureId) -> bool {
+    rt.gen == 0u32
+}
+
+/// Generational handle referencing a loaded `pkg/shader` WGSL fragment shader.
+@derive(Copy, Eq, Show)
+pub struct ShaderId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const ShaderId.NONE: ShaderId = ShaderId { id: 0u32, gen: 0u32 }
+
+pub fn ShaderId.is_none(s: ShaderId) -> bool {
+    s.gen == 0u32
+}
+
+/// Blending modes matched identically between `Headless.Software` and Metal pipelines.
+@derive(Copy, Eq, Show)
+pub enum BlendMode {
+    Alpha
+    Additive
+    Multiply
+    Premultiplied
+}
+
+/// Texture sampling filter modes.
+@derive(Copy, Eq, Show)
+pub enum TextureFilter {
+    Point
+    Bilinear
+    Trilinear
+}
+
+/// Texture coordinate wrap modes.
+@derive(Copy, Eq, Show)
+pub enum TextureWrap {
+    Clamp
+    Repeat
+}
+
+pub const DEG_TO_RAD: f32 = 0.017453292519943295f32
+pub const RAD_TO_DEG: f32 = 57.29577951308232f32
+
+/// 2D camera matching Raylib's `(offset, target, rotation, zoom)` model.
+@derive(Copy, Eq)
+pub struct Camera2D {
+    pub offset: math.Vec2 = math.Vec2.ZERO
+    pub target: math.Vec2 = math.Vec2.ZERO
+    pub rotation: f32 = 0.0f32
+    pub zoom: f32 = 1.0f32
+}
+
+pub fn Camera2D.default() -> Camera2D {
+    Camera2D {}
+}
+
+pub fn Camera2D.world_to_screen(cam: Camera2D, pos: math.Vec2) -> math.Vec2 {
+    let d = pos.sub(cam.target).scale(cam.zoom)
+    if cam.rotation == 0.0f32 {
+        return math.Vec2.new(d.x + cam.offset.x, d.y + cam.offset.y)
+    }
+    let sc = std.f32.sin_cos(cam.rotation * DEG_TO_RAD)
+    let s = sc.0
+    let c = sc.1
+    math.Vec2.new(d.x * c - d.y * s + cam.offset.x, d.x * s + d.y * c + cam.offset.y)
+}
+
+pub fn Camera2D.screen_to_world(cam: Camera2D, pos: math.Vec2) -> math.Vec2 {
+    if cam.zoom == 0.0f32 { return cam.target }
+    let d = pos.sub(cam.offset)
+    let sc = std.f32.sin_cos(cam.rotation * DEG_TO_RAD)
+    let s = sc.0
+    let c = sc.1
+    let rx = d.x * c + d.y * s
+    let ry = -d.x * s + d.y * c
+    let inv = 1.0f32 / cam.zoom
+    math.Vec2.new(rx * inv + cam.target.x, ry * inv + cam.target.y)
+}
+
+pub fn Camera2D.matrix(cam: Camera2D) -> math.Mat4 {
+    let t_origin = math.Mat4.from_translation(math.Vec3.new(-cam.target.x, -cam.target.y, 0.0f32))
+    let scale = math.Mat4.from_scale(math.Vec3.new(cam.zoom, cam.zoom, 1.0f32))
+    let rot = math.Mat4.from_rotation_z(cam.rotation * DEG_TO_RAD)
+    let t_offset = math.Mat4.from_translation(math.Vec3.new(cam.offset.x, cam.offset.y, 0.0f32))
+    t_offset.mul(rot).mul(scale).mul(t_origin)
+}
+
+pub fn get_world_to_screen_2d(pos: math.Vec2, camera: Camera2D) -> math.Vec2 {
+    camera.world_to_screen(pos)
+}
+
+pub fn get_screen_to_world_2d(pos: math.Vec2, camera: Camera2D) -> math.Vec2 {
+    camera.screen_to_world(pos)
+}
+
+pub const KEY_COUNT: u64 = 66u64
+
+/// Platform-independent keyboard key identifiers.
+@derive(Copy, Eq, Show)
+pub enum Key {
+    A, B, C, D, E, F, G, H, I, J, K, L, M,
+    N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9,
+    Up, Down, Left, Right,
+    Space, Enter, Escape, Tab, Backspace, Delete,
+    LeftShift, RightShift, LeftControl, RightControl,
+    LeftAlt, RightAlt, LeftSuper, RightSuper,
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12
+}
+
+pub fn Key.to_index(k: Key) -> u64 {
+    match k {
+        .A => 0u64, .B => 1u64, .C => 2u64, .D => 3u64, .E => 4u64, .F => 5u64, .G => 6u64,
+        .H => 7u64, .I => 8u64, .J => 9u64, .K => 10u64, .L => 11u64, .M => 12u64,
+        .N => 13u64, .O => 14u64, .P => 15u64, .Q => 16u64, .R => 17u64, .S => 18u64,
+        .T => 19u64, .U => 20u64, .V => 21u64, .W => 22u64, .X => 23u64, .Y => 24u64, .Z => 25u64,
+        .Key0 => 26u64, .Key1 => 27u64, .Key2 => 28u64, .Key3 => 29u64, .Key4 => 30u64,
+        .Key5 => 31u64, .Key6 => 32u64, .Key7 => 33u64, .Key8 => 34u64, .Key9 => 35u64,
+        .Up => 36u64, .Down => 37u64, .Left => 38u64, .Right => 39u64,
+        .Space => 40u64, .Enter => 41u64, .Escape => 42u64, .Tab => 43u64,
+        .Backspace => 44u64, .Delete => 45u64,
+        .LeftShift => 46u64, .RightShift => 47u64, .LeftControl => 48u64, .RightControl => 49u64,
+        .LeftAlt => 50u64, .RightAlt => 51u64, .LeftSuper => 52u64, .RightSuper => 53u64,
+        .F1 => 54u64, .F2 => 55u64, .F3 => 56u64, .F4 => 57u64, .F5 => 58u64, .F6 => 59u64,
+        .F7 => 60u64, .F8 => 61u64, .F9 => 62u64, .F10 => 63u64, .F11 => 64u64, .F12 => 65u64,
+    }
+}
+
+pub const MOUSE_BUTTON_COUNT: u64 = 5u64
+
+@derive(Copy, Eq, Show)
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Side,
+    Extra
+}
+
+pub fn MouseButton.to_index(b: MouseButton) -> u64 {
+    match b {
+        .Left => 0u64,
+        .Right => 1u64,
+        .Middle => 2u64,
+        .Side => 3u64,
+        .Extra => 4u64,
+    }
+}
+
+pub const CHAR_QUEUE_CAP: u64 = 64u64
+pub const MAX_GAMEPADS: u64 = 4u64
+pub const GAMEPAD_BUTTON_COUNT: u64 = 16u64
+pub const GAMEPAD_AXIS_COUNT: u64 = 6u64
+pub const MAX_TOUCH_POINTS: u64 = 10u64
+
+/// Active multi-touch contact tracked by `InputState` (`Copy`, 16 bytes).
+@derive(Copy, Eq)
+pub struct TouchPoint {
+    pub id: i32 = -1
+    pub pos: math.Vec2 = math.Vec2.ZERO
+    pub active: bool = false
+}
+
+pub const TouchPoint.NONE: TouchPoint = TouchPoint { id: -1, pos: math.Vec2.ZERO, active: false }
+
+@derive(Copy, Eq, Show)
+pub enum GamepadButton {
+    FaceDown, FaceRight, FaceLeft, FaceUp,
+    LeftBumper, RightBumper,
+    Select, Start, Guide,
+    LeftThumb, RightThumb,
+    DpadUp, DpadRight, DpadDown, DpadLeft,
+    Misc
+}
+
+pub fn GamepadButton.to_index(b: GamepadButton) -> u64 {
+    match b {
+        .FaceDown => 0u64, .FaceRight => 1u64, .FaceLeft => 2u64, .FaceUp => 3u64,
+        .LeftBumper => 4u64, .RightBumper => 5u64,
+        .Select => 6u64, .Start => 7u64, .Guide => 8u64,
+        .LeftThumb => 9u64, .RightThumb => 10u64,
+        .DpadUp => 11u64, .DpadRight => 12u64, .DpadDown => 13u64, .DpadLeft => 14u64,
+        .Misc => 15u64,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum GamepadAxis {
+    LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger
+}
+
+pub fn GamepadAxis.to_index(a: GamepadAxis) -> u64 {
+    match a {
+        .LeftX => 0u64, .LeftY => 1u64, .RightX => 2u64, .RightY => 3u64,
+        .LeftTrigger => 4u64, .RightTrigger => 5u64,
+    }
+}
+
+pub struct GamepadState {
+    pub connected: bool = false
+    pub name: str = ""
+    pub curr_buttons: [bool; 16]
+    pub prev_buttons: [bool; 16]
+    pub axes: [f32; 6]
+}
+
+pub fn GamepadState.new() -> GamepadState {
+    GamepadState {
+        curr_buttons: [false; 16],
+        prev_buttons: [false; 16],
+        axes: [0.0f32; 6],
+    }
+}
+
+/// Snapshot of current and previous-frame keyboard/mouse/gamepad state for edge-triggered queries.
+pub struct InputState {
+    pub curr_keys: [bool; 66]
+    pub prev_keys: [bool; 66]
+    pub curr_repeat_keys: [bool; 66]
+    pub curr_mouse: [bool; 5]
+    pub prev_mouse: [bool; 5]
+    pub gamepads: Vec<GamepadState>
+    pub gamepad_deadzone: f32 = 0.1f32
+    pub char_queue: [u32; 64]
+    pub char_head: u64 = 0u64
+    pub char_tail: u64 = 0u64
+    pub char_count: u64 = 0u64
+    pub cursor_hidden: bool = false
+    pub cursor_locked: bool = false
+    pub mouse_pos: math.Vec2 = math.Vec2.ZERO
+    pub mouse_prev: math.Vec2 = math.Vec2.ZERO
+    pub mouse_wheel: math.Vec2 = math.Vec2.ZERO
+    pub touches: [TouchPoint; 10]
+    pub close_requested: bool = false
+}
+
+pub fn InputState.new() -> InputState {
+    let gamepads: Vec<GamepadState> = Vec.with_capacity(MAX_GAMEPADS)
+    for _i in 0..MAX_GAMEPADS {
+        gamepads.push(GamepadState.new())
+    }
+    InputState {
+        curr_keys: [false; 66],
+        prev_keys: [false; 66],
+        curr_repeat_keys: [false; 66],
+        curr_mouse: [false; 5],
+        prev_mouse: [false; 5],
+        gamepads,
+        char_queue: [0u32; 64],
+        touches: [TouchPoint.NONE; 10],
+    }
+}
+
+pub fn InputState.begin_frame(mut s: InputState) {
+    for i in 0..KEY_COUNT {
+        s.prev_keys[i] = s.curr_keys[i]
+        s.curr_repeat_keys[i] = false
+    }
+    for i in 0..MOUSE_BUTTON_COUNT {
+        s.prev_mouse[i] = s.curr_mouse[i]
+    }
+    for gi in 0..s.gamepads.len() {
+        for bi in 0..GAMEPAD_BUTTON_COUNT {
+            s.gamepads[gi].prev_buttons[bi] = s.gamepads[gi].curr_buttons[bi]
+        }
+    }
+    s.mouse_prev = s.mouse_pos
+    s.mouse_wheel = math.Vec2.ZERO
+}
+
+pub fn InputState.set_key(mut s: InputState, k: Key, down: bool) {
+    s.curr_keys[k.to_index()] = down
+}
+
+pub fn InputState.set_key_repeat(mut s: InputState, k: Key) {
+    let i = k.to_index()
+    s.curr_keys[i] = true
+    s.curr_repeat_keys[i] = true
+}
+
+pub fn InputState.push_char(mut s: InputState, codepoint: u32) {
+    if codepoint == 0u32 || s.char_count >= CHAR_QUEUE_CAP { return }
+    s.char_queue[s.char_tail] = codepoint
+    s.char_tail = (s.char_tail + 1u64) % CHAR_QUEUE_CAP
+    s.char_count = s.char_count + 1u64
+}
+
+pub fn InputState.pop_char(mut s: InputState) -> u32 {
+    if s.char_count == 0u64 { return 0u32 }
+    let cp = s.char_queue[s.char_head]
+    s.char_head = (s.char_head + 1u64) % CHAR_QUEUE_CAP
+    s.char_count = s.char_count - 1u64
+    cp
+}
+
+pub fn InputState.set_cursor_hidden(mut s: InputState, hidden: bool) {
+    s.cursor_hidden = hidden
+}
+
+pub fn InputState.set_cursor_locked(mut s: InputState, locked: bool) {
+    s.cursor_locked = locked
+    if locked {
+        s.cursor_hidden = true
+    }
+}
+
+pub fn InputState.set_mouse_button(mut s: InputState, b: MouseButton, down: bool) {
+    s.curr_mouse[b.to_index()] = down
+}
+
+pub fn InputState.set_mouse_position(mut s: InputState, pos: math.Vec2) {
+    s.mouse_pos = pos
+}
+
+pub fn InputState.add_mouse_wheel(mut s: InputState, delta: math.Vec2) {
+    s.mouse_wheel = s.mouse_wheel.add(delta)
+}
+
+pub fn InputState.request_close(mut s: InputState, should_close: bool) {
+    s.close_requested = should_close
+}
+
+pub fn InputState.is_key_down(s: InputState, k: Key) -> bool {
+    s.curr_keys[k.to_index()]
+}
+
+pub fn InputState.is_key_pressed(s: InputState, k: Key) -> bool {
+    let i = k.to_index()
+    s.curr_keys[i] && !s.prev_keys[i]
+}
+
+pub fn InputState.is_key_pressed_repeat(s: InputState, k: Key) -> bool {
+    s.curr_repeat_keys[k.to_index()]
+}
+
+pub fn InputState.is_key_released(s: InputState, k: Key) -> bool {
+    let i = k.to_index()
+    !s.curr_keys[i] && s.prev_keys[i]
+}
+
+pub fn InputState.is_key_up(s: InputState, k: Key) -> bool {
+    !s.curr_keys[k.to_index()]
+}
+
+pub fn InputState.is_cursor_hidden(s: InputState) -> bool {
+    s.cursor_hidden
+}
+
+pub fn InputState.is_mouse_button_down(s: InputState, b: MouseButton) -> bool {
+    s.curr_mouse[b.to_index()]
+}
+
+pub fn InputState.is_mouse_button_pressed(s: InputState, b: MouseButton) -> bool {
+    let i = b.to_index()
+    s.curr_mouse[i] && !s.prev_mouse[i]
+}
+
+pub fn InputState.is_mouse_button_released(s: InputState, b: MouseButton) -> bool {
+    let i = b.to_index()
+    !s.curr_mouse[i] && s.prev_mouse[i]
+}
+
+pub fn InputState.is_mouse_button_up(s: InputState, b: MouseButton) -> bool {
+    !s.curr_mouse[b.to_index()]
+}
+
+pub fn InputState.mouse_position(s: InputState) -> math.Vec2 {
+    s.mouse_pos
+}
+
+pub fn InputState.mouse_delta(s: InputState) -> math.Vec2 {
+    s.mouse_pos.sub(s.mouse_prev)
+}
+
+pub fn InputState.mouse_wheel_move(s: InputState) -> math.Vec2 {
+    s.mouse_wheel
+}
+
+pub fn InputState.window_should_close(s: InputState) -> bool {
+    s.close_requested
+}
+
+pub fn InputState.set_gamepad_connected(mut s: InputState, pad: u32, connected: bool, name: str) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    s.gamepads[idx].connected = connected
+    s.gamepads[idx].name = name.clone()
+    if !connected {
+        for bi in 0..GAMEPAD_BUTTON_COUNT {
+            s.gamepads[idx].curr_buttons[bi] = false
+        }
+        for ai in 0..GAMEPAD_AXIS_COUNT {
+            s.gamepads[idx].axes[ai] = 0.0f32
+        }
+    }
+}
+
+pub fn InputState.set_gamepad_button(mut s: InputState, pad: u32, btn: GamepadButton, down: bool) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    s.gamepads[idx].curr_buttons[btn.to_index()] = down
+}
+
+pub fn InputState.set_gamepad_button_index(mut s: InputState, pad: u32, btn_idx: u64, down: bool) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || btn_idx >= GAMEPAD_BUTTON_COUNT { return }
+    s.gamepads[idx].curr_buttons[btn_idx] = down
+}
+
+pub fn InputState.set_gamepad_axis(mut s: InputState, pad: u32, axis: GamepadAxis, value: f32) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() { return }
+    let v = if std.f32.is_finite(value) { std.f32.clamp(value, -1.0f32, 1.0f32) } else { 0.0f32 }
+    s.gamepads[idx].axes[axis.to_index()] = v
+}
+
+pub fn InputState.set_gamepad_axis_index(mut s: InputState, pad: u32, axis_idx: u64, value: f32) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || axis_idx >= GAMEPAD_AXIS_COUNT { return }
+    let v = if std.f32.is_finite(value) { std.f32.clamp(value, -1.0f32, 1.0f32) } else { 0.0f32 }
+    s.gamepads[idx].axes[axis_idx] = v
+}
+
+pub fn InputState.set_gamepad_deadzone(mut s: InputState, deadzone: f32) {
+    s.gamepad_deadzone = std.f32.clamp(deadzone, 0.0f32, 0.9f32)
+}
+
+pub fn InputState.is_gamepad_available(s: InputState, pad: u32) -> bool {
+    let idx = pad.to_u64()
+    idx < s.gamepads.len() && s.gamepads[idx].connected
+}
+
+pub fn InputState.get_gamepad_name(s: InputState, pad: u32) -> str {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return "" }
+    s.gamepads[idx].name.clone()
+}
+
+pub fn InputState.is_gamepad_button_down(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    idx < s.gamepads.len() && s.gamepads[idx].connected && s.gamepads[idx].curr_buttons[btn.to_index()]
+}
+
+pub fn InputState.is_gamepad_button_pressed(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return false }
+    let bi = btn.to_index()
+    s.gamepads[idx].curr_buttons[bi] && !s.gamepads[idx].prev_buttons[bi]
+}
+
+pub fn InputState.is_gamepad_button_released(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return false }
+    let bi = btn.to_index()
+    !s.gamepads[idx].curr_buttons[bi] && s.gamepads[idx].prev_buttons[bi]
+}
+
+pub fn InputState.is_gamepad_button_up(s: InputState, pad: u32, btn: GamepadButton) -> bool {
+    !s.is_gamepad_button_down(pad, btn)
+}
+
+pub fn InputState.get_gamepad_axis_movement(s: InputState, pad: u32, axis: GamepadAxis) -> f32 {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected { return 0.0f32 }
+    let raw = s.gamepads[idx].axes[axis.to_index()]
+    let dz = s.gamepad_deadzone
+    let mag = std.f32.abs(raw)
+    if mag <= dz { return 0.0f32 }
+    let scaled = std.f32.clamp((mag - dz) / std.f32.max(1.0f32 - dz, 0.001f32), 0.0f32, 1.0f32)
+    if raw < 0.0f32 { -scaled } else { scaled }
+}
+
+pub fn InputState.set_touch_point(mut s: InputState, id: i32, pos: math.Vec2) {
+    let safe_pos = if std.f32.is_finite(pos.x) && std.f32.is_finite(pos.y) { pos } else { math.Vec2.ZERO }
+    let free_slot: Option<u64> = .None
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active && s.touches[i].id == id {
+            s.touches[i].pos = safe_pos
+            return
+        }
+        if !s.touches[i].active && free_slot.is_none() {
+            free_slot = .Some(i)
+        }
+    }
+    if free_slot is .Some(fi) {
+        s.touches[fi] = TouchPoint { id, pos: safe_pos, active: true }
+    }
+}
+
+pub fn InputState.clear_touch_point(mut s: InputState, id: i32) {
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active && s.touches[i].id == id {
+            s.touches[i] = TouchPoint.NONE
+        }
+    }
+}
+
+pub fn InputState.clear_all_touches(mut s: InputState) {
+    for i in 0..MAX_TOUCH_POINTS {
+        s.touches[i] = TouchPoint.NONE
+    }
+}
+
+pub fn InputState.touch_point_count(s: InputState) -> u32 {
+    let n: u32 = 0u32
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active { n += 1u32 }
+    }
+    n
+}
+
+pub fn InputState.touch_point(s: InputState, index: u32) -> TouchPoint {
+    let seen: u32 = 0u32
+    for i in 0..MAX_TOUCH_POINTS {
+        if s.touches[i].active {
+            if seen == index { return s.touches[i] }
+            seen += 1u32
+        }
+    }
+    TouchPoint.NONE
+}
+
+pub fn InputState.touch_position(s: InputState, index: u32) -> math.Vec2 {
+    s.touch_point(index).pos
+}
+
+pub fn InputState.touch_point_id(s: InputState, index: u32) -> i32 {
+    s.touch_point(index).id
+}
+
+/// Immediate-mode input service implemented by headless tests and native window backends.
+pub service Input {
+    fn is_key_down(k: Key) -> bool
+    fn is_key_pressed(k: Key) -> bool
+    fn is_key_pressed_repeat(k: Key) -> bool
+    fn is_key_released(k: Key) -> bool
+    fn is_key_up(k: Key) -> bool
+    fn get_char_pressed() -> u32
+    fn is_cursor_hidden() -> bool
+    fn is_mouse_button_down(b: MouseButton) -> bool
+    fn is_mouse_button_pressed(b: MouseButton) -> bool
+    fn is_mouse_button_released(b: MouseButton) -> bool
+    fn is_mouse_button_up(b: MouseButton) -> bool
+    fn mouse_position() -> math.Vec2
+    fn mouse_delta() -> math.Vec2
+    fn mouse_wheel_move() -> math.Vec2
+    fn window_should_close() -> bool
+    fn is_gamepad_available(pad: u32) -> bool
+    fn get_gamepad_name(pad: u32) -> str
+    fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool
+    fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool
+    fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32
+    fn set_gamepad_deadzone(deadzone: f32)
+    fn get_touch_point_count() -> u32
+    fn get_touch_position(index: u32) -> math.Vec2
+    fn get_touch_point_id(index: u32) -> i32
+}
+
+pub fn is_key_down(k: Key) -> bool needs { Input } { Input.is_key_down(k) }
+pub fn is_key_pressed(k: Key) -> bool needs { Input } { Input.is_key_pressed(k) }
+pub fn is_key_pressed_repeat(k: Key) -> bool needs { Input } { Input.is_key_pressed_repeat(k) }
+pub fn is_key_released(k: Key) -> bool needs { Input } { Input.is_key_released(k) }
+pub fn is_key_up(k: Key) -> bool needs { Input } { Input.is_key_up(k) }
+pub fn get_char_pressed() -> u32 needs { Input } { Input.get_char_pressed() }
+pub fn is_cursor_hidden() -> bool needs { Input } { Input.is_cursor_hidden() }
+pub fn is_mouse_button_down(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_down(b) }
+pub fn is_mouse_button_pressed(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_pressed(b) }
+pub fn is_mouse_button_released(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_released(b) }
+pub fn is_mouse_button_up(b: MouseButton) -> bool needs { Input } { Input.is_mouse_button_up(b) }
+pub fn get_mouse_position() -> math.Vec2 needs { Input } { Input.mouse_position() }
+pub fn get_mouse_delta() -> math.Vec2 needs { Input } { Input.mouse_delta() }
+pub fn get_mouse_wheel_move() -> math.Vec2 needs { Input } { Input.mouse_wheel_move() }
+pub fn window_should_close() -> bool needs { Input } { Input.window_should_close() }
+pub fn is_gamepad_available(pad: u32) -> bool needs { Input } { Input.is_gamepad_available(pad) }
+pub fn get_gamepad_name(pad: u32) -> str needs { Input } { Input.get_gamepad_name(pad) }
+pub fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_down(pad, btn) }
+pub fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_pressed(pad, btn) }
+pub fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_released(pad, btn) }
+pub fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_up(pad, btn) }
+pub fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 needs { Input } { Input.get_gamepad_axis_movement(pad, axis) }
+pub fn set_gamepad_deadzone(deadzone: f32) needs { Input } { Input.set_gamepad_deadzone(deadzone) }
+pub fn get_touch_point_count() -> u32 needs { Input } { Input.get_touch_point_count() }
+pub fn get_touch_position(index: u32) -> math.Vec2 needs { Input } { Input.get_touch_position(index) }
+pub fn get_touch_point_id(index: u32) -> i32 needs { Input } { Input.get_touch_point_id(index) }
+
+/// Internal control service paired with `fletch.Input.Test`.
+pub service fletch.Input.TestControl {
+    fn begin_frame()
+    fn set_key(k: Key, down: bool)
+    fn set_key_repeat(k: Key)
+    fn push_char(codepoint: u32)
+    fn set_cursor_hidden(hidden: bool)
+    fn set_cursor_locked(locked: bool)
+    fn set_mouse_button(b: MouseButton, down: bool)
+    fn set_mouse_position(pos: math.Vec2)
+    fn add_mouse_wheel(delta: math.Vec2)
+    fn set_gamepad_connected(pad: u32, connected: bool, name: str)
+    fn set_gamepad_button(pad: u32, btn: GamepadButton, down: bool)
+    fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32)
+    fn set_touch_point(id: i32, pos: math.Vec2)
+    fn clear_touch_point(id: i32)
+    fn clear_all_touches()
+    fn request_close(should_close: bool)
+}
+
+priv fn new_input_state() -> Shared<Mutex<InputState>> {
+    Shared.new_mutex(InputState.new())
+}
+
+priv fn release_input_state(move s: Shared<Mutex<InputState>>) {
+    Shared.release_mutex(move s)
+}
+
+/// Deterministic in-memory `Input` layer for headless tests and simulations.
+pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
+    let state: Shared<Mutex<InputState>> = new_input_state()
+    defer release_input_state(move state)
+    fn is_key_down(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_down(k) }
+    }
+    fn is_key_pressed(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_pressed(k) }
+    }
+    fn is_key_pressed_repeat(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_pressed_repeat(k) }
+    }
+    fn is_key_released(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_released(k) }
+    }
+    fn is_key_up(k: Key) -> bool {
+        Shared.with_mutex(state) { s => s.is_key_up(k) }
+    }
+    fn get_char_pressed() -> u32 {
+        Shared.with_mutex(state) { mut s => s.pop_char() }
+    }
+    fn is_cursor_hidden() -> bool {
+        Shared.with_mutex(state) { s => s.is_cursor_hidden() }
+    }
+    fn is_mouse_button_down(b: MouseButton) -> bool {
+        Shared.with_mutex(state) { s => s.is_mouse_button_down(b) }
+    }
+    fn is_mouse_button_pressed(b: MouseButton) -> bool {
+        Shared.with_mutex(state) { s => s.is_mouse_button_pressed(b) }
+    }
+    fn is_mouse_button_released(b: MouseButton) -> bool {
+        Shared.with_mutex(state) { s => s.is_mouse_button_released(b) }
+    }
+    fn is_mouse_button_up(b: MouseButton) -> bool {
+        Shared.with_mutex(state) { s => s.is_mouse_button_up(b) }
+    }
+    fn mouse_position() -> math.Vec2 {
+        Shared.with_mutex(state) { s => s.mouse_position() }
+    }
+    fn mouse_delta() -> math.Vec2 {
+        Shared.with_mutex(state) { s => s.mouse_delta() }
+    }
+    fn mouse_wheel_move() -> math.Vec2 {
+        Shared.with_mutex(state) { s => s.mouse_wheel_move() }
+    }
+    fn window_should_close() -> bool {
+        Shared.with_mutex(state) { s => s.window_should_close() }
+    }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { s => s.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.touch_point_id(index) } }
+    fn begin_frame() {
+        Shared.with_mutex(state) { mut s => s.begin_frame() }
+    }
+    fn set_key(k: Key, down: bool) {
+        Shared.with_mutex(state) { mut s => s.set_key(k, down) }
+    }
+    fn set_key_repeat(k: Key) {
+        Shared.with_mutex(state) { mut s => s.set_key_repeat(k) }
+    }
+    fn push_char(codepoint: u32) {
+        Shared.with_mutex(state) { mut s => s.push_char(codepoint) }
+    }
+    fn set_cursor_hidden(hidden: bool) {
+        Shared.with_mutex(state) { mut s => s.set_cursor_hidden(hidden) }
+    }
+    fn set_cursor_locked(locked: bool) {
+        Shared.with_mutex(state) { mut s => s.set_cursor_locked(locked) }
+    }
+    fn set_mouse_button(b: MouseButton, down: bool) {
+        Shared.with_mutex(state) { mut s => s.set_mouse_button(b, down) }
+    }
+    fn set_mouse_position(pos: math.Vec2) {
+        Shared.with_mutex(state) { mut s => s.set_mouse_position(pos) }
+    }
+    fn add_mouse_wheel(delta: math.Vec2) {
+        Shared.with_mutex(state) { mut s => s.add_mouse_wheel(delta) }
+    }
+    fn set_gamepad_connected(pad: u32, connected: bool, name: str) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_connected(pad, connected, name) }
+    }
+    fn set_gamepad_button(pad: u32, btn: GamepadButton, down: bool) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_button(pad, btn, down) }
+    }
+    fn set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) {
+        Shared.with_mutex(state) { mut s => s.set_gamepad_axis(pad, axis, value) }
+    }
+    fn set_touch_point(id: i32, pos: math.Vec2) {
+        Shared.with_mutex(state) { mut s => s.set_touch_point(id, pos) }
+    }
+    fn clear_touch_point(id: i32) {
+        Shared.with_mutex(state) { mut s => s.clear_touch_point(id) }
+    }
+    fn clear_all_touches() {
+        Shared.with_mutex(state) { mut s => s.clear_all_touches() }
+    }
+    fn request_close(should_close: bool) {
+        Shared.with_mutex(state) { mut s => s.request_close(should_close) }
+    }
+}
+
+pub fn fletch.Input.Test.begin_frame() needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.begin_frame()
+}
+
+pub fn fletch.Input.Test.set_key(k: Key, down: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_key(k, down)
+}
+
+pub fn fletch.Input.Test.set_key_repeat(k: Key) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_key_repeat(k)
+}
+
+pub fn fletch.Input.Test.push_char(codepoint: u32) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.push_char(codepoint)
+}
+
+pub fn fletch.Input.Test.set_cursor_hidden(hidden: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_cursor_hidden(hidden)
+}
+
+pub fn fletch.Input.Test.set_cursor_locked(locked: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_cursor_locked(locked)
+}
+
+pub fn fletch.Input.Test.set_mouse_button(b: MouseButton, down: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_mouse_button(b, down)
+}
+
+pub fn fletch.Input.Test.set_mouse_position(pos: math.Vec2) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_mouse_position(pos)
+}
+
+pub fn fletch.Input.Test.add_mouse_wheel(delta: math.Vec2) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.add_mouse_wheel(delta)
+}
+pub fn fletch.Input.Test.set_gamepad_connected(pad: u32, connected: bool, name: str) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_gamepad_connected(pad, connected, name)
+}
+pub fn fletch.Input.Test.set_gamepad_button(pad: u32, btn: GamepadButton, down: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_gamepad_button(pad, btn, down)
+}
+pub fn fletch.Input.Test.set_gamepad_axis(pad: u32, axis: GamepadAxis, value: f32) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_gamepad_axis(pad, axis, value)
+}
+pub fn fletch.Input.Test.set_touch_point(id: i32, pos: math.Vec2) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_touch_point(id, pos)
+}
+pub fn fletch.Input.Test.clear_touch_point(id: i32) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.clear_touch_point(id)
+}
+pub fn fletch.Input.Test.clear_all_touches() needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.clear_all_touches()
+}
+
+pub fn fletch.Input.Test.request_close(should_close: bool) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.request_close(should_close)
+}
+
+/// Frame timing state for fixed-step tests and live window loops.
+@derive(Copy)
+pub struct FrameClock {
+    pub elapsed: f64 = 0.0
+    pub dt: f32 = 0.0f32
+    pub frame: u64 = 0u64
+    pub target_fps: u32 = 60u32
+}
+
+pub fn FrameClock.new(target_fps: u32) -> FrameClock {
+    FrameClock { target_fps }
+}
+
+pub fn FrameClock.step(mut c: FrameClock, dt: f32) {
+    let clamped = if !dt.is_finite() || dt < 0.0f32 { 0.0f32 } else { dt }
+    c.dt = clamped
+    c.elapsed = c.elapsed + clamped.to_f64()
+    c.frame = c.frame + 1u64
+}
+
+pub fn FrameClock.reset(mut c: FrameClock) {
+    c.elapsed = 0.0
+    c.dt = 0.0f32
+    c.frame = 0u64
+}
+
+pub fn FrameClock.fps(c: FrameClock) -> u32 {
+    if c.dt <= 0.0f32 { return 0u32 }
+    (1.0f32 / c.dt + 0.5f32).to_u32_sat()
+}
+
+/// Frame timing service implemented by deterministic test clocks and native window loops.
+pub service Time {
+    fn frame_time() -> f32
+    fn elapsed() -> f64
+    fn frame_count() -> u64
+    fn fps() -> u32
+}
+
+pub fn get_frame_time() -> f32 needs { Time } { Time.frame_time() }
+pub fn get_time() -> f64 needs { Time } { Time.elapsed() }
+pub fn get_frame_count() -> u64 needs { Time } { Time.frame_count() }
+pub fn get_fps() -> u32 needs { Time } { Time.fps() }
+
+/// Internal control service paired with `fletch.Time.Test`.
+pub service fletch.Time.TestControl {
+    fn step(dt: f32)
+    fn reset()
+}
+
+priv fn new_frame_clock(target_fps: u32) -> Shared<Mutex<FrameClock>> {
+    Shared.new_mutex(FrameClock.new(target_fps))
+}
+
+priv fn release_frame_clock(move c: Shared<Mutex<FrameClock>>) {
+    Shared.release_mutex(move c)
+}
+
+/// Deterministic controllable `Time` layer for headless tests and simulations.
+pub layer fletch.Time.Test(target_fps: u32): Time, fletch.Time.TestControl {
+    let state: Shared<Mutex<FrameClock>> = new_frame_clock(target_fps)
+    defer release_frame_clock(move state)
+    fn frame_time() -> f32 {
+        Shared.with_mutex(state) { c => c.dt }
+    }
+    fn elapsed() -> f64 {
+        Shared.with_mutex(state) { c => c.elapsed }
+    }
+    fn frame_count() -> u64 {
+        Shared.with_mutex(state) { c => c.frame }
+    }
+    fn fps() -> u32 {
+        Shared.with_mutex(state) { c => c.fps() }
+    }
+    fn step(dt: f32) {
+        Shared.with_mutex(state) { mut c => c.step(dt) }
+    }
+    fn reset() {
+        Shared.with_mutex(state) { mut c => c.reset() }
+    }
+}
+
+pub fn fletch.Time.Test.step(dt: f32) needs { fletch.Time.TestControl } {
+    fletch.Time.TestControl.step(dt)
+}
+
+pub fn fletch.Time.Test.reset() needs { fletch.Time.TestControl } {
+    fletch.Time.TestControl.reset()
+}
+
+/// Core immediate-mode drawing contract implemented by headless software and native GPU backends.
+pub service Draw {
+    fn width() -> u32
+    fn height() -> u32
+    fn clear(c: Rgba)
+    fn begin_mode_2d(camera: Camera2D)
+    fn end_mode_2d()
+    fn push_triangle(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, texture: TextureId)
+    fn push_quad(v0: Vertex2D, v1: Vertex2D, v2: Vertex2D, v3: Vertex2D, texture: TextureId)
+    fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId)
+    fn flush()
+    fn load_texture_from_image(img: image.Image) -> TextureId
+    fn update_texture(id: TextureId, img: image.Image) -> bool
+    fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool
+    fn set_texture_filter(id: TextureId, filter: TextureFilter)
+    fn set_texture_wrap(id: TextureId, wrap: TextureWrap)
+    fn gen_texture_mipmaps(id: TextureId) -> bool
+    fn unload_texture(id: TextureId) -> bool
+    fn is_texture_valid(id: TextureId) -> bool
+    fn begin_blend_mode(mode: BlendMode)
+    fn end_blend_mode()
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32)
+    fn end_scissor_mode()
+    fn load_render_texture(width: u32, height: u32) -> RenderTextureId
+    fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId
+    fn unload_render_texture(rt: RenderTextureId) -> bool
+    fn is_render_texture_valid(rt: RenderTextureId) -> bool
+    fn begin_texture_mode(rt: RenderTextureId)
+    fn end_texture_mode()
+    fn load_shader_wgsl(id: str, source: str) -> ShaderId fails { ShaderError }
+    fn unload_shader(id: ShaderId) -> bool
+    fn is_shader_valid(id: ShaderId) -> bool
+    fn set_shader_f32(id: ShaderId, name: str, value: f32) -> bool
+    fn set_shader_vec2(id: ShaderId, name: str, v: math.Vec2) -> bool
+    fn set_shader_vec3(id: ShaderId, name: str, v: math.Vec3) -> bool
+    fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool
+    fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool
+    fn draw_shader(id: ShaderId, time: f32, seed: f32)
+    fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32)
+    fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32)
+    fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32)
+}
+
+pub fn screen_width() -> u32 needs { Draw } { Draw.width() }
+pub fn screen_height() -> u32 needs { Draw } { Draw.height() }
+pub fn clear_background(c: Rgba) needs { Draw } { Draw.clear(c) }
+pub fn begin_mode_2d(camera: Camera2D) needs { Draw } { Draw.begin_mode_2d(camera) }
+pub fn end_mode_2d() needs { Draw } { Draw.end_mode_2d() }
+pub fn flush_draw() needs { Draw } { Draw.flush() }
+pub fn update_texture(id: TextureId, img: image.Image) -> bool needs { Draw } { Draw.update_texture(id, img) }
+pub fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool needs { Draw } { Draw.update_texture_rec(id, rec, pixels) }
+pub fn set_texture_filter(id: TextureId, filter: TextureFilter) needs { Draw } { Draw.set_texture_filter(id, filter) }
+pub fn set_texture_wrap(id: TextureId, wrap: TextureWrap) needs { Draw } { Draw.set_texture_wrap(id, wrap) }
+pub fn gen_texture_mipmaps(id: TextureId) -> bool needs { Draw } { Draw.gen_texture_mipmaps(id) }
+pub fn begin_blend_mode(mode: BlendMode) needs { Draw } { Draw.begin_blend_mode(mode) }
+pub fn end_blend_mode() needs { Draw } { Draw.end_blend_mode() }
+pub fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) needs { Draw } { Draw.begin_scissor_mode(x, y, w, h) }
+pub fn end_scissor_mode() needs { Draw } { Draw.end_scissor_mode() }
+pub fn load_render_texture(width: u32, height: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture(width, height) }
+pub fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_msaa(width, height, samples) }
+pub fn unload_render_texture(rt: RenderTextureId) -> bool needs { Draw } { Draw.unload_render_texture(rt) }
+pub fn is_render_texture_valid(rt: RenderTextureId) -> bool needs { Draw } { Draw.is_render_texture_valid(rt) }
+pub fn begin_texture_mode(rt: RenderTextureId) needs { Draw } { Draw.begin_texture_mode(rt) }
+pub fn end_texture_mode() needs { Draw } { Draw.end_texture_mode() }
+pub fn render_texture_color(rt: RenderTextureId) -> TextureId { rt.texture }
+pub fn load_shader_wgsl(id: str, source: str) -> ShaderId needs { Draw } fails { ShaderError } { Draw.load_shader_wgsl(id, source)? }
+pub fn unload_shader(id: ShaderId) -> bool needs { Draw } { Draw.unload_shader(id) }
+pub fn is_shader_valid(id: ShaderId) -> bool needs { Draw } { Draw.is_shader_valid(id) }
+pub fn set_shader_f32(id: ShaderId, name: str, value: f32) -> bool needs { Draw } { Draw.set_shader_f32(id, name, value) }
+pub fn set_shader_vec2(id: ShaderId, name: str, v: math.Vec2) -> bool needs { Draw } { Draw.set_shader_vec2(id, name, v) }
+pub fn set_shader_vec3(id: ShaderId, name: str, v: math.Vec3) -> bool needs { Draw } { Draw.set_shader_vec3(id, name, v) }
+pub fn set_shader_vec4(id: ShaderId, name: str, v: math.Vec4) -> bool needs { Draw } { Draw.set_shader_vec4(id, name, v) }
+pub fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool needs { Draw } { Draw.set_shader_color(id, name, c) }
+pub fn draw_shader(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
+pub fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_quad(id, dst, time, seed) }
+pub fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_texture(id, tex, dst, time, seed) }
+pub fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx(pass, tex, dst, time) }
+pub fn begin_shader_mode(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
+pub fn end_shader_mode() needs { Draw } { Draw.flush() }

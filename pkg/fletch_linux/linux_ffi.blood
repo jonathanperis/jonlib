@@ -1,0 +1,314 @@
+namespace fletch_linux
+
+/// C + WGSL layout-verified 20-byte 2D vertex matching `fletch.Vertex2D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+/// C + WGSL layout-verified 36-byte 3D vertex matching `fletch.Vertex3D` (`rgba` packed LE `0xAABBGGRR`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub rgba: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct LinuxDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct LinuxUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct LinuxEnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, abi.Wgsl)
+pub struct LinuxSkyboxUniforms {
+    pub inv_vp_x: [f32; 4]
+    pub inv_vp_y: [f32; 4]
+    pub inv_vp_z: [f32; 4]
+    pub inv_vp_w: [f32; 4]
+    pub cam_pos: [f32; 4]
+}
+
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct LinuxEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+@repr(C)
+@derive(abi.C, Eq)
+pub struct LinuxGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
+}
+
+pub const EV_KEY_DOWN: u32 = 1u32
+pub const EV_KEY_UP: u32 = 2u32
+pub const EV_MOUSE_DOWN: u32 = 3u32
+pub const EV_MOUSE_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_WHEEL: u32 = 6u32
+pub const EV_RESIZE: u32 = 7u32
+pub const EV_CLOSE: u32 = 8u32
+pub const EV_CHAR: u32 = 9u32
+pub const EV_TOUCH_DOWN: u32 = 10u32
+pub const EV_TOUCH_UP: u32 = 11u32
+pub const EV_TOUCH_MOVE: u32 = 12u32
+pub const EV_TOUCH_CANCEL: u32 = 13u32
+
+/// Reports compile-time Linux backend libraries discovered via `__has_include`.
+@derive(Copy, Eq, Show)
+pub struct LinuxCapabilities {
+    pub wayland: bool
+    pub x11: bool
+    pub vulkan: bool
+    pub pulse: bool
+    pub alsa: bool
+}
+
+pub fn linux_mouse_button_from_code(code: u32) -> fletch.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
+}
+
+pub fn pack_rgba_u32(c: fletch.Rgba) -> u32 {
+    c.r.to_u32() |
+        (c.g.to_u32() << 8u32) |
+        (c.b.to_u32() << 16u32) |
+        (c.a.to_u32() << 24u32)
+}
+
+/// Maps standard Linux evdev key codes (`linux/input-event-codes.h`) to `fletch.Key`.
+pub fn linux_evdev_to_key(code: u32) -> Option<fletch.Key> {
+    match code {
+        1u32 => .Some(.Escape),
+        14u32 => .Some(.Backspace),
+        15u32 => .Some(.Tab),
+        16u32 => .Some(.Q), 17u32 => .Some(.W), 18u32 => .Some(.E), 19u32 => .Some(.R),
+        20u32 => .Some(.T), 21u32 => .Some(.Y), 22u32 => .Some(.U), 23u32 => .Some(.I),
+        24u32 => .Some(.O), 25u32 => .Some(.P), 28u32 => .Some(.Enter),
+        29u32 => .Some(.LeftControl),
+        30u32 => .Some(.A), 31u32 => .Some(.S), 32u32 => .Some(.D), 33u32 => .Some(.F),
+        34u32 => .Some(.G), 35u32 => .Some(.H), 36u32 => .Some(.J), 37u32 => .Some(.K),
+        38u32 => .Some(.L), 42u32 => .Some(.LeftShift),
+        44u32 => .Some(.Z), 45u32 => .Some(.X), 46u32 => .Some(.C), 47u32 => .Some(.V),
+        48u32 => .Some(.B), 49u32 => .Some(.N), 50u32 => .Some(.M),
+        54u32 => .Some(.RightShift), 56u32 => .Some(.LeftAlt), 57u32 => .Some(.Space),
+        59u32 => .Some(.F1), 60u32 => .Some(.F2), 61u32 => .Some(.F3), 62u32 => .Some(.F4),
+        63u32 => .Some(.F5), 64u32 => .Some(.F6), 65u32 => .Some(.F7), 66u32 => .Some(.F8),
+        67u32 => .Some(.F9), 68u32 => .Some(.F10), 87u32 => .Some(.F11), 88u32 => .Some(.F12),
+        97u32 => .Some(.RightControl), 100u32 => .Some(.RightAlt),
+        103u32 => .Some(.Up), 105u32 => .Some(.Left), 106u32 => .Some(.Right),
+        108u32 => .Some(.Down), 111u32 => .Some(.Delete),
+        125u32 => .Some(.LeftSuper), 126u32 => .Some(.RightSuper),
+        _ => .None,
+    }
+}
+
+extern service LinuxSys {
+    fn offscreen_create(w: u32, h: u32) -> u64 = "fletch_linux_offscreen_create"
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "fletch_linux_window_create"
+    fn window_destroy(handle: u64) = "fletch_linux_window_destroy"
+    fn width(handle: u64) -> u32 = "fletch_linux_width"
+    fn height(handle: u64) -> u32 = "fletch_linux_height"
+    fn now_ns() -> u64 = "fletch_linux_now_ns"
+    fn poll_events(handle: u64, mut out_events: [LinuxEvent]) -> u32 = "fletch_linux_poll_events"
+    fn poll_gamepads(handle: u64, mut out_pads: [LinuxGamepad]) -> u32 = "fletch_linux_poll_gamepads"
+    fn vk_is_active(handle: u64) -> i32 = "fletch_linux_vk_is_active"
+    fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_linux_tex_create"
+    fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "fletch_linux_tex_update"
+    fn tex_update_rec(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: [u8],
+    ) -> i32 = "fletch_linux_tex_update_rec"
+    fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "fletch_linux_tex_set_filter"
+    fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "fletch_linux_tex_set_wrap"
+    fn tex_gen_mipmaps(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_gen_mipmaps"
+    fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_destroy"
+    fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_valid"
+    fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "fletch_linux_rt_create"
+    fn rt_create_msaa(handle: u64, w: u32, h: u32, samples: u32) -> u64 = "fletch_linux_rt_create_msaa"
+    fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "fletch_linux_rt_tex_packed"
+    fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_destroy"
+    fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_valid"
+    fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_begin"
+    fn rt_end(handle: u64) -> i32 = "fletch_linux_rt_end"
+    fn rt_pop_discard(handle: u64) = "fletch_linux_rt_pop_discard"
+    fn set_blend_mode(handle: u64, mode: u32) = "fletch_linux_set_blend_mode"
+    fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "fletch_linux_set_scissor"
+    fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "fletch_linux_clear_active"
+    fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_linux_offscreen_readback"
+    fn has_swapchain(handle: u64) -> i32 = "fletch_linux_has_swapchain"
+    fn shader_create(handle: u64, glsl_src: [u8]) -> u64 = "fletch_linux_shader_create"
+    fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_shader_destroy"
+    fn shader_draw(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "fletch_linux_shader_draw"
+    fn shader_draw_tex(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> i32 = "fletch_linux_shader_draw_tex"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "fletch_linux_begin_frame"
+    fn submit_batch(
+        handle: u64,
+        verts: [LinuxVertex2D],
+        indices: [u32],
+        cmds: [LinuxDrawCmd],
+    ) -> i32 = "fletch_linux_submit_batch"
+    fn submit_batch_3d(
+        handle: u64,
+        verts: [LinuxVertex3D],
+        indices: [u32],
+        cmds: [LinuxDrawCmd],
+        uniforms: LinuxUniforms3D,
+    ) -> i32 = "fletch_linux_submit_batch_3d"
+    fn shadow_begin(
+        handle: u64,
+        map_size: u32,
+        env: LinuxEnvShadowUniforms,
+    ) -> i32 = "fletch_linux_shadow_begin"
+    fn shadow_end(handle: u64) -> i32 = "fletch_linux_shadow_end"
+    fn shadow_clear(handle: u64) = "fletch_linux_shadow_clear"
+    fn set_env_3d(handle: u64, env: LinuxEnvShadowUniforms) = "fletch_linux_set_env_3d"
+    fn set_material_maps(
+        handle: u64,
+        normal_slot: u32,
+        normal_gen: u32,
+        mr_slot: u32,
+        mr_gen: u32,
+        em_slot: u32,
+        em_gen: u32,
+    ) = "fletch_linux_set_material_maps"
+    fn draw_skybox_3d(
+        handle: u64,
+        sky_u: LinuxSkyboxUniforms,
+        env: LinuxEnvShadowUniforms,
+    ) -> i32 = "fletch_linux_draw_skybox_3d"
+    fn submit_batch_3d_inst(
+        handle: u64,
+        verts: [LinuxVertex3D],
+        indices: [u32],
+        cmds: [LinuxDrawCmd],
+        instances: [fletch.Instance3D],
+        uniforms: LinuxUniforms3D,
+    ) -> i32 = "fletch_linux_submit_batch_3d_inst"
+    fn end_frame(handle: u64) -> i32 = "fletch_linux_end_frame"
+    fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "fletch_linux_audio_create"
+    fn audio_destroy(handle: u64) = "fletch_linux_audio_destroy"
+    fn audio_push(handle: u64, pcm: [f32]) -> u32 = "fletch_linux_audio_push"
+    fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "fletch_linux_audio_pull_test"
+    fn audio_queued_frames(handle: u64) -> u32 = "fletch_linux_audio_queued_frames"
+    fn audio_is_live(handle: u64) -> i32 = "fletch_linux_audio_is_live"
+    fn has_wayland() -> i32 = "fletch_linux_has_wayland"
+    fn has_x11() -> i32 = "fletch_linux_has_x11"
+    fn has_vulkan() -> i32 = "fletch_linux_has_vulkan"
+    fn has_pulse() -> i32 = "fletch_linux_has_pulse"
+    fn has_alsa() -> i32 = "fletch_linux_has_alsa"
+    fn window_backend(handle: u64) -> u32 = "fletch_linux_window_backend"
+    fn vulkan_devices(handle: u64) -> u32 = "fletch_linux_vulkan_devices"
+}
+
+pub fn probe_capabilities() -> LinuxCapabilities needs { LinuxSys } {
+    LinuxCapabilities {
+        wayland: LinuxSys.has_wayland() != 0,
+        x11: LinuxSys.has_x11() != 0,
+        vulkan: LinuxSys.has_vulkan() != 0,
+        pulse: LinuxSys.has_pulse() != 0,
+        alsa: LinuxSys.has_alsa() != 0,
+    }
+}

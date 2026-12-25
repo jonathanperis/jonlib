@@ -17,19 +17,19 @@ priv fn step_zero_alloc_burst_wrapper(mut w: TerraWorld) -> (bool, bool, bool, b
     (saw_step, saw_hit, moved_cell, saw_pulse)
 }
 
-priv fn step_terra_from_input(mut w: TerraWorld) needs { jonlib.Input, jonlib.Time } {
+priv fn step_terra_from_input(mut w: TerraWorld) needs { fletch.Input, fletch.Time } {
     let mx: f32 = 0.0f32
     let mz: f32 = 0.0f32
     let turn: f32 = 0.0f32
-    if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { mx = mx - 1.0f32 }
-    if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { mx = mx + 1.0f32 }
-    if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { mz = mz - 1.0f32 }
-    if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { mz = mz + 1.0f32 }
-    if jonlib.is_key_down(.Q) { turn = turn + 1.0f32 }
-    if jonlib.is_key_down(.E) { turn = turn - 1.0f32 }
-    if jonlib.is_key_pressed(.C) { w.cycle_camera() }
-    if jonlib.is_key_pressed(.H) { w.toggle_shadows() }
-    let _ = w.step_fixed(mx, mz, turn, jonlib.get_frame_time())
+    if fletch.is_key_down(.A) || fletch.is_key_down(.Left) { mx = mx - 1.0f32 }
+    if fletch.is_key_down(.D) || fletch.is_key_down(.Right) { mx = mx + 1.0f32 }
+    if fletch.is_key_down(.W) || fletch.is_key_down(.Up) { mz = mz - 1.0f32 }
+    if fletch.is_key_down(.S) || fletch.is_key_down(.Down) { mz = mz + 1.0f32 }
+    if fletch.is_key_down(.Q) { turn = turn + 1.0f32 }
+    if fletch.is_key_down(.E) { turn = turn - 1.0f32 }
+    if fletch.is_key_pressed(.C) { w.cycle_camera() }
+    if fletch.is_key_pressed(.H) { w.toggle_shadows() }
+    let _ = w.step_fixed(mx, mz, turn, fletch.get_frame_time())
 }
 
 test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, and SW render" {
@@ -100,58 +100,58 @@ test "M31 TerraWorld step_fixed zero-alloc, gait, FABRIK, DDA, spatial audio, an
     assert std.f32.abs(lb.sub(la).length() - 1.35f32) < 0.08f32
 
     // Drive 3D spatial audio playback directly from emitted footstep & beacon events.
-    provide { jonlib.Headless.Audio(48000u32) } {
-        let step_clip = jonlib.SoundClip.sfx(48000u32, .Hit)
-        let pulse_clip = jonlib.SoundClip.sfx(48000u32, .Powerup)
-        let sid_step = jonlib.load_sound_clip(step_clip)
-        let sid_pulse = jonlib.load_sound_clip(pulse_clip)
+    provide { fletch.Headless.Audio(48000u32) } {
+        let step_clip = fletch.SoundClip.sfx(48000u32, .Hit)
+        let pulse_clip = fletch.SoundClip.sfx(48000u32, .Powerup)
+        let sid_step = fletch.load_sound_clip(step_clip)
+        let sid_pulse = fletch.load_sound_clip(pulse_clip)
         let cam = w.active_camera()
         let fwd = cam.target.sub(cam.position).normalize_or_zero()
-        jonlib.set_listener_3d(jonlib.AudioListener3D {
+        fletch.set_listener_3d(fletch.AudioListener3D {
             position: cam.position,
             forward: fwd,
             up: math.Vec3.Y,
             velocity: math.Vec3.ZERO,
             speed_of_sound: 343.0f32,
         })
-        assert jonlib.play_sound_3d(sid_step, jonlib.AudioSource3D.at(step_pos), 0.5f32, false) >= 0
-        assert jonlib.play_sound_3d(sid_pulse, jonlib.AudioSource3D.at(pulse_pos), 0.35f32, false) >= 0
+        assert fletch.play_sound_3d(sid_step, fletch.AudioSource3D.at(step_pos), 0.5f32, false) >= 0
+        assert fletch.play_sound_3d(sid_pulse, fletch.AudioSource3D.at(pulse_pos), 0.35f32, false) >= 0
         let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
-        assert jonlib.Headless.audio_render_frames(mut pcm) == 256u64
+        assert fletch.Headless.audio_render_frames(mut pcm) == 256u64
         let peak = 0.0f32
         for s in pcm {
             let a = std.f32.abs(s)
             if a > peak { peak = a }
         }
         assert peak > 1e-4f32
-        let _ = jonlib.unload_sound(sid_step)
-        let _ = jonlib.unload_sound(sid_pulse)
+        let _ = fletch.unload_sound(sid_step)
+        let _ = fletch.unload_sound(sid_pulse)
     }
 
     // Exercise all 3 camera modes (incl. wrap) and shadows on/off/on with real pixel diffs.
-    let img = provide { jonlib.Headless.Software(128u32, 96u32) } {
+    let img = provide { fletch.Headless.Software(128u32, 96u32) } {
         let assets = TerraAssets.create(w)
         let vc0 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        let h0 = jonlib.Headless.checksum()
+        let h0 = fletch.Headless.checksum()
         assert vc0 >= 1u32 && vc0 <= w.chunk_metas.len().to_u32()
         w.cycle_camera()
         let vc1 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        let h1 = jonlib.Headless.checksum()
+        let h1 = fletch.Headless.checksum()
         assert vc1 >= 1u32 && vc1 <= w.chunk_metas.len().to_u32() && h1 != h0
         w.cycle_camera()
         let vc2 = render_terra_frame(w, mut assets, 128u32, 96u32)
-        let h2 = jonlib.Headless.checksum()
+        let h2 = fletch.Headless.checksum()
         assert vc2 >= 1u32 && vc2 <= w.chunk_metas.len().to_u32() && h2 != h1 && h2 != h0
         w.toggle_shadows()
         let _ = render_terra_frame(w, mut assets, 128u32, 96u32)
-        let h2_noshd = jonlib.Headless.checksum()
+        let h2_noshd = fletch.Headless.checksum()
         assert h2_noshd != h2
         w.toggle_shadows()
         assert w.shadows_enabled
         w.cycle_camera()
         assert w.cam_mode == .Follow
         assets.destroy()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
     assert img.w == 128u32 && img.h == 96u32
 }
@@ -170,7 +170,7 @@ test "M32A TerraWorld advance edge cases and tiny-screen hud_trail safety" {
 
     // Reconfigured 120 Hz FixedStepLoop must use loop_state.fixed_dt (not hardcoded 1/60s).
     let w120 = TerraWorld.new(11u64)
-    w120.loop_state = jonlib.FixedStepLoop.new(120.0f32)
+    w120.loop_state = fletch.FixedStepLoop.new(120.0f32)
     let (s120, _) = w120.advance(0.0f32, -1.0f32, 0.0f32, 0.05f32)
     assert s120 >= 5u32
     assert std.f64.abs(w120.sim_time_f64 - (s120.to_f64() / 120.0)) < 1e-4
@@ -185,38 +185,38 @@ test "M32A TerraWorld advance edge cases and tiny-screen hud_trail safety" {
 }
 
 test "M31 TerraWorld live Input matches binary InputReplay via Headless.Replay" {
-    let rec = jonlib.InputRecorder.new(77u64)
-    let live_res = provide { jonlib.Input.Test, jonlib.Time.Test(60u32), jonlib.Headless.Software(96u32, 72u32) } {
+    let rec = fletch.InputRecorder.new(77u64)
+    let live_res = provide { fletch.Input.Test, fletch.Time.Test(60u32), fletch.Headless.Software(96u32, 72u32) } {
         let w = TerraWorld.new(77u64)
         for i in 0..24u64 {
-            jonlib.Input.Test.begin_frame()
-            jonlib.Input.Test.set_key(.W, i < 16u64)
-            jonlib.Input.Test.set_key(.D, i >= 6u64 && i < 18u64)
-            jonlib.Input.Test.set_key(.Q, i >= 10u64 && i < 20u64)
-            jonlib.Input.Test.set_key(.C, i == 12u64)
-            jonlib.Input.Test.set_key(.H, i == 18u64)
-            jonlib.Time.Test.step(1.0f32 / 60.0f32)
-            rec.record_current(jonlib.get_frame_time())
+            fletch.Input.Test.begin_frame()
+            fletch.Input.Test.set_key(.W, i < 16u64)
+            fletch.Input.Test.set_key(.D, i >= 6u64 && i < 18u64)
+            fletch.Input.Test.set_key(.Q, i >= 10u64 && i < 20u64)
+            fletch.Input.Test.set_key(.C, i == 12u64)
+            fletch.Input.Test.set_key(.H, i == 18u64)
+            fletch.Time.Test.step(1.0f32 / 60.0f32)
+            rec.record_current(fletch.get_frame_time())
             step_terra_from_input(mut w)
             w.push_hud_trail_for_screen(96u32, 72u32, 1.0f32 / 60.0f32)
         }
         let assets = TerraAssets.create(w)
         let _ = render_terra_frame(w, mut assets, 96u32, 72u32)
         assets.destroy()
-        (w.state_hash(), jonlib.Headless.checksum(), w.cam_mode, w.shadows_enabled)
+        (w.state_hash(), fletch.Headless.checksum(), w.cam_mode, w.shadows_enabled)
     }
     let raw = rec.finish().to_bytes()
-    let parsed = jonlib.InputReplay.from_bytes(raw)?
-    let rep_res = provide { jonlib.Headless.Replay(parsed), jonlib.Headless.Software(96u32, 72u32) } {
+    let parsed = fletch.InputReplay.from_bytes(raw)?
+    let rep_res = provide { fletch.Headless.Replay(parsed), fletch.Headless.Software(96u32, 72u32) } {
         let w = TerraWorld.new(77u64)
-        while jonlib.Headless.Replay.advance_frame() {
+        while fletch.Headless.Replay.advance_frame() {
             step_terra_from_input(mut w)
             w.push_hud_trail_for_screen(96u32, 72u32, 1.0f32 / 60.0f32)
         }
         let assets = TerraAssets.create(w)
         let _ = render_terra_frame(w, mut assets, 96u32, 72u32)
         assets.destroy()
-        (w.state_hash(), jonlib.Headless.checksum(), w.cam_mode, w.shadows_enabled)
+        (w.state_hash(), fletch.Headless.checksum(), w.cam_mode, w.shadows_enabled)
     }
     assert live_res.0 != 0u64 && live_res.1 != 0u64
     assert live_res.0 == rep_res.0
@@ -303,29 +303,29 @@ test "M34A terra_core host_helpers parse_u64_ascii, make_demo_world, and step_te
 
     // Smoke mode must step deterministically using fixed_dt even when wall dt is tiny (H06).
     let (quit_s, sw_s, sh_s) = provide {
-        jonlib.Headless.Software(320u32, 240u32),
-        jonlib.Headless.Audio(48000u32),
-        jonlib.Input.Test,
-        jonlib.Time.Test(60u32),
+        fletch.Headless.Software(320u32, 240u32),
+        fletch.Headless.Audio(48000u32),
+        fletch.Input.Test,
+        fletch.Time.Test(60u32),
     } {
-        let sfx_a = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Hit))
-        let sfx_b = jonlib.load_sound_clip(jonlib.SoundClip.sfx(48000u32, .Powerup))
+        let sfx_a = fletch.load_sound_clip(fletch.SoundClip.sfx(48000u32, .Hit))
+        let sfx_b = fletch.load_sound_clip(fletch.SoundClip.sfx(48000u32, .Powerup))
         let w = TerraWorld.new(42u64)
-        jonlib.Input.Test.begin_frame()
-        jonlib.Time.Test.step(0.001f32)
+        fletch.Input.Test.begin_frame()
+        fletch.Time.Test.step(0.001f32)
         let r0 = step_terra_host_frame(mut w, sfx_a, sfx_b, 10u64, 0u64)
         assert w.step_count == 1u64
         // Escape quits immediately.
-        jonlib.Input.Test.begin_frame()
-        jonlib.Input.Test.set_key(.Escape, true)
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_key(.Escape, true)
         let r_esc = step_terra_host_frame(mut w, sfx_a, sfx_b, 0u64, 1u64)
         assert r_esc.0 && r_esc.1 == 0u32 && r_esc.2 == 0u32
         // R at u64::MAX must not overflow (W11), and same-frame C/H must apply cleanly.
-        jonlib.Input.Test.begin_frame()
-        jonlib.Input.Test.set_key(.R, true)
-        jonlib.Input.Test.set_key(.C, true)
-        jonlib.Input.Test.set_key(.H, true)
-        jonlib.Time.Test.step(1.0f32 / 60.0f32)
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_key(.R, true)
+        fletch.Input.Test.set_key(.C, true)
+        fletch.Input.Test.set_key(.H, true)
+        fletch.Time.Test.step(1.0f32 / 60.0f32)
         let r_rch = step_terra_host_frame(mut w, sfx_a, sfx_b, 0u64, 0xFFFFFFFFFFFFFFFFu64)
         assert !r_rch.0 && w.cam_mode == .Orbital && !w.shadows_enabled && w.step_count == 1u64
         r0

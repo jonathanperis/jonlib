@@ -1,0 +1,1653 @@
+namespace fletch_mac
+
+/// Owns a Metal offscreen or AppKit window context plus reusable zero-alloc 2D/3D batch/event buffers.
+pub struct MacContext {
+    pub handle: u64
+    pub offscreen: bool
+    pub width: u32
+    pub height: u32
+    pub batch3d: fletch.Batcher3D
+    pub shaders: fletch.ShaderSlotMap
+    pub postfx_cache: [fletch.ShaderId; 7]
+    pub shadow_cfg: fletch.ShadowConfig
+    pub shadow_active: bool = false
+    pub shadow_failed: bool = false
+    pub skybox: fletch.Skybox3D
+    pub has_ibl: bool = false
+    pub cmd_scratch: Vec<MetalDrawCmd>
+    pub event_scratch: Vec<MacEvent>
+    pub gamepad_scratch: Vec<MacGamepad>
+    pub input: fletch.InputState
+    pub clock: fletch.FrameClock
+    pub last_ns: u64
+    pub frame_open: bool
+    pub frame_failed: bool = false
+    pub events_polled: bool = false
+    pub rt_depth: u32 = 0u32
+    pub clear_color: fletch.Rgba
+}
+
+priv fn new_event_scratch() -> Vec<MacEvent> {
+    let ev: MacEvent = MacEvent { kind: 0u32, code: 0u32, a: 0.0f32, b: 0.0f32 }
+    Vec.filled(128u64, ev)
+}
+
+priv fn new_gamepad_scratch() -> Vec<MacGamepad> {
+    let out: Vec<MacGamepad> = Vec.with_capacity(fletch.MAX_GAMEPADS)
+    for _i in 0..fletch.MAX_GAMEPADS {
+        out.push(MacGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
+    }
+    out
+}
+
+pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { MacSys } {
+    let handle = MacSys.offscreen_create(width, height)
+    let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
+    let ok = handle != 0u64 && MacSys.begin_frame(handle, 0u8, 0u8, 0u8, 255u8) != 0
+    MacContext {
+        handle,
+        offscreen: true,
+        width,
+        height,
+        batch3d: fletch.Batcher3D.new(),
+        shaders: fletch.ShaderSlotMap.new(),
+        postfx_cache: [fletch.ShaderId.NONE; 7],
+        shadow_cfg: fletch.ShadowConfig.default(),
+        shadow_active: false,
+        shadow_failed: false,
+        skybox: fletch.Skybox3D.default(),
+        has_ibl: false,
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
+        input: fletch.InputState.new(),
+        clock: fletch.FrameClock.new(60u32),
+        last_ns: MacSys.now_ns(),
+        frame_open: ok,
+        frame_failed: !ok,
+        events_polled: false,
+        rt_depth: 0u32,
+        clear_color: fletch.BLACK,
+    }
+}
+
+pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext needs { MacSys } {
+    let handle = provide { std.mem.Arena } {
+        let cs = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"fletch" }
+        MacSys.window_create(cs, width, height)
+    }
+    let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
+    let actual_w = if handle != 0u64 { MacSys.width(handle) } else { width }
+    let actual_h = if handle != 0u64 { MacSys.height(handle) } else { height }
+    MacContext {
+        handle,
+        offscreen: false,
+        width: actual_w,
+        height: actual_h,
+        batch3d: fletch.Batcher3D.new(),
+        shaders: fletch.ShaderSlotMap.new(),
+        postfx_cache: [fletch.ShaderId.NONE; 7],
+        shadow_cfg: fletch.ShadowConfig.default(),
+        shadow_active: false,
+        shadow_failed: false,
+        skybox: fletch.Skybox3D.default(),
+        has_ibl: false,
+        cmd_scratch,
+        event_scratch: new_event_scratch(),
+        gamepad_scratch: new_gamepad_scratch(),
+        input: fletch.InputState.new(),
+        clock: fletch.FrameClock.new(60u32),
+        last_ns: MacSys.now_ns(),
+        frame_open: false,
+        frame_failed: false,
+        events_polled: false,
+        rt_depth: 0u32,
+        clear_color: fletch.BLACK,
+    }
+}
+
+pub fn MacContext.destroy(move ctx: MacContext) needs { MacSys } {
+    if ctx.handle != 0u64 {
+        MacSys.destroy(ctx.handle)
+    }
+}
+
+priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
+    ctx.input.begin_frame()
+    if ctx.handle == 0u64 { return }
+    let n = MacSys.poll_events(ctx.handle, mut ctx.event_scratch)
+    for i in 0..n.to_u64() {
+        let ev = ctx.event_scratch[i]
+        if ev.kind == EV_KEY_DOWN {
+            if mac_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, true)
+            }
+        } else if ev.kind == EV_KEY_REPEAT {
+            if mac_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key_repeat(k)
+            }
+        } else if ev.kind == EV_CHAR {
+            ctx.input.push_char(ev.code)
+        } else if ev.kind == EV_KEY_UP {
+            if mac_key_from_index(ev.code) is .Some(k) {
+                ctx.input.set_key(k, false)
+            }
+        } else if ev.kind == EV_MOUSE_DOWN {
+            ctx.input.set_mouse_button(mac_mouse_button_from_code(ev.code), true)
+        } else if ev.kind == EV_MOUSE_UP {
+            ctx.input.set_mouse_button(mac_mouse_button_from_code(ev.code), false)
+        } else if ev.kind == EV_MOUSE_MOVE {
+            if ev.code == 1u32 {
+                let cur = ctx.input.mouse_position()
+                ctx.input.set_mouse_position(math.Vec2.new(cur.x + ev.a, cur.y + ev.b))
+            } else {
+                ctx.input.set_mouse_position(math.Vec2.new(ev.a, ev.b))
+            }
+        } else if ev.kind == EV_MOUSE_WHEEL {
+            ctx.input.add_mouse_wheel(math.Vec2.new(ev.a, ev.b))
+        } else if ev.kind == EV_RESIZE {
+            ctx.width = ev.a.to_u32_sat()
+            ctx.height = ev.b.to_u32_sat()
+        } else if ev.kind == EV_CLOSE {
+            ctx.input.request_close(true)
+        }
+    }
+    let gp_count = MacSys.poll_gamepads(mut ctx.gamepad_scratch)
+    for gi in 0..fletch.MAX_GAMEPADS {
+        if gi < gp_count.to_u64() && ctx.gamepad_scratch[gi].connected != 0u32 {
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, "GameController")
+            for bi in 0..fletch.GAMEPAD_BUTTON_COUNT {
+                ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
+            }
+            for ai in 0..fletch.GAMEPAD_AXIS_COUNT {
+                ctx.input.set_gamepad_axis_index(gi.to_u32(), ai, ctx.gamepad_scratch[gi].axes[ai])
+            }
+        } else {
+            ctx.input.set_gamepad_connected(gi.to_u32(), false, "")
+        }
+    }
+}
+
+pub fn MacContext.clear(mut ctx: MacContext, c: fletch.Rgba) needs { MacSys } {
+    ctx.batch3d.clear()
+    ctx.clear_color = c
+    if ctx.handle != 0u64 {
+        if ctx.frame_failed && (!ctx.offscreen || ctx.rt_depth > 0u32) { return }
+        if ctx.frame_failed && ctx.offscreen && ctx.rt_depth == 0u32 {
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+        }
+        MacSys.clear_2d(ctx.handle)
+        let ok = MacSys.clear_active(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        if ctx.rt_depth == 0u32 {
+            ctx.frame_open = ok
+        }
+    }
+}
+
+priv fn blend_mode_code(mode: fletch.BlendMode) -> u32 {
+    match mode {
+        .Alpha => 0u32,
+        .Additive => 1u32,
+        .Multiply => 2u32,
+        .Premultiplied => 3u32,
+    }
+}
+
+priv fn filter_code(f: fletch.TextureFilter) -> u32 {
+    match f {
+        .Point => 0u32,
+        .Bilinear => 1u32,
+        .Trilinear => 2u32,
+    }
+}
+
+priv fn wrap_code(w: fletch.TextureWrap) -> u32 {
+    match w {
+        .Clamp => 0u32,
+        .Repeat => 1u32,
+    }
+}
+
+pub fn MacContext.update_texture(mut ctx: MacContext, id: fletch.TextureId, img: image.Image) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() || img.w != id.width || img.h != id.height { return false }
+    ctx.flush()
+    MacSys.tex_update(ctx.handle, id.id, id.gen, img.pixels) != 0
+}
+
+pub fn MacContext.update_texture_rec(mut ctx: MacContext, id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() || rec.x < 0 || rec.y < 0 || rec.w <= 0 || rec.h <= 0 { return false }
+    ctx.flush()
+    MacSys.tex_update_rec(
+        ctx.handle,
+        id.id,
+        id.gen,
+        rec.x.to_u32(),
+        rec.y.to_u32(),
+        rec.w.to_u32(),
+        rec.h.to_u32(),
+        pixels,
+    ) != 0
+}
+
+pub fn MacContext.set_texture_filter(mut ctx: MacContext, id: fletch.TextureId, filter: fletch.TextureFilter) needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    MacSys.tex_set_filter(ctx.handle, id.id, id.gen, filter_code(filter))
+}
+
+pub fn MacContext.set_texture_wrap(mut ctx: MacContext, id: fletch.TextureId, wrap: fletch.TextureWrap) needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    MacSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
+}
+
+pub fn MacContext.gen_texture_mipmaps(mut ctx: MacContext, id: fletch.TextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    ctx.flush()
+    MacSys.tex_gen_mipmaps(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.begin_blend_mode(mut ctx: MacContext, mode: fletch.BlendMode) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    MacSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
+}
+
+pub fn MacContext.end_blend_mode(mut ctx: MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    MacSys.set_blend_mode(ctx.handle, 0u32)
+}
+
+pub fn MacContext.begin_scissor_mode(mut ctx: MacContext, x: i32, y: i32, w: i32, h: i32) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    MacSys.set_scissor(ctx.handle, 1, x, y, w, h)
+}
+
+pub fn MacContext.end_scissor_mode(mut ctx: MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush()
+    MacSys.set_scissor(ctx.handle, 0, 0, 0, 0, 0)
+}
+
+pub fn MacContext.load_render_texture(mut ctx: MacContext, width: u32, height: u32) -> fletch.RenderTextureId needs { MacSys } {
+    ctx.load_render_texture_msaa(width, height, 1u32)
+}
+
+pub fn MacContext.load_render_texture_msaa(mut ctx: MacContext, width: u32, height: u32, samples: u32) -> fletch.RenderTextureId needs { MacSys } {
+    if ctx.handle == 0u64 || width == 0u32 || height == 0u32 { return fletch.RenderTextureId.NONE }
+    let packed = MacSys.rt_create_msaa(ctx.handle, width, height, samples)
+    if packed == 0u64 { return fletch.RenderTextureId.NONE }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    let tex_packed = MacSys.rt_tex_packed(ctx.handle, slot, gen)
+    let ts = (tex_packed & 0xFFFFFFFFu64).to_u32()
+    let tg = (tex_packed >> 32u64).to_u32()
+    fletch.RenderTextureId {
+        id: slot,
+        gen,
+        width,
+        height,
+        texture: fletch.TextureId { id: ts, gen: tg, width, height },
+    }
+}
+
+pub fn MacContext.unload_render_texture(mut ctx: MacContext, rt: fletch.RenderTextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || rt.is_none() { return false }
+    ctx.flush()
+    MacSys.rt_destroy(ctx.handle, rt.id, rt.gen) != 0
+}
+
+pub fn MacContext.is_render_texture_valid(ctx: MacContext, rt: fletch.RenderTextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || rt.is_none() { return false }
+    MacSys.rt_valid(ctx.handle, rt.id, rt.gen) != 0
+}
+
+pub fn MacContext.begin_texture_mode(mut ctx: MacContext, rt: fletch.RenderTextureId) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || rt.is_none() { return }
+    ctx.flush()
+    if ctx.frame_failed { return }
+    if MacSys.rt_begin(ctx.handle, rt.id, rt.gen) != 0 {
+        ctx.rt_depth = ctx.rt_depth + 1u32
+    }
+}
+
+pub fn MacContext.end_texture_mode(mut ctx: MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.rt_depth == 0u32 { return }
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        MacSys.clear_2d(ctx.handle)
+        MacSys.rt_pop_discard(ctx.handle)
+        ctx.rt_depth = ctx.rt_depth - 1u32
+        return
+    }
+    ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        MacSys.clear_2d(ctx.handle)
+        MacSys.rt_pop_discard(ctx.handle)
+        ctx.rt_depth = ctx.rt_depth - 1u32
+        return
+    }
+    let ok = MacSys.rt_end(ctx.handle) != 0
+    ctx.rt_depth = ctx.rt_depth - 1u32
+    if !ok {
+        ctx.frame_failed = true
+    }
+}
+
+priv fn str_to_bytes_vec(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for i in 0..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+pub fn MacContext.load_shader_wgsl(mut ctx: MacContext, id: str, source: str) -> fletch.ShaderId needs { MacSys } fails { fletch.ShaderError } {
+    let sid = ctx.shaders.load_wgsl(id, source)?
+    let msl = try { ctx.shaders.emit_msl_source(sid)? } catch {
+        err => {
+            let _ = ctx.shaders.remove(sid)
+            fail err
+        }
+    }
+    let msl_bytes = str_to_bytes_vec(msl)
+    let packed = MacSys.shader_create(ctx.handle, msl_bytes)
+    if packed == 0u64 {
+        let _ = ctx.shaders.remove(sid)
+        fail fletch.ShaderError.CompileFailed { message: "Metal failed to compile emitted MSL" }
+    }
+    let bslot = (packed & 0xFFFFFFFFu64).to_u32()
+    let bgen = (packed >> 32u64).to_u32()
+    let _ = ctx.shaders.set_backend_handle(sid, bslot, bgen)
+    sid
+}
+
+pub fn MacContext.unload_shader(mut ctx: MacContext, id: fletch.ShaderId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    ctx.flush()
+    match ctx.shaders.backend_handle(id) {
+        .Some((bslot, bgen)) => {
+            let _ = MacSys.shader_destroy(ctx.handle, bslot, bgen)
+        }
+        .None => {}
+    }
+    ctx.shaders.remove(id)
+}
+
+pub fn MacContext.draw_shader_impl(
+    mut ctx: MacContext,
+    id: fletch.ShaderId,
+    dst: Option<fletch.RectF>,
+    time: f32,
+    seed: f32,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    if ctx.frame_failed { return }
+    let w = MacSys.width(ctx.handle)
+    let h = MacSys.height(ctx.handle)
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    match dst {
+        .Some(r) => {
+            if MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 1, r.x, r.y, r.w, r.h, time, seed) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+        .None => {
+            if MacSys.shader_draw(ctx.handle, bslot, bgen, frame_bytes, params_bytes, 0, 0.0f32, 0.0f32, 0.0f32, 0.0f32, time, seed) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+    }
+}
+
+pub fn MacContext.draw_shader_texture_impl(
+    mut ctx: MacContext,
+    id: fletch.ShaderId,
+    tex: fletch.TextureId,
+    dst: fletch.RectF,
+    time: f32,
+    seed: f32,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || !ctx.shaders.is_valid(id) { return }
+    let .Some((bslot, bgen)) = ctx.shaders.backend_handle(id) else { return }
+    ctx.flush()
+    if ctx.frame_failed { return }
+    let w = MacSys.width(ctx.handle)
+    let h = MacSys.height(ctx.handle)
+    let .Some((frame_bytes, params_bytes)) = ctx.shaders.pack_uniforms(id, w, h, time, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), seed) else { return }
+    if MacSys.shader_draw_tex(ctx.handle, bslot, bgen, tex.id, tex.gen, frame_bytes, params_bytes, 1, dst.x, dst.y, dst.w, dst.h, time, seed) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
+pub fn MacContext.draw_postfx_impl(
+    mut ctx: MacContext,
+    pass: fletch.PostFxPass,
+    tex: fletch.TextureId,
+    dst: fletch.RectF,
+    time: f32,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
+    let idx = pass.kind.code().to_u64()
+    if idx >= fletch.POSTFX_KIND_COUNT { return }
+    let sid = ctx.postfx_cache[idx]
+    if sid.is_none() || !ctx.shaders.is_valid(sid) {
+        let src = fletch.postfx_wgsl_source(pass.kind)
+        sid = try {
+            ctx.load_shader_wgsl("postfx_$idx", src)?
+        } catch {
+            fletch.ShaderError.CompileFailed { .. } | fletch.ShaderError.InvalidShader | fletch.ShaderError.RenderFailed { .. } => fletch.ShaderId.NONE,
+        }
+        ctx.postfx_cache[idx] = sid
+    }
+    if sid.is_none() { return }
+    let _ = fletch.bind_postfx_params(mut ctx.shaders, sid, pass)
+    ctx.draw_shader_texture_impl(sid, tex, dst, time, 0.0f32)
+}
+
+priv fn push_camera_2d_to_mac(handle: u64, cam: fletch.Camera2D) needs { MacSys } {
+    let sc = if cam.rotation == 0.0f32 { (0.0f32, 1.0f32) } else { std.f32.sin_cos(cam.rotation * fletch.DEG_TO_RAD) }
+    MacSys.set_camera_2d(handle, cam.target.x, cam.target.y, cam.offset.x, cam.offset.y, cam.zoom, sc.0, sc.1)
+}
+
+pub fn MacContext.begin_mode_2d(ctx: MacContext, cam: fletch.Camera2D) needs { MacSys } {
+    push_camera_2d_to_mac(ctx.handle, cam)
+}
+
+pub fn MacContext.end_mode_2d(ctx: MacContext) needs { MacSys } {
+    MacSys.clear_camera_2d(ctx.handle)
+}
+
+pub fn MacContext.begin_mode_3d(mut ctx: MacContext, cam: fletch.Camera3D) needs { MacSys } {
+    ctx.flush()
+    ctx.batch3d.begin_camera(cam)
+}
+
+pub fn MacContext.end_mode_3d(mut ctx: MacContext) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
+    ctx.batch3d.set_material(fletch.Material3D.default())
+    MacSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    ctx.batch3d.end_camera()
+}
+
+pub fn MacContext.set_light_3d(mut ctx: MacContext, light: fletch.DirLight) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_light(light)
+}
+
+pub fn MacContext.set_light_rig_3d(mut ctx: MacContext, rig: fletch.LightRig) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_light_rig(rig)
+}
+
+pub fn MacContext.set_material_3d(mut ctx: MacContext, mat: fletch.Material3D) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material(mat)
+}
+
+priv fn live_metal_pbr_maps(handle: u64, maps: fletch.PbrMaterialMaps) -> fletch.PbrMaterialMaps needs { MacSys } {
+    if !maps.has_any() {
+        return maps.mask_flags(0u32)
+    }
+    let mask: u32 =
+        (if !maps.normal_map.is_none() && MacSys.tex_is_valid(handle, maps.normal_map.id, maps.normal_map.gen) != 0 { 1u32 } else { 0u32 }) |
+        (if !maps.metallic_roughness_map.is_none() && MacSys.tex_is_valid(handle, maps.metallic_roughness_map.id, maps.metallic_roughness_map.gen) != 0 { 2u32 } else { 0u32 }) |
+        (if !maps.emissive_map.is_none() && MacSys.tex_is_valid(handle, maps.emissive_map.id, maps.emissive_map.gen) != 0 { 4u32 } else { 0u32 })
+    maps.mask_flags(mask)
+}
+
+pub fn MacContext.set_material_maps_3d(mut ctx: MacContext, maps: fletch.PbrMaterialMaps) needs { MacSys } {
+    if maps == ctx.batch3d.pbr_maps { return }
+    ctx.flush_3d()
+    ctx.batch3d.set_material_maps(maps)
+    let live = live_metal_pbr_maps(ctx.handle, maps)
+    MacSys.set_material_maps(
+        ctx.handle,
+        live.normal_map.id, live.normal_map.gen,
+        live.metallic_roughness_map.id, live.metallic_roughness_map.gen,
+        live.emissive_map.id, live.emissive_map.gen,
+    )
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, live.sanitized_occlusion())
+    MacSys.set_env_3d(ctx.handle, env)
+}
+
+priv fn pack_metal_env(shadow: view fletch.ShadowConfig, sky: fletch.Skybox3D, has_ibl: bool, occ: f32) -> MetalEnvShadowUniforms {
+    let e = fletch.EnvShadowUniforms.pack_with_occ(shadow, sky, has_ibl, occ)
+    MetalEnvShadowUniforms {
+        light_vp_x: e.light_vp_x,
+        light_vp_y: e.light_vp_y,
+        light_vp_z: e.light_vp_z,
+        light_vp_w: e.light_vp_w,
+        shadow_params: e.shadow_params,
+        sky_zenith: e.sky_zenith,
+        sky_horizon: e.sky_horizon,
+        sky_ground: e.sky_ground,
+        sun_dir_ibl: e.sun_dir_ibl,
+    }
+}
+
+pub fn MacContext.begin_shadow_pass_3d(mut ctx: MacContext, config: fletch.ShadowConfig) needs { MacSys } {
+    ctx.flush()
+    if ctx.handle == 0u64 || ctx.frame_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        return
+    }
+    let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
+    ctx.shadow_cfg = fletch.ShadowConfig {
+        light_vp: config.light_vp,
+        map_size: sz,
+        bias: config.bias,
+        strength: config.strength,
+        enabled: true,
+    }
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
+    if MacSys.shadow_begin(ctx.handle, sz, env) == 0 {
+        ctx.shadow_active = false
+        ctx.shadow_failed = true
+        ctx.shadow_cfg.enabled = false
+        MacSys.shadow_clear(ctx.handle)
+    } else {
+        ctx.shadow_active = true
+        ctx.shadow_failed = false
+    }
+}
+
+pub fn MacContext.end_shadow_pass_3d(mut ctx: MacContext) needs { MacSys } {
+    if ctx.shadow_failed {
+        ctx.batch3d.clear_geometry()
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        return
+    }
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    if ctx.handle != 0u64 && MacSys.shadow_end(ctx.handle) == 0 {
+        ctx.shadow_cfg.enabled = false
+        MacSys.shadow_clear(ctx.handle)
+    }
+}
+
+pub fn MacContext.clear_shadow_map_3d(mut ctx: MacContext) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.shadow_active = false
+    ctx.shadow_failed = false
+    ctx.shadow_cfg.enabled = false
+    if ctx.handle != 0u64 {
+        MacSys.shadow_clear(ctx.handle)
+    }
+}
+
+pub fn MacContext.set_ibl_3d(mut ctx: MacContext, sky: fletch.Skybox3D) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.skybox = sky
+    ctx.has_ibl = sky.ibl_strength > 0.0f32
+    let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
+    MacSys.set_env_3d(ctx.handle, env)
+}
+
+pub fn MacContext.draw_skybox_3d(mut ctx: MacContext, sky: fletch.Skybox3D) needs { MacSys } {
+    ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed { return }
+    let .Some(cam) = ctx.batch3d.camera else { return }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
+        ctx.frame_open = true
+    }
+    let aw = MacSys.width(ctx.handle)
+    let ah = MacSys.height(ctx.handle)
+    if aw == 0u32 || ah == 0u32 { return }
+    let .Some(inv_vp) = cam.view_projection(aw.to_f32() / ah.to_f32()).try_inverse() else { return }
+    let sky_u = MetalSkyboxUniforms {
+        inv_vp_x: [inv_vp.x_axis.x, inv_vp.x_axis.y, inv_vp.x_axis.z, inv_vp.x_axis.w],
+        inv_vp_y: [inv_vp.y_axis.x, inv_vp.y_axis.y, inv_vp.y_axis.z, inv_vp.y_axis.w],
+        inv_vp_z: [inv_vp.z_axis.x, inv_vp.z_axis.y, inv_vp.z_axis.z, inv_vp.z_axis.w],
+        inv_vp_w: [inv_vp.w_axis.x, inv_vp.w_axis.y, inv_vp.w_axis.z, inv_vp.w_axis.w],
+        cam_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0f32],
+    }
+    let env = pack_metal_env(ctx.shadow_cfg, sky, true, ctx.batch3d.pbr_maps.occlusion_strength)
+    if MacSys.draw_skybox_3d(ctx.handle, sky_u, env) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
+pub fn MacContext.draw_mesh_instanced_3d(
+    mut ctx: MacContext,
+    mesh: fletch.Mesh3D,
+    instances: [fletch.Instance3D],
+    texture: fletch.TextureId,
+) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    ctx.flush_3d()
+    if ctx.frame_failed { return }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
+        ctx.frame_open = true
+    }
+    let aw = MacSys.width(ctx.handle)
+    let ah = MacSys.height(ctx.handle)
+    let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
+    let cmds: [MetalDrawCmd; 1] = [MetalDrawCmd {
+        first_index: 0u32,
+        index_count: mesh.indices.len().to_u32(),
+        tex_slot: texture.id,
+        tex_gen: texture.gen,
+    }]
+    if MacSys.submit_batch_3d_inst(ctx.handle, mesh.vertices, mesh.indices, cmds, instances, u) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
+pub fn MacContext.push_triangle_3d(
+    mut ctx: MacContext,
+    v0: fletch.Vertex3D,
+    v1: fletch.Vertex3D,
+    v2: fletch.Vertex3D,
+    texture: fletch.TextureId,
+) {
+    ctx.batch3d.push_triangle(v0, v1, v2, texture)
+}
+
+pub fn MacContext.push_quad_3d(
+    mut ctx: MacContext,
+    v0: fletch.Vertex3D,
+    v1: fletch.Vertex3D,
+    v2: fletch.Vertex3D,
+    v3: fletch.Vertex3D,
+    texture: fletch.TextureId,
+) {
+    ctx.batch3d.push_quad(v0, v1, v2, v3, texture)
+}
+
+pub fn MacContext.push_mesh_3d(
+    mut ctx: MacContext,
+    mesh: fletch.Mesh3D,
+    transform: math.Mat4,
+    texture: fletch.TextureId,
+    tint: fletch.Rgba,
+) {
+    ctx.batch3d.push_mesh(mesh, transform, texture, tint)
+}
+
+priv fn light_kind_code(k: fletch.LightKind) -> f32 {
+    match k {
+        .Off => 0.0f32,
+        .Directional => 1.0f32,
+        .Point => 2.0f32,
+        .Spot => 3.0f32,
+    }
+}
+
+priv fn pack_light_pos_kind(lt: fletch.Light3D) -> [f32; 4] {
+    [lt.position.x, lt.position.y, lt.position.z, light_kind_code(lt.kind)]
+}
+
+priv fn pack_light_dir_range(lt: fletch.Light3D) -> [f32; 4] {
+    let d = lt.dir.normalize_or_zero()
+    [d.x, d.y, d.z, lt.range]
+}
+
+priv fn pack_light_color_int(lt: fletch.Light3D) -> [f32; 4] {
+    [
+        lt.color.r.to_f32() / 255.0f32,
+        lt.color.g.to_f32() / 255.0f32,
+        lt.color.b.to_f32() / 255.0f32,
+        lt.intensity,
+    ]
+}
+
+priv fn pack_light_cone(lt: fletch.Light3D) -> [f32; 4] {
+    [lt.inner_cos, lt.outer_cos, 0.0f32, 0.0f32]
+}
+
+priv fn uniforms_from_camera(
+    cam: fletch.Camera3D,
+    rig: fletch.LightRig,
+    mat: fletch.Material3D,
+    maps: fletch.PbrMaterialMaps,
+    w: u32,
+    h: u32,
+) -> MetalUniforms3D {
+    let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let l0 = rig.lights[0u64]
+    let l1 = rig.lights[1u64]
+    let l2 = rig.lights[2u64]
+    let l3 = rig.lights[3u64]
+    MetalUniforms3D {
+        mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
+        mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
+        mvp_z: [vp.z_axis.x, vp.z_axis.y, vp.z_axis.z, vp.z_axis.w],
+        mvp_w: [vp.w_axis.x, vp.w_axis.y, vp.w_axis.z, vp.w_axis.w],
+        camera_pos: [cam.position.x, cam.position.y, cam.position.z, maps.flags_f32()],
+        ambient: [
+            rig.ambient_color.r.to_f32() / 255.0f32,
+            rig.ambient_color.g.to_f32() / 255.0f32,
+            rig.ambient_color.b.to_f32() / 255.0f32,
+            rig.ambient_strength,
+        ],
+        mat_albedo: [
+            mat.albedo.r.to_f32() / 255.0f32,
+            mat.albedo.g.to_f32() / 255.0f32,
+            mat.albedo.b.to_f32() / 255.0f32,
+            mat.albedo.a.to_f32() / 255.0f32,
+        ],
+        mat_pbr: [mat.metallic, mat.roughness, mat.specular, mat.emissive_strength],
+        mat_emissive: [
+            mat.emissive.r.to_f32() / 255.0f32,
+            mat.emissive.g.to_f32() / 255.0f32,
+            mat.emissive.b.to_f32() / 255.0f32,
+            maps.sanitized_normal_scale(),
+        ],
+        l0_pos_kind: pack_light_pos_kind(l0),
+        l0_dir_range: pack_light_dir_range(l0),
+        l0_color_int: pack_light_color_int(l0),
+        l0_cone: pack_light_cone(l0),
+        l1_pos_kind: pack_light_pos_kind(l1),
+        l1_dir_range: pack_light_dir_range(l1),
+        l1_color_int: pack_light_color_int(l1),
+        l1_cone: pack_light_cone(l1),
+        l2_pos_kind: pack_light_pos_kind(l2),
+        l2_dir_range: pack_light_dir_range(l2),
+        l2_color_int: pack_light_color_int(l2),
+        l2_cone: pack_light_cone(l2),
+        l3_pos_kind: pack_light_pos_kind(l3),
+        l3_dir_range: pack_light_dir_range(l3),
+        l3_color_int: pack_light_color_int(l3),
+        l3_cone: [l3.inner_cos, l3.outer_cos, maps.sanitized_occlusion(), 0.0f32],
+    }
+}
+
+pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || ctx.shadow_failed || ctx.batch3d.is_empty() { return }
+    let cam = match ctx.batch3d.camera {
+        .Some(c) => c,
+        .None => if ctx.shadow_active { fletch.Camera3D { position: math.Vec3.ZERO } } else { return },
+    }
+    if !ctx.frame_open {
+        let c = ctx.clear_color
+        if MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) == 0 {
+            ctx.frame_failed = true
+            return
+        }
+        ctx.frame_open = true
+    }
+    ctx.cmd_scratch.clear()
+    for i in 0..ctx.batch3d.commands.len() {
+        let cmd = ctx.batch3d.commands[i]
+        ctx.cmd_scratch.push(MetalDrawCmd {
+            first_index: cmd.first_index,
+            index_count: cmd.index_count,
+            tex_slot: cmd.texture.id,
+            tex_gen: cmd.texture.gen,
+        })
+    }
+    let aw = MacSys.width(ctx.handle)
+    let ah = MacSys.height(ctx.handle)
+    let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
+    let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
+    if MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u) == 0 {
+        ctx.frame_failed = true
+    }
+    ctx.batch3d.clear_geometry()
+}
+
+pub fn MacContext.push_triangle(
+    ctx: MacContext,
+    v0: fletch.Vertex2D,
+    v1: fletch.Vertex2D,
+    v2: fletch.Vertex2D,
+    texture: fletch.TextureId,
+) needs { MacSys } {
+    let _ = MacSys.push_triangle_2d(ctx.handle, v0, v1, v2, texture.id, texture.gen)
+}
+
+pub fn MacContext.push_quad(
+    ctx: MacContext,
+    v0: fletch.Vertex2D,
+    v1: fletch.Vertex2D,
+    v2: fletch.Vertex2D,
+    v3: fletch.Vertex2D,
+    texture: fletch.TextureId,
+) needs { MacSys } {
+    let _ = MacSys.push_quad_2d(ctx.handle, v0, v1, v2, v3, texture.id, texture.gen)
+}
+
+pub fn MacContext.push_mesh(
+    ctx: MacContext,
+    vertices: [fletch.Vertex2D],
+    indices: [u32],
+    texture: fletch.TextureId,
+) needs { MacSys } {
+    let _ = MacSys.push_mesh_2d(ctx.handle, vertices, indices, texture.id, texture.gen)
+}
+
+pub fn MacContext.flush(mut ctx: MacContext) needs { MacSys } {
+    ctx.flush_3d()
+    if ctx.handle == 0u64 || ctx.frame_failed { return }
+    if MacSys.flush_2d(ctx.handle) == 0 {
+        ctx.frame_failed = true
+    }
+}
+
+pub fn MacContext.poll_events(mut ctx: MacContext) needs { MacSys } {
+    drain_events(mut ctx)
+    let now = MacSys.now_ns()
+    let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+    ctx.last_ns = now
+    let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+    ctx.clock.step(dt)
+    ctx.events_polled = true
+}
+
+pub fn MacContext.begin_drawing(mut ctx: MacContext) needs { MacSys } {
+    if !ctx.events_polled {
+        drain_events(mut ctx)
+        let now = MacSys.now_ns()
+        let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+        ctx.last_ns = now
+        let dt = (dt_ns.to_f64() / 1000000000.0).to_f32()
+        ctx.clock.step(dt)
+    }
+    ctx.events_polled = false
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
+    }
+    ctx.batch3d.clear()
+    if ctx.handle != 0u64 {
+        MacSys.abort_frame(ctx.handle)
+        ctx.rt_depth = 0u32
+        let c = ctx.clear_color
+        let ok = MacSys.begin_frame(ctx.handle, c.r, c.g, c.b, c.a) != 0
+        ctx.frame_failed = !ok
+        ctx.frame_open = ok
+    }
+}
+
+pub fn MacContext.end_drawing(mut ctx: MacContext) needs { MacSys } {
+    ctx.events_polled = false
+    if ctx.shadow_active || ctx.shadow_failed {
+        ctx.shadow_active = false
+        ctx.shadow_failed = false
+        ctx.shadow_cfg.enabled = false
+        ctx.batch3d.clear_geometry()
+        if ctx.handle != 0u64 { MacSys.shadow_clear(ctx.handle) }
+    }
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        return
+    }
+    ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        return
+    }
+    if ctx.handle != 0u64 {
+        while ctx.rt_depth > 0u32 {
+            if ctx.frame_failed {
+                MacSys.rt_pop_discard(ctx.handle)
+            } else if MacSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if ctx.frame_failed {
+            ctx.batch3d.clear()
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+            return
+        }
+        if MacSys.end_frame(ctx.handle) == 0 {
+            ctx.frame_failed = true
+        }
+        ctx.frame_open = false
+    }
+}
+
+pub fn MacContext.load_texture_from_image(mut ctx: MacContext, img: image.Image) -> fletch.TextureId needs { MacSys } {
+    if ctx.handle == 0u64 || img.w == 0u32 || img.h == 0u32 {
+        return fletch.TextureId.NONE
+    }
+    let packed = MacSys.tex_create(ctx.handle, img.w, img.h, img.pixels)
+    if packed == 0u64 {
+        return fletch.TextureId.NONE
+    }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    fletch.TextureId { id: slot, gen, width: img.w, height: img.h }
+}
+
+pub fn MacContext.unload_texture(mut ctx: MacContext, id: fletch.TextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    // Flush queued textured draws before releasing the MTLTexture slot.
+    ctx.flush()
+    MacSys.tex_destroy(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.is_texture_valid(ctx: MacContext, id: fletch.TextureId) -> bool needs { MacSys } {
+    if ctx.handle == 0u64 || id.is_none() { return false }
+    MacSys.tex_valid(ctx.handle, id.id, id.gen) != 0
+}
+
+pub fn MacContext.snapshot_image(mut ctx: MacContext) -> image.Image needs { MacSys } {
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.clear_2d(ctx.handle)
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+    }
+    ctx.flush()
+    if ctx.frame_failed {
+        ctx.batch3d.clear()
+        if ctx.handle != 0u64 {
+            MacSys.clear_2d(ctx.handle)
+            MacSys.abort_frame(ctx.handle)
+        }
+        ctx.rt_depth = 0u32
+        ctx.frame_open = false
+        let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+        return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+    }
+    if ctx.handle != 0u64 {
+        while ctx.rt_depth > 0u32 {
+            if ctx.frame_failed {
+                MacSys.rt_pop_discard(ctx.handle)
+            } else if MacSys.rt_end(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+            ctx.rt_depth = ctx.rt_depth - 1u32
+        }
+        if ctx.frame_failed {
+            MacSys.abort_frame(ctx.handle)
+            ctx.frame_open = false
+            let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+            return image.Image { w: ctx.width, h: ctx.height, pixels: Vec.filled(total, 0u8) }
+        }
+    }
+    if ctx.handle != 0u64 && !ctx.offscreen {
+        let s = MacSys.scale(ctx.handle)
+        let pw = (ctx.width.to_f32() * s + 0.5f32).to_u32_sat()
+        let ph = (ctx.height.to_f32() * s + 0.5f32).to_u32_sat()
+        let pixels: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4u64, 0u8)
+        if MacSys.window_readback(ctx.handle, mut pixels) == 0 {
+            ctx.frame_failed = true
+            MacSys.abort_frame(ctx.handle)
+            ctx.rt_depth = 0u32
+            ctx.frame_open = false
+        }
+        return image.Image { w: pw, h: ph, pixels }
+    }
+    let total = ctx.width.to_u64() * ctx.height.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(total, 0u8)
+    if ctx.handle != 0u64 && ctx.offscreen {
+        if ctx.frame_open {
+            if MacSys.end_frame(ctx.handle) == 0 {
+                ctx.frame_failed = true
+            }
+            ctx.frame_open = false
+        }
+        if !ctx.frame_failed {
+            if MacSys.offscreen_readback(ctx.handle, mut pixels) == 0 {
+                ctx.frame_failed = true
+            }
+        }
+    }
+    image.Image { w: ctx.width, h: ctx.height, pixels }
+}
+
+@overflow(wrap)
+priv fn fnv1a_bytes(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+pub fn MacContext.checksum(mut ctx: MacContext) -> u64 needs { MacSys } {
+    let img = ctx.snapshot_image()
+    fnv1a_bytes(img.pixels)
+}
+
+/// Control service paired with `fletch_mac.Offscreen` for deterministic GPU readback tests.
+pub service fletch_mac.OffscreenControl {
+    fn snapshot_image() -> image.Image
+    fn checksum() -> u64
+    fn present_offscreen()
+    fn is_active() -> bool
+    fn last_frame_failed() -> bool
+}
+
+priv fn new_offscreen_state(width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
+    Shared.new_mutex(MacContext.new_offscreen(width, height))
+}
+
+priv fn new_window_state(title: str, width: u32, height: u32) -> Shared<Mutex<MacContext>> needs { MacSys } {
+    Shared.new_mutex(MacContext.new_window(title, width, height))
+}
+
+priv fn release_mac_state(move s: Shared<Mutex<MacContext>>) needs { MacSys } {
+    Shared.release_mutex_with(move s) { move ctx => ctx.destroy() }
+}
+
+priv fn mac_state_handle(s: view Shared<Mutex<MacContext>>) -> u64 {
+    Shared.with_mutex(s) { ctx => ctx.handle }
+}
+
+/// Headless Metal render-to-texture provider implementing `fletch.Draw` and `fletch.Draw3D`.
+pub layer fletch_mac.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch_mac.OffscreenControl needs { MacSys } {
+    let state: Shared<Mutex<MacContext>> = new_offscreen_state(width, height)
+    let handle: u64 = mac_state_handle(state)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.width(ctx.handle) } else { ctx.width }
+        }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.height(ctx.handle) } else { ctx.height }
+        }
+    }
+    fn clear(c: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: fletch.Camera2D) {
+        push_camera_2d_to_mac(handle, camera)
+    }
+    fn end_mode_2d() {
+        MacSys.clear_camera_2d(handle)
+    }
+    fn push_triangle(v0: fletch.Vertex2D, v1: fletch.Vertex2D, v2: fletch.Vertex2D, texture: fletch.TextureId) {
+        let _ = MacSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
+    }
+    fn push_quad(v0: fletch.Vertex2D, v1: fletch.Vertex2D, v2: fletch.Vertex2D, v3: fletch.Vertex2D, texture: fletch.TextureId) {
+        let _ = MacSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
+    }
+    fn push_mesh(vertices: [fletch.Vertex2D], indices: [u32], texture: fletch.TextureId) {
+        let _ = MacSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: fletch.Camera3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_3d(camera) }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_3d() }
+    }
+    fn set_light_3d(light: fletch.DirLight) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: fletch.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: fletch.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: fletch.PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
+    }
+    fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: fletch.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: fletch.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, v3: fletch.Vertex3D, texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad_3d(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh_3d(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: fletch.TextureId, filter: fletch.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: fletch.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: fletch.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> fletch.ShaderId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: fletch.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: fletch.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: fletch.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: fletch.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: fletch.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: fletch.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: fletch.ShaderId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: fletch.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: fletch.ShaderId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: fletch.ShaderId, tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn snapshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
+    fn checksum() -> u64 {
+        Shared.with_mutex(state) { mut ctx => ctx.checksum() }
+    }
+    fn present_offscreen() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 && !ctx.frame_failed }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
+}
+
+pub fn fletch_mac.Offscreen.snapshot_image() -> image.Image needs { fletch_mac.OffscreenControl } {
+    fletch_mac.OffscreenControl.snapshot_image()
+}
+
+pub fn fletch_mac.Offscreen.checksum() -> u64 needs { fletch_mac.OffscreenControl } {
+    fletch_mac.OffscreenControl.checksum()
+}
+
+pub fn fletch_mac.Offscreen.present() needs { fletch_mac.OffscreenControl } {
+    fletch_mac.OffscreenControl.present_offscreen()
+}
+
+pub fn fletch_mac.Offscreen.is_active() -> bool needs { fletch_mac.OffscreenControl } {
+    fletch_mac.OffscreenControl.is_active()
+}
+
+pub fn fletch_mac.Offscreen.last_frame_failed() -> bool needs { fletch_mac.OffscreenControl } {
+    fletch_mac.OffscreenControl.last_frame_failed()
+}
+
+/// Frame lifecycle service paired with `fletch_mac.Window`.
+pub service fletch_mac.WindowControl {
+    fn poll_events()
+    fn begin_drawing()
+    fn end_drawing()
+    fn is_active() -> bool
+    fn last_frame_failed() -> bool
+    fn backing_scale() -> f32
+    fn hide_cursor()
+    fn show_cursor()
+    fn disable_cursor()
+    fn enable_cursor()
+    fn toggle_fullscreen()
+    fn set_window_title(title: str)
+    fn set_window_size(w: u32, h: u32)
+    fn take_screenshot_image() -> image.Image
+}
+
+/// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, and `Time`.
+pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch_mac.WindowControl needs { MacSys } {
+    let state: Shared<Mutex<MacContext>> = new_window_state(title, width, height)
+    let handle: u64 = mac_state_handle(state)
+    defer release_mac_state(move state)
+    fn width() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.width(ctx.handle) } else { ctx.width }
+        }
+    }
+    fn height() -> u32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.height(ctx.handle) } else { ctx.height }
+        }
+    }
+    fn clear(c: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.clear(c) }
+    }
+    fn begin_mode_2d(camera: fletch.Camera2D) {
+        push_camera_2d_to_mac(handle, camera)
+    }
+    fn end_mode_2d() {
+        MacSys.clear_camera_2d(handle)
+    }
+    fn push_triangle(v0: fletch.Vertex2D, v1: fletch.Vertex2D, v2: fletch.Vertex2D, texture: fletch.TextureId) {
+        let _ = MacSys.push_triangle_2d(handle, v0, v1, v2, texture.id, texture.gen)
+    }
+    fn push_quad(v0: fletch.Vertex2D, v1: fletch.Vertex2D, v2: fletch.Vertex2D, v3: fletch.Vertex2D, texture: fletch.TextureId) {
+        let _ = MacSys.push_quad_2d(handle, v0, v1, v2, v3, texture.id, texture.gen)
+    }
+    fn push_mesh(vertices: [fletch.Vertex2D], indices: [u32], texture: fletch.TextureId) {
+        let _ = MacSys.push_mesh_2d(handle, vertices, indices, texture.id, texture.gen)
+    }
+    fn flush() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush() }
+    }
+    fn begin_mode_3d(camera: fletch.Camera3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_mode_3d(camera) }
+    }
+    fn end_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_mode_3d() }
+    }
+    fn set_light_3d(light: fletch.DirLight) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_3d(light) }
+    }
+    fn set_light_rig_3d(rig: fletch.LightRig) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_light_rig_3d(rig) }
+    }
+    fn set_material_3d(mat: fletch.Material3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_3d(mat) }
+    }
+    fn set_material_maps_3d(maps: fletch.PbrMaterialMaps) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
+    }
+    fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn end_shadow_pass_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
+    }
+    fn clear_shadow_map_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.clear_shadow_map_3d() }
+    }
+    fn set_ibl_3d(sky: fletch.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_ibl_3d(sky) }
+    }
+    fn draw_skybox_3d(sky: fletch.Skybox3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_skybox_3d(sky) }
+    }
+    fn draw_mesh_instanced_3d(mesh: fletch.Mesh3D, instances: [fletch.Instance3D], texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_instanced_3d(mesh, instances, texture) }
+    }
+    fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
+    }
+    fn push_quad_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, v3: fletch.Vertex3D, texture: fletch.TextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_quad_3d(v0, v1, v2, v3, texture) }
+    }
+    fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
+        Shared.with_mutex(state) { mut ctx => ctx.push_mesh_3d(mesh, transform, texture, tint) }
+    }
+    fn flush_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.flush_3d() }
+    }
+    fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
+    }
+    fn update_texture_rec(id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_texture_rec(id, rec, pixels) }
+    }
+    fn set_texture_filter(id: fletch.TextureId, filter: fletch.TextureFilter) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_filter(id, filter) }
+    }
+    fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
+    }
+    fn unload_texture(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_texture(id) }
+    }
+    fn is_texture_valid(id: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_texture_valid(id) }
+    }
+    fn begin_blend_mode(mode: fletch.BlendMode) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_blend_mode(mode) }
+    }
+    fn end_blend_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_blend_mode() }
+    }
+    fn begin_scissor_mode(x: i32, y: i32, w: i32, h: i32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_scissor_mode(x, y, w, h) }
+    }
+    fn end_scissor_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_scissor_mode() }
+    }
+    fn load_render_texture(rt_w: u32, rt_h: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture(rt_w, rt_h) }
+    }
+    fn load_render_texture_msaa(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_msaa(rt_w, rt_h, samples) }
+    }
+    fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
+    }
+    fn is_render_texture_valid(rt: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.is_render_texture_valid(rt) }
+    }
+    fn begin_texture_mode(rt: fletch.RenderTextureId) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_texture_mode(rt) }
+    }
+    fn end_texture_mode() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_texture_mode() }
+    }
+    fn load_shader_wgsl(id: str, source: str) -> fletch.ShaderId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_wgsl(id, source)? }
+    }
+    fn unload_shader(id: fletch.ShaderId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader(id) }
+    }
+    fn is_shader_valid(id: fletch.ShaderId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders.is_valid(id) }
+    }
+    fn set_shader_f32(id: fletch.ShaderId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_f32(id, name, value) }
+    }
+    fn set_shader_vec2(id: fletch.ShaderId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec2(id, name, v) }
+    }
+    fn set_shader_vec3(id: fletch.ShaderId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec3(id, name, v) }
+    }
+    fn set_shader_vec4(id: fletch.ShaderId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_vec4(id, name, v) }
+    }
+    fn set_shader_color(id: fletch.ShaderId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders.set_color(id, name, c) }
+    }
+    fn draw_shader(id: fletch.ShaderId, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .None, time, seed) }
+    }
+    fn draw_shader_quad(id: fletch.ShaderId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_impl(id, .Some(dst), time, seed) }
+    }
+    fn draw_shader_texture(id: fletch.ShaderId, tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
+    }
+    fn is_key_down(k: fletch.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_down(k) }
+    }
+    fn is_key_pressed(k: fletch.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed(k) }
+    }
+    fn is_key_pressed_repeat(k: fletch.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_pressed_repeat(k) }
+    }
+    fn is_key_released(k: fletch.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_released(k) }
+    }
+    fn is_key_up(k: fletch.Key) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_key_up(k) }
+    }
+    fn get_char_pressed() -> u32 {
+        Shared.with_mutex(state) { mut ctx => ctx.input.pop_char() }
+    }
+    fn is_cursor_hidden() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_cursor_hidden() }
+    }
+    fn is_mouse_button_down(b: fletch.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_down(b) }
+    }
+    fn is_mouse_button_pressed(b: fletch.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_pressed(b) }
+    }
+    fn is_mouse_button_released(b: fletch.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_released(b) }
+    }
+    fn is_mouse_button_up(b: fletch.MouseButton) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_mouse_button_up(b) }
+    }
+    fn mouse_position() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_position() }
+    }
+    fn mouse_delta() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() }
+    }
+    fn mouse_wheel_move() -> math.Vec2 {
+        Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() }
+    }
+    fn window_should_close() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.window_should_close() }
+    }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: fletch.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
+    fn frame_time() -> f32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.dt }
+    }
+    fn elapsed() -> f64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.elapsed }
+    }
+    fn frame_count() -> u64 {
+        Shared.with_mutex(state) { ctx => ctx.clock.frame }
+    }
+    fn fps() -> u32 {
+        Shared.with_mutex(state) { ctx => ctx.clock.fps() }
+    }
+    fn poll_events() {
+        Shared.with_mutex(state) { mut ctx => ctx.poll_events() }
+    }
+    fn begin_drawing() {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_drawing() }
+    }
+    fn end_drawing() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_drawing() }
+    }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
+    fn backing_scale() -> f32 {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.scale(ctx.handle) } else { 1.0f32 }
+        }
+    }
+    fn hide_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { MacSys.set_cursor_hidden(ctx.handle, 1) }
+            ctx.input.set_cursor_hidden(true)
+        }
+    }
+    fn show_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { MacSys.set_cursor_hidden(ctx.handle, 0) }
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn disable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { MacSys.set_cursor_locked(ctx.handle, 1) }
+            ctx.input.set_cursor_locked(true)
+        }
+    }
+    fn enable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { MacSys.set_cursor_locked(ctx.handle, 0) }
+            ctx.input.set_cursor_locked(false)
+        }
+    }
+    fn toggle_fullscreen() {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { MacSys.toggle_fullscreen(ctx.handle) }
+        }
+    }
+    fn set_window_title(new_title: str) {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 {
+                provide { std.mem.Arena } {
+                    let cs = try { std.ffi.CStr.from_str(new_title)? } catch { std.Malformed { .. } => c"fletch" }
+                    MacSys.set_title(ctx.handle, cs)
+                }
+            }
+        }
+    }
+    fn set_window_size(new_w: u32, new_h: u32) {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 && new_w > 0u32 && new_h > 0u32 {
+                MacSys.set_size(ctx.handle, new_w, new_h)
+                ctx.width = new_w
+                ctx.height = new_h
+            }
+        }
+    }
+    fn take_screenshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
+}
+
+pub fn poll_events() needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.poll_events()
+}
+
+pub fn begin_drawing() needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.begin_drawing()
+}
+
+pub fn end_drawing() needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.end_drawing()
+}
+
+pub fn window_is_active() -> bool needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.is_active()
+}
+
+pub fn last_frame_failed() -> bool needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.last_frame_failed()
+}
+
+pub fn backing_scale() -> f32 needs { fletch_mac.WindowControl } {
+    fletch_mac.WindowControl.backing_scale()
+}
+
+pub fn hide_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.hide_cursor() }
+pub fn show_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.show_cursor() }
+pub fn disable_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.disable_cursor() }
+pub fn enable_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.take_screenshot_image() }

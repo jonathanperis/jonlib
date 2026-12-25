@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fletch WebGPU / WebGL2</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0d1321; color: #eef2ff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; display: grid; place-items: center; }
+    main { display: grid; gap: 12px; justify-items: center; }
+    canvas { width: 640px; height: 480px; border: 1px solid #38bdf8; border-radius: 6px; background: #000; }
+    button { background: #0284c7; color: white; border: 0; border-radius: 4px; padding: 6px 12px; cursor: pointer; font: inherit; }
+  </style>
+</head>
+<body>
+  <main>
+    <canvas id="screen" width="640" height="480"></canvas>
+    <div>
+      <span id="status">Loading Wasm32...</span>
+      <button id="audio" type="button">Play Audio</button>
+    </div>
+  </main>
+  <script type="module">
+    import { mountFletchWeb, mountNebulaWeb, mountTerraWeb, mountM15Web } from "./bridge.mjs";
+    const params = new URLSearchParams(location.search);
+    const mode = params.get("mode") || "demo";
+    const wasmUrl = params.get("wasm") || (mode === "nebula" ? "./nebula_drift_web.wasm" : mode === "terra" ? "./terra_bot_web.wasm" : "./fletch_web.wasm");
+    const preferredBackend = params.get("backend") || "auto";
+    const status = document.getElementById("status");
+    const state = { ready: false, mode, backend: null, preferredBackend, frames: 0, camMode: 0, dspPreset: 0, score: 0, error: null };
+    window.__fletchStatus = state;
+    const audioBtn = document.getElementById("audio");
+    try {
+      let audioOn = false;
+      const syncAudioStopped = () => {
+        audioOn = false;
+        audioBtn.textContent = "Play Audio";
+      };
+      const mount = mode === "nebula"
+        ? await mountNebulaWeb({
+            wasmUrl,
+            canvas: document.getElementById("screen"),
+            width: 640,
+            height: 480,
+            preferredBackend,
+            onAudioStop: syncAudioStopped,
+            onFrame(hdr) {
+              state.frames += 1;
+              state.camMode = hdr.camMode;
+              state.dspPreset = hdr.dspPreset;
+              state.score = hdr.score;
+            },
+          })
+        : mode === "terra"
+          ? await mountTerraWeb({
+              wasmUrl,
+              canvas: document.getElementById("screen"),
+              width: 640,
+              height: 480,
+              preferredBackend,
+              onAudioStop: syncAudioStopped,
+              onFrame(hdr) {
+                state.frames += 1;
+                state.camMode = hdr.camMode;
+                state.dspPreset = hdr.dspPreset;
+                state.score = hdr.score;
+              },
+            })
+        : mode === "m15"
+          ? await mountM15Web({
+              wasmUrl,
+              canvas: document.getElementById("screen"),
+              width: 640,
+              height: 480,
+              preferredBackend,
+              onFrame() {
+                state.frames += 1;
+              },
+            })
+        : await mountFletchWeb({
+            wasmUrl,
+            canvas: document.getElementById("screen"),
+            width: 320,
+            height: 240,
+            preferredBackend,
+            onAudioStop: syncAudioStopped,
+          });
+      state.ready = true;
+      state.backend = mount.backend;
+      state.frames = Math.max(state.frames, 1);
+      if (mode === "demo") {
+        const countFrames = () => { state.frames += 1; if (state.frames < 120) requestAnimationFrame(countFrames); };
+        requestAnimationFrame(countFrames);
+      }
+      const baseStatus = mode === "nebula"
+        ? `Nebula Drift (${mount.backend}) — WASD/Arrows steer, Space boost, C camera, F DSP`
+        : mode === "terra"
+          ? `Terra Bot (${mount.backend}) — WASD move, Q/E turn, C camera, H shadows, R reset`
+        : mode === "m15"
+          ? `M15 Modern GPU (${mount.backend}) — PCF shadows, IBL, instancing, RT + Bloom, blend/scissor`
+          : `Backend: ${mount.backend} (0-import Wasm32)`;
+      status.textContent = baseStatus;
+      if (typeof mount.startAudioStream !== "function") {
+        audioBtn.disabled = true;
+        audioBtn.hidden = true;
+      }
+      let audioBusy = false;
+      audioBtn.addEventListener("click", async () => {
+        if (audioBusy || typeof mount.startAudioStream !== "function") return;
+        audioBusy = true;
+        audioBtn.disabled = true;
+        audioOn = typeof mount.isAudioStreaming === "function" ? mount.isAudioStreaming() : audioOn;
+        try {
+          if (audioOn) {
+            mount.stopAudioStream();
+            syncAudioStopped();
+          } else {
+            const ok = await mount.startAudioStream(48000);
+            if (ok) {
+              audioOn = true;
+              audioBtn.textContent = "Stop Audio";
+              state.error = null;
+              status.textContent = baseStatus;
+            } else {
+              syncAudioStopped();
+            }
+          }
+        } catch (err) {
+          syncAudioStopped();
+          state.error = String(err);
+          status.textContent = `Audio Error: ${err}`;
+        } finally {
+          audioBusy = false;
+          audioBtn.disabled = false;
+        }
+      });
+    } catch (err) {
+      audioBtn.disabled = true;
+      audioBtn.hidden = true;
+      state.error = String(err);
+      status.textContent = `Error: ${err}`;
+    }
+  </script>
+</body>
+</html>

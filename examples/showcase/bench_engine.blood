@@ -2,10 +2,10 @@ namespace showcase
 
 priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     // 1. Bvh3D.raycast vs brute-force check_collision_ray_mesh (48x24 torus, 2,000 rays).
-    let torus = jonlib.gen_mesh_torus(1.0f32, 0.35f32, 48u32, 24u32, jonlib.WHITE)
+    let torus = fletch.gen_mesh_torus(1.0f32, 0.35f32, 48u32, 24u32, fletch.WHITE)
     let tri_count = torus.indices.len() / 3u64
     let tb0 = std.perf.now_ns()
-    let bvh = jonlib.Bvh3D.build_mesh(torus)
+    let bvh = fletch.Bvh3D.build_mesh(torus)
     let tb1 = std.perf.now_ns()
 
     let rays: Vec<math.Ray> = Vec.with_capacity(2000u64)
@@ -33,14 +33,14 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let brute_hits: u64 = 0u64
     let t_brute0 = std.perf.now_ns()
     for i in 0..rays.len() {
-        if jonlib.check_collision_ray_mesh(rays[i], torus, math.Mat4.IDENTITY) is .Some(_) {
+        if fletch.check_collision_ray_mesh(rays[i], torus, math.Mat4.IDENTITY) is .Some(_) {
             brute_hits = brute_hits + 1u64
         }
     }
     let t_brute1 = std.perf.now_ns()
 
     // 2. Frustum3D.cull_boxes (10,000 boxes x 100 iterations).
-    let cam = jonlib.Camera3D {
+    let cam = fletch.Camera3D {
         position: math.Vec3.new(0.0f32, 6.0f32, 24.0f32),
         target: math.Vec3.ZERO,
         up: math.Vec3.Y,
@@ -49,7 +49,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         z_near: 0.1f32,
         z_far: 120.0f32,
     }
-    let fr = jonlib.Frustum3D.from_camera(cam, 1.333333f32)
+    let fr = fletch.Frustum3D.from_camera(cam, 1.333333f32)
     let boxes: Vec<math.Aabb> = Vec.with_capacity(10000u64)
     let vis: Vec<u8> = Vec.filled(10000u64, 0u8)
     for i in 0..10000u64 {
@@ -62,19 +62,19 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let culled_vis: u64 = 0u64
     let vis_sink: u64 = 0u64
-    let _ = jonlib.cull_boxes(fr, boxes, mut vis)
+    let _ = fletch.cull_boxes(fr, boxes, mut vis)
     let t_fr0 = std.perf.now_ns()
     for it in 0..100u64 {
-        culled_vis = culled_vis + jonlib.cull_boxes(fr, boxes, mut vis).to_u64()
+        culled_vis = culled_vis + fletch.cull_boxes(fr, boxes, mut vis).to_u64()
         vis_sink = vis_sink + vis[(it * 97u64) % 10000u64].to_u64()
     }
     let t_fr1 = std.perf.now_ns()
 
     // 3. ParticleEmitter2D and ParticleEmitter3D update (4,096 cap, active churn exercising swap-remove x 100 ticks).
-    let cfg2 = jonlib.Emitter2DConfig.default()
+    let cfg2 = fletch.Emitter2DConfig.default()
     cfg2.life_min = 0.4f32
     cfg2.life_max = 1.2f32
-    let e2 = jonlib.ParticleEmitter2D.with_capacity(4096u64, 12345u64, cfg2)
+    let e2 = fletch.ParticleEmitter2D.with_capacity(4096u64, 12345u64, cfg2)
     let _ = e2.emit_burst(4096u32)
     let t_p20 = std.perf.now_ns()
     for _it in 0..100u64 {
@@ -84,10 +84,10 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
     let t_p21 = std.perf.now_ns()
 
-    let cfg3 = jonlib.Emitter3DConfig.default()
+    let cfg3 = fletch.Emitter3DConfig.default()
     cfg3.life_min = 0.4f32
     cfg3.life_max = 1.2f32
-    let e3 = jonlib.ParticleEmitter3D.with_capacity(4096u64, 67890u64, cfg3)
+    let e3 = fletch.ParticleEmitter3D.with_capacity(4096u64, 67890u64, cfg3)
     let _ = e3.emit_burst(4096u32)
     let t_p30 = std.perf.now_ns()
     for _it in 0..100u64 {
@@ -98,8 +98,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_p31 = std.perf.now_ns()
 
     // 4. skin_mesh_into and blend_morph_targets_into (1,024 verts x 200 iterations).
-    let bverts: Vec<jonlib.Vertex3D> = Vec.with_capacity(1024u64)
-    let dverts: Vec<jonlib.Vertex3D> = Vec.with_capacity(1024u64)
+    let bverts: Vec<fletch.Vertex3D> = Vec.with_capacity(1024u64)
+    let dverts: Vec<fletch.Vertex3D> = Vec.with_capacity(1024u64)
     let joints: Vec<[u16; 4]> = Vec.with_capacity(1024u64)
     let weights: Vec<[f32; 4]> = Vec.with_capacity(1024u64)
     let dp0: Vec<math.Vec3> = Vec.with_capacity(1024u64)
@@ -108,7 +108,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let dn1: Vec<math.Vec3> = Vec.with_capacity(1024u64)
     for i in 0..1024u64 {
         let f = i.to_f32() * 0.01f32
-        let v = jonlib.Vertex3D.new(math.Vec3.new(f, 0.5f32, 0.0f32), math.Vec3.Y, math.Vec2.ZERO, jonlib.WHITE)
+        let v = fletch.Vertex3D.new(math.Vec3.new(f, 0.5f32, 0.0f32), math.Vec3.Y, math.Vec2.ZERO, fletch.WHITE)
         bverts.push(v)
         dverts.push(v)
         joints.push([0u16, 1u16, 2u16, 3u16])
@@ -118,8 +118,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         dp1.push(math.Vec3.new(0.2f32, 0.0f32, 0.1f32))
         dn1.push(math.Vec3.new(0.0f32, 0.0f32, 0.1f32))
     }
-    let m1024 = jonlib.Mesh3D { vertices: bverts, indices: [0u32, 1u32, 2u32] }
-    let skin = jonlib.SkinWeights { joints, weights }
+    let m1024 = fletch.Mesh3D { vertices: bverts, indices: [0u32, 1u32, 2u32] }
+    let skin = fletch.SkinWeights { joints, weights }
     let mats: [math.Mat4; 4] = [
         math.Mat4.IDENTITY,
         math.Mat4.from_rotation_x(0.4f32),
@@ -127,43 +127,43 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         math.Mat4.from_rotation_z(-0.5f32),
     ]
     let skin_sink = 0.0f32
-    jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
+    fletch.skin_mesh_into(m1024, skin, mats, mut dverts)
     let t_sk0 = std.perf.now_ns()
     for it in 0..200u64 {
-        jonlib.skin_mesh_into(m1024, skin, mats, mut dverts)
+        fletch.skin_mesh_into(m1024, skin, mats, mut dverts)
         let dv = dverts[(it * 13u64) % 1024u64]
         skin_sink = skin_sink + dv.pos.x + dv.normal.z
     }
     let t_sk1 = std.perf.now_ns()
 
-    let targets: Vec<jonlib.MorphTarget> = [
-        jonlib.MorphTarget { pos_deltas: dp0, normal_deltas: dn0 },
-        jonlib.MorphTarget { pos_deltas: dp1, normal_deltas: dn1 },
+    let targets: Vec<fletch.MorphTarget> = [
+        fletch.MorphTarget { pos_deltas: dp0, normal_deltas: dn0 },
+        fletch.MorphTarget { pos_deltas: dp1, normal_deltas: dn1 },
     ]
     let mw: [f32; 2] = [0.6f32, 0.35f32]
     let morph_sink = 0.0f32
-    jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
+    fletch.blend_morph_targets_into(m1024, targets, mw, mut dverts)
     let t_mo0 = std.perf.now_ns()
     for it in 0..200u64 {
-        jonlib.blend_morph_targets_into(m1024, targets, mw, mut dverts)
+        fletch.blend_morph_targets_into(m1024, targets, mw, mut dverts)
         let dv = dverts[(it * 13u64) % 1024u64]
         morph_sink = morph_sink + dv.pos.y + dv.normal.z
     }
     let t_mo1 = std.perf.now_ns()
 
     // 5. Mixer.render_interleaved (8 spatial 3D voices + QOA streaming music, 48,000 stereo frames).
-    let mix = jonlib.Mixer.new(48000u32)
-    mix.set_listener_3d(jonlib.AudioListener3D.default())
-    let clip = jonlib.SoundClip.sine(48000u32, 330.0f32, 1.0f32, 0.12f32)
+    let mix = fletch.Mixer.new(48000u32)
+    mix.set_listener_3d(fletch.AudioListener3D.default())
+    let clip = fletch.SoundClip.sine(48000u32, 330.0f32, 1.0f32, 0.12f32)
     let sid = mix.load_sound(move clip)
     for i in 0..8u64 {
         let ang = i.to_f32() * 0.785398f32
-        let src = jonlib.AudioSource3D.at(math.Vec3.new(std.f32.cos(ang) * 4.0f32, 0.0f32, std.f32.sin(ang) * 4.0f32))
+        let src = fletch.AudioSource3D.at(math.Vec3.new(std.f32.cos(ang) * 4.0f32, 0.0f32, std.f32.sin(ang) * 4.0f32))
         let _ = mix.play_3d(sid, src, 0.25f32, true)
     }
-    let song_clip = jonlib.SoundClip.sine(48000u32, 220.0f32, 1.2f32, 0.18f32)
-    let qoa_bytes = jonlib.qoa_encode_stereo_f32(48000u32, song_clip.samples)
-    let music_id: jonlib.MusicId = try {
+    let song_clip = fletch.SoundClip.sine(48000u32, 220.0f32, 1.2f32, 0.18f32)
+    let qoa_bytes = fletch.qoa_encode_stereo_f32(48000u32, song_clip.samples)
+    let music_id: fletch.MusicId = try {
         mix.load_music_qoa(qoa_bytes)?
     } catch {
         err => {
@@ -185,9 +185,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_au1 = std.perf.now_ns()
 
     // 6. InputReplay binary round-trip (1,000 frames x 200 iterations).
-    let rec = jonlib.InputRecorder.new(2026u64)
+    let rec = fletch.InputRecorder.new(2026u64)
     for i in 0..1000u64 {
-        let fr_in = jonlib.ReplayFrame.zero(0.016f32)
+        let fr_in = fletch.ReplayFrame.zero(0.016f32)
         if (i % 3u64) == 0u64 { fr_in.press_key(.W) }
         if (i % 5u64) == 0u64 { fr_in.press_key(.D) }
         fr_in.mouse_x = i.to_f32() * 0.5f32
@@ -207,7 +207,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_re2_start = std.perf.now_ns()
     for _it in 0..200u64 {
         let got_len: u64 = try {
-            let dec = jonlib.InputReplay.from_bytes(encoded_sample)?
+            let dec = fletch.InputReplay.from_bytes(encoded_sample)?
             dec.frames.len()
         } catch {
             err => {
@@ -220,32 +220,32 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_re2 = std.perf.now_ns()
 
     // 7. M19 GridAStar 64x64 maze x 200 searches.
-    let maze = jonlib.TileMap2D.new(64u32, 64u32, 16u32, 16u32)
+    let maze = fletch.TileMap2D.new(64u32, 64u32, 16u32, 16u32)
     for y in 4..58 { maze.set_solid(20, y.to_i32(), true) }
     for y in 6..60 { maze.set_solid(42, y.to_i32(), true) }
-    let astar = jonlib.GridAStar.new(64u32, 64u32)
-    let a_path: Vec<jonlib.GridCell> = Vec.with_capacity(4096u64)
-    let _ = astar.find_path(maze, jonlib.GridCell.new(2, 32), jonlib.GridCell.new(61, 32), .Diagonal, mut a_path)
+    let astar = fletch.GridAStar.new(64u32, 64u32)
+    let a_path: Vec<fletch.GridCell> = Vec.with_capacity(4096u64)
+    let _ = astar.find_path(maze, fletch.GridCell.new(2, 32), fletch.GridCell.new(61, 32), .Diagonal, mut a_path)
     let a_len_sum: u64 = 0u64
     let t_as0 = std.perf.now_ns()
     for _it in 0..200u64 {
-        if astar.find_path(maze, jonlib.GridCell.new(2, 32), jonlib.GridCell.new(61, 32), .Diagonal, mut a_path) {
+        if astar.find_path(maze, fletch.GridCell.new(2, 32), fletch.GridCell.new(61, 32), .Diagonal, mut a_path) {
             a_len_sum = a_len_sum + a_path.len()
         }
     }
     let t_as1 = std.perf.now_ns()
 
     // 8. M19 SpringVec3 + ease 4,096 x 100.
-    let springs: Vec<jonlib.SpringVec3> = Vec.with_capacity(4096u64)
+    let springs: Vec<fletch.SpringVec3> = Vec.with_capacity(4096u64)
     for i in 0..4096u64 {
-        let sp = jonlib.SpringVec3.new(math.Vec3.ZERO, 180.0f32, 24.0f32)
+        let sp = fletch.SpringVec3.new(math.Vec3.ZERO, 180.0f32, 24.0f32)
         sp.target = math.Vec3.new((i % 64u64).to_f32(), 2.0f32, -1.0f32)
         springs.push(sp)
     }
     let sp_acc = 0.0f32
     let t_sp0 = std.perf.now_ns()
     for it in 0..100u64 {
-        let k = jonlib.ease(.CubicInOut, it.to_f32() * 0.01f32)
+        let k = fletch.ease(.CubicInOut, it.to_f32() * 0.01f32)
         for i in 0..4096u64 {
             springs[i].target.y = k * 3.0f32
             sp_acc = sp_acc + springs[i].step(0.016f32).x
@@ -254,7 +254,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_sp1 = std.perf.now_ns()
 
     // 9. M19 TileMap2D.move_and_slide 100,000 interior bouncing steps.
-    let box_r = jonlib.RectF.new(40.0f32, 100.0f32, 14.0f32, 14.0f32)
+    let box_r = fletch.RectF.new(40.0f32, 100.0f32, 14.0f32, 14.0f32)
     let svx = 6.0f32
     let svy = 3.5f32
     let slide_hits: u64 = 0u64
@@ -270,17 +270,17 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_sl1 = std.perf.now_ns()
 
     // 10. M23 PhysicsWorld2D (128 dynamic circles/boxes in walled arena x 200 steps).
-    let pw = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 320.0f32), 140u64, 1024u64)
-    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(320.0f32, 470.0f32), 320.0f32, 20.0f32))
-    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(10.0f32, 240.0f32), 10.0f32, 240.0f32))
-    let _ = pw.add_body(jonlib.Body2DDef.static_box(math.Vec2.new(630.0f32, 240.0f32), 10.0f32, 240.0f32))
+    let pw = fletch.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 320.0f32), 140u64, 1024u64)
+    let _ = pw.add_body(fletch.Body2DDef.static_box(math.Vec2.new(320.0f32, 470.0f32), 320.0f32, 20.0f32))
+    let _ = pw.add_body(fletch.Body2DDef.static_box(math.Vec2.new(10.0f32, 240.0f32), 10.0f32, 240.0f32))
+    let _ = pw.add_body(fletch.Body2DDef.static_box(math.Vec2.new(630.0f32, 240.0f32), 10.0f32, 240.0f32))
     for i in 0..128u64 {
         let px = 48.0f32 + (i % 16u64).to_f32() * 34.0f32
         let py = 36.0f32 + (i / 16u64).to_f32() * 32.0f32
         let def = if (i % 2u64) == 0u64 {
-            jonlib.Body2DDef.circle(math.Vec2.new(px, py), 10.0f32, 1.0f32)
+            fletch.Body2DDef.circle(math.Vec2.new(px, py), 10.0f32, 1.0f32)
         } else {
-            jonlib.Body2DDef.box_dyn(math.Vec2.new(px, py), 9.0f32, 9.0f32, 1.2f32)
+            fletch.Body2DDef.box_dyn(math.Vec2.new(px, py), 9.0f32, 9.0f32, 1.2f32)
         }
         def.vel = math.Vec2.new(((i % 7u64).to_f32() - 3.0f32) * 35.0f32, 0.0f32)
         let _ = pw.add_body(def)
@@ -295,11 +295,11 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_pw1 = std.perf.now_ns()
 
     // 11. M23 Mixer with Reverb + Chorus + SoftClip armed (48,000 stereo frames).
-    let mix_fx = jonlib.Mixer.new(48000u32)
-    mix_fx.set_master_effect(0u32, jonlib.AudioEffect.Reverb { room_size: 0.75f32, damping: 0.45f32, mix: 0.35f32 })
-    mix_fx.set_master_effect(1u32, jonlib.AudioEffect.Chorus { rate_hz: 1.4f32, depth_ms: 5.0f32, mix: 0.30f32 })
-    mix_fx.set_master_effect(2u32, jonlib.AudioEffect.SoftClip { drive: 1.5f32 })
-    let fx_clip = jonlib.SoundClip.sfx(48000u32, .Powerup)
+    let mix_fx = fletch.Mixer.new(48000u32)
+    mix_fx.set_master_effect(0u32, fletch.AudioEffect.Reverb { room_size: 0.75f32, damping: 0.45f32, mix: 0.35f32 })
+    mix_fx.set_master_effect(1u32, fletch.AudioEffect.Chorus { rate_hz: 1.4f32, depth_ms: 5.0f32, mix: 0.30f32 })
+    mix_fx.set_master_effect(2u32, fletch.AudioEffect.SoftClip { drive: 1.5f32 })
+    let fx_clip = fletch.SoundClip.sfx(48000u32, .Powerup)
     let fx_sid = mix_fx.load_sound(move fx_clip)
     let _ = mix_fx.play(fx_sid, 0.7f32, 0.0f32, 1.0f32, true)
     let fx_pcm: Vec<f32> = Vec.filled(1024u64, 0.0f32)
@@ -313,21 +313,21 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_fx1 = std.perf.now_ns()
 
     // 12. M25 PhysicsWorld2D 512 bodies x 100 steps: O(N^2) vs SpatialGrid2D broadphase.
-    let pb_brute = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
-    let pb_grid = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
-    let bp_sc = jonlib.BroadphaseScratch2D.new(math.Vec2.new(0.0f32, 0.0f32), 48u32, 32u32, 24.0f32, 520u64, 8192u64)
-    let b_fl = jonlib.Body2DDef.static_box(math.Vec2.new(512.0f32, 700.0f32), 512.0f32, 20.0f32)
-    let b_lw = jonlib.Body2DDef.static_box(math.Vec2.new(10.0f32, 360.0f32), 10.0f32, 360.0f32)
-    let b_rw = jonlib.Body2DDef.static_box(math.Vec2.new(1014.0f32, 360.0f32), 10.0f32, 360.0f32)
+    let pb_brute = fletch.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
+    let pb_grid = fletch.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 180.0f32), 520u64, 4096u64)
+    let bp_sc = fletch.BroadphaseScratch2D.new(math.Vec2.new(0.0f32, 0.0f32), 48u32, 32u32, 24.0f32, 520u64, 8192u64)
+    let b_fl = fletch.Body2DDef.static_box(math.Vec2.new(512.0f32, 700.0f32), 512.0f32, 20.0f32)
+    let b_lw = fletch.Body2DDef.static_box(math.Vec2.new(10.0f32, 360.0f32), 10.0f32, 360.0f32)
+    let b_rw = fletch.Body2DDef.static_box(math.Vec2.new(1014.0f32, 360.0f32), 10.0f32, 360.0f32)
     let _ = pb_brute.add_body(b_fl); let _ = pb_brute.add_body(b_lw); let _ = pb_brute.add_body(b_rw)
     let _ = pb_grid.add_body(b_fl); let _ = pb_grid.add_body(b_lw); let _ = pb_grid.add_body(b_rw)
     for i in 0..512u64 {
         let px = 36.0f32 + (i % 32u64).to_f32() * 30.0f32
         let py = 36.0f32 + (i / 32u64).to_f32() * 32.0f32
         let d = if (i % 2u64) == 0u64 {
-            jonlib.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32)
+            fletch.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32)
         } else {
-            jonlib.Body2DDef.box_dyn(math.Vec2.new(px, py), 7.0f32, 7.0f32, 1.0f32)
+            fletch.Body2DDef.box_dyn(math.Vec2.new(px, py), 7.0f32, 7.0f32, 1.0f32)
         }
         d.vel = math.Vec2.new(((i % 7u64).to_f32() - 3.0f32) * 25.0f32, 0.0f32)
         let _ = pb_brute.add_body(d)
@@ -345,29 +345,29 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_p5g1 = std.perf.now_ns()
 
     // 13. M25 SpriteAnimator batch (4,096 animators x 200 ticks).
-    let s_clips: Vec<jonlib.SpriteClip> = [
-        jonlib.SpriteClip.from_range(0u32, 8u32, 12.0f32, .Loop),
-        jonlib.SpriteClip.from_range(0u32, 6u32, 10.0f32, .PingPong),
+    let s_clips: Vec<fletch.SpriteClip> = [
+        fletch.SpriteClip.from_range(0u32, 8u32, 12.0f32, .Loop),
+        fletch.SpriteClip.from_range(0u32, 6u32, 10.0f32, .PingPong),
     ]
-    let s_anims: Vec<jonlib.SpriteAnimator> = Vec.with_capacity(4096u64)
-    for i in 0..4096u64 { s_anims.push(jonlib.SpriteAnimator.new((i % 2u64).to_u32())) }
+    let s_anims: Vec<fletch.SpriteAnimator> = Vec.with_capacity(4096u64)
+    for i in 0..4096u64 { s_anims.push(fletch.SpriteAnimator.new((i % 2u64).to_u32())) }
     let sa_events: u64 = 0u64
     let t_sa0 = std.perf.now_ns()
-    for _it in 0..200u64 { sa_events = sa_events + jonlib.step_sprite_animators(mut s_anims, s_clips, 0.016f32).to_u64() }
+    for _it in 0..200u64 { sa_events = sa_events + fletch.step_sprite_animators(mut s_anims, s_clips, 0.016f32).to_u64() }
     let t_sa1 = std.perf.now_ns()
 
     // 14. M25 CharacterController3D staircase BVH (2,000 steps).
-    let c_floor = jonlib.gen_mesh_cube(40.0f32, 0.4f32, 40.0f32, jonlib.WHITE)
-    let c_bvh = jonlib.Bvh3D.build_mesh(c_floor)
-    let c_cfg = jonlib.CharacterConfig3D.default()
-    let c_ws = jonlib.CharacterWorkspace3D.with_capacity(256u64)
-    let c_st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 0.3f32, 0.0f32))
-    let c_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
+    let c_floor = fletch.gen_mesh_cube(40.0f32, 0.4f32, 40.0f32, fletch.WHITE)
+    let c_bvh = fletch.Bvh3D.build_mesh(c_floor)
+    let c_cfg = fletch.CharacterConfig3D.default()
+    let c_ws = fletch.CharacterWorkspace3D.with_capacity(256u64)
+    let c_st = fletch.CharacterState3D.at(math.Vec3.new(0.0f32, 0.3f32, 0.0f32))
+    let c_inp = fletch.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
     let c_sink = 0.0f32
     let t_ch0 = std.perf.now_ns()
     for it in 0..2000u64 {
         let step_in = if (it % 120u64) == 0u64 {
-            jonlib.CharacterInput3D { wish_vel: c_inp.wish_vel, jump_pressed: true, jump_held: true }
+            fletch.CharacterInput3D { wish_vel: c_inp.wish_vel, jump_pressed: true, jump_held: true }
         } else {
             c_inp
         }
@@ -378,13 +378,13 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_ch1 = std.perf.now_ns()
 
     // 15. M27 TransformGraph3D (4,096 nodes x 200 updates).
-    let sg = jonlib.TransformGraph3D.with_capacity(4096u64)
-    let sg_nodes: Vec<jonlib.NodeId> = Vec.with_capacity(4096u64)
-    let sg_root = sg.spawn(jonlib.Transform3D.IDENTITY)
+    let sg = fletch.TransformGraph3D.with_capacity(4096u64)
+    let sg_nodes: Vec<fletch.NodeId> = Vec.with_capacity(4096u64)
+    let sg_root = sg.spawn(fletch.Transform3D.IDENTITY)
     sg_nodes.push(sg_root)
     for i in 1..4096u64 {
         let parent = sg_nodes[(i - 1u64) / 4u64]
-        sg_nodes.push(sg.spawn_child(parent, jonlib.Transform3D.from_pos(math.Vec3.new(0.2f32, 0.1f32, 0.0f32))))
+        sg_nodes.push(sg.spawn_child(parent, fletch.Transform3D.from_pos(math.Vec3.new(0.2f32, 0.1f32, 0.0f32))))
     }
     let sg_upd: u64 = 0u64
     let t_sg0 = std.perf.now_ns()
@@ -395,35 +395,35 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_sg1 = std.perf.now_ns()
 
     // 16. M27 FlowField2D 64x64 maze x 200 rebuilds.
-    let ff = jonlib.FlowField2D.new(64u32, 64u32)
-    let ff_goals: [jonlib.GridCell; 1] = [jonlib.GridCell.new(61, 32)]
+    let ff = fletch.FlowField2D.new(64u32, 64u32)
+    let ff_goals: [fletch.GridCell; 1] = [fletch.GridCell.new(61, 32)]
     let ff_reach: u64 = 0u64
     let t_ff0 = std.perf.now_ns()
     for _it in 0..200u64 { ff_reach = ff_reach + ff.build_from_goals(maze, ff_goals).to_u64() }
     let t_ff1 = std.perf.now_ns()
 
     // 17. M27 Flock 512 boids x 100 steps (SpatialGrid2D + FlowField2D).
-    let fl_boids: Vec<jonlib.Boid2D> = Vec.with_capacity(512u64)
+    let fl_boids: Vec<fletch.Boid2D> = Vec.with_capacity(512u64)
     for i in 0..512u64 {
-        fl_boids.push(jonlib.Boid2D {
+        fl_boids.push(fletch.Boid2D {
             pos: math.Vec2.new(64.0f32 + (i % 32u64).to_f32() * 24.0f32, 64.0f32 + (i / 32u64).to_f32() * 32.0f32),
             vel: math.Vec2.new(((i % 5u64).to_f32() - 2.0f32) * 20.0f32, 10.0f32),
         })
     }
-    let fl_ws = jonlib.FlockWorkspace2D.new(math.Vec2.ZERO, 64u32, 64u32, 24.0f32, 512u64, 24u64)
-    let fl_cfg = jonlib.FlockConfig2D.default()
+    let fl_ws = fletch.FlockWorkspace2D.new(math.Vec2.ZERO, 64u32, 64u32, 24.0f32, 512u64, 24u64)
+    let fl_cfg = fletch.FlockConfig2D.default()
     let fl_int: u64 = 0u64
     let t_fl0 = std.perf.now_ns()
-    for _it in 0..100u64 { fl_int = fl_int + jonlib.step_flock_2d(mut fl_boids, fl_cfg, 0.016f32, ff, 16.0f32, 16.0f32, mut fl_ws).to_u64() }
+    for _it in 0..100u64 { fl_int = fl_int + fletch.step_flock_2d(mut fl_boids, fl_cfg, 0.016f32, ff, 16.0f32, 16.0f32, mut fl_ws).to_u64() }
     let t_fl1 = std.perf.now_ns()
 
     // 18. M27 PhysicsWorld2D joints (128 bodies + 64 distance/spring chains x 200 steps).
-    let pjw = jonlib.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 220.0f32), 140u64, 512u64)
-    let prev_jb = pjw.add_body(jonlib.Body2DDef.static_circle(math.Vec2.new(320.0f32, 32.0f32), 6.0f32))
+    let pjw = fletch.PhysicsWorld2D.with_capacity(math.Vec2.new(0.0f32, 220.0f32), 140u64, 512u64)
+    let prev_jb = pjw.add_body(fletch.Body2DDef.static_circle(math.Vec2.new(320.0f32, 32.0f32), 6.0f32))
     for i in 0..128u64 {
         let px = 40.0f32 + (i % 16u64).to_f32() * 36.0f32
         let py = 64.0f32 + (i / 16u64).to_f32() * 28.0f32
-        let b = pjw.add_body(jonlib.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32))
+        let b = pjw.add_body(fletch.Body2DDef.circle(math.Vec2.new(px, py), 8.0f32, 1.0f32))
         if (i % 2u64) == 0u64 {
             let _ = pjw.add_distance_joint(prev_jb, b, 32.0f32)
         } else {
@@ -443,7 +443,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
             tf_hs.push(std.f32.sin(rx.to_f32() * 0.25f32) * 2.0f32 + std.f32.cos(rz.to_f32() * 0.25f32) * 1.5f32)
         }
     }
-    let terrain = jonlib.TerrainField.new(64u32, 64u32, 1.0f32, math.Vec3.new(-31.5f32, 0.0f32, -31.5f32), tf_hs)
+    let terrain = fletch.TerrainField.new(64u32, 64u32, 1.0f32, math.Vec3.new(-31.5f32, 0.0f32, -31.5f32), tf_hs)
     let tf_rays: Vec<math.Ray> = Vec.with_capacity(2000u64)
     for ri in 0..2000u64 {
         let ang = ri.to_f32() * 0.017f32
@@ -482,7 +482,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     ]
     let ik_ls: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
     for _wi in 0..32u64 {
-        let _ = jonlib.solve_fabrik_3d(mut ik_js, ik_ls, math.Vec3.new(2.0f32, 1.5f32, 1.0f32), math.Vec3.new(0.0f32, 2.0f32, -2.0f32), 2e-3f32, 12u32)
+        let _ = fletch.solve_fabrik_3d(mut ik_js, ik_ls, math.Vec3.new(2.0f32, 1.5f32, 1.0f32), math.Vec3.new(0.0f32, 2.0f32, -2.0f32), 2e-3f32, 12u32)
     }
     let ik_reached: u64 = 0u64
     let ik_sink: f64 = 0.0
@@ -490,7 +490,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     for ii in 0..10000u64 {
         let a = ii.to_f32() * 0.011f32
         let tgt = math.Vec3.new(std.f32.cos(a) * 2.2f32, 1.2f32 + std.f32.sin(a * 0.7f32) * 0.8f32, std.f32.sin(a) * 1.8f32)
-        if jonlib.solve_fabrik_3d(mut ik_js, ik_ls, tgt, math.Vec3.new(0.0f32, 2.0f32, -2.0f32), 2e-3f32, 12u32).reached {
+        if fletch.solve_fabrik_3d(mut ik_js, ik_ls, tgt, math.Vec3.new(0.0f32, 2.0f32, -2.0f32), 2e-3f32, 12u32).reached {
             ik_reached = ik_reached + 1u64
         }
         ik_sink = ik_sink + ik_js[4u64].x.to_f64() + ik_js[4u64].y.to_f64() + ik_js[2u64].z.to_f64()
@@ -498,14 +498,14 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_ik1 = std.perf.now_ns()
 
     // 21. M29 RibbonTrail3D 128-point mesh rebuild x 1,000 (aged taper, warmed, O(1) strided sink).
-    let rt3 = jonlib.RibbonTrail3D.new(128u64, 5.0f32, 0.01f32)
+    let rt3 = fletch.RibbonTrail3D.new(128u64, 5.0f32, 0.01f32)
     rt3.set_taper(0.2f32, true)
     for pi in 0..128u64 {
         let a = pi.to_f32() * 0.1f32
-        let _ = rt3.push(math.Vec3.new(std.f32.cos(a) * 3.0f32, pi.to_f32() * 0.03f32, std.f32.sin(a) * 3.0f32), 0.3f32, jonlib.GOLD)
+        let _ = rt3.push(math.Vec3.new(std.f32.cos(a) * 3.0f32, pi.to_f32() * 0.03f32, std.f32.sin(a) * 3.0f32), 0.3f32, fletch.GOLD)
         rt3.update(0.03f32)
     }
-    let rt_vs = Vec.filled(256u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE))
+    let rt_vs = Vec.filled(256u64, fletch.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, fletch.WHITE))
     let rt_is = Vec.filled(768u64, 0u32)
     let rt_warm: f64 = 0.0
     for _wi in 0..16u64 {
@@ -536,9 +536,9 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_rt1 = std.perf.now_ns()
 
     // 22. M35 Direct TerrainField character capsule steps (2,000 warmed steps, matched wish_vel with #14).
-    let tc_cfg = jonlib.CharacterConfig3D.default()
-    let tc_st = jonlib.CharacterState3D.at(math.Vec3.new(0.0f32, 4.0f32, 0.0f32))
-    let tc_inp = jonlib.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
+    let tc_cfg = fletch.CharacterConfig3D.default()
+    let tc_st = fletch.CharacterState3D.at(math.Vec3.new(0.0f32, 4.0f32, 0.0f32))
+    let tc_inp = fletch.CharacterInput3D { wish_vel: math.Vec3.new(1.5f32, 0.0f32, -1.0f32), jump_pressed: false, jump_held: false }
     let tc_warm: f64 = 0.0
     for _wi in 0..16u64 {
         tc_st.step_on_terrain(tc_cfg, tc_inp, terrain, 0.016f32)
@@ -548,7 +548,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_tc0 = std.perf.now_ns()
     for it in 0..2000u64 {
         let s_in = if (it % 120u64) == 0u64 {
-            jonlib.CharacterInput3D { wish_vel: tc_inp.wish_vel, jump_pressed: true, jump_held: true }
+            fletch.CharacterInput3D { wish_vel: tc_inp.wish_vel, jump_pressed: true, jump_held: true }
         } else {
             tc_inp
         }
@@ -561,8 +561,8 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_tc1 = std.perf.now_ns()
 
     // 23. M35 Deterministic prop scatter (128 props x 500 rebuilds, warmed + full transform/tint sink).
-    let sc_buf = Vec.filled(128u64, jonlib.Instance3D.from_transform(math.Mat4.IDENTITY, jonlib.WHITE))
-    let sc_cfg = jonlib.PropScatterConfig {
+    let sc_buf = Vec.filled(128u64, fletch.Instance3D.from_transform(math.Mat4.IDENTITY, fletch.WHITE))
+    let sc_cfg = fletch.PropScatterConfig {
         seed: 777u64,
         min_x: -28.0f32,
         max_x: 28.0f32,
@@ -579,16 +579,16 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         align_to_normal: 0.6f32,
         sink_y: 0.05f32,
         max_attempts: 512u32,
-        tint_a: jonlib.GRAY,
-        tint_b: jonlib.WHITE,
+        tint_a: fletch.GRAY,
+        tint_b: fletch.WHITE,
     }
-    let sc_warm_n = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+    let sc_warm_n = fletch.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
     let sc_sink: f64 = if sc_warm_n > 0u32 { sc_buf[0u64].model_w[0].to_f64() * 1e-6 } else { 0.0 }
     let sc_sum: u64 = 0u64
     let t_sc0 = std.perf.now_ns()
     for it in 0..500u64 {
         sc_cfg.seed = 777u64 + it
-        let placed = jonlib.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
+        let placed = fletch.gen_prop_scatter(terrain, sc_cfg, mut sc_buf)
         sc_sum = sc_sum + placed.to_u64()
         if placed > 0u32 {
             let inst = sc_buf[it % placed.to_u64()]
@@ -605,24 +605,24 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_sc1 = std.perf.now_ns()
 
     // 24. M35 Terrain DecalPool3D mesh build (64 decals x 1,000 rebuilds, varying yaw/age + full vertex sink).
-    let d_arr: Vec<jonlib.Decal3D> = Vec.with_capacity(64u64)
+    let d_arr: Vec<fletch.Decal3D> = Vec.with_capacity(64u64)
     for di in 0..64u64 {
         let a = di.to_f32() * 0.2f32
         let wx = std.f32.cos(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
         let wz = std.f32.sin(a) * (2.0f32 + (di % 8u64).to_f32() * 2.2f32)
         let hy = terrain.sample_height_clamped(wx, wz)
-        d_arr.push(jonlib.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: jonlib.GOLD })
+        d_arr.push(fletch.Decal3D { pos: math.Vec3.new(wx, hy, wz), normal: math.Vec3.Y, size: 1.0f32, yaw: a, age: 0.2f32, lifetime: 4.0f32, color: fletch.GOLD })
     }
-    let dc_vs = Vec.filled(64u64 * 9u64, jonlib.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, jonlib.WHITE))
+    let dc_vs = Vec.filled(64u64 * 9u64, fletch.Vertex3D.solid(math.Vec3.ZERO, math.Vec3.Y, fletch.WHITE))
     let dc_is = Vec.filled(64u64 * 24u64, 0u32)
-    let (dc_wnv, _) = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+    let (dc_wnv, _) = fletch.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
     let dc_sink: f64 = if dc_wnv > 0u32 { dc_vs[0u64].pos.x.to_f64() * 1e-6 } else { 0.0 }
     let dc_vsum: u64 = 0u64
     let t_dc0 = std.perf.now_ns()
     for it in 0..1000u64 {
         d_arr[it % 64u64].yaw = it.to_f32() * 0.05f32
         d_arr[it % 64u64].age = (it % 30u64).to_f32() * 0.1f32
-        let (dnv, dni) = jonlib.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
+        let (dnv, dni) = fletch.decal_build_terrain_mesh_into(d_arr, 64u64, terrain, 0.03f32, mut dc_vs, mut dc_is)
         dc_vsum = dc_vsum + dnv.to_u64()
         if dnv > 0u32 && dni > 0u32 {
             let v = dc_vs[(it * 19u64) % dnv.to_u64()]
@@ -640,25 +640,25 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_dc1 = std.perf.now_ns()
 
     // 25. M37 PhysicsWorld3D 256 mixed bodies + static floor (brute vs SAP broadphase parity + speedup).
-    let pw3_b = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
-    let pw3_s = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
-    let _ = pw3_b.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
-    let _ = pw3_s.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
-    let p3b_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(256u64)
-    let p3s_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(256u64)
+    let pw3_b = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
+    let pw3_s = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 260u64, 4096u64)
+    let _ = pw3_b.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    let _ = pw3_s.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(10.0f32, 0.5f32, 10.0f32)))
+    let p3b_ids: Vec<fletch.Body3DId> = Vec.with_capacity(256u64)
+    let p3s_ids: Vec<fletch.Body3DId> = Vec.with_capacity(256u64)
     for bi in 0..256u64 {
         let gx = (bi % 8u64).to_f32() * 0.96f32 - 3.36f32
         let gy = 0.55f32 + ((bi / 8u64) % 4u64).to_f32() * 0.95f32
         let gz = (bi / 32u64).to_f32() * 0.96f32 - 3.36f32
         let def = if (bi % 2u64) == 0u64 {
-            jonlib.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
+            fletch.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
         } else {
-            jonlib.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
+            fletch.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
         }
         let d2 = if (bi % 2u64) == 0u64 {
-            jonlib.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
+            fletch.Body3DDef.sphere(math.Vec3.new(gx, gy, gz), 0.45f32, 1.0f32)
         } else {
-            jonlib.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
+            fletch.Body3DDef.box_dyn(math.Vec3.new(gx, gy, gz), math.Vec3.new(0.38f32, 0.38f32, 0.38f32), 1.0f32)
         }
         p3b_ids.push(pw3_b.spawn(def))
         p3s_ids.push(pw3_s.spawn(d2))
@@ -683,16 +683,16 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
 
     // 26. M37 PhysicsWorld3D 64 mixed bodies tumbling on 64x64 TerrainField.
-    let pw3_t = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 1024u64)
-    let p3t_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(64u64)
+    let pw3_t = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 1024u64)
+    let p3t_ids: Vec<fletch.Body3DId> = Vec.with_capacity(64u64)
     for bi in 0..64u64 {
         let bx = (bi % 8u64).to_f32() * 1.4f32 - 4.9f32
         let bz = (bi / 8u64).to_f32() * 1.4f32 - 4.9f32
         let by = terrain.sample_height_clamped(bx, bz) + 0.9f32 + (bi % 3u64).to_f32() * 0.35f32
         let def = if (bi % 2u64) == 0u64 {
-            jonlib.Body3DDef.box_dyn(math.Vec3.new(bx, by, bz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32)
+            fletch.Body3DDef.box_dyn(math.Vec3.new(bx, by, bz), math.Vec3.new(0.35f32, 0.35f32, 0.35f32), 1.5f32)
         } else {
-            jonlib.Body3DDef.sphere(math.Vec3.new(bx, by, bz), 0.36f32, 2.0f32)
+            fletch.Body3DDef.sphere(math.Vec3.new(bx, by, bz), 0.36f32, 2.0f32)
         }
         p3t_ids.push(pw3_t.spawn(def))
     }
@@ -708,18 +708,18 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     }
 
     // 27. M39 PhysicsWorld3D 64 dynamic bodies across 8 swinging 8-link mixed-joint chains x 100 steps.
-    let pw3_j = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 512u64)
-    let p3j_ids: Vec<jonlib.Body3DId> = Vec.with_capacity(64u64)
+    let pw3_j = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 64u64, 512u64)
+    let p3j_ids: Vec<fletch.Body3DId> = Vec.with_capacity(64u64)
     for ch in 0..8u64 {
         let cx = ch.to_f32() * 2.2f32 - 7.7f32
-        let prev_id = jonlib.Body3DId.NONE
+        let prev_id = fletch.Body3DId.NONE
         for lk in 0..8u64 {
             let py = 8.0f32 - lk.to_f32() * 0.9f32
-            let bid = pw3_j.spawn(jonlib.Body3DDef.box_dyn(math.Vec3.new(cx, py, 0.0f32), math.Vec3.new(0.25f32, 0.35f32, 0.25f32), 1.0f32))
+            let bid = pw3_j.spawn(fletch.Body3DDef.box_dyn(math.Vec3.new(cx, py, 0.0f32), math.Vec3.new(0.25f32, 0.35f32, 0.25f32), 1.0f32))
             if lk == 0u64 {
-                let _ = pw3_j.add_ball_socket_joint(jonlib.Body3DId.NONE, bid, math.Vec3.new(cx, py + 0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32))
+                let _ = pw3_j.add_ball_socket_joint(fletch.Body3DId.NONE, bid, math.Vec3.new(cx, py + 0.45f32, 0.0f32), math.Vec3.new(0.0f32, 0.45f32, 0.0f32))
             } else if (lk % 4u64) == 1u64 {
-                let _ = pw3_j.add_joint(jonlib.Joint3DDef {
+                let _ = pw3_j.add_joint(fletch.Joint3DDef {
                     kind: .Hinge,
                     body_a: prev_id,
                     body_b: bid,
@@ -780,12 +780,12 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let bo_r: Vec<math.Quat> = Vec.filled(64u64, math.Quat.IDENTITY)
     let bo_s: Vec<math.Vec3> = Vec.filled(64u64, math.Vec3.ONE)
     let ab_sink: f64 = 0.0
-    let ab_wn = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, 0.5f32, mut bo_t, mut bo_r, mut bo_s)
+    let ab_wn = fletch.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, 0.5f32, mut bo_t, mut bo_r, mut bo_s)
     ab_sink = ab_sink + ab_wn.to_f64() + bo_t[0u64].x.to_f64() + bo_r[0u64].w.to_f64() + bo_s[0u64].y.to_f64()
     let t_ab0 = std.perf.now_ns()
     for it in 0..10000u64 {
         let gw = (it % 101u64).to_f32() * 0.01f32
-        let bn = jonlib.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, gw, mut bo_t, mut bo_r, mut bo_s)
+        let bn = fletch.blend_skeleton_poses_into(ba_t, ba_r, ba_s, bb_t, bb_r, bb_s, b_mask, gw, mut bo_t, mut bo_r, mut bo_s)
         let idx = it % 64u64
         let t_o = bo_t[idx]
         let r_o = bo_r[idx]
@@ -795,15 +795,15 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_ab1 = std.perf.now_ns()
 
     // 29. M41/M42A QEM simplify_mesh_3d (2,304-tri torus -> 50%/25%, warmed N=20 avg, multi-field sink, T13).
-    let w_lod50 = jonlib.simplify_mesh_3d(torus, 1152u32, -1.0f32)
-    let w_lod25 = jonlib.simplify_mesh_3d(torus, 576u32, -1.0f32)
+    let w_lod50 = fletch.simplify_mesh_3d(torus, 1152u32, -1.0f32)
+    let w_lod25 = fletch.simplify_mesh_3d(torus, 576u32, -1.0f32)
     let lod_tris50 = w_lod50.indices.len() / 3u64
     let lod_tris25 = w_lod25.indices.len() / 3u64
     let lod_sink: f64 = 0.0
     let t_lod0 = std.perf.now_ns()
     for _li in 0..20u64 {
-        let l50 = jonlib.simplify_mesh_3d(torus, 1152u32, -1.0f32)
-        let l25 = jonlib.simplify_mesh_3d(torus, 576u32, -1.0f32)
+        let l50 = fletch.simplify_mesh_3d(torus, 1152u32, -1.0f32)
+        let l25 = fletch.simplify_mesh_3d(torus, 576u32, -1.0f32)
         let v5_n = l50.vertices.len()
         let v2_n = l25.vertices.len()
         if v5_n > 0u64 && l50.indices.len() > 0u64 {
@@ -818,13 +818,13 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_lod1 = std.perf.now_ns()
 
     // 30. M41/M42A Ragdoll3D (8 x 10-limb humanoids = 80 limbs, 72 joints, 40-step touchdown warmup, full 80-limb + contact sink, T14).
-    let rag_w = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 96u64, 512u64)
-    let _rag_fl = rag_w.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(30.0f32, 0.5f32, 30.0f32)))
-    let rags: Vec<jonlib.Ragdoll3D> = Vec.with_capacity(8u64)
+    let rag_w = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 96u64, 512u64)
+    let _rag_fl = rag_w.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, -0.5f32, 0.0f32), math.Vec3.new(30.0f32, 0.5f32, 30.0f32)))
+    let rags: Vec<fletch.Ragdoll3D> = Vec.with_capacity(8u64)
     for ri in 0..8u64 {
         let rx = (ri % 4u64).to_f32() * 2.5f32 - 3.75f32
         let rz = (ri / 4u64).to_f32() * 2.5f32 - 1.25f32
-        let rag = jonlib.Ragdoll3D.spawn_humanoid_preset(mut rag_w, math.Vec3.new(rx, 1.5f32, rz), math.Quat.IDENTITY, 1.0f32, true)
+        let rag = fletch.Ragdoll3D.spawn_humanoid_preset(mut rag_w, math.Vec3.new(rx, 1.5f32, rz), math.Quat.IDENTITY, 1.0f32, true)
         if rag_w.position(rag.limb_id(2u64)) is .Some(rp) {
             rag.apply_limb_impulse(mut rag_w, 2u64, math.Vec3.new(1.5f32, 0.0f32, 0.6f32), rp)
         }

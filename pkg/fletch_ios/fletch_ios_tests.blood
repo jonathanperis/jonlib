@@ -1,0 +1,407 @@
+namespace fletch_ios
+
+test "iOS C and Metal ABI layouts and export constants" {
+    let v2 = abi.Metal.metal_decl(Option<IosVertex2D>.None)
+    let v3 = abi.Metal.metal_decl(Option<IosVertex3D>.None)
+    let cmd = abi.C.c_decl(Option<IosDrawCmd>.None)
+    let uni = abi.C.c_decl(Option<IosUniforms3D>.None)
+    let env = abi.C.c_decl(Option<IosEnvShadowUniforms>.None)
+    let inst = abi.C.c_decl(Option<IosInstance3D>.None)
+    let gp = abi.C.c_decl(Option<IosGamepad>.None)
+    assert v2.contains("IosVertex2D") && v2.contains("20")
+    assert v3.contains("IosVertex3D") && v3.contains("36")
+    assert cmd.contains("IosDrawCmd") && cmd.contains("16")
+    assert uni.contains("IosUniforms3D") && uni.contains("400")
+    assert env.contains("IosEnvShadowUniforms") && env.contains("144")
+    assert inst.contains("IosInstance3D") && inst.contains("80")
+    assert gp.contains("IosGamepad") && gp.contains("108")
+    assert fletch_ios_abi_version() == 12u32
+    assert fletch_ios_touch_slots() == 10u32
+}
+
+@target(os: "macos")
+test "M13.2 iOS Metal encoder parity vs Headless.Software (2D, 3D PBR, shadows, skybox, instancing, MSAA, custom WGSL)" {
+    let sw = provide { fletch.Headless.Software(128u32, 96u32) } {
+        let sky = fletch.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = fletch.gen_mesh_plane(16.0f32, 16.0f32, fletch.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<fletch.Instance3D> = [
+            fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), fletch.SKYBLUE),
+            fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), fletch.GOLD),
+        ]
+        fletch.clear_background(fletch.BLACK)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        fletch.begin_shadow_pass_3d(sc)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_mode_3d(cam)
+        fletch.set_ibl_3d(sky)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_instanced_3d(cube_m, insts, fletch.TextureId.NONE)
+        fletch.draw_skybox_3d(sky)
+        fletch.end_mode_3d()
+        fletch.draw_rectangle(4, 4, 20, 12, fletch.RED)
+        fletch.Headless.snapshot_image()
+    }
+    let ios_img = provide { IosSys, fletch_ios.Offscreen(128u32, 96u32) } {
+        let sky = fletch.Skybox3D { ibl_strength: 0.35f32, sun_glow: 0.5f32 }
+        let floor_m = fletch.gen_mesh_plane(16.0f32, 16.0f32, fletch.Rgba.rgb(210u8, 210u8, 210u8))
+        let cube_m = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.Rgba.rgb(225u8, 120u8, 75u8))
+        let ld = math.Vec3.new(0.4f32, 0.85f32, 0.35f32).normalize_or_zero()
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 4.5f32, 8.5f32), target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32), fovy: 45.0f32 }
+        let sc = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.5f32, 20.0f32, 128u32, 0.008f32, 0.68f32)
+        let insts: Vec<fletch.Instance3D> = [
+            fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(-2.8f32, 0.5f32, 0.0f32)), fletch.SKYBLUE),
+            fletch.Instance3D.from_transform(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.5f32), math.Quat.IDENTITY, math.Vec3.new(2.8f32, 0.5f32, 0.0f32)), fletch.GOLD),
+        ]
+        fletch.clear_background(fletch.BLACK)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.25f32, intensity: 0.8f32 })
+        fletch.begin_shadow_pass_3d(sc)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_mode_3d(cam)
+        fletch.set_ibl_3d(sky)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_instanced_3d(cube_m, insts, fletch.TextureId.NONE)
+        fletch.draw_skybox_3d(sky)
+        fletch.end_mode_3d()
+        fletch.draw_rectangle(4, 4, 20, 12, fletch.RED)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw, ios_img, image.DiffOptions.within(4u8))?
+    assert rep.mismatched <= 350u64
+
+    // 4x MSAA + custom sample_tex PostFX smoke on iOS Metal encoder.
+    let msaa = provide { IosSys, fletch_ios.Offscreen(32u32, 32u32) } {
+        let rt = fletch.load_render_texture_msaa(32u32, 32u32, 4u32)
+        fletch.begin_texture_mode(rt)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_triangle(math.Vec2.new(2.0f32, 2.0f32), math.Vec2.new(2.0f32, 28.0f32), math.Vec2.new(28.0f32, 28.0f32), fletch.WHITE)
+        fletch.end_texture_mode()
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx(fletch.PostFxPass.passthrough(), fletch.render_texture_color(rt), fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), 0.0f32)
+        assert fletch.unload_render_texture(rt)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let edge_px = fletch.image_get_pixel(msaa, 15u32, 15u32)
+    assert edge_px.r > 0u8 && edge_px.r < 255u8
+
+    // Custom sample_tex WGSL shader on iOS Metal encoder vs Headless.Software.
+    let chk = fletch.gen_image_checked(32u32, 32u32, 8u32, 8u32, fletch.Rgba.rgb(200u8, 60u8, 120u8), fletch.Rgba.rgb(40u8, 220u8, 90u8))
+    let custom_wgsl = "struct Params {\n  tint: vec3f,\n}\n\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let k = px.x * 0.0;\n  let c = sample_tex(uv);\n  return vec4f(clamp(c.rgb * params.tint + vec3f(k), vec3f(0.0), vec3f(1.0)), 1.0);\n}\n"
+    let dst = fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32)
+    let sh_sw = provide { fletch.Headless.Software(32u32, 32u32) } {
+        let t = fletch.load_texture_from_image(chk)
+        let sh = fletch.load_shader_wgsl("m14_ios_sw", custom_wgsl)?
+        assert fletch.set_shader_vec3(sh, "tint", math.Vec3.new(0.5f32, 1.0f32, 0.5f32))
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = fletch.unload_shader(sh)
+        let _ = fletch.unload_texture(t)
+        fletch.Headless.snapshot_image()
+    }
+    let sh_ios = provide { IosSys, fletch_ios.Offscreen(32u32, 32u32) } {
+        let t = fletch.load_texture_from_image(chk)
+        let sh = fletch.load_shader_wgsl("m14_ios_mtl", custom_wgsl)?
+        assert fletch.set_shader_vec3(sh, "tint", math.Vec3.new(0.5f32, 1.0f32, 0.5f32))
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_shader_texture(sh, t, dst, 0.0f32, 0.0f32)
+        let _ = fletch.unload_shader(sh)
+        let _ = fletch.unload_texture(t)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    assert image.diff(sh_sw, sh_ios, image.DiffOptions.within(2u8))?.passed()
+
+    // All 6 PostFX presets parity vs Headless.Software.
+    let passes: [fletch.PostFxPass; 6] = [
+        fletch.PostFxPass.bloom(0.65f32, 1.1f32, 2.0f32),
+        fletch.PostFxPass.crt(0.35f32, 0.12f32, 0.35f32),
+        fletch.PostFxPass.chromatic_aberration(2.0f32),
+        fletch.PostFxPass.vignette_grade(1.1f32, 1.15f32, 1.05f32, 0.4f32, fletch.WHITE),
+        fletch.PostFxPass.water_ripple(0.02f32, 12.0f32, 2.5f32),
+        fletch.PostFxPass.edge_detect(1.2f32, fletch.WHITE),
+    ]
+    for pi in 0..6u64 {
+        let p = passes[pi]
+        let pfx_sw = provide { fletch.Headless.Software(64u32, 48u32) } {
+            let rt = fletch.load_render_texture(64u32, 48u32)
+            fletch.begin_texture_mode(rt)
+            fletch.clear_background(fletch.Rgba.rgb(16u8, 24u8, 40u8))
+            fletch.draw_rectangle(8, 8, 24, 24, fletch.Rgba.rgb(240u8, 120u8, 60u8))
+            fletch.draw_rectangle(30, 14, 26, 26, fletch.Rgba.rgb(80u8, 220u8, 255u8))
+            fletch.draw_rectangle(22, 20, 14, 14, fletch.WHITE)
+            fletch.end_texture_mode()
+            fletch.clear_background(fletch.BLACK)
+            fletch.draw_postfx(p, fletch.render_texture_color(rt), fletch.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.5f32)
+            assert fletch.unload_render_texture(rt)
+            fletch.Headless.snapshot_image()
+        }
+        let pfx_ios = provide { IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+            let rt = fletch.load_render_texture(64u32, 48u32)
+            fletch.begin_texture_mode(rt)
+            fletch.clear_background(fletch.Rgba.rgb(16u8, 24u8, 40u8))
+            fletch.draw_rectangle(8, 8, 24, 24, fletch.Rgba.rgb(240u8, 120u8, 60u8))
+            fletch.draw_rectangle(30, 14, 26, 26, fletch.Rgba.rgb(80u8, 220u8, 255u8))
+            fletch.draw_rectangle(22, 20, 14, 14, fletch.WHITE)
+            fletch.end_texture_mode()
+            fletch.clear_background(fletch.BLACK)
+            fletch.draw_postfx(p, fletch.render_texture_color(rt), fletch.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32), 0.5f32)
+            assert fletch.unload_render_texture(rt)
+            fletch_ios.Offscreen.snapshot_image()
+        }
+        let pr = image.diff(pfx_sw, pfx_ios, image.DiffOptions.within(3u8))?
+        assert pr.mismatched <= 16u64
+    }
+}
+
+priv fn render_m16_ios_pbr(use_maps: bool) needs { fletch.Draw, fletch.Draw3D } {
+    let sky = fletch.Skybox3D { ibl_strength: 0.25f32, sun_glow: 0.5f32 }
+    let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 0.6f32, 3.8f32), target: math.Vec3.ZERO, fovy: 46.0f32 }
+    let rig = fletch.LightRig {
+        lights: [
+            fletch.Light3D.directional(math.Vec3.new(0.5f32, 0.6f32, 0.8f32), fletch.Rgba.rgb(255u8, 248u8, 232u8), 0.9f32),
+            fletch.Light3D.point(math.Vec3.new(-2.0f32, 1.5f32, 2.0f32), fletch.ORANGE, 0.9f32, 10.0f32),
+            fletch.Light3D.off(),
+            fletch.Light3D.off(),
+        ],
+        ambient_color: fletch.Rgba.rgb(130u8, 150u8, 200u8),
+        ambient_strength: 0.22f32,
+    }
+    let alb_tex = fletch.load_texture_from_image(fletch.gen_image_checked(8u32, 8u32, 2u32, 2u32, fletch.RAYWHITE, fletch.Rgba.rgb(180u8, 195u8, 225u8)))
+    let nm_img = fletch.gen_image_color(8u32, 8u32, fletch.Rgba.rgb(128u8, 128u8, 255u8))
+    let mr_img = fletch.gen_image_color(8u32, 8u32, fletch.WHITE)
+    let em_img = fletch.gen_image_color(8u32, 8u32, fletch.BLACK)
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            nm_img.pixels[off] = if px < 4u64 { 210u8 } else { 52u8 }
+            nm_img.pixels[off + 1u64] = if py < 4u64 { 195u8 } else { 65u8 }
+            nm_img.pixels[off + 2u64] = 220u8
+            nm_img.pixels[off + 3u64] = 255u8
+            let hi = ((px + py) & 1u64) == 0u64
+            mr_img.pixels[off] = if hi { 150u8 } else { 255u8 }
+            mr_img.pixels[off + 1u64] = if hi { 68u8 } else { 215u8 }
+            mr_img.pixels[off + 2u64] = if hi { 240u8 } else { 90u8 }
+            mr_img.pixels[off + 3u64] = 255u8
+            if px == py {
+                em_img.pixels[off] = 0u8
+                em_img.pixels[off + 1u64] = 190u8
+                em_img.pixels[off + 2u64] = 255u8
+            }
+            em_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let nm_tex = fletch.load_texture_from_image(nm_img)
+    let mr_tex = fletch.load_texture_from_image(mr_img)
+    let em_tex = fletch.load_texture_from_image(em_img)
+    fletch.clear_background(fletch.Rgba.rgb(16u8, 22u8, 38u8))
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_rig_3d(rig)
+    fletch.set_ibl_3d(sky)
+    fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.9f32, roughness: 0.9f32, specular: 0.85f32, emissive: fletch.WHITE, emissive_strength: if use_maps { 0.35f32 } else { 0.0f32 } })
+    if use_maps {
+        fletch.set_material_maps_3d(fletch.PbrMaterialMaps { normal_map: nm_tex, metallic_roughness_map: mr_tex, emissive_map: em_tex, normal_scale: 1.0f32, occlusion_strength: 0.9f32, use_mr_ao: true })
+    } else {
+        fletch.set_material_maps_3d(fletch.PbrMaterialMaps.default())
+    }
+    fletch.draw_mesh_3d(fletch.gen_mesh_plane(2.6f32, 2.6f32, fletch.WHITE), math.Mat4.from_rotation_x(1.5707963f32), alb_tex, fletch.WHITE)
+    fletch.set_material_maps_3d(fletch.PbrMaterialMaps.default())
+    fletch.end_mode_3d()
+    let _ = fletch.unload_texture(em_tex)
+    let _ = fletch.unload_texture(mr_tex)
+    let _ = fletch.unload_texture(nm_tex)
+    let _ = fletch.unload_texture(alb_tex)
+}
+
+@target(os: "macos")
+test "M16 iOS Metal PBR material maps match Headless.Software" {
+    let sw_plain = provide { fletch.Headless.Software(64u32, 48u32) } {
+        render_m16_ios_pbr(false)
+        fletch.Headless.snapshot_image()
+    }
+    let sw = provide { fletch.Headless.Software(64u32, 48u32) } {
+        render_m16_ios_pbr(true)
+        fletch.Headless.snapshot_image()
+    }
+    let ios_img = provide { IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+        render_m16_ios_pbr(true)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let c0 = fletch.image_get_pixel(sw_plain, 32u32, 24u32)
+    let c1 = fletch.image_get_pixel(sw, 32u32, 24u32)
+    assert c0.r != c1.r || c0.g != c1.g || c0.b != c1.b
+    let rep = image.diff(sw, ios_img, image.DiffOptions.within(3u8))?
+    assert rep.mismatched <= 32u64
+}
+
+@target(os: "macos")
+test "M14.2 iOS AudioOutput headless mixer and ring smoke check" {
+    provide { IosSys, fletch_ios.AudioOutput(48000u32, true) } {
+        let sid = fletch.load_sound_clip(fletch.SoundClip.sine(48000u32, 440.0f32, 0.05f32, 0.4f32))
+        assert fletch.play_sound(sid) >= 0
+        assert fletch_ios.AudioControl.pump_audio(256u64) == 256u64
+        assert fletch_ios.AudioControl.queued_frames() == 256u32
+        assert !fletch_ios.AudioControl.is_audio_live()
+        let pcm = fletch_ios.AudioControl.pull_test_frames(256u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            let a = if pcm[i] < 0.0f32 { -pcm[i] } else { pcm[i] }
+            if a > peak { peak = a }
+        }
+        assert peak > 0.05f32
+        assert fletch_ios.AudioControl.queued_frames() == 0u32
+        assert fletch.unload_sound(sid)
+    }
+}
+
+priv fn render_m20b_ios_pbr_samplers_and_ao(use_ao: bool, unload_stale: bool) needs { fletch.Draw, fletch.Draw3D } {
+    let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 2.5f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+    let rig = fletch.LightRig {
+        lights: [
+            fletch.Light3D.directional(math.Vec3.new(0.0f32, 0.0f32, 1.0f32), fletch.WHITE, 0.8f32),
+            fletch.Light3D.off(),
+            fletch.Light3D.off(),
+            fletch.Light3D.off(),
+        ],
+        ambient_color: fletch.WHITE,
+        ambient_strength: 0.5f32,
+    }
+    let alb = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(60u8, 60u8, 60u8)))
+    fletch.set_texture_wrap(alb, .Clamp)
+    let em_img = fletch.gen_image_color(8u32, 8u32, fletch.BLACK)
+    for py in 0..8u64 {
+        for px in 0..8u64 {
+            let off = (py * 8u64 + px) * 4u64
+            if px < 4u64 {
+                em_img.pixels[off] = 0u8
+                em_img.pixels[off + 1u64] = 255u8
+                em_img.pixels[off + 2u64] = 255u8
+            }
+            em_img.pixels[off + 3u64] = 255u8
+        }
+    }
+    let em = fletch.load_texture_from_image(em_img)
+    fletch.set_texture_wrap(em, .Repeat)
+    fletch.set_texture_filter(em, .Point)
+    let mr = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(0u8, 220u8, 20u8)))
+    let nm = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(128u8, 128u8, 255u8)))
+    let quad = fletch.Mesh3D {
+        vertices: [
+            fletch.Vertex3D.new(math.Vec3.new(-1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 0.0f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(1.5f32, -1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(2.0f32, 0.0f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(1.5f32, 1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(2.0f32, 1.0f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(-1.5f32, 1.5f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 1.0f32), fletch.WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    if unload_stale {
+        let _ = fletch.unload_texture(nm)
+    }
+    fletch.clear_background(fletch.BLACK)
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_rig_3d(rig)
+    fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.2f32, roughness: 0.9f32, specular: 0.2f32, emissive: fletch.WHITE, emissive_strength: 1.0f32 })
+    fletch.set_material_maps_3d(fletch.PbrMaterialMaps {
+        normal_map: nm,
+        metallic_roughness_map: mr,
+        emissive_map: em,
+        normal_scale: 1.0f32,
+        occlusion_strength: 0.9f32,
+        use_mr_ao: use_ao,
+    })
+    fletch.draw_mesh_3d(quad, math.Mat4.IDENTITY, alb, fletch.WHITE)
+    fletch.set_material_maps_3d(fletch.PbrMaterialMaps.default())
+    fletch.end_mode_3d()
+    let _ = fletch.unload_texture(em)
+    let _ = fletch.unload_texture(mr)
+    if !unload_stale {
+        let _ = fletch.unload_texture(nm)
+    }
+    let _ = fletch.unload_texture(alb)
+}
+
+@target(os: "macos")
+test "M20B iOS Metal mip-after-update, 2D blend/scissor/wrap, PBR samplers, use_mr_ao=false, and stale PBR" {
+    let mip_img = provide { IosSys, fletch_ios.Offscreen(32u32, 32u32) } {
+        let mtex = fletch.load_texture_from_image(fletch.gen_image_color(16u32, 16u32, fletch.Rgba.rgb(220u8, 20u8, 20u8)))
+        assert fletch.gen_texture_mipmaps(mtex)
+        fletch.set_texture_filter(mtex, .Trilinear)
+        assert fletch.update_texture(mtex, fletch.gen_image_color(16u32, 16u32, fletch.Rgba.rgb(0u8, 220u8, 40u8)))
+        let cyan_patch = fletch.gen_image_color(8u32, 8u32, fletch.Rgba.rgb(0u8, 220u8, 240u8))
+        assert fletch.update_texture_rec(mtex, fletch.Rect { x: 4, y: 4, w: 8, h: 8 }, cyan_patch.pixels)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_texture_pro(
+            mtex,
+            fletch.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32),
+            fletch.RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32),
+            math.Vec2.ZERO,
+            0.0f32,
+            fletch.WHITE,
+        )
+        fletch.begin_scissor_mode(10, 10, 12, 12)
+        fletch.begin_blend_mode(.Additive)
+        fletch.draw_rectangle(8, 8, 20, 20, fletch.Rgba.rgb(100u8, 50u8, 25u8))
+        fletch.draw_rectangle(8, 8, 20, 20, fletch.Rgba.rgb(100u8, 50u8, 25u8))
+        fletch.end_blend_mode()
+        fletch.end_scissor_mode()
+        let snap = fletch_ios.Offscreen.snapshot_image()
+        assert fletch.unload_texture(mtex)
+        snap
+    }
+    let mip_px = fletch.image_get_pixel(mip_img, 1u32, 1u32)
+    assert mip_px.g > 150u8 && mip_px.r < 40u8 && mip_px.b > 120u8
+    let add_px = fletch.image_get_pixel(mip_img, 15u32, 15u32)
+    assert add_px.r >= 195u8 && add_px.g >= 95u8
+    let sc_out = fletch.image_get_pixel(mip_img, 9u32, 9u32)
+    assert sc_out.r == 0u8 && sc_out.g == 0u8 && sc_out.b == 0u8
+
+    let sw_no_ao = provide { fletch.Headless.Software(64u32, 48u32) } {
+        render_m20b_ios_pbr_samplers_and_ao(false, false)
+        fletch.Headless.snapshot_image()
+    }
+    let ios_no_ao = provide { IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+        render_m20b_ios_pbr_samplers_and_ao(false, false)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let ios_ao = provide { IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+        render_m20b_ios_pbr_samplers_and_ao(true, false)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let ios_stale = provide { IosSys, fletch_ios.Offscreen(64u32, 48u32) } {
+        render_m20b_ios_pbr_samplers_and_ao(false, true)
+        fletch_ios.Offscreen.snapshot_image()
+    }
+    let rep = image.diff(sw_no_ao, ios_no_ao, image.DiffOptions.within(4u8))?
+    assert rep.mismatched <= 32u64
+    let p_rep = fletch.image_get_pixel(ios_no_ao, 36u32, 24u32)
+    assert p_rep.r < 160u8 && p_rep.g > 220u8 && p_rep.b > 220u8 && p_rep.b > p_rep.r + 80u8
+    let p_no_ao = fletch.image_get_pixel(ios_no_ao, 24u32, 24u32)
+    let p_ao = fletch.image_get_pixel(ios_ao, 24u32, 24u32)
+    assert p_no_ao.r > p_ao.r
+    let rep_s = image.diff(ios_no_ao, ios_stale, image.DiffOptions.within(4u8))?
+    assert rep_s.mismatched <= 32u64
+}
+
+@target(os: "macos")
+test "M40B iOS end_texture_mode at rt_depth 0 does not poison frame_failed and abandoned RT unwinds cleanly" {
+    let img = provide { IosSys, fletch_ios.Offscreen(32u32, 32u32) } {
+        fletch.clear_background(fletch.BLACK)
+        fletch.end_texture_mode()
+        assert !fletch_ios.Offscreen.last_frame_failed()
+        fletch.draw_rectangle(4, 4, 12, 12, fletch.Rgba.rgb(20u8, 220u8, 90u8))
+        let rt = fletch.load_render_texture(16u32, 16u16.to_u32())
+        fletch.begin_texture_mode(rt)
+        fletch.clear_background(fletch.RED)
+        let snap = fletch_ios.Offscreen.snapshot_image()
+        assert !fletch_ios.Offscreen.last_frame_failed()
+        assert fletch.unload_render_texture(rt)
+        snap
+    }
+    let p = fletch.image_get_pixel(img, 8u32, 8u32)
+    assert p.r == 20u8 && p.g == 220u8 && p.b == 90u8
+}

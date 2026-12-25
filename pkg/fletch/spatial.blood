@@ -1,0 +1,722 @@
+namespace fletch
+
+pub const MAX_SPATIAL_CELLS: u64 = 65536u64
+pub const MAX_SPATIAL_ITEMS: u64 = 65536u64
+pub const MAX_ITEM_CELLS: u64 = 16u64
+pub const MAX_SPATIAL_ENTRIES: u64 = 262144u64
+pub const SPATIAL_OVERFLOW_MARK: u32 = 0xFFFFFFFFu32
+
+/// Axis-aligned 2D bounding item stored inside `SpatialGrid2D`.
+@derive(Copy, Eq)
+pub struct SpatialItem2D {
+    pub id: u32
+    pub min_x: f32
+    pub min_y: f32
+    pub max_x: f32
+    pub max_y: f32
+}
+
+pub fn SpatialItem2D.new(id: u32, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> SpatialItem2D {
+    SpatialItem2D { id, min_x, min_y, max_x, max_y }
+}
+
+pub fn SpatialItem2D.from_center_extents(id: u32, cx: f32, cy: f32, hw: f32, hh: f32) -> SpatialItem2D {
+    SpatialItem2D { id, min_x: cx - hw, min_y: cy - hh, max_x: cx + hw, max_y: cy + hh }
+}
+
+priv fn spatial_item_valid(it: SpatialItem2D) -> bool {
+    std.f32.is_finite(it.min_x)
+        && std.f32.is_finite(it.min_y)
+        && std.f32.is_finite(it.max_x)
+        && std.f32.is_finite(it.max_y)
+        && it.min_x <= it.max_x
+        && it.min_y <= it.max_y
+}
+
+priv fn spatial_aabb_overlap(a: SpatialItem2D, b: SpatialItem2D) -> bool {
+    a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y
+}
+
+priv fn spatial_aabb_overlap_raw(a: SpatialItem2D, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> bool {
+    a.min_x.to_f64() <= max_x && a.max_x.to_f64() >= min_x && a.min_y.to_f64() <= max_y && a.max_y.to_f64() >= min_y
+}
+
+priv fn spatial_next_stamp(mut g: SpatialGrid2D) -> u32 {
+    if g.stamp_gen == 0xFFFFFFFFu32 {
+        for elem in mut g.stamp {
+            elem = 0u32
+        }
+        g.stamp_gen = 1u32
+        1u32
+    } else {
+        g.stamp_gen = g.stamp_gen + 1u32
+        g.stamp_gen
+    }
+}
+
+priv fn spatial_map_range(
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    origin_x: f32,
+    origin_y: f32,
+    inv_cell: f64,
+    cols: u32,
+    rows: u32,
+    strict_inside: bool,
+) -> (bool, u32, u32, u32, u32) {
+    if cols == 0u32 || rows == 0u32 || !inv_cell.is_finite() || inv_cell <= 0.0 {
+        return (false, 0u32, 0u32, 0u32, 0u32)
+    }
+    let ox = origin_x.to_f64()
+    let oy = origin_y.to_f64()
+    let fx0 = (min_x - ox) * inv_cell
+    let fy0 = (min_y - oy) * inv_cell
+    let fx1 = (max_x - ox) * inv_cell
+    let fy1 = (max_y - oy) * inv_cell
+    if !fx0.is_finite() || !fy0.is_finite() || !fx1.is_finite() || !fy1.is_finite() {
+        return (false, 0u32, 0u32, 0u32, 0u32)
+    }
+    let cols_f = cols.to_f64()
+    let rows_f = rows.to_f64()
+    if strict_inside {
+        // Items straddling or touching the outer boundary route to `overflow` so external queries never miss them.
+        if fx0 < 0.0 || fy0 < 0.0 || fx1 >= cols_f || fy1 >= rows_f {
+            return (false, 0u32, 0u32, 0u32, 0u32)
+        }
+    } else if fx1 < 0.0 || fy1 < 0.0 || fx0 >= cols_f || fy0 >= rows_f {
+        return (false, 0u32, 0u32, 0u32, 0u32)
+    }
+    let c0_f = std.f64.floor(fx0)
+    let r0_f = std.f64.floor(fy0)
+    let c1_f = std.f64.floor(fx1)
+    let r1_f = std.f64.floor(fy1)
+    let c0 = if c0_f < 0.0 { 0u32 } else { c0_f.to_u32() }
+    let r0 = if r0_f < 0.0 { 0u32 } else { r0_f.to_u32() }
+    let max_c = cols - 1u32
+    let max_r = rows - 1u32
+    let c1 = if c1_f >= cols_f { max_c } else if c1_f < 0.0 { 0u32 } else { c1_f.to_u32() }
+    let r1 = if r1_f >= rows_f { max_r } else if r1_f < 0.0 { 0u32 } else { r1_f.to_u32() }
+    if c0 > c1 || r0 > r1 || c1 >= cols || r1 >= rows {
+        return (false, 0u32, 0u32, 0u32, 0u32)
+    }
+    (true, c0, r0, c1, r1)
+}
+
+/// Zero-allocation flat CSR uniform spatial hash grid for 2D broadphase queries.
+/// Large, straddling, or out-of-grid items route into an exact `overflow` list so queries never miss overlaps.
+pub struct SpatialGrid2D {
+    origin_x: f32
+    origin_y: f32
+    cell_size: f32
+    inv_cell: f64
+    cols: u32
+    rows: u32
+    items: Vec<SpatialItem2D>
+    item_count: u64
+    item_bounds: Vec<u32>
+    cell_counts: Vec<u32>
+    cell_offsets: Vec<u32>
+    cell_cursor: Vec<u32>
+    entries: Vec<u32>
+    overflow: Vec<u32>
+    overflow_count: u64
+    stamp: Vec<u32>
+    stamp_gen: u32
+}
+
+pub fn SpatialGrid2D.new(
+    origin: math.Vec2,
+    raw_cols: u32,
+    raw_rows: u32,
+    raw_cell_size: f32,
+    raw_item_cap: u64,
+) -> SpatialGrid2D {
+    let cols = std.num.clamp(raw_cols, 1u32, MAX_SPATIAL_CELLS.to_u32())
+    let max_rows = std.num.max(1u64, MAX_SPATIAL_CELLS / cols.to_u64()).to_u32()
+    let rows = std.num.clamp(raw_rows, 1u32, max_rows)
+    let num_cells = cols.to_u64() * rows.to_u64()
+    let cell_size = if std.f32.is_finite(raw_cell_size) && raw_cell_size > 0.0f32 {
+        raw_cell_size
+    } else {
+        32.0f32
+    }
+    let inv_cell = 1.0 / cell_size.to_f64()
+    if !inv_cell.is_finite() || inv_cell <= 0.0 {
+        cell_size = 32.0f32
+        inv_cell = 1.0 / 32.0
+    }
+    let ox = if std.f32.is_finite(origin.x) { origin.x } else { 0.0f32 }
+    let oy = if std.f32.is_finite(origin.y) { origin.y } else { 0.0f32 }
+    let item_cap = std.num.clamp(raw_item_cap, 1u64, MAX_SPATIAL_ITEMS)
+    let entry_cap = std.num.min(item_cap * 4u64, MAX_SPATIAL_ENTRIES)
+    let zero_item = SpatialItem2D.new(0u32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    SpatialGrid2D {
+        origin_x: ox,
+        origin_y: oy,
+        cell_size,
+        inv_cell,
+        cols,
+        rows,
+        items: Vec.filled(item_cap, zero_item),
+        item_count: 0u64,
+        item_bounds: Vec.filled(item_cap * 4u64, SPATIAL_OVERFLOW_MARK),
+        cell_counts: Vec.filled(num_cells, 0u32),
+        cell_offsets: Vec.filled(num_cells + 1u64, 0u32),
+        cell_cursor: Vec.filled(num_cells, 0u32),
+        entries: Vec.filled(entry_cap, 0u32),
+        overflow: Vec.filled(item_cap, 0u32),
+        overflow_count: 0u64,
+        stamp: Vec.filled(item_cap, 0u32),
+        stamp_gen: 0u32,
+    }
+}
+
+pub fn SpatialGrid2D.origin(g: view SpatialGrid2D) -> math.Vec2 {
+    math.Vec2.new(g.origin_x, g.origin_y)
+}
+
+pub fn SpatialGrid2D.cell_size(g: view SpatialGrid2D) -> f32 { g.cell_size }
+pub fn SpatialGrid2D.cols(g: view SpatialGrid2D) -> u32 { g.cols }
+pub fn SpatialGrid2D.rows(g: view SpatialGrid2D) -> u32 { g.rows }
+pub fn SpatialGrid2D.capacity(g: view SpatialGrid2D) -> u64 { g.items.len() }
+pub fn SpatialGrid2D.item_count(g: view SpatialGrid2D) -> u64 { g.item_count }
+pub fn SpatialGrid2D.overflow_count(g: view SpatialGrid2D) -> u64 { g.overflow_count }
+pub fn SpatialGrid2D.cell_count(g: view SpatialGrid2D) -> u64 { g.cell_counts.len() }
+
+/// Rebuilds the CSR uniform grid from `src_items` using zero heap allocations.
+/// Returns the number of valid items inserted.
+pub fn SpatialGrid2D.rebuild(mut g: SpatialGrid2D, src_items: [SpatialItem2D]) -> u32 {
+    let n_cells = g.cell_counts.len()
+    let cols_u64 = g.cols.to_u64()
+    let rows_u64 = g.rows.to_u64()
+    let item_cap = g.items.len()
+    let entry_cap = g.entries.len()
+    let bounds_len = g.item_bounds.len()
+    let ov_cap = g.overflow.len()
+    if cols_u64 == 0u64 || rows_u64 == 0u64 || n_cells == 0u64 || item_cap == 0u64 {
+        g.item_count = 0u64
+        g.overflow_count = 0u64
+        return 0u32
+    }
+
+    for c in 0..n_cells {
+        if c < g.cell_counts.len() { g.cell_counts[c] = 0u32 }
+    }
+    g.item_count = 0u64
+    g.overflow_count = 0u64
+
+    let used_entries: u64 = 0u64
+    let inserted: u64 = 0u64
+    let ov_cnt: u64 = 0u64
+
+    for si in 0..src_items.len() {
+        if inserted >= item_cap || si >= src_items.len() { break }
+        let it = src_items[si]
+        if !spatial_item_valid(it) { continue }
+        let slot = inserted
+        g.items[slot] = it
+        let bbase = slot * 4u64
+        let mapped = spatial_map_range(
+            it.min_x.to_f64(), it.min_y.to_f64(), it.max_x.to_f64(), it.max_y.to_f64(),
+            g.origin_x, g.origin_y, g.inv_cell, g.cols, g.rows, true,
+        )
+        let routed_overflow = true
+        if mapped.0 {
+            let cx0 = mapped.1.to_u64()
+            let cy0 = mapped.2.to_u64()
+            let cx1 = mapped.3.to_u64()
+            let cy1 = mapped.4.to_u64()
+            if cx0 <= cx1 && cy0 <= cy1 && cx1 < cols_u64 && cy1 < rows_u64 {
+                let span_x = cx1 - cx0 + 1u64
+                let span_y = cy1 - cy0 + 1u64
+                if span_x <= MAX_ITEM_CELLS && span_y <= MAX_ITEM_CELLS {
+                    let area = span_x * span_y
+                    if area <= MAX_ITEM_CELLS && used_entries <= entry_cap && area <= entry_cap - used_entries {
+                        if bbase + 3u64 < bounds_len {
+                            g.item_bounds[bbase] = mapped.1
+                            g.item_bounds[bbase + 1u64] = mapped.2
+                            g.item_bounds[bbase + 2u64] = mapped.3
+                            g.item_bounds[bbase + 3u64] = mapped.4
+                        }
+                        let cy = cy0
+                        while cy <= cy1 && cy < rows_u64 {
+                            let row_off = cy * cols_u64
+                            let cx = cx0
+                            while cx <= cx1 && cx < cols_u64 {
+                                let ci = row_off + cx
+                                if ci < g.cell_counts.len() {
+                                    let cc = g.cell_counts[ci]
+                                    if cc < 0xFFFFFFFFu32 {
+                                        g.cell_counts[ci] = cc + 1u32
+                                    }
+                                }
+                                if cx == cx1 { break }
+                                cx += 1u64
+                            }
+                            if cy == cy1 { break }
+                            cy += 1u64
+                        }
+                        used_entries = used_entries + area
+                        routed_overflow = false
+                    }
+                }
+            }
+        }
+        if routed_overflow {
+            if bbase < bounds_len {
+                g.item_bounds[bbase] = SPATIAL_OVERFLOW_MARK
+            }
+            if ov_cnt < ov_cap {
+                g.overflow[ov_cnt] = slot.to_u32()
+                ov_cnt += 1u64
+            }
+        }
+        inserted += 1u64
+    }
+
+    g.item_count = inserted
+    g.overflow_count = ov_cnt
+
+    let running: u64 = 0u64
+    let off_len = g.cell_offsets.len()
+    let cur_len = g.cell_cursor.len()
+    if off_len > 0u64 { g.cell_offsets[0u64] = 0u32 }
+    for c in 0..n_cells {
+        let off_u32 = if running <= 0xFFFFFFFFu64 { running.to_u32() } else { 0xFFFFFFFFu32 }
+        if c < cur_len { g.cell_cursor[c] = off_u32 }
+        let cnt = if c < g.cell_counts.len() { g.cell_counts[c].to_u64() } else { 0u64 }
+        if running <= MAX_SPATIAL_ENTRIES && cnt <= MAX_SPATIAL_ENTRIES - running {
+            running = running + cnt
+        }
+        let nxt = c + 1u64
+        if nxt < off_len {
+            g.cell_offsets[nxt] = if running <= 0xFFFFFFFFu64 { running.to_u32() } else { 0xFFFFFFFFu32 }
+        }
+    }
+
+    for slot in 0..inserted {
+        let bbase = slot * 4u64
+        if bbase + 3u64 >= bounds_len { break }
+        let raw_c0 = g.item_bounds[bbase]
+        if raw_c0 == SPATIAL_OVERFLOW_MARK { continue }
+        let cx0 = raw_c0.to_u64()
+        let cy0 = g.item_bounds[bbase + 1u64].to_u64()
+        let cx1 = g.item_bounds[bbase + 2u64].to_u64()
+        let cy1 = g.item_bounds[bbase + 3u64].to_u64()
+        let cy = cy0
+        while cy <= cy1 && cy < rows_u64 {
+            let row_off = cy * cols_u64
+            let cx = cx0
+            while cx <= cx1 && cx < cols_u64 {
+                let ci = row_off + cx
+                if ci < cur_len {
+                    let pos = g.cell_cursor[ci]
+                    let pos_u64 = pos.to_u64()
+                    if pos_u64 < entry_cap && pos < 0xFFFFFFFFu32 {
+                        g.entries[pos_u64] = slot.to_u32()
+                        g.cell_cursor[ci] = pos + 1u32
+                    }
+                }
+                if cx == cx1 { break }
+                cx += 1u64
+            }
+            if cy == cy1 { break }
+            cy += 1u64
+        }
+    }
+
+    if inserted <= 0xFFFFFFFFu64 { inserted.to_u32() } else { 0xFFFFFFFFu32 }
+}
+
+/// Appends IDs of all items overlapping `[min_p, max_p]` (deduplicated, zero-alloc when `out_ids` is pre-sized).
+pub fn SpatialGrid2D.query_aabb(
+    mut g: SpatialGrid2D,
+    min_p: math.Vec2,
+    max_p: math.Vec2,
+    mut out_ids: Vec<u32>,
+    max_out: u64,
+) -> u32 {
+    out_ids.clear()
+    if max_out == 0u64 || g.item_count == 0u64 { return 0u32 }
+    if !min_p.is_finite() || !max_p.is_finite() || min_p.x > max_p.x || min_p.y > max_p.y {
+        return 0u32
+    }
+    let min_x = min_p.x.to_f64()
+    let min_y = min_p.y.to_f64()
+    let max_x = max_p.x.to_f64()
+    let max_y = max_p.y.to_f64()
+    let gen = spatial_next_stamp(mut g)
+    let cols_u64 = g.cols.to_u64()
+    let rows_u64 = g.rows.to_u64()
+
+    let mapped = spatial_map_range(
+        min_x, min_y, max_x, max_y,
+        g.origin_x, g.origin_y, g.inv_cell, g.cols, g.rows, false,
+    )
+    if mapped.0 {
+        let cx0 = mapped.1.to_u64()
+        let cy0 = mapped.2.to_u64()
+        let cx1 = mapped.3.to_u64()
+        let cy1 = mapped.4.to_u64()
+        let span_x = if cx1 >= cx0 { cx1 - cx0 + 1u64 } else { 0u64 }
+        let span_y = if cy1 >= cy0 { cy1 - cy0 + 1u64 } else { 0u64 }
+        if span_x > 0u64 && span_y > 0u64 && span_x > g.item_count / span_y {
+            let n_it = std.num.min(g.item_count, g.items.len())
+            for slot in 0..n_it {
+                if out_ids.len() >= max_out || slot >= g.items.len() { break }
+                let it = g.items[slot]
+                if spatial_aabb_overlap_raw(it, min_x, min_y, max_x, max_y) {
+                    out_ids.push(it.id)
+                }
+            }
+            return if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+        }
+        let cy = cy0
+        while cy <= cy1 && cy < rows_u64 && out_ids.len() < max_out {
+            let row_off = cy * cols_u64
+            let cx = cx0
+            while cx <= cx1 && cx < cols_u64 && out_ids.len() < max_out {
+                let ci = row_off + cx
+                if ci + 1u64 < g.cell_offsets.len() {
+                    let s = g.cell_offsets[ci].to_u64()
+                    let e = g.cell_offsets[ci + 1u64].to_u64()
+                    let k = s
+                    while k < e && k < g.entries.len() && out_ids.len() < max_out {
+                        let slot = g.entries[k].to_u64()
+                        if slot < g.items.len() && slot < g.stamp.len() && g.stamp[slot] != gen {
+                            g.stamp[slot] = gen
+                            let it = g.items[slot]
+                            if spatial_aabb_overlap_raw(it, min_x, min_y, max_x, max_y) {
+                                out_ids.push(it.id)
+                            }
+                        }
+                        k += 1u64
+                    }
+                }
+                if cx == cx1 { break }
+                cx += 1u64
+            }
+            if cy == cy1 { break }
+            cy += 1u64
+        }
+    }
+
+    let ov_n = std.num.min(g.overflow_count, g.overflow.len())
+    for oi in 0..ov_n {
+        if out_ids.len() >= max_out || oi >= g.overflow.len() { break }
+        let slot = g.overflow[oi].to_u64()
+        if slot < g.items.len() && slot < g.stamp.len() && g.stamp[slot] != gen {
+            g.stamp[slot] = gen
+            let it = g.items[slot]
+            if spatial_aabb_overlap_raw(it, min_x, min_y, max_x, max_y) {
+                out_ids.push(it.id)
+            }
+        }
+    }
+    if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+}
+
+/// Appends IDs of all items containing `point`.
+pub fn SpatialGrid2D.query_point(
+    mut g: SpatialGrid2D,
+    point: math.Vec2,
+    mut out_ids: Vec<u32>,
+    max_out: u64,
+) -> u32 {
+    g.query_aabb(point, point, mut out_ids, max_out)
+}
+
+/// Appends IDs of all items whose AABB intersects the circle `(center, radius)`.
+pub fn SpatialGrid2D.query_radius(
+    mut g: SpatialGrid2D,
+    center: math.Vec2,
+    radius: f32,
+    mut out_ids: Vec<u32>,
+    max_out: u64,
+) -> u32 {
+    out_ids.clear()
+    if max_out == 0u64 || g.item_count == 0u64 || !center.is_finite() || !std.f32.is_finite(radius) || radius < 0.0f32 {
+        return 0u32
+    }
+    let cx64 = center.x.to_f64()
+    let cy64 = center.y.to_f64()
+    let r64 = radius.to_f64()
+    let r_sq = r64 * r64
+    let min_x = cx64 - r64
+    let min_y = cy64 - r64
+    let max_x = cx64 + r64
+    let max_y = cy64 + r64
+    let gen = spatial_next_stamp(mut g)
+    let cols_u64 = g.cols.to_u64()
+    let rows_u64 = g.rows.to_u64()
+
+    let mapped = spatial_map_range(
+        min_x, min_y, max_x, max_y,
+        g.origin_x, g.origin_y, g.inv_cell, g.cols, g.rows, false,
+    )
+    if mapped.0 {
+        let cx0 = mapped.1.to_u64()
+        let cy0 = mapped.2.to_u64()
+        let cx1 = mapped.3.to_u64()
+        let cy1 = mapped.4.to_u64()
+        let span_x = if cx1 >= cx0 { cx1 - cx0 + 1u64 } else { 0u64 }
+        let span_y = if cy1 >= cy0 { cy1 - cy0 + 1u64 } else { 0u64 }
+        if span_x > 0u64 && span_y > 0u64 && span_x > g.item_count / span_y {
+            let n_it = std.num.min(g.item_count, g.items.len())
+            for slot in 0..n_it {
+                if out_ids.len() >= max_out || slot >= g.items.len() { break }
+                let it = g.items[slot]
+                let qx = std.f64.clamp(cx64, it.min_x.to_f64(), it.max_x.to_f64())
+                let qy = std.f64.clamp(cy64, it.min_y.to_f64(), it.max_y.to_f64())
+                let dx = cx64 - qx
+                let dy = cy64 - qy
+                if dx * dx + dy * dy <= r_sq {
+                    out_ids.push(it.id)
+                }
+            }
+            return if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+        }
+        let cy = cy0
+        while cy <= cy1 && cy < rows_u64 && out_ids.len() < max_out {
+            let row_off = cy * cols_u64
+            let cx = cx0
+            while cx <= cx1 && cx < cols_u64 && out_ids.len() < max_out {
+                let ci = row_off + cx
+                if ci + 1u64 < g.cell_offsets.len() {
+                    let s = g.cell_offsets[ci].to_u64()
+                    let e = g.cell_offsets[ci + 1u64].to_u64()
+                    let k = s
+                    while k < e && k < g.entries.len() && out_ids.len() < max_out {
+                        let slot = g.entries[k].to_u64()
+                        if slot < g.items.len() && slot < g.stamp.len() && g.stamp[slot] != gen {
+                            g.stamp[slot] = gen
+                            let it = g.items[slot]
+                            let qx = std.f64.clamp(cx64, it.min_x.to_f64(), it.max_x.to_f64())
+                            let qy = std.f64.clamp(cy64, it.min_y.to_f64(), it.max_y.to_f64())
+                            let dx = cx64 - qx
+                            let dy = cy64 - qy
+                            if dx * dx + dy * dy <= r_sq {
+                                out_ids.push(it.id)
+                            }
+                        }
+                        k += 1u64
+                    }
+                }
+                if cx == cx1 { break }
+                cx += 1u64
+            }
+            if cy == cy1 { break }
+            cy += 1u64
+        }
+    }
+
+    let ov_n = std.num.min(g.overflow_count, g.overflow.len())
+    for oi in 0..ov_n {
+        if out_ids.len() >= max_out || oi >= g.overflow.len() { break }
+        let slot = g.overflow[oi].to_u64()
+        if slot < g.items.len() && slot < g.stamp.len() && g.stamp[slot] != gen {
+            g.stamp[slot] = gen
+            let it = g.items[slot]
+            let qx = std.f64.clamp(cx64, it.min_x.to_f64(), it.max_x.to_f64())
+            let qy = std.f64.clamp(cy64, it.min_y.to_f64(), it.max_y.to_f64())
+            let dx = cx64 - qx
+            let dy = cy64 - qy
+            if dx * dx + dy * dy <= r_sq {
+                out_ids.push(it.id)
+            }
+        }
+    }
+    if out_ids.len() <= 0xFFFFFFFFu64 { out_ids.len().to_u32() } else { 0xFFFFFFFFu32 }
+}
+
+/// Emits every unique overlapping pair `(id_a, id_b)` with `slot_a < slot_b`.
+pub fn SpatialGrid2D.query_pairs(
+    mut g: SpatialGrid2D,
+    mut out_a: Vec<u32>,
+    mut out_b: Vec<u32>,
+    max_pairs: u64,
+) -> u32 {
+    out_a.clear()
+    out_b.clear()
+    let n_items = std.num.min(g.item_count, g.items.len())
+    if n_items <= 1u64 || max_pairs == 0u64 { return 0u32 }
+    let cols_u64 = g.cols.to_u64()
+    let rows_u64 = g.rows.to_u64()
+    let ov_n = std.num.min(g.overflow_count, g.overflow.len())
+    let pairs: u64 = 0u64
+
+    for i in 0..n_items {
+        if pairs >= max_pairs || i >= g.items.len() { break }
+        let bbase = i * 4u64
+        if bbase + 3u64 >= g.item_bounds.len() { break }
+        let it_a = g.items[i]
+        let raw_c0 = g.item_bounds[bbase]
+        if raw_c0 == SPATIAL_OVERFLOW_MARK {
+            let j = i + 1u64
+            while j < n_items && pairs < max_pairs {
+                if j < g.items.len() {
+                    let it_b = g.items[j]
+                    if spatial_aabb_overlap(it_a, it_b) {
+                        out_a.push(it_a.id)
+                        out_b.push(it_b.id)
+                        pairs += 1u64
+                    }
+                }
+                j += 1u64
+            }
+        } else {
+            let gen = spatial_next_stamp(mut g)
+            if bbase + 3u64 >= g.item_bounds.len() { break }
+            let cx0 = raw_c0.to_u64()
+            let cy0 = g.item_bounds[bbase + 1u64].to_u64()
+            let cx1 = g.item_bounds[bbase + 2u64].to_u64()
+            let cy1 = g.item_bounds[bbase + 3u64].to_u64()
+            let cy = cy0
+            while cy <= cy1 && cy < rows_u64 && pairs < max_pairs {
+                let row_off = cy * cols_u64
+                let cx = cx0
+                while cx <= cx1 && cx < cols_u64 && pairs < max_pairs {
+                    let ci = row_off + cx
+                    if ci + 1u64 < g.cell_offsets.len() {
+                        let s = g.cell_offsets[ci].to_u64()
+                        let e = g.cell_offsets[ci + 1u64].to_u64()
+                        let k = s
+                        while k < e && k < g.entries.len() && pairs < max_pairs {
+                            let j = g.entries[k].to_u64()
+                            if j > i && j < n_items && j < g.items.len() && j < g.stamp.len() && g.stamp[j] != gen {
+                                g.stamp[j] = gen
+                                let it_b = g.items[j]
+                                if spatial_aabb_overlap(it_a, it_b) {
+                                    out_a.push(it_a.id)
+                                    out_b.push(it_b.id)
+                                    pairs += 1u64
+                                }
+                            }
+                            k += 1u64
+                        }
+                    }
+                    if cx == cx1 { break }
+                    cx += 1u64
+                }
+                if cy == cy1 { break }
+                cy += 1u64
+            }
+            for oi in 0..ov_n {
+                if pairs >= max_pairs || oi >= g.overflow.len() { break }
+                let j = g.overflow[oi].to_u64()
+                if j > i && j < n_items && j < g.items.len() && j < g.stamp.len() && g.stamp[j] != gen {
+                    g.stamp[j] = gen
+                    let it_b = g.items[j]
+                    if spatial_aabb_overlap(it_a, it_b) {
+                        out_a.push(it_a.id)
+                        out_b.push(it_b.id)
+                        pairs += 1u64
+                    }
+                }
+            }
+        }
+    }
+    if pairs <= 0xFFFFFFFFu64 { pairs.to_u32() } else { 0xFFFFFFFFu32 }
+}
+
+/// Emits every unique overlapping pair `(id_a, id_b)` with `slot_a < slot_b` where at least one
+/// item has `active_flags[slot] != 0`, avoiding static-static pair exhaustion of `max_pairs`.
+pub fn SpatialGrid2D.query_active_pairs(
+    mut g: SpatialGrid2D,
+    active_flags: [u8],
+    mut out_a: Vec<u32>,
+    mut out_b: Vec<u32>,
+    max_pairs: u64,
+) -> u32 {
+    out_a.clear()
+    out_b.clear()
+    let n_items = std.num.min(g.item_count, g.items.len())
+    if n_items <= 1u64 || max_pairs == 0u64 { return 0u32 }
+    let cols_u64 = g.cols.to_u64()
+    let rows_u64 = g.rows.to_u64()
+    let ov_n = std.num.min(g.overflow_count, g.overflow.len())
+    let pairs: u64 = 0u64
+
+    for i in 0..n_items {
+        if pairs >= max_pairs || i >= g.items.len() { break }
+        let bbase = i * 4u64
+        if bbase + 3u64 >= g.item_bounds.len() { break }
+        let it_a = g.items[i]
+        let act_a = i < active_flags.len() && active_flags[i] != 0u8
+        let raw_c0 = g.item_bounds[bbase]
+        if raw_c0 == SPATIAL_OVERFLOW_MARK {
+            let j = i + 1u64
+            while j < n_items && pairs < max_pairs {
+                let act_b = j < active_flags.len() && active_flags[j] != 0u8
+                if (act_a || act_b) && j < g.items.len() {
+                    let it_b = g.items[j]
+                    if spatial_aabb_overlap(it_a, it_b) {
+                        out_a.push(it_a.id)
+                        out_b.push(it_b.id)
+                        pairs += 1u64
+                    }
+                }
+                j += 1u64
+            }
+        } else {
+            let gen = spatial_next_stamp(mut g)
+            if bbase + 3u64 >= g.item_bounds.len() { break }
+            let cx0 = raw_c0.to_u64()
+            let cy0 = g.item_bounds[bbase + 1u64].to_u64()
+            let cx1 = g.item_bounds[bbase + 2u64].to_u64()
+            let cy1 = g.item_bounds[bbase + 3u64].to_u64()
+            let cy = cy0
+            while cy <= cy1 && cy < rows_u64 && pairs < max_pairs {
+                let row_off = cy * cols_u64
+                let cx = cx0
+                while cx <= cx1 && cx < cols_u64 && pairs < max_pairs {
+                    let ci = row_off + cx
+                    if ci + 1u64 < g.cell_offsets.len() {
+                        let s = g.cell_offsets[ci].to_u64()
+                        let e = g.cell_offsets[ci + 1u64].to_u64()
+                        let k = s
+                        while k < e && k < g.entries.len() && pairs < max_pairs {
+                            let j = g.entries[k].to_u64()
+                            if j > i && j < n_items && j < g.items.len() && j < g.stamp.len() && g.stamp[j] != gen {
+                                g.stamp[j] = gen
+                                let act_b = j < active_flags.len() && active_flags[j] != 0u8
+                                if act_a || act_b {
+                                    let it_b = g.items[j]
+                                    if spatial_aabb_overlap(it_a, it_b) {
+                                        out_a.push(it_a.id)
+                                        out_b.push(it_b.id)
+                                        pairs += 1u64
+                                    }
+                                }
+                            }
+                            k += 1u64
+                        }
+                    }
+                    if cx == cx1 { break }
+                    cx += 1u64
+                }
+                if cy == cy1 { break }
+                cy += 1u64
+            }
+            for oi in 0..ov_n {
+                if pairs >= max_pairs || oi >= g.overflow.len() { break }
+                let j = g.overflow[oi].to_u64()
+                if j > i && j < n_items && j < g.items.len() && j < g.stamp.len() && g.stamp[j] != gen {
+                    g.stamp[j] = gen
+                    let act_b = j < active_flags.len() && active_flags[j] != 0u8
+                    if act_a || act_b {
+                        let it_b = g.items[j]
+                        if spatial_aabb_overlap(it_a, it_b) {
+                            out_a.push(it_a.id)
+                            out_b.push(it_b.id)
+                            pairs += 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if pairs <= 0xFFFFFFFFu64 { pairs.to_u32() } else { 0xFFFFFFFFu32 }
+}

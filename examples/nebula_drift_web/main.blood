@@ -124,29 +124,29 @@ pub fn nebula_web_init(seed: u32, mut out_state: WebNebulaState) {
 @export("nebula_web_frame")
 pub fn nebula_web_frame(
     mut state: WebNebulaState,
-    input: jonlib_web.WebInputPacket,
+    input: fletch_web.WebInputPacket,
     dt: f32,
     w: u32,
     h: u32,
-    mut out_v3: [jonlib_web.WebVertex3D],
+    mut out_v3: [fletch_web.WebVertex3D],
     mut out_i3: [u32],
-    mut out_d3: [jonlib_web.WebDraw3DItem],
-    mut out_u3: [jonlib_web.WebUniforms3D],
-    mut out_v2: [jonlib_web.WebVertex2D],
+    mut out_d3: [fletch_web.WebDraw3DItem],
+    mut out_u3: [fletch_web.WebUniforms3D],
+    mut out_v2: [fletch_web.WebVertex2D],
     mut out_i2: [u32],
-    mut out_d2: [jonlib_web.WebDraw2DItem],
-    mut out_tex_desc: [jonlib_web.WebTexUpload],
+    mut out_d2: [fletch_web.WebDraw2DItem],
+    mut out_tex_desc: [fletch_web.WebTexUpload],
     mut out_tex_px: [u8],
-    mut out_hdr: jonlib_web.WebSceneHeader,
-    mut out_shadow_d3: [jonlib_web.WebDraw3DExItem],
-    mut out_d3_ex: [jonlib_web.WebDraw3DExItem],
-    mut out_inst: [jonlib_web.WebInstance3D],
-    mut out_d2_ex: [jonlib_web.WebDraw2DExItem],
-    mut out_rt_desc: [jonlib_web.WebRtDesc],
-    mut out_postfx: [jonlib_web.WebPostFxCmd],
-    mut out_env: jonlib_web.WebEnvShadowUniforms,
-    mut out_sky: jonlib_web.WebSkyboxUniforms,
-    mut out_ext_hdr: jonlib_web.WebM15ExtHeader,
+    mut out_hdr: fletch_web.WebSceneHeader,
+    mut out_shadow_d3: [fletch_web.WebDraw3DExItem],
+    mut out_d3_ex: [fletch_web.WebDraw3DExItem],
+    mut out_inst: [fletch_web.WebInstance3D],
+    mut out_d2_ex: [fletch_web.WebDraw2DExItem],
+    mut out_rt_desc: [fletch_web.WebRtDesc],
+    mut out_postfx: [fletch_web.WebPostFxCmd],
+    mut out_env: fletch_web.WebEnvShadowUniforms,
+    mut out_sky: fletch_web.WebSkyboxUniforms,
+    mut out_ext_hdr: fletch_web.WebM15ExtHeader,
 ) -> u32 {
     if w == 0u32 || h == 0u32 { return 0u32 }
     let g = unpack_state(state)
@@ -165,15 +165,15 @@ pub fn nebula_web_frame(
     let _ = g.step_pure(sx, sy, boost, dt)
     state = pack_state(g, state.audio_phase, state.lp_l, state.lp_r)
 
-    let ok = provide { jonlib_web.GpuPassCanvas(w, h) } {
+    let ok = provide { fletch_web.GpuPassCanvas(w, h) } {
         let assets = nebula_core.NebulaAssets.create_procedural_at(g.time)
         nebula_core.render_nebula_frame_procedural_prebaked(g, assets, w, h)
-        let ok_base = jonlib_web.FrameControl.export_frame(
+        let ok_base = fletch_web.FrameControl.export_frame(
             mut out_v3, mut out_i3, mut out_d3, mut out_u3,
             mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
         )
         let ok_ext = if ok_base != 0u32 {
-            jonlib_web.FrameControl.export_m15_ext(
+            fletch_web.FrameControl.export_m15_ext(
                 mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
                 mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
             )

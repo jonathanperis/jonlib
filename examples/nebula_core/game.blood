@@ -238,25 +238,25 @@ pub fn build_nebula_qoa_loop() -> Vec<u8> {
         pcm.push(bass + arp * 0.7f32)
         pcm.push(bass + arp * 1.1f32)
     }
-    jonlib.qoa_encode_stereo_f32(sr, pcm)
+    fletch.qoa_encode_stereo_f32(sr, pcm)
 }
 
-pub fn apply_dsp_preset(preset: DspPreset) needs { jonlib.Audio } {
-    jonlib.clear_master_effects()
+pub fn apply_dsp_preset(preset: DspPreset) needs { fletch.Audio } {
+    fletch.clear_master_effects()
     match preset {
         .Off => {}
         .LowPass => {
-            jonlib.set_master_effect(0u32, jonlib.AudioEffect.LowPass { cutoff_hz: 1100.0f32 })
+            fletch.set_master_effect(0u32, fletch.AudioEffect.LowPass { cutoff_hz: 1100.0f32 })
         }
         .Delay => {
-            jonlib.set_master_effect(0u32, jonlib.AudioEffect.Delay { delay_ms: 100.0f32, feedback: 0.35f32, mix: 0.32f32 })
+            fletch.set_master_effect(0u32, fletch.AudioEffect.Delay { delay_ms: 100.0f32, feedback: 0.35f32, mix: 0.32f32 })
         }
     }
 }
 
-priv fn mat3_from_openpbr(spec: materials.MatSpec, fallback: jonlib.Rgba, emissive: jonlib.Rgba, emissive_strength: f32) -> jonlib.Material3D {
-    let base = jonlib.Material3D.from_blood_material(spec)
-    jonlib.Material3D {
+priv fn mat3_from_openpbr(spec: materials.MatSpec, fallback: fletch.Rgba, emissive: fletch.Rgba, emissive_strength: f32) -> fletch.Material3D {
+    let base = fletch.Material3D.from_blood_material(spec)
+    fletch.Material3D {
         albedo: if base.albedo.a == 0u8 { fallback } else { base.albedo },
         metallic: base.metallic,
         roughness: base.roughness,
@@ -268,19 +268,19 @@ priv fn mat3_from_openpbr(spec: materials.MatSpec, fallback: jonlib.Rgba, emissi
 
 /// Renders one complete frame of Nebula Drift using M6-M9 features on any `Draw + Draw3D` layer.
 pub struct NebulaAssets {
-    pub ship_model: jonlib.Model3D
-    pub canyon_mesh: jonlib.Mesh3D
-    pub ring_mesh: jonlib.Mesh3D
-    pub orb_mesh: jonlib.Mesh3D
-    pub canyon_tex: jonlib.TextureId
-    pub hull_mat: jonlib.Material3D
-    pub brass_mat: jonlib.Material3D
-    pub canyon_mat: jonlib.Material3D
-    pub hazard_mat: jonlib.Material3D
-    pub bg_shader: jonlib.ShaderId
-    pub bg_tex: jonlib.TextureId
+    pub ship_model: fletch.Model3D
+    pub canyon_mesh: fletch.Mesh3D
+    pub ring_mesh: fletch.Mesh3D
+    pub orb_mesh: fletch.Mesh3D
+    pub canyon_tex: fletch.TextureId
+    pub hull_mat: fletch.Material3D
+    pub brass_mat: fletch.Material3D
+    pub canyon_mat: fletch.Material3D
+    pub hazard_mat: fletch.Material3D
+    pub bg_shader: fletch.ShaderId
+    pub bg_tex: fletch.TextureId
     pub has_shader: bool
-    pub pip_rt: jonlib.RenderTextureId
+    pub pip_rt: fletch.RenderTextureId
 }
 
 priv fn neb_fract(x: f32) -> f32 {
@@ -339,18 +339,18 @@ pub fn render_nebula_backdrop_image(w: u32, h: u32, time: f32) -> image.Image {
     image.Image { w, h, pixels }
 }
 
-priv fn build_nebula_assets_base(bg_shader: jonlib.ShaderId, bg_tex: jonlib.TextureId, has_shader: bool) -> NebulaAssets needs { jonlib.Draw } {
+priv fn build_nebula_assets_base(bg_shader: fletch.ShaderId, bg_tex: fletch.TextureId, has_shader: bool) -> NebulaAssets needs { fletch.Draw } {
     let obj_bytes: Vec<u8> = Vec.with_capacity(STARFIGHTER_OBJ.len())
     for i in 0..STARFIGHTER_OBJ.len() { obj_bytes.push(STARFIGHTER_OBJ.byte(i)) }
     let ship_model = try {
-        jonlib.load_obj_bytes(obj_bytes)?
+        fletch.load_obj_bytes(obj_bytes)?
     } catch {
-        jonlib.ModelError.InvalidObj | jonlib.ModelError.InvalidGlb | jonlib.ModelError.InvalidJson | jonlib.ModelError.UnsupportedFormat | jonlib.ModelError.OutOfBounds | jonlib.ModelError.ImageDecodeFailed => jonlib.Model3D {
-            parts: [jonlib.ModelPart {
-                mesh: jonlib.gen_mesh_cone(0.55f32, 1.4f32, 6u32, jonlib.RAYWHITE),
-                texture: jonlib.TextureId.NONE,
-                material: jonlib.Material3D.default(),
-                pbr_maps: jonlib.PbrMaterialMaps.default(),
+        fletch.ModelError.InvalidObj | fletch.ModelError.InvalidGlb | fletch.ModelError.InvalidJson | fletch.ModelError.UnsupportedFormat | fletch.ModelError.OutOfBounds | fletch.ModelError.ImageDecodeFailed => fletch.Model3D {
+            parts: [fletch.ModelPart {
+                mesh: fletch.gen_mesh_cone(0.55f32, 1.4f32, 6u32, fletch.RAYWHITE),
+                texture: fletch.TextureId.NONE,
+                material: fletch.Material3D.default(),
+                pbr_maps: fletch.PbrMaterialMaps.default(),
                 morph_targets: [],
                 morph_weights: [],
                 transform: math.Mat4.IDENTITY,
@@ -360,50 +360,50 @@ priv fn build_nebula_assets_base(bg_shader: jonlib.ShaderId, bg_tex: jonlib.Text
         }
     }
 
-    let hmap_img = jonlib.gen_image_simplex_noise(24u32, 24u32, 0.24f32, 0.0f32, 0.0f32, 77u32)
-    let canyon_mesh = jonlib.gen_mesh_heightmap(hmap_img, math.Vec3.new(34.0f32, 2.2f32, 58.0f32), jonlib.Rgba.rgb(190u8, 160u8, 232u8))
-    let canyon_tex = jonlib.load_texture_from_image(jonlib.gen_image_perlin_noise(32u32, 32u32, 0.22f32, 3.0f32, 1.0f32, 19u32))
-    jonlib.set_texture_wrap(canyon_tex, .Repeat)
-    jonlib.set_texture_filter(canyon_tex, .Point)
+    let hmap_img = fletch.gen_image_simplex_noise(24u32, 24u32, 0.24f32, 0.0f32, 0.0f32, 77u32)
+    let canyon_mesh = fletch.gen_mesh_heightmap(hmap_img, math.Vec3.new(34.0f32, 2.2f32, 58.0f32), fletch.Rgba.rgb(190u8, 160u8, 232u8))
+    let canyon_tex = fletch.load_texture_from_image(fletch.gen_image_perlin_noise(32u32, 32u32, 0.22f32, 3.0f32, 1.0f32, 19u32))
+    fletch.set_texture_wrap(canyon_tex, .Repeat)
+    fletch.set_texture_filter(canyon_tex, .Point)
 
-    let ring_mesh = jonlib.gen_mesh_torus(1.42f32, 0.14f32, 18u32, 10u32, jonlib.WHITE)
-    let orb_mesh = jonlib.gen_mesh_sphere(0.52f32, 10u32, 12u32, jonlib.WHITE)
+    let ring_mesh = fletch.gen_mesh_torus(1.42f32, 0.14f32, 18u32, 10u32, fletch.WHITE)
+    let orb_mesh = fletch.gen_mesh_sphere(0.52f32, 10u32, 12u32, fletch.WHITE)
 
-    let hull_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(218u8, 232u8, 248u8),
+    let hull_mat = fletch.Material3D {
+        albedo: fletch.Rgba.rgb(218u8, 232u8, 248u8),
         metallic: 0.72f32,
         roughness: 0.28f32,
         specular: 0.90f32,
-        emissive: jonlib.Rgba.rgb(12u8, 42u8, 72u8),
+        emissive: fletch.Rgba.rgb(12u8, 42u8, 72u8),
         emissive_strength: 0.35f32,
     }
     // Direct brushed-brass OpenPBR parameters avoid pulling all 20 `materials.find` catalog specs into Wasm32.
-    let brass_mat = jonlib.Material3D {
-        albedo: jonlib.GOLD,
+    let brass_mat = fletch.Material3D {
+        albedo: fletch.GOLD,
         metallic: 0.85f32,
         roughness: 0.28f32,
         specular: 0.8f32,
-        emissive: jonlib.Rgba.rgb(95u8, 60u8, 8u8),
+        emissive: fletch.Rgba.rgb(95u8, 60u8, 8u8),
         emissive_strength: 0.32f32,
     }
-    let canyon_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(138u8, 114u8, 192u8),
+    let canyon_mat = fletch.Material3D {
+        albedo: fletch.Rgba.rgb(138u8, 114u8, 192u8),
         metallic: 0.12f32,
         roughness: 0.78f32,
         specular: 0.35f32,
-        emissive: jonlib.Rgba.rgb(28u8, 18u8, 52u8),
+        emissive: fletch.Rgba.rgb(28u8, 18u8, 52u8),
         emissive_strength: 0.38f32,
     }
-    let hazard_mat = jonlib.Material3D {
-        albedo: jonlib.Rgba.rgb(255u8, 72u8, 92u8),
+    let hazard_mat = fletch.Material3D {
+        albedo: fletch.Rgba.rgb(255u8, 72u8, 92u8),
         metallic: 0.15f32,
         roughness: 0.25f32,
         specular: 0.95f32,
-        emissive: jonlib.Rgba.rgb(255u8, 52u8, 78u8),
+        emissive: fletch.Rgba.rgb(255u8, 52u8, 78u8),
         emissive_strength: 0.72f32,
     }
 
-    let pip_rt = jonlib.load_render_texture(48u32, 36u32)
+    let pip_rt = fletch.load_render_texture(48u32, 36u32)
     NebulaAssets {
         ship_model,
         canyon_mesh,
@@ -421,55 +421,55 @@ priv fn build_nebula_assets_base(bg_shader: jonlib.ShaderId, bg_tex: jonlib.Text
     }
 }
 
-pub fn NebulaAssets.create() -> NebulaAssets needs { jonlib.Draw } {
+pub fn NebulaAssets.create() -> NebulaAssets needs { fletch.Draw } {
     let has_shader = false
     let bg_shader = try {
-        let s = jonlib.load_shader_wgsl("nebula_bg", NEBULA_BG_WGSL)?
-        let _ = jonlib.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
-        let _ = jonlib.set_shader_f32(s, "warp", 0.9f32)
+        let s = fletch.load_shader_wgsl("nebula_bg", NEBULA_BG_WGSL)?
+        let _ = fletch.set_shader_vec3(s, "tint", math.Vec3.new(0.45f32, 0.28f32, 0.88f32))
+        let _ = fletch.set_shader_f32(s, "warp", 0.9f32)
         has_shader = true
         s
     } catch {
-        jonlib.ShaderError.CompileFailed { .. } | jonlib.ShaderError.InvalidShader | jonlib.ShaderError.RenderFailed { .. } => jonlib.ShaderId.NONE,
+        fletch.ShaderError.CompileFailed { .. } | fletch.ShaderError.InvalidShader | fletch.ShaderError.RenderFailed { .. } => fletch.ShaderId.NONE,
     }
-    build_nebula_assets_base(bg_shader, jonlib.TextureId.NONE, has_shader)
+    build_nebula_assets_base(bg_shader, fletch.TextureId.NONE, has_shader)
 }
 
 /// Asset builder seeding the procedural backdrop directly at `time` (zero redundant copy per frame).
-pub fn NebulaAssets.create_procedural_at(time: f32) -> NebulaAssets needs { jonlib.Draw } {
-    let bg_tex = jonlib.load_texture_from_image(render_nebula_backdrop_image(128u32, 96u32, time))
-    jonlib.set_texture_filter(bg_tex, .Bilinear)
-    jonlib.set_texture_wrap(bg_tex, .Clamp)
-    build_nebula_assets_base(jonlib.ShaderId.NONE, bg_tex, false)
+pub fn NebulaAssets.create_procedural_at(time: f32) -> NebulaAssets needs { fletch.Draw } {
+    let bg_tex = fletch.load_texture_from_image(render_nebula_backdrop_image(128u32, 96u32, time))
+    fletch.set_texture_filter(bg_tex, .Bilinear)
+    fletch.set_texture_wrap(bg_tex, .Clamp)
+    build_nebula_assets_base(fletch.ShaderId.NONE, bg_tex, false)
 }
 
 /// Asset builder for targets like Wasm32 that use the compiled pure-Blood backdrop instead of `pkg/shader`.
-pub fn NebulaAssets.create_procedural() -> NebulaAssets needs { jonlib.Draw } {
+pub fn NebulaAssets.create_procedural() -> NebulaAssets needs { fletch.Draw } {
     NebulaAssets.create_procedural_at(0.0f32)
 }
 
-pub fn NebulaAssets.destroy(move a: NebulaAssets) needs { jonlib.Draw } {
+pub fn NebulaAssets.destroy(move a: NebulaAssets) needs { fletch.Draw } {
     if a.has_shader {
-        let _ = jonlib.unload_shader(a.bg_shader)
+        let _ = fletch.unload_shader(a.bg_shader)
     }
     if !a.bg_tex.is_none() {
-        let _ = jonlib.unload_texture(a.bg_tex)
+        let _ = fletch.unload_texture(a.bg_tex)
     }
-    let _ = jonlib.unload_render_texture(a.pip_rt)
-    let _ = jonlib.unload_texture(a.canyon_tex)
+    let _ = fletch.unload_render_texture(a.pip_rt)
+    let _ = fletch.unload_texture(a.canyon_tex)
 }
 
-pub fn NebulaAssets.destroy_procedural(move a: NebulaAssets) needs { jonlib.Draw } {
+pub fn NebulaAssets.destroy_procedural(move a: NebulaAssets) needs { fletch.Draw } {
     if !a.bg_tex.is_none() {
-        let _ = jonlib.unload_texture(a.bg_tex)
+        let _ = fletch.unload_texture(a.bg_tex)
     }
-    let _ = jonlib.unload_render_texture(a.pip_rt)
-    let _ = jonlib.unload_texture(a.canyon_tex)
+    let _ = fletch.unload_render_texture(a.pip_rt)
+    let _ = fletch.unload_texture(a.canyon_tex)
 }
 
-priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
+priv fn active_camera(g: NebulaState) -> fletch.Camera3D {
     match g.cam_mode {
-        .Chase => jonlib.Camera3D {
+        .Chase => fletch.Camera3D {
             position: math.Vec3.new(g.ship_x * 0.55f32, g.ship_y + 1.85f32, 5.4f32),
             target: math.Vec3.new(g.ship_x * 0.35f32, g.ship_y + 0.15f32, -10.5f32),
             up: math.Vec3.Y,
@@ -480,7 +480,7 @@ priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
         },
         .Orbital => {
             let ang = g.time * 0.65f32 + 0.7f32
-            jonlib.Camera3D {
+            fletch.Camera3D {
                 position: math.Vec3.new(g.ship_x + std.f32.sin(ang) * 6.5f32, g.ship_y + 2.8f32, std.f32.cos(ang) * 6.5f32),
                 target: math.Vec3.new(g.ship_x, g.ship_y, -2.5f32),
                 up: math.Vec3.Y,
@@ -490,7 +490,7 @@ priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
                 z_far: 90.0f32,
             }
         }
-        .Cockpit => jonlib.Camera3D {
+        .Cockpit => fletch.Camera3D {
             position: math.Vec3.new(g.ship_x, g.ship_y + 0.35f32, -0.6f32),
             target: math.Vec3.new(g.ship_x * 0.8f32, g.ship_y + 0.25f32, -18.0f32),
             up: math.Vec3.Y,
@@ -502,20 +502,20 @@ priv fn active_camera(g: NebulaState) -> jonlib.Camera3D {
     }
 }
 
-priv fn render_nebula_pip(g: NebulaState, a: NebulaAssets) needs { jonlib.Draw } {
+priv fn render_nebula_pip(g: NebulaState, a: NebulaAssets) needs { fletch.Draw } {
     if !a.pip_rt.is_none() {
-        jonlib.begin_texture_mode(a.pip_rt)
-        jonlib.clear_background(jonlib.Rgba.new(10u8, 16u8, 30u8, 255u8))
-        jonlib.draw_rectangle_lines(0, 0, 48, 36, jonlib.SKYBLUE)
+        fletch.begin_texture_mode(a.pip_rt)
+        fletch.clear_background(fletch.Rgba.new(10u8, 16u8, 30u8, 255u8))
+        fletch.draw_rectangle_lines(0, 0, 48, 36, fletch.SKYBLUE)
         // Ship marker at bottom center of radar
         let sx_px = 24 + (g.ship_x * 4.5f32).to_i32()
-        jonlib.draw_rectangle(sx_px - 2, 29, 4, 4, jonlib.RAYWHITE)
+        fletch.draw_rectangle(sx_px - 2, 29, 4, 4, fletch.RAYWHITE)
         for i in 0..RING_COUNT {
             let ring = g.rings[i]
             let rx = 24 + (ring.x * 4.5f32).to_i32()
             let ry = 31 + (ring.z * 0.72f32).to_i32()
             if ry >= 2 && ry <= 32 {
-                jonlib.draw_rectangle(rx - 2, ry - 1, 4, 2, jonlib.GOLD)
+                fletch.draw_rectangle(rx - 2, ry - 1, 4, 2, fletch.GOLD)
             }
         }
         for i in 0..HAZARD_COUNT {
@@ -523,10 +523,10 @@ priv fn render_nebula_pip(g: NebulaState, a: NebulaAssets) needs { jonlib.Draw }
             let ox = 24 + (orb.x * 4.5f32).to_i32()
             let oy = 31 + (orb.z * 0.72f32).to_i32()
             if oy >= 2 && oy <= 32 {
-                jonlib.draw_rectangle(ox - 1, oy - 1, 3, 3, jonlib.RED)
+                fletch.draw_rectangle(ox - 1, oy - 1, 3, 3, fletch.RED)
             }
         }
-        jonlib.end_texture_mode()
+        fletch.end_texture_mode()
     }
 }
 
@@ -535,66 +535,66 @@ priv fn render_nebula_scene_and_hud(
     a: NebulaAssets,
     screen_w: u32,
     screen_h: u32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
+) needs { fletch.Draw, fletch.Draw3D } {
     // 3. 3D scene with 4-light LightRig + OpenPBR materials.
     let cam = active_camera(g)
-    let rig = jonlib.LightRig {
+    let rig = fletch.LightRig {
         lights: [
-            jonlib.Light3D.directional(math.Vec3.new(0.45f32, 0.80f32, 0.42f32), jonlib.Rgba.rgb(225u8, 235u8, 255u8), 0.78f32),
-            jonlib.Light3D.point(math.Vec3.new(g.ship_x, g.ship_y + 0.25f32, 1.4f32), jonlib.Rgba.rgb(80u8, 210u8, 255u8), 1.6f32, 10.0f32),
-            jonlib.Light3D.spot(
+            fletch.Light3D.directional(math.Vec3.new(0.45f32, 0.80f32, 0.42f32), fletch.Rgba.rgb(225u8, 235u8, 255u8), 0.78f32),
+            fletch.Light3D.point(math.Vec3.new(g.ship_x, g.ship_y + 0.25f32, 1.4f32), fletch.Rgba.rgb(80u8, 210u8, 255u8), 1.6f32, 10.0f32),
+            fletch.Light3D.spot(
                 math.Vec3.new(g.ship_x, g.ship_y + 0.2f32, -0.4f32),
                 math.Vec3.new(0.0f32, -0.1f32, -1.0f32),
-                jonlib.Rgba.rgb(175u8, 225u8, 255u8),
+                fletch.Rgba.rgb(175u8, 225u8, 255u8),
                 1.4f32,
                 24.0f32,
                 16.0f32,
                 36.0f32,
             ),
-            jonlib.Light3D.point(math.Vec3.new(g.rings[0u64].x, g.rings[0u64].y + 1.0f32, g.rings[0u64].z), jonlib.GOLD, 1.35f32, 14.0f32),
+            fletch.Light3D.point(math.Vec3.new(g.rings[0u64].x, g.rings[0u64].y + 1.0f32, g.rings[0u64].z), fletch.GOLD, 1.35f32, 14.0f32),
         ],
-        ambient_color: jonlib.Rgba.rgb(95u8, 100u8, 155u8),
+        ambient_color: fletch.Rgba.rgb(95u8, 100u8, 155u8),
         ambient_strength: 0.34f32,
     }
-    jonlib.begin_mode_3d(cam)
-    jonlib.set_light_rig_3d(rig)
+    fletch.begin_mode_3d(cam)
+    fletch.set_light_rig_3d(rig)
 
     // Heightmap canyon floor centered under the flight corridor.
-    jonlib.set_material_3d(a.canyon_mat)
+    fletch.set_material_3d(a.canyon_mat)
     let canyon_tf = math.Mat4.from_translation(math.Vec3.new(0.0f32, -3.1f32, -24.0f32))
-    jonlib.draw_mesh_3d(a.canyon_mesh, canyon_tf, a.canyon_tex, jonlib.WHITE)
+    fletch.draw_mesh_3d(a.canyon_mesh, canyon_tf, a.canyon_tex, fletch.WHITE)
 
     // Brass slalom rings.
-    jonlib.set_material_3d(a.brass_mat)
+    fletch.set_material_3d(a.brass_mat)
     for i in 0..RING_COUNT {
         let ring = g.rings[i]
         if !ring.active { continue }
         let r_tf = math.Mat4.from_translation(math.Vec3.new(ring.x, ring.y, ring.z))
             .mul(math.Mat4.from_rotation_x(1.5707963f32))
             .mul(math.Mat4.from_rotation_y(ring.spin))
-        jonlib.draw_mesh_3d(a.ring_mesh, r_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+        fletch.draw_mesh_3d(a.ring_mesh, r_tf, fletch.TextureId.NONE, fletch.WHITE)
     }
 
     // Crimson plasma hazard orbs.
-    jonlib.set_material_3d(a.hazard_mat)
+    fletch.set_material_3d(a.hazard_mat)
     for i in 0..HAZARD_COUNT {
         let orb = g.hazards[i]
         if !orb.active { continue }
         let o_tf = math.Mat4.from_translation(math.Vec3.new(orb.x, orb.y, orb.z))
-        jonlib.draw_mesh_3d(a.orb_mesh, o_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+        fletch.draw_mesh_3d(a.orb_mesh, o_tf, fletch.TextureId.NONE, fletch.WHITE)
     }
 
     // Player `.obj` starfighter (hidden in cockpit camera mode).
     if g.cam_mode != .Cockpit {
-        jonlib.set_material_3d(a.hull_mat)
+        fletch.set_material_3d(a.hull_mat)
         let s_tf = math.Mat4.from_translation(math.Vec3.new(g.ship_x, g.ship_y, 0.0f32))
             .mul(math.Mat4.from_rotation_z(g.ship_roll))
         if a.ship_model.parts.len() > 0u64 {
             let p = a.ship_model.parts[0u64]
-            jonlib.draw_mesh_3d(p.mesh, s_tf, jonlib.TextureId.NONE, jonlib.WHITE)
+            fletch.draw_mesh_3d(p.mesh, s_tf, fletch.TextureId.NONE, fletch.WHITE)
         }
     }
-    jonlib.end_mode_3d()
+    fletch.end_mode_3d()
 
     // 4. Crisp 2D HUD + tactical PIP radar overlay.
     let wf = screen_w.to_f32()
@@ -602,29 +602,29 @@ priv fn render_nebula_scene_and_hud(
     let scale: i32 = if screen_w >= 400u32 { 16 } else { 8 }
     let pad: i32 = if screen_w >= 400u32 { 12 } else { 4 }
 
-    jonlib.draw_text("NEBULA DRIFT", pad, pad, scale, jonlib.RAYWHITE)
-    jonlib.draw_text("SCORE ${g.score}", pad, pad + scale + 4, scale, jonlib.GOLD)
+    fletch.draw_text("NEBULA DRIFT", pad, pad, scale, fletch.RAYWHITE)
+    fletch.draw_text("SCORE ${g.score}", pad, pad + scale + 4, scale, fletch.GOLD)
 
     // Shield bar
     let bar_w = if screen_w >= 400u32 { 140 } else { 48 }
     let bar_h = if screen_w >= 400u32 { 10 } else { 5 }
     let bar_y = (hf - pad.to_f32() - bar_h.to_f32()).to_i32()
-    jonlib.draw_rectangle(pad, bar_y, bar_w, bar_h, jonlib.Rgba.new(25u8, 30u8, 45u8, 220u8))
+    fletch.draw_rectangle(pad, bar_y, bar_w, bar_h, fletch.Rgba.new(25u8, 30u8, 45u8, 220u8))
     let fill_w = (bar_w.to_f32() * std.num.clamp(g.shield / 100.0f32, 0.0f32, 1.0f32)).to_i32()
-    let sh_col = if g.shield > 40.0f32 { jonlib.SKYBLUE } else { jonlib.RED }
-    jonlib.draw_rectangle(pad, bar_y, fill_w, bar_h, sh_col)
+    let sh_col = if g.shield > 40.0f32 { fletch.SKYBLUE } else { fletch.RED }
+    fletch.draw_rectangle(pad, bar_y, fill_w, bar_h, sh_col)
 
     if !a.pip_rt.is_none() {
         let pip_w = if screen_w >= 400u32 { 144.0f32 } else { 36.0f32 }
         let pip_h = if screen_w >= 400u32 { 108.0f32 } else { 27.0f32 }
-        let dst = jonlib.RectF.new(wf - pip_w - pad.to_f32(), pad.to_f32(), pip_w, pip_h)
-        let src = jonlib.RectF.new(0.0f32, 0.0f32, 48.0f32, 36.0f32)
-        jonlib.draw_texture_pro(jonlib.render_texture_color(a.pip_rt), src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let dst = fletch.RectF.new(wf - pip_w - pad.to_f32(), pad.to_f32(), pip_w, pip_h)
+        let src = fletch.RectF.new(0.0f32, 0.0f32, 48.0f32, 36.0f32)
+        fletch.draw_texture_pro(fletch.render_texture_color(a.pip_rt), src, dst, math.Vec2.ZERO, 0.0f32, fletch.WHITE)
     }
 
     if g.game_over {
         let gw = if screen_w >= 400u32 { 220 } else { 88 }
-        jonlib.draw_text("SHIELD LOST", (screen_w.to_i32() - gw) / 2, screen_h.to_i32() / 2 - scale, scale, jonlib.RED)
+        fletch.draw_text("SHIELD LOST", (screen_w.to_i32() - gw) / 2, screen_h.to_i32() / 2 - scale, scale, fletch.RED)
     }
 }
 
@@ -633,11 +633,11 @@ pub fn render_nebula_frame(
     a: NebulaAssets,
     screen_w: u32,
     screen_h: u32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
+) needs { fletch.Draw, fletch.Draw3D } {
     render_nebula_pip(g, a)
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 12u8, 28u8))
     if a.has_shader {
-        jonlib.draw_shader(a.bg_shader, g.time, 1.0f32)
+        fletch.draw_shader(a.bg_shader, g.time, 1.0f32)
     }
     render_nebula_scene_and_hud(g, a, screen_w, screen_h)
 }
@@ -648,13 +648,13 @@ pub fn render_nebula_frame_procedural_prebaked(
     a: NebulaAssets,
     screen_w: u32,
     screen_h: u32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
+) needs { fletch.Draw, fletch.Draw3D } {
     render_nebula_pip(g, a)
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 12u8, 28u8))
     if !a.bg_tex.is_none() {
-        let src = jonlib.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
-        let dst = jonlib.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
-        jonlib.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let src = fletch.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
+        fletch.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, fletch.WHITE)
     }
     render_nebula_scene_and_hud(g, a, screen_w, screen_h)
 }
@@ -665,15 +665,15 @@ pub fn render_nebula_frame_procedural(
     a: NebulaAssets,
     screen_w: u32,
     screen_h: u32,
-) needs { jonlib.Draw, jonlib.Draw3D } {
+) needs { fletch.Draw, fletch.Draw3D } {
     render_nebula_pip(g, a)
-    jonlib.clear_background(jonlib.Rgba.rgb(10u8, 12u8, 28u8))
+    fletch.clear_background(fletch.Rgba.rgb(10u8, 12u8, 28u8))
     if !a.bg_tex.is_none() {
         let bg = render_nebula_backdrop_image(128u32, 96u32, g.time)
-        let _ = jonlib.update_texture(a.bg_tex, bg)
-        let src = jonlib.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
-        let dst = jonlib.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
-        jonlib.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, jonlib.WHITE)
+        let _ = fletch.update_texture(a.bg_tex, bg)
+        let src = fletch.RectF.new(0.0f32, 0.0f32, 128.0f32, 96.0f32)
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, screen_w.to_f32(), screen_h.to_f32())
+        fletch.draw_texture_pro(a.bg_tex, src, dst, math.Vec2.ZERO, 0.0f32, fletch.WHITE)
     }
     render_nebula_scene_and_hud(g, a, screen_w, screen_h)
 }

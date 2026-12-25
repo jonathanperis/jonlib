@@ -37,24 +37,24 @@ pub struct TerraStepEvents {
 }
 
 pub struct TerraWorld {
-    pub terrain: jonlib.TerrainField
-    pub chunk_metas: Vec<jonlib.TerrainChunkMeta>
+    pub terrain: fletch.TerrainField
+    pub chunk_metas: Vec<fletch.TerrainChunkMeta>
     /// 16x16 obstacle grid (tile_w/h=150 represent 1.5m world cells in cm; world queries use NAV_TILE_SIZE + TERRAIN_ORIGIN_XZ).
-    pub nav_map: jonlib.TileMap2D
-    pub flow: jonlib.FlowField2D
-    pub last_goal: jonlib.GridCell
-    pub boids: Vec<jonlib.Boid2D>
-    pub flock_ws: jonlib.FlockWorkspace2D
-    pub loop_state: jonlib.FixedStepLoop
+    pub nav_map: fletch.TileMap2D
+    pub flow: fletch.FlowField2D
+    pub last_goal: fletch.GridCell
+    pub boids: Vec<fletch.Boid2D>
+    pub flock_ws: fletch.FlockWorkspace2D
+    pub loop_state: fletch.FixedStepLoop
     pub sim_time: f32
     pub sim_time_f64: f64
     pub pulse_timer: f64
     pub step_count: u64
-    pub graph: jonlib.TransformGraph3D
-    pub root_node: jonlib.NodeId
-    pub turret_node: jonlib.NodeId
-    pub arm_mount_node: jonlib.NodeId
-    pub hip_nodes: [jonlib.NodeId; 4]
+    pub graph: fletch.TransformGraph3D
+    pub root_node: fletch.NodeId
+    pub turret_node: fletch.NodeId
+    pub arm_mount_node: fletch.NodeId
+    pub hip_nodes: [fletch.NodeId; 4]
     pub walker_pos: math.Vec2
     pub walker_yaw: f32
     pub walker_vel: math.Vec2
@@ -66,26 +66,26 @@ pub struct TerraWorld {
     pub foot_goal: [math.Vec3; 4]
     pub foot_swing_t: [f32; 4]
     pub foot_swinging: [bool; 4]
-    pub leg_ik: [jonlib.TwoBoneIk3D; 4]
+    pub leg_ik: [fletch.TwoBoneIk3D; 4]
     pub arm_joints: [math.Vec3; 5]
     pub arm_lens: [f32; 4]
-    pub arm_result: jonlib.FabrikResult
+    pub arm_result: fletch.FabrikResult
     pub beacon_pos: math.Vec3
     pub beacon_angle: f32
     pub last_pulse_idx: u64
     pub scan_origin: math.Vec3
-    pub scan_hit: jonlib.TerrainHit
-    pub beacon_trail: jonlib.RibbonTrail3D
-    pub arm_trail: jonlib.RibbonTrail3D
-    pub hud_trail: jonlib.Trail2D
-    pub decals: jonlib.DecalPool3D
-    pub dust_emitter: jonlib.ParticleEmitter3D
-    pub physics: jonlib.PhysicsWorld3D
-    pub walker_body: jonlib.Body3DId
-    pub crate_ids: [jonlib.Body3DId; 6]
+    pub scan_hit: fletch.TerrainHit
+    pub beacon_trail: fletch.RibbonTrail3D
+    pub arm_trail: fletch.RibbonTrail3D
+    pub hud_trail: fletch.Trail2D
+    pub decals: fletch.DecalPool3D
+    pub dust_emitter: fletch.ParticleEmitter3D
+    pub physics: fletch.PhysicsWorld3D
+    pub walker_body: fletch.Body3DId
+    pub crate_ids: [fletch.Body3DId; 6]
     pub crate_is_box: [bool; 6]
-    pub tow_joint: jonlib.Joint3DId
-    pub link_joint: jonlib.Joint3DId
+    pub tow_joint: fletch.Joint3DId
+    pub link_joint: fletch.Joint3DId
     pub cam_mode: TerraCamMode
     pub shadows_enabled: bool
 }
@@ -133,12 +133,12 @@ priv fn wrap_angle_pos_f32(a: f32) -> f32 {
     (x - turns * TAU_F64).to_f32()
 }
 
-priv fn world_to_nav_cell(pos: math.Vec2) -> jonlib.GridCell {
+priv fn world_to_nav_cell(pos: math.Vec2) -> fletch.GridCell {
     let fx = (pos.x - TERRAIN_ORIGIN_XZ) / NAV_TILE_SIZE
     let fz = (pos.y - TERRAIN_ORIGIN_XZ) / NAV_TILE_SIZE
     let cx = std.num.clamp(std.f32.floor(fx).to_i32(), 0, (NAV_DIM - 1u32).to_i32())
     let cz = std.num.clamp(std.f32.floor(fz).to_i32(), 0, (NAV_DIM - 1u32).to_i32())
-    jonlib.GridCell.new(cx, cz)
+    fletch.GridCell.new(cx, cz)
 }
 
 priv fn terrain_height_formula(wx: f32, wz: f32) -> f32 {
@@ -156,7 +156,7 @@ priv fn terrain_height_formula(wx: f32, wz: f32) -> f32 {
     base * (1.0f32 - 0.55f32 * clear) + ridge
 }
 
-priv fn compute_beacon_pos(terrain: view jonlib.TerrainField, wpos: math.Vec2, angle: f32) -> math.Vec3 {
+priv fn compute_beacon_pos(terrain: view fletch.TerrainField, wpos: math.Vec2, angle: f32) -> math.Vec3 {
     let bx = clamp_finite(wpos.x + std.f32.cos(angle) * 2.15f32, -10.5f32, 10.5f32)
     let bz = clamp_finite(wpos.y + std.f32.sin(angle) * 2.15f32, -10.5f32, 10.5f32)
     let ty = terrain.sample_height_clamped(bx, bz)
@@ -189,7 +189,7 @@ priv fn hash_quat(h: u64, q: math.Quat) -> u64 {
     hash_f32(x, q.w)
 }
 
-priv fn build_terrain() -> jonlib.TerrainField {
+priv fn build_terrain() -> fletch.TerrainField {
     let total = TERRAIN_DIM.to_u64() * TERRAIN_DIM.to_u64()
     let heights: Vec<f32> = Vec.with_capacity(total)
     for z in 0..TERRAIN_DIM {
@@ -199,7 +199,7 @@ priv fn build_terrain() -> jonlib.TerrainField {
             heights.push(terrain_height_formula(wx, wz))
         }
     }
-    jonlib.TerrainField.new(
+    fletch.TerrainField.new(
         TERRAIN_DIM,
         TERRAIN_DIM,
         TERRAIN_CELL_SIZE,
@@ -208,8 +208,8 @@ priv fn build_terrain() -> jonlib.TerrainField {
     )
 }
 
-priv fn build_nav_map(terrain: view jonlib.TerrainField) -> jonlib.TileMap2D {
-    let map = jonlib.TileMap2D.new(NAV_DIM, NAV_DIM, 150u32, 150u32)
+priv fn build_nav_map(terrain: view fletch.TerrainField) -> fletch.TileMap2D {
+    let map = fletch.TileMap2D.new(NAV_DIM, NAV_DIM, 150u32, 150u32)
     for cz in 0..NAV_DIM {
         let wz = TERRAIN_ORIGIN_XZ + (cz.to_f32() + 0.5f32) * NAV_TILE_SIZE
         for cx in 0..NAV_DIM {
@@ -223,8 +223,8 @@ priv fn build_nav_map(terrain: view jonlib.TerrainField) -> jonlib.TileMap2D {
     map
 }
 
-priv fn init_drones(seed: u64) -> Vec<jonlib.Boid2D> {
-    let out: Vec<jonlib.Boid2D> = Vec.with_capacity(DRONE_COUNT)
+priv fn init_drones(seed: u64) -> Vec<fletch.Boid2D> {
+    let out: Vec<fletch.Boid2D> = Vec.with_capacity(DRONE_COUNT)
     let phase_off = (seed % 360u64).to_f32() * 0.01745329f32
     for i in 0..DRONE_COUNT {
         let ang = phase_off + i.to_f32() * (6.2831853f32 / DRONE_COUNT.to_f32())
@@ -233,7 +233,7 @@ priv fn init_drones(seed: u64) -> Vec<jonlib.Boid2D> {
         let pz = std.f32.sin(ang) * rad
         let vx = -std.f32.sin(ang) * 1.4f32
         let vz = std.f32.cos(ang) * 1.4f32
-        out.push(jonlib.Boid2D {
+        out.push(fletch.Boid2D {
             pos: math.Vec2.new(px, pz),
             vel: math.Vec2.new(vx, vz),
             max_speed: 3.4f32,
@@ -243,8 +243,8 @@ priv fn init_drones(seed: u64) -> Vec<jonlib.Boid2D> {
     out
 }
 
-priv fn make_dust_config() -> jonlib.Emitter3DConfig {
-    jonlib.Emitter3DConfig {
+priv fn make_dust_config() -> fletch.Emitter3DConfig {
+    fletch.Emitter3DConfig {
         origin: math.Vec3.ZERO,
         gravity: math.Vec3.new(0.0f32, -2.2f32, 0.0f32),
         direction: math.Vec3.Y,
@@ -255,8 +255,8 @@ priv fn make_dust_config() -> jonlib.Emitter3DConfig {
         life_max: 0.78f32,
         size_start: 0.24f32,
         size_end: 0.04f32,
-        color_start: jonlib.Rgba.new(218u8, 198u8, 162u8, 220u8),
-        color_end: jonlib.Rgba.new(178u8, 162u8, 134u8, 0u8),
+        color_start: fletch.Rgba.new(218u8, 198u8, 162u8, 220u8),
+        color_end: fletch.Rgba.new(178u8, 162u8, 134u8, 0u8),
         drag: 1.4f32,
     }
 }
@@ -266,7 +266,7 @@ priv fn solve_arm_and_scan(mut w: TerraWorld) -> bool {
     let arm_base = w.graph.world_position(w.arm_mount_node) ?? turret_pos.add(math.Vec3.new(0.0f32, 0.18f32, -0.25f32))
     w.arm_joints[0u64] = arm_base
     let pole = arm_base.add(math.Vec3.new(0.0f32, 2.2f32, 0.0f32))
-    w.arm_result = jonlib.solve_fabrik_3d(mut w.arm_joints, w.arm_lens, w.beacon_pos, pole, 2e-3f32, 24u32)
+    w.arm_result = fletch.solve_fabrik_3d(mut w.arm_joints, w.arm_lens, w.beacon_pos, pole, 2e-3f32, 24u32)
 
     let scan_dir = math.Vec3.new(
         w.beacon_pos.x - turret_pos.x + 1.2f32,
@@ -285,7 +285,7 @@ priv fn solve_all_legs(mut w: TerraWorld) {
         let local_f = foot_rest_local_xz(i)
         let world_f = rotate_xz(local_f, w.walker_yaw)
         let pole = hip.add(math.Vec3.new(world_f.x * 0.65f32, 1.35f32, world_f.y * 0.65f32))
-        w.leg_ik[i] = jonlib.solve_two_bone_ik_3d(hip, LEG_UPPER_LEN, LEG_LOWER_LEN, w.foot_curr[i], pole)
+        w.leg_ik[i] = fletch.solve_two_bone_ik_3d(hip, LEG_UPPER_LEN, LEG_LOWER_LEN, w.foot_curr[i], pole)
     }
 }
 
@@ -297,11 +297,11 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     let terrain = build_terrain()
     let chunk_metas = terrain.build_chunk_metas(TERRAIN_CHUNK_CELLS)
     let nav_map = build_nav_map(terrain)
-    let flow = jonlib.FlowField2D.with_origin(NAV_DIM, NAV_DIM, math.Vec2.new(TERRAIN_ORIGIN_XZ, TERRAIN_ORIGIN_XZ))
+    let flow = fletch.FlowField2D.with_origin(NAV_DIM, NAV_DIM, math.Vec2.new(TERRAIN_ORIGIN_XZ, TERRAIN_ORIGIN_XZ))
     let init_goal = world_to_nav_cell(start_pos)
     let _ = flow.build(nav_map, init_goal)
     let boids = init_drones(seed)
-    let flock_ws = jonlib.FlockWorkspace2D.new(
+    let flock_ws = fletch.FlockWorkspace2D.new(
         math.Vec2.new(TERRAIN_ORIGIN_XZ, TERRAIN_ORIGIN_XZ),
         NAV_DIM,
         NAV_DIM,
@@ -322,15 +322,15 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     avg_y = avg_y * 0.25f32
     let body_y = avg_y + 0.86f32
 
-    let graph = jonlib.TransformGraph3D.with_capacity(16u64)
-    let root_node = graph.spawn(jonlib.Transform3D.from_pos(math.Vec3.new(w_pos.x, body_y, w_pos.y)))
-    let turret_node = graph.spawn_child(root_node, jonlib.Transform3D.from_pos(math.Vec3.new(0.0f32, 0.36f32, 0.0f32)))
-    let arm_mount_node = graph.spawn_child(turret_node, jonlib.Transform3D.from_pos(math.Vec3.new(0.0f32, 0.16f32, -0.22f32)))
-    let hip_nodes: [jonlib.NodeId; 4] = [
-        graph.spawn_child(root_node, jonlib.Transform3D.from_pos(hip_local_offset(0u64))),
-        graph.spawn_child(root_node, jonlib.Transform3D.from_pos(hip_local_offset(1u64))),
-        graph.spawn_child(root_node, jonlib.Transform3D.from_pos(hip_local_offset(2u64))),
-        graph.spawn_child(root_node, jonlib.Transform3D.from_pos(hip_local_offset(3u64))),
+    let graph = fletch.TransformGraph3D.with_capacity(16u64)
+    let root_node = graph.spawn(fletch.Transform3D.from_pos(math.Vec3.new(w_pos.x, body_y, w_pos.y)))
+    let turret_node = graph.spawn_child(root_node, fletch.Transform3D.from_pos(math.Vec3.new(0.0f32, 0.36f32, 0.0f32)))
+    let arm_mount_node = graph.spawn_child(turret_node, fletch.Transform3D.from_pos(math.Vec3.new(0.0f32, 0.16f32, -0.22f32)))
+    let hip_nodes: [fletch.NodeId; 4] = [
+        graph.spawn_child(root_node, fletch.Transform3D.from_pos(hip_local_offset(0u64))),
+        graph.spawn_child(root_node, fletch.Transform3D.from_pos(hip_local_offset(1u64))),
+        graph.spawn_child(root_node, fletch.Transform3D.from_pos(hip_local_offset(2u64))),
+        graph.spawn_child(root_node, fletch.Transform3D.from_pos(hip_local_offset(3u64))),
     ]
     let _ = graph.update_world_transforms()
 
@@ -346,27 +346,27 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     ]
     let arm_lens: [f32; 4] = [0.75f32, 0.70f32, 0.65f32, 0.55f32]
 
-    let empty_ik = jonlib.TwoBoneIk3D {
+    let empty_ik = fletch.TwoBoneIk3D {
         root: math.Vec3.ZERO,
         mid: math.Vec3.ZERO,
         tip: math.Vec3.ZERO,
         bend_normal: math.Vec3.Y,
         reached: false,
     }
-    let beacon_trail = jonlib.RibbonTrail3D.new(96u64, 1.6f32, 0.04f32)
+    let beacon_trail = fletch.RibbonTrail3D.new(96u64, 1.6f32, 0.04f32)
     beacon_trail.set_taper(0.18f32, true)
-    let arm_trail = jonlib.RibbonTrail3D.new(64u64, 1.05f32, 0.03f32)
+    let arm_trail = fletch.RibbonTrail3D.new(64u64, 1.05f32, 0.03f32)
     arm_trail.set_taper(0.22f32, true)
-    let hud_trail = jonlib.Trail2D.new(48u64, 1.6f32, 1.5f32)
+    let hud_trail = fletch.Trail2D.new(48u64, 1.6f32, 1.5f32)
     hud_trail.set_taper(0.20f32, true)
 
-    let physics = jonlib.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
+    let physics = fletch.PhysicsWorld3D.new(math.Vec3.new(0.0f32, -9.81f32, 0.0f32), 16u64, 128u64)
     // Arena perimeter walls with inner faces at +-10.2 so coupled solver resolves bounds before joints (T03).
-    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(-10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
-    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
-    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, -10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
-    let _ = physics.spawn(jonlib.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, 10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
-    let walker_body = physics.spawn(jonlib.Body3DDef {
+    let _ = physics.spawn(fletch.Body3DDef.static_box(math.Vec3.new(-10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
+    let _ = physics.spawn(fletch.Body3DDef.static_box(math.Vec3.new(10.7f32, 4.0f32, 0.0f32), math.Vec3.new(0.5f32, 12.0f32, 11.2f32)))
+    let _ = physics.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, -10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
+    let _ = physics.spawn(fletch.Body3DDef.static_box(math.Vec3.new(0.0f32, 4.0f32, 10.7f32), math.Vec3.new(11.2f32, 12.0f32, 0.5f32)))
+    let walker_body = physics.spawn(fletch.Body3DDef {
         kind: .Kinematic,
         shape: .Sphere { radius: 1.15f32 },
         pos: math.Vec3.new(w_pos.x, body_y, w_pos.y),
@@ -378,7 +378,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
     let crate_xs: [f32; 6] = [w_pos.x, -3.6f32, 3.6f32, -2.3f32, 5.4f32, -5.6f32]
     let crate_zs: [f32; 6] = [w_pos.y + 2.45f32, -3.2f32, 4.2f32, -3.2f32, 0.8f32, -0.6f32]
     let crate_is_box: [bool; 6] = [true, true, true, false, false, false]
-    let crate_ids: [jonlib.Body3DId; 6] = [jonlib.Body3DId.NONE; 6]
+    let crate_ids: [fletch.Body3DId; 6] = [fletch.Body3DId.NONE; 6]
     for ci in 0..6u64 {
         let cx = crate_xs[ci]
         let cz = crate_zs[ci]
@@ -390,7 +390,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
             terrain.sample_height_clamped(cx, cz) + 1.35f32 + (ci % 3u64).to_f32() * 0.25f32
         }
         if crate_is_box[ci] {
-            let def = jonlib.Body3DDef {
+            let def = fletch.Body3DDef {
                 kind: .Dynamic,
                 shape: .Box { half_extents: math.Vec3.new(0.36f32, 0.36f32, 0.36f32) },
                 pos: math.Vec3.new(cx, cy, cz),
@@ -401,7 +401,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
             }
             crate_ids[ci] = physics.spawn(def)
         } else {
-            let def = jonlib.Body3DDef {
+            let def = fletch.Body3DDef {
                 kind: .Dynamic,
                 shape: .Sphere { radius: 0.38f32 },
                 pos: math.Vec3.new(cx, cy, cz),
@@ -437,7 +437,7 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         last_goal: init_goal,
         boids,
         flock_ws,
-        loop_state: jonlib.FixedStepLoop.new(60.0f32),
+        loop_state: fletch.FixedStepLoop.new(60.0f32),
         sim_time: 0.0f32,
         sim_time_f64: 0.0,
         pulse_timer: 0.0,
@@ -461,17 +461,17 @@ pub fn TerraWorld.new_for_unpack(seed: u64, start_pos: math.Vec2) -> TerraWorld 
         leg_ik: [empty_ik; 4],
         arm_joints,
         arm_lens,
-        arm_result: jonlib.FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false },
+        arm_result: fletch.FabrikResult { iterations: 0u32, residual: 0.0f32, reached: false },
         beacon_pos,
         beacon_angle,
         last_pulse_idx: 0u64,
         scan_origin: math.Vec3.ZERO,
-        scan_hit: jonlib.TerrainHit.MISS,
+        scan_hit: fletch.TerrainHit.MISS,
         beacon_trail,
         arm_trail,
         hud_trail,
-        decals: jonlib.DecalPool3D.without_scratch(64u64),
-        dust_emitter: jonlib.ParticleEmitter3D.with_capacity(48u64, seed ^ 0xA5A5u64, make_dust_config()),
+        decals: fletch.DecalPool3D.without_scratch(64u64),
+        dust_emitter: fletch.ParticleEmitter3D.with_capacity(48u64, seed ^ 0xA5A5u64, make_dust_config()),
         physics,
         walker_body,
         crate_ids,
@@ -549,7 +549,7 @@ pub fn TerraWorld.step_fixed(
         let _ = w.flow.build(w.nav_map, goal)
         w.last_goal = goal
     }
-    let flock_cfg = jonlib.FlockConfig2D {
+    let flock_cfg = fletch.FlockConfig2D {
         sep_radius: 1.55f32,
         align_radius: 3.1f32,
         coh_radius: 4.2f32,
@@ -560,7 +560,7 @@ pub fn TerraWorld.step_fixed(
         damping: 0.45f32,
         max_neighbors: 8u32,
     }
-    let _ = jonlib.step_flock_2d(mut w.boids, flock_cfg, dt, w.flow, NAV_TILE_SIZE, NAV_TILE_SIZE, mut w.flock_ws)
+    let _ = fletch.step_flock_2d(mut w.boids, flock_cfg, dt, w.flow, NAV_TILE_SIZE, NAV_TILE_SIZE, mut w.flock_ws)
     for b in mut w.boids {
         let bx = clamp_finite(b.pos.x, -10.8f32, 10.8f32)
         let bz = clamp_finite(b.pos.y, -10.8f32, 10.8f32)
@@ -570,7 +570,7 @@ pub fn TerraWorld.step_fixed(
         if bz != b.pos.y { vz = -vz * 0.5f32 }
         // Steer drones gently back toward the walker if pushed onto a solid ridge cell (S07).
         let bc = world_to_nav_cell(math.Vec2.new(bx, bz))
-        if w.flow.cost_at(bc.x, bc.y) == jonlib.FLOW_UNREACHABLE {
+        if w.flow.cost_at(bc.x, bc.y) == fletch.FLOW_UNREACHABLE {
             let to_w = w.walker_pos.sub(math.Vec2.new(bx, bz))
             let lsq = to_w.length_sq()
             if lsq > 1e-4f32 {
@@ -652,7 +652,7 @@ pub fn TerraWorld.step_fixed(
                     0.58f32,
                     w.walker_yaw,
                     4.5f32,
-                    jonlib.Rgba.new(34u8, 44u8, 32u8, 175u8),
+                    fletch.Rgba.new(34u8, 44u8, 32u8, 175u8),
                 )
             } else {
                 w.foot_swing_t[i] = nt
@@ -692,7 +692,7 @@ pub fn TerraWorld.step_fixed(
     let target_y = std.f32.max(avg_foot_y, ground_c) + 0.86f32 + bob
     w.body_y = w.body_y + (target_y - w.body_y) * std.f32.clamp(dt * 10.0f32, 0.0f32, 1.0f32)
     let tn = w.terrain.sample_smooth_normal(w.walker_pos.x, w.walker_pos.y)
-    let tilt_q = jonlib.solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Y, tn, math.Vec3.Z, 0.35f32)
+    let tilt_q = fletch.solve_aim_ik_3d(math.Vec3.ZERO, math.Vec3.Y, tn, math.Vec3.Z, 0.35f32)
     let yaw_q = math.Quat.from_rotation_y(w.walker_yaw)
     w.body_rot = tilt_q.mul(yaw_q).normalize_or_identity()
 
@@ -715,7 +715,7 @@ pub fn TerraWorld.step_fixed(
     }
 
     let root_world = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
-    let _ = w.graph.set_local(w.root_node, jonlib.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
+    let _ = w.graph.set_local(w.root_node, fletch.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
     let turret_world = root_world.add(w.body_rot.mul_vec3(math.Vec3.new(0.0f32, 0.36f32, 0.0f32)))
     let to_beacon_local = w.body_rot.conjugate().mul_vec3(w.beacon_pos.sub(turret_world))
     let horiz_sq = to_beacon_local.x * to_beacon_local.x + to_beacon_local.z * to_beacon_local.z
@@ -737,7 +737,7 @@ pub fn TerraWorld.step_fixed(
             0.85f32,
             w.beacon_angle,
             3.2f32,
-            jonlib.Rgba.new(72u8, 210u8, 255u8, 195u8),
+            fletch.Rgba.new(72u8, 210u8, 255u8, 195u8),
         )
     }
 
@@ -810,9 +810,9 @@ pub fn TerraWorld.step_fixed(
     }
 
     // Trails, decals & dust particles (all pre-sized, zero heap alloc).
-    let _ = w.beacon_trail.push(w.beacon_pos, 0.22f32, jonlib.GOLD)
+    let _ = w.beacon_trail.push(w.beacon_pos, 0.22f32, fletch.GOLD)
     w.beacon_trail.update(dt)
-    let _ = w.arm_trail.push(w.arm_joints[ARM_SEGS], 0.13f32, jonlib.SKYBLUE)
+    let _ = w.arm_trail.push(w.arm_joints[ARM_SEGS], 0.13f32, fletch.SKYBLUE)
     w.arm_trail.update(dt)
     w.decals.update(dt)
     w.dust_emitter.update(dt)
@@ -875,7 +875,7 @@ pub fn TerraWorld.advance(
 pub fn TerraWorld.sync_derived_pose(mut w: TerraWorld) {
     w.beacon_pos = compute_beacon_pos(w.terrain, w.walker_pos, w.beacon_angle)
     let root_world = math.Vec3.new(w.walker_pos.x, w.body_y, w.walker_pos.y)
-    let _ = w.graph.set_local(w.root_node, jonlib.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
+    let _ = w.graph.set_local(w.root_node, fletch.Transform3D.from_trs(root_world, w.body_rot, math.Vec3.ONE))
     let _ = w.graph.set_local_rot(w.turret_node, w.turret_rot)
     let _ = w.graph.update_world_transforms()
     solve_all_legs(mut w)
@@ -898,7 +898,7 @@ pub fn TerraWorld.toggle_shadows(mut w: TerraWorld) {
     w.shadows_enabled = !w.shadows_enabled
 }
 
-pub fn TerraWorld.active_camera(w: view TerraWorld) -> jonlib.Camera3D {
+pub fn TerraWorld.active_camera(w: view TerraWorld) -> fletch.Camera3D {
     let target = math.Vec3.new(w.walker_pos.x, w.body_y + 0.65f32, w.walker_pos.y)
     match w.cam_mode {
         .Follow => {
@@ -906,7 +906,7 @@ pub fn TerraWorld.active_camera(w: view TerraWorld) -> jonlib.Camera3D {
             let px = w.walker_pos.x + back.x
             let pz = w.walker_pos.y + back.y
             let py = std.f32.max(w.body_y + 2.4f32, w.terrain.sample_height_clamped(px, pz) + 1.8f32)
-            jonlib.Camera3D {
+            fletch.Camera3D {
                 position: math.Vec3.new(px, py, pz),
                 target: math.Vec3.new(w.walker_pos.x, w.body_y + 1.05f32, w.walker_pos.y),
                 up: math.Vec3.Y,
@@ -921,7 +921,7 @@ pub fn TerraWorld.active_camera(w: view TerraWorld) -> jonlib.Camera3D {
             let px = w.walker_pos.x + std.f32.sin(ang) * 7.8f32
             let pz = w.walker_pos.y + std.f32.cos(ang) * 7.8f32
             let py = std.f32.max(w.body_y + 3.8f32, w.terrain.sample_height_clamped(px, pz) + 2.4f32)
-            jonlib.Camera3D {
+            fletch.Camera3D {
                 position: math.Vec3.new(px, py, pz),
                 target,
                 up: math.Vec3.Y,
@@ -931,7 +931,7 @@ pub fn TerraWorld.active_camera(w: view TerraWorld) -> jonlib.Camera3D {
                 z_far: 90.0f32,
             }
         }
-        .Overview => jonlib.Camera3D {
+        .Overview => fletch.Camera3D {
             position: math.Vec3.new(w.walker_pos.x + 8.5f32, w.body_y + 10.5f32, w.walker_pos.y + 9.5f32),
             target,
             up: math.Vec3.Y,
@@ -964,7 +964,7 @@ pub fn TerraWorld.push_hud_trail_for_screen(mut w: TerraWorld, screen_w: u32, sc
             screen_h.to_f32() * 0.28f32 + std.f32.sin(w.beacon_angle) * 18.0f32,
         ),
     }
-    let _ = w.hud_trail.push(pt, if screen_w >= 400u32 { 7.0f32 } else { 3.5f32 }, jonlib.Rgba.new(255u8, 212u8, 92u8, 220u8))
+    let _ = w.hud_trail.push(pt, if screen_w >= 400u32 { 7.0f32 } else { 3.5f32 }, fletch.Rgba.new(255u8, 212u8, 92u8, 220u8))
     w.hud_trail.update(safe_dt)
 }
 

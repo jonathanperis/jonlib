@@ -1,6 +1,6 @@
 # Adversarial Review #11 (M36B `6708ba2` & M37 `8d7fd1a`)
 
-Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (narrowphase, terrain contacts, queries, integration, SAP broadphase, impulse/friction solver), `examples/terra_core/{sim,render,sim_tests}.blood`, `examples/terra_bot_web/{main,terra_web_tests}.blood`, `pkg/jonlib_web/web/verify.mjs`, `examples/showcase/bench_engine.blood`, `pkg/jonlib/jonlib_tests.blood`, docs, and M36B native audio/Vulkan/Metal/iOS/D3D11/host/CI changes.
+Four-axis read-only audit covering `pkg/fletch/physics3d.blood` (narrowphase, terrain contacts, queries, integration, SAP broadphase, impulse/friction solver), `examples/terra_core/{sim,render,sim_tests}.blood`, `examples/terra_bot_web/{main,terra_web_tests}.blood`, `pkg/fletch_web/web/verify.mjs`, `examples/showcase/bench_engine.blood`, `pkg/fletch/fletch_tests.blood`, docs, and M36B native audio/Vulkan/Metal/iOS/D3D11/host/CI changes.
 
 **Summary:** `36` unique verified findings across 4 axes (**`0` P0**, **`21` P1**, **`15` P2**; `S07` deduped into `P09`, `S10` deduped into `P01`).
 **Remediation Plan:** **M38A** resolves `P01`–`P10`, `S01`–`S06`, `S08`–`S09`, `S11`, and `T01`–`T09` (`28/36`); **M38B** resolves `N01`–`N08` (`8/36`).
@@ -44,7 +44,7 @@ Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (narrowphase, te
 | `T02` | P1 | `terra_core/sim.blood:956-964` | `state_hash()` omits physics `vel`, `ang_vel`, `walker_body` pose/vel, and `contact_count()` | Resolved (M38A) |
 | `T03` | P1 | `terra_bot_web/main.blood:241,250-254,324-348` | `unpack_state` never syncs `w.walker_body` to unpacked walker pose/velocity | Resolved (M38A) |
 | `T04` | P1 | `verify.mjs:263,285-298`; `terra_web_tests.blood:70-134` | Web assertions never verify `phys_*` movement, rotation, bounds, pause, reset, or NaN/zero-quat poisoning | Resolved (M38A) |
-| `T05` | P1 | `jonlib_tests.blood:5749-5861` | Missing OBB edge-edge, sphere-OBB interior, sloped terrain rotation, NaN/Inf, and full `rot/vel/ang` parity tests | Resolved (M38A) |
+| `T05` | P1 | `fletch_tests.blood:5749-5861` | Missing OBB edge-edge, sphere-OBB interior, sloped terrain rotation, NaN/Inf, and full `rot/vel/ang` parity tests | Resolved (M38A) |
 | `T06` | P2 | `README.md:60,62` | Still says `strict 29-kernel --prove` and shows 13 bench numbers from a different run than `BENCHMARKS.md` | Resolved (M38A) |
 | `T07` | P2 | `docs/BENCHMARKS.md:144-173` | Reproducible Commands omits the 3 new M37 `--prove` kernels | Resolved (M38A) |
 | `T08` | P2 | `terra_core/sim_tests.blood:3-16,44-59` | Zero-alloc burst wrapper stops at `1.3s < 1.5s` (never hits `beacon_pulse`) and lacks M37 physics assertions | Resolved (M38A) |
@@ -54,14 +54,14 @@ Four-axis read-only audit covering `pkg/jonlib/physics3d.blood` (narrowphase, te
 
 | ID | Sev | Location | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_linux.c:4300-4347`; `jonlib_android.c:4339-4386` | `clear_active` omits `if (win->vk_lost) return 0;` (fake `1` resets `frame_failed = false` in Offscreen) | Resolved (M38B) |
-| `N02` | P1 | `jonlib_mac/renderer.blood:311,842,865`; `window_ios.blood:310,861,884` | `rt_depth` diverges from native `ctx->rtDepth` on `rt_end` failure and unmatched `begin_texture_mode` | Resolved (M38B) |
+| `N01` | P1 | `fletch_linux.c:4300-4347`; `fletch_android.c:4339-4386` | `clear_active` omits `if (win->vk_lost) return 0;` (fake `1` resets `frame_failed = false` in Offscreen) | Resolved (M38B) |
+| `N02` | P1 | `fletch_mac/renderer.blood:311,842,865`; `window_ios.blood:310,861,884` | `rt_depth` diverges from native `ctx->rtDepth` on `rt_end` failure and unmatched `begin_texture_mode` | Resolved (M38B) |
 | `N03` | P1 | All 5 native `window_*/renderer.blood`; `terra_bot*/main.blood` | `end_frame()` / `submit_batch*` / `flush_2d` return values discarded; `last_frame_failed()` misses present/submit failures | Resolved (M38B) |
-| `N04` | P1 | `jonlib_win.c:2640-2659,2697-2703,2712` | Unsynchronized `a->audio_live` and live WASAPI COM calls outside `a->mu` (direct `WinSys` data race) | Resolved (M38B) |
-| `N05` | P2 | `jonlib_linux.c:5135-5173` | PulseAudio worker polls blocking `pa_simple_get_latency()` every 2 ms on empty ring and ignores `lat_err` | Resolved (M38B) |
-| `N06` | P2 | `jonlib_win.c:2626-2703`; `jonlib_linux.c:5348-5368` | Transient `GetBuffer` error kills WASAPI, `destroy` skips `Stop`, dead live streams spill into orphaned ring | Resolved (M38B) |
-| `N07` | P2 | `jonlib_linux.c:5208-5211` | ALSA worker treats `-EINTR` (and `0`) as fatal instead of retrying | Resolved (M38B) |
-| `N08` | P2 | `jonlib_linux.c:4431,4456,4721,5025+`; `jonlib_android.c:4470+` | Empty `submit_batch*` returns `1` before `vk_lost`; `end_frame` omits `VK_ERROR_DEVICE_LOST` -> `vk_lost = 1` | Resolved (M38B) |
+| `N04` | P1 | `fletch_win.c:2640-2659,2697-2703,2712` | Unsynchronized `a->audio_live` and live WASAPI COM calls outside `a->mu` (direct `WinSys` data race) | Resolved (M38B) |
+| `N05` | P2 | `fletch_linux.c:5135-5173` | PulseAudio worker polls blocking `pa_simple_get_latency()` every 2 ms on empty ring and ignores `lat_err` | Resolved (M38B) |
+| `N06` | P2 | `fletch_win.c:2626-2703`; `fletch_linux.c:5348-5368` | Transient `GetBuffer` error kills WASAPI, `destroy` skips `Stop`, dead live streams spill into orphaned ring | Resolved (M38B) |
+| `N07` | P2 | `fletch_linux.c:5208-5211` | ALSA worker treats `-EINTR` (and `0`) as fatal instead of retrying | Resolved (M38B) |
+| `N08` | P2 | `fletch_linux.c:4431,4456,4721,5025+`; `fletch_android.c:4470+` | Empty `submit_batch*` returns `1` before `vk_lost`; `end_frame` omits `VK_ERROR_DEVICE_LOST` -> `vk_lost = 1` | Resolved (M38B) |
 
 ---
 

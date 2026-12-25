@@ -1,6 +1,6 @@
-# Jonlib Architecture (Blood Reboot)
+# Fletch Architecture (Blood Reboot)
 
-Status: active — ground-up design for `jonlib` on **Blood `0.0.22`**.
+Status: active — ground-up design for `fletch` on **Blood `0.0.22`**.
 
 ## 1. Thesis: Raylib Ergonomics, Native to Blood
 
@@ -18,14 +18,14 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 - **`gpu`** (typestate `service Gpu`, linear handles, `Gpu.Sim` — no hardware driver yet).
 - **`objc` & `abi`** (`@derive(abi.C, abi.Metal, abi.Wgsl, abi.Hlsl)`, Darwin Obj-C ARC interop).
 
-`jonlib` fills the actual missing layer in Blood's ecosystem:
+`fletch` fills the actual missing layer in Blood's ecosystem:
 1. Immediate-mode 2D (+ focused 3D) drawing batcher & API.
 2. Pure-Blood **software rasterizer** for deterministic headless `blood test` + `image.diff` golden frames.
 3. Thin OS game-loop window, input (keyboard/mouse/gamepad), **Metal** (macOS first), and **CoreAudio** hardware bridges.
 
 ## 2. Blood Language Design Choices
 
-| Raylib C Concept | Jonlib (Blood `0.0.22`) Pattern | Why |
+| Raylib C Concept | Fletch (Blood `0.0.22`) Pattern | Why |
 |---|---|---|
 | Global `CORE`, `RLGL`, `AUDIO` singletons | `service` + `layer` + `provide` (plus explicit structs `Framebuffer`, `Batcher`, `Mixer` underneath) | Blood has no mutable globals; static `service` dispatch keeps Raylib call-style ergonomics, auto-tears down resources LIFO, and enables `Headless.Software` tests |
 | `Texture2D`, `Shader`, `Font`, `Sound` structs | `@derive(Copy)` generational IDs (`id: u32, gen: u32, width: u32, height: u32, ...`) backed by internal slotmap | Putting handles inside ordinary `Vec`, `Map`, and game state stays ergonomic (no forced `Vec.new_linear` everywhere); generation checks catch dangling reuse |
@@ -37,7 +37,7 @@ Blood `0.0.22` already ships production-quality pure-Blood building blocks:
 
 ```text
 pkg/
-  jonlib/          # pure Blood, caps: [], zero FFI
+  fletch/          # pure Blood, caps: [], zero FFI
     core.blood     # Rgba, Rect/RectF, Camera2D, TextureId/RenderTextureId/ShaderId, Blend/Filter/Wrap, Gamepad, Input/Time/Draw
     batch.blood    # zero-alloc @repr(C) 20-byte Vertex2D & index/DrawCmd batcher
     shapes.blood   # Raylib-feel 2D primitives, gradients, ellipses & collision helpers
@@ -62,7 +62,7 @@ pkg/
     frustum.blood    # ZO [0,1] Gribb-Hartmann Frustum3D, Plane3D, AABB/sphere culling, draw_model_culled helper
     bvh.blood        # flat iterative Bvh3D raycast acceleration, transformed raycasts, AABB queries (zero-alloc)
     particles.blood  # fixed-capacity swap-remove ParticleEmitter2D/3D with deterministic PRNG (zero-alloc)
-    replay.blood     # binary JRPL InputReplay, InputRecorder, and Headless.Replay deterministic layer
+    replay.blood     # binary FRPL InputReplay, InputRecorder, and Headless.Replay deterministic layer
     ui.blood         # zero-global immediate-mode UI (panel, button, checkbox, slider, stepper, textbox, scroll)
     tween.blood      # 27 easing curves, typed tweens, sub-stepped springs, Bezier & Catmull-Rom splines
     tilemap.blood    # camera-culled TileMap2D, swept move_and_slide, and zero-alloc generation-stamped GridAStar
@@ -70,44 +70,44 @@ pkg/
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader (PBR maps, morph targets, weights)
     anim.blood       # glTF 2.0 skeletal animation, TRS/weights sampling, zero-alloc skinning & morph blending
     software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software
-    jonlib_tests.blood
-  jonlib_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, shadows, IBL, instancing, MSAA, post-FX) + CoreAudio + GameController
-    mac/jonlib_mac.{h,m}
+    fletch_tests.blood
+  fletch_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, shadows, IBL, instancing, MSAA, post-FX) + CoreAudio + GameController
+    mac/fletch_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
     renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
     audio_mac.blood # CoreAudio layer + pkg/audio WAV bridge
-    jonlib_mac_tests.blood
-  jonlib_web/      # freestanding zero-import Wasm32 cdylib + GpuCanvas/GpuPassCanvas + lazy ShaderSlotMap + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
+    fletch_mac_tests.blood
+  fletch_web/      # freestanding zero-import Wasm32 cdylib + GpuCanvas/GpuPassCanvas + lazy ShaderSlotMap + WebGPU/WebGL2/Canvas2D + WebAudio (caps: [], abi.Wgsl)
     web_exports.blood
     runtime_web.blood
     web/{audio_worklet.js,bridge.mjs,index.html,verify.mjs,verify_browser.mjs}
-    jonlib_web_tests.blood
-  jonlib_linux/    # Wayland xdg-shell/X11 + live Vulkan 1.0/shaderc 2D/3D (persistent dynamic VB/IB/inst buffers + cached shaderc) + custom WGSL + shadows/IBL/MSAA + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
-    linux/{jonlib_linux.h,jonlib_xdg_shell.h,jonlib_linux.c}
+    fletch_web_tests.blood
+  fletch_linux/    # Wayland xdg-shell/X11 + live Vulkan 1.0/shaderc 2D/3D (persistent dynamic VB/IB/inst buffers + cached shaderc) + custom WGSL + shadows/IBL/MSAA + Pulse/ALSA + evdev (caps: [], abi.C/abi.Wgsl)
+    linux/{fletch_linux.h,fletch_xdg_shell.h,fletch_linux.c}
     linux_ffi.blood
     window_linux.blood
     audio_linux.blood
-    jonlib_linux_tests.blood
-  jonlib_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + custom WGSL + shadows/IBL/MSAA + WASAPI + XInput (caps: [], abi.C/abi.Hlsl)
-    win/jonlib_win.{h,c}
+    fletch_linux_tests.blood
+  fletch_win/      # Win32 + D3D11 (WARP fallback) HLSL 5.0 2D/3D + custom WGSL + shadows/IBL/MSAA + WASAPI + XInput (caps: [], abi.C/abi.Hlsl)
+    win/fletch_win.{h,c}
     win_ffi.blood
     window_win.blood
     audio_win.blood
-    jonlib_win_tests.blood
-  jonlib_ios/      # UIKit + CAMetalLayer + full Metal 2D/3D/PBR/shadows/IBL/MSAA/post-FX + GCController + AudioQueue
-    ios/jonlib_ios.{h,m}
+    fletch_win_tests.blood
+  fletch_ios/      # UIKit + CAMetalLayer + full Metal 2D/3D/PBR/shadows/IBL/MSAA/post-FX + GCController + AudioQueue
+    ios/fletch_ios.{h,m}
     ios_ffi.blood
     root.blood
     window_ios.blood
     audio_ios.blood
-    jonlib_ios_tests.blood
-  jonlib_android/  # ANativeWindow/AInputEvent/AAudio + full Vulkan 1.0/1.1 + shaderc 2D/3D/PBR/shadows/IBL/MSAA/post-FX
-    android/jonlib_android.{h,c}
+    fletch_ios_tests.blood
+  fletch_android/  # ANativeWindow/AInputEvent/AAudio + full Vulkan 1.0/1.1 + shaderc 2D/3D/PBR/shadows/IBL/MSAA/post-FX
+    android/fletch_android.{h,c}
     android_ffi.blood
     root.blood
     window_android.blood
     audio_android.blood
-    jonlib_android_tests.blood
+    fletch_android_tests.blood
 ci/
   lsan_lavapipe.supp # targeted Mesa Lavapipe init leak suppression for Linux --asan CI
 examples/
@@ -123,15 +123,15 @@ docs/
   ADVERSARIAL-REVIEW-M19.md # Review #3 (M17B–M19) findings and M20A/M20B remediation log
 ```
 
-**Rule:** `pkg/jonlib` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/jonlib_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
+**Rule:** `pkg/fletch` stays strictly `caps: []` with zero C/Obj-C FFI so unit tests, golden-frame tests, and Wasm32 software builds remain instant, deterministic, and portable. All OS/GPU/audio FFI lives in platform packages (`pkg/fletch_mac`, etc.) with minimal audited `ffi` blocks and `--asan` coverage.
 
 ## 4. Dual Rendering Architecture
 
 - **Headless Software (`Headless.Software`):** Pure-Blood RGBA8 `Framebuffer` (compatible with `pkg/image` `png_encode` and SIMD `image.diff`). Runs everywhere in `blood test` without a window or GPU driver.
-- **Native Hardware (`jonlib_mac` / `jonlib_linux` / `jonlib_win` / `jonlib_web` / `jonlib_ios` / `jonlib_android`):** All hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos` with `w = pbr_flags`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive` with `w = normal_scale`, 4× `Light3D` structs with `l3_cone[2] = occlusion_strength`), 20-byte `Vertex2D`, 36-byte `Vertex3D`, 16-byte `DrawCmd`, 144-byte `EnvShadowUniforms`, 80-byte `SkyboxUniforms`, and 80-byte `Instance3D`. All 7 backends implement identical `PbrMaterialMaps` shading (cotangent TBN + glTF MR/AO + emissive map) with **dedicated per-map samplers (`G27`, M20B)** when `pbr_flags != 0` while preserving the untextured vertex-lit fast path when `pbr_flags == 0`: Metal/iOS (`texture(2..4)` + `sampler(1..3)`), Vulkan (`set=1 binding=4..6` with dirty-tracked `bound_pbr_*_samp`), D3D11 (PS `t3..t5` + `s2..s4`, keeping VS `t2` for `g_insts`), WebGPU (`bglTex3` bindings `0..7` with string cache key), and WebGL2 (`TEXTURE2..4` + `glSamplers[0..3]`). `jonlib_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `jonlib_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI) with persistent staging/dynamic buffers, reusable `vk_once_cb` + `VkFence`, and Wayland/X11 `VkSurfaceKHR`/`VkSwapchainKHR` blit presentation, `jonlib_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `jonlib_web` emits zero-import Wasm32 command streams (including M15 opt-in `export_m15_ext` with shadow passes, skybox/IBL, instancing, GPU offscreen RTs, blend/scissor, and 7 `PostFxKind` presets) rendered by WebGPU, WebGL2, or Canvas2D in the browser (verified in live Chrome 159 via `verify_browser.mjs`). Custom `pkg/shader` WGSL fragment shaders run across CPU (`Headless.Software`), Metal (MSL 3.x), Vulkan (`shader_transpile.blood` -> GLSL 450 + `shaderc`), and D3D11 (`shader_transpile.blood` -> HLSL 5.0 + `D3DCompile`).
+- **Native Hardware (`fletch_mac` / `fletch_linux` / `fletch_win` / `fletch_web` / `fletch_ios` / `fletch_android`):** All hardware GPU backends consume a universal **400-byte `Uniforms3D` PBR block** (`mvp_{x,y,z,w}`, `camera_pos` with `w = pbr_flags`, `ambient`, `mat_albedo`, `mat_pbr`, `mat_emissive` with `w = normal_scale`, 4× `Light3D` structs with `l3_cone[2] = occlusion_strength`), 20-byte `Vertex2D`, 36-byte `Vertex3D`, 16-byte `DrawCmd`, 144-byte `EnvShadowUniforms`, 80-byte `SkyboxUniforms`, and 80-byte `Instance3D`. All 7 backends implement identical `PbrMaterialMaps` shading (cotangent TBN + glTF MR/AO + emissive map) with **dedicated per-map samplers (`G27`, M20B)** when `pbr_flags != 0` while preserving the untextured vertex-lit fast path when `pbr_flags == 0`: Metal/iOS (`texture(2..4)` + `sampler(1..3)`), Vulkan (`set=1 binding=4..6` with dirty-tracked `bound_pbr_*_samp`), D3D11 (PS `t3..t5` + `s2..s4`, keeping VS `t2` for `g_insts`), WebGPU (`bglTex3` bindings `0..7` with string cache key), and WebGL2 (`TEXTURE2..4` + `glSamplers[0..3]`). `fletch_mac` compiles Obj-C ARC + Metal (`@derive(abi.Metal)`), `fletch_linux` runs Vulkan 1.0 + `shaderc` GLSL 450 (Lavapipe fallback in headless CI) with persistent staging/dynamic buffers, reusable `vk_once_cb` + `VkFence`, and Wayland/X11 `VkSurfaceKHR`/`VkSwapchainKHR` blit presentation, `fletch_win` runs D3D11 + HLSL 5.0 (WARP fallback in headless CI) + WASAPI + XInput, and `fletch_web` emits zero-import Wasm32 command streams (including M15 opt-in `export_m15_ext` with shadow passes, skybox/IBL, instancing, GPU offscreen RTs, blend/scissor, and 7 `PostFxKind` presets) rendered by WebGPU, WebGL2, or Canvas2D in the browser (verified in live Chrome 159 via `verify_browser.mjs`). Custom `pkg/shader` WGSL fragment shaders run across CPU (`Headless.Software`), Metal (MSL 3.x), Vulkan (`shader_transpile.blood` -> GLSL 450 + `shaderc`), and D3D11 (`shader_transpile.blood` -> HLSL 5.0 + `D3DCompile`).
 
 ## 5. Toolchain & Pre-Alpha Risk Policy
 
 - `workspace.blood` pins `toolchain: "0.0.22"` — upgrade only intentionally at milestone boundaries via `blood toolchain use` + `blood pkg update`.
-- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `184,253` B raw for `jonlib_web` and `166,504` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
+- Wasm32 release builds (`--opt 3`/`--opt z`) use ThinLTO with matching LLVM/LLD major versions (`clang 23` + `lld 23`, producing `184,253` B raw for `fletch_web` and `166,504` B raw for playable `nebula_drift_web` at `--opt z` with zero imports; see [BENCHMARKS.md](BENCHMARKS.md)).
 - Documented ownership checker gaps remain in `0.x`: keep FFI wrappers thin and run `--asan` on native shims (`macos-15` runs ASan for macOS/iOS/showcase/nebula_drift; `ubuntu-24.04` runs ASan for Linux/Android/nebula_drift under Lavapipe; `windows-2022` runs D3D11 WARP/WASAPI/XInput tests without ASan in `.github/workflows/ci.yml`).

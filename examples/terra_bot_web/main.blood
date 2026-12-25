@@ -183,7 +183,7 @@ priv fn rebuild_trails(mut w: terra_core.TerraWorld) {
         let bz = std.f32.clamp(w.walker_pos.y + std.f32.sin(ang) * 2.15f32, -10.5f32, 10.5f32)
         let ty = w.terrain.sample_height_clamped(bx, bz)
         let p = math.Vec3.new(bx, ty + 1.85f32 + std.f32.sin(ang * 2.1f32) * 0.35f32, bz)
-        let _ = w.beacon_trail.push(p, 0.22f32, jonlib.GOLD)
+        let _ = w.beacon_trail.push(p, 0.22f32, fletch.GOLD)
         w.beacon_trail.update(0.03f32)
     }
     w.arm_trail.clear()
@@ -194,7 +194,7 @@ priv fn rebuild_trails(mut w: terra_core.TerraWorld) {
         let az = std.f32.clamp(w.walker_pos.y + std.f32.sin(ang) * 1.98f32, -10.5f32, 10.5f32)
         let ty = w.terrain.sample_height_clamped(ax, az)
         let p = math.Vec3.new(ax, ty + 1.72f32 + std.f32.sin(ang * 2.1f32) * 0.30f32, az)
-        let _ = w.arm_trail.push(p, 0.14f32, jonlib.ORANGE)
+        let _ = w.arm_trail.push(p, 0.14f32, fletch.ORANGE)
         w.arm_trail.update(0.03f32)
     }
     w.decals.clear()
@@ -207,7 +207,7 @@ priv fn rebuild_trails(mut w: terra_core.TerraWorld) {
                 0.58f32,
                 w.walker_yaw,
                 4.5f32,
-                jonlib.Rgba.new(34u8, 44u8, 32u8, 175u8),
+                fletch.Rgba.new(34u8, 44u8, 32u8, 175u8),
             )
         }
     }
@@ -225,8 +225,8 @@ priv fn push_web_hud_trail(mut w: terra_core.TerraWorld, screen_w: u32, screen_h
             let prev_x = std.f32.clamp(sx - 12.0f32, 8.0f32, fw - 8.0f32)
             let prev_y = std.f32.clamp(sy + 4.0f32, 8.0f32, fh - 8.0f32)
             w.hud_trail.clear()
-            let _ = w.hud_trail.push(math.Vec2.new(prev_x, prev_y), 4.0f32, jonlib.Rgba.new(255u8, 203u8, 0u8, 120u8))
-            let _ = w.hud_trail.push(math.Vec2.new(sx, sy), 6.0f32, jonlib.Rgba.new(255u8, 214u8, 70u8, 200u8))
+            let _ = w.hud_trail.push(math.Vec2.new(prev_x, prev_y), 4.0f32, fletch.Rgba.new(255u8, 203u8, 0u8, 120u8))
+            let _ = w.hud_trail.push(math.Vec2.new(sx, sy), 6.0f32, fletch.Rgba.new(255u8, 214u8, 70u8, 200u8))
         }
     }
 }
@@ -380,29 +380,29 @@ pub fn terra_web_init(seed: u32, mut out_state: WebTerraState) {
 @export("terra_web_frame")
 pub fn terra_web_frame(
     mut state: WebTerraState,
-    input: jonlib_web.WebInputPacket,
+    input: fletch_web.WebInputPacket,
     dt: f32,
     w: u32,
     h: u32,
-    mut out_v3: [jonlib_web.WebVertex3D],
+    mut out_v3: [fletch_web.WebVertex3D],
     mut out_i3: [u32],
-    mut out_d3: [jonlib_web.WebDraw3DItem],
-    mut out_u3: [jonlib_web.WebUniforms3D],
-    mut out_v2: [jonlib_web.WebVertex2D],
+    mut out_d3: [fletch_web.WebDraw3DItem],
+    mut out_u3: [fletch_web.WebUniforms3D],
+    mut out_v2: [fletch_web.WebVertex2D],
     mut out_i2: [u32],
-    mut out_d2: [jonlib_web.WebDraw2DItem],
-    mut out_tex_desc: [jonlib_web.WebTexUpload],
+    mut out_d2: [fletch_web.WebDraw2DItem],
+    mut out_tex_desc: [fletch_web.WebTexUpload],
     mut out_tex_px: [u8],
-    mut out_hdr: jonlib_web.WebSceneHeader,
-    mut out_shadow_d3: [jonlib_web.WebDraw3DExItem],
-    mut out_d3_ex: [jonlib_web.WebDraw3DExItem],
-    mut out_inst: [jonlib_web.WebInstance3D],
-    mut out_d2_ex: [jonlib_web.WebDraw2DExItem],
-    mut out_rt_desc: [jonlib_web.WebRtDesc],
-    mut out_postfx: [jonlib_web.WebPostFxCmd],
-    mut out_env: jonlib_web.WebEnvShadowUniforms,
-    mut out_sky: jonlib_web.WebSkyboxUniforms,
-    mut out_ext_hdr: jonlib_web.WebM15ExtHeader,
+    mut out_hdr: fletch_web.WebSceneHeader,
+    mut out_shadow_d3: [fletch_web.WebDraw3DExItem],
+    mut out_d3_ex: [fletch_web.WebDraw3DExItem],
+    mut out_inst: [fletch_web.WebInstance3D],
+    mut out_d2_ex: [fletch_web.WebDraw2DExItem],
+    mut out_rt_desc: [fletch_web.WebRtDesc],
+    mut out_postfx: [fletch_web.WebPostFxCmd],
+    mut out_env: fletch_web.WebEnvShadowUniforms,
+    mut out_sky: fletch_web.WebSkyboxUniforms,
+    mut out_ext_hdr: fletch_web.WebM15ExtHeader,
 ) -> u32 {
     if w == 0u32 || h == 0u32 { return 0u32 }
     let norm_seed = if state.seed == 0u32 { 42u32 } else { state.seed }
@@ -430,15 +430,15 @@ pub fn terra_web_frame(
     }
     push_web_hud_trail(mut world, w, h)
 
-    let (ok, vis_chunks) = provide { jonlib_web.GpuPassCanvas(w, h) } {
+    let (ok, vis_chunks) = provide { fletch_web.GpuPassCanvas(w, h) } {
         let assets = terra_core.TerraAssets.create(world)
         let vc = terra_core.render_terra_frame(world, mut assets, w, h)
-        let ok_base = jonlib_web.FrameControl.export_frame(
+        let ok_base = fletch_web.FrameControl.export_frame(
             mut out_v3, mut out_i3, mut out_d3, mut out_u3,
             mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
         )
         let ok_ext = if ok_base != 0u32 {
-            jonlib_web.FrameControl.export_m15_ext(
+            fletch_web.FrameControl.export_m15_ext(
                 mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
                 mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
             )

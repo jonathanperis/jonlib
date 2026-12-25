@@ -1,0 +1,356 @@
+namespace fletch_mac
+
+/// Metal/C ABI-verified 20-byte vertex matching `fletch.Vertex2D` byte-for-byte.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalVertex2D {
+    pub px: f32
+    pub py: f32
+    pub u: f32
+    pub v: f32
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// Draw command span passed straight to `fletch_mac_submit_batch`.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalDrawCmd {
+    pub first_index: u32
+    pub index_count: u32
+    pub tex_slot: u32
+    pub tex_gen: u32
+}
+
+/// Orthographic viewport uniforms uploaded to Metal vertex buffer index 1.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalUniforms {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub pad0: f32
+    pub pad1: f32
+}
+
+/// Metal/C ABI-verified 36-byte 3D vertex matching `fletch.Vertex3D` byte-for-byte.
+@repr(C)
+@derive(abi.C, abi.Metal, Copy, Eq)
+pub struct MetalVertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// 400-byte 3D MVP + multi-light PBR uniform block uploaded to Metal vertex buffer index 1.
+@repr(C)
+@derive(abi.C, abi.Metal, Eq)
+pub struct MetalUniforms3D {
+    pub mvp_x: [f32; 4]
+    pub mvp_y: [f32; 4]
+    pub mvp_z: [f32; 4]
+    pub mvp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub ambient: [f32; 4]
+    pub mat_albedo: [f32; 4]
+    pub mat_pbr: [f32; 4]
+    pub mat_emissive: [f32; 4]
+    pub l0_pos_kind: [f32; 4]
+    pub l0_dir_range: [f32; 4]
+    pub l0_color_int: [f32; 4]
+    pub l0_cone: [f32; 4]
+    pub l1_pos_kind: [f32; 4]
+    pub l1_dir_range: [f32; 4]
+    pub l1_color_int: [f32; 4]
+    pub l1_cone: [f32; 4]
+    pub l2_pos_kind: [f32; 4]
+    pub l2_dir_range: [f32; 4]
+    pub l2_color_int: [f32; 4]
+    pub l2_cone: [f32; 4]
+    pub l3_pos_kind: [f32; 4]
+    pub l3_dir_range: [f32; 4]
+    pub l3_color_int: [f32; 4]
+    pub l3_cone: [f32; 4]
+}
+
+/// 144-byte shadow/IBL/skybox uniform block matching `FletchEnvShadowUniforms`.
+@repr(C)
+@derive(abi.C, abi.Metal)
+pub struct MetalEnvShadowUniforms {
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub shadow_params: [f32; 4]
+    pub sky_zenith: [f32; 4]
+    pub sky_horizon: [f32; 4]
+    pub sky_ground: [f32; 4]
+    pub sun_dir_ibl: [f32; 4]
+}
+
+/// 80-byte skybox unprojection uniforms matching `FletchSkyboxUniforms`.
+@repr(C)
+@derive(abi.C, abi.Metal)
+pub struct MetalSkyboxUniforms {
+    pub inv_vp_x: [f32; 4]
+    pub inv_vp_y: [f32; 4]
+    pub inv_vp_z: [f32; 4]
+    pub inv_vp_w: [f32; 4]
+    pub cam_pos: [f32; 4]
+}
+
+/// 80-byte per-instance transform + RGBA tint matching `FletchInstance3D`.
+@repr(C)
+@derive(abi.C, abi.Metal)
+pub struct MetalInstance3D {
+    pub model_x: [f32; 4]
+    pub model_y: [f32; 4]
+    pub model_z: [f32; 4]
+    pub model_w: [f32; 4]
+    pub tint: [f32; 4]
+}
+
+/// Input/window event drained from AppKit into `fletch.InputState`.
+@repr(C)
+@derive(abi.C, Copy, Eq)
+pub struct MacEvent {
+    pub kind: u32
+    pub code: u32
+    pub a: f32
+    pub b: f32
+}
+
+/// 108-byte GameController snapshot matching `FletchMacGamepad` byte-for-byte.
+@repr(C)
+@derive(abi.C, Eq)
+pub struct MacGamepad {
+    pub connected: u32
+    pub buttons: [u8; 16]
+    pub axes: [f32; 6]
+    pub name: [u8; 64]
+}
+
+pub const EV_KEY_DOWN: u32 = 1u32
+pub const EV_KEY_UP: u32 = 2u32
+pub const EV_MOUSE_DOWN: u32 = 3u32
+pub const EV_MOUSE_UP: u32 = 4u32
+pub const EV_MOUSE_MOVE: u32 = 5u32
+pub const EV_MOUSE_WHEEL: u32 = 6u32
+pub const EV_RESIZE: u32 = 7u32
+pub const EV_CLOSE: u32 = 8u32
+pub const EV_KEY_REPEAT: u32 = 9u32
+pub const EV_CHAR: u32 = 10u32
+
+extern service MacSys {
+    fn offscreen_create(w: u32, h: u32) -> u64 = "fletch_mac_offscreen_create"
+    fn window_create(title: std.ffi.CStr, w: u32, h: u32) -> u64 = "fletch_mac_window_create"
+    fn destroy(handle: u64) = "fletch_mac_destroy"
+    fn width(handle: u64) -> u32 = "fletch_mac_width"
+    fn height(handle: u64) -> u32 = "fletch_mac_height"
+    fn scale(handle: u64) -> f32 = "fletch_mac_scale"
+    fn now_ns() -> u64 = "fletch_mac_now_ns"
+    fn set_cursor_hidden(handle: u64, hidden: i32) = "fletch_mac_set_cursor_hidden"
+    fn set_cursor_locked(handle: u64, locked: i32) = "fletch_mac_set_cursor_locked"
+    fn toggle_fullscreen(handle: u64) = "fletch_mac_toggle_fullscreen"
+    fn set_title(handle: u64, title: std.ffi.CStr) = "fletch_mac_set_title"
+    fn set_size(handle: u64, w: u32, h: u32) = "fletch_mac_set_size"
+    fn poll_events(handle: u64, mut out_events: [MacEvent]) -> u32 = "fletch_mac_poll_events"
+    fn poll_gamepads(mut out_pads: [MacGamepad]) -> u32 = "fletch_mac_poll_gamepads"
+    fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_mac_tex_create"
+    fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "fletch_mac_tex_update"
+    fn tex_update_rec(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: [u8],
+    ) -> i32 = "fletch_mac_tex_update_rec"
+    fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "fletch_mac_tex_set_filter"
+    fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "fletch_mac_tex_set_wrap"
+    fn tex_gen_mipmaps(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_tex_gen_mipmaps"
+    fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_tex_destroy"
+    fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_tex_valid"
+    fn rt_create(handle: u64, w: u32, h: u32) -> u64 = "fletch_mac_rt_create"
+    fn rt_create_msaa(handle: u64, w: u32, h: u32, samples: u32) -> u64 = "fletch_mac_rt_create_msaa"
+    fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "fletch_mac_rt_tex_packed"
+    fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_mac_rt_destroy"
+    fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_mac_rt_valid"
+    fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_mac_rt_begin"
+    fn rt_end(handle: u64) -> i32 = "fletch_mac_rt_end"
+    fn rt_pop_discard(handle: u64) = "fletch_mac_rt_pop_discard"
+    fn abort_frame(handle: u64) = "fletch_mac_abort_frame"
+    fn shader_create(handle: u64, msl_src: [u8]) -> u64 = "fletch_mac_shader_create"
+    fn shader_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_shader_destroy"
+    fn shader_draw(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+        time_sec: f32,
+        seed: f32,
+    ) -> i32 = "fletch_mac_shader_draw"
+    fn shader_draw_tex(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        tex_slot: u32,
+        tex_gen: u32,
+        frame_bytes: [u8],
+        params_bytes: [u8],
+        has_dst: i32,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+        time_sec: f32,
+        seed: f32,
+    ) -> i32 = "fletch_mac_shader_draw_tex"
+    fn set_blend_mode(handle: u64, mode: u32) = "fletch_mac_set_blend_mode"
+    fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "fletch_mac_set_scissor"
+    fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "fletch_mac_clear_active"
+    fn begin_frame(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "fletch_mac_begin_frame"
+    fn set_camera_2d(
+        handle: u64,
+        target_x: f32,
+        target_y: f32,
+        offset_x: f32,
+        offset_y: f32,
+        zoom: f32,
+        rot_sin: f32,
+        rot_cos: f32,
+    ) = "fletch_mac_set_camera_2d"
+    fn clear_camera_2d(handle: u64) = "fletch_mac_clear_camera_2d"
+    fn clear_2d(handle: u64) = "fletch_mac_clear_2d"
+    fn push_triangle_2d(
+        handle: u64,
+        v0: fletch.Vertex2D,
+        v1: fletch.Vertex2D,
+        v2: fletch.Vertex2D,
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "fletch_mac_push_triangle_2d"
+    fn push_quad_2d(
+        handle: u64,
+        v0: fletch.Vertex2D,
+        v1: fletch.Vertex2D,
+        v2: fletch.Vertex2D,
+        v3: fletch.Vertex2D,
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "fletch_mac_push_quad_2d"
+    fn push_mesh_2d(
+        handle: u64,
+        verts: [fletch.Vertex2D],
+        indices: [u32],
+        tex_slot: u32,
+        tex_gen: u32,
+    ) -> i32 = "fletch_mac_push_mesh_2d"
+    fn flush_2d(handle: u64) -> i32 = "fletch_mac_flush_2d"
+    fn submit_batch(
+        handle: u64,
+        verts: [fletch.Vertex2D],
+        indices: [u32],
+        cmds: [MetalDrawCmd],
+    ) -> i32 = "fletch_mac_submit_batch"
+    fn submit_batch_3d(
+        handle: u64,
+        verts: [fletch.Vertex3D],
+        indices: [u32],
+        cmds: [MetalDrawCmd],
+        uniforms: MetalUniforms3D,
+    ) -> i32 = "fletch_mac_submit_batch_3d"
+    fn shadow_begin(
+        handle: u64,
+        map_size: u32,
+        env: MetalEnvShadowUniforms,
+    ) -> i32 = "fletch_mac_shadow_begin"
+    fn shadow_end(handle: u64) -> i32 = "fletch_mac_shadow_end"
+    fn shadow_clear(handle: u64) = "fletch_mac_shadow_clear"
+    fn set_env_3d(handle: u64, env: MetalEnvShadowUniforms) = "fletch_mac_set_env_3d"
+    fn tex_is_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_tex_is_valid"
+    fn set_material_maps(
+        handle: u64,
+        normal_slot: u32,
+        normal_gen: u32,
+        mr_slot: u32,
+        mr_gen: u32,
+        em_slot: u32,
+        em_gen: u32,
+    ) = "fletch_mac_set_material_maps"
+    fn draw_skybox_3d(
+        handle: u64,
+        sky_u: MetalSkyboxUniforms,
+        env: MetalEnvShadowUniforms,
+    ) -> i32 = "fletch_mac_draw_skybox_3d"
+    fn submit_batch_3d_inst(
+        handle: u64,
+        verts: [fletch.Vertex3D],
+        indices: [u32],
+        cmds: [MetalDrawCmd],
+        instances: [fletch.Instance3D],
+        uniforms: MetalUniforms3D,
+    ) -> i32 = "fletch_mac_submit_batch_3d_inst"
+    fn end_frame(handle: u64) -> i32 = "fletch_mac_end_frame"
+    fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_mac_offscreen_readback"
+    fn window_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_mac_window_readback"
+    fn audio_create(sample_rate: u32, headless_null: i32) -> u64 = "fletch_mac_audio_create"
+    fn audio_destroy(handle: u64) = "fletch_mac_audio_destroy"
+    fn audio_is_live(handle: u64) -> i32 = "fletch_mac_audio_is_live"
+    fn audio_push(handle: u64, pcm: [f32]) -> u32 = "fletch_mac_audio_push"
+    fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "fletch_mac_audio_pull_test"
+    fn audio_queued_frames(handle: u64) -> u32 = "fletch_mac_audio_queued_frames"
+}
+
+pub fn mac_key_from_index(idx: u32) -> Option<fletch.Key> {
+    match idx {
+        0u32 => .Some(.A), 1u32 => .Some(.B), 2u32 => .Some(.C), 3u32 => .Some(.D),
+        4u32 => .Some(.E), 5u32 => .Some(.F), 6u32 => .Some(.G), 7u32 => .Some(.H),
+        8u32 => .Some(.I), 9u32 => .Some(.J), 10u32 => .Some(.K), 11u32 => .Some(.L),
+        12u32 => .Some(.M), 13u32 => .Some(.N), 14u32 => .Some(.O), 15u32 => .Some(.P),
+        16u32 => .Some(.Q), 17u32 => .Some(.R), 18u32 => .Some(.S), 19u32 => .Some(.T),
+        20u32 => .Some(.U), 21u32 => .Some(.V), 22u32 => .Some(.W), 23u32 => .Some(.X),
+        24u32 => .Some(.Y), 25u32 => .Some(.Z),
+        26u32 => .Some(.Key0), 27u32 => .Some(.Key1), 28u32 => .Some(.Key2), 29u32 => .Some(.Key3),
+        30u32 => .Some(.Key4), 31u32 => .Some(.Key5), 32u32 => .Some(.Key6), 33u32 => .Some(.Key7),
+        34u32 => .Some(.Key8), 35u32 => .Some(.Key9),
+        36u32 => .Some(.Up), 37u32 => .Some(.Down), 38u32 => .Some(.Left), 39u32 => .Some(.Right),
+        40u32 => .Some(.Space), 41u32 => .Some(.Enter), 42u32 => .Some(.Escape), 43u32 => .Some(.Tab),
+        44u32 => .Some(.Backspace), 45u32 => .Some(.Delete),
+        46u32 => .Some(.LeftShift), 47u32 => .Some(.RightShift), 48u32 => .Some(.LeftControl),
+        49u32 => .Some(.RightControl), 50u32 => .Some(.LeftAlt), 51u32 => .Some(.RightAlt),
+        52u32 => .Some(.LeftSuper), 53u32 => .Some(.RightSuper),
+        54u32 => .Some(.F1), 55u32 => .Some(.F2), 56u32 => .Some(.F3), 57u32 => .Some(.F4),
+        58u32 => .Some(.F5), 59u32 => .Some(.F6), 60u32 => .Some(.F7), 61u32 => .Some(.F8),
+        62u32 => .Some(.F9), 63u32 => .Some(.F10), 64u32 => .Some(.F11), 65u32 => .Some(.F12),
+        _ => .None,
+    }
+}
+
+pub fn mac_mouse_button_from_code(code: u32) -> fletch.MouseButton {
+    match code {
+        0u32 => .Left,
+        1u32 => .Right,
+        2u32 => .Middle,
+        3u32 => .Side,
+        _ => .Extra,
+    }
+}

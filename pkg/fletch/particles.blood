@@ -1,0 +1,451 @@
+namespace fletch
+
+priv fn particle_next_u64(mut state: u64) -> u64 {
+    let x = if state == 0u64 { 0x9E3779B97F4A7C15u64 } else { state }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    state = x
+    x.wrapping_mul(0x2545F4914F6CDD1Du64)
+}
+
+priv fn particle_rand_01(mut state: u64) -> f32 {
+    let v = (particle_next_u64(mut state) >> 40u64).to_u32()
+    v.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+priv fn particle_lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0f32 - t) + b * t
+}
+
+priv fn particle_lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    std.f32.clamp(particle_lerp_f32(a.to_f32(), b.to_f32(), t) + 0.5f32, 0.0f32, 255.0f32).to_u8()
+}
+
+priv fn particle_lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba {
+        r: particle_lerp_u8(a.r, b.r, t),
+        g: particle_lerp_u8(a.g, b.g, t),
+        b: particle_lerp_u8(a.b, b.b, t),
+        a: particle_lerp_u8(a.a, b.a, t),
+    }
+}
+
+/// Active 2D particle record (`48` bytes, `Copy`).
+@derive(Copy)
+pub struct Particle2D {
+    pub pos: math.Vec2
+    pub vel: math.Vec2
+    pub age: f32
+    pub life: f32
+    pub size_start: f32
+    pub size_end: f32
+    pub color_start: Rgba
+    pub color_end: Rgba
+    pub rot: f32
+    pub rot_vel: f32
+}
+
+priv fn zero_particle_2d() -> Particle2D {
+    Particle2D {
+        pos: math.Vec2.ZERO,
+        vel: math.Vec2.ZERO,
+        age: 0.0f32,
+        life: 1.0f32,
+        size_start: 1.0f32,
+        size_end: 0.0f32,
+        color_start: WHITE,
+        color_end: BLANK,
+        rot: 0.0f32,
+        rot_vel: 0.0f32,
+    }
+}
+
+/// Configuration for `ParticleEmitter2D` (`60` bytes, `Copy`).
+@derive(Copy)
+pub struct Emitter2DConfig {
+    pub origin: math.Vec2 = math.Vec2.ZERO
+    pub gravity: math.Vec2 = math.Vec2.ZERO
+    pub speed_min: f32 = 20.0f32
+    pub speed_max: f32 = 80.0f32
+    pub angle_min: f32 = 0.0f32
+    pub angle_max: f32 = 6.2831853f32
+    pub life_min: f32 = 0.35f32
+    pub life_max: f32 = 1.0f32
+    pub size_start: f32 = 8.0f32
+    pub size_end: f32 = 1.0f32
+    pub color_start: Rgba = GOLD
+    pub color_end: Rgba = Rgba { r: 255u8, g: 80u8, b: 0u8, a: 0u8 }
+    pub drag: f32 = 0.0f32
+}
+
+pub fn Emitter2DConfig.default() -> Emitter2DConfig {
+    Emitter2DConfig {}
+}
+
+/// Fixed-capacity, swap-remove, zero-alloc-per-frame 2D particle emitter (`caps: []`).
+pub struct ParticleEmitter2D {
+    pub particles: Vec<Particle2D>
+    pub active_count: u64
+    pub capacity: u64
+    pub rng_state: u64
+    pub config: Emitter2DConfig
+}
+
+pub fn ParticleEmitter2D.with_capacity(capacity: u64, seed: u64, config: Emitter2DConfig) -> ParticleEmitter2D {
+    let particles: Vec<Particle2D> = Vec.filled(capacity, zero_particle_2d())
+    let safe_seed = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    ParticleEmitter2D { particles, active_count: 0u64, capacity, rng_state: safe_seed, config }
+}
+
+pub fn ParticleEmitter2D.active_count(e: view ParticleEmitter2D) -> u64 { e.active_count }
+
+pub fn ParticleEmitter2D.clear(mut e: ParticleEmitter2D) {
+    e.active_count = 0u64
+}
+
+pub fn ParticleEmitter2D.emit_burst(mut e: ParticleEmitter2D, count: u32) -> u32 {
+    let spawned: u32 = 0u32
+    let p_len = e.particles.len()
+    let cap = std.num.min(e.capacity, p_len)
+    let cfg = e.config
+    let s_min = if std.f32.is_finite(cfg.speed_min) { cfg.speed_min } else { 0.0f32 }
+    let s_max = if std.f32.is_finite(cfg.speed_max) { std.f32.max(cfg.speed_max, s_min) } else { s_min }
+    let a_min = if std.f32.is_finite(cfg.angle_min) { cfg.angle_min } else { 0.0f32 }
+    let a_max = if std.f32.is_finite(cfg.angle_max) { std.f32.max(cfg.angle_max, a_min) } else { a_min }
+    let l_min = if std.f32.is_finite(cfg.life_min) { std.f32.max(cfg.life_min, 0.01f32) } else { 0.5f32 }
+    let l_max = if std.f32.is_finite(cfg.life_max) { std.f32.max(cfg.life_max, l_min) } else { l_min }
+    let origin = if cfg.origin.is_finite() { cfg.origin } else { math.Vec2.ZERO }
+    for _i in 0..count {
+        if e.active_count >= cap { break }
+        let spd = particle_lerp_f32(s_min, s_max, particle_rand_01(mut e.rng_state))
+        let ang = particle_lerp_f32(a_min, a_max, particle_rand_01(mut e.rng_state))
+        let life = particle_lerp_f32(l_min, l_max, particle_rand_01(mut e.rng_state))
+        let rot = particle_rand_01(mut e.rng_state) * 6.2831853f32
+        let rot_vel = (particle_rand_01(mut e.rng_state) - 0.5f32) * 4.0f32
+        let sc = std.f32.sin_cos(ang)
+        e.particles[e.active_count] = Particle2D {
+            pos: origin,
+            vel: math.Vec2.new(sc.1 * spd, sc.0 * spd),
+            age: 0.0f32,
+            life,
+            size_start: if std.f32.is_finite(cfg.size_start) { std.f32.max(cfg.size_start, 0.0f32) } else { 0.0f32 },
+            size_end: if std.f32.is_finite(cfg.size_end) { std.f32.max(cfg.size_end, 0.0f32) } else { 0.0f32 },
+            color_start: cfg.color_start,
+            color_end: cfg.color_end,
+            rot,
+            rot_vel,
+        }
+        e.active_count += 1u64
+        spawned += 1u32
+    }
+    spawned
+}
+
+pub fn ParticleEmitter2D.update(mut e: ParticleEmitter2D, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 { return }
+    let step = std.f32.min(dt, 0.25f32)
+    let grav = if e.config.gravity.is_finite() { e.config.gravity } else { math.Vec2.ZERO }
+    let drag_f = if std.f32.is_finite(e.config.drag) {
+        std.f32.clamp(1.0f32 - std.f32.max(e.config.drag, 0.0f32) * step, 0.0f32, 1.0f32)
+    } else {
+        1.0f32
+    }
+    let p_len = e.particles.len()
+    let active = std.num.min(e.active_count, p_len)
+    let i: u64 = 0u64
+    while i < active && i < p_len {
+        let p = e.particles[i]
+        let new_age = p.age + step
+        if !(new_age < p.life) || !std.f32.is_finite(new_age) {
+            active -= 1u64
+            if i < active && active < p_len {
+                e.particles[i] = e.particles[active]
+            }
+        } else {
+            let vx = (p.vel.x + grav.x * step) * drag_f
+            let vy = (p.vel.y + grav.y * step) * drag_f
+            let next_pos = math.Vec2.new(p.pos.x + vx * step, p.pos.y + vy * step)
+            let next_vel = math.Vec2.new(vx, vy)
+            if !next_pos.is_finite() || !next_vel.is_finite() {
+                active -= 1u64
+                if i < active && active < p_len {
+                    e.particles[i] = e.particles[active]
+                }
+            } else {
+                e.particles[i] = Particle2D {
+                    pos: next_pos,
+                    vel: next_vel,
+                    age: new_age,
+                    life: p.life,
+                    size_start: p.size_start,
+                    size_end: p.size_end,
+                    color_start: p.color_start,
+                    color_end: p.color_end,
+                    rot: p.rot + p.rot_vel * step,
+                    rot_vel: p.rot_vel,
+                }
+                i += 1u64
+            }
+        }
+    }
+    e.active_count = active
+}
+
+pub fn ParticleEmitter2D.draw(e: view ParticleEmitter2D, texture: TextureId) needs { Draw } {
+    let n = std.num.min(e.active_count, e.particles.len())
+    for i in 0..n {
+        let p = e.particles[i]
+        let t = std.f32.clamp(p.age / std.f32.max(p.life, 0.0001f32), 0.0f32, 1.0f32)
+        let half = particle_lerp_f32(p.size_start, p.size_end, t) * 0.5f32
+        if !std.f32.is_finite(half) || !(half > 0.01f32) || !p.pos.is_finite() || !std.f32.is_finite(p.rot) { continue }
+        let col = particle_lerp_rgba(p.color_start, p.color_end, t)
+        if col.a == 0u8 { continue }
+        let sc = std.f32.sin_cos(p.rot)
+        let c = sc.1 * half
+        let s = sc.0 * half
+        let px = p.pos.x
+        let py = p.pos.y
+        Draw.push_quad(
+            Vertex2D { pos: math.Vec2.new(px - c + s, py - s - c), uv: math.Vec2.new(0.0f32, 0.0f32), color: col },
+            Vertex2D { pos: math.Vec2.new(px + c + s, py + s - c), uv: math.Vec2.new(1.0f32, 0.0f32), color: col },
+            Vertex2D { pos: math.Vec2.new(px + c - s, py + s + c), uv: math.Vec2.new(1.0f32, 1.0f32), color: col },
+            Vertex2D { pos: math.Vec2.new(px - c - s, py - s + c), uv: math.Vec2.new(0.0f32, 1.0f32), color: col },
+            texture,
+        )
+    }
+}
+
+/// Active 3D billboard particle record (`48` bytes, `Copy`).
+@derive(Copy)
+pub struct Particle3D {
+    pub pos: math.Vec3
+    pub vel: math.Vec3
+    pub age: f32
+    pub life: f32
+    pub size_start: f32
+    pub size_end: f32
+    pub color_start: Rgba
+    pub color_end: Rgba
+}
+
+priv fn zero_particle_3d() -> Particle3D {
+    Particle3D {
+        pos: math.Vec3.ZERO,
+        vel: math.Vec3.ZERO,
+        age: 0.0f32,
+        life: 1.0f32,
+        size_start: 0.3f32,
+        size_end: 0.0f32,
+        color_start: WHITE,
+        color_end: BLANK,
+    }
+}
+
+/// Configuration for `ParticleEmitter3D` (kept non-`Copy` to stay well clear of the 64B `Copy` budget).
+pub struct Emitter3DConfig {
+    pub origin: math.Vec3 = math.Vec3.ZERO
+    pub gravity: math.Vec3 = math.Vec3.new(0.0f32, -4.0f32, 0.0f32)
+    pub direction: math.Vec3 = math.Vec3.Y
+    pub spread_rad: f32 = 0.6f32
+    pub speed_min: f32 = 1.5f32
+    pub speed_max: f32 = 4.0f32
+    pub life_min: f32 = 0.4f32
+    pub life_max: f32 = 1.2f32
+    pub size_start: f32 = 0.25f32
+    pub size_end: f32 = 0.05f32
+    pub color_start: Rgba = SKYBLUE
+    pub color_end: Rgba = Rgba { r: 60u8, g: 120u8, b: 255u8, a: 0u8 }
+    pub drag: f32 = 0.0f32
+}
+
+pub fn Emitter3DConfig.default() -> Emitter3DConfig {
+    Emitter3DConfig {}
+}
+
+/// Fixed-capacity, swap-remove, zero-alloc-per-frame 3D billboard particle emitter (`caps: []`).
+pub struct ParticleEmitter3D {
+    pub particles: Vec<Particle3D>
+    pub active_count: u64
+    pub capacity: u64
+    pub rng_state: u64
+    pub config: Emitter3DConfig
+}
+
+pub fn ParticleEmitter3D.with_capacity(capacity: u64, seed: u64, config: Emitter3DConfig) -> ParticleEmitter3D {
+    let particles: Vec<Particle3D> = Vec.filled(capacity, zero_particle_3d())
+    let safe_seed = if seed == 0u64 { 0xD1B54A32D192ED03u64 } else { seed }
+    ParticleEmitter3D { particles, active_count: 0u64, capacity, rng_state: safe_seed, config: Emitter3DConfig {
+        origin: config.origin,
+        gravity: config.gravity,
+        direction: config.direction,
+        spread_rad: config.spread_rad,
+        speed_min: config.speed_min,
+        speed_max: config.speed_max,
+        life_min: config.life_min,
+        life_max: config.life_max,
+        size_start: config.size_start,
+        size_end: config.size_end,
+        color_start: config.color_start,
+        color_end: config.color_end,
+        drag: config.drag,
+    } }
+}
+
+pub fn ParticleEmitter3D.active_count(e: view ParticleEmitter3D) -> u64 { e.active_count }
+
+pub fn ParticleEmitter3D.clear(mut e: ParticleEmitter3D) {
+    e.active_count = 0u64
+}
+
+pub fn ParticleEmitter3D.emit_burst(mut e: ParticleEmitter3D, count: u32) -> u32 {
+    let spawned: u32 = 0u32
+    let p_len = e.particles.len()
+    let cap = std.num.min(e.capacity, p_len)
+    let origin = if e.config.origin.is_finite() { e.config.origin } else { math.Vec3.ZERO }
+    let base_dir = e.config.direction.normalize_or_zero()
+    let dir_n = if base_dir.length_sq() > 1e-8f32 { base_dir } else { math.Vec3.Y }
+    let ref_up = if std.f32.abs(dir_n.y) < 0.99f32 { math.Vec3.Y } else { math.Vec3.X }
+    let tangent = ref_up.cross(dir_n).normalize_or_zero()
+    let bitangent = dir_n.cross(tangent)
+    let s_min = if std.f32.is_finite(e.config.speed_min) { e.config.speed_min } else { 0.0f32 }
+    let s_max = if std.f32.is_finite(e.config.speed_max) { std.f32.max(e.config.speed_max, s_min) } else { s_min }
+    let l_min = if std.f32.is_finite(e.config.life_min) { std.f32.max(e.config.life_min, 0.01f32) } else { 0.5f32 }
+    let l_max = if std.f32.is_finite(e.config.life_max) { std.f32.max(e.config.life_max, l_min) } else { l_min }
+    let spread = if std.f32.is_finite(e.config.spread_rad) { std.f32.clamp(e.config.spread_rad, 0.0f32, std.f32.PI) } else { 0.5f32 }
+
+    for _i in 0..count {
+        if e.active_count >= cap { break }
+        let spd = particle_lerp_f32(s_min, s_max, particle_rand_01(mut e.rng_state))
+        let life = particle_lerp_f32(l_min, l_max, particle_rand_01(mut e.rng_state))
+        let phi = particle_rand_01(mut e.rng_state) * std.f32.TAU
+        let theta = particle_rand_01(mut e.rng_state) * spread
+        let sc_p = std.f32.sin_cos(phi)
+        let sc_t = std.f32.sin_cos(theta)
+        let radial = tangent.scale(sc_p.1).add(bitangent.scale(sc_p.0)).scale(sc_t.0)
+        let vel = dir_n.scale(sc_t.1).add(radial).normalize_or_zero().scale(spd)
+        e.particles[e.active_count] = Particle3D {
+            pos: origin,
+            vel,
+            age: 0.0f32,
+            life,
+            size_start: if std.f32.is_finite(e.config.size_start) { std.f32.max(e.config.size_start, 0.0f32) } else { 0.0f32 },
+            size_end: if std.f32.is_finite(e.config.size_end) { std.f32.max(e.config.size_end, 0.0f32) } else { 0.0f32 },
+            color_start: e.config.color_start,
+            color_end: e.config.color_end,
+        }
+        e.active_count += 1u64
+        spawned += 1u32
+    }
+    spawned
+}
+
+pub fn ParticleEmitter3D.update(mut e: ParticleEmitter3D, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0f32 { return }
+    let step = std.f32.min(dt, 0.25f32)
+    let grav = if e.config.gravity.is_finite() { e.config.gravity } else { math.Vec3.ZERO }
+    let drag_f = if std.f32.is_finite(e.config.drag) {
+        std.f32.clamp(1.0f32 - std.f32.max(e.config.drag, 0.0f32) * step, 0.0f32, 1.0f32)
+    } else {
+        1.0f32
+    }
+    let p_len = e.particles.len()
+    let active = std.num.min(e.active_count, p_len)
+    let i: u64 = 0u64
+    while i < active && i < p_len {
+        let p = e.particles[i]
+        let new_age = p.age + step
+        if !(new_age < p.life) || !std.f32.is_finite(new_age) {
+            active -= 1u64
+            if i < active && active < p_len {
+                e.particles[i] = e.particles[active]
+            }
+        } else {
+            let vx = (p.vel.x + grav.x * step) * drag_f
+            let vy = (p.vel.y + grav.y * step) * drag_f
+            let vz = (p.vel.z + grav.z * step) * drag_f
+            let next_pos = math.Vec3.new(p.pos.x + vx * step, p.pos.y + vy * step, p.pos.z + vz * step)
+            let next_vel = math.Vec3.new(vx, vy, vz)
+            if !next_pos.is_finite() || !next_vel.is_finite() {
+                active -= 1u64
+                if i < active && active < p_len {
+                    e.particles[i] = e.particles[active]
+                }
+            } else {
+                e.particles[i] = Particle3D {
+                    pos: next_pos,
+                    vel: next_vel,
+                    age: new_age,
+                    life: p.life,
+                    size_start: p.size_start,
+                    size_end: p.size_end,
+                    color_start: p.color_start,
+                    color_end: p.color_end,
+                }
+                i += 1u64
+            }
+        }
+    }
+    e.active_count = active
+}
+
+pub fn ParticleEmitter3D.draw_billboards(
+    e: view ParticleEmitter3D,
+    cam: Camera3D,
+    texture: TextureId,
+) needs { Draw3D } {
+    let n = std.num.min(e.active_count, e.particles.len())
+    if n == 0u64 { return }
+    // Sort translucent billboards back-to-front on the stack (zero heap alloc) so swap-remove never creates depth-write cutouts.
+    if n <= 128u64 {
+        let order: [u64; 128] = [0u64; 128]
+        let dists: [f32; 128] = [0.0f32; 128]
+        for i in 0..n {
+            let p = e.particles[i]
+            let d = if p.pos.is_finite() { p.pos.sub(cam.position).length_sq() } else { -1.0f32 }
+            order[i] = i
+            dists[i] = if std.f32.is_finite(d) { d } else { -1.0f32 }
+        }
+        for i in 1..n {
+            let key_idx = order[i]
+            let key_d = dists[i]
+            let j = i
+            while j > 0u64 && dists[j - 1u64] < key_d {
+                order[j] = order[j - 1u64]
+                dists[j] = dists[j - 1u64]
+                j -= 1u64
+            }
+            order[j] = key_idx
+            dists[j] = key_d
+        }
+        for k in 0..n {
+            let p = e.particles[order[k]]
+            let t = std.f32.clamp(p.age / std.f32.max(p.life, 0.0001f32), 0.0f32, 1.0f32)
+            let sz = particle_lerp_f32(p.size_start, p.size_end, t)
+            if !std.f32.is_finite(sz) || !(sz > 0.001f32) || !p.pos.is_finite() { continue }
+            let col = particle_lerp_rgba(p.color_start, p.color_end, t)
+            if col.a == 0u8 { continue }
+            draw_billboard_3d(cam, texture, p.pos, math.Vec2.new(sz, sz), col)
+        }
+        return
+    }
+    for i in 0..n {
+        let p = e.particles[i]
+        let t = std.f32.clamp(p.age / std.f32.max(p.life, 0.0001f32), 0.0f32, 1.0f32)
+        let sz = particle_lerp_f32(p.size_start, p.size_end, t)
+        if !std.f32.is_finite(sz) || !(sz > 0.001f32) || !p.pos.is_finite() { continue }
+        let col = particle_lerp_rgba(p.color_start, p.color_end, t)
+        if col.a == 0u8 { continue }
+        draw_billboard_3d(cam, texture, p.pos, math.Vec2.new(sz, sz), col)
+    }
+}
+
+/// Standalone entry point proved via `blood profile fletch.particles_update_hot_bench --prove`.
+priv fn particles_update_hot_bench() -> u64 {
+    let em = ParticleEmitter2D.with_capacity(256u64, 42u64, Emitter2DConfig.default())
+    let _ = em.emit_burst(256u32)
+    for _step in 0..8u64 {
+        em.update(0.016f32)
+    }
+    em.active_count()
+}

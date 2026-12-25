@@ -1,0 +1,22 @@
+Package {
+    name: "fletch_ios"
+    version: "0.1.0"
+    entry: "fletch_ios.root"
+    caps: []
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "fletch" },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "abi", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["fletch_ios_*"]
+        macos: Link {
+            c_sources: ["ios/fletch_ios.m"]
+            include_dirs: ["ios"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Metal", "Foundation", "QuartzCore", "AudioToolbox", "GameController"]
+        }
+    }
+}

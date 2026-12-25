@@ -1,17 +1,17 @@
-# Raylib v6.2 vs. Jonlib + Blood v0.0.22 Parity Audit
+# Raylib v6.2 vs. Fletch + Blood v0.0.22 Parity Audit
 
-> Baseline audited against `raysan5/raylib` tag `6.2` (`02566453880e06bec97f5b8160fa6fe1e98397ca`), `anomalyco/blood` release `v0.0.22` (`api-sigs.tar.gz`), and `jonlib` commit `cf67498`.
+> Baseline audited against `raysan5/raylib` tag `6.2` (`02566453880e06bec97f5b8160fa6fe1e98397ca`), `anomalyco/blood` release `v0.0.22` (`api-sigs.tar.gz`), and `fletch` commit `cf67498`.
 
 ## Summary Verdict
 
-For **2D arcade and indie games on macOS**, Jonlib + Blood `v0.0.22` already covers the hot core and outperforms Raylib `v6.2`'s OpenGL batcher on Metal 2D throughput (`50k`–`250k` sprites). Across **all 942 unique C functions in Raylib `v6.2`** (`827` non-obsolete functions after excluding `115` C memory/string helpers and OpenGL 1.1 `rlgl` relics), the combined stack sits at:
+For **2D arcade and indie games on macOS**, Fletch + Blood `v0.0.22` already covers the hot core and outperforms Raylib `v6.2`'s OpenGL batcher on Metal 2D throughput (`50k`–`250k` sprites). Across **all 942 unique C functions in Raylib `v6.2`** (`827` non-obsolete functions after excluding `115` C memory/string helpers and OpenGL 1.1 `rlgl` relics), the combined stack sits at:
 
-- **Ready today (Jonlib + Blood std/pkg):** `303 / 827` (`36.6%`)
+- **Ready today (Fletch + Blood std/pkg):** `303 / 827` (`36.6%`)
 - **Ready + thin glue / partial:** `502 / 827` (`60.7%`)
 - **True missing gaps:** `325 / 827` (`39.3%`)
 - **Obsolete C / OpenGL 1.1 relics:** `115 / 942` (`12.2%`)
 
-| Module | Total | Jonlib | Blood `std`/pkg | Glue/Partial | Gap | Obsolete | Eff. Total | Ready % | +Glue % |
+| Module | Total | Fletch | Blood `std`/pkg | Glue/Partial | Gap | Obsolete | Eff. Total | Ready % | +Glue % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `raymath` | 146 | 0 | 85 | 61 | 0 | 0 | 146 | 58.2% | 100.0% |
 | `shapes` | 75 | 39 | 0 | 0 | 36 | 0 | 75 | 52.0% | 52.0% |
@@ -29,7 +29,7 @@ For **2D arcade and indie games on macOS**, Jonlib + Blood `v0.0.22` already cov
 ## Companion Extras
 
 - **`reasings.h` (28 fns):** Surpassed by Blood `pkg/motion` (18 easing curves, cubic Bezier, analytical critically-damped springs, flow paths).
-- **`raygui.h` (61 fns):** Surpassed in widgets by Blood `pkg/ui` + `pkg/ui.kit` (separate Elm-style desktop/mobile window host, not overlaid on `jonlib`'s Metal frame).
+- **`raygui.h` (61 fns):** Surpassed in widgets by Blood `pkg/ui` + `pkg/ui.kit` (separate Elm-style desktop/mobile window host, not overlaid on `fletch`'s Metal frame).
 - **`rlights.h` (2 fns):** Single `DirLight` prior to M7; M7 upgrades to bounded 4-light `LightRig` (`Directional`, `Point`, `Spot`) + `Material3D` mapped from `pkg/materials`.
 
 ## Seven Key Nuances
@@ -37,12 +37,12 @@ For **2D arcade and indie games on macOS**, Jonlib + Blood `v0.0.22` already cov
 1. **Blood `pkg/gpu` is `Gpu.Sim`-only** in `v0.0.22` — excellent typestate contracts, `LeaseTracker`, `FrameRing`, and `RowLayout`, with zero hardware Metal/Vulkan/D3D12/WebGPU drivers.
 2. **Custom shaders & offscreen passes** (`RenderTexture2D`, `BlendMode`, `ScissorMode`, `pkg/shader` WGSL->CPU+MSL bridge) are addressed directly in **M6**.
 3. **3D asset loading & multi-light PBR** (`.obj`, `.glb`, procedural meshes, ray collisions, `pkg/materials` shading) are addressed in **M7**.
-4. **Audio streaming & live DSP** (`pkg/audio` and `pkg/flac` have zero OS playback): live speaker output stays in `jonlib_mac`/`jonlib_linux`, while **M7** adds pure-Blood `QOA` streaming music, `FLAC` clip decoding, live voice controls, and zero-alloc master DSP.
+4. **Audio streaming & live DSP** (`pkg/audio` and `pkg/flac` have zero OS playback): live speaker output stays in `fletch_mac`/`fletch_linux`, while **M7** adds pure-Blood `QOA` streaming music, `FLAC` clip decoding, live voice controls, and zero-alloc master DSP.
 5. **Cross-platform hardware GPU** (Linux Vulkan 2D/3D rasterizer, WebGPU/WebGL2 browser backend, Windows Win32+D3D11+WASAPI) is scoped as **M8**.
 6. **Input & window polish** (`get_char_pressed`, key repeat, pointer lock, fullscreen, window title/size, live screenshot, gamepads) lands across **M6** and **M7**.
 7. **Texture & image depth:** Blood `pkg/image` covers 7 modern formats (PNG, JPEG, animated GIF, WebP, BMP, QOI, PPM) + SIMD 8-kernel resampling; **M6** adds GPU `update_texture`, `update_texture_rec`, `TextureFilter`, `TextureWrap`, 9-slice `NPatch`, and `pkg/noise` generators.
 
-## Where Jonlib + Blood v0.0.22 Already Surpasses Raylib v6.2
+## Where Fletch + Blood v0.0.22 Already Surpasses Raylib v6.2
 
 - **`pkg/color`:** Linear/sRGB/Rec709/PQ/HLG transfer curves, DisplayP3/Rec2020/ACEScg matrices, OKLCH, white balance, `.cube` 3D LUT grading.
 - **`pkg/svg`:** Pure-Blood SVG parser and scanline rasterizer.
@@ -54,4 +54,4 @@ For **2D arcade and indie games on macOS**, Jonlib + Blood `v0.0.22` already cov
 
 ## Positioning Strategy
 
-Jonlib is **Blood's native Raylib-ergonomic game and creative-coding runtime** — closing the high-ROI real-time game gaps while composing on Blood's zero-capability first-party packages and deliberately skipping low-ROI legacy C/`rlgl`/exotic-format bloat (`IQM`, `M3D`, `PSD`, `PIC`, `MOD`, `XM`, VR cardboard, 30+ legacy CPU pixel filters, manual `MemAlloc`/`MemFree`, and C string utilities).
+Fletch is **Blood's native Raylib-ergonomic game and creative-coding runtime** — closing the high-ROI real-time game gaps while composing on Blood's zero-capability first-party packages and deliberately skipping low-ROI legacy C/`rlgl`/exotic-format bloat (`IQM`, `M3D`, `PSD`, `PIC`, `MOD`, `XM`, VR cardboard, 30+ legacy CPU pixel filters, manual `MemAlloc`/`MemFree`, and C string utilities).

@@ -1,6 +1,6 @@
 # Adversarial Review #10 (M34B `1661d67` & M35 `935b06f`)
 
-Four-axis read-only audit covering `pkg/jonlib/{terrain,character3d,decal}.blood`, `examples/terra_core/{sim,render}.blood`, `examples/terra_bot_web/{main,terra_web_tests}.blood`, `pkg/jonlib_web/web/verify.mjs`, `examples/showcase/bench_engine.blood`, `pkg/jonlib/jonlib_tests.blood`, docs, and M34B native audio/Vulkan/Metal/iOS/Android/D3D11/host/CI changes.
+Four-axis read-only audit covering `pkg/fletch/{terrain,character3d,decal}.blood`, `examples/terra_core/{sim,render}.blood`, `examples/terra_bot_web/{main,terra_web_tests}.blood`, `pkg/fletch_web/web/verify.mjs`, `examples/showcase/bench_engine.blood`, `pkg/fletch/fletch_tests.blood`, docs, and M34B native audio/Vulkan/Metal/iOS/Android/D3D11/host/CI changes.
 
 **Summary:** `37` verified findings across 4 axes (**`0` P0**, **`14` P1**, **`23` P2**).
 **Remediation Plan:** **M36A** resolves `T01`–`T08`, `D01`–`D09`, and `W01`–`W09` (`26/37`); **M36B** resolves `N01`–`N11` (`11/37`).
@@ -41,10 +41,10 @@ Four-axis read-only audit covering `pkg/jonlib/{terrain,character3d,decal}.blood
 | `W01` | P1 | `terra_bot_web/main.blood:306-316` | Unconditional scan scorch decal fires on paused/reset/non-pulse frames and doubles on pulse | Resolved (M36A) |
 | `W02` | P1 | `terra_bot_web/main.blood:147-158,293-296` | `rebuild_trails` wipes decal fade, stamps airborne feet, and stamps on `R` reset | Resolved (M36A) |
 | `W03` | P2 | `terra_web_tests.blood:53,60-62,78`; `verify.mjs:285-340` | M35 web assertions check only `inst_count >= 16`; stale `tsd3C >= 2 && td3xC >= 6` | Resolved (M36A) |
-| `W04` | P2 | `jonlib_tests.blood:5558-5582` | Vacuous `img.w == 64u32` assertion in `DecalPool3D` software render test | Resolved (M36A) |
-| `W05` | P2 | `jonlib_tests.blood:5435-5439,5571-5573` | `decal_update_and_build_zero_alloc` uses hardcoded 1-item `raw` instead of `pool` | Resolved (M36A) |
-| `W06` | P2 | `jonlib_tests.blood:5611-5677` | Two M35 `std.Tape` property tests omit determinism/filter/field-finiteness checks | Resolved (M36A) |
-| `W07` | P2 | `jonlib_tests.blood:5446-5609` | Thin M35 collision/scatter edge coverage (slopes, coyote, invalid dt, full-transform determinism) | Resolved (M36A) |
+| `W04` | P2 | `fletch_tests.blood:5558-5582` | Vacuous `img.w == 64u32` assertion in `DecalPool3D` software render test | Resolved (M36A) |
+| `W05` | P2 | `fletch_tests.blood:5435-5439,5571-5573` | `decal_update_and_build_zero_alloc` uses hardcoded 1-item `raw` instead of `pool` | Resolved (M36A) |
+| `W06` | P2 | `fletch_tests.blood:5611-5677` | Two M35 `std.Tape` property tests omit determinism/filter/field-finiteness checks | Resolved (M36A) |
+| `W07` | P2 | `fletch_tests.blood:5446-5609` | Thin M35 collision/scatter edge coverage (slopes, coyote, invalid dt, full-transform determinism) | Resolved (M36A) |
 | `W08` | P2 | `bench_engine.blood:376-455,679-681` | Discarded warmups, dead `d_pool`, invariant decal loop, partial sinks in #23–#24; #14/#22 mismatch | Resolved (M36A) |
 | `W09` | P2 | `docs/BENCHMARKS.md:23`; `README.md:33` | Minor doc drift (`BENCHMARKS.md` warmup claim; `README.md` omits `decal.blood`/`gen_prop_scatter`) | Resolved (M36A) |
 
@@ -52,15 +52,15 @@ Four-axis read-only audit covering `pkg/jonlib/{terrain,character3d,decal}.blood
 
 | ID | Sev | Location | Summary | Status |
 |---|---|---|---|---|
-| `N01` | P1 | `jonlib_linux.c:5131-5134,5188,5232-5238` | PulseAudio `pa_simple_new(..., NULL)` blocks teardown indefinitely and ignores write errors | Resolved (M36B) |
-| `N02` | P1 | `jonlib_linux.c:5107-5160,5188,5265-5276` | Linux PA `queued_frames()` ignores PA server latency, over-mixing ~6x | Resolved (M36B) |
-| `N03` | P1 | `jonlib_linux.c:5140-5156` | ALSA worker busy-spins on failed `snd_pcm_prepare`, misses `-ESTRPIPE`, drops audio on fatal error | Resolved (M36B) |
+| `N01` | P1 | `fletch_linux.c:5131-5134,5188,5232-5238` | PulseAudio `pa_simple_new(..., NULL)` blocks teardown indefinitely and ignores write errors | Resolved (M36B) |
+| `N02` | P1 | `fletch_linux.c:5107-5160,5188,5265-5276` | Linux PA `queued_frames()` ignores PA server latency, over-mixing ~6x | Resolved (M36B) |
+| `N03` | P1 | `fletch_linux.c:5140-5156` | ALSA worker busy-spins on failed `snd_pcm_prepare`, misses `-ESTRPIPE`, drops audio on fatal error | Resolved (M36B) |
 | `N04` | P1 | All 5 native `window_*/renderer.blood` | Unclosed/failed shadow pass flushes shadow geometry to main pass & leaves `shadow_cfg.enabled = true` | Resolved (M36B) |
-| `N05` | P1 | `jonlib_{linux,android}.c` `shadow_end` | Calls `vkUpdateDescriptorSets` after `vk_end_once` sets `win->vk_ready = 0` | Resolved (M36B) |
-| `N06` | P2 | `jonlib_{linux,android}.c` `begin_frame`/`submit_batch*`/`end_frame` | Device loss (`vk_ready = 0`) falls through to fake-success `1` | Resolved (M36B) |
-| `N07` | P2 | `jonlib_linux.c:5169,5215-5221`; `jonlib_win.c:2599-2607` | Unchecked `pthread_mutex_init`; failed `pthread_create`/WASAPI init leaves OS handles open | Resolved (M36B) |
-| `N08` | P2 | `jonlib_win.c:2683-2689` | WASAPI `GetCurrentPadding` failure returns `0u`, stalling `pending_off..pending_len` forever | Resolved (M36B) |
-| `N09` | P2 | `jonlib_mac/renderer.blood`; `jonlib_ios/window_ios.blood` | `snapshot_image()` & `Offscreen.is_active()` ignore `frame_failed`; `clear()`/`poll_events` parity | Resolved (M36B) |
+| `N05` | P1 | `fletch_{linux,android}.c` `shadow_end` | Calls `vkUpdateDescriptorSets` after `vk_end_once` sets `win->vk_ready = 0` | Resolved (M36B) |
+| `N06` | P2 | `fletch_{linux,android}.c` `begin_frame`/`submit_batch*`/`end_frame` | Device loss (`vk_ready = 0`) falls through to fake-success `1` | Resolved (M36B) |
+| `N07` | P2 | `fletch_linux.c:5169,5215-5221`; `fletch_win.c:2599-2607` | Unchecked `pthread_mutex_init`; failed `pthread_create`/WASAPI init leaves OS handles open | Resolved (M36B) |
+| `N08` | P2 | `fletch_win.c:2683-2689` | WASAPI `GetCurrentPadding` failure returns `0u`, stalling `pending_off..pending_len` forever | Resolved (M36B) |
+| `N09` | P2 | `fletch_mac/renderer.blood`; `fletch_ios/window_ios.blood` | `snapshot_image()` & `Offscreen.is_active()` ignore `frame_failed`; `clear()`/`poll_events` parity | Resolved (M36B) |
 | `N10` | P2 | `.github/workflows/ci.yml:227-228`; desktop hosts | macOS CI skips `TERRA_HEADLESS_PNG`; smoke ignores `frame_failed`; missing partial-push tests | Resolved (M36B) |
 | `N11` | P2 | `audio_{linux,win}.blood` | `pump_audio(frames)` ignores `frames` cap while draining carried pending samples | Resolved (M36B) |
 
@@ -69,5 +69,5 @@ Four-axis read-only audit covering `pkg/jonlib/{terrain,character3d,decal}.blood
 ## Verified Clean
 - `M15_MAX_*` capacities (`bridge.mjs`, `verify.mjs`, `terra_web_tests.blood`, `runtime_web.blood`) all match cleanly with headroom.
 - `linux_audio_worker` ring buffer mutexing and join-before-free teardown have zero data races.
-- `jonlib_win_draw_skybox_3d` `env_dirty`, `jonlib_win_shadow_begin` error resets, `WM_SIZE` `rtv == NULL` recovery, `jonlib_mac.m` macOS 27 pragma & pre-cmdbuf guards, and `events_polled` pairing all verified clean.
+- `fletch_win_draw_skybox_3d` `env_dirty`, `fletch_win_shadow_begin` error resets, `WM_SIZE` `rtv == NULL` recovery, `fletch_mac.m` macOS 27 pragma & pre-cmdbuf guards, and `events_polled` pairing all verified clean.
 - Doc numbers in `BENCHMARKS.md` and `README.md` match `935b06f` run output 100%.

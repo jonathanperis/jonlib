@@ -1,0 +1,13 @@
+namespace fletch_android
+
+pub fn root() {}
+
+@export("fletch_android_abi_version")
+pub fn fletch_android_abi_version() -> u32 {
+    12u32
+}
+
+@export("fletch_android_touch_slots")
+pub fn fletch_android_touch_slots() -> u32 {
+    fletch.MAX_TOUCH_POINTS.to_u32()
+}

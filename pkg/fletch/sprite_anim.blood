@@ -1,0 +1,598 @@
+namespace fletch
+
+pub const MAX_SPRITE_SHEET_FRAMES: u64 = 65536u64
+pub const MAX_SPRITE_CLIP_STEPS: u64 = 65536u64
+
+/// Playback progression mode for `SpriteClip`.
+@derive(Copy, Eq)
+pub enum SpriteAnimMode {
+    Once
+    Loop
+    PingPong
+}
+
+/// One frame region inside a `SpriteSheet`.
+@derive(Copy)
+pub struct SpriteFrame {
+    pub src: RectF
+    pub pivot: math.Vec2
+    pub duration: f32
+    pub event_id: u32
+}
+
+pub fn SpriteFrame.new(src: RectF, pivot: math.Vec2) -> SpriteFrame {
+    SpriteFrame { src, pivot, duration: 0.1f32, event_id: 0u32 }
+}
+
+priv fn rect_is_finite(r: RectF) -> bool {
+    std.f32.is_finite(r.x) && std.f32.is_finite(r.y) && std.f32.is_finite(r.w) && std.f32.is_finite(r.h)
+}
+
+/// Texture atlas slice table for 2D sprite animation (`caps: []`).
+pub struct SpriteSheet {
+    pub tex: TextureId
+    pub frames: Vec<SpriteFrame>
+}
+
+pub fn SpriteSheet.from_grid(
+    tex: TextureId,
+    cols: u32,
+    rows: u32,
+    margin: f32,
+    spacing: f32,
+    pivot: math.Vec2,
+) -> SpriteSheet {
+    if tex.is_none() || cols == 0u32 || rows == 0u32 || tex.width == 0u32 || tex.height == 0u32 {
+        return SpriteSheet { tex, frames: [] }
+    }
+    let total = cols.to_u64() * rows.to_u64()
+    if total == 0u64 || total > MAX_SPRITE_SHEET_FRAMES {
+        return SpriteSheet { tex, frames: [] }
+    }
+    let m = if std.f32.is_finite(margin) && margin >= 0.0f32 { margin } else { 0.0f32 }
+    let sp = if std.f32.is_finite(spacing) && spacing >= 0.0f32 { spacing } else { 0.0f32 }
+    let pv = if pivot.is_finite() { pivot } else { math.Vec2.new(0.5f32, 0.5f32) }
+    let avail_w = tex.width.to_f32() - m * 2.0f32 - sp * (cols - 1u32).to_f32()
+    let avail_h = tex.height.to_f32() - m * 2.0f32 - sp * (rows - 1u32).to_f32()
+    if !std.f32.is_finite(avail_w) || !std.f32.is_finite(avail_h) || avail_w <= 0.0f32 || avail_h <= 0.0f32 {
+        return SpriteSheet { tex, frames: [] }
+    }
+    let cell_w = avail_w / cols.to_f32()
+    let cell_h = avail_h / rows.to_f32()
+    if !std.f32.is_finite(cell_w) || !std.f32.is_finite(cell_h) || cell_w <= 0.0f32 || cell_h <= 0.0f32 {
+        return SpriteSheet { tex, frames: [] }
+    }
+    let frames: Vec<SpriteFrame> = Vec.with_capacity(total)
+    for r in 0..rows {
+        let y = m + r.to_f32() * (cell_h + sp)
+        for c in 0..cols {
+            let x = m + c.to_f32() * (cell_w + sp)
+            frames.push(SpriteFrame.new(RectF.new(x, y, cell_w, cell_h), pv))
+        }
+    }
+    SpriteSheet { tex, frames }
+}
+
+pub fn SpriteSheet.from_rects(tex: TextureId, rects: [RectF], pivot: math.Vec2) -> SpriteSheet {
+    let pv = if pivot.is_finite() { pivot } else { math.Vec2.new(0.5f32, 0.5f32) }
+    let n = std.num.min(rects.len(), MAX_SPRITE_SHEET_FRAMES)
+    let frames: Vec<SpriteFrame> = Vec.with_capacity(n)
+    for i in 0..n {
+        let r = rects[i]
+        if rect_is_finite(r) && std.f32.abs(r.w) > 0.0f32 && std.f32.abs(r.h) > 0.0f32 {
+            frames.push(SpriteFrame.new(r, pv))
+        }
+    }
+    SpriteSheet { tex, frames }
+}
+
+pub fn SpriteSheet.frame_count(s: view SpriteSheet) -> u64 {
+    s.frames.len()
+}
+
+pub fn SpriteSheet.get_frame(s: view SpriteSheet, idx: u32) -> Option<SpriteFrame> {
+    let i = idx.to_u64()
+    if i < s.frames.len() { .Some(s.frames[i]) } else { .None }
+}
+
+/// Ordered sequence of sheet frame indices with per-step durations and event tags.
+pub struct SpriteClip {
+    pub frames: Vec<u32>
+    pub durations: Vec<f32>
+    pub events: Vec<u32>
+    pub mode: SpriteAnimMode
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+priv fn safe_step_dur(fps: f32) -> f32 {
+    if std.f32.is_finite(fps) && fps > 0.0f32 {
+        let d = 1.0f32 / fps
+        if !std.f32.is_finite(d) {
+            0.1f32
+        } else if d > 1e-5f32 {
+            std.f32.min(d, 3600.0f32)
+        } else {
+            1e-5f32
+        }
+    } else {
+        0.1f32
+    }
+}
+
+pub fn SpriteClip.from_range(start: u32, raw_count: u32, fps: f32, mode: SpriteAnimMode) -> SpriteClip {
+    let n = std.num.min(raw_count.to_u64(), MAX_SPRITE_CLIP_STEPS)
+    let frames: Vec<u32> = Vec.with_capacity(n)
+    let durations: Vec<f32> = Vec.with_capacity(n)
+    let events: Vec<u32> = Vec.with_capacity(n)
+    let dur = safe_step_dur(fps)
+    for i in 0..n {
+        let iu = i.to_u32()
+        let idx = if start <= 0xFFFFFFFFu32 - iu { start + iu } else { 0xFFFFFFFFu32 }
+        frames.push(idx)
+        durations.push(dur)
+        events.push(0u32)
+    }
+    SpriteClip { frames, durations, events, mode, flip_x: false, flip_y: false }
+}
+
+pub fn SpriteClip.from_frames(indices: [u32], fps: f32, mode: SpriteAnimMode) -> SpriteClip {
+    let n = std.num.min(indices.len(), MAX_SPRITE_CLIP_STEPS)
+    let frames: Vec<u32> = Vec.with_capacity(n)
+    let durations: Vec<f32> = Vec.with_capacity(n)
+    let events: Vec<u32> = Vec.with_capacity(n)
+    let dur = safe_step_dur(fps)
+    for i in 0..n {
+        frames.push(indices[i])
+        durations.push(dur)
+        events.push(0u32)
+    }
+    SpriteClip { frames, durations, events, mode, flip_x: false, flip_y: false }
+}
+
+pub fn SpriteClip.set_frame_duration(mut c: SpriteClip, step_idx: u64, seconds: f32) -> bool {
+    if step_idx >= c.durations.len() || !std.f32.is_finite(seconds) || seconds <= 0.0f32 {
+        return false
+    }
+    c.durations[step_idx] = std.f32.clamp(seconds, 1e-5f32, 3600.0f32)
+    true
+}
+
+pub fn SpriteClip.set_frame_event(mut c: SpriteClip, step_idx: u64, event_id: u32) -> bool {
+    if step_idx >= c.events.len() { return false }
+    c.events[step_idx] = event_id
+    true
+}
+
+priv fn clip_step_count(c: view SpriteClip) -> u64 {
+    std.num.min(std.num.min(c.frames.len(), c.durations.len()), MAX_SPRITE_CLIP_STEPS)
+}
+
+priv fn safe_dur_f64(c: view SpriteClip, idx: u64) -> f64 {
+    if idx < c.durations.len() {
+        let d = c.durations[idx]
+        if std.f32.is_finite(d) && d > 1e-5f32 {
+            d.to_f64()
+        } else {
+            1e-5
+        }
+    } else {
+        1e-5
+    }
+}
+
+priv fn clip_cycle_duration_f64(c: view SpriteClip, n: u64) -> f64 {
+    let total = 0.0
+    for i in 0..n {
+        total = total + safe_dur_f64(c, i)
+    }
+    if c.mode == .PingPong && n > 1u64 {
+        let back = 0.0
+        if n > 2u64 {
+            for i in 1..(n - 1u64) {
+                back = back + safe_dur_f64(c, i)
+            }
+        }
+        let end_sum = total + back
+        if end_sum.is_finite() && end_sum > 0.0 { end_sum } else { 1e-5 }
+    } else if total.is_finite() && total > 0.0 {
+        total
+    } else {
+        1e-5
+    }
+}
+
+pub fn SpriteClip.total_duration(c: view SpriteClip) -> f32 {
+    let n = clip_step_count(c)
+    if n == 0u64 { return 0.0f32 }
+    let tot = clip_cycle_duration_f64(c, n)
+    if tot.is_finite() && tot <= 3.4e38 { tot.to_f32() } else { 3.4e38f32 }
+}
+
+/// Compact per-entity flipbook playback cursor (`Copy`, zero allocations on update).
+@derive(Copy)
+pub struct SpriteAnimator {
+    pub clip_index: u32
+    pub step: u32
+    pub elapsed: f32
+    pub speed: f32
+    pub direction: i32
+    pub loop_count: u32
+    pub last_event: u32
+    pub paused: bool
+    pub finished: bool
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+pub fn SpriteAnimator.new(clip_index: u32) -> SpriteAnimator {
+    SpriteAnimator {
+        clip_index,
+        step: 0u32,
+        elapsed: 0.0f32,
+        speed: 1.0f32,
+        direction: 1,
+        loop_count: 0u32,
+        last_event: 0u32,
+        paused: false,
+        finished: false,
+        flip_x: false,
+        flip_y: false,
+    }
+}
+
+pub fn SpriteAnimator.reset(mut a: SpriteAnimator) {
+    a.step = 0u32
+    a.elapsed = 0.0f32
+    a.direction = 1
+    a.loop_count = 0u32
+    a.last_event = 0u32
+    a.finished = false
+}
+
+pub fn SpriteAnimator.play(mut a: SpriteAnimator, clip_index: u32, restart: bool) {
+    if restart || a.clip_index != clip_index {
+        a.clip_index = clip_index
+        a.reset()
+        a.paused = false
+    } else {
+        a.paused = false
+    }
+}
+
+pub fn SpriteAnimator.current_frame_index(a: SpriteAnimator, clip: view SpriteClip) -> Option<u32> {
+    let idx = a.step.to_u64()
+    if idx < clip.frames.len() { .Some(clip.frames[idx]) } else { .None }
+}
+
+priv fn sat_add_u32(a: u32, b: u32) -> u32 {
+    if a <= 0xFFFFFFFFu32 - b { a + b } else { 0xFFFFFFFFu32 }
+}
+
+/// Advances playback by `raw_dt` seconds with an `O(1)` intra-frame fast path and
+/// precision-safe cycle reduction for arbitrarily large `dt`.
+/// Clears `a.last_event` at entry and returns any event tag emitted during this update.
+pub fn SpriteAnimator.update(mut a: SpriteAnimator, clip: view SpriteClip, raw_dt: f32) -> u32 {
+    a.last_event = 0u32
+    if a.paused || a.finished || !std.f32.is_finite(raw_dt) || raw_dt <= 0.0f32 {
+        return 0u32
+    }
+    let n = clip_step_count(clip)
+    if n == 0u64 {
+        a.step = 0u32
+        a.elapsed = 0.0f32
+        a.finished = true
+        return 0u32
+    }
+    let last_step_u64 = n - 1u64
+    let last_step = last_step_u64.to_u32()
+    if a.step.to_u64() >= n {
+        a.step = last_step
+        a.elapsed = 0.0f32
+    }
+    if a.direction >= 0 { a.direction = 1 } else { a.direction = -1 }
+    if !std.f32.is_finite(a.elapsed) || a.elapsed < 0.0f32 { a.elapsed = 0.0f32 }
+    if !std.f32.is_finite(a.speed) || a.speed <= 0.0f32 { return 0u32 }
+
+    let dt = raw_dt.to_f64() * a.speed.to_f64()
+    if !dt.is_finite() || dt <= 0.0 { return 0u32 }
+    let rem = a.elapsed.to_f64() + dt
+    if !rem.is_finite() || rem < 0.0 { return 0u32 }
+
+    // O(1) intra-frame fast path: skip cycle duration summation when still inside the current frame.
+    let cur_dur = safe_dur_f64(clip, a.step.to_u64())
+    if rem < cur_dur {
+        let el = rem.to_f32()
+        a.elapsed = if std.f32.is_finite(el) { std.f32.clamp(el, 0.0f32, cur_dur.to_f32()) } else { 0.0f32 }
+        return 0u32
+    }
+
+    if n == 1u64 {
+        if clip.mode == .Once {
+            a.elapsed = cur_dur.to_f32()
+            a.finished = true
+            let ev = if 0u64 < clip.events.len() { clip.events[0u64] } else { 0u32 }
+            if ev != 0u32 { a.last_event = ev }
+            return ev
+        } else {
+            let ratio = rem / cur_dur
+            if !ratio.is_finite() || ratio >= 1e15 {
+                a.loop_count = 0xFFFFFFFFu32
+                rem = 0.0
+            } else {
+                let loops = std.f64.floor(ratio)
+                let add_l = if loops >= 4294967295.0 { 4294967295u32 } else { loops.to_u32() }
+                a.loop_count = sat_add_u32(a.loop_count, add_l)
+                rem = rem - loops * cur_dur
+                if !rem.is_finite() || rem < 0.0 || rem >= cur_dur { rem = 0.0 }
+            }
+            let el = rem.to_f32()
+            a.elapsed = if std.f32.is_finite(el) { std.f32.clamp(el, 0.0f32, cur_dur.to_f32()) } else { 0.0f32 }
+            let ev = if 0u64 < clip.events.len() { clip.events[0u64] } else { 0u32 }
+            if ev != 0u32 { a.last_event = ev }
+            return ev
+        }
+    }
+
+    let cyc = if clip.mode != .Once { clip_cycle_duration_f64(clip, n) } else { 0.0 }
+    if clip.mode != .Once && cyc > 0.0 && rem >= cyc {
+        let ratio = rem / cyc
+        if !ratio.is_finite() || ratio >= 1e15 {
+            a.loop_count = 0xFFFFFFFFu32
+            rem = 0.0
+        } else {
+            let wraps = std.f64.floor(ratio)
+            let add_w = if wraps >= 4294967295.0 { 4294967295u32 } else { wraps.to_u32() }
+            a.loop_count = sat_add_u32(a.loop_count, add_w)
+            rem = rem - wraps * cyc
+            if !rem.is_finite() || rem < 0.0 || rem >= cyc { rem = 0.0 }
+        }
+    }
+
+    let max_adv = if clip.mode == .PingPong { n * 2u64 + 2u64 } else { n + 2u64 }
+    let emitted_ev: u32 = 0u32
+    let adv: u64 = 0u64
+    while adv < max_adv {
+        let si = a.step.to_u64()
+        let dur = safe_dur_f64(clip, si)
+        if rem < dur { break }
+        rem = rem - dur
+        match clip.mode {
+            .Once => {
+                if a.step < last_step {
+                    a.step = a.step + 1u32
+                    let nsi = a.step.to_u64()
+                    if nsi < clip.events.len() && clip.events[nsi] != 0u32 {
+                        emitted_ev = clip.events[nsi]
+                        a.last_event = emitted_ev
+                    }
+                } else {
+                    a.elapsed = dur.to_f32()
+                    a.finished = true
+                    return emitted_ev
+                }
+            }
+            .Loop => {
+                if a.step < last_step {
+                    a.step = a.step + 1u32
+                } else {
+                    a.step = 0u32
+                    if a.loop_count < 0xFFFFFFFFu32 { a.loop_count = a.loop_count + 1u32 }
+                }
+                let nsi = a.step.to_u64()
+                if nsi < clip.events.len() && clip.events[nsi] != 0u32 {
+                    emitted_ev = clip.events[nsi]
+                    a.last_event = emitted_ev
+                }
+            }
+            .PingPong => {
+                if a.direction > 0 {
+                    if a.step < last_step {
+                        a.step = a.step + 1u32
+                        if a.step == last_step { a.direction = -1 }
+                    } else {
+                        a.direction = -1
+                        if a.step > 0u32 { a.step = a.step - 1u32 }
+                        if a.step == 0u32 {
+                            a.direction = 1
+                            if a.loop_count < 0xFFFFFFFFu32 { a.loop_count = a.loop_count + 1u32 }
+                        }
+                    }
+                } else {
+                    if a.step > 0u32 {
+                        a.step = a.step - 1u32
+                        if a.step == 0u32 {
+                            a.direction = 1
+                            if a.loop_count < 0xFFFFFFFFu32 { a.loop_count = a.loop_count + 1u32 }
+                        }
+                    } else {
+                        a.direction = 1
+                        if a.step < last_step { a.step = a.step + 1u32 }
+                        if a.step == last_step { a.direction = -1 }
+                    }
+                }
+                let nsi = a.step.to_u64()
+                if nsi < clip.events.len() && clip.events[nsi] != 0u32 {
+                    emitted_ev = clip.events[nsi]
+                    a.last_event = emitted_ev
+                }
+            }
+        }
+        adv += 1u64
+    }
+    let final_dur = safe_dur_f64(clip, a.step.to_u64()).to_f32()
+    if std.f64.is_finite(rem) && rem >= 0.0 {
+        let el = rem.to_f32()
+        a.elapsed = if std.f32.is_finite(el) { std.f32.clamp(el, 0.0f32, final_dur) } else { 0.0f32 }
+    } else {
+        a.elapsed = 0.0f32
+    }
+    emitted_ev
+}
+
+/// Draws the animator's active frame using pivot alignment and XOR flip flags (including negative `scale`).
+pub fn SpriteAnimator.draw(
+    a: SpriteAnimator,
+    sheet: view SpriteSheet,
+    clip: view SpriteClip,
+    pos: math.Vec2,
+    scale: math.Vec2,
+    rotation_deg: f32,
+    tint: Rgba,
+) needs { Draw } {
+    if !pos.is_finite() || !scale.is_finite() || !std.f32.is_finite(rotation_deg) {
+        return
+    }
+    let .Some(frame_idx) = a.current_frame_index(clip) else { return }
+    let .Some(fr) = sheet.get_frame(frame_idx) else { return }
+    if !rect_is_finite(fr.src) || !fr.pivot.is_finite() { return }
+    let fx = (a.flip_x != clip.flip_x) != (scale.x < 0.0f32)
+    let fy = (a.flip_y != clip.flip_y) != (scale.y < 0.0f32)
+    let src_w = std.f32.abs(fr.src.w)
+    let src_h = std.f32.abs(fr.src.h)
+    if !std.f32.is_finite(src_w) || !std.f32.is_finite(src_h) || src_w <= 0.0f32 || src_h <= 0.0f32 {
+        return
+    }
+    let dst_w = src_w * std.f32.abs(scale.x)
+    let dst_h = src_h * std.f32.abs(scale.y)
+    if !std.f32.is_finite(dst_w) || !std.f32.is_finite(dst_h) || dst_w <= 0.0f32 || dst_h <= 0.0f32 {
+        return
+    }
+    let signed_w = if fx { -src_w } else { src_w }
+    let signed_h = if fy { -src_h } else { src_h }
+    let src = RectF.new(fr.src.x, fr.src.y, signed_w, signed_h)
+    let dst = RectF.new(pos.x, pos.y, dst_w, dst_h)
+    let origin = math.Vec2.new(fr.pivot.x * dst_w, fr.pivot.y * dst_h)
+    if !origin.is_finite() { return }
+    draw_texture_pro(sheet.tex, src, dst, origin, rotation_deg, tint)
+}
+
+/// Deterministic indexed transition rule inside `SpriteStateMachine`.
+@derive(Copy, Eq)
+pub struct SpriteTransition {
+    pub from_state: u32
+    pub to_state: u32
+    pub trigger_id: u32
+    pub on_finish: bool
+    pub reset_target: bool
+}
+
+/// Zero-global indexed animation state machine (`caps: []`).
+pub struct SpriteStateMachine {
+    pub clips: Vec<SpriteClip>
+    pub transitions: Vec<SpriteTransition>
+    pub animator: SpriteAnimator
+}
+
+pub fn SpriteStateMachine.new() -> SpriteStateMachine {
+    SpriteStateMachine { clips: [], transitions: [], animator: SpriteAnimator.new(0u32) }
+}
+
+pub fn SpriteStateMachine.add_state(mut sm: SpriteStateMachine, move clip: SpriteClip) -> u32 {
+    let id = sm.clips.len().to_u32()
+    sm.clips.push(move clip)
+    id
+}
+
+pub fn SpriteStateMachine.add_transition(
+    mut sm: SpriteStateMachine,
+    from_state: u32,
+    to_state: u32,
+    trigger_id: u32,
+) {
+    sm.transitions.push(SpriteTransition {
+        from_state,
+        to_state,
+        trigger_id,
+        on_finish: false,
+        reset_target: true,
+    })
+}
+
+pub fn SpriteStateMachine.add_auto_transition(mut sm: SpriteStateMachine, from_state: u32, to_state: u32) {
+    sm.transitions.push(SpriteTransition {
+        from_state,
+        to_state,
+        trigger_id: 0u32,
+        on_finish: true,
+        reset_target: true,
+    })
+}
+
+pub fn SpriteStateMachine.current_state(sm: view SpriteStateMachine) -> u32 {
+    sm.animator.clip_index
+}
+
+pub fn SpriteStateMachine.set_state(mut sm: SpriteStateMachine, state_id: u32, restart: bool) -> bool {
+    if state_id.to_u64() >= sm.clips.len() { return false }
+    sm.animator.play(state_id, restart)
+    true
+}
+
+pub fn SpriteStateMachine.trigger(mut sm: SpriteStateMachine, trigger_id: u32) -> bool {
+    if trigger_id == 0u32 { return false }
+    let cur = sm.animator.clip_index
+    for i in 0..sm.transitions.len() {
+        let tr = sm.transitions[i]
+        if !tr.on_finish && tr.from_state == cur && tr.trigger_id == trigger_id && tr.to_state.to_u64() < sm.clips.len() {
+            sm.animator.play(tr.to_state, tr.reset_target)
+            return true
+        }
+    }
+    false
+}
+
+pub fn SpriteStateMachine.update(mut sm: SpriteStateMachine, dt: f32) -> u32 {
+    let cur = sm.animator.clip_index.to_u64()
+    if cur >= sm.clips.len() { return 0u32 }
+    if sm.animator.paused || !std.f32.is_finite(dt) || dt <= 0.0f32 {
+        sm.animator.last_event = 0u32
+        return 0u32
+    }
+    let ev = sm.animator.update(sm.clips[cur], dt)
+    if sm.animator.finished {
+        let cur_u32 = sm.animator.clip_index
+        for i in 0..sm.transitions.len() {
+            let tr = sm.transitions[i]
+            if tr.on_finish && tr.from_state == cur_u32 && tr.to_state.to_u64() < sm.clips.len() {
+                sm.animator.play(tr.to_state, tr.reset_target)
+                if ev != 0u32 { sm.animator.last_event = ev }
+                break
+            }
+        }
+    }
+    ev
+}
+
+pub fn SpriteStateMachine.draw(
+    sm: view SpriteStateMachine,
+    sheet: view SpriteSheet,
+    pos: math.Vec2,
+    scale: math.Vec2,
+    rotation_deg: f32,
+    tint: Rgba,
+) needs { Draw } {
+    let cur = sm.animator.clip_index.to_u64()
+    if cur >= sm.clips.len() { return }
+    sm.animator.draw(sheet, sm.clips[cur], pos, scale, rotation_deg, tint)
+}
+
+/// Zero-allocation batch update across an array of `SpriteAnimator` cursors.
+/// Returns the count of emitted non-zero frame events.
+pub fn step_sprite_animators(mut animators: [SpriteAnimator], clips: [SpriteClip], raw_dt: f32) -> u32 {
+    let n_anim = animators.len()
+    let n_clip = clips.len()
+    if n_anim == 0u64 || n_clip == 0u64 { return 0u32 }
+    let events: u32 = 0u32
+    for i in 0..n_anim {
+        if i >= animators.len() { break }
+        let ci = animators[i].clip_index.to_u64()
+        if ci < n_clip && ci < clips.len() {
+            let ev = animators[i].update(clips[ci], raw_dt)
+            if ev != 0u32 && events < 0xFFFFFFFFu32 {
+                events += 1u32
+            }
+        }
+    }
+    events
+}

@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "terra_bot_linux.main"
     deps: [
-        Dep { name: "jonlib" },
+        Dep { name: "fletch" },
         Dep { name: "terra_core" },
-        Dep { name: "jonlib_linux", allow_ffi: true },
+        Dep { name: "fletch_linux", allow_ffi: true },
         Dep { name: "image", source: .Blood },
     ]
 }

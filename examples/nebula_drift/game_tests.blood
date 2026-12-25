@@ -1,6 +1,6 @@
 namespace nebula_drift
 
-priv fn draw_parity_nebula() needs { jonlib.Draw, jonlib.Draw3D } {
+priv fn draw_parity_nebula() needs { fletch.Draw, fletch.Draw3D } {
     let g = nebula_core.NebulaState.new(42u64)
     for _i in 0..10u64 { let _ = g.step_pure(0.2f32, 0.05f32, false, 0.016f32) }
     let assets = nebula_core.NebulaAssets.create()
@@ -10,13 +10,13 @@ priv fn draw_parity_nebula() needs { jonlib.Draw, jonlib.Draw3D } {
 
 @target(os: "macos")
 test "Nebula Drift Metal frame matches Headless.Software" {
-    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+    let sw = provide { fletch.Headless.Software(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
-    let mtl = provide { jonlib_mac.MacSys, jonlib_mac.Offscreen(160u32, 120u32) } {
+    let mtl = provide { fletch_mac.MacSys, fletch_mac.Offscreen(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib_mac.Offscreen.snapshot_image()
+        fletch_mac.Offscreen.snapshot_image()
     }
     let rep = image.diff(sw, mtl, image.DiffOptions.within(3u8))?
     assert rep.mismatched <= 128u64
@@ -24,13 +24,13 @@ test "Nebula Drift Metal frame matches Headless.Software" {
 
 @target(os: "linux")
 test "Nebula Drift Vulkan frame matches Headless.Software" {
-    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+    let sw = provide { fletch.Headless.Software(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
-    let vk = provide { jonlib_linux.LinuxSys, jonlib_linux.Offscreen(160u32, 120u32) } {
+    let vk = provide { fletch_linux.LinuxSys, fletch_linux.Offscreen(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib_linux.OffscreenControl.snapshot_image()
+        fletch_linux.OffscreenControl.snapshot_image()
     }
     let rep = image.diff(sw, vk, image.DiffOptions.within(3u8))?
     assert rep.mismatched <= 128u64
@@ -38,13 +38,13 @@ test "Nebula Drift Vulkan frame matches Headless.Software" {
 
 @target(os: "windows")
 test "Nebula Drift D3D11 frame matches Headless.Software" {
-    let sw = provide { jonlib.Headless.Software(160u32, 120u32) } {
+    let sw = provide { fletch.Headless.Software(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib.Headless.snapshot_image()
+        fletch.Headless.snapshot_image()
     }
-    let d3d = provide { jonlib_win.WinSys, jonlib_win.Offscreen(160u32, 120u32) } {
+    let d3d = provide { fletch_win.WinSys, fletch_win.Offscreen(160u32, 120u32) } {
         draw_parity_nebula()
-        jonlib_win.OffscreenControl.snapshot_image()
+        fletch_win.OffscreenControl.snapshot_image()
     }
     let rep = image.diff(sw, d3d, image.DiffOptions.within(3u8))?
     assert rep.mismatched <= 128u64

@@ -28,12 +28,12 @@ pub fn make_demo_world(seed: u64, screen_w: u32, screen_h: u32) -> TerraWorld {
 
 pub fn step_terra_host_frame(
     mut w: TerraWorld,
-    step_sfx: jonlib.SoundId,
-    pulse_sfx: jonlib.SoundId,
+    step_sfx: fletch.SoundId,
+    pulse_sfx: fletch.SoundId,
     smoke_frames: u64,
     frames: u64,
-) -> (bool, u32, u32) needs { jonlib.Draw, jonlib.Input, jonlib.Time, jonlib.Audio } {
-    let dt = jonlib.get_frame_time()
+) -> (bool, u32, u32) needs { fletch.Draw, fletch.Input, fletch.Time, fletch.Audio } {
+    let dt = fletch.get_frame_time()
     let step_dt = if smoke_frames > 0u64 {
         w.loop_state.fixed_dt
     } else if std.f32.is_finite(dt) && dt > 0.0f32 {
@@ -49,33 +49,33 @@ pub fn step_terra_host_frame(
         turn = if (frames % 20u64) < 10u64 { 0.35f32 } else { -0.35f32 }
         if frames == 10u64 { w.cycle_camera() }
     } else {
-        if jonlib.is_key_pressed(.Escape) { return (true, 0u32, 0u32) }
-        if jonlib.is_key_pressed(.R) { w = TerraWorld.new(42u64 + (frames % 360u64)) }
-        if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { mx = mx - 1.0f32 }
-        if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { mx = mx + 1.0f32 }
-        if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { mz = mz - 1.0f32 }
-        if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { mz = mz + 1.0f32 }
-        if jonlib.is_key_down(.Q) { turn = turn + 1.0f32 }
-        if jonlib.is_key_down(.E) { turn = turn - 1.0f32 }
-        if jonlib.is_key_pressed(.C) { w.cycle_camera() }
-        if jonlib.is_key_pressed(.H) { w.toggle_shadows() }
-        if jonlib.is_gamepad_available(0u32) {
-            mx = mx + jonlib.get_gamepad_axis_movement(0u32, .LeftX)
-            mz = mz + jonlib.get_gamepad_axis_movement(0u32, .LeftY)
-            turn = turn - jonlib.get_gamepad_axis_movement(0u32, .RightX)
-            if jonlib.is_gamepad_button_pressed(0u32, .FaceUp) { w.cycle_camera() }
-            if jonlib.is_gamepad_button_pressed(0u32, .FaceRight) { w.toggle_shadows() }
+        if fletch.is_key_pressed(.Escape) { return (true, 0u32, 0u32) }
+        if fletch.is_key_pressed(.R) { w = TerraWorld.new(42u64 + (frames % 360u64)) }
+        if fletch.is_key_down(.A) || fletch.is_key_down(.Left) { mx = mx - 1.0f32 }
+        if fletch.is_key_down(.D) || fletch.is_key_down(.Right) { mx = mx + 1.0f32 }
+        if fletch.is_key_down(.W) || fletch.is_key_down(.Up) { mz = mz - 1.0f32 }
+        if fletch.is_key_down(.S) || fletch.is_key_down(.Down) { mz = mz + 1.0f32 }
+        if fletch.is_key_down(.Q) { turn = turn + 1.0f32 }
+        if fletch.is_key_down(.E) { turn = turn - 1.0f32 }
+        if fletch.is_key_pressed(.C) { w.cycle_camera() }
+        if fletch.is_key_pressed(.H) { w.toggle_shadows() }
+        if fletch.is_gamepad_available(0u32) {
+            mx = mx + fletch.get_gamepad_axis_movement(0u32, .LeftX)
+            mz = mz + fletch.get_gamepad_axis_movement(0u32, .LeftY)
+            turn = turn - fletch.get_gamepad_axis_movement(0u32, .RightX)
+            if fletch.is_gamepad_button_pressed(0u32, .FaceUp) { w.cycle_camera() }
+            if fletch.is_gamepad_button_pressed(0u32, .FaceRight) { w.toggle_shadows() }
         }
     }
     let (steps, ev) = w.advance(mx, mz, turn, step_dt)
-    let sw = jonlib.screen_width()
-    let sh = jonlib.screen_height()
+    let sw = fletch.screen_width()
+    let sh = fletch.screen_height()
     if steps > 0u32 && sw >= 16u32 && sh >= 16u32 {
         w.push_hud_trail_for_screen(sw, sh, steps.to_f32() * w.loop_state.fixed_dt)
     }
     let cam = w.active_camera()
     let fwd = cam.target.sub(cam.position).normalize_or_zero()
-    jonlib.set_listener_3d(jonlib.AudioListener3D {
+    fletch.set_listener_3d(fletch.AudioListener3D {
         position: cam.position,
         forward: fwd,
         up: math.Vec3.Y,
@@ -83,10 +83,10 @@ pub fn step_terra_host_frame(
         speed_of_sound: 343.0f32,
     })
     if ev.footstep_planted {
-        let _ = jonlib.play_sound_3d(step_sfx, jonlib.AudioSource3D.at(ev.footstep_pos), 0.35f32, false)
+        let _ = fletch.play_sound_3d(step_sfx, fletch.AudioSource3D.at(ev.footstep_pos), 0.35f32, false)
     }
     if ev.beacon_pulse {
-        let _ = jonlib.play_sound_3d(pulse_sfx, jonlib.AudioSource3D.at(ev.beacon_pos), 0.25f32, false)
+        let _ = fletch.play_sound_3d(pulse_sfx, fletch.AudioSource3D.at(ev.beacon_pos), 0.25f32, false)
     }
     (false, sw, sh)
 }
