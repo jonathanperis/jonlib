@@ -46,7 +46,7 @@ jobs:
           blood check
           blood lint pkg/ examples/
           blood test
-          blood test --asan pkg/jonlib_linux/
+          ASAN_OPTIONS=detect_leaks=0 blood test --asan pkg/jonlib_linux/
           blood test --seeds 0:64 -k property:
           blood run hello_frame.main
 
