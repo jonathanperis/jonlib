@@ -59,6 +59,9 @@ pkg/
     audio.blood      # SoundSlotMap, WAV/QOA/FLAC/Ogg/MP3 decode, MusicStream, 3D spatial voices, zero-alloc master DSP
     render3d.blood   # Camera3D, 4-light LightRig, Material3D (pkg/materials), PbrMaterialMaps, shadows, IBL skybox, instancing, Draw3D
     frustum.blood    # ZO [0,1] Gribb-Hartmann Frustum3D, Plane3D, AABB/sphere culling, draw_model_culled helper
+    bvh.blood        # flat iterative Bvh3D raycast acceleration, transformed raycasts, AABB queries (zero-alloc)
+    particles.blood  # fixed-capacity swap-remove ParticleEmitter2D/3D with deterministic PRNG (zero-alloc)
+    replay.blood     # binary JRPL InputReplay, InputRecorder, and Headless.Replay deterministic layer
     model.blood      # pure-Blood Wavefront .obj & binary glTF 2.0 .glb loader (PBR maps, morph targets, weights)
     anim.blood       # glTF 2.0 skeletal animation, TRS/weights sampling, zero-alloc skinning & morph blending
     software.blood   # pure-Blood RGBA8 Framebuffer + ZO depth buffer + 2x2 MSAA RT resolve + Headless.Software

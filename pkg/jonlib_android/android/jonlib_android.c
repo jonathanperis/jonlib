@@ -3,6 +3,7 @@
 // Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
 // so headless CI builds stay clean while full desktop environments get live backends.
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -2778,7 +2779,6 @@ static int vk_init_renderer(JonlibAndroidWindow *win, VkPhysicalDevice phys, uin
         .pImageInfo = &sh_wii,
     };
     vkUpdateDescriptorSets(win->vk_dev, 1u, &sh_wds, 0u, NULL);
-    win->bound_sh_view = src_view;
     VkDescriptorImageInfo pbr_init_ii = {
         .sampler = win->vk_samplers[0],
         .imageView = win->vk_white.view,

@@ -2786,3 +2786,228 @@ test "property: Frustum3D contains target and satisfies point-in-box implies int
         assert fr.intersects_box(b)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bvh_raycast_zero_alloc_wrapper(bvh: view Bvh3D, ray: math.Ray) -> bool {
+    bvh.raycast(ray, 50.0f32).hit
+}
+
+@budget(max_heap_allocs: 0)
+priv fn particles_2d_zero_alloc_wrapper(mut em: ParticleEmitter2D, dt: f32) -> u64 {
+    em.update(dt)
+    em.active_count()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn particles_3d_zero_alloc_wrapper(mut em: ParticleEmitter3D, dt: f32) -> u64 {
+    em.update(dt)
+    em.active_count()
+}
+
+test "M17B Bvh3D raycast, transformed raycast, and query_aabb match brute force" {
+    let empty = Bvh3D.build_triangles([], [])
+    assert empty.node_count() == 0u64 && empty.triangle_count() == 0u64
+    let miss_e = empty.raycast(math.Ray.new(math.Vec3.ZERO, math.Vec3.Z), 10.0f32)
+    assert !miss_e.hit
+
+    let torus = gen_mesh_torus(1.0f32, 0.35f32, 16u32, 12u32, WHITE)
+    let bvh = Bvh3D.build_mesh(torus)
+    assert bvh.node_count() > 1u64 && bvh.triangle_count() == torus.indices.len() / 3u64
+    let ray = math.Ray.new(math.Vec3.new(3.0f32, 0.05f32, 0.0f32), math.Vec3.NEG_X)
+    assert bvh_raycast_zero_alloc_wrapper(bvh, ray)
+    let hit = bvh.raycast(ray, 20.0f32)
+    let brute = check_collision_ray_mesh(ray, torus, math.Mat4.IDENTITY)
+    assert hit.hit
+    if brute is .Some(bt) {
+        assert approx_eq(hit.distance, bt, 0.0005f32)
+    } else {
+        assert false
+    }
+
+    let xf = math.Mat4.from_scale_rotation_translation(
+        math.Vec3.new(1.5f32, 1.0f32, 1.5f32),
+        math.Quat.from_rotation_y(0.6f32),
+        math.Vec3.new(2.0f32, -0.5f32, -1.0f32),
+    )
+    let wray = math.Ray.new(math.Vec3.new(2.0f32, -0.5f32, 5.0f32), math.Vec3.NEG_Z)
+    let thit = bvh.raycast_transformed(wray, xf, 25.0f32)
+    let tbrute = check_collision_ray_mesh(wray, torus, xf)
+    assert thit.hit == !tbrute.is_none()
+    if tbrute is .Some(bt) {
+        assert approx_eq(thit.distance, bt, 0.002f32)
+        assert thit.normal.is_finite() && thit.normal.length() > 0.5f32
+    }
+
+    let cands: Vec<u32> = []
+    let n_q = bvh.query_aabb(math.Aabb.new(math.Vec3.new(0.5f32, -0.5f32, -0.5f32), math.Vec3.new(1.5f32, 0.5f32, 0.5f32)), mut cands)
+    assert n_q > 0u64 && cands.len() == n_q
+    assert bvh_raycast_hot_bench() > 0u64
+}
+
+test "M17B ParticleEmitter2D and ParticleEmitter3D deterministic simulation and draw" {
+    let e2a = ParticleEmitter2D.with_capacity(64u64, 1234u64, Emitter2DConfig.default())
+    let e2b = ParticleEmitter2D.with_capacity(64u64, 1234u64, Emitter2DConfig.default())
+    assert e2a.emit_burst(100u32) == 64u32
+    assert e2b.emit_burst(100u32) == 64u32
+    let _ = particles_2d_zero_alloc_wrapper(mut e2a, 0.016f32)
+    e2b.update(0.016f32)
+    assert e2a.active_count() == 64u64 && e2b.active_count() == 64u64
+    assert e2a.particles[0u64].pos.x == e2b.particles[0u64].pos.x
+    assert e2a.particles[0u64].pos.y == e2b.particles[0u64].pos.y
+    for _i in 0..20u64 { e2a.update(0.1f32) }
+    assert e2a.active_count() == 0u64
+
+    let e3 = ParticleEmitter3D.with_capacity(32u64, 77u64, Emitter3DConfig.default())
+    assert e3.emit_burst(24u32) == 24u32
+    let _ = particles_3d_zero_alloc_wrapper(mut e3, 0.016f32)
+    let img = provide { jonlib.Headless.Software(64u32, 48u32) } {
+        clear_background(BLACK)
+        e2b.draw(TextureId.NONE)
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 1.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 50.0f32 }
+        begin_mode_3d(cam)
+        e3.draw_billboards(cam, TextureId.NONE)
+        end_mode_3d()
+        jonlib.Headless.snapshot_image()
+    }
+    assert img.w == 64u32 && img.h == 48u32
+    assert particles_update_hot_bench() > 0u64
+}
+
+test "M17B InputReplay binary round-trip, rejection cases, and Headless.Replay playback" {
+    let rec = InputRecorder.new(99u64)
+    let f0 = ReplayFrame.zero(0.016f32)
+    f0.press_key(.W)
+    f0.press_mouse(.Left)
+    f0.mouse_x = 120.5f32
+    f0.mouse_y = 64.25f32
+    f0.wheel = 1.5f32
+    f0.press_gamepad(.FaceDown)
+    f0.gp_axis_x = 0.5f32
+    rec.record_frame(f0)
+    let f1 = ReplayFrame.zero(0.02f32)
+    f1.press_key(.D)
+    f1.flags = 1u8
+    rec.record_frame(f1)
+    let replay = rec.finish()
+    let raw = replay.to_bytes()
+    assert raw.len() == REPLAY_HEADER_BYTES + 2u64 * REPLAY_FRAME_BYTES
+
+    let decoded = InputReplay.from_bytes(raw)?
+    assert decoded.seed == 99u64 && decoded.frames.len() == 2u64
+    assert decoded.frames[0u64] == f0 && decoded.frames[1u64] == f1
+
+    // Rejection checks.
+    let bad_hdr = raw.clone()
+    bad_hdr[0u64] = 'X'
+    assert (try { let _ = InputReplay.from_bytes(bad_hdr)?; false } catch {
+        ReplayError.InvalidHeader => true,
+        ReplayError.UnsupportedVersion | ReplayError.Truncated | ReplayError.CorruptFrame | ReplayError.FrameLimitExceeded => false,
+    })
+    let bad_ver = raw.clone()
+    bad_ver[4u64] = 9u8
+    assert (try { let _ = InputReplay.from_bytes(bad_ver)?; false } catch {
+        ReplayError.UnsupportedVersion => true,
+        ReplayError.InvalidHeader | ReplayError.Truncated | ReplayError.CorruptFrame | ReplayError.FrameLimitExceeded => false,
+    })
+    let trunc: Vec<u8> = [REPLAY_MAGIC_0, REPLAY_MAGIC_1]
+    assert (try { let _ = InputReplay.from_bytes(trunc)?; false } catch {
+        ReplayError.Truncated => true,
+        ReplayError.InvalidHeader | ReplayError.UnsupportedVersion | ReplayError.CorruptFrame | ReplayError.FrameLimitExceeded => false,
+    })
+    let huge: Vec<u8> = Vec.filled(REPLAY_HEADER_BYTES, 0u8)
+    huge[0u64] = REPLAY_MAGIC_0; huge[1u64] = REPLAY_MAGIC_1; huge[2u64] = REPLAY_MAGIC_2; huge[3u64] = REPLAY_MAGIC_3
+    huge[4u64] = 1u8; huge[19u64] = 1u8 // > MAX_REPLAY_FRAMES
+    assert (try { let _ = InputReplay.from_bytes(huge)?; false } catch {
+        ReplayError.FrameLimitExceeded => true,
+        ReplayError.InvalidHeader | ReplayError.UnsupportedVersion | ReplayError.Truncated | ReplayError.CorruptFrame => false,
+    })
+    let nan_frame = raw.clone()
+    nan_frame[20u64] = 0u8; nan_frame[21u64] = 0u8; nan_frame[22u64] = 192u8; nan_frame[23u64] = 127u8 // quiet NaN dt
+    assert (try { let _ = InputReplay.from_bytes(nan_frame)?; false } catch {
+        ReplayError.CorruptFrame => true,
+        ReplayError.InvalidHeader | ReplayError.UnsupportedVersion | ReplayError.Truncated | ReplayError.FrameLimitExceeded => false,
+    })
+
+    // Playback via Headless.Replay.
+    provide { jonlib.Headless.Replay(decoded) } {
+        assert jonlib.Headless.Replay.total_frames() == 2u64
+        assert !jonlib.Headless.Replay.is_finished()
+        assert jonlib.Headless.Replay.advance_frame()
+        assert is_key_pressed(.W) && is_key_down(.W)
+        assert is_mouse_button_pressed(.Left)
+        assert approx_eq(get_mouse_position().x, 120.5f32, 0.001f32)
+        assert is_gamepad_available(0u32) && is_gamepad_button_pressed(0u32, .FaceDown)
+        assert get_gamepad_axis_movement(0u32, .LeftX) > 0.3f32
+        assert jonlib.Headless.Replay.advance_frame()
+        assert is_key_released(.W) && is_key_pressed(.D)
+        assert window_should_close()
+        assert get_frame_count() == 2u64
+        assert !jonlib.Headless.Replay.advance_frame()
+        assert jonlib.Headless.Replay.is_finished()
+    }
+}
+
+test "property: Bvh3D raycast matches check_collision_ray_mesh on arbitrary rays" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let mesh = gen_mesh_cube(2.0f32, 2.0f32, 2.0f32, WHITE)
+    let bvh = Bvh3D.build_mesh(mesh)
+    let ox = random.int_span(-50i64, 50i64).to_f32() / 10.0f32
+    let oy = random.int_span(-50i64, 50i64).to_f32() / 10.0f32
+    let oz = random.int_span(-50i64, 50i64).to_f32() / 10.0f32
+    let dx = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
+    let dy = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
+    let dz = random.int_span(-100i64, 100i64).to_f32() / 100.0f32
+    let ray = math.Ray.new(math.Vec3.new(ox, oy, oz), math.Vec3.new(dx, dy, dz))
+    let hit = bvh.raycast(ray, 1000.0f32)
+    let brute = check_collision_ray_mesh(ray, mesh, math.Mat4.IDENTITY)
+    match brute {
+        .Some(bt) => {
+            if bt <= 1000.0f32 {
+                assert hit.hit
+                assert approx_eq(hit.distance, bt, 0.002f32)
+                assert hit.point.is_finite() && hit.normal.is_finite()
+            } else {
+                assert !hit.hit
+            }
+        }
+        .None => assert !hit.hit,
+    }
+}
+
+test "property: ParticleEmitter2D and 3D stay bounded, finite, and deterministic" (seed: u64, mut random: std.Tape) {
+    let cap = random.pick(32u64) + 1u64
+    let e2 = ParticleEmitter2D.with_capacity(cap, seed, Emitter2DConfig.default())
+    let e3 = ParticleEmitter3D.with_capacity(cap, seed, Emitter3DConfig.default())
+    let steps = random.pick(12u64) + 1u64
+    for _i in 0..steps {
+        let burst = random.pick(16u64).to_u32()
+        let _ = e2.emit_burst(burst)
+        let _ = e3.emit_burst(burst)
+        let dt = (random.pick(50u64).to_f32() + 1.0f32) / 100.0f32
+        e2.update(dt)
+        e3.update(dt)
+        assert e2.active_count() <= cap && e3.active_count() <= cap
+    }
+    for i in 0..e2.active_count() {
+        assert e2.particles[i].pos.is_finite() && e2.particles[i].vel.is_finite()
+    }
+    for i in 0..e3.active_count() {
+        assert e3.particles[i].pos.is_finite() && e3.particles[i].vel.is_finite()
+    }
+}
+
+test "property: InputReplay.from_bytes handles arbitrary bytes without trapping" (seed: u64, mut random: std.Tape) {
+    let _seed = seed
+    let n = random.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity_u8(n)
+    for _i in 0..n {
+        buf.push(random.pick(256u64).to_u8())
+    }
+    let handled = try {
+        let rep = InputReplay.from_bytes(buf)?
+        rep.frames.len() <= MAX_REPLAY_FRAMES.to_u64()
+    } catch {
+        ReplayError.InvalidHeader | ReplayError.UnsupportedVersion | ReplayError.Truncated | ReplayError.CorruptFrame | ReplayError.FrameLimitExceeded => true,
+    }
+    assert handled
+}

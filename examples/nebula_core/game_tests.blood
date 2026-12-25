@@ -59,3 +59,55 @@ test "property: Nebula Drift step_pure never produces NaN or escapes corridor" (
         assert g.ship_y >= -0.55f32 && g.ship_y <= 1.55f32
     }
 }
+
+priv fn step_nebula_from_input(mut g: NebulaState) needs { jonlib.Input, jonlib.Time } {
+    let sx: f32 = 0.0f32
+    let sy: f32 = 0.0f32
+    if jonlib.is_key_down(.A) || jonlib.is_key_down(.Left) { sx = sx - 1.0f32 }
+    if jonlib.is_key_down(.D) || jonlib.is_key_down(.Right) { sx = sx + 1.0f32 }
+    if jonlib.is_key_down(.W) || jonlib.is_key_down(.Up) { sy = sy + 1.0f32 }
+    if jonlib.is_key_down(.S) || jonlib.is_key_down(.Down) { sy = sy - 1.0f32 }
+    let boost = jonlib.is_key_down(.Space)
+    if jonlib.is_key_pressed(.C) { g.cycle_camera() }
+    let _ = g.step_pure(sx, sy, boost, jonlib.get_frame_time())
+}
+
+test "M17B Nebula Drift live Input matches binary InputReplay via Headless.Replay" {
+    let rec = jonlib.InputRecorder.new(42u64)
+    let live_res = provide { jonlib.Input.Test, jonlib.Time.Test(60u32), jonlib.Headless.Software(96u32, 72u32) } {
+        let g = NebulaState.new(42u64)
+        for i in 0..20u64 {
+            jonlib.Input.Test.begin_frame()
+            jonlib.Input.Test.set_key(.D, i < 10u64)
+            jonlib.Input.Test.set_key(.A, i >= 10u64 && i < 16u64)
+            jonlib.Input.Test.set_key(.W, (i % 4u64) < 2u64)
+            jonlib.Input.Test.set_key(.Space, i >= 5u64 && i < 12u64)
+            jonlib.Input.Test.set_key(.C, i == 8u64)
+            jonlib.Time.Test.step(0.016f32)
+            rec.record_current(jonlib.get_frame_time())
+            step_nebula_from_input(mut g)
+        }
+        let assets = NebulaAssets.create()
+        render_nebula_frame(g, assets, 96u32, 72u32)
+        assets.destroy()
+        (g.score, g.ship_x, g.ship_y, g.shield, g.time, jonlib.Headless.checksum())
+    }
+    let raw = rec.finish().to_bytes()
+    let parsed = jonlib.InputReplay.from_bytes(raw)?
+    let rep_res = provide { jonlib.Headless.Replay(parsed), jonlib.Headless.Software(96u32, 72u32) } {
+        let g = NebulaState.new(42u64)
+        while jonlib.Headless.Replay.advance_frame() {
+            step_nebula_from_input(mut g)
+        }
+        let assets = NebulaAssets.create()
+        render_nebula_frame(g, assets, 96u32, 72u32)
+        assets.destroy()
+        (g.score, g.ship_x, g.ship_y, g.shield, g.time, jonlib.Headless.checksum())
+    }
+    assert live_res.0 == rep_res.0
+    assert live_res.1 == rep_res.1
+    assert live_res.2 == rep_res.2
+    assert live_res.3 == rep_res.3
+    assert live_res.4 == rep_res.4
+    assert live_res.5 == rep_res.5
+}
