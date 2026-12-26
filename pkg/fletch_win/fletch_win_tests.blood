@@ -21,6 +21,12 @@ test "Windows C and HLSL ABI layouts and VK key mapping" {
     assert win_vk_to_key(0x44u32) == .Some(.D)
     assert win_vk_to_key(0x20u32) == .Some(.Space)
     assert win_vk_to_key(0x26u32) == .Some(.Up)
+    assert win_vk_to_key(0xA0u32) == .Some(.LeftShift)
+    assert win_vk_to_key(0xA1u32) == .Some(.RightShift)
+    assert win_vk_to_key(0xA2u32) == .Some(.LeftControl)
+    assert win_vk_to_key(0xA3u32) == .Some(.RightControl)
+    assert win_vk_to_key(0xA4u32) == .Some(.LeftAlt)
+    assert win_vk_to_key(0xA5u32) == .Some(.RightAlt)
     assert win_vk_to_key(0xFFu32) == .None
     assert pack_rgba_u32(fletch.Rgba.new(1u8, 2u8, 3u8, 4u8)) == 0x04030201u32
 }
@@ -850,5 +856,21 @@ test "M61 Windows VK 82-key map, MouseCursor, backing_scale, and async FileDialo
         let buf: [u8; 64] = [0u8; 64]
         let st: [i32; 1] = [0]
         assert WinSys.file_dialog_poll(mut buf, mut st) == 0 && st[0u64] == 0
+        WinSys.set_size(0u64, 320u32, 240u32)
+        WinSys.set_cursor_locked(0u64, 0)
+    }
+    provide { WinSys, fletch_win.Window("Fletch Win R3 — é/日本語", 96u32, 64u32) } {
+        let sc = fletch.backing_scale()
+        assert std.f32.is_finite(sc) && sc >= 0.5f32 && sc <= 4.0f32
+        fletch.set_window_title("Fletch Win R3 — Title")
+        fletch.set_window_size(128u32, 96u32)
+        fletch.poll_events()
+        fletch.hide_cursor()
+        assert fletch.is_cursor_hidden()
+        fletch.show_cursor()
+        assert !fletch.is_cursor_hidden()
+        fletch.begin_drawing()
+        fletch.clear_background(fletch.SLATE)
+        fletch.end_drawing()
     }
 }

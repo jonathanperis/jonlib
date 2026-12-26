@@ -1400,6 +1400,10 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
             if linux_evdev_to_key(ev.code) is .Some(k) {
                 ctx.input.set_key(k, true)
             }
+        } else if ev.kind == EV_KEY_REPEAT {
+            if linux_evdev_to_key(ev.code) is .Some(k) {
+                ctx.input.set_key_repeat(k)
+            }
         } else if ev.kind == EV_KEY_UP {
             if linux_evdev_to_key(ev.code) is .Some(k) {
                 ctx.input.set_key(k, false)
@@ -1450,7 +1454,16 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
     }
     for gi in 0..fletch.MAX_GAMEPADS {
         if ctx.gamepad_scratch[gi].connected != 0u32 {
-            ctx.input.set_gamepad_connected(gi.to_u32(), true, "evdev-js")
+            let nlen: u64 = 0u64
+            while nlen < 64u64 && ctx.gamepad_scratch[gi].name[nlen] != 0u8 {
+                nlen = nlen + 1u64
+            }
+            let gname = if nlen > 0u64 {
+                std.text.from_utf8_lossy(ctx.gamepad_scratch[gi].name[0u64..nlen])
+            } else {
+                "evdev-js"
+            }
+            ctx.input.set_gamepad_connected(gi.to_u32(), true, gname)
             for bi in 0..fletch.GAMEPAD_BUTTON_COUNT {
                 ctx.input.set_gamepad_button_index(gi.to_u32(), bi, ctx.gamepad_scratch[gi].buttons[bi] != 0u8)
             }
@@ -1464,14 +1477,10 @@ priv fn drain_linux_events(mut ctx: LinuxContext) needs { LinuxSys } {
 }
 
 pub service fletch_linux.WindowControl {
-    fn poll_events()
-    fn begin_drawing()
-    fn end_drawing()
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
     fn has_swapchain() -> bool
     fn vulkan_is_active() -> bool
-    fn last_frame_failed() -> bool
 }
 
 pub service fletch_linux.OffscreenControl {
@@ -1534,11 +1543,11 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
             ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
-            if ctx.vk_active {
+            if ctx.handle != 0u64 {
                 LinuxSys.clear_custom_shader_3d(ctx.handle)
                 LinuxSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
                 LinuxSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
-                ctx.sync_ext_3d()
+                if ctx.vk_active { ctx.sync_ext_3d() }
             }
             ctx.batch3d.end_camera()
         }
@@ -1858,8 +1867,8 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
     }
 }
 
-/// Linux Wayland/X11 + Vulkan window provider mirroring `fletch_mac.Window` contracts.
-pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch_linux.WindowControl needs { LinuxSys } {
+/// Linux Wayland/X11 + Vulkan window provider implementing `fletch.WindowControl` and `fletch_linux.WindowControl`.
+pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch.WindowControl, fletch_linux.WindowControl needs { LinuxSys } {
     let state: Shared<Mutex<LinuxContext>> = new_linux_window_state(title, width, height)
     defer release_linux_window_state(move state)
     fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
@@ -1898,11 +1907,11 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
             ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
-            if ctx.vk_active {
+            if ctx.handle != 0u64 {
                 LinuxSys.clear_custom_shader_3d(ctx.handle)
                 LinuxSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
                 LinuxSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
-                ctx.sync_ext_3d()
+                if ctx.vk_active { ctx.sync_ext_3d() }
             }
             ctx.batch3d.end_camera()
         }
@@ -2292,6 +2301,64 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
             }
         }
     }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
+    }
+    fn last_frame_failed() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.frame_failed }
+    }
+    fn hide_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { LinuxSys.set_cursor_hidden(ctx.handle, 1) }
+            ctx.input.set_cursor_hidden(true)
+        }
+    }
+    fn show_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { LinuxSys.set_cursor_hidden(ctx.handle, 0) }
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn disable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { LinuxSys.set_cursor_locked(ctx.handle, 1) }
+            ctx.input.set_cursor_locked(true)
+        }
+    }
+    fn enable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { LinuxSys.set_cursor_locked(ctx.handle, 0) }
+            ctx.input.set_cursor_locked(false)
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn toggle_fullscreen() {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 { LinuxSys.toggle_fullscreen(ctx.handle) }
+        }
+    }
+    fn set_window_title(new_title: str) {
+        Shared.with_mutex(state) { ctx =>
+            if ctx.handle != 0u64 {
+                provide { std.mem.Arena } {
+                    let cs = try { std.ffi.CStr.from_str(new_title)? } catch { std.Malformed { .. } => c"fletch" }
+                    LinuxSys.set_title(ctx.handle, cs)
+                }
+            }
+        }
+    }
+    fn set_window_size(new_w: u32, new_h: u32) {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 && new_w > 0u32 && new_h > 0u32 {
+                LinuxSys.set_size(ctx.handle, new_w, new_h)
+                ctx.width = new_w
+                ctx.height = new_h
+            }
+        }
+    }
+    fn take_screenshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
     fn window_backend() -> u32 {
         Shared.with_mutex(state) { ctx =>
             if ctx.handle != 0u64 { LinuxSys.window_backend(ctx.handle) } else { 0u32 }
@@ -2310,7 +2377,19 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     fn vulkan_is_active() -> bool {
         Shared.with_mutex(state) { ctx => is_vk_live(ctx) }
     }
-    fn last_frame_failed() -> bool {
-        Shared.with_mutex(state) { ctx => ctx.frame_failed }
-    }
 }
+
+pub fn poll_events() needs { fletch.WindowControl } { fletch.WindowControl.poll_events() }
+pub fn begin_drawing() needs { fletch.WindowControl } { fletch.WindowControl.begin_drawing() }
+pub fn end_drawing() needs { fletch.WindowControl } { fletch.WindowControl.end_drawing() }
+pub fn window_is_active() -> bool needs { fletch.WindowControl } { fletch.WindowControl.is_active() }
+pub fn last_frame_failed() -> bool needs { fletch.WindowControl } { fletch.WindowControl.last_frame_failed() }
+pub fn backing_scale() -> f32 needs { fletch.Input } { fletch.backing_scale() }
+pub fn hide_cursor() needs { fletch.WindowControl } { fletch.WindowControl.hide_cursor() }
+pub fn show_cursor() needs { fletch.WindowControl } { fletch.WindowControl.show_cursor() }
+pub fn disable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.disable_cursor() }
+pub fn enable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { fletch.WindowControl } { fletch.WindowControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { fletch.WindowControl } { fletch.WindowControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { fletch.WindowControl } { fletch.WindowControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { fletch.WindowControl } { fletch.WindowControl.take_screenshot_image() }

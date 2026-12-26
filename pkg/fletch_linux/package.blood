@@ -25,7 +25,6 @@ Package {
                 "optional=pulse-simple",
                 "optional=pulse",
                 "optional=asound",
-                "optional=dbus-1",
             ]
         }
     }

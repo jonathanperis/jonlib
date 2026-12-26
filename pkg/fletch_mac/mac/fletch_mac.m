@@ -1080,14 +1080,20 @@ typedef struct FletchShader3DSlot {
 
     char imePreedit[512];
     uint32_t imeCursor;
+    uint8_t cmdHeldKeys[82];
 }
 - (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b;
 - (void)pushDroppedFile:(const char *)utf8Path;
+- (void)syncDrawableMetricsAndEmitResize;
 @end
 
-@interface FletchMetalView : NSView {
+@interface FletchMetalView : NSView <NSTextInputClient> {
 @public
     __weak FletchMacCtx *ctx;
+    NSTrackingArea *trackingArea;
+    NSMutableString *markedText;
+    NSRange markedRange;
+    NSRange selectedRange;
 }
 @end
 
@@ -1124,8 +1130,7 @@ typedef struct FletchShader3DSlot {
     return NO;
 }
 
-- (void)windowDidResize:(NSNotification *)notification {
-    (void)notification;
+- (void)syncDrawableMetricsAndEmitResize {
     if (metalView == nil || metalLayer == nil || window == nil) {
         return;
     }
@@ -1142,6 +1147,56 @@ typedef struct FletchShader3DSlot {
     metalLayer.contentsScale = s;
     metalLayer.drawableSize = CGSizeMake((CGFloat)newW * s, (CGFloat)newH * s);
     [self pushEventKind:FLETCH_EV_RESIZE code:0u a:(float)newW b:(float)newH];
+}
+
+- (void)windowDidResize:(NSNotification *)notification {
+    (void)notification;
+    [self syncDrawableMetricsAndEmitResize];
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification {
+    (void)notification;
+    [self syncDrawableMetricsAndEmitResize];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    for (uint32_t i = 0u; i < 82u; i++) {
+        if (cmdHeldKeys[i] != 0u) {
+            [self pushEventKind:FLETCH_EV_KEY_UP code:i a:0.0f b:0.0f];
+            cmdHeldKeys[i] = 0u;
+        }
+    }
+    static const struct { NSEventModifierFlags mask; uint32_t key; } kModMap[8] = {
+        { NX_DEVICELSHIFTKEYMASK, 46u },
+        { NX_DEVICERSHIFTKEYMASK, 47u },
+        { NX_DEVICELCTLKEYMASK,   48u },
+        { NX_DEVICERCTLKEYMASK,   49u },
+        { NX_DEVICELALTKEYMASK,   50u },
+        { NX_DEVICERALTKEYMASK,   51u },
+        { NX_DEVICELCMDKEYMASK,   52u },
+        { NX_DEVICERCMDKEYMASK,   53u },
+    };
+    BOOL emittedDev = NO;
+    for (int i = 0; i < 8; i++) {
+        if ((prevMods & kModMap[i].mask) != 0) {
+            [self pushEventKind:FLETCH_EV_KEY_UP code:kModMap[i].key a:0.0f b:0.0f];
+            emittedDev = YES;
+        }
+    }
+    if (!emittedDev) {
+        if ((prevMods & NSEventModifierFlagShift) != 0) [self pushEventKind:FLETCH_EV_KEY_UP code:46u a:0.0f b:0.0f];
+        if ((prevMods & NSEventModifierFlagControl) != 0) [self pushEventKind:FLETCH_EV_KEY_UP code:48u a:0.0f b:0.0f];
+        if ((prevMods & NSEventModifierFlagOption) != 0) [self pushEventKind:FLETCH_EV_KEY_UP code:50u a:0.0f b:0.0f];
+        if ((prevMods & NSEventModifierFlagCommand) != 0) [self pushEventKind:FLETCH_EV_KEY_UP code:52u a:0.0f b:0.0f];
+    }
+    prevMods = 0;
+    if (metalView != nil) {
+        [metalView.inputContext discardMarkedText];
+        if ([metalView conformsToProtocol:@protocol(NSTextInputClient)]) {
+            [(id<NSTextInputClient>)metalView unmarkText];
+        }
+    }
 }
 
 - (void)dealloc {
@@ -1225,6 +1280,31 @@ typedef struct FletchShader3DSlot {
 
 @implementation FletchMetalView
 
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        markedText = [[NSMutableString alloc] init];
+        markedRange = NSMakeRange(NSNotFound, 0u);
+        selectedRange = NSMakeRange(0u, 0u);
+    }
+    return self;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (trackingArea != nil) {
+        [self removeTrackingArea:trackingArea];
+        trackingArea = nil;
+    }
+    NSTrackingAreaOptions opts =
+        NSTrackingCursorUpdate |
+        NSTrackingMouseEnteredAndExited |
+        NSTrackingActiveInKeyWindow |
+        NSTrackingInVisibleRect;
+    trackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:self userInfo:nil];
+    [self addTrackingArea:trackingArea];
+}
+
 - (BOOL)wantsUpdateLayer {
     return YES;
 }
@@ -1240,10 +1320,69 @@ typedef struct FletchShader3DSlot {
     return YES;
 }
 
+static void fletch_mac_emit_utf16_chars(FletchMacCtx *c, NSString *chars) {
+    if (c == nil || chars == nil || chars.length == 0u) return;
+    for (NSUInteger i = 0u; i < chars.length; i++) {
+        unichar ch = [chars characterAtIndex:i];
+        if (ch >= 0xD800u && ch <= 0xDBFFu && i + 1u < chars.length) {
+            unichar lo = [chars characterAtIndex:i + 1u];
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                uint32_t cp = 0x10000u + (((uint32_t)(ch - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
+                [c pushEventKind:FLETCH_EV_CHAR code:cp a:0.0f b:0.0f];
+                i += 1u;
+                continue;
+            }
+        }
+        if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu)) {
+            [c pushEventKind:FLETCH_EV_CHAR code:(uint32_t)ch a:0.0f b:0.0f];
+        }
+    }
+}
+
+static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
+    size_t n = strnlen(s, maxBytes);
+    if (n == maxBytes && maxBytes > 0u) {
+        size_t back = n;
+        while (back > 0u && (((uint8_t)s[back]) & 0xC0u) == 0x80u) {
+            back -= 1u;
+        }
+        if (back < n) {
+            uint8_t lead = (uint8_t)s[back];
+            size_t need = 1u;
+            if ((lead & 0xE0u) == 0xC0u) need = 2u;
+            else if ((lead & 0xF0u) == 0xE0u) need = 3u;
+            else if ((lead & 0xF8u) == 0xF0u) need = 4u;
+            if (back + need > maxBytes) {
+                n = back;
+            }
+        }
+    }
+    return n;
+}
+
 - (NSPoint)toTopLeft:(NSEvent *)event {
     NSPoint loc = [self convertPoint:event.locationInWindow fromView:nil];
     NSRect bounds = self.bounds;
     return NSMakePoint(loc.x, bounds.size.height - loc.y);
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    FletchMacCtx *c = ctx;
+    if (c == nil || self.window == nil || self.window.firstResponder != self) {
+        return NO;
+    }
+    if (event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand) != 0) {
+        int32_t key = map_mac_keycode(event.keyCode);
+        if (key >= 0 && key < 82) {
+            c->cmdHeldKeys[key] = 1u;
+            [c pushEventKind:(event.isARepeat ? FLETCH_EV_KEY_REPEAT : FLETCH_EV_KEY_DOWN)
+                        code:(uint32_t)key
+                           a:0.0f
+                           b:0.0f];
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -1252,31 +1391,115 @@ typedef struct FletchShader3DSlot {
         return;
     }
     int32_t key = map_mac_keycode(event.keyCode);
-    if (key >= 0) {
+    if (key >= 0 && key < 82) {
+        if ((event.modifierFlags & NSEventModifierFlagCommand) != 0) {
+            c->cmdHeldKeys[key] = 1u;
+        }
         if (event.isARepeat) {
             [c pushEventKind:FLETCH_EV_KEY_REPEAT code:(uint32_t)key a:0.0f b:0.0f];
         } else {
             [c pushEventKind:FLETCH_EV_KEY_DOWN code:(uint32_t)key a:0.0f b:0.0f];
         }
     }
-    NSString *chars = event.characters;
-    if (chars != nil && chars.length > 0u) {
-        for (NSUInteger i = 0u; i < chars.length; i++) {
-            unichar ch = [chars characterAtIndex:i];
-            if (ch >= 0xD800u && ch <= 0xDBFFu && i + 1u < chars.length) {
-                unichar lo = [chars characterAtIndex:i + 1u];
-                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                    uint32_t cp = 0x10000u + (((uint32_t)(ch - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
-                    [c pushEventKind:FLETCH_EV_CHAR code:cp a:0.0f b:0.0f];
-                    i += 1u;
-                    continue;
-                }
-            }
-            if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu)) {
-                [c pushEventKind:FLETCH_EV_CHAR code:(uint32_t)ch a:0.0f b:0.0f];
-            }
+    if ((event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) == 0) {
+        [self interpretKeyEvents:@[event]];
+    }
+}
+
+- (void)doCommandBySelector:(SEL)selector {
+    (void)selector;
+}
+
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    FletchMacCtx *c = ctx;
+    NSString *text = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString *)string string]
+        : (NSString *)string;
+    [markedText setString:@""];
+    markedRange = NSMakeRange(NSNotFound, 0u);
+    selectedRange = NSMakeRange(0u, 0u);
+    if (c != nil) {
+        c->imePreedit[0] = '\0';
+        c->imeCursor = 0u;
+        fletch_mac_emit_utf16_chars(c, text);
+    }
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selRange replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    FletchMacCtx *c = ctx;
+    NSString *text = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString *)string string]
+        : (NSString *)string;
+    if (text == nil || text.length == 0u) {
+        [self unmarkText];
+        return;
+    }
+    [markedText setString:text];
+    markedRange = NSMakeRange(0u, text.length);
+    NSUInteger loc = selRange.location > text.length ? text.length : selRange.location;
+    NSUInteger len = selRange.length;
+    if (loc + len > text.length) len = text.length - loc;
+    selectedRange = NSMakeRange(loc, len);
+    if (c != nil) {
+        const char *utf8 = text.UTF8String;
+        if (utf8 != NULL) {
+            size_t copied = fletch_mac_utf8_trunc_len(utf8, 511u);
+            memcpy(c->imePreedit, utf8, copied);
+            c->imePreedit[copied] = '\0';
+            NSUInteger byteOff = [[text substringToIndex:loc] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            c->imeCursor = (uint32_t)(byteOff > copied ? copied : byteOff);
+        } else {
+            c->imePreedit[0] = '\0';
+            c->imeCursor = 0u;
         }
     }
+}
+
+- (void)unmarkText {
+    [markedText setString:@""];
+    markedRange = NSMakeRange(NSNotFound, 0u);
+    selectedRange = NSMakeRange(0u, 0u);
+    FletchMacCtx *c = ctx;
+    if (c != nil) {
+        c->imePreedit[0] = '\0';
+        c->imeCursor = 0u;
+    }
+}
+
+- (BOOL)hasMarkedText {
+    return markedText.length > 0u;
+}
+
+- (NSRange)markedRange {
+    return markedText.length > 0u ? markedRange : NSMakeRange(NSNotFound, 0u);
+}
+
+- (NSRange)selectedRange {
+    return selectedRange;
+}
+
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
+    return @[];
+}
+
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range;
+    if (actualRange != NULL) *actualRange = NSMakeRange(NSNotFound, 0u);
+    return nil;
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    (void)point;
+    return 0u;
+}
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range;
+    if (actualRange != NULL) *actualRange = NSMakeRange(0u, 0u);
+    if (self.window == nil) return NSZeroRect;
+    return [self.window convertRectToScreen:[self convertRect:NSMakeRect(0.0, 0.0, 0.0, 0.0) toView:nil]];
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
@@ -1313,6 +1536,9 @@ typedef struct FletchShader3DSlot {
     }
     int32_t key = map_mac_keycode(event.keyCode);
     if (key >= 0) {
+        if (key < 82) {
+            c->cmdHeldKeys[key] = 0u;
+        }
         [c pushEventKind:FLETCH_EV_KEY_UP code:(uint32_t)key a:0.0f b:0.0f];
     }
 }
@@ -1322,29 +1548,57 @@ typedef struct FletchShader3DSlot {
     if (c == nil) {
         return;
     }
+    NSEventModifierFlags prev = c->prevMods;
     NSEventModifierFlags mods = event.modifierFlags;
-    NSEventModifierFlags diff = mods ^ c->prevMods;
+    NSEventModifierFlags diff = mods ^ prev;
     c->prevMods = mods;
-    if (diff == 0) {
-        return;
+    static const struct { NSEventModifierFlags mask; uint32_t key; } kModMap[8] = {
+        { NX_DEVICELSHIFTKEYMASK, 46u },
+        { NX_DEVICERSHIFTKEYMASK, 47u },
+        { NX_DEVICELCTLKEYMASK,   48u },
+        { NX_DEVICERCTLKEYMASK,   49u },
+        { NX_DEVICELALTKEYMASK,   50u },
+        { NX_DEVICERALTKEYMASK,   51u },
+        { NX_DEVICELCMDKEYMASK,   52u },
+        { NX_DEVICERCMDKEYMASK,   53u },
+    };
+    BOOL emittedDev = NO;
+    for (int i = 0; i < 8; i++) {
+        if ((diff & kModMap[i].mask) != 0) {
+            BOOL down = (mods & kModMap[i].mask) != 0;
+            [c pushEventKind:(down ? FLETCH_EV_KEY_DOWN : FLETCH_EV_KEY_UP) code:kModMap[i].key a:0.0f b:0.0f];
+            emittedDev = YES;
+        }
     }
-    int32_t key = map_mac_keycode(event.keyCode);
-    if (key < 0) {
-        return;
+    if (!emittedDev && diff != 0) {
+        int32_t key = map_mac_keycode(event.keyCode);
+        if (key >= 0) {
+            BOOL down = NO;
+            BOOL matched = YES;
+            if (diff & NSEventModifierFlagShift) {
+                down = (mods & NSEventModifierFlagShift) != 0;
+            } else if (diff & NSEventModifierFlagControl) {
+                down = (mods & NSEventModifierFlagControl) != 0;
+            } else if (diff & NSEventModifierFlagOption) {
+                down = (mods & NSEventModifierFlagOption) != 0;
+            } else if (diff & NSEventModifierFlagCommand) {
+                down = (mods & NSEventModifierFlagCommand) != 0;
+            } else {
+                matched = NO;
+            }
+            if (matched) {
+                [c pushEventKind:(down ? FLETCH_EV_KEY_DOWN : FLETCH_EV_KEY_UP) code:(uint32_t)key a:0.0f b:0.0f];
+            }
+        }
     }
-    BOOL down = NO;
-    if (diff & NSEventModifierFlagShift) {
-        down = (mods & NSEventModifierFlagShift) != 0;
-    } else if (diff & NSEventModifierFlagControl) {
-        down = (mods & NSEventModifierFlagControl) != 0;
-    } else if (diff & NSEventModifierFlagOption) {
-        down = (mods & NSEventModifierFlagOption) != 0;
-    } else if (diff & NSEventModifierFlagCommand) {
-        down = (mods & NSEventModifierFlagCommand) != 0;
-    } else {
-        return;
+    if ((prev & NSEventModifierFlagCommand) != 0 && (mods & NSEventModifierFlagCommand) == 0) {
+        for (uint32_t i = 0u; i < 82u; i++) {
+            if (c->cmdHeldKeys[i] != 0u) {
+                [c pushEventKind:FLETCH_EV_KEY_UP code:i a:0.0f b:0.0f];
+                c->cmdHeldKeys[i] = 0u;
+            }
+        }
     }
-    [c pushEventKind:(down ? FLETCH_EV_KEY_DOWN : FLETCH_EV_KEY_UP) code:(uint32_t)key a:0.0f b:0.0f];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -1398,7 +1652,8 @@ typedef struct FletchShader3DSlot {
 - (void)mouseMoved:(NSEvent *)event {
     FletchMacCtx *c = ctx;
     if (c == nil) return;
-    if (!c->cursorHidden && c->currentCursor != nil) {
+    NSPoint localPt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!c->cursorHidden && c->currentCursor != nil && NSPointInRect(localPt, self.bounds)) {
         [c->currentCursor set];
     }
     if (c->cursorLocked) {
@@ -1410,9 +1665,10 @@ typedef struct FletchShader3DSlot {
 }
 
 - (void)cursorUpdate:(NSEvent *)event {
-    (void)event;
     FletchMacCtx *c = ctx;
     if (c == nil || c->cursorHidden) return;
+    NSPoint localPt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!NSPointInRect(localPt, self.bounds)) return;
     if (c->currentCursor != nil) {
         [c->currentCursor set];
     } else {
@@ -2237,15 +2493,11 @@ static NSCursor *fletch_mac_resolve_cursor(uint32_t cursor_id) {
         case 5u: return [NSCursor resizeUpDownCursor];
         case 6u:
         case 7u: {
-            SEL diagSel = (cursor_id == 6u)
-                ? NSSelectorFromString(@"_windowResizeNorthEastSouthWestCursor")
-                : NSSelectorFromString(@"_windowResizeNorthWestSouthEastCursor");
-            if ([[NSCursor class] respondsToSelector:diagSel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                id cur = [[NSCursor class] performSelector:diagSel];
-#pragma clang diagnostic pop
-                if ([cur isKindOfClass:[NSCursor class]]) return (NSCursor *)cur;
+            if (@available(macOS 15.0, *)) {
+                NSCursorFrameResizePosition pos = (cursor_id == 6u)
+                    ? NSCursorFrameResizePositionTopRight
+                    : NSCursorFrameResizePositionTopLeft;
+                return [NSCursor frameResizeCursorFromPosition:pos inDirections:NSCursorFrameResizeDirectionsAll];
             }
             return [NSCursor crosshairCursor];
         }
@@ -2263,8 +2515,11 @@ void fletch_mac_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
         NSCursor *cur = fletch_mac_resolve_cursor(cursor_id);
         ctx->cursorId = cursor_id;
         ctx->currentCursor = cur;
-        if (!ctx->offscreen && !ctx->cursorHidden && cur != nil) {
-            [cur set];
+        if (!ctx->offscreen && !ctx->cursorHidden && cur != nil && ctx->window != nil && ctx->metalView != nil && [ctx->window isKeyWindow]) {
+            NSPoint localPt = [ctx->metalView convertPoint:[ctx->window mouseLocationOutsideOfEventStream] fromView:nil];
+            if (NSPointInRect(localPt, ctx->metalView.bounds)) {
+                [cur set];
+            }
         }
     }
 }
@@ -2304,6 +2559,7 @@ void fletch_mac_set_size(uint64_t handle, uint32_t w, uint32_t h) {
                 CGFloat s = ctx->window.backingScaleFactor;
                 if (s <= 0.0) s = 1.0;
                 ctx->scale = (float)s;
+                ctx->metalLayer.contentsScale = s;
                 ctx->metalLayer.drawableSize = CGSizeMake((CGFloat)w * s, (CGFloat)h * s);
             }
         }

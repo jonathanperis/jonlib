@@ -87,6 +87,10 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
     let cmd_scratch: Vec<MetalDrawCmd> = Vec.with_capacity(256u64)
     let actual_w = if handle != 0u64 { MacSys.width(handle) } else { width }
     let actual_h = if handle != 0u64 { MacSys.height(handle) } else { height }
+    let inp = fletch.InputState.new()
+    if handle != 0u64 {
+        inp.set_backing_scale(MacSys.scale(handle))
+    }
     MacContext {
         handle,
         offscreen: false,
@@ -107,7 +111,7 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         cmd_scratch,
         event_scratch: new_event_scratch(),
         gamepad_scratch: new_gamepad_scratch(),
-        input: fletch.InputState.new(),
+        input: inp,
         clock: fletch.FrameClock.new(60u32),
         last_ns: MacSys.now_ns(),
         frame_open: false,
@@ -1821,25 +1825,8 @@ pub fn fletch_mac.Offscreen.last_frame_failed() -> bool needs { fletch_mac.Offsc
     fletch_mac.OffscreenControl.last_frame_failed()
 }
 
-/// Frame lifecycle service paired with `fletch_mac.Window`.
-pub service fletch_mac.WindowControl {
-    fn poll_events()
-    fn begin_drawing()
-    fn end_drawing()
-    fn is_active() -> bool
-    fn last_frame_failed() -> bool
-    fn hide_cursor()
-    fn show_cursor()
-    fn disable_cursor()
-    fn enable_cursor()
-    fn toggle_fullscreen()
-    fn set_window_title(title: str)
-    fn set_window_size(w: u32, h: u32)
-    fn take_screenshot_image() -> image.Image
-}
-
-/// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, and `Time`.
-pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch_mac.WindowControl needs { MacSys } {
+/// Native macOS AppKit window + `CAMetalLayer` provider implementing `Draw`, `Draw3D`, `Input`, `Time`, and `fletch.WindowControl`.
+pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch.WindowControl needs { MacSys } {
     let state: Shared<Mutex<MacContext>> = new_window_state(title, width, height)
     let handle: u64 = mac_state_handle(state)
     defer release_mac_state(move state)
@@ -2236,6 +2223,7 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
         Shared.with_mutex(state) { mut ctx =>
             if ctx.handle != 0u64 { MacSys.set_cursor_locked(ctx.handle, 0) }
             ctx.input.set_cursor_locked(false)
+            ctx.input.set_cursor_hidden(false)
         }
     }
     fn toggle_fullscreen() {
@@ -2267,35 +2255,35 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
 }
 
-pub fn poll_events() needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.poll_events()
+pub fn poll_events() needs { fletch.WindowControl } {
+    fletch.WindowControl.poll_events()
 }
 
-pub fn begin_drawing() needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.begin_drawing()
+pub fn begin_drawing() needs { fletch.WindowControl } {
+    fletch.WindowControl.begin_drawing()
 }
 
-pub fn end_drawing() needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.end_drawing()
+pub fn end_drawing() needs { fletch.WindowControl } {
+    fletch.WindowControl.end_drawing()
 }
 
-pub fn window_is_active() -> bool needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.is_active()
+pub fn window_is_active() -> bool needs { fletch.WindowControl } {
+    fletch.WindowControl.is_active()
 }
 
-pub fn last_frame_failed() -> bool needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.last_frame_failed()
+pub fn last_frame_failed() -> bool needs { fletch.WindowControl } {
+    fletch.WindowControl.last_frame_failed()
 }
 
 pub fn backing_scale() -> f32 needs { fletch.Input } {
     fletch.backing_scale()
 }
 
-pub fn hide_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.hide_cursor() }
-pub fn show_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.show_cursor() }
-pub fn disable_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.disable_cursor() }
-pub fn enable_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.enable_cursor() }
-pub fn toggle_fullscreen() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.toggle_fullscreen() }
-pub fn set_window_title(title: str) needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.set_window_title(title) }
-pub fn set_window_size(w: u32, h: u32) needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.set_window_size(w, h) }
-pub fn take_screenshot_image() -> image.Image needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.take_screenshot_image() }
+pub fn hide_cursor() needs { fletch.WindowControl } { fletch.WindowControl.hide_cursor() }
+pub fn show_cursor() needs { fletch.WindowControl } { fletch.WindowControl.show_cursor() }
+pub fn disable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.disable_cursor() }
+pub fn enable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { fletch.WindowControl } { fletch.WindowControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { fletch.WindowControl } { fletch.WindowControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { fletch.WindowControl } { fletch.WindowControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { fletch.WindowControl } { fletch.WindowControl.take_screenshot_image() }

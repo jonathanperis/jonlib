@@ -1159,6 +1159,37 @@ pub fn is_shortcut_pressed(k: Key) -> bool needs { Input } {
     ((is_ctrl_down() && !is_alt_down()) || is_super_down()) && is_key_pressed(k)
 }
 
+/// Cross-platform window lifecycle and cursor control service implemented by all native window/app layers.
+pub service WindowControl {
+    fn poll_events()
+    fn begin_drawing()
+    fn end_drawing()
+    fn is_active() -> bool
+    fn last_frame_failed() -> bool
+    fn hide_cursor()
+    fn show_cursor()
+    fn disable_cursor()
+    fn enable_cursor()
+    fn toggle_fullscreen()
+    fn set_window_title(title: str)
+    fn set_window_size(w: u32, h: u32)
+    fn take_screenshot_image() -> image.Image
+}
+
+pub fn poll_events() needs { WindowControl } { WindowControl.poll_events() }
+pub fn begin_drawing() needs { WindowControl } { WindowControl.begin_drawing() }
+pub fn end_drawing() needs { WindowControl } { WindowControl.end_drawing() }
+pub fn window_is_active() -> bool needs { WindowControl } { WindowControl.is_active() }
+pub fn last_frame_failed() -> bool needs { WindowControl } { WindowControl.last_frame_failed() }
+pub fn hide_cursor() needs { WindowControl } { WindowControl.hide_cursor() }
+pub fn show_cursor() needs { WindowControl } { WindowControl.show_cursor() }
+pub fn disable_cursor() needs { WindowControl } { WindowControl.disable_cursor() }
+pub fn enable_cursor() needs { WindowControl } { WindowControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { WindowControl } { WindowControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { WindowControl } { WindowControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { WindowControl } { WindowControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { WindowControl } { WindowControl.take_screenshot_image() }
+
 /// Internal control service paired with `fletch.Input.Test`.
 pub service fletch.Input.TestControl {
     fn begin_frame()

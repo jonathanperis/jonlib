@@ -130,15 +130,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let any_frame_failed = false
 
             while !fletch.window_should_close() {
-                fletch_linux.WindowControl.poll_events()
+                fletch.poll_events()
                 if fletch.window_should_close() { break }
                 let (should_quit, sw, sh) = terra_core.step_terra_host_frame(mut w, step_sfx, pulse_sfx, smoke_frames, frames)
                 if should_quit { break }
                 top_up_audio(4608u32)
-                fletch_linux.WindowControl.begin_drawing()
+                fletch.begin_drawing()
                 vis_last = terra_core.render_terra_frame(w, mut assets, sw, sh)
-                fletch_linux.WindowControl.end_drawing()
-                if fletch_linux.WindowControl.last_frame_failed() { any_frame_failed = true }
+                fletch.end_drawing()
+                if fletch.last_frame_failed() { any_frame_failed = true }
                 frames = frames + 1u64
                 if smoke_frames > 0u64 && frames >= smoke_frames { break }
             }

@@ -160,6 +160,7 @@ pub const EV_TOUCH_DOWN: u32 = 10u32
 pub const EV_TOUCH_UP: u32 = 11u32
 pub const EV_TOUCH_MOVE: u32 = 12u32
 pub const EV_TOUCH_CANCEL: u32 = 13u32
+pub const EV_KEY_REPEAT: u32 = 14u32
 
 /// Reports compile-time Linux backend libraries discovered via `__has_include`.
 @derive(Copy, Eq, Show)
@@ -440,6 +441,11 @@ extern service LinuxSys {
     fn format_dialog_filter(kind: i32, filter_spec: std.ffi.CStr, mut out_utf8: [u8]) -> i32 = "fletch_linux_format_dialog_filter"
     fn decode_uri_list(in_bytes: [u8], mut out_utf8: [u8]) -> i32 = "fletch_linux_decode_uri_list"
     fn set_mouse_cursor(handle: u64, cursor_id: u32) = "fletch_linux_set_mouse_cursor"
+    fn set_cursor_hidden(handle: u64, hidden: i32) = "fletch_linux_set_cursor_hidden"
+    fn set_cursor_locked(handle: u64, locked: i32) = "fletch_linux_set_cursor_locked"
+    fn set_title(handle: u64, title: std.ffi.CStr) = "fletch_linux_set_title"
+    fn set_size(handle: u64, w: u32, h: u32) = "fletch_linux_set_size"
+    fn toggle_fullscreen(handle: u64) = "fletch_linux_toggle_fullscreen"
     fn backing_scale(handle: u64) -> f32 = "fletch_linux_backing_scale"
     fn shell_open_url(url: std.ffi.CStr) -> i32 = "fletch_linux_shell_open_url"
     fn app_data_dir(app_name: std.ffi.CStr, mut out_utf8: [u8]) -> i32 = "fletch_linux_app_data_dir"

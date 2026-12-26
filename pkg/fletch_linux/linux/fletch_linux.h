@@ -380,6 +380,11 @@ int32_t fletch_linux_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *ou
 int32_t fletch_linux_format_dialog_filter(int32_t kind, const char *filter_spec, uint8_t *out_utf8, size_t cap);
 int32_t fletch_linux_decode_uri_list(const uint8_t *in_bytes, size_t in_len, uint8_t *out_utf8, size_t cap);
 void fletch_linux_set_mouse_cursor(uint64_t handle, uint32_t cursor_id);
+void fletch_linux_set_cursor_hidden(uint64_t handle, int32_t hidden);
+void fletch_linux_set_cursor_locked(uint64_t handle, int32_t locked);
+void fletch_linux_set_title(uint64_t handle, const char *title);
+void fletch_linux_set_size(uint64_t handle, uint32_t w, uint32_t h);
+void fletch_linux_toggle_fullscreen(uint64_t handle);
 float fletch_linux_backing_scale(uint64_t handle);
 int32_t fletch_linux_shell_open_url(const char *url);
 int32_t fletch_linux_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);

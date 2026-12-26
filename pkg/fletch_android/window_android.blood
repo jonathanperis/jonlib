@@ -34,6 +34,7 @@ pub struct AndroidContext {
     pub last_ns: u64
     pub clear_color: fletch.Rgba
     pub frame_failed: bool = false
+    pub events_polled: bool = false
 }
 
 priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u32) -> AndroidContext needs { AndroidSys } {
@@ -1443,13 +1444,10 @@ priv fn drain_linux_events(mut ctx: AndroidContext) needs { AndroidSys } {
 }
 
 pub service fletch_android.AppControl {
-    fn begin_drawing()
-    fn end_drawing()
     fn window_backend() -> u32
     fn vulkan_devices() -> u32
     fn has_swapchain() -> bool
     fn vulkan_is_active() -> bool
-    fn last_frame_failed() -> bool
 }
 
 pub service fletch_android.OffscreenControl {
@@ -1512,11 +1510,11 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
             ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
-            if ctx.vk_active {
+            if ctx.handle != 0u64 {
                 AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
                 AndroidSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
-                ctx.sync_ext_3d()
+                if ctx.vk_active { ctx.sync_ext_3d() }
             }
             ctx.batch3d.end_camera()
         }
@@ -1836,8 +1834,8 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     }
 }
 
-/// Linux Wayland/X11 + Vulkan window provider mirroring `fletch_mac.Window` contracts.
-pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch_android.AppControl needs { AndroidSys } {
+/// Android NativeActivity + Vulkan window provider implementing `Draw`, `Draw3D`, `Input`, `Time`, `fletch.WindowControl`, and `fletch_android.AppControl`.
+pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch.WindowControl, fletch_android.AppControl needs { AndroidSys } {
     let state: Shared<Mutex<AndroidContext>> = new_linux_window_state(title, width, height)
     defer release_linux_window_state(move state)
     fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
@@ -1876,11 +1874,11 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
             ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
-            if ctx.vk_active {
+            if ctx.handle != 0u64 {
                 AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
                 AndroidSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
-                ctx.sync_ext_3d()
+                if ctx.vk_active { ctx.sync_ext_3d() }
             }
             ctx.batch3d.end_camera()
         }
@@ -2185,8 +2183,26 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn elapsed() -> f64 { Shared.with_mutex(state) { ctx => ctx.clock.elapsed } }
     fn frame_count() -> u64 { Shared.with_mutex(state) { ctx => ctx.clock.frame } }
     fn fps() -> u32 { Shared.with_mutex(state) { ctx => ctx.clock.fps() } }
+    fn poll_events() {
+        Shared.with_mutex(state) { mut ctx =>
+            drain_linux_events(mut ctx)
+            let now = AndroidSys.now_ns()
+            let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+            ctx.last_ns = now
+            ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            ctx.events_polled = true
+        }
+    }
     fn begin_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            if !ctx.events_polled {
+                drain_linux_events(mut ctx)
+                let now = AndroidSys.now_ns()
+                let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
+                ctx.last_ns = now
+                ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
+            }
+            ctx.events_polled = false
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
@@ -2194,11 +2210,6 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
                 ctx.batch3d.clear_geometry()
                 if ctx.vk_active { AndroidSys.shadow_clear(ctx.handle) }
             }
-            drain_linux_events(mut ctx)
-            let now = AndroidSys.now_ns()
-            let dt_ns = if now > ctx.last_ns { now - ctx.last_ns } else { 0u64 }
-            ctx.last_ns = now
-            ctx.clock.step((dt_ns.to_f64() / 1000000000.0).to_f32())
             ctx.batch.clear()
             ctx.batch3d.clear()
             while ctx.target_stack.len() > 0u64 {
@@ -2210,6 +2221,7 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     }
     fn end_drawing() {
         Shared.with_mutex(state) { mut ctx =>
+            ctx.events_polled = false
             if ctx.shadow_active || ctx.shadow_failed {
                 ctx.shadow_active = false
                 ctx.shadow_failed = false
@@ -2246,6 +2258,30 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
                 ctx.frame_failed = true
             }
         }
+    }
+    fn is_active() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.handle != 0u64 }
+    }
+    fn hide_cursor() {
+        Shared.with_mutex(state) { mut ctx => ctx.input.set_cursor_hidden(true) }
+    }
+    fn show_cursor() {
+        Shared.with_mutex(state) { mut ctx => ctx.input.set_cursor_hidden(false) }
+    }
+    fn disable_cursor() {
+        Shared.with_mutex(state) { mut ctx => ctx.input.set_cursor_locked(true) }
+    }
+    fn enable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.input.set_cursor_locked(false)
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn toggle_fullscreen() {}
+    fn set_window_title(_title: str) {}
+    fn set_window_size(_w: u32, _h: u32) {}
+    fn take_screenshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
     }
     fn window_backend() -> u32 {
         Shared.with_mutex(state) { ctx =>

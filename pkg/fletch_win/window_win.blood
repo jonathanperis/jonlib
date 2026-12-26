@@ -44,6 +44,10 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         gamepad_scratch.push(WinGamepad { connected: 0u32, buttons: [0u8; 16], axes: [0.0f32; 6], name: [0u8; 64] })
     }
     let d3d_active = handle != 0u64 && WinSys.d3d_is_active(handle) != 0
+    let inp = fletch.InputState.new()
+    if !offscreen && handle != 0u64 {
+        inp.set_backing_scale(WinSys.backing_scale(handle))
+    }
     WinContext {
         handle,
         offscreen,
@@ -63,7 +67,7 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         cmd_scratch,
         event_scratch,
         gamepad_scratch,
-        input: fletch.InputState.new(),
+        input: inp,
         clock: fletch.FrameClock.new(60u32),
         last_ns: WinSys.now_ns(),
         clear_color: fletch.BLACK,
@@ -1265,15 +1269,7 @@ pub service fletch_win.OffscreenControl {
 }
 
 pub service fletch_win.WindowControl {
-    fn poll_events()
-    fn begin_drawing()
-    fn end_drawing()
-    fn set_title(title: str)
-    fn toggle_fullscreen()
-    fn hide_cursor()
-    fn show_cursor()
     fn d3d_is_active() -> bool
-    fn last_frame_failed() -> bool
 }
 
 priv fn new_win_offscreen_state(width: u32, height: u32) -> Shared<Mutex<WinContext>> needs { WinSys } {
@@ -1631,8 +1627,8 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
 }
 
-/// Interactive Win32 + D3D11 + XInput window provider mirroring `fletch_mac.Window` and `fletch_linux.Window`.
-pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch_win.WindowControl needs { WinSys } {
+/// Interactive Win32 + D3D11 + XInput window provider implementing `fletch.WindowControl` and `fletch_win.WindowControl`.
+pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, fletch.Draw3D, fletch.Input, fletch.Time, fletch.WindowControl, fletch_win.WindowControl needs { WinSys } {
     let state: Shared<Mutex<WinContext>> = new_win_window_state(title, width, height)
     defer release_win_state(move state)
     fn width() -> u32 { Shared.with_mutex(state) { ctx => ctx.active_size().0 } }
@@ -2045,15 +2041,8 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
             }
         }
     }
-    fn set_title(new_title: str) {
-        Shared.with_mutex(state) { ctx =>
-            provide { std.mem.Arena } {
-                let cs = try { std.ffi.CStr.from_str(new_title)? } catch { std.Malformed { .. } => c"fletch" }
-                WinSys.set_title(ctx.handle, cs)
-            }
-        }
-    }
-    fn toggle_fullscreen() { Shared.with_mutex(state) { ctx => WinSys.toggle_fullscreen(ctx.handle) } }
+    fn is_active() -> bool { Shared.with_mutex(state) { ctx => is_d3d_live(ctx) } }
+    fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
     fn hide_cursor() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.input.set_cursor_hidden(true)
@@ -2066,6 +2055,54 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
             WinSys.set_cursor_visible(ctx.handle, 1)
         }
     }
+    fn disable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { WinSys.set_cursor_locked(ctx.handle, 1) }
+            ctx.input.set_cursor_locked(true)
+        }
+    }
+    fn enable_cursor() {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 { WinSys.set_cursor_locked(ctx.handle, 0) }
+            ctx.input.set_cursor_locked(false)
+            ctx.input.set_cursor_hidden(false)
+        }
+    }
+    fn toggle_fullscreen() { Shared.with_mutex(state) { ctx => WinSys.toggle_fullscreen(ctx.handle) } }
+    fn set_window_title(new_title: str) {
+        Shared.with_mutex(state) { ctx =>
+            provide { std.mem.Arena } {
+                let cs = try { std.ffi.CStr.from_str(new_title)? } catch { std.Malformed { .. } => c"fletch" }
+                WinSys.set_title(ctx.handle, cs)
+            }
+        }
+    }
+    fn set_window_size(new_w: u32, new_h: u32) {
+        Shared.with_mutex(state) { mut ctx =>
+            if ctx.handle != 0u64 && new_w > 0u32 && new_h > 0u32 {
+                WinSys.set_size(ctx.handle, new_w, new_h)
+                ctx.width = new_w
+                ctx.height = new_h
+            }
+        }
+    }
+    fn take_screenshot_image() -> image.Image {
+        Shared.with_mutex(state) { mut ctx => ctx.snapshot_image() }
+    }
     fn d3d_is_active() -> bool { Shared.with_mutex(state) { ctx => is_d3d_live(ctx) } }
-    fn last_frame_failed() -> bool { Shared.with_mutex(state) { ctx => ctx.frame_failed } }
 }
+
+pub fn poll_events() needs { fletch.WindowControl } { fletch.WindowControl.poll_events() }
+pub fn begin_drawing() needs { fletch.WindowControl } { fletch.WindowControl.begin_drawing() }
+pub fn end_drawing() needs { fletch.WindowControl } { fletch.WindowControl.end_drawing() }
+pub fn window_is_active() -> bool needs { fletch.WindowControl } { fletch.WindowControl.is_active() }
+pub fn last_frame_failed() -> bool needs { fletch.WindowControl } { fletch.WindowControl.last_frame_failed() }
+pub fn backing_scale() -> f32 needs { fletch.Input } { fletch.backing_scale() }
+pub fn hide_cursor() needs { fletch.WindowControl } { fletch.WindowControl.hide_cursor() }
+pub fn show_cursor() needs { fletch.WindowControl } { fletch.WindowControl.show_cursor() }
+pub fn disable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.disable_cursor() }
+pub fn enable_cursor() needs { fletch.WindowControl } { fletch.WindowControl.enable_cursor() }
+pub fn toggle_fullscreen() needs { fletch.WindowControl } { fletch.WindowControl.toggle_fullscreen() }
+pub fn set_window_title(title: str) needs { fletch.WindowControl } { fletch.WindowControl.set_window_title(title) }
+pub fn set_window_size(w: u32, h: u32) needs { fletch.WindowControl } { fletch.WindowControl.set_window_size(w, h) }
+pub fn take_screenshot_image() -> image.Image needs { fletch.WindowControl } { fletch.WindowControl.take_screenshot_image() }

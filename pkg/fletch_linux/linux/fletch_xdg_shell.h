@@ -36,8 +36,12 @@ struct xdg_toplevel_listener {
 static const struct wl_interface fletch_xdg_wm_base_interface;
 static const struct wl_interface fletch_xdg_surface_interface;
 static const struct wl_interface fletch_xdg_toplevel_interface;
+static const struct wl_interface fletch_wp_cursor_shape_manager_v1_interface;
+static const struct wl_interface fletch_wp_cursor_shape_device_v1_interface;
+static const struct wl_interface fletch_zwp_text_input_manager_v3_interface;
+static const struct wl_interface fletch_zwp_text_input_v3_interface;
 
-static const struct wl_interface *fletch_xdg_types[16] = {
+static const struct wl_interface *fletch_xdg_types[24] = {
     NULL,
     NULL,
     NULL,
@@ -51,6 +55,14 @@ static const struct wl_interface *fletch_xdg_types[16] = {
     NULL,
     &fletch_xdg_toplevel_interface,
     &wl_seat_interface,
+    NULL,
+    NULL,
+    &wl_output_interface,
+    &fletch_wp_cursor_shape_device_v1_interface,
+    &wl_pointer_interface,
+    &fletch_zwp_text_input_v3_interface,
+    &wl_seat_interface,
+    &wl_surface_interface,
     NULL,
     NULL,
     NULL,
@@ -103,7 +115,7 @@ static const struct wl_message fletch_xdg_toplevel_requests[] = {
     { "set_min_size", "ii", fletch_xdg_types + 0 },
     { "set_maximized", "", fletch_xdg_types + 0 },
     { "unset_maximized", "", fletch_xdg_types + 0 },
-    { "set_fullscreen", "?o", fletch_xdg_types + 0 },
+    { "set_fullscreen", "?o", fletch_xdg_types + 15 },
     { "unset_fullscreen", "", fletch_xdg_types + 0 },
     { "set_minimized", "", fletch_xdg_types + 0 },
 };
@@ -197,9 +209,172 @@ static inline void fletch_xdg_toplevel_set_app_id(struct xdg_toplevel *tl, const
     wl_proxy_marshal((struct wl_proxy *)tl, 3u, app_id);
 }
 
+static inline void fletch_xdg_toplevel_set_fullscreen(struct xdg_toplevel *tl, struct wl_output *out) {
+    wl_proxy_marshal((struct wl_proxy *)tl, 11u, out);
+}
+
+static inline void fletch_xdg_toplevel_unset_fullscreen(struct xdg_toplevel *tl) {
+    wl_proxy_marshal((struct wl_proxy *)tl, 12u);
+}
+
 static inline void fletch_xdg_toplevel_destroy(struct xdg_toplevel *tl) {
     wl_proxy_marshal((struct wl_proxy *)tl, 0u);
     wl_proxy_destroy((struct wl_proxy *)tl);
+}
+
+// --- cursor-shape-v1 (wp_cursor_shape_manager_v1 / wp_cursor_shape_device_v1) ---
+
+struct wp_cursor_shape_manager_v1;
+struct wp_cursor_shape_device_v1;
+
+static const struct wl_message fletch_wp_cursor_shape_mgr_requests[] = {
+    { "destroy", "", fletch_xdg_types + 0 },
+    { "get_pointer", "no", fletch_xdg_types + 16 },
+    { "get_tablet_tool_v2", "no", fletch_xdg_types + 0 },
+};
+
+static const struct wl_interface fletch_wp_cursor_shape_manager_v1_interface = {
+    "wp_cursor_shape_manager_v1", 1,
+    3, fletch_wp_cursor_shape_mgr_requests,
+    0, NULL,
+};
+
+static const struct wl_message fletch_wp_cursor_shape_dev_requests[] = {
+    { "destroy", "", fletch_xdg_types + 0 },
+    { "set_shape", "uu", fletch_xdg_types + 0 },
+};
+
+static const struct wl_interface fletch_wp_cursor_shape_device_v1_interface = {
+    "wp_cursor_shape_device_v1", 1,
+    2, fletch_wp_cursor_shape_dev_requests,
+    0, NULL,
+};
+
+static inline struct wp_cursor_shape_device_v1 *fletch_wp_cursor_shape_mgr_get_pointer(
+    struct wp_cursor_shape_manager_v1 *mgr,
+    struct wl_pointer *ptr
+) {
+    struct wl_proxy *id = wl_proxy_marshal_constructor(
+        (struct wl_proxy *)mgr,
+        1u,
+        &fletch_wp_cursor_shape_device_v1_interface,
+        NULL,
+        ptr
+    );
+    return (struct wp_cursor_shape_device_v1 *)id;
+}
+
+static inline void fletch_wp_cursor_shape_mgr_destroy(struct wp_cursor_shape_manager_v1 *mgr) {
+    wl_proxy_marshal((struct wl_proxy *)mgr, 0u);
+    wl_proxy_destroy((struct wl_proxy *)mgr);
+}
+
+static inline void fletch_wp_cursor_shape_dev_set_shape(
+    struct wp_cursor_shape_device_v1 *dev,
+    uint32_t serial,
+    uint32_t shape
+) {
+    wl_proxy_marshal((struct wl_proxy *)dev, 1u, serial, shape);
+}
+
+static inline void fletch_wp_cursor_shape_dev_destroy(struct wp_cursor_shape_device_v1 *dev) {
+    wl_proxy_marshal((struct wl_proxy *)dev, 0u);
+    wl_proxy_destroy((struct wl_proxy *)dev);
+}
+
+// --- text-input-unstable-v3 (zwp_text_input_manager_v3 / zwp_text_input_v3) ---
+
+struct zwp_text_input_manager_v3;
+struct zwp_text_input_v3;
+
+struct zwp_text_input_v3_listener {
+    void (*enter)(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *surface);
+    void (*leave)(void *data, struct zwp_text_input_v3 *ti, struct wl_surface *surface);
+    void (*preedit_string)(void *data, struct zwp_text_input_v3 *ti, const char *text, int32_t cursor_begin, int32_t cursor_end);
+    void (*commit_string)(void *data, struct zwp_text_input_v3 *ti, const char *text);
+    void (*delete_surrounding_text)(void *data, struct zwp_text_input_v3 *ti, uint32_t before_length, uint32_t after_length);
+    void (*done)(void *data, struct zwp_text_input_v3 *ti, uint32_t serial);
+};
+
+static const struct wl_message fletch_zwp_ti_mgr_requests[] = {
+    { "destroy", "", fletch_xdg_types + 0 },
+    { "get_text_input", "no", fletch_xdg_types + 18 },
+};
+
+static const struct wl_interface fletch_zwp_text_input_manager_v3_interface = {
+    "zwp_text_input_manager_v3", 1,
+    2, fletch_zwp_ti_mgr_requests,
+    0, NULL,
+};
+
+static const struct wl_message fletch_zwp_ti_requests[] = {
+    { "destroy", "", fletch_xdg_types + 0 },
+    { "enable", "", fletch_xdg_types + 0 },
+    { "disable", "", fletch_xdg_types + 0 },
+    { "set_surrounding_text", "sii", fletch_xdg_types + 0 },
+    { "set_text_change_cause", "u", fletch_xdg_types + 0 },
+    { "set_content_type", "uu", fletch_xdg_types + 0 },
+    { "set_cursor_rectangle", "iiii", fletch_xdg_types + 0 },
+    { "commit", "", fletch_xdg_types + 0 },
+};
+
+static const struct wl_message fletch_zwp_ti_events[] = {
+    { "enter", "o", fletch_xdg_types + 20 },
+    { "leave", "o", fletch_xdg_types + 20 },
+    { "preedit_string", "?sii", fletch_xdg_types + 0 },
+    { "commit_string", "?s", fletch_xdg_types + 0 },
+    { "delete_surrounding_text", "uu", fletch_xdg_types + 0 },
+    { "done", "u", fletch_xdg_types + 0 },
+};
+
+static const struct wl_interface fletch_zwp_text_input_v3_interface = {
+    "zwp_text_input_v3", 1,
+    8, fletch_zwp_ti_requests,
+    6, fletch_zwp_ti_events,
+};
+
+static inline struct zwp_text_input_v3 *fletch_zwp_ti_mgr_get_text_input(
+    struct zwp_text_input_manager_v3 *mgr,
+    struct wl_seat *seat
+) {
+    struct wl_proxy *id = wl_proxy_marshal_constructor(
+        (struct wl_proxy *)mgr,
+        1u,
+        &fletch_zwp_text_input_v3_interface,
+        NULL,
+        seat
+    );
+    return (struct zwp_text_input_v3 *)id;
+}
+
+static inline void fletch_zwp_ti_mgr_destroy(struct zwp_text_input_manager_v3 *mgr) {
+    wl_proxy_marshal((struct wl_proxy *)mgr, 0u);
+    wl_proxy_destroy((struct wl_proxy *)mgr);
+}
+
+static inline int fletch_zwp_ti_add_listener(
+    struct zwp_text_input_v3 *ti,
+    const struct zwp_text_input_v3_listener *listener,
+    void *data
+) {
+    return wl_proxy_add_listener((struct wl_proxy *)ti, (void (**)(void))listener, data);
+}
+
+static inline void fletch_zwp_ti_enable(struct zwp_text_input_v3 *ti) {
+    wl_proxy_marshal((struct wl_proxy *)ti, 1u);
+}
+
+static inline void fletch_zwp_ti_disable(struct zwp_text_input_v3 *ti) {
+    wl_proxy_marshal((struct wl_proxy *)ti, 2u);
+}
+
+static inline void fletch_zwp_ti_commit(struct zwp_text_input_v3 *ti) {
+    wl_proxy_marshal((struct wl_proxy *)ti, 7u);
+}
+
+static inline void fletch_zwp_ti_destroy(struct zwp_text_input_v3 *ti) {
+    wl_proxy_marshal((struct wl_proxy *)ti, 0u);
+    wl_proxy_destroy((struct wl_proxy *)ti);
 }
 
 #endif // FLETCH_HAVE_WAYLAND

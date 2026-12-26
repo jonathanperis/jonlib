@@ -93,7 +93,7 @@ pkg/
   fletch_mac/      # AppKit/CAMetalLayer + Metal 2D/3D (400B PBR, shadows, IBL, instancing, MSAA, post-FX) + CoreAudio + GameController
     mac/fletch_mac.{h,m}
     mac_ffi.blood  # @derive(abi.C, abi.Metal) structs + MacSys extern service
-    renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + WindowControl)
+    renderer.blood # Offscreen & Window layers (Draw + Draw3D + Input + Time + fletch.WindowControl)
     audio_mac.blood # CoreAudio AudioQueue layer (zero pkg/audio dep; pure-Blood decoder path)
     fletch_mac_tests.blood
   fletch_web/      # pure zero-ffi Wasm32 library (caps: [], test_caps: [], abi.Wgsl) + GpuCanvas/GpuPassCanvas + WebGPU/WebGL2/Canvas2D + WebAudio; demos live in examples/fletch_web_demo/

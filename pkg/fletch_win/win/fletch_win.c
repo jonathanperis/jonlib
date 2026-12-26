@@ -917,6 +917,9 @@ typedef struct FletchWinCtx {
     DWORD saved_style;
     HCURSOR current_cursor;
     uint32_t cursor_id;
+    int32_t cursor_hidden;
+    int32_t cursor_locked;
+    uint32_t mouse_buttons_down;
     float backing_scale;
     uint32_t width;
     uint32_t height;
@@ -1180,21 +1183,169 @@ static int win_create_main_targets(FletchWinCtx *c, uint32_t w, uint32_t h) {
     return 1;
 }
 
+#ifndef MAPVK_VSC_TO_VK_EX
+#define MAPVK_VSC_TO_VK_EX 3u
+#endif
+#ifndef RPC_E_CHANGED_MODE
+#define RPC_E_CHANGED_MODE ((HRESULT)0x80010106L)
+#endif
+#ifndef WM_UNICHAR
+#define WM_UNICHAR 0x0109u
+#endif
+#ifndef UNICODE_NOCHAR
+#define UNICODE_NOCHAR 0xFFFFu
+#endif
+#ifndef WM_XBUTTONDOWN
+#define WM_XBUTTONDOWN 0x020Bu
+#define WM_XBUTTONUP 0x020Cu
+#endif
+#ifndef GET_XBUTTON_WPARAM
+#define GET_XBUTTON_WPARAM(wp) (HIWORD(wp))
+#endif
+
+static HWND volatile g_win_main_hwnd = NULL;
+static volatile LONG g_win_dpi_inited = 0;
+
+static void fletch_win_init_dpi_awareness(void) {
+    if (InterlockedCompareExchange(&g_win_dpi_inited, 1, 0) != 0) return;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32 != NULL) {
+        typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(void *);
+        union { FARPROC fp; SetProcessDpiAwarenessContextFn fn; } u;
+        u.fp = GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (u.fn != NULL) {
+            if (u.fn((void *)(intptr_t)-4)) return; /* PER_MONITOR_AWARE_V2 */
+            if (u.fn((void *)(intptr_t)-3)) return; /* PER_MONITOR_AWARE */
+        }
+    }
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore != NULL) {
+        typedef HRESULT (WINAPI *SetProcessDpiAwarenessFn)(int);
+        union { FARPROC fp; SetProcessDpiAwarenessFn fn; } u;
+        u.fp = GetProcAddress(shcore, "SetProcessDpiAwareness");
+        if (u.fn != NULL) {
+            HRESULT hr = u.fn(2); /* PROCESS_PER_MONITOR_DPI_AWARE */
+            if (SUCCEEDED(hr) || hr == E_ACCESSDENIED) { FreeLibrary(shcore); return; }
+        }
+        FreeLibrary(shcore);
+    }
+    if (u32 != NULL) {
+        typedef BOOL (WINAPI *SetProcessDPIAwareFn)(void);
+        union { FARPROC fp; SetProcessDPIAwareFn fn; } u;
+        u.fp = GetProcAddress(u32, "SetProcessDPIAware");
+        if (u.fn != NULL) (void)u.fn();
+    }
+}
+
+static void fletch_win_adjust_rect_dpi(RECT *r, DWORD style, UINT dpi) {
+    typedef BOOL (WINAPI *AdjustWindowRectExForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static AdjustWindowRectExForDpiFn pAdj = NULL;
+    static int probed = 0;
+    if (!probed) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (u32 != NULL) {
+            union { FARPROC fp; AdjustWindowRectExForDpiFn fn; } u;
+            u.fp = GetProcAddress(u32, "AdjustWindowRectExForDpi");
+            pAdj = u.fn;
+        }
+        probed = 1;
+    }
+    if (pAdj != NULL && dpi >= 24u && dpi <= 768u) {
+        (void)pAdj(r, style, FALSE, 0u, dpi);
+    } else {
+        AdjustWindowRect(r, style, FALSE);
+    }
+}
+
+static int win_utf8_to_wide(const char *src, wchar_t *dst, int dst_cap) {
+    if (dst == NULL || dst_cap <= 0) return 0;
+    dst[0] = L'\0';
+    if (src == NULL || src[0] == '\0') return 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0u, src, -1, dst, dst_cap);
+    if (n <= 0) { dst[0] = L'\0'; return 0; }
+    return n - 1;
+}
+
+static uint32_t win_resolve_vk(WPARAM wp, LPARAM lp) {
+    uint32_t vk = (uint32_t)wp;
+    uint32_t scancode = (uint32_t)((lp >> 16) & 0xFFu);
+    int extended = ((lp >> 24) & 1) != 0;
+    switch (vk) {
+        case VK_SHIFT: {
+            uint32_t mapped = (uint32_t)MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX);
+            return (mapped == VK_LSHIFT || mapped == VK_RSHIFT) ? mapped : VK_LSHIFT;
+        }
+        case VK_CONTROL:
+            return extended ? VK_RCONTROL : VK_LCONTROL;
+        case VK_MENU:
+            return extended ? VK_RMENU : VK_LMENU;
+        default:
+            return vk;
+    }
+}
+
+static void win_mouse_btn_down(FletchWinCtx *c, HWND hwnd, uint32_t btn) {
+    if (c->mouse_buttons_down == 0u) SetCapture(hwnd);
+    c->mouse_buttons_down |= (1u << btn);
+    win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, btn, 0.0f, 0.0f);
+}
+
+static void win_mouse_btn_up(FletchWinCtx *c, HWND hwnd, uint32_t btn) {
+    c->mouse_buttons_down &= ~(1u << btn);
+    if (c->mouse_buttons_down == 0u && GetCapture() == hwnd) ReleaseCapture();
+    win_push_event(c, FLETCH_WIN_EV_MOUSE_UP, btn, 0.0f, 0.0f);
+}
+
+static void win_release_all_mouse_btns(FletchWinCtx *c) {
+    uint32_t mask = c->mouse_buttons_down;
+    c->mouse_buttons_down = 0u;
+    for (uint32_t btn = 0u; btn < 5u; btn++) {
+        if ((mask & (1u << btn)) != 0u) {
+            win_push_event(c, FLETCH_WIN_EV_MOUSE_UP, btn, 0.0f, 0.0f);
+        }
+    }
+}
+
 static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+        if (cs != NULL && cs->lpCreateParams != NULL) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_SETCURSOR:
-            if (c != NULL && LOWORD(lp) == HTCLIENT && c->current_cursor != NULL) {
-                SetCursor(c->current_cursor);
-                return TRUE;
+            if (c != NULL && LOWORD(lp) == HTCLIENT) {
+                if (c->cursor_hidden) { SetCursor(NULL); return TRUE; }
+                if (c->current_cursor != NULL) { SetCursor(c->current_cursor); return TRUE; }
             }
-            return DefWindowProcA(hwnd, msg, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case 0x02E0u: /* WM_DPICHANGED */
             if (c != NULL) {
                 uint32_t dpi = (uint32_t)LOWORD(wp);
                 if (dpi >= 24u && dpi <= 768u) c->backing_scale = (float)dpi / 96.0f;
+                uint32_t old_w = c->width;
+                uint32_t old_h = c->height;
+                const RECT *suggested = (const RECT *)lp;
+                if (suggested != NULL) {
+                    SetWindowPos(
+                        hwnd, NULL,
+                        suggested->left, suggested->top,
+                        suggested->right - suggested->left,
+                        suggested->bottom - suggested->top,
+                        SWP_NOZORDER | SWP_NOACTIVATE
+                    );
+                }
+                if (c->width == old_w && c->height == old_h) {
+                    win_push_event(c, FLETCH_WIN_EV_RESIZE, 0u, (float)c->width, (float)c->height);
+                }
             }
             return 0;
+        case WM_SYSCOMMAND:
+            if ((wp & 0xFFF0u) == SC_KEYMENU) return 0;
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_CLOSE:
             if (c != NULL) win_push_event(c, FLETCH_WIN_EV_CLOSE, 0u, 0.0f, 0.0f);
             return 0;
@@ -1202,15 +1353,23 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (c != NULL) PostQuitMessage(0);
             return 0;
         case WM_KEYDOWN:
+            if (c != NULL) {
+                uint32_t rep = ((lp >> 30) & 1) != 0 ? 1u : 0u;
+                win_push_event(c, rep ? FLETCH_WIN_EV_KEY_REPEAT : FLETCH_WIN_EV_KEY_DOWN, win_resolve_vk(wp, lp), 0.0f, 0.0f);
+            }
+            return 0;
         case WM_SYSKEYDOWN:
             if (c != NULL) {
-                uint32_t rep = ((lp & (1L << 30)) != 0) ? 1u : 0u;
-                win_push_event(c, rep ? FLETCH_WIN_EV_KEY_REPEAT : FLETCH_WIN_EV_KEY_DOWN, (uint32_t)wp, 0.0f, 0.0f);
+                uint32_t rep = ((lp >> 30) & 1) != 0 ? 1u : 0u;
+                win_push_event(c, rep ? FLETCH_WIN_EV_KEY_REPEAT : FLETCH_WIN_EV_KEY_DOWN, win_resolve_vk(wp, lp), 0.0f, 0.0f);
+            }
+            if (wp == VK_F4 && (((lp >> 29) & 1) != 0)) {
+                return DefWindowProcW(hwnd, msg, wp, lp);
             }
             return 0;
         case WM_KEYUP:
         case WM_SYSKEYUP:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_KEY_UP, (uint32_t)wp, 0.0f, 0.0f);
+            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_KEY_UP, win_resolve_vk(wp, lp), 0.0f, 0.0f);
             return 0;
         case WM_CHAR:
             if (c != NULL) {
@@ -1227,6 +1386,28 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         win_push_event(c, FLETCH_WIN_EV_CHAR, ch, 0.0f, 0.0f);
                     }
                 }
+            }
+            return 0;
+        case WM_UNICHAR:
+            if (wp == UNICODE_NOCHAR) return TRUE;
+            if (c != NULL) {
+                c->pending_high_surrogate = 0u;
+                uint32_t ch = (uint32_t)wp;
+                if (ch >= 32u && ch != 127u && ch <= 0x10FFFFu && (ch < 0xD800u || ch > 0xDFFFu)) {
+                    win_push_event(c, FLETCH_WIN_EV_CHAR, ch, 0.0f, 0.0f);
+                }
+            }
+            return 0;
+        case WM_KILLFOCUS:
+            if (c != NULL) {
+                c->pending_high_surrogate = 0u;
+                win_release_all_mouse_btns(c);
+                if (c->cursor_locked) ClipCursor(NULL);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (c != NULL && (HWND)lp != hwnd) {
+                win_release_all_mouse_btns(c);
             }
             return 0;
         case WM_DROPFILES:
@@ -1270,31 +1451,43 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     ImmReleaseContext(hwnd, himc);
                 }
             }
-            return DefWindowProcA(hwnd, msg, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_IME_ENDCOMPOSITION:
             if (c != NULL) {
                 c->ime_preedit[0] = '\0';
                 c->ime_cursor = 0u;
             }
-            return DefWindowProcA(hwnd, msg, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_LBUTTONDOWN:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, 0u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_down(c, hwnd, 0u);
             return 0;
         case WM_LBUTTONUP:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_UP, 0u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_up(c, hwnd, 0u);
             return 0;
         case WM_RBUTTONDOWN:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, 1u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_down(c, hwnd, 1u);
             return 0;
         case WM_RBUTTONUP:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_UP, 1u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_up(c, hwnd, 1u);
             return 0;
         case WM_MBUTTONDOWN:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, 2u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_down(c, hwnd, 2u);
             return 0;
         case WM_MBUTTONUP:
-            if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_UP, 2u, 0.0f, 0.0f);
+            if (c != NULL) win_mouse_btn_up(c, hwnd, 2u);
             return 0;
+        case WM_XBUTTONDOWN:
+            if (c != NULL) {
+                uint32_t xb = (GET_XBUTTON_WPARAM(wp) == 1u) ? 3u : 4u;
+                win_mouse_btn_down(c, hwnd, xb);
+            }
+            return TRUE;
+        case WM_XBUTTONUP:
+            if (c != NULL) {
+                uint32_t xb = (GET_XBUTTON_WPARAM(wp) == 1u) ? 3u : 4u;
+                win_mouse_btn_up(c, hwnd, xb);
+            }
+            return TRUE;
         case WM_MOUSEMOVE:
             if (c != NULL) {
                 float mx = (float)(short)(lp & 0xFFFF);
@@ -1330,7 +1523,7 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         default:
-            return DefWindowProcA(hwnd, msg, wp, lp);
+            return DefWindowProcW(hwnd, msg, wp, lp);
     }
 }
 
@@ -1744,36 +1937,50 @@ static float fletch_win_query_dpi_scale(HWND hwnd);
 
 uint64_t fletch_win_window_create(const char *title, uint32_t w, uint32_t h) {
     if (w == 0u || h == 0u) return 0u;
-    HINSTANCE inst = GetModuleHandleA(NULL);
-    WNDCLASSA wc;
+    fletch_win_init_dpi_awareness();
+    FletchWinCtx *c = (FletchWinCtx *)calloc(1u, sizeof(FletchWinCtx));
+    if (c == NULL) return 0u;
+    c->width = w;
+    c->height = h;
+    c->current_cursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+    c->clear_rgba[3] = 255u;
+
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = fletch_wndproc;
     wc.hInstance = inst;
-    wc.lpszClassName = "FletchWinClass";
-    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-    (void)RegisterClassA(&wc);
+    wc.lpszClassName = L"FletchWinClass";
+    wc.hCursor = c->current_cursor;
+    (void)RegisterClassW(&wc);
 
+    wchar_t wtitle[512];
+    if (win_utf8_to_wide(title, wtitle, 512) <= 0) {
+        wcscpy(wtitle, L"fletch");
+    }
+
+    UINT init_dpi = (UINT)(fletch_win_query_dpi_scale(NULL) * 96.0f + 0.5f);
     RECT r = { 0, 0, (LONG)w, (LONG)h };
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND hwnd = CreateWindowExA(
-        0u, "FletchWinClass", title != NULL ? title : "fletch",
+    fletch_win_adjust_rect_dpi(&r, WS_OVERLAPPEDWINDOW, init_dpi);
+    HWND hwnd = CreateWindowExW(
+        0u, L"FletchWinClass", wtitle,
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
-        NULL, NULL, inst, NULL
+        NULL, NULL, inst, c
     );
-    if (hwnd == NULL) return 0u;
+    if (hwnd == NULL) { free(c); return 0u; }
 
-    FletchWinCtx *c = (FletchWinCtx *)calloc(1u, sizeof(FletchWinCtx));
-    if (c == NULL) { DestroyWindow(hwnd); return 0u; }
     c->hwnd = hwnd;
-    c->width = w;
-    c->height = h;
     c->backing_scale = fletch_win_query_dpi_scale(hwnd);
-    c->current_cursor = LoadCursorA(NULL, IDC_ARROW);
-    c->clear_rgba[3] = 255u;
-    SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)c);
+    RECT cr;
+    if (GetClientRect(hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+        c->width = (uint32_t)(cr.right - cr.left);
+        c->height = (uint32_t)(cr.bottom - cr.top);
+    }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)c);
+    (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_win_main_hwnd, (PVOID)hwnd, NULL);
     DragAcceptFiles(hwnd, TRUE);
-    if (!win_init_d3d(c, hwnd, w, h)) {
+    if (!win_init_d3d(c, hwnd, c->width, c->height)) {
         fletch_win_destroy((uint64_t)(uintptr_t)c);
         return 0u;
     }
@@ -1882,7 +2089,9 @@ void fletch_win_destroy(uint64_t handle) {
     if (c->il2d != NULL) ID3D11InputLayout_Release(c->il2d);
     if (c->vs2d != NULL) ID3D11VertexShader_Release(c->vs2d);
     if (c->hwnd != NULL) {
-        (void)SetWindowLongPtrA(c->hwnd, GWLP_USERDATA, 0);
+        if (c->cursor_locked) { ClipCursor(NULL); c->cursor_locked = 0; }
+        (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_win_main_hwnd, NULL, (PVOID)c->hwnd);
+        (void)SetWindowLongPtrW(c->hwnd, GWLP_USERDATA, 0);
         c->d3d_ready = 0;
         DestroyWindow(c->hwnd);
         c->hwnd = NULL;
@@ -1920,9 +2129,9 @@ uint32_t fletch_win_poll_events(uint64_t handle, FletchWinEvent *out_events, siz
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (c->hwnd != NULL) {
         MSG msg;
-        while (PeekMessageA(&msg, c->hwnd, 0u, 0u, PM_REMOVE)) {
+        while (PeekMessageW(&msg, c->hwnd, 0u, 0u, PM_REMOVE)) {
             TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+            DispatchMessageW(&msg);
         }
     }
     if (out_events == NULL || cap == 0u) return 0u;
@@ -2546,8 +2755,33 @@ void fletch_win_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t
 }
 
 void fletch_win_set_cursor_visible(uint64_t handle, int32_t visible) {
-    (void)handle;
+    int32_t hide = visible ? 0 : 1;
+    if (handle == 0u) { ShowCursor(visible ? TRUE : FALSE); return; }
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (c->cursor_hidden == hide) return;
+    c->cursor_hidden = hide;
     ShowCursor(visible ? TRUE : FALSE);
+}
+
+void fletch_win_set_cursor_locked(uint64_t handle, int32_t locked) {
+    if (handle == 0u) return;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    c->cursor_locked = locked ? 1 : 0;
+    if (locked && c->hwnd != NULL && !c->offscreen) {
+        RECT cr;
+        if (GetClientRect(c->hwnd, &cr)) {
+            POINT tl = { cr.left, cr.top };
+            POINT br = { cr.right, cr.bottom };
+            ClientToScreen(c->hwnd, &tl);
+            ClientToScreen(c->hwnd, &br);
+            RECT sr = { tl.x, tl.y, br.x, br.y };
+            ClipCursor(&sr);
+        }
+        fletch_win_set_cursor_visible(handle, 0);
+    } else {
+        ClipCursor(NULL);
+        fletch_win_set_cursor_visible(handle, 1);
+    }
 }
 
 static float fletch_win_query_dpi_scale(HWND hwnd) {
@@ -2555,7 +2789,7 @@ static float fletch_win_query_dpi_scale(HWND hwnd) {
     static GetDpiForWindowFn pGetDpi = NULL;
     static int probed = 0;
     if (!probed) {
-        HMODULE u32 = GetModuleHandleA("user32.dll");
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
         if (u32 != NULL) {
             union { FARPROC fp; GetDpiForWindowFn fn; } u;
             u.fp = GetProcAddress(u32, "GetDpiForWindow");
@@ -2587,23 +2821,23 @@ float fletch_win_backing_scale(uint64_t handle) {
 void fletch_win_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
     if (handle == 0u) return;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
-    LPCSTR idc = IDC_ARROW;
+    LPCWSTR idc = MAKEINTRESOURCEW(32512);
     switch (cursor_id) {
-        case 1u: idc = IDC_HAND; break;
-        case 2u: idc = IDC_IBEAM; break;
-        case 3u: idc = IDC_CROSS; break;
-        case 4u: idc = IDC_SIZEWE; break;
-        case 5u: idc = IDC_SIZENS; break;
-        case 6u: idc = IDC_SIZENESW; break;
-        case 7u: idc = IDC_SIZENWSE; break;
-        case 8u: idc = IDC_HAND; break;
-        case 9u: idc = IDC_SIZEALL; break;
-        case 10u: idc = IDC_NO; break;
-        default: idc = IDC_ARROW; break;
+        case 1u: idc = MAKEINTRESOURCEW(32649); break; /* IDC_HAND */
+        case 2u: idc = MAKEINTRESOURCEW(32513); break; /* IDC_IBEAM */
+        case 3u: idc = MAKEINTRESOURCEW(32515); break; /* IDC_CROSS */
+        case 4u: idc = MAKEINTRESOURCEW(32644); break; /* IDC_SIZEWE */
+        case 5u: idc = MAKEINTRESOURCEW(32645); break; /* IDC_SIZENS */
+        case 6u: idc = MAKEINTRESOURCEW(32643); break; /* IDC_SIZENESW */
+        case 7u: idc = MAKEINTRESOURCEW(32642); break; /* IDC_SIZENWSE */
+        case 8u: idc = MAKEINTRESOURCEW(32649); break; /* IDC_HAND */
+        case 9u: idc = MAKEINTRESOURCEW(32646); break; /* IDC_SIZEALL */
+        case 10u: idc = MAKEINTRESOURCEW(32648); break; /* IDC_NO */
+        default: idc = MAKEINTRESOURCEW(32512); break; /* IDC_ARROW */
     }
     c->cursor_id = cursor_id;
-    c->current_cursor = LoadCursorA(NULL, idc);
-    if (!c->offscreen && c->current_cursor != NULL) {
+    c->current_cursor = LoadCursorW(NULL, idc);
+    if (!c->offscreen && !c->cursor_hidden && c->current_cursor != NULL) {
         SetCursor(c->current_cursor);
     }
 }
@@ -2611,7 +2845,28 @@ void fletch_win_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
 void fletch_win_set_title(uint64_t handle, const char *title) {
     if (handle == 0u || title == NULL) return;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
-    if (c->hwnd != NULL) SetWindowTextA(c->hwnd, title);
+    if (c->hwnd != NULL) {
+        wchar_t wtitle[512];
+        if (win_utf8_to_wide(title, wtitle, 512) > 0) {
+            SetWindowTextW(c->hwnd, wtitle);
+        }
+    }
+}
+
+void fletch_win_set_size(uint64_t handle, uint32_t w, uint32_t h) {
+    if (handle == 0u || w == 0u || h == 0u) return;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (c->hwnd != NULL && !c->offscreen && !c->fullscreen) {
+        DWORD style = (DWORD)GetWindowLongPtrW(c->hwnd, GWL_STYLE);
+        UINT dpi = (UINT)(fletch_win_backing_scale(handle) * 96.0f + 0.5f);
+        RECT r = { 0, 0, (LONG)w, (LONG)h };
+        fletch_win_adjust_rect_dpi(&r, style, dpi);
+        SetWindowPos(
+            c->hwnd, NULL, 0, 0,
+            r.right - r.left, r.bottom - r.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+        );
+    }
 }
 
 void fletch_win_toggle_fullscreen(uint64_t handle) {
@@ -2619,12 +2874,12 @@ void fletch_win_toggle_fullscreen(uint64_t handle) {
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (c->hwnd == NULL) return;
     if (!c->fullscreen) {
-        c->saved_style = (DWORD)GetWindowLongPtrA(c->hwnd, GWL_STYLE);
+        c->saved_style = (DWORD)GetWindowLongPtrW(c->hwnd, GWL_STYLE);
         GetWindowRect(c->hwnd, &c->saved_rect);
         MONITORINFO mi;
         mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoA(MonitorFromWindow(c->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLongPtrA(c->hwnd, GWL_STYLE, (LONG_PTR)(c->saved_style & ~(WS_OVERLAPPEDWINDOW)));
+        if (GetMonitorInfoW(MonitorFromWindow(c->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            SetWindowLongPtrW(c->hwnd, GWL_STYLE, (LONG_PTR)(c->saved_style & ~(WS_OVERLAPPEDWINDOW)));
             SetWindowPos(
                 c->hwnd, HWND_TOP,
                 mi.rcMonitor.left, mi.rcMonitor.top,
@@ -2635,7 +2890,7 @@ void fletch_win_toggle_fullscreen(uint64_t handle) {
             c->fullscreen = 1;
         }
     } else {
-        SetWindowLongPtrA(c->hwnd, GWL_STYLE, (LONG_PTR)c->saved_style);
+        SetWindowLongPtrW(c->hwnd, GWL_STYLE, (LONG_PTR)c->saved_style);
         SetWindowPos(
             c->hwnd, NULL,
             c->saved_rect.left, c->saved_rect.top,
@@ -4321,7 +4576,8 @@ static size_t fletch_win_build_filter_w(const char *spec, wchar_t *out, size_t c
     return pos;
 }
 
-int32_t fletch_win_file_dialog(
+static int32_t fletch_win_file_dialog_impl(
+    HWND owner,
     int32_t is_save,
     const char *title,
     const char *default_dir,
@@ -4347,6 +4603,7 @@ int32_t fletch_win_file_dialog(
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = (owner != NULL && IsWindow(owner)) ? owner : NULL;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = 1024u;
     ofn.Flags = OFN_NOCHANGEDIR | (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
@@ -4372,7 +4629,73 @@ int32_t fletch_win_file_dialog(
     return (int32_t)(needed - 1);
 }
 
+typedef struct FletchWinSyncDlgJob {
+    HWND owner;
+    int32_t is_save;
+    const char *title;
+    const char *default_dir;
+    const char *default_name;
+    const char *filter_spec;
+    uint8_t *out_utf8;
+    size_t cap;
+    int32_t result;
+} FletchWinSyncDlgJob;
+
+static DWORD WINAPI fletch_win_sync_sta_thread(LPVOID param) {
+    FletchWinSyncDlgJob *j = (FletchWinSyncDlgJob *)param;
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (SUCCEEDED(co_hr) || co_hr == RPC_E_CHANGED_MODE) {
+        j->result = fletch_win_file_dialog_impl(
+            j->owner, j->is_save, j->title, j->default_dir, j->default_name, j->filter_spec, j->out_utf8, j->cap
+        );
+        if (co_hr == S_OK || co_hr == S_FALSE) CoUninitialize();
+    }
+    return 0;
+}
+
+int32_t fletch_win_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    HWND owner = (HWND)InterlockedCompareExchangePointer((PVOID volatile *)&g_win_main_hwnd, NULL, NULL);
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (co_hr == S_OK || co_hr == S_FALSE) {
+        int32_t n = fletch_win_file_dialog_impl(owner, is_save, title, default_dir, default_name, filter_spec, out_utf8, cap);
+        CoUninitialize();
+        return n;
+    }
+    if (co_hr == RPC_E_CHANGED_MODE) {
+        FletchWinSyncDlgJob job = { owner, is_save, title, default_dir, default_name, filter_spec, out_utf8, cap, 0 };
+        HANDLE th = CreateThread(NULL, 0u, fletch_win_sync_sta_thread, &job, 0u, NULL);
+        if (th == NULL) return 0;
+        for (;;) {
+            DWORD w = MsgWaitForMultipleObjects(1u, &th, FALSE, INFINITE, QS_ALLINPUT);
+            if (w == WAIT_OBJECT_0) break;
+            if (w == WAIT_OBJECT_0 + 1u) {
+                MSG msg;
+                while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            } else {
+                WaitForSingleObject(th, INFINITE);
+                break;
+            }
+        }
+        CloseHandle(th);
+        return job.result;
+    }
+    return 0;
+}
+
 typedef struct FletchWinDlgJob {
+    HWND owner;
     int32_t is_save;
     char title[256];
     char default_dir[1024];
@@ -4393,12 +4716,15 @@ static DWORD WINAPI fletch_win_dlg_thread(LPVOID param) {
     HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     FletchWinDlgJob *job = (FletchWinDlgJob *)param;
     uint8_t local_buf[4096];
-    int32_t n = fletch_win_file_dialog(
-        job->is_save, job->title, job->default_dir, job->default_name, job->filter_spec,
-        local_buf, sizeof(local_buf)
-    );
+    int32_t n = 0;
+    if (co_hr == S_OK || co_hr == S_FALSE || co_hr == RPC_E_CHANGED_MODE) {
+        n = fletch_win_file_dialog_impl(
+            job->owner, job->is_save, job->title, job->default_dir, job->default_name, job->filter_spec,
+            local_buf, sizeof(local_buf)
+        );
+    }
     free(job);
-    if (SUCCEEDED(co_hr)) CoUninitialize();
+    if (co_hr == S_OK || co_hr == S_FALSE) CoUninitialize();
     fletch_win_dlg_acquire();
     if (n > 0) {
         size_t cp = (size_t)n < sizeof(g_win_dlg_path) ? (size_t)n : sizeof(g_win_dlg_path);
@@ -4430,6 +4756,7 @@ int32_t fletch_win_file_dialog_begin(
         InterlockedExchange(&g_win_dlg_lock, 0);
         return 0;
     }
+    job->owner = (HWND)InterlockedCompareExchangePointer((PVOID volatile *)&g_win_main_hwnd, NULL, NULL);
     job->is_save = is_save;
     if (title != NULL) { size_t l = strnlen(title, sizeof(job->title) - 1u); memcpy(job->title, title, l); }
     if (default_dir != NULL) { size_t l = strnlen(default_dir, sizeof(job->default_dir) - 1u); memcpy(job->default_dir, default_dir, l); }
@@ -4562,9 +4889,11 @@ void fletch_win_set_blend_mode(uint64_t h, uint32_t m) { (void)h; (void)m; }
 void fletch_win_set_render_state_3d(uint64_t h, uint32_t dt, uint32_t dw, uint32_t cm) { (void)h; (void)dt; (void)dw; (void)cm; }
 void fletch_win_set_scissor(uint64_t h, int32_t e, int32_t x, int32_t y, int32_t w, int32_t ht) { (void)h; (void)e; (void)x; (void)y; (void)w; (void)ht; }
 void fletch_win_set_cursor_visible(uint64_t h, int32_t v) { (void)h; (void)v; }
+void fletch_win_set_cursor_locked(uint64_t h, int32_t l) { (void)h; (void)l; }
 void fletch_win_set_mouse_cursor(uint64_t h, uint32_t c) { (void)h; (void)c; }
 float fletch_win_backing_scale(uint64_t h) { (void)h; return 1.0f; }
 void fletch_win_set_title(uint64_t h, const char *t) { (void)h; (void)t; }
+void fletch_win_set_size(uint64_t h, uint32_t w, uint32_t ht) { (void)h; (void)w; (void)ht; }
 void fletch_win_toggle_fullscreen(uint64_t h) { (void)h; }
 int32_t fletch_win_clear_active(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
 int32_t fletch_win_offscreen_readback(uint64_t h, uint8_t *o, size_t l) { (void)h; (void)o; (void)l; return 0; }
