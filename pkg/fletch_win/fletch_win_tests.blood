@@ -747,3 +747,13 @@ test "M57 Windows ABI struct sizes for Ext3DUniforms and Shader3DScene" {
     assert std.mem.size_of<WinExt3DUniforms>() == 944u64
     assert std.mem.size_of<WinShader3DScene>() == 288u64
 }
+
+@target(os: "windows")
+test "M58 Windows Platform URL allowlist and app_name guard" {
+    provide { WinSys, fletch_win.Platform } {
+        assert !fletch.shell_open_url("javascript:alert(1)")
+        assert fletch.get_app_data_dir("../bad") is .None
+        let dbuf: [u8; 64] = [0u8; 64]
+        assert fletch_win.WinSys.poll_dropped_file(0u64, mut dbuf) == 0
+    }
+}

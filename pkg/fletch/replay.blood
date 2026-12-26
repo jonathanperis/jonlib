@@ -502,6 +502,9 @@ pub layer fletch.Headless.Replay(replay: InputReplay): Input, Time, ReplayContro
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.input.touch_point_id(index) } }
+    fn dropped_files() -> Vec<str> { Shared.with_mutex(state) { s => s.input.dropped_files() } }
+    fn text_input() -> str { Shared.with_mutex(state) { s => s.input.text_input() } }
+    fn ime_composition() -> ImeComposition { Shared.with_mutex(state) { s => s.input.ime_composition() } }
 }
 
 pub fn fletch.Headless.Replay.advance_frame() -> bool needs { ReplayControl } { ReplayControl.advance_frame() }

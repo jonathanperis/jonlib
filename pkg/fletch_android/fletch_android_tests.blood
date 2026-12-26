@@ -577,3 +577,11 @@ test "M57 Android ABI struct sizes for Ext3DUniforms and Shader3DScene" {
     assert std.mem.size_of<AndroidExt3DUniforms>() == 944u64
     assert std.mem.size_of<AndroidShader3DScene>() == 288u64
 }
+
+test "M58 Android Platform app_data_dir and URL guard" {
+    provide { fletch_android.Platform } {
+        assert !fletch.shell_open_url("https://example.com")
+        assert fletch.get_app_data_dir("../bad") is .None
+        assert fletch.get_app_data_dir("FletchDroid") is .Some(dir) && dir == "/data/user/0/FletchDroid/files"
+    }
+}

@@ -2010,6 +2010,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
+    fn dropped_files() -> Vec<str> { Shared.with_mutex(state) { ctx => ctx.input.dropped_files() } }
+    fn text_input() -> str { Shared.with_mutex(state) { ctx => ctx.input.text_input() } }
+    fn ime_composition() -> fletch.ImeComposition { Shared.with_mutex(state) { ctx => ctx.input.ime_composition() } }
     fn frame_time() -> f32 {
         Shared.with_mutex(state) { ctx => ctx.clock.dt }
     }

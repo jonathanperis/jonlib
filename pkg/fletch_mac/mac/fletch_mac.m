@@ -1035,8 +1035,17 @@ typedef struct FletchShader3DSlot {
     uint32_t evHead;
     uint32_t evTail;
     uint32_t evCount;
+
+    char dropPaths[32][1024];
+    uint32_t dropHead;
+    uint32_t dropTail;
+    uint32_t dropCount;
+
+    char imePreedit[512];
+    uint32_t imeCursor;
 }
 - (void)pushEventKind:(uint32_t)kind code:(uint32_t)code a:(float)a b:(float)b;
+- (void)pushDroppedFile:(const char *)utf8Path;
 @end
 
 @interface FletchMetalView : NSView {
@@ -1059,6 +1068,17 @@ typedef struct FletchShader3DSlot {
     events[evTail] = ev;
     evTail = (evTail + 1u) % FLETCH_EV_CAP;
     evCount += 1u;
+}
+
+- (void)pushDroppedFile:(const char *)utf8Path {
+    if (utf8Path == NULL || utf8Path[0] == '\0' || dropCount >= 32u) {
+        return;
+    }
+    size_t n = strnlen(utf8Path, 1023u);
+    memcpy(dropPaths[dropTail], utf8Path, n);
+    dropPaths[dropTail][n] = '\0';
+    dropTail = (dropTail + 1u) % 32u;
+    dropCount += 1u;
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -1204,11 +1224,47 @@ typedef struct FletchShader3DSlot {
     if (chars != nil && chars.length > 0u) {
         for (NSUInteger i = 0u; i < chars.length; i++) {
             unichar ch = [chars characterAtIndex:i];
-            if (ch >= 32u && ch != 127u && (ch < 0xF700u || ch > 0xF8FFu)) {
+            if (ch >= 0xD800u && ch <= 0xDBFFu && i + 1u < chars.length) {
+                unichar lo = [chars characterAtIndex:i + 1u];
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    uint32_t cp = 0x10000u + (((uint32_t)(ch - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
+                    [c pushEventKind:FLETCH_EV_CHAR code:cp a:0.0f b:0.0f];
+                    i += 1u;
+                    continue;
+                }
+            }
+            if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu)) {
                 [c pushEventKind:FLETCH_EV_CHAR code:(uint32_t)ch a:0.0f b:0.0f];
             }
         }
     }
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    if ([pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
+        return NSDragOperationCopy;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    FletchMacCtx *c = ctx;
+    if (c == nil) {
+        return NO;
+    }
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (urls == nil || urls.count == 0u) {
+        return NO;
+    }
+    for (NSURL *u in urls) {
+        const char *p = u.fileSystemRepresentation;
+        if (p != NULL && p[0] != '\0') {
+            [c pushDroppedFile:p];
+        }
+    }
+    return YES;
 }
 
 - (void)keyUp:(NSEvent *)event {
@@ -1933,6 +1989,7 @@ uint64_t fletch_mac_window_create(const char *title, uint32_t w, uint32_t h) {
         FletchMetalView *view = [[FletchMetalView alloc] initWithFrame:rect];
         view.wantsLayer = YES;
         view->ctx = ctx;
+        [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         CAMetalLayer *layer = (CAMetalLayer *)view.layer;
         layer.device = ctx->device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -5047,5 +5104,190 @@ uint32_t fletch_mac_poll_gamepads(FletchMacGamepad *out_pads, size_t cap) {
             count += 1u;
         }
         return count;
+    }
+}
+
+static int32_t fletch_mac_is_safe_url(const char *url) {
+    if (url == NULL) return 0;
+    size_t n = strnlen(url, 2049u);
+    if (n == 0u || n > 2048u) return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)url[i];
+        if (b <= 0x20u || b == 0x7Fu || b == '"' || b == '\'' || b == '`') return 0;
+    }
+    if (n > 7u && strncasecmp(url, "http://", 7u) == 0) return 1;
+    if (n > 8u && strncasecmp(url, "https://", 8u) == 0) return 1;
+    if (n > 7u && strncasecmp(url, "mailto:", 7u) == 0) return 1;
+    return 0;
+}
+
+static int32_t fletch_mac_is_safe_app_name(const char *name) {
+    if (name == NULL) return 0;
+    size_t n = strnlen(name, 129u);
+    if (n == 0u || n > 128u) return 0;
+    if ((n == 1u && name[0] == '.') || (n == 2u && name[0] == '.' && name[1] == '.')) return 0;
+    if (name[0] == ' ' || name[n - 1u] == ' ') return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)name[i];
+        int ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == '-' || b == ' ';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+int32_t fletch_mac_clipboard_get(uint8_t *out_utf8, size_t cap) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSString *s = [pb stringForType:NSPasteboardTypeString];
+        if (s == nil) return 0;
+        const char *utf8 = [s UTF8String];
+        if (utf8 == NULL) return 0;
+        size_t len = strlen(utf8);
+        size_t cp = len < cap ? len : cap;
+        if (cp > 0u) memcpy(out_utf8, utf8, cp);
+        return (cp > (size_t)INT32_MAX) ? INT32_MAX : (int32_t)cp;
+    }
+}
+
+int32_t fletch_mac_clipboard_set(const uint8_t *utf8, size_t len) {
+    @autoreleasepool {
+        NSString *s = @"";
+        if (utf8 != NULL && len > 0u) {
+            s = [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
+            if (s == nil) return 0;
+        }
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        return [pb setString:s forType:NSPasteboardTypeString] ? 1 : 0;
+    }
+}
+
+static NSArray<NSString *> *fletch_mac_parse_filter_exts(const char *filter_spec) {
+    if (filter_spec == NULL || filter_spec[0] == '\0') return nil;
+    NSMutableArray<NSString *> *exts = [NSMutableArray array];
+    NSString *spec = [NSString stringWithUTF8String:filter_spec];
+    if (spec == nil) return nil;
+    for (NSString *entry in [spec componentsSeparatedByString:@";"]) {
+        NSRange bar = [entry rangeOfString:@"|"];
+        if (bar.location == NSNotFound) continue;
+        NSString *list = [entry substringFromIndex:bar.location + 1u];
+        for (NSString *raw in [list componentsSeparatedByString:@","]) {
+            NSString *ext = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (ext.length > 0u && ![ext isEqualToString:@"*"]) {
+                [exts addObject:ext];
+            }
+        }
+    }
+    return exts.count > 0u ? exts : nil;
+}
+
+int32_t fletch_mac_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        NSSavePanel *panel = is_save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
+        if (!is_save) {
+            NSOpenPanel *op = (NSOpenPanel *)panel;
+            op.canChooseFiles = YES;
+            op.canChooseDirectories = NO;
+            op.allowsMultipleSelection = NO;
+        }
+        if (title != NULL && title[0] != '\0') {
+            NSString *t = [NSString stringWithUTF8String:title];
+            if (t != nil) panel.title = t;
+        }
+        if (default_dir != NULL && default_dir[0] != '\0') {
+            NSString *d = [NSString stringWithUTF8String:default_dir];
+            if (d != nil) panel.directoryURL = [NSURL fileURLWithPath:d isDirectory:YES];
+        }
+        if (is_save && default_name != NULL && default_name[0] != '\0') {
+            NSString *fn = [NSString stringWithUTF8String:default_name];
+            if (fn != nil) panel.nameFieldStringValue = fn;
+        }
+        NSArray<NSString *> *exts = fletch_mac_parse_filter_exts(filter_spec);
+        if (exts != nil) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            panel.allowedFileTypes = exts;
+#pragma clang diagnostic pop
+        }
+        NSModalResponse resp = [panel runModal];
+        if (resp != NSModalResponseOK || panel.URL == nil) return 0;
+        const char *path = panel.URL.fileSystemRepresentation;
+        if (path == NULL) return 0;
+        size_t len = strlen(path);
+        if (len > cap) return 0;
+        memcpy(out_utf8, path, len);
+        return (int32_t)len;
+    }
+}
+
+int32_t fletch_mac_shell_open_url(const char *url) {
+    if (!fletch_mac_is_safe_url(url)) return 0;
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:url];
+        if (s == nil) return 0;
+        NSURL *u = [NSURL URLWithString:s];
+        if (u == nil) return 0;
+        return [[NSWorkspace sharedWorkspace] openURL:u] ? 1 : 0;
+    }
+}
+
+int32_t fletch_mac_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap) {
+    if (!fletch_mac_is_safe_app_name(app_name) || out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(
+            NSApplicationSupportDirectory,
+            NSUserDomainMask,
+            YES
+        );
+        if (dirs == nil || dirs.count == 0u) return 0;
+        NSString *leaf = [NSString stringWithUTF8String:app_name];
+        if (leaf == nil) return 0;
+        NSString *full = [dirs[0] stringByAppendingPathComponent:leaf];
+        const char *utf8 = [full UTF8String];
+        if (utf8 == NULL) return 0;
+        size_t len = strlen(utf8);
+        if (len > cap) return 0;
+        memcpy(out_utf8, utf8, len);
+        return (int32_t)len;
+    }
+}
+
+int32_t fletch_mac_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap) {
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        if (ctx->dropCount == 0u) return 0;
+        const char *p = ctx->dropPaths[ctx->dropHead];
+        size_t len = strnlen(p, 1023u);
+        size_t cp = len < cap ? len : cap;
+        if (cp > 0u) memcpy(out_utf8, p, cp);
+        ctx->dropHead = (ctx->dropHead + 1u) % 32u;
+        ctx->dropCount -= 1u;
+        return (int32_t)cp;
+    }
+}
+
+int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out) {
+    if (cursor_out != NULL) *cursor_out = 0u;
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        size_t len = strnlen(ctx->imePreedit, sizeof(ctx->imePreedit) - 1u);
+        if (len == 0u) return 0;
+        size_t cp = len < cap ? len : cap;
+        memcpy(out_utf8, ctx->imePreedit, cp);
+        if (cursor_out != NULL) *cursor_out = ctx->imeCursor;
+        return (int32_t)cp;
     }
 }

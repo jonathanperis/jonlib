@@ -165,6 +165,22 @@ priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
         }
     }
     let gp_count = MacSys.poll_gamepads(mut ctx.gamepad_scratch)
+    let drop_buf: [u8; 1024] = [0u8; 1024]
+    while true {
+        let dn = MacSys.poll_dropped_file(ctx.handle, mut drop_buf)
+        if dn <= 0 { break }
+        let dlen = std.num.min(dn.to_u64(), 1024u64)
+        ctx.input.push_dropped_file(std.text.from_utf8_lossy(drop_buf[0u64..dlen]))
+    }
+    let ime_buf: [u8; 512] = [0u8; 512]
+    let ime_cur: [u32; 1] = [0u32; 1]
+    let in_len = MacSys.get_ime_preedit(ctx.handle, mut ime_buf, mut ime_cur)
+    if in_len > 0 {
+        let ilen = std.num.min(in_len.to_u64(), 512u64)
+        ctx.input.set_ime_composition(std.text.from_utf8_lossy(ime_buf[0u64..ilen]), ime_cur[0u64].to_u64())
+    } else {
+        ctx.input.clear_ime_composition()
+    }
     for gi in 0..fletch.MAX_GAMEPADS {
         if gi < gp_count.to_u64() && ctx.gamepad_scratch[gi].connected != 0u32 {
             ctx.input.set_gamepad_connected(gi.to_u32(), true, "GameController")
@@ -2006,6 +2022,9 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }
+    fn dropped_files() -> Vec<str> { Shared.with_mutex(state) { ctx => ctx.input.dropped_files() } }
+    fn text_input() -> str { Shared.with_mutex(state) { ctx => ctx.input.text_input() } }
+    fn ime_composition() -> fletch.ImeComposition { Shared.with_mutex(state) { ctx => ctx.input.ime_composition() } }
     fn frame_time() -> f32 {
         Shared.with_mutex(state) { ctx => ctx.clock.dt }
     }

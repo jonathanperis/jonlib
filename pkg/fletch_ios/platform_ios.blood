@@ -1,0 +1,45 @@
+namespace fletch_ios
+
+/// Native iOS `Clipboard`, `FileDialog` (no-op on iOS), and `Shell` layer.
+pub layer fletch_ios.Platform: fletch.Clipboard, fletch.FileDialog, fletch.Shell needs { IosSys } {
+    fn get_text() -> str {
+        let buf: [u8; 65536] = [0u8; 65536]
+        let n = IosSys.clipboard_get(mut buf)
+        if n <= 0 { return "" }
+        let len = std.num.min(n.to_u64(), 65536u64)
+        std.text.from_utf8_lossy(buf[0u64..len])
+    }
+    fn set_text(text: str) -> bool {
+        let bytes: [u8] = text
+        IosSys.clipboard_set(bytes) != 0
+    }
+    fn open_file(_title: str, _default_dir: str, _filters: [fletch.FileFilter]) -> Option<str> {
+        .None
+    }
+    fn save_file(
+        _title: str,
+        _default_dir: str,
+        _default_name: str,
+        _filters: [fletch.FileFilter],
+    ) -> Option<str> {
+        .None
+    }
+    fn open_url(url: str) -> bool {
+        if !fletch.is_safe_open_url(url) { return false }
+        provide { std.mem.Arena } {
+            let cs = try { std.ffi.CStr.from_str(url)? } catch { std.Malformed { .. } => return false }
+            IosSys.shell_open_url(cs) != 0
+        }
+    }
+    fn app_data_dir(app_name: str) -> Option<str> {
+        if !fletch.is_safe_app_name(app_name) { return .None }
+        let buf: [u8; 4096] = [0u8; 4096]
+        let n = provide { std.mem.Arena } {
+            let cs = try { std.ffi.CStr.from_str(app_name)? } catch { std.Malformed { .. } => return .None }
+            IosSys.app_data_dir(cs, mut buf)
+        }
+        if n <= 0 { return .None }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        .Some(std.text.from_utf8_lossy(buf[0u64..len]))
+    }
+}

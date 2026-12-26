@@ -338,6 +338,22 @@ int32_t fletch_linux_has_alsa(void);
 uint32_t fletch_linux_window_backend(uint64_t handle);
 uint32_t fletch_linux_vulkan_devices(uint64_t handle);
 
+int32_t fletch_linux_clipboard_get(uint8_t *out_utf8, size_t cap);
+int32_t fletch_linux_clipboard_set(const uint8_t *utf8, size_t len);
+int32_t fletch_linux_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+);
+int32_t fletch_linux_shell_open_url(const char *url);
+int32_t fletch_linux_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
+int32_t fletch_linux_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap);
+int32_t fletch_linux_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out);
+
 #ifdef __cplusplus
 }
 #endif

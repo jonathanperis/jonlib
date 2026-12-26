@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2 & 5 at **M44A–M57** — #36 `world_synergy_3d_64x100`, #41 `agx_tonemap_256x256_50`, #42 `pbr_ggx_fog_4096_100`, unbiased `FLETCH_BENCH_GPUMESH=1`, Wasm32 re-check, Chrome 159 CDP `16/16`, and **`55/55`** proofs re-verified at **M57**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2 & 5 at **M44A–M58** — #36 `world_synergy_3d_64x100`, #41 `agx_tonemap_256x256_50`, #42 `pbr_ggx_fog_4096_100`, #43 `ui_studio_virtual_list_100k_1000`, unbiased `FLETCH_BENCH_GPUMESH=1`, Wasm32 re-check, Chrome 159 CDP `16/16`, and **`56/56`** proofs re-verified at **M58**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -67,6 +67,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/close wood & ice pillars/ramp/adjacent ridged heightfield/live trigger crossings) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` + `Cloth3D.step_in_world` + `spawn_decal_from_trace3d` × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms` / frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`; `world3d_count_body_contacts` `15/0` proved) |
 | `agx_tonemap_256x256_50` (M56 CPU fallback) | 256×256 linear HDR `RGBA` → `RGBA8` AgX filmic tonemapping (`log2` + 6-deg poly + 6× `pow`/px) × 50 frames | **442.282 ms** | **`8.85 ms` / frame** CPU fallback (`sink=8,450`; GPU runs in hardware shader; `agx_tonemap_buffer` `18/0` proved, `@budget(max_heap_allocs: 0)`) |
 | `pbr_ggx_fog_4096_100` (M57 CPU GGX + fog) | 4,096 verts × 100 passes (`Cook-Torrance GGX` + clearcoat + wrap-SSS + distance/height fog) | **20.432 ms** | **`204.3 µs` / pass** (`sink=1,719`; `eval_pbr_ggx_fog_batch` `12/0` proved, `@budget(max_heap_allocs: 0)`) |
+| `ui_studio_virtual_list_100k_1000` (M58 Studio UI) | 100,000-row virtual range + visible `Rect` batch (`25,000` rects built across `1,000` passes) | **0.015 ms** | **`14.8 ns` / pass** (`0.01475 ms`, `sink=520,000`; `ui_compute_virtual_row_rects` `5/0` proved, `@budget(max_heap_allocs: 0)`) |
 
 ### Retained 3D GPU Meshes (`FLETCH_BENCH_GPUMESH=1`, Apple M1 Metal `--release`)
 
@@ -86,7 +87,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M57 (**`55/55` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M58 (**`56/56` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -147,6 +148,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.validate_gpu_mesh_indices` | **`100.0%` loop-proved** *(M54)* | `3 proved, 0 checked` |
 | `fletch.agx_tonemap_buffer` | **`100.0%` loop-proved** *(M56)* | `18 proved, 0 checked` |
 | `fletch.eval_pbr_ggx_fog_batch` | **`100.0%` loop-proved** *(M57)* | `12 proved, 0 checked` |
+| `fletch.ui_compute_virtual_row_rects` | **`100.0%` loop-proved** *(M58)* | `5 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -238,4 +240,5 @@ blood profile fletch.world3d_count_body_contacts --prove
 blood profile fletch.validate_gpu_mesh_indices --prove
 blood profile fletch.agx_tonemap_buffer --prove
 blood profile fletch.eval_pbr_ggx_fog_batch --prove
+blood profile fletch.ui_compute_virtual_row_rects --prove
 ```

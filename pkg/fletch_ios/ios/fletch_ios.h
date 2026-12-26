@@ -448,6 +448,11 @@ uint32_t fletch_ios_audio_push(uint64_t handle, const float *pcm, size_t sample_
 uint32_t fletch_ios_audio_pull_test(uint64_t handle, float *out_pcm, size_t sample_count);
 uint32_t fletch_ios_audio_queued_frames(uint64_t handle);
 
+int32_t fletch_ios_clipboard_get(uint8_t *out_utf8, size_t cap);
+int32_t fletch_ios_clipboard_set(const uint8_t *utf8, size_t len);
+int32_t fletch_ios_shell_open_url(const char *url);
+int32_t fletch_ios_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

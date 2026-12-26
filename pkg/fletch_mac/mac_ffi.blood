@@ -415,6 +415,20 @@ extern service MacSys {
     fn audio_push(handle: u64, pcm: [f32]) -> u32 = "fletch_mac_audio_push"
     fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "fletch_mac_audio_pull_test"
     fn audio_queued_frames(handle: u64) -> u32 = "fletch_mac_audio_queued_frames"
+    fn clipboard_get(mut out_utf8: [u8]) -> i32 = "fletch_mac_clipboard_get"
+    fn clipboard_set(utf8: [u8]) -> i32 = "fletch_mac_clipboard_set"
+    fn file_dialog(
+        is_save: i32,
+        title: std.ffi.CStr,
+        default_dir: std.ffi.CStr,
+        default_name: std.ffi.CStr,
+        filter_spec: std.ffi.CStr,
+        mut out_utf8: [u8],
+    ) -> i32 = "fletch_mac_file_dialog"
+    fn shell_open_url(url: std.ffi.CStr) -> i32 = "fletch_mac_shell_open_url"
+    fn app_data_dir(app_name: std.ffi.CStr, mut out_utf8: [u8]) -> i32 = "fletch_mac_app_data_dir"
+    fn poll_dropped_file(handle: u64, mut out_utf8: [u8]) -> i32 = "fletch_mac_poll_dropped_file"
+    fn get_ime_preedit(handle: u64, mut out_utf8: [u8], mut cursor_out: [u32]) -> i32 = "fletch_mac_get_ime_preedit"
 }
 
 pub fn mac_key_from_index(idx: u32) -> Option<fletch.Key> {

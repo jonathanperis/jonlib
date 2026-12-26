@@ -829,3 +829,15 @@ test "M57 Linux ABI struct sizes for Ext3DUniforms and Shader3DScene" {
     assert std.mem.size_of<LinuxExt3DUniforms>() == 944u64
     assert std.mem.size_of<LinuxShader3DScene>() == 288u64
 }
+
+@target(os: "linux")
+test "M58 Linux Platform URL allowlist, app_data_dir and clipboard fallback" {
+    provide { LinuxSys, fletch_linux.Platform } {
+        assert !fletch.shell_open_url("javascript:alert(1)")
+        assert fletch.get_app_data_dir("../bad") is .None
+        assert fletch.clipboard_set_text("fletch_linux_clip")
+        assert fletch.clipboard_get_text() == "fletch_linux_clip"
+        let dbuf: [u8; 64] = [0u8; 64]
+        assert fletch_linux.LinuxSys.poll_dropped_file(0u64, mut dbuf) == 0
+    }
+}

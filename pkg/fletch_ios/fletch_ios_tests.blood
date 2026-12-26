@@ -502,3 +502,12 @@ test "M57 iOS ABI struct sizes for Ext3DUniforms and Shader3DScene" {
     assert std.mem.size_of<IosExt3DUniforms>() == 944u64
     assert std.mem.size_of<IosShader3DScene>() == 288u64
 }
+
+@target(os: "macos")
+test "M58 iOS Platform URL allowlist and app_data_dir" {
+    provide { IosSys, fletch_ios.Platform } {
+        assert !fletch.shell_open_url("javascript:alert(1)")
+        assert fletch.get_app_data_dir("../bad") is .None
+        assert fletch.get_app_data_dir("FletchIosSmoke") is .Some(dir) && dir.len() > 0u64
+    }
+}

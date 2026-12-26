@@ -10121,3 +10121,262 @@ test "property: M57 GGX/clearcoat/fog monotonicity and finiteness" (seed: u64, m
     let f_far = eval_fog_factor(Fog3D.exp2(SKYBLUE, 0.01f32 + random.pick(10u64).to_f32() * 0.01f32), math.Vec3.new(0.0f32, 0.0f32, 50.0f32), math.Vec3.ZERO)
     assert f_near >= 0.0f32 && f_near <= 1.0f32 && f_far >= f_near && f_far <= 1.0f32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn m58_virtual_rows_zero_alloc(
+    first_row: u64,
+    end_row: u64,
+    row_h: i32,
+    mut out_rects: Vec<Rect>,
+) -> u64 {
+    let vr = ui_virtual_list_range(100000u64, 480, row_h, (first_row.to_i64() * row_h.to_i64()).to_f32())
+    let _ = vr.content_h
+    let built = ui_compute_virtual_row_rects(first_row, end_row, 8, 12, 240, row_h, mut out_rects)
+    let hsv = rgb_to_hsv(Rgba.new(255u8, 128u8, 64u8, 255u8))
+    if hsv.2 > 0.0f32 { built } else { 0u64 }
+}
+
+test "M58 Headless.Platform Clipboard, FileDialog, Shell & validation" {
+    assert is_safe_open_url("https://jonathanperis.dev/fletch/")
+    assert is_safe_open_url("HTTP://example.com")
+    assert is_safe_open_url("mailto:dev@example.com")
+    assert !is_safe_open_url("javascript:alert(1)")
+    assert !is_safe_open_url("file:///etc/passwd")
+    assert !is_safe_open_url("https://example.com/a b")
+    assert !is_safe_open_url("https://example.com/\nfoo")
+    assert is_safe_app_name("Fletch Studio 2")
+    assert !is_safe_app_name("..")
+    assert !is_safe_app_name("a/b")
+    assert !is_safe_app_name(" leading")
+    assert format_file_filter_spec([
+        FileFilter.new("Scenes|bad", [".glb", "obj"]),
+        FileFilter.new("Images", ["png;x", "jpg"]),
+    ]) == "Scenesbad|glb,obj;Images|pngx,jpg"
+
+    provide { fletch.Headless.Platform } {
+        assert clipboard_set_text("Olá Fletch 🎨")
+        assert clipboard_get_text() == "Olá Fletch 🎨"
+        fletch.Headless.Platform.queue_open_response("/tmp/level.glb")
+        fletch.Headless.Platform.queue_save_response("/tmp/out.glb")
+        let filters = [FileFilter.new("glTF", ["glb", "gltf"])]
+        assert open_file_dialog("Open", "/tmp", filters) is .Some(p1) && p1 == "/tmp/level.glb"
+        assert fletch.Headless.Platform.last_filter_spec() == "glTF|glb,gltf"
+        assert save_file_dialog("Save", "/tmp", "scene.glb", filters) is .Some(p2) && p2 == "/tmp/out.glb"
+        assert open_file_dialog("Open", "/tmp", filters) is .None
+        assert shell_open_url("https://jonathanperis.dev/fletch/")
+        assert !shell_open_url("javascript:alert(1)")
+        assert fletch.Headless.Platform.opened_url_count() == 1u64
+        assert fletch.Headless.Platform.last_opened_url() == "https://jonathanperis.dev/fletch/"
+        assert get_app_data_dir("FletchApp") is .Some(dir) && dir == "/tmp/fletch_appdata/FletchApp"
+        assert get_app_data_dir("../escape") is .None
+    }
+}
+
+test "M58 InputState dropped files, modifiers, shortcuts, UTF-8 scalars & IME" {
+    provide { fletch.Input.Test } {
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.push_dropped_file("/tmp/a.glb")
+        fletch.Input.Test.push_dropped_file("/tmp/b.png")
+        fletch.Input.Test.set_key(.LeftShift, true)
+        fletch.Input.Test.set_key(.LeftControl, true)
+        fletch.Input.Test.set_key(.S, true)
+        fletch.Input.Test.push_text_utf8("Aé🎨")
+        fletch.Input.Test.push_char(0xD800u32)
+        fletch.Input.Test.set_ime_composition("かな", 3u64)
+
+        let files = get_dropped_files()
+        assert files.len() == 2u64 && files[0u64] == "/tmp/a.glb" && files[1u64] == "/tmp/b.png"
+        let mods = get_key_modifiers()
+        assert mods.shift && mods.ctrl && !mods.alt && mods.primary_shortcut()
+        assert is_shortcut_pressed(.S)
+        assert get_text_input() == "Aé🎨"
+        let ime = get_ime_composition()
+        assert ime.is_active() && ime.preedit == "かな" && ime.cursor_byte == 3u64
+
+        fletch.Input.Test.begin_frame()
+        assert get_dropped_files().len() == 0u64
+        assert get_text_input() == ""
+        assert get_ime_composition().is_active()
+        fletch.Input.Test.clear_ime_composition()
+        assert !get_ime_composition().is_active()
+    }
+}
+
+test "M58 Studio UI widgets, font binding, clipboard multiline, modal trap & gamepad nav" {
+    let rects: Vec<Rect> = []
+    for _i in 0..32u64 {
+        rects.push(Rect { x: 0, y: 0, w: 0, h: 0 })
+    }
+    assert m58_virtual_rows_zero_alloc(10u64, 34u64, 20, mut rects) == 24u64
+    assert rects[0u64].y == 12 && rects[1u64].y == 32
+
+    provide { fletch.Headless.Software(320u32, 240u32), fletch.Headless.Platform } {
+        let ui = UiContext.new(UiStyle.dark())
+        assert ui.line_height() == 8
+        let raw = UiRawInput {
+            mouse: math.Vec2.new(30.0f32, 16.0f32),
+            wheel_y: 0.0f32,
+            mouse_down: false,
+            mouse_pressed: true,
+            mouse_released: true,
+            key_backspace: false,
+            key_enter: false,
+            key_escape: false,
+            nav_right: true,
+        }
+        let no_chars: [u32; 0] = []
+        ui.begin_frame_raw(raw, no_chars)
+
+        let sel = 0
+        let dd_open = true
+        let _ = ui_dropdown(mut ui, 1u32, Rect { x: 8, y: 8, w: 100, h: 20 }, ["One", "Two"], mut sel, mut dd_open)
+
+        let tab = 0
+        let tabs_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_next_tab: true,
+        }
+        ui.begin_frame_raw(tabs_raw, no_chars)
+        assert ui_tabs(mut ui, 2u32, Rect { x: 8, y: 36, w: 160, h: 22 }, ["Scene", "Props", "FX"], mut tab)
+        assert tab == 1
+
+        let split = ui_split_pane(mut ui, 3u32, Rect { x: 0, y: 0, w: 300, h: 200 }, .Horizontal, 0.35f32, 0.2f32, 0.8f32, 6)
+        assert split.first.w > 0 && split.second.w > 0 && split.first.w + split.handle.w + split.second.w == 300
+
+        let cm = UiContextMenuState.closed()
+        let rraw = UiRawInput {
+            mouse: math.Vec2.new(310.0f32, 230.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, right_pressed: true,
+        }
+        ui.begin_frame_raw(rraw, no_chars)
+        assert ui_context_menu_trigger(ui, Rect { x: 0, y: 0, w: 320, h: 240 }, mut cm)
+        let _ = ui_context_menu(mut ui, 4u32, ["Duplicate", "Delete"], mut cm, Rect { x: 0, y: 0, w: 320, h: 240 })
+        ui.set_tooltip(Rect { x: 20, y: 20, w: 40, h: 16 }, "Hint")
+        ui_draw_pending_tooltip(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+
+        let col = Rgba.new(255u8, 64u8, 32u8, 255u8)
+        let cps = UiColorPickerState.new()
+        let _ = ui_color_picker(mut ui, 5u32, Rect { x: 10, y: 70, w: 120, h: 100 }, mut col, mut cps)
+        assert cps.initialized
+
+        assert clipboard_set_text("PASTED")
+        let note = "hi"
+        let ml = UiMultilineState { cursor_byte: 2u64, select_all: false, scroll_y: 0.0f32 }
+        ui.focus_id = 6u32
+        let praw = UiRawInput {
+            mouse: math.Vec2.new(150.0f32, 90.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+            modifiers: KeyModifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        }
+        ui.begin_frame_raw(praw, no_chars)
+        assert ui_multiline_textbox_clipboard(mut ui, 6u32, Rect { x: 140, y: 70, w: 160, h: 60 }, mut note, mut ml, 64u64, true)
+        assert note == "hiPASTED"
+
+        let vlist_sel: i64 = -1
+        let vscroll = 0.0f32
+        let _ = ui_virtual_list(mut ui, 7u32, Rect { x: 140, y: 140, w: 160, h: 60 }, ["A", "B", "C", "D", "E"], 16, mut vscroll, mut vlist_sel)
+        let row = UiOutlineRowState { has_children: true, expanded: true, selected: true }
+        let _ = ui_outline_row(mut ui, 8u32, Rect { x: 140, y: 204, w: 160, h: 18 }, "Root", 0, mut row)
+
+        // Modal focus trap: frame 1 opens modal, frame 2 background button ignores click/confirm.
+        let mraw = UiRawInput {
+            mouse: math.Vec2.new(20.0f32, 20.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: true, mouse_released: true,
+            key_backspace: false, key_enter: false, key_escape: false, nav_confirm: true,
+        }
+        ui.begin_frame_raw(mraw, no_chars)
+        ui_begin_modal(mut ui, Rect { x: 100, y: 80, w: 120, h: 80 }, "Modal", Rect { x: 0, y: 0, w: 320, h: 240 })
+        let _ = ui_button(mut ui, 90u32, Rect { x: 110, y: 110, w: 80, h: 24 }, "OK")
+        ui_end_modal(mut ui)
+        ui.end_frame()
+
+        ui.begin_frame_raw(mraw, no_chars)
+        ui.nav_focus_id = 10u32
+        assert !ui_button(mut ui, 10u32, Rect { x: 10, y: 10, w: 80, h: 24 }, "Blocked")
+        ui_begin_modal(mut ui, Rect { x: 100, y: 80, w: 120, h: 80 }, "Modal", Rect { x: 0, y: 0, w: 320, h: 240 })
+        let _ = ui_button(mut ui, 90u32, Rect { x: 110, y: 110, w: 80, h: 24 }, "OK")
+        ui_end_modal(mut ui)
+        ui.end_frame()
+        assert ui.nav_focus_id == 90u32
+
+        // Closing the modal takes one frame to release prev_modal_active.
+        ui.begin_frame_raw(UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }, no_chars)
+        ui.end_frame()
+
+        // Gamepad directional focus move between two buttons.
+        ui.begin_frame_raw(UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_down: true,
+        }, no_chars)
+        let _ = ui_button(mut ui, 11u32, Rect { x: 10, y: 10, w: 80, h: 24 }, "Top")
+        let _ = ui_button(mut ui, 12u32, Rect { x: 10, y: 44, w: 80, h: 24 }, "Bottom")
+        ui.end_frame()
+        assert ui.nav_focus_id == 11u32
+        ui.begin_frame_raw(UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_down: true,
+        }, no_chars)
+        let _ = ui_button(mut ui, 11u32, Rect { x: 10, y: 10, w: 80, h: 24 }, "Top")
+        let _ = ui_button(mut ui, 12u32, Rect { x: 10, y: 44, w: 80, h: 24 }, "Bottom")
+        ui.end_frame()
+        assert ui.nav_focus_id == 12u32
+
+        // Confirm live TTF + SDF font binding and reset back to bitmap.
+        let ttf = build_synthetic_ttf()
+        let cps: [u32; 4] = [32u32, 65u32, 79u32, 66u32]
+        let atlas = build_font_atlas(ttf, 18.0f32, cps)?
+        let _ = atlas.upload()
+        ui.set_font_ttf(move atlas)
+        assert ui.font_mode == .Ttf
+        assert ui.line_height() >= 14
+        assert ui.measure_text("AB") > 0
+        ui_label(ui, Rect { x: 8, y: 200, w: 120, h: 24 }, "AB")
+
+        let sdf = build_font_atlas_sdf(ttf, 18.0f32, cps, 4.0f32)?
+        ui.set_font_sdf(move sdf, 1.5f32)
+        assert ui.font_mode == .Sdf
+        assert ui.line_height() >= 20
+        ui_label(ui, Rect { x: 8, y: 200, w: 120, h: 28 }, "AB")
+
+        ui.set_font_bitmap()
+        assert ui.font_mode == .Bitmap
+    }
+}
+
+test "property: M58 UI split pane, virtual list range, HSV & modal invariants" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let total = 1u64 + random.pick(50000u64)
+    let vh = 20 + random.pick(600u64).to_i32()
+    let rh = 12 + random.pick(40u64).to_i32()
+    let sy = random.pick(20000u64).to_f32()
+    let vr = ui_virtual_list_range(total, vh, rh, sy)
+    assert vr.first_row <= vr.end_row && vr.end_row <= total
+    let buf: Vec<Rect> = []
+    for _i in 0..64u64 { buf.push(Rect { x: 0, y: 0, w: 0, h: 0 }) }
+    let built = ui_compute_virtual_row_rects(vr.first_row, vr.end_row, 0, 0, 200, rh, mut buf)
+    assert built <= 64u64 && built <= vr.end_row - vr.first_row
+    for i in 1..built {
+        assert buf[i].y >= buf[i - 1u64].y
+    }
+
+    let r = random.pick(256u64).to_u8()
+    let g = random.pick(256u64).to_u8()
+    let b = random.pick(256u64).to_u8()
+    let hsv = rgb_to_hsv(Rgba.new(r, g, b, 255u8))
+    let back = color_from_hsv(hsv.0, hsv.1, hsv.2)
+    let dr = if back.r > r { back.r - r } else { r - back.r }
+    let dg = if back.g > g { back.g - g } else { g - back.g }
+    let db = if back.b > b { back.b - b } else { b - back.b }
+    assert dr <= 3u8 && dg <= 3u8 && db <= 3u8
+
+    let ratio_in = random.pick(100u64).to_f32() * 0.01f32
+    let bw = 40 + random.pick(400u64).to_i32()
+    provide { fletch.Headless.Software(480u32, 240u32) } {
+        let ui = UiContext.new(UiStyle.dark())
+        let sp = ui_split_pane(mut ui, 1u32, Rect { x: 0, y: 0, w: bw, h: 120 }, .Horizontal, ratio_in, 0.2f32, 0.8f32, 6)
+        assert sp.ratio >= 0.2f32 && sp.ratio <= 0.8f32
+        assert sp.first.w + sp.handle.w + sp.second.w == bw
+    }
+}

@@ -1,0 +1,66 @@
+namespace fletch_mac
+
+/// Native macOS `Clipboard`, `FileDialog`, and `Shell` layer backed by `NSPasteboard`, `NSOpenPanel`/`NSSavePanel`, and `NSWorkspace`.
+pub layer fletch_mac.Platform: fletch.Clipboard, fletch.FileDialog, fletch.Shell needs { MacSys } {
+    fn get_text() -> str {
+        let buf: [u8; 65536] = [0u8; 65536]
+        let n = MacSys.clipboard_get(mut buf)
+        if n <= 0 { return "" }
+        let len = std.num.min(n.to_u64(), 65536u64)
+        std.text.from_utf8_lossy(buf[0u64..len])
+    }
+    fn set_text(text: str) -> bool {
+        let bytes: [u8] = text
+        MacSys.clipboard_set(bytes) != 0
+    }
+    fn open_file(title: str, default_dir: str, filters: [fletch.FileFilter]) -> Option<str> {
+        let buf: [u8; 4096] = [0u8; 4096]
+        let spec = fletch.format_file_filter_spec(filters)
+        let n = provide { std.mem.Arena } {
+            let ct = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"" }
+            let cd = try { std.ffi.CStr.from_str(default_dir)? } catch { std.Malformed { .. } => c"" }
+            let cs = try { std.ffi.CStr.from_str(spec)? } catch { std.Malformed { .. } => c"" }
+            MacSys.file_dialog(0, ct, cd, c"", cs, mut buf)
+        }
+        if n <= 0 { return .None }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        .Some(std.text.from_utf8_lossy(buf[0u64..len]))
+    }
+    fn save_file(
+        title: str,
+        default_dir: str,
+        default_name: str,
+        filters: [fletch.FileFilter],
+    ) -> Option<str> {
+        let buf: [u8; 4096] = [0u8; 4096]
+        let spec = fletch.format_file_filter_spec(filters)
+        let n = provide { std.mem.Arena } {
+            let ct = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"" }
+            let cd = try { std.ffi.CStr.from_str(default_dir)? } catch { std.Malformed { .. } => c"" }
+            let cn = try { std.ffi.CStr.from_str(default_name)? } catch { std.Malformed { .. } => c"" }
+            let cs = try { std.ffi.CStr.from_str(spec)? } catch { std.Malformed { .. } => c"" }
+            MacSys.file_dialog(1, ct, cd, cn, cs, mut buf)
+        }
+        if n <= 0 { return .None }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        .Some(std.text.from_utf8_lossy(buf[0u64..len]))
+    }
+    fn open_url(url: str) -> bool {
+        if !fletch.is_safe_open_url(url) { return false }
+        provide { std.mem.Arena } {
+            let cs = try { std.ffi.CStr.from_str(url)? } catch { std.Malformed { .. } => return false }
+            MacSys.shell_open_url(cs) != 0
+        }
+    }
+    fn app_data_dir(app_name: str) -> Option<str> {
+        if !fletch.is_safe_app_name(app_name) { return .None }
+        let buf: [u8; 4096] = [0u8; 4096]
+        let n = provide { std.mem.Arena } {
+            let cs = try { std.ffi.CStr.from_str(app_name)? } catch { std.Malformed { .. } => return .None }
+            MacSys.app_data_dir(cs, mut buf)
+        }
+        if n <= 0 { return .None }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        .Some(std.text.from_utf8_lossy(buf[0u64..len]))
+    }
+}

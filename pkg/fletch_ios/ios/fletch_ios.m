@@ -5212,3 +5212,107 @@ uint32_t fletch_ios_poll_gamepads(FletchIosGamepad *out_pads, size_t cap) {
         return count;
     }
 }
+
+static int32_t fletch_ios_is_safe_url(const char *url) {
+    if (url == NULL) return 0;
+    size_t n = strnlen(url, 2049u);
+    if (n == 0u || n > 2048u) return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)url[i];
+        if (b <= 0x20u || b == 0x7Fu || b == '"' || b == '\'' || b == '`') return 0;
+    }
+    if (n > 7u && strncasecmp(url, "http://", 7u) == 0) return 1;
+    if (n > 8u && strncasecmp(url, "https://", 8u) == 0) return 1;
+    if (n > 7u && strncasecmp(url, "mailto:", 7u) == 0) return 1;
+    return 0;
+}
+
+static int32_t fletch_ios_is_safe_app_name(const char *name) {
+    if (name == NULL) return 0;
+    size_t n = strnlen(name, 129u);
+    if (n == 0u || n > 128u) return 0;
+    if ((n == 1u && name[0] == '.') || (n == 2u && name[0] == '.' && name[1] == '.')) return 0;
+    if (name[0] == ' ' || name[n - 1u] == ' ') return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)name[i];
+        int ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == '-' || b == ' ';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+int32_t fletch_ios_clipboard_get(uint8_t *out_utf8, size_t cap) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+#if TARGET_OS_IPHONE
+        NSString *s = [UIPasteboard generalPasteboard].string;
+#else
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+#endif
+        if (s == nil) return 0;
+        const char *utf8 = [s UTF8String];
+        if (utf8 == NULL) return 0;
+        size_t len = strlen(utf8);
+        size_t cp = len < cap ? len : cap;
+        if (cp > 0u) memcpy(out_utf8, utf8, cp);
+        return (int32_t)cp;
+    }
+}
+
+int32_t fletch_ios_clipboard_set(const uint8_t *utf8, size_t len) {
+    @autoreleasepool {
+        NSString *s = @"";
+        if (utf8 != NULL && len > 0u) {
+            s = [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
+            if (s == nil) return 0;
+        }
+#if TARGET_OS_IPHONE
+        [UIPasteboard generalPasteboard].string = s;
+        return 1;
+#else
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        return [pb setString:s forType:NSPasteboardTypeString] ? 1 : 0;
+#endif
+    }
+}
+
+int32_t fletch_ios_shell_open_url(const char *url) {
+    if (!fletch_ios_is_safe_url(url)) return 0;
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:url];
+        if (s == nil) return 0;
+        NSURL *u = [NSURL URLWithString:s];
+        if (u == nil) return 0;
+#if TARGET_OS_IPHONE
+        UIApplication *app = [UIApplication sharedApplication];
+        if (![app canOpenURL:u]) return 0;
+        [app openURL:u options:@{} completionHandler:nil];
+        return 1;
+#else
+        return [[NSWorkspace sharedWorkspace] openURL:u] ? 1 : 0;
+#endif
+    }
+}
+
+int32_t fletch_ios_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap) {
+    if (!fletch_ios_is_safe_app_name(app_name) || out_utf8 == NULL || cap == 0u) return 0;
+    @autoreleasepool {
+        NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(
+            NSApplicationSupportDirectory,
+            NSUserDomainMask,
+            YES
+        );
+        if (dirs == nil || dirs.count == 0u) return 0;
+        NSString *leaf = [NSString stringWithUTF8String:app_name];
+        if (leaf == nil) return 0;
+        NSString *full = [dirs[0] stringByAppendingPathComponent:leaf];
+        const char *utf8 = [full UTF8String];
+        if (utf8 == NULL) return 0;
+        size_t len = strlen(utf8);
+        if (len > cap) return 0;
+        memcpy(out_utf8, utf8, len);
+        return (int32_t)len;
+    }
+}

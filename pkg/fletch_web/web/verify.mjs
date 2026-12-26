@@ -200,6 +200,26 @@ for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, 
   assert.equal(helpers.storageSet("k", "v"), false, "storageSet must return false when localStorage is absent");
   assert.equal(helpers.storageRemove("k"), false, "storageRemove must return false when localStorage is absent");
   assert.equal(helpers.downloadBlob("a.bin", new Uint8Array([1, 2, 3])), false, "downloadBlob must return false when document is absent");
+  assert.equal(helpers.openUrl("javascript:alert(1)"), false, "openUrl must reject javascript: scheme");
+  assert.equal(helpers.openUrl("file:///etc/passwd"), false, "openUrl must reject file: scheme");
+  assert.equal(helpers.openUrl("https://example.com/\nbad"), false, "openUrl must reject control chars");
+  assert.equal(helpers.openUrl("https://example.com/"), false, "openUrl returns false cleanly when window.open absent");
+  const detachDrop = helpers.attachFileDrop(null, () => {});
+  assert.equal(typeof detachDrop, "function", "attachFileDrop must return detach closure");
+  detachDrop();
+  const fakeListeners = {};
+  let droppedFiles = null;
+  const fakeEl = {
+    addEventListener(name, fn) { fakeListeners[name] = fn; },
+    removeEventListener(name, fn) { if (fakeListeners[name] === fn) delete fakeListeners[name]; },
+  };
+  const detachReal = helpers.attachFileDrop(fakeEl, (files) => { droppedFiles = files; });
+  fakeListeners.dragover({ preventDefault() {}, dataTransfer: {} });
+  fakeListeners.drop({ preventDefault() {}, dataTransfer: { files: [{ name: "scene.glb" }] } });
+  assert.equal(droppedFiles?.length, 1, "attachFileDrop must deliver dropped files");
+  assert.equal(droppedFiles[0].name, "scene.glb");
+  detachReal();
+  assert.equal(fakeListeners.drop, undefined, "attachFileDrop detach must remove listener");
 }
 
 // 7. Verify linear HDR RGBA16F + readable Depth32F + diorama PostFX (AgX, Dual-Kawase, TiltShift, SSAO, Mist).

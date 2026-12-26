@@ -11,6 +11,9 @@
 #endif
 
 #include <windows.h>
+#include <commdlg.h>
+#include <imm.h>
+#include <shellapi.h>
 #include <mmreg.h>
 #include <audioclient.h>
 #include <d3d11.h>
@@ -910,6 +913,13 @@ typedef struct FletchWinCtx {
     uint32_t ev_head;
     uint32_t ev_tail;
     uint32_t ev_count;
+    uint16_t pending_high_surrogate;
+    char drop_paths[32][1024];
+    uint32_t drop_head;
+    uint32_t drop_tail;
+    uint32_t drop_count;
+    char ime_preedit[512];
+    uint32_t ime_cursor;
 
     ID3D11Device *dev;
     ID3D11DeviceContext *ic;
@@ -1165,8 +1175,70 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (c != NULL) win_push_event(c, FLETCH_WIN_EV_KEY_UP, (uint32_t)wp, 0.0f, 0.0f);
             return 0;
         case WM_CHAR:
-            if (c != NULL && wp >= 32u) win_push_event(c, FLETCH_WIN_EV_CHAR, (uint32_t)wp, 0.0f, 0.0f);
+            if (c != NULL) {
+                uint32_t ch = (uint32_t)wp;
+                if (ch >= 0xD800u && ch <= 0xDBFFu) {
+                    c->pending_high_surrogate = (uint16_t)ch;
+                } else if (ch >= 0xDC00u && ch <= 0xDFFFu && c->pending_high_surrogate != 0u) {
+                    uint32_t cp = 0x10000u + (((uint32_t)(c->pending_high_surrogate - 0xD800u) << 10) | (ch - 0xDC00u));
+                    c->pending_high_surrogate = 0u;
+                    win_push_event(c, FLETCH_WIN_EV_CHAR, cp, 0.0f, 0.0f);
+                } else {
+                    c->pending_high_surrogate = 0u;
+                    if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu)) {
+                        win_push_event(c, FLETCH_WIN_EV_CHAR, ch, 0.0f, 0.0f);
+                    }
+                }
+            }
             return 0;
+        case WM_DROPFILES:
+            if (c != NULL) {
+                HDROP hd = (HDROP)wp;
+                UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, NULL, 0u);
+                for (UINT i = 0u; i < cnt && c->drop_count < 32u; i++) {
+                    wchar_t wbuf[1024];
+                    UINT wlen = DragQueryFileW(hd, i, wbuf, 1024u);
+                    if (wlen > 0u) {
+                        int ulen = WideCharToMultiByte(CP_UTF8, 0u, wbuf, (int)wlen, c->drop_paths[c->drop_tail], 1023, NULL, NULL);
+                        if (ulen > 0) {
+                            c->drop_paths[c->drop_tail][ulen] = '\0';
+                            c->drop_tail = (c->drop_tail + 1u) % 32u;
+                            c->drop_count += 1u;
+                        }
+                    }
+                }
+                DragFinish(hd);
+            }
+            return 0;
+        case WM_IME_COMPOSITION:
+            if (c != NULL) {
+                HIMC himc = ImmGetContext(hwnd);
+                if (himc != NULL) {
+                    if ((lp & GCS_COMPSTR) != 0) {
+                        LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, NULL, 0u);
+                        if (bytes > 0) {
+                            size_t wcount = (size_t)bytes / sizeof(wchar_t);
+                            if (wcount > 255u) wcount = 255u;
+                            wchar_t wbuf[256];
+                            ImmGetCompositionStringW(himc, GCS_COMPSTR, wbuf, (DWORD)(wcount * sizeof(wchar_t)));
+                            int ulen = WideCharToMultiByte(CP_UTF8, 0u, wbuf, (int)wcount, c->ime_preedit, 511, NULL, NULL);
+                            c->ime_preedit[ulen > 0 ? ulen : 0] = '\0';
+                            c->ime_cursor = (ulen > 0) ? (uint32_t)ulen : 0u;
+                        } else {
+                            c->ime_preedit[0] = '\0';
+                            c->ime_cursor = 0u;
+                        }
+                    }
+                    ImmReleaseContext(hwnd, himc);
+                }
+            }
+            break;
+        case WM_IME_ENDCOMPOSITION:
+            if (c != NULL) {
+                c->ime_preedit[0] = '\0';
+                c->ime_cursor = 0u;
+            }
+            break;
         case WM_LBUTTONDOWN:
             if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, 0u, 0.0f, 0.0f);
             return 0;
@@ -1626,6 +1698,7 @@ uint64_t fletch_win_window_create(const char *title, uint32_t w, uint32_t h) {
     c->height = h;
     c->clear_rgba[3] = 255u;
     SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)c);
+    DragAcceptFiles(hwnd, TRUE);
     if (!win_init_d3d(c, hwnd, w, h)) {
         fletch_win_destroy((uint64_t)(uintptr_t)c);
         return 0u;
@@ -3690,6 +3763,174 @@ int32_t fletch_win_audio_is_live(uint64_t handle) {
     return InterlockedCompareExchange(&a->audio_live, 0, 0) != 0 ? 1 : 0;
 }
 
+static int32_t fletch_win_is_safe_url(const char *url) {
+    if (url == NULL) return 0;
+    size_t n = strnlen(url, 2049u);
+    if (n == 0u || n > 2048u) return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)url[i];
+        if (b <= 0x20u || b == 0x7Fu || b == '"' || b == '\'' || b == '`') return 0;
+    }
+    if (n > 7u && _strnicmp(url, "http://", 7u) == 0) return 1;
+    if (n > 8u && _strnicmp(url, "https://", 8u) == 0) return 1;
+    if (n > 7u && _strnicmp(url, "mailto:", 7u) == 0) return 1;
+    return 0;
+}
+
+static int32_t fletch_win_is_safe_app_name(const char *name) {
+    if (name == NULL) return 0;
+    size_t n = strnlen(name, 129u);
+    if (n == 0u || n > 128u) return 0;
+    if ((n == 1u && name[0] == '.') || (n == 2u && name[0] == '.' && name[1] == '.')) return 0;
+    if (name[0] == ' ' || name[n - 1u] == ' ') return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)name[i];
+        int ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == '-' || b == ' ';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+int32_t fletch_win_clipboard_get(uint8_t *out_utf8, size_t cap) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    if (!OpenClipboard(NULL)) return 0;
+    int32_t out_n = 0;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h != NULL) {
+        const wchar_t *ws = (const wchar_t *)GlobalLock(h);
+        if (ws != NULL) {
+            int needed = WideCharToMultiByte(CP_UTF8, 0u, ws, -1, NULL, 0, NULL, NULL);
+            if (needed > 1) {
+                size_t ulen = (size_t)(needed - 1);
+                if (ulen <= cap) {
+                    WideCharToMultiByte(CP_UTF8, 0u, ws, -1, (char *)out_utf8, (int)cap, NULL, NULL);
+                    out_n = (int32_t)ulen;
+                }
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out_n;
+}
+
+int32_t fletch_win_clipboard_set(const uint8_t *utf8, size_t len) {
+    if (!OpenClipboard(NULL)) return 0;
+    EmptyClipboard();
+    int wcount = 1;
+    if (utf8 != NULL && len > 0u) {
+        wcount = MultiByteToWideChar(CP_UTF8, 0u, (const char *)utf8, (int)len, NULL, 0) + 1;
+        if (wcount <= 1) { CloseClipboard(); return 0; }
+    }
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)wcount * sizeof(wchar_t));
+    if (hg == NULL) { CloseClipboard(); return 0; }
+    wchar_t *dst = (wchar_t *)GlobalLock(hg);
+    if (dst == NULL) { GlobalFree(hg); CloseClipboard(); return 0; }
+    if (utf8 != NULL && len > 0u) {
+        MultiByteToWideChar(CP_UTF8, 0u, (const char *)utf8, (int)len, dst, wcount - 1);
+    }
+    dst[wcount - 1] = L'\0';
+    GlobalUnlock(hg);
+    if (SetClipboardData(CF_UNICODETEXT, hg) == NULL) {
+        GlobalFree(hg);
+        CloseClipboard();
+        return 0;
+    }
+    CloseClipboard();
+    return 1;
+}
+
+int32_t fletch_win_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+) {
+    (void)filter_spec;
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    wchar_t file_buf[1024];
+    file_buf[0] = L'\0';
+    if (default_name != NULL && default_name[0] != '\0') {
+        MultiByteToWideChar(CP_UTF8, 0u, default_name, -1, file_buf, 1023);
+    }
+    wchar_t title_buf[256];
+    wchar_t dir_buf[1024];
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = 1024u;
+    ofn.Flags = OFN_NOCHANGEDIR | (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (title != NULL && title[0] != '\0') {
+        MultiByteToWideChar(CP_UTF8, 0u, title, -1, title_buf, 255);
+        ofn.lpstrTitle = title_buf;
+    }
+    if (default_dir != NULL && default_dir[0] != '\0') {
+        MultiByteToWideChar(CP_UTF8, 0u, default_dir, -1, dir_buf, 1023);
+        ofn.lpstrInitialDir = dir_buf;
+    }
+    BOOL ok = is_save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+    if (!ok) return 0;
+    int needed = WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, NULL, 0, NULL, NULL);
+    if (needed <= 1 || (size_t)(needed - 1) > cap) return 0;
+    WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, (char *)out_utf8, (int)cap, NULL, NULL);
+    return (int32_t)(needed - 1);
+}
+
+int32_t fletch_win_shell_open_url(const char *url) {
+    if (!fletch_win_is_safe_url(url)) return 0;
+    wchar_t wurl[2050];
+    int wn = MultiByteToWideChar(CP_UTF8, 0u, url, -1, wurl, 2049);
+    if (wn <= 0) return 0;
+    INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL);
+    return r > 32 ? 1 : 0;
+}
+
+int32_t fletch_win_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap) {
+    if (!fletch_win_is_safe_app_name(app_name) || out_utf8 == NULL || cap == 0u) return 0;
+    wchar_t base[1024];
+    DWORD bn = GetEnvironmentVariableW(L"APPDATA", base, 1024u);
+    if (bn == 0u || bn >= 1024u) return 0;
+    wchar_t leaf[256];
+    if (MultiByteToWideChar(CP_UTF8, 0u, app_name, -1, leaf, 255) <= 0) return 0;
+    wchar_t full[1400];
+    int wn = swprintf(full, 1400u, L"%ls\\%ls", base, leaf);
+    if (wn <= 0) return 0;
+    int needed = WideCharToMultiByte(CP_UTF8, 0u, full, -1, NULL, 0, NULL, NULL);
+    if (needed <= 1 || (size_t)(needed - 1) > cap) return 0;
+    WideCharToMultiByte(CP_UTF8, 0u, full, -1, (char *)out_utf8, (int)cap, NULL, NULL);
+    return (int32_t)(needed - 1);
+}
+
+int32_t fletch_win_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap) {
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (c->drop_count == 0u) return 0;
+    const char *p = c->drop_paths[c->drop_head];
+    size_t len = strnlen(p, 1023u);
+    size_t cp = len < cap ? len : cap;
+    if (cp > 0u) memcpy(out_utf8, p, cp);
+    c->drop_head = (c->drop_head + 1u) % 32u;
+    c->drop_count -= 1u;
+    return (int32_t)cp;
+}
+
+int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out) {
+    if (cursor_out != NULL) *cursor_out = 0u;
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    size_t len = strnlen(c->ime_preedit, sizeof(c->ime_preedit) - 1u);
+    if (len == 0u) return 0;
+    size_t cp = len < cap ? len : cap;
+    memcpy(out_utf8, c->ime_preedit, cp);
+    if (cursor_out != NULL) *cursor_out = c->ime_cursor;
+    return (int32_t)cp;
+}
+
 #else
 
 uint64_t fletch_win_offscreen_create(uint32_t w, uint32_t h) { (void)w; (void)h; return 0u; }
@@ -3759,5 +4000,12 @@ uint32_t fletch_win_audio_push(uint64_t h, const float *p, size_t s) { (void)h; 
 uint32_t fletch_win_audio_pull_test(uint64_t h, float *o, size_t s) { (void)h; (void)o; (void)s; return 0u; }
 uint32_t fletch_win_audio_queued_frames(uint64_t h) { (void)h; return 0u; }
 int32_t fletch_win_audio_is_live(uint64_t h) { (void)h; return 0; }
+int32_t fletch_win_clipboard_get(uint8_t *o, size_t c) { (void)o; (void)c; return 0; }
+int32_t fletch_win_clipboard_set(const uint8_t *u, size_t l) { (void)u; (void)l; return 0; }
+int32_t fletch_win_file_dialog(int32_t s, const char *t, const char *d, const char *n, const char *f, uint8_t *o, size_t c) { (void)s; (void)t; (void)d; (void)n; (void)f; (void)o; (void)c; return 0; }
+int32_t fletch_win_shell_open_url(const char *u) { (void)u; return 0; }
+int32_t fletch_win_app_data_dir(const char *a, uint8_t *o, size_t c) { (void)a; (void)o; (void)c; return 0; }
+int32_t fletch_win_poll_dropped_file(uint64_t h, uint8_t *o, size_t c) { (void)h; (void)o; (void)c; return 0; }
+int32_t fletch_win_get_ime_preedit(uint64_t h, uint8_t *o, size_t c, uint32_t *cu) { (void)h; (void)o; (void)c; if (cu) *cu = 0u; return 0; }
 
 #endif // _WIN32

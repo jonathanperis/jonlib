@@ -398,4 +398,18 @@ extern service WinSys {
     fn audio_pull_test(handle: u64, mut out_pcm: [f32]) -> u32 = "fletch_win_audio_pull_test"
     fn audio_queued_frames(handle: u64) -> u32 = "fletch_win_audio_queued_frames"
     fn audio_is_live(handle: u64) -> i32 = "fletch_win_audio_is_live"
+    fn clipboard_get(mut out_utf8: [u8]) -> i32 = "fletch_win_clipboard_get"
+    fn clipboard_set(utf8: [u8]) -> i32 = "fletch_win_clipboard_set"
+    fn file_dialog(
+        is_save: i32,
+        title: std.ffi.CStr,
+        default_dir: std.ffi.CStr,
+        default_name: std.ffi.CStr,
+        filter_spec: std.ffi.CStr,
+        mut out_utf8: [u8],
+    ) -> i32 = "fletch_win_file_dialog"
+    fn shell_open_url(url: std.ffi.CStr) -> i32 = "fletch_win_shell_open_url"
+    fn app_data_dir(app_name: std.ffi.CStr, mut out_utf8: [u8]) -> i32 = "fletch_win_app_data_dir"
+    fn poll_dropped_file(handle: u64, mut out_utf8: [u8]) -> i32 = "fletch_win_poll_dropped_file"
+    fn get_ime_preedit(handle: u64, mut out_utf8: [u8], mut cursor_out: [u32]) -> i32 = "fletch_win_get_ime_preedit"
 }

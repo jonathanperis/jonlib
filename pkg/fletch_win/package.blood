@@ -1,6 +1,6 @@
 Package {
     name: "fletch_win"
-    version: "0.1.0-alpha.6"
+    version: "0.1.0-alpha.7"
     caps: []
     test_caps: []
     deps: [
@@ -21,6 +21,9 @@ Package {
                 "dxgi",
                 "d3dcompiler",
                 "ole32",
+                "shell32",
+                "comdlg32",
+                "imm32",
                 "xinput9_1_0",
             ]
         }

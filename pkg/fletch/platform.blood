@@ -1,0 +1,343 @@
+namespace fletch
+
+/// Cross-platform modifier key flags (`Copy`, 4 bytes).
+@derive(Copy, Eq, Show)
+pub struct KeyModifiers {
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub super_key: bool = false
+}
+
+pub fn KeyModifiers.none() -> KeyModifiers {
+    KeyModifiers {}
+}
+
+pub fn KeyModifiers.any(m: KeyModifiers) -> bool {
+    m.shift || m.ctrl || m.alt || m.super_key
+}
+
+/// True when the platform primary shortcut modifier is held (`Ctrl` on Linux/Win, `Cmd`/`Super` on macOS).
+pub fn KeyModifiers.primary_shortcut(m: KeyModifiers) -> bool {
+    m.ctrl || m.super_key
+}
+
+pub fn KeyModifiers.to_bits(m: KeyModifiers) -> u8 {
+    let b: u8 = 0u8
+    if m.shift { b = b | 1u8 }
+    if m.ctrl { b = b | 2u8 }
+    if m.alt { b = b | 4u8 }
+    if m.super_key { b = b | 8u8 }
+    b
+}
+
+pub fn KeyModifiers.from_bits(bits: u8) -> KeyModifiers {
+    KeyModifiers {
+        shift: (bits & 1u8) != 0u8,
+        ctrl: (bits & 2u8) != 0u8,
+        alt: (bits & 4u8) != 0u8,
+        super_key: (bits & 8u8) != 0u8,
+    }
+}
+
+/// Active Input Method Editor (IME) preedit composition string and caret offset.
+pub struct ImeComposition {
+    pub preedit: str = ""
+    pub cursor_byte: u64 = 0u64
+    pub active: bool = false
+}
+
+pub fn ImeComposition.empty() -> ImeComposition {
+    ImeComposition {}
+}
+
+pub fn ImeComposition.is_active(ime: ImeComposition) -> bool {
+    ime.active && ime.preedit.len() > 0u64
+}
+
+pub fn ImeComposition.duplicate(ime: ImeComposition) -> ImeComposition {
+    ImeComposition {
+        preedit: ime.preedit.clone(),
+        cursor_byte: ime.cursor_byte,
+        active: ime.active,
+    }
+}
+
+/// File-dialog extension filter entry (e.g., `FileFilter.new("Images", ["png", "jpg"])`).
+pub struct FileFilter {
+    pub name: str
+    pub extensions: Vec<str>
+}
+
+pub fn FileFilter.new(name: str, extensions: [str]) -> FileFilter {
+    let exts: Vec<str> = []
+    for i in 0..extensions.len() {
+        let raw = extensions[i]
+        let start = if raw.len() > 0u64 && raw.byte(0u64) == '.' { 1u64 } else { 0u64 }
+        if start < raw.len() {
+            exts.push(raw[start..raw.len()].clone())
+        }
+    }
+    FileFilter { name: name.clone(), extensions: exts }
+}
+
+priv fn push_sanitized_filter_token(mut out: str, s: str, allow_comma: bool) {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 0u8 || b == '|' || b == ';' || b == '\n' || b == '\r' || (!allow_comma && b == ',') {
+            continue
+        }
+        out.push(std.text.from_scalar(b.to_u32()))
+    }
+}
+
+/// Encodes `[FileFilter]` into `"Name|ext1,ext2;Name2|ext3"` for thin C/Obj-C file dialogs.
+pub fn format_file_filter_spec(filters: [FileFilter]) -> str {
+    let out = ""
+    let wrote_any = false
+    for i in 0..filters.len() {
+        let f = filters[i]
+        if f.extensions.len() == 0u64 { continue }
+        if wrote_any { out.push(";") }
+        push_sanitized_filter_token(mut out, f.name, true)
+        out.push("|")
+        let wrote_ext = false
+        for j in 0..f.extensions.len() {
+            let ext = f.extensions[j]
+            let start = if ext.len() > 0u64 && ext.byte(0u64) == '.' { 1u64 } else { 0u64 }
+            if start >= ext.len() { continue }
+            if wrote_ext { out.push(",") }
+            push_sanitized_filter_token(mut out, ext[start..ext.len()], false)
+            wrote_ext = true
+        }
+        wrote_any = true
+    }
+    out
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn starts_with_ascii_ci(bytes: [u8], prefix: str) -> bool {
+    let pb: [u8] = prefix
+    if bytes.len() < pb.len() { return false }
+    for i in 0..pb.len() {
+        if ascii_lower_byte(bytes[i]) != ascii_lower_byte(pb[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Allowlists `http://`, `https://`, and `mailto:` URLs while rejecting controls, whitespace, quotes, and backticks.
+pub fn is_safe_open_url(url: str) -> bool {
+    let bytes: [u8] = url
+    let n = bytes.len()
+    if n == 0u64 || n > 2048u64 { return false }
+    for i in 0..n {
+        let b = bytes[i]
+        if b <= 0x20u8 || b == 0x7Fu8 || b == '"' || b == '\'' || b == '`' {
+            return false
+        }
+    }
+    let is_http = starts_with_ascii_ci(bytes, "http://") && n > 7u64
+    let is_https = starts_with_ascii_ci(bytes, "https://") && n > 8u64
+    let is_mailto = starts_with_ascii_ci(bytes, "mailto:") && n > 7u64
+    is_http || is_https || is_mailto
+}
+
+/// Validates app-data directory leaf names against traversal, separators, and unsafe characters.
+pub fn is_safe_app_name(name: str) -> bool {
+    let bytes: [u8] = name
+    let n = bytes.len()
+    if n == 0u64 || n > 128u64 { return false }
+    if name == "." || name == ".." { return false }
+    if bytes[0u64] == ' ' || bytes[n - 1u64] == ' ' { return false }
+    for i in 0..n {
+        let b = bytes[i]
+        let ok = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '.'
+            || b == '_'
+            || b == '-'
+            || b == ' '
+        if !ok { return false }
+    }
+    true
+}
+
+/// Validates a Unicode scalar value (non-zero, non-surrogate, `<= U+10FFFF`).
+pub fn is_valid_input_scalar(cp: u32) -> bool {
+    cp != 0u32 && cp <= 0x10FFFFu32 && (cp < 0xD800u32 || cp > 0xDFFFu32)
+}
+
+/// UTF-8 system clipboard service (pure core; OS access isolated in backend packages).
+pub service Clipboard {
+    fn get_text() -> str
+    fn set_text(text: str) -> bool
+}
+
+/// Native open/save file dialog service.
+pub service FileDialog {
+    fn open_file(title: str, default_dir: str, filters: [FileFilter]) -> Option<str>
+    fn save_file(title: str, default_dir: str, default_name: str, filters: [FileFilter]) -> Option<str>
+}
+
+/// Safe desktop shell integration (scheme-allowlisted URL open & persistent app-data directory).
+pub service Shell {
+    fn open_url(url: str) -> bool
+    fn app_data_dir(app_name: str) -> Option<str>
+}
+
+pub fn clipboard_get_text() -> str needs { Clipboard } { Clipboard.get_text() }
+pub fn clipboard_set_text(text: str) -> bool needs { Clipboard } { Clipboard.set_text(text) }
+
+pub fn open_file_dialog(title: str, default_dir: str, filters: [FileFilter]) -> Option<str> needs { FileDialog } {
+    FileDialog.open_file(title, default_dir, filters)
+}
+
+pub fn save_file_dialog(
+    title: str,
+    default_dir: str,
+    default_name: str,
+    filters: [FileFilter],
+) -> Option<str> needs { FileDialog } {
+    FileDialog.save_file(title, default_dir, default_name, filters)
+}
+
+pub fn shell_open_url(url: str) -> bool needs { Shell } { Shell.open_url(url) }
+pub fn get_app_data_dir(app_name: str) -> Option<str> needs { Shell } { Shell.app_data_dir(app_name) }
+
+/// Control service paired with `fletch.Headless.Platform` for deterministic editor/UI tests.
+pub service fletch.Headless.PlatformControl {
+    fn queue_open_response(path: str)
+    fn queue_save_response(path: str)
+    fn opened_url_count() -> u64
+    fn last_opened_url() -> str
+    fn last_filter_spec() -> str
+    fn set_app_data_base(base_dir: str)
+}
+
+priv struct HeadlessPlatformState {
+    clipboard: str
+    open_queue: Vec<str>
+    save_queue: Vec<str>
+    opened_urls: Vec<str>
+    last_filter: str
+    app_data_base: str
+}
+
+priv fn new_platform_state() -> Shared<Mutex<HeadlessPlatformState>> {
+    let open_queue: Vec<str> = []
+    let save_queue: Vec<str> = []
+    let opened_urls: Vec<str> = []
+    Shared.new_mutex(HeadlessPlatformState {
+        clipboard: "",
+        open_queue,
+        save_queue,
+        opened_urls,
+        last_filter: "",
+        app_data_base: "/tmp/fletch_appdata",
+    })
+}
+
+priv fn release_platform_state(move s: Shared<Mutex<HeadlessPlatformState>>) {
+    Shared.release_mutex(move s)
+}
+
+priv fn pop_first_str(mut q: Vec<str>) -> Option<str> {
+    if q.len() == 0u64 { return .None }
+    let first = q[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1..q.len() {
+        rest.push(q[i].clone())
+    }
+    q = rest
+    .Some(first)
+}
+
+/// Pure deterministic in-memory `Clipboard`, `FileDialog`, and `Shell` layer for headless tests.
+pub layer fletch.Headless.Platform: Clipboard, FileDialog, Shell, fletch.Headless.PlatformControl {
+    let state: Shared<Mutex<HeadlessPlatformState>> = new_platform_state()
+    defer release_platform_state(move state)
+
+    fn get_text() -> str {
+        Shared.with_mutex(state) { s => s.clipboard.clone() }
+    }
+    fn set_text(text: str) -> bool {
+        Shared.with_mutex(state) { mut s =>
+            s.clipboard = text.clone()
+            true
+        }
+    }
+    fn open_file(_title: str, _default_dir: str, filters: [FileFilter]) -> Option<str> {
+        let spec = format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            pop_first_str(mut s.open_queue)
+        }
+    }
+    fn save_file(_title: str, _default_dir: str, _default_name: str, filters: [FileFilter]) -> Option<str> {
+        let spec = format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            pop_first_str(mut s.save_queue)
+        }
+    }
+    fn open_url(url: str) -> bool {
+        if !is_safe_open_url(url) { return false }
+        Shared.with_mutex(state) { mut s =>
+            s.opened_urls.push(url.clone())
+            true
+        }
+    }
+    fn app_data_dir(app_name: str) -> Option<str> {
+        if !is_safe_app_name(app_name) { return .None }
+        Shared.with_mutex(state) { s =>
+            if s.app_data_base.len() == 0u64 { return .None }
+            .Some("${s.app_data_base}/${app_name}")
+        }
+    }
+    fn queue_open_response(path: str) {
+        Shared.with_mutex(state) { mut s => s.open_queue.push(path.clone()) }
+    }
+    fn queue_save_response(path: str) {
+        Shared.with_mutex(state) { mut s => s.save_queue.push(path.clone()) }
+    }
+    fn opened_url_count() -> u64 {
+        Shared.with_mutex(state) { s => s.opened_urls.len() }
+    }
+    fn last_opened_url() -> str {
+        Shared.with_mutex(state) { s =>
+            if s.opened_urls.len() == 0u64 { "" } else { s.opened_urls[s.opened_urls.len() - 1u64].clone() }
+        }
+    }
+    fn last_filter_spec() -> str {
+        Shared.with_mutex(state) { s => s.last_filter.clone() }
+    }
+    fn set_app_data_base(base_dir: str) {
+        Shared.with_mutex(state) { mut s => s.app_data_base = base_dir.clone() }
+    }
+}
+
+pub fn fletch.Headless.Platform.queue_open_response(path: str) needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.queue_open_response(path)
+}
+pub fn fletch.Headless.Platform.queue_save_response(path: str) needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.queue_save_response(path)
+}
+pub fn fletch.Headless.Platform.opened_url_count() -> u64 needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.opened_url_count()
+}
+pub fn fletch.Headless.Platform.last_opened_url() -> str needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.last_opened_url()
+}
+pub fn fletch.Headless.Platform.last_filter_spec() -> str needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.last_filter_spec()
+}
+pub fn fletch.Headless.Platform.set_app_data_base(base_dir: str) needs { fletch.Headless.PlatformControl } {
+    fletch.Headless.PlatformControl.set_app_data_base(base_dir)
+}

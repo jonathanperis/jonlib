@@ -26,12 +26,13 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
   - 8 spatial 3D voices + QOA streaming (`48,128` frames): **`1.972 ms` (`508.5×` realtime)**
   - `Reverb` + `Chorus` + `SoftClip` armed (`48,128` frames): **`4.023 ms` (`249.3×` realtime)**
 
-## Input & Multi-Touch Gestures (`core.blood`, `gestures.blood`)
+## Input, Desktop OS Services & Multi-Touch Gestures (`core.blood`, `platform.blood`, `gestures.blood`)
 
-`service Input` unifies desktop, mobile, and browser input without global state:
+`service Input` plus pure-core `Clipboard`, `FileDialog`, and `Shell` services unify desktop, mobile, and browser integration without global state (isolated in per-OS `Platform` layers and deterministic `fletch.Headless.Platform` for tests):
 
-- Keyboard (`is_key_down`, `is_key_pressed`, repeat, Unicode char ring)
-- Mouse (position, delta, buttons, wheel, hide/lock)
+- Keyboard (`is_key_down`, `is_key_pressed`, repeat, full valid Unicode scalar ring, `text_input()`, `ImeComposition`, `KeyModifiers`, `is_shortcut_pressed`)
+- Mouse (position, delta, buttons, wheel, hide/lock) & drag-and-drop (`dropped_files()`, live on macOS `NSDraggingDestination`, Windows `WM_DROPFILES`, and Web `attachFileDrop`)
+- Native OS services: UTF-8 `Clipboard` (`get_text`/`set_text`), `FileDialog` (`open_file`/`save_file` with sanitized extension filters), and `Shell` (scheme-allowlisted `open_url` + validated `app_data_dir`)
 - Gamepads (`GameController` macOS/iOS, `evdev` Linux, `XInput` Windows, Gamepad API Web)
 - Multi-touch up to `MAX_TOUCH_POINTS` (10) across all 7 backends
 - Pure-Blood `GestureDetector` emitting `Tap`, `DoubleTap`, `Hold`, `Drag`, `SwipeRight`, `SwipeLeft`, `SwipeUp`, `SwipeDown`, `PinchIn`, and `PinchOut`

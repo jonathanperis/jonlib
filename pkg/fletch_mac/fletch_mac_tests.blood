@@ -1865,3 +1865,39 @@ test "M57 Metal custom 3D WGSL shaders, GGX clearcoat/SSS, fog, 2-cascade CSM/PC
         assert !fletch.is_shader_3d_valid(water_sh)
     }
 }
+
+@target(os: "macos")
+test "M58 macOS Platform service and Studio UI Metal parity" {
+    provide { MacSys, fletch_mac.Platform } {
+        assert !fletch.shell_open_url("javascript:alert(1)")
+        assert !fletch.shell_open_url("file:///etc/passwd")
+        assert fletch.get_app_data_dir("../escape") is .None
+        assert fletch.get_app_data_dir("FletchSmoke") is .Some(dir) && dir.len() > 0u64
+        let dbuf: [u8; 64] = [0u8; 64]
+        assert fletch_mac.MacSys.poll_dropped_file(0u64, mut dbuf) == 0
+    }
+    let sw_img = provide { fletch.Headless.Software(200u32, 120u32) } {
+        let ui = fletch.UiContext.new(fletch.UiStyle.dark())
+        let tab = 1
+        let sel: i64 = 1
+        let vscroll = 0.0f32
+        fletch.clear_background(fletch.Rgba.rgb(16u8, 20u8, 30u8))
+        let _ = fletch.ui_tabs(mut ui, 1u32, fletch.Rect { x: 8, y: 8, w: 180, h: 22 }, ["Scene", "Props", "FX"], mut tab)
+        let _ = fletch.ui_virtual_list(mut ui, 2u32, fletch.Rect { x: 8, y: 36, w: 180, h: 64 }, ["Terrain", "Hero", "Sky", "Fog"], 18, mut vscroll, mut sel)
+        fletch.Headless.snapshot_image()
+    }
+    let gpu_img = provide { MacSys, fletch_mac.Offscreen(200u32, 120u32) } {
+        let ui = fletch.UiContext.new(fletch.UiStyle.dark())
+        let tab = 1
+        let sel: i64 = 1
+        let vscroll = 0.0f32
+        fletch.clear_background(fletch.Rgba.rgb(16u8, 20u8, 30u8))
+        let _ = fletch.ui_tabs(mut ui, 1u32, fletch.Rect { x: 8, y: 8, w: 180, h: 22 }, ["Scene", "Props", "FX"], mut tab)
+        let _ = fletch.ui_virtual_list(mut ui, 2u32, fletch.Rect { x: 8, y: 36, w: 180, h: 64 }, ["Terrain", "Hero", "Sky", "Fog"], 18, mut vscroll, mut sel)
+        let img = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        img
+    }
+    let diff = image.diff(sw_img, gpu_img, image.DiffOptions.within(4u8))?
+    assert diff.mismatched <= 64u64
+}

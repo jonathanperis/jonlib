@@ -1391,6 +1391,26 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_ggx1 = std.perf.now_ns()
     let ggx_ms = (t_ggx1 - t_ggx0).to_f64() / 1000000.0
 
+    // Benchmark #43: virtualized 100k-row Studio UI list range + row-rect kernel x 1000 passes
+    let vl_rects: Vec<fletch.Rect> = []
+    for _vi in 0..64u64 {
+        vl_rects.push(fletch.Rect { x: 0, y: 0, w: 0, h: 0 })
+    }
+    let vl_sink: i64 = 0i64
+    let vl_built_sum: u64 = 0u64
+    let t_vl0 = std.perf.now_ns()
+    for _vf in 0..1000u64 {
+        let sy = ((_vf * 37u64) % 1900000u64).to_f32()
+        let vr = fletch.ui_virtual_list_range(100000u64, 480, 20, sy)
+        let nb = fletch.ui_compute_virtual_row_rects(vr.first_row, vr.end_row, 16, 40, 280, 20, mut vl_rects)
+        vl_built_sum = vl_built_sum + nb
+        if nb > 0u64 {
+            vl_sink = vl_sink + vl_rects[nb - 1u64].y.to_i64()
+        }
+    }
+    let t_vl1 = std.perf.now_ns()
+    let vl_ms = (t_vl1 - t_vl0).to_f64() / 1000000.0
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -1478,6 +1498,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
         std.sys.Stdio.write_out("  agx_tonemap_256x256_50=${agx_ms}ms per_frame_ms=${agx_ms / 50.0} sink=${agx_sink}\n")?
         std.sys.Stdio.write_out("  pbr_ggx_fog_4096_100=${ggx_ms}ms per_pass_us=${ggx_ms * 10.0} sink=${(ggx_sink * 100.0f32).to_i32()}\n")?
+        std.sys.Stdio.write_out("  ui_studio_virtual_list_100k_1000=${vl_ms}ms built=${vl_built_sum} sink=${vl_sink}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

@@ -3,13 +3,19 @@
 // Optional desktop headers are probed via `__has_include` and emitted through ELF `.deplibs`
 // so headless CI builds stay clean while full desktop environments get live backends.
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
 #define FLETCH_LINUX_DEP_LIB(lib) \
@@ -228,6 +234,12 @@ typedef struct FletchLinuxWindow {
     uint32_t ev_head;
     uint32_t ev_tail;
     uint32_t ev_count;
+    char drop_paths[32][1024];
+    uint32_t drop_head;
+    uint32_t drop_tail;
+    uint32_t drop_count;
+    char ime_preedit[512];
+    uint32_t ime_cursor;
 
 #if FLETCH_HAVE_WAYLAND
     struct wl_display *wl_display;
@@ -7124,4 +7136,280 @@ uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pad
     (void)handle;
     return 0u;
 #endif
+}
+
+static pthread_mutex_t g_fletch_clip_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_fletch_clip_buf[65536];
+static size_t g_fletch_clip_len = 0u;
+
+static int32_t fletch_linux_is_safe_url(const char *url) {
+    if (url == NULL) return 0;
+    size_t n = strnlen(url, 2049u);
+    if (n == 0u || n > 2048u) return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)url[i];
+        if (b <= 0x20u || b == 0x7Fu || b == '"' || b == '\'' || b == '`') return 0;
+    }
+    if (n > 7u && strncasecmp(url, "http://", 7u) == 0) return 1;
+    if (n > 8u && strncasecmp(url, "https://", 8u) == 0) return 1;
+    if (n > 7u && strncasecmp(url, "mailto:", 7u) == 0) return 1;
+    return 0;
+}
+
+static int32_t fletch_linux_is_safe_app_name(const char *name) {
+    if (name == NULL) return 0;
+    size_t n = strnlen(name, 129u);
+    if (n == 0u || n > 128u) return 0;
+    if ((n == 1u && name[0] == '.') || (n == 2u && name[0] == '.' && name[1] == '.')) return 0;
+    if (name[0] == ' ' || name[n - 1u] == ' ') return 0;
+    for (size_t i = 0u; i < n; i++) {
+        unsigned char b = (unsigned char)name[i];
+        int ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '.' || b == '_' || b == '-' || b == ' ';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static int32_t fletch_linux_has_display(void) {
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *x11 = getenv("DISPLAY");
+    return (wl != NULL && wl[0] != '\0') || (x11 != NULL && x11[0] != '\0');
+}
+
+static int32_t fletch_linux_run_capture(char *const argv[], uint8_t *out, size_t cap, int32_t *out_len) {
+    *out_len = 0;
+    int pfd[2];
+    if (pipe(pfd) != 0) return 0;
+    pid_t pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        (void)close(pfd[0]);
+        (void)dup2(pfd[1], STDOUT_FILENO);
+        (void)close(pfd[1]);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) {
+            (void)dup2(dn, STDERR_FILENO);
+            (void)close(dn);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    (void)close(pfd[1]);
+    size_t got = 0u;
+    while (got < cap) {
+        ssize_t n = read(pfd[0], out + got, cap - got);
+        if (n > 0) {
+            got += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    (void)close(pfd[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return 0;
+    *out_len = (got > (size_t)INT32_MAX) ? INT32_MAX : (int32_t)got;
+    return 1;
+}
+
+static int32_t fletch_linux_run_stdin(char *const argv[], const uint8_t *data, size_t len) {
+    int pfd[2];
+    if (pipe(pfd) != 0) return 0;
+    pid_t pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        (void)close(pfd[1]);
+        (void)dup2(pfd[0], STDIN_FILENO);
+        (void)close(pfd[0]);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) {
+            (void)dup2(dn, STDOUT_FILENO);
+            (void)dup2(dn, STDERR_FILENO);
+            (void)close(dn);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    (void)close(pfd[0]);
+    size_t sent = 0u;
+    while (sent < len) {
+        ssize_t n = write(pfd[1], data + sent, len - sent);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    (void)close(pfd[1]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+int32_t fletch_linux_clipboard_get(uint8_t *out_utf8, size_t cap) {
+    if (out_utf8 == NULL || cap == 0u) return 0;
+    if (fletch_linux_has_display()) {
+        int32_t n = 0;
+        const char *wl = getenv("WAYLAND_DISPLAY");
+        if (wl != NULL && wl[0] != '\0') {
+            char *argv[] = { (char *)"wl-paste", (char *)"--no-newline", NULL };
+            if (fletch_linux_run_capture(argv, out_utf8, cap, &n)) return n;
+        }
+        char *xargv[] = { (char *)"xclip", (char *)"-selection", (char *)"clipboard", (char *)"-o", NULL };
+        if (fletch_linux_run_capture(xargv, out_utf8, cap, &n)) return n;
+        char *sargv[] = { (char *)"xsel", (char *)"--clipboard", (char *)"--output", NULL };
+        if (fletch_linux_run_capture(sargv, out_utf8, cap, &n)) return n;
+    }
+    (void)pthread_mutex_lock(&g_fletch_clip_mu);
+    size_t cp = g_fletch_clip_len < cap ? g_fletch_clip_len : cap;
+    if (cp > 0u) memcpy(out_utf8, g_fletch_clip_buf, cp);
+    (void)pthread_mutex_unlock(&g_fletch_clip_mu);
+    return (int32_t)cp;
+}
+
+int32_t fletch_linux_clipboard_set(const uint8_t *utf8, size_t len) {
+    const uint8_t *src = (utf8 != NULL) ? utf8 : (const uint8_t *)"";
+    (void)pthread_mutex_lock(&g_fletch_clip_mu);
+    size_t cp = len < sizeof(g_fletch_clip_buf) ? len : sizeof(g_fletch_clip_buf);
+    if (cp > 0u) memcpy(g_fletch_clip_buf, src, cp);
+    g_fletch_clip_len = cp;
+    (void)pthread_mutex_unlock(&g_fletch_clip_mu);
+
+    if (fletch_linux_has_display()) {
+        const char *wl = getenv("WAYLAND_DISPLAY");
+        if (wl != NULL && wl[0] != '\0') {
+            char *argv[] = { (char *)"wl-copy", NULL };
+            if (fletch_linux_run_stdin(argv, src, len)) return 1;
+        }
+        char *xargv[] = { (char *)"xclip", (char *)"-selection", (char *)"clipboard", NULL };
+        if (fletch_linux_run_stdin(xargv, src, len)) return 1;
+        char *sargv[] = { (char *)"xsel", (char *)"--clipboard", (char *)"--input", NULL };
+        if (fletch_linux_run_stdin(sargv, src, len)) return 1;
+    }
+    return 1;
+}
+
+int32_t fletch_linux_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+) {
+    (void)filter_spec;
+    if (out_utf8 == NULL || cap == 0u || !fletch_linux_has_display()) return 0;
+    char *argv[12];
+    int argc = 0;
+    argv[argc++] = (char *)"zenity";
+    argv[argc++] = (char *)"--file-selection";
+    if (is_save) {
+        argv[argc++] = (char *)"--save";
+        argv[argc++] = (char *)"--confirm-overwrite";
+    }
+    char title_arg[256];
+    if (title != NULL && title[0] != '\0') {
+        (void)snprintf(title_arg, sizeof(title_arg), "--title=%s", title);
+        argv[argc++] = title_arg;
+    }
+    char file_arg[1024];
+    if (default_dir != NULL && default_dir[0] != '\0' && default_name != NULL && default_name[0] != '\0') {
+        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s/%s", default_dir, default_name);
+        argv[argc++] = file_arg;
+    } else if (default_dir != NULL && default_dir[0] != '\0') {
+        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s/", default_dir);
+        argv[argc++] = file_arg;
+    } else if (default_name != NULL && default_name[0] != '\0') {
+        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s", default_name);
+        argv[argc++] = file_arg;
+    }
+    argv[argc] = NULL;
+    int32_t n = 0;
+    if (!fletch_linux_run_capture(argv, out_utf8, cap, &n)) return 0;
+    while (n > 0 && (out_utf8[n - 1] == '\n' || out_utf8[n - 1] == '\r')) {
+        n -= 1;
+    }
+    return n;
+}
+
+int32_t fletch_linux_shell_open_url(const char *url) {
+    if (!fletch_linux_is_safe_url(url)) return 0;
+    if (!fletch_linux_has_display()) return 0;
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        pid_t gp = fork();
+        if (gp == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                (void)dup2(dn, STDIN_FILENO);
+                (void)dup2(dn, STDOUT_FILENO);
+                (void)dup2(dn, STDERR_FILENO);
+                (void)close(dn);
+            }
+            char *argv[] = { (char *)"xdg-open", (char *)url, NULL };
+            execvp(argv[0], argv);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+int32_t fletch_linux_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap) {
+    if (!fletch_linux_is_safe_app_name(app_name) || out_utf8 == NULL || cap == 0u) return 0;
+    char full[4096];
+    const char *xdg = getenv("XDG_DATA_HOME");
+    int wrote = 0;
+    if (xdg != NULL && xdg[0] == '/') {
+        wrote = snprintf(full, sizeof(full), "%s/%s", xdg, app_name);
+    } else {
+        const char *home = getenv("HOME");
+        if (home == NULL || home[0] == '\0') return 0;
+        wrote = snprintf(full, sizeof(full), "%s/.local/share/%s", home, app_name);
+    }
+    if (wrote <= 0 || (size_t)wrote >= sizeof(full) || (size_t)wrote > cap) return 0;
+    memcpy(out_utf8, full, (size_t)wrote);
+    return (int32_t)wrote;
+}
+
+int32_t fletch_linux_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap) {
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (win->drop_count == 0u) return 0;
+    const char *p = win->drop_paths[win->drop_head];
+    size_t len = strnlen(p, 1023u);
+    size_t cp = len < cap ? len : cap;
+    if (cp > 0u) memcpy(out_utf8, p, cp);
+    win->drop_head = (win->drop_head + 1u) % 32u;
+    win->drop_count -= 1u;
+    return (int32_t)cp;
+}
+
+int32_t fletch_linux_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out) {
+    if (cursor_out != NULL) *cursor_out = 0u;
+    if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    size_t len = strnlen(win->ime_preedit, sizeof(win->ime_preedit) - 1u);
+    if (len == 0u) return 0;
+    size_t cp = len < cap ? len : cap;
+    memcpy(out_utf8, win->ime_preedit, cp);
+    if (cursor_out != NULL) *cursor_out = win->ime_cursor;
+    return (int32_t)cp;
 }

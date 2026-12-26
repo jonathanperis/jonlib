@@ -1,6 +1,6 @@
 namespace fletch
 
-/// 44-byte immediate-mode UI palette and spacing theme.
+/// 56-byte immediate-mode UI palette, typography, and focus theme.
 @derive(Copy, Eq)
 pub struct UiStyle {
     pub panel_bg: Rgba
@@ -14,6 +14,9 @@ pub struct UiStyle {
     pub font_size: i32
     pub border_width: i32
     pub padding: i32
+    pub focus_ring: Rgba = Rgba.new(250u8, 204u8, 21u8, 255u8)
+    pub tooltip_bg: Rgba = Rgba.new(15u8, 19u8, 28u8, 248u8)
+    pub selection_bg: Rgba = Rgba.new(56u8, 189u8, 248u8, 96u8)
 }
 
 pub fn UiStyle.dark() -> UiStyle {
@@ -45,6 +48,9 @@ pub fn UiStyle.light() -> UiStyle {
         font_size: 8,
         border_width: 1,
         padding: 6,
+        focus_ring: Rgba.new(217u8, 119u8, 6u8, 255u8),
+        tooltip_bg: Rgba.new(255u8, 255u8, 255u8, 248u8),
+        selection_bg: Rgba.new(2u8, 132u8, 199u8, 72u8),
     }
 }
 
@@ -61,10 +67,22 @@ pub fn UiStyle.cyber() -> UiStyle {
         font_size: 8,
         border_width: 1,
         padding: 6,
+        focus_ring: Rgba.new(250u8, 204u8, 21u8, 255u8),
+        tooltip_bg: Rgba.new(16u8, 12u8, 34u8, 250u8),
+        selection_bg: Rgba.new(217u8, 70u8, 239u8, 96u8),
     }
 }
 
-/// 24-byte raw per-frame input snapshot for headless UI tests and deterministic replay.
+/// Active font rendering path bound on `UiContext`.
+@derive(Copy, Eq, Show)
+pub enum UiFontMode {
+    Bitmap
+    Ttf
+    Sdf
+    SdfGpu
+}
+
+/// Raw per-frame input snapshot for headless UI tests, keyboard/gamepad focus nav, and deterministic replay.
 @derive(Copy)
 pub struct UiRawInput {
     pub mouse: math.Vec2
@@ -75,27 +93,82 @@ pub struct UiRawInput {
     pub key_backspace: bool
     pub key_enter: bool
     pub key_escape: bool
+    pub right_pressed: bool = false
+    pub right_released: bool = false
+    pub key_tab: bool = false
+    pub key_up: bool = false
+    pub key_down: bool = false
+    pub key_left: bool = false
+    pub key_right: bool = false
+    pub key_delete: bool = false
+    pub key_home: bool = false
+    pub key_end: bool = false
+    pub modifiers: KeyModifiers = KeyModifiers {}
+    pub nav_up: bool = false
+    pub nav_down: bool = false
+    pub nav_left: bool = false
+    pub nav_right: bool = false
+    pub nav_confirm: bool = false
+    pub nav_cancel: bool = false
+    pub nav_prev_tab: bool = false
+    pub nav_next_tab: bool = false
 }
 
 /// Zero-global immediate-mode UI context driven by explicit `UiContext` state and `Draw`/`Input` services.
 /// Widget ID `0u32` is reserved as "none" and ignored by interactive controls.
 pub struct UiContext {
     pub style: UiStyle
+    pub font_mode: UiFontMode
+    pub font_atlas: Option<FontAtlas>
+    pub sdf_shader: ShaderId
+    pub font_scale: f32
     pub hot_id: u32
     pub active_id: u32
     pub focus_id: u32
+    pub nav_focus_id: u32
     pub hot_sub: u8
     pub active_sub: u8
     pub mouse: math.Vec2
     pub mouse_down: bool
     pub mouse_pressed: bool
     pub mouse_released: bool
+    pub right_pressed: bool
+    pub right_released: bool
     pub wheel_y: f32
     pub typed_chars: [u32; 16]
     pub typed_len: u64
     pub key_backspace: bool
     pub key_enter: bool
     pub key_escape: bool
+    pub key_tab: bool
+    pub key_up: bool
+    pub key_down: bool
+    pub key_left: bool
+    pub key_right: bool
+    pub key_delete: bool
+    pub key_home: bool
+    pub key_end: bool
+    pub modifiers: KeyModifiers
+    pub nav_up: bool
+    pub nav_down: bool
+    pub nav_left: bool
+    pub nav_right: bool
+    pub nav_confirm: bool
+    pub nav_cancel: bool
+    pub nav_prev_tab: bool
+    pub nav_next_tab: bool
+    pub gamepad_mode: bool
+    pub modal_active: bool
+    pub prev_modal_active: bool
+    pub in_modal: bool
+    pub pending_tooltip: str
+    pub pending_tooltip_anchor: Rect
+    focus_order: Vec<u32>
+    focus_bounds: Vec<Rect>
+    stick_up_held: bool
+    stick_down_held: bool
+    stick_left_held: bool
+    stick_right_held: bool
     clip_stack: [Rect; 8]
     clip_depth: u64
 }
@@ -103,45 +176,224 @@ pub struct UiContext {
 pub fn UiContext.new(style: UiStyle) -> UiContext {
     let chars: [u32; 16] = [0u32; 16]
     let clips: [Rect; 8] = [Rect { x: 0, y: 0, w: 0, h: 0 }; 8]
+    let focus_order: Vec<u32> = []
+    let focus_bounds: Vec<Rect> = []
     UiContext {
         style,
+        font_mode: .Bitmap,
+        font_atlas: .None,
+        sdf_shader: ShaderId.NONE,
+        font_scale: 1.0f32,
         hot_id: 0u32,
         active_id: 0u32,
         focus_id: 0u32,
+        nav_focus_id: 0u32,
         hot_sub: 0u8,
         active_sub: 0u8,
         mouse: math.Vec2.ZERO,
         mouse_down: false,
         mouse_pressed: false,
         mouse_released: false,
+        right_pressed: false,
+        right_released: false,
         wheel_y: 0.0f32,
         typed_chars: chars,
         typed_len: 0u64,
         key_backspace: false,
         key_enter: false,
         key_escape: false,
+        key_tab: false,
+        key_up: false,
+        key_down: false,
+        key_left: false,
+        key_right: false,
+        key_delete: false,
+        key_home: false,
+        key_end: false,
+        modifiers: KeyModifiers.none(),
+        nav_up: false,
+        nav_down: false,
+        nav_left: false,
+        nav_right: false,
+        nav_confirm: false,
+        nav_cancel: false,
+        nav_prev_tab: false,
+        nav_next_tab: false,
+        gamepad_mode: false,
+        modal_active: false,
+        prev_modal_active: false,
+        in_modal: false,
+        pending_tooltip: "",
+        pending_tooltip_anchor: Rect { x: 0, y: 0, w: 0, h: 0 },
+        focus_order,
+        focus_bounds,
+        stick_up_held: false,
+        stick_down_held: false,
+        stick_left_held: false,
+        stick_right_held: false,
         clip_stack: clips,
         clip_depth: 0u64,
     }
 }
 
-pub fn UiContext.begin_frame_raw(mut ui: UiContext, inp: UiRawInput, chars: [u32]) {
+pub fn UiContext.set_font_bitmap(mut ui: UiContext) {
+    ui.font_mode = .Bitmap
+    ui.font_atlas = .None
+    ui.sdf_shader = ShaderId.NONE
+    ui.font_scale = 1.0f32
+}
+
+pub fn UiContext.set_font_ttf(mut ui: UiContext, move atlas: FontAtlas) {
+    ui.font_mode = .Ttf
+    ui.font_atlas = .Some(move atlas)
+    ui.sdf_shader = ShaderId.NONE
+    ui.font_scale = 1.0f32
+}
+
+pub fn UiContext.set_font_sdf(mut ui: UiContext, move atlas: FontAtlas, scale: f32) {
+    ui.font_mode = .Sdf
+    ui.font_atlas = .Some(move atlas)
+    ui.sdf_shader = ShaderId.NONE
+    ui.font_scale = if scale.is_finite() && scale > 0.05f32 { scale } else { 1.0f32 }
+}
+
+pub fn UiContext.set_font_sdf_gpu(mut ui: UiContext, move atlas: FontAtlas, shader: ShaderId, scale: f32) {
+    ui.font_mode = .SdfGpu
+    ui.font_atlas = .Some(move atlas)
+    ui.sdf_shader = shader
+    ui.font_scale = if scale.is_finite() && scale > 0.05f32 { scale } else { 1.0f32 }
+}
+
+pub fn UiContext.line_height(ui: view UiContext) -> i32 {
+    match ui.font_mode {
+        .Bitmap => font_scale_for_size(ui.style.font_size) * FONT_GLYPH_H,
+        .Ttf => {
+            if ui.font_atlas is .Some(a) {
+                std.num.max(8, std.f32.round(a.line_height).to_i32())
+            } else {
+                font_scale_for_size(ui.style.font_size) * FONT_GLYPH_H
+            }
+        }
+        .Sdf | .SdfGpu => {
+            if ui.font_atlas is .Some(a) {
+                std.num.max(8, std.f32.round(a.line_height * ui.font_scale).to_i32())
+            } else {
+                font_scale_for_size(ui.style.font_size) * FONT_GLYPH_H
+            }
+        }
+    }
+}
+
+pub fn UiContext.measure_text(ui: view UiContext, text: str) -> i32 {
+    if text.len() == 0u64 { return 0 }
+    match ui.font_mode {
+        .Bitmap => measure_text(text, ui_font_px(ui.style)),
+        .Ttf => {
+            if ui.font_atlas is .Some(a) {
+                std.f32.round(measure_text_ttf(a, text).x).to_i32()
+            } else {
+                measure_text(text, ui_font_px(ui.style))
+            }
+        }
+        .Sdf | .SdfGpu => {
+            if ui.font_atlas is .Some(a) {
+                std.f32.round(measure_text_ttf(a, text).x * ui.font_scale).to_i32()
+            } else {
+                measure_text(text, ui_font_px(ui.style))
+            }
+        }
+    }
+}
+
+pub fn UiContext.draw_text_at(ui: view UiContext, text: str, x: i32, y: i32, col: Rgba) needs { Draw } {
+    if text.len() == 0u64 { return }
+    match ui.font_mode {
+        .Bitmap => draw_text(text, x, y, ui_font_px(ui.style), col),
+        .Ttf => {
+            if ui.font_atlas is .Some(a) {
+                draw_text_ttf(a, text, math.Vec2.new(x.to_f32(), y.to_f32()), col)
+            } else {
+                draw_text(text, x, y, ui_font_px(ui.style), col)
+            }
+        }
+        .Sdf => {
+            if ui.font_atlas is .Some(a) {
+                draw_text_sdf(a, text, math.Vec2.new(x.to_f32(), y.to_f32()), ui.font_scale, col)
+            } else {
+                draw_text(text, x, y, ui_font_px(ui.style), col)
+            }
+        }
+        .SdfGpu => {
+            if ui.font_atlas is .Some(a) {
+                if !ui.sdf_shader.is_none() && is_shader_valid(ui.sdf_shader) {
+                    draw_text_sdf_gpu(a, ui.sdf_shader, text, math.Vec2.new(x.to_f32(), y.to_f32()), ui.font_scale, col)
+                } else {
+                    draw_text_sdf(a, text, math.Vec2.new(x.to_f32(), y.to_f32()), ui.font_scale, col)
+                }
+            } else {
+                draw_text(text, x, y, ui_font_px(ui.style), col)
+            }
+        }
+    }
+}
+
+pub fn UiContext.set_tooltip(mut ui: UiContext, anchor: Rect, text: str) {
+    ui.pending_tooltip = text.clone()
+    ui.pending_tooltip_anchor = anchor
+}
+
+priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n: u64) {
     ui.hot_id = 0u32
     ui.hot_sub = 0u8
     ui.clip_depth = 0u64
+    ui.prev_modal_active = ui.modal_active
+    ui.modal_active = false
+    ui.in_modal = false
+    ui.pending_tooltip = ""
+    ui.pending_tooltip_anchor = Rect { x: 0, y: 0, w: 0, h: 0 }
+    ui.focus_order.clear()
+    ui.focus_bounds.clear()
     ui.mouse = if inp.mouse.x.is_finite() && inp.mouse.y.is_finite() { inp.mouse } else { math.Vec2.ZERO }
     ui.mouse_down = inp.mouse_down
     ui.mouse_pressed = inp.mouse_pressed
     ui.mouse_released = inp.mouse_released
+    ui.right_pressed = inp.right_pressed
+    ui.right_released = inp.right_released
     ui.wheel_y = if inp.wheel_y.is_finite() { inp.wheel_y } else { 0.0f32 }
     ui.key_backspace = inp.key_backspace
     ui.key_enter = inp.key_enter
     ui.key_escape = inp.key_escape
-    let n = std.num.min(chars.len(), 16u64)
+    ui.key_tab = inp.key_tab
+    ui.key_up = inp.key_up
+    ui.key_down = inp.key_down
+    ui.key_left = inp.key_left
+    ui.key_right = inp.key_right
+    ui.key_delete = inp.key_delete
+    ui.key_home = inp.key_home
+    ui.key_end = inp.key_end
+    ui.modifiers = inp.modifiers
+    ui.nav_up = inp.nav_up
+    ui.nav_down = inp.nav_down
+    ui.nav_left = inp.nav_left
+    ui.nav_right = inp.nav_right
+    ui.nav_confirm = inp.nav_confirm
+    ui.nav_cancel = inp.nav_cancel
+    ui.nav_prev_tab = inp.nav_prev_tab
+    ui.nav_next_tab = inp.nav_next_tab
+    if inp.nav_up || inp.nav_down || inp.nav_left || inp.nav_right || inp.nav_confirm || inp.nav_cancel || inp.nav_prev_tab || inp.nav_next_tab {
+        ui.gamepad_mode = true
+    } else if inp.mouse_pressed || inp.right_pressed {
+        ui.gamepad_mode = false
+    }
+    let n = std.num.min(char_n, 16u64)
     for i in 0..n {
         ui.typed_chars[i] = chars[i]
     }
     ui.typed_len = n
+}
+
+pub fn UiContext.begin_frame_raw(mut ui: UiContext, inp: UiRawInput, chars: [u32]) {
+    apply_raw_input(mut ui, inp, chars, chars.len())
 }
 
 pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
@@ -154,31 +406,105 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
         n = n + 1u64
     }
     let wheel = get_mouse_wheel_move()
+    let sx = if is_gamepad_available(0u32) { get_gamepad_axis_movement(0u32, .LeftX) } else { 0.0f32 }
+    let sy = if is_gamepad_available(0u32) { get_gamepad_axis_movement(0u32, .LeftY) } else { 0.0f32 }
+    let up_now = sy < -0.55f32
+    let down_now = sy > 0.55f32
+    let left_now = sx < -0.55f32
+    let right_now = sx > 0.55f32
+    let stick_up = up_now && !ui.stick_up_held
+    let stick_down = down_now && !ui.stick_down_held
+    let stick_left = left_now && !ui.stick_left_held
+    let stick_right = right_now && !ui.stick_right_held
+    ui.stick_up_held = if sy > -0.35f32 { false } else { up_now || ui.stick_up_held }
+    ui.stick_down_held = if sy < 0.35f32 { false } else { down_now || ui.stick_down_held }
+    ui.stick_left_held = if sx > -0.35f32 { false } else { left_now || ui.stick_left_held }
+    ui.stick_right_held = if sx < 0.35f32 { false } else { right_now || ui.stick_right_held }
+    let gp_avail = is_gamepad_available(0u32)
     let raw = UiRawInput {
         mouse: get_mouse_position(),
         wheel_y: wheel.y,
         mouse_down: is_mouse_button_down(.Left),
         mouse_pressed: is_mouse_button_pressed(.Left),
         mouse_released: is_mouse_button_released(.Left),
+        right_pressed: is_mouse_button_pressed(.Right),
+        right_released: is_mouse_button_released(.Right),
         key_backspace: is_key_pressed(.Backspace) || is_key_pressed_repeat(.Backspace),
         key_enter: is_key_pressed(.Enter),
         key_escape: is_key_pressed(.Escape),
+        key_tab: is_key_pressed(.Tab),
+        key_up: is_key_pressed(.Up) || is_key_pressed_repeat(.Up),
+        key_down: is_key_pressed(.Down) || is_key_pressed_repeat(.Down),
+        key_left: is_key_pressed(.Left) || is_key_pressed_repeat(.Left),
+        key_right: is_key_pressed(.Right) || is_key_pressed_repeat(.Right),
+        key_delete: is_key_pressed(.Delete) || is_key_pressed_repeat(.Delete),
+        key_home: false,
+        key_end: false,
+        modifiers: get_key_modifiers(),
+        nav_up: stick_up || (gp_avail && is_gamepad_button_pressed(0u32, .DpadUp)),
+        nav_down: stick_down || (gp_avail && is_gamepad_button_pressed(0u32, .DpadDown)),
+        nav_left: stick_left || (gp_avail && is_gamepad_button_pressed(0u32, .DpadLeft)),
+        nav_right: stick_right || (gp_avail && is_gamepad_button_pressed(0u32, .DpadRight)),
+        nav_confirm: gp_avail && is_gamepad_button_pressed(0u32, .FaceDown),
+        nav_cancel: gp_avail && is_gamepad_button_pressed(0u32, .FaceRight),
+        nav_prev_tab: gp_avail && is_gamepad_button_pressed(0u32, .LeftBumper),
+        nav_next_tab: gp_avail && is_gamepad_button_pressed(0u32, .RightBumper),
     }
-    ui.hot_id = 0u32
-    ui.hot_sub = 0u8
-    ui.clip_depth = 0u64
-    ui.mouse = if raw.mouse.x.is_finite() && raw.mouse.y.is_finite() { raw.mouse } else { math.Vec2.ZERO }
-    ui.mouse_down = raw.mouse_down
-    ui.mouse_pressed = raw.mouse_pressed
-    ui.mouse_released = raw.mouse_released
-    ui.wheel_y = if raw.wheel_y.is_finite() { raw.wheel_y } else { 0.0f32 }
-    ui.key_backspace = raw.key_backspace
-    ui.key_enter = raw.key_enter
-    ui.key_escape = raw.key_escape
-    for i in 0..n {
-        ui.typed_chars[i] = chars[i]
+    apply_raw_input(mut ui, raw, chars, n)
+}
+
+priv fn rect_center_f64(r: Rect) -> (f64, f64) {
+    (r.x.to_f64() + r.w.to_f64() * 0.5, r.y.to_f64() + r.h.to_f64() * 0.5)
+}
+
+priv fn ui_step_focus_spatial(mut ui: UiContext) {
+    let count = ui.focus_order.len()
+    if count == 0u64 {
+        ui.nav_focus_id = 0u32
+        return
     }
-    ui.typed_len = n
+    let cur_idx = count
+    for i in 0..count {
+        if ui.focus_order[i] == ui.nav_focus_id {
+            cur_idx = i
+            break
+        }
+    }
+    if cur_idx == count {
+        ui.nav_focus_id = ui.focus_order[0u64]
+        return
+    }
+    if ui.key_tab {
+        let next_idx = if ui.modifiers.shift {
+            if cur_idx == 0u64 { count - 1u64 } else { cur_idx - 1u64 }
+        } else {
+            (cur_idx + 1u64) % count
+        }
+        ui.nav_focus_id = ui.focus_order[next_idx]
+        ui.gamepad_mode = true
+        return
+    }
+    let dx_dir: f64 = (if ui.nav_right { 1.0 } else { 0.0 }) - (if ui.nav_left { 1.0 } else { 0.0 })
+    let dy_dir: f64 = (if ui.nav_down { 1.0 } else { 0.0 }) - (if ui.nav_up { 1.0 } else { 0.0 })
+    if dx_dir == 0.0 && dy_dir == 0.0 { return }
+    let cc = rect_center_f64(ui.focus_bounds[cur_idx])
+    let best_idx = cur_idx
+    let best_score = 1.0e30
+    for i in 0..count {
+        if i == cur_idx { continue }
+        let tc = rect_center_f64(ui.focus_bounds[i])
+        let vx = tc.0 - cc.0
+        let vy = tc.1 - cc.1
+        let primary = vx * dx_dir + vy * dy_dir
+        if primary <= 1.0 { continue }
+        let cross = std.f64.abs(vx * dy_dir - vy * dx_dir)
+        let score = primary + cross * 2.0
+        if score < best_score {
+            best_score = score
+            best_idx = i
+        }
+    }
+    ui.nav_focus_id = ui.focus_order[best_idx]
 }
 
 pub fn UiContext.end_frame(mut ui: UiContext) {
@@ -186,6 +512,58 @@ pub fn UiContext.end_frame(mut ui: UiContext) {
         ui.active_id = 0u32
         ui.active_sub = 0u8
     }
+    if ui.key_tab || ui.nav_up || ui.nav_down || ui.nav_left || ui.nav_right {
+        ui_step_focus_spatial(mut ui)
+    } else if ui.gamepad_mode && ui.focus_order.len() > 0u64 {
+        let found = for i in 0..ui.focus_order.len() {
+            if ui.focus_order[i] == ui.nav_focus_id { break true }
+        } else {
+            false
+        }
+        if !found {
+            ui.nav_focus_id = ui.focus_order[0u64]
+        }
+    }
+}
+
+pub fn ui_is_blocked_by_modal(ui: view UiContext) -> bool {
+    ui.prev_modal_active && !ui.in_modal
+}
+
+pub fn ui_register_focusable(mut ui: UiContext, id: u32, bounds: Rect) {
+    if id == 0u32 || bounds.w <= 0 || bounds.h <= 0 || ui_is_blocked_by_modal(ui) { return }
+    if ui.focus_order.len() < 256u64 {
+        ui.focus_order.push(id)
+        ui.focus_bounds.push(bounds)
+    }
+}
+
+pub fn ui_draw_focus_ring(ui: view UiContext, id: u32, bounds: Rect) needs { Draw } {
+    if ui.gamepad_mode && id != 0u32 && ui.nav_focus_id == id && bounds.w > 0 && bounds.h > 0 {
+        let ring = Rect {
+            x: clamp_i64_to_i32(bounds.x.to_i64() - 2i64),
+            y: clamp_i64_to_i32(bounds.y.to_i64() - 2i64),
+            w: clamp_i64_to_i32(bounds.w.to_i64() + 4i64),
+            h: clamp_i64_to_i32(bounds.h.to_i64() + 4i64),
+        }
+        ui_draw_border(ring, 2, ui.style.focus_ring)
+    }
+}
+
+/// Begins a modal dialog that traps keyboard/gamepad focus and blocks interaction with background widgets.
+pub fn ui_begin_modal(mut ui: UiContext, bounds: Rect, title: str, viewport: Rect) needs { Draw } {
+    if viewport.w > 0 && viewport.h > 0 {
+        draw_rectangle(viewport.x, viewport.y, viewport.w, viewport.h, Rgba.new(0u8, 0u8, 0u8, 140u8))
+    }
+    ui.modal_active = true
+    ui.in_modal = true
+    ui.focus_order.clear()
+    ui.focus_bounds.clear()
+    ui_panel(ui, bounds, title)
+}
+
+pub fn ui_end_modal(mut ui: UiContext) {
+    ui.in_modal = false
 }
 
 priv fn ui_font_px(s: UiStyle) -> i32 {
@@ -237,6 +615,7 @@ priv fn rect_intersect_i64(a: Rect, b: Rect) -> Rect {
 }
 
 priv fn ui_point_in_ctx(ui: view UiContext, bounds: Rect, p: math.Vec2) -> bool {
+    if ui_is_blocked_by_modal(ui) { return false }
     if !rect_contains_i64(bounds, p) { return false }
     if ui.clip_depth > 0u64 {
         let top = ui.clip_stack[ui.clip_depth - 1u64]
@@ -254,13 +633,13 @@ priv fn ui_draw_border(bounds: Rect, thick: i32, col: Rgba) needs { Draw } {
 pub fn ui_panel(ui: view UiContext, bounds: Rect, title: str) needs { Draw } {
     if bounds.w <= 0 || bounds.h <= 0 { return }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let pad = ui_pad(s)
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, s.panel_bg)
     if title.len() > 0u64 {
         let bar_h = std.num.min(bounds.h, fh + pad * 2)
         draw_rectangle(bounds.x, bounds.y, bounds.w, bar_h, s.control_bg)
-        draw_text(title, bounds.x + pad, bounds.y + (bar_h - fh) / 2, fh, s.text)
+        ui.draw_text_at(title, bounds.x + pad, bounds.y + (bar_h - fh) / 2, s.text)
     }
     ui_draw_border(bounds, s.border_width, s.border)
 }
@@ -268,15 +647,15 @@ pub fn ui_panel(ui: view UiContext, bounds: Rect, title: str) needs { Draw } {
 pub fn ui_label(ui: view UiContext, bounds: Rect, text: str) needs { Draw } {
     if bounds.w <= 0 || bounds.h <= 0 || text.len() == 0u64 { return }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let ty = bounds.y + (bounds.h - fh) / 2
-    draw_text(text, bounds.x + ui_pad(s), ty, fh, s.text)
+    ui.draw_text_at(text, bounds.x + ui_pad(s), ty, s.text)
 }
 
 pub fn ui_progress_bar(ui: view UiContext, bounds: Rect, value_raw: f32, label: str) needs { Draw } {
     if bounds.w <= 0 || bounds.h <= 0 { return }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let t = if value_raw.is_finite() { std.f32.clamp(value_raw, 0.0f32, 1.0f32) } else { 0.0f32 }
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, s.control_bg)
     let inner_w = std.num.max(0, bounds.w - 2)
@@ -286,10 +665,10 @@ pub fn ui_progress_bar(ui: view UiContext, bounds: Rect, value_raw: f32, label: 
     }
     ui_draw_border(bounds, s.border_width, s.border)
     if label.len() > 0u64 {
-        let tw = measure_text(label, fh)
+        let tw = ui.measure_text(label)
         let tx = clamp_i64_to_i32(bounds.x.to_i64() + (bounds.w.to_i64() - tw.to_i64()) / 2i64)
         let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-        draw_text(label, tx, ty, fh, s.text)
+        ui.draw_text_at(label, tx, ty, s.text)
     }
 }
 
@@ -297,6 +676,9 @@ priv fn ui_button_sub(mut ui: UiContext, id: u32, sub: u8, bounds: Rect, label: 
     if bounds.w <= 0 || bounds.h <= 0 { return false }
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     let is_valid_id = id != 0u32
+    if is_valid_id && sub == 0u8 {
+        ui_register_focusable(mut ui, id, bounds)
+    }
     if is_valid_id && hovered {
         ui.hot_id = id
         ui.hot_sub = sub
@@ -306,9 +688,10 @@ priv fn ui_button_sub(mut ui: UiContext, id: u32, sub: u8, bounds: Rect, label: 
         ui.active_sub = sub
     }
     let is_active = is_valid_id && ui.active_id == id && ui.active_sub == sub
-    let clicked = is_active && ui.mouse_released && hovered
+    let nav_click = is_valid_id && sub == 0u8 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui)
+    let clicked = (is_active && ui.mouse_released && hovered) || nav_click
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let bg = if is_active {
         s.control_active
     } else if hovered {
@@ -319,16 +702,19 @@ priv fn ui_button_sub(mut ui: UiContext, id: u32, sub: u8, bounds: Rect, label: 
     let border_col = if is_active || hovered { s.accent } else { s.border }
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, bg)
     ui_draw_border(bounds, s.border_width, border_col)
+    if sub == 0u8 {
+        ui_draw_focus_ring(ui, id, bounds)
+    }
     if label.len() > 0u64 {
-        let tw = measure_text(label, fh)
+        let tw = ui.measure_text(label)
         let tx = clamp_i64_to_i32(bounds.x.to_i64() + (bounds.w.to_i64() - tw.to_i64()) / 2i64)
         let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-        draw_text(label, tx, ty, fh, s.text)
+        ui.draw_text_at(label, tx, ty, s.text)
     }
     clicked
 }
 
-/// Clickable button returning `true` when released inside `bounds` while active.
+/// Clickable button returning `true` when released inside `bounds` while active or confirmed via gamepad focus.
 pub fn ui_button(mut ui: UiContext, id: u32, bounds: Rect, label: str) -> bool needs { Draw } {
     ui_button_sub(mut ui, id, 0u8, bounds, label)
 }
@@ -338,6 +724,9 @@ pub fn ui_checkbox(mut ui: UiContext, id: u32, bounds: Rect, label: str, mut che
     if bounds.w <= 0 || bounds.h <= 0 { return false }
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     let is_valid_id = id != 0u32
+    if is_valid_id {
+        ui_register_focusable(mut ui, id, bounds)
+    }
     if is_valid_id && hovered {
         ui.hot_id = id
         ui.hot_sub = 0u8
@@ -346,12 +735,13 @@ pub fn ui_checkbox(mut ui: UiContext, id: u32, bounds: Rect, label: str, mut che
         ui.active_id = id
         ui.active_sub = 0u8
     }
-    let changed = is_valid_id && ui.active_id == id && ui.active_sub == 0u8 && ui.mouse_released && hovered
+    let nav_toggle = is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui)
+    let changed = (is_valid_id && ui.active_id == id && ui.active_sub == 0u8 && ui.mouse_released && hovered) || nav_toggle
     if changed {
         checked = !checked
     }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let pad = ui_pad(s)
     let box_sz = std.num.min(bounds.h, std.num.max(2, std.num.min(bounds.h - 4, fh + 6)))
     let bx = clamp_i64_to_i32(bounds.x.to_i64() + std.num.min(2, bounds.w - box_sz).to_i64())
@@ -362,14 +752,15 @@ pub fn ui_checkbox(mut ui: UiContext, id: u32, bounds: Rect, label: str, mut che
         draw_rectangle(clamp_i64_to_i32(bx.to_i64() + 2i64), clamp_i64_to_i32(by.to_i64() + 2i64), box_sz - 4, box_sz - 4, s.accent)
     }
     ui_draw_border(Rect { x: bx, y: by, w: box_sz, h: box_sz }, s.border_width, if hovered || checked { s.accent } else { s.border })
+    ui_draw_focus_ring(ui, id, bounds)
     if label.len() > 0u64 {
         let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-        draw_text(label, clamp_i64_to_i32(bx.to_i64() + box_sz.to_i64() + pad.to_i64()), ty, fh, s.text)
+        ui.draw_text_at(label, clamp_i64_to_i32(bx.to_i64() + box_sz.to_i64() + pad.to_i64()), ty, s.text)
     }
     changed
 }
 
-/// Horizontal float slider with drag capture while `active_id == id` (safe over wide ranges and release frames).
+/// Horizontal float slider with drag capture and gamepad left/right step adjustments.
 pub fn ui_slider_f32(
     mut ui: UiContext,
     id: u32,
@@ -386,6 +777,9 @@ pub fn ui_slider_f32(
 
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     let is_valid_id = id != 0u32
+    if is_valid_id {
+        ui_register_focusable(mut ui, id, bounds)
+    }
     if is_valid_id && hovered {
         ui.hot_id = id
         ui.hot_sub = 0u8
@@ -401,6 +795,13 @@ pub fn ui_slider_f32(
     if is_active && (ui.mouse_down || ui.mouse_pressed || ui.mouse_released) && span64 > 0.0 {
         let t64 = std.f64.clamp((ui.mouse.x.to_f64() - bounds.x.to_f64()) / bounds.w.to_f64(), 0.0, 1.0)
         val = std.f32.clamp((lo64 * (1.0 - t64) + hi64 * t64).to_f32(), lo, hi)
+    } else if is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && span64 > 0.0 && !ui_is_blocked_by_modal(ui) {
+        let step64 = span64 * 0.05
+        if ui.nav_left {
+            val = std.f32.clamp((val.to_f64() - step64).to_f32(), lo, hi)
+        } else if ui.nav_right {
+            val = std.f32.clamp((val.to_f64() + step64).to_f32(), lo, hi)
+        }
     }
     let norm = if span64 > 0.0 {
         std.f32.clamp(((val.to_f64() - lo64) / span64).to_f32(), 0.0f32, 1.0f32)
@@ -408,7 +809,7 @@ pub fn ui_slider_f32(
         0.0f32
     }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, s.control_bg)
     let fill_w = std.f32.round(std.num.max(0, bounds.w - 2).to_f32() * norm).to_i32()
     if fill_w > 0 && bounds.h > 2 {
@@ -417,9 +818,10 @@ pub fn ui_slider_f32(
     let knob_x = clamp_i64_to_i32(bounds.x.to_i64() + std.f32.round(std.num.max(0, bounds.w - 6).to_f32() * norm).to_i64())
     draw_rectangle(knob_x, bounds.y, std.num.min(6, bounds.w), bounds.h, s.text)
     ui_draw_border(bounds, s.border_width, if hovered || is_active { s.accent } else { s.border })
+    ui_draw_focus_ring(ui, id, bounds)
     if label.len() > 0u64 {
         let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-        draw_text(label, clamp_i64_to_i32(bounds.x.to_i64() + ui_pad(s).to_i64()), ty, fh, s.text)
+        ui.draw_text_at(label, clamp_i64_to_i32(bounds.x.to_i64() + ui_pad(s).to_i64()), ty, s.text)
     }
     val
 }
@@ -438,6 +840,9 @@ pub fn ui_stepper_i32(
     let hi = if max_v >= lo { max_v } else { lo }
     let v = if value < lo { lo } else if value > hi { hi } else { value }
     if bounds.w <= 0 || bounds.h <= 0 { return v }
+    if id != 0u32 {
+        ui_register_focusable(mut ui, id, bounds)
+    }
     let btn_w = std.num.min(bounds.w / 3, std.num.max(12, bounds.h))
     let minus_r = Rect { x: bounds.x, y: bounds.y, w: btn_w, h: bounds.h }
     let plus_r = Rect { x: clamp_i64_to_i32(bounds.x.to_i64() + (bounds.w.to_i64() - btn_w.to_i64())), y: bounds.y, w: btn_w, h: bounds.h }
@@ -446,22 +851,26 @@ pub fn ui_stepper_i32(
     if ui_button_sub(mut ui, id, 1u8, minus_r, "-") && v > lo {
         v = v - 1
     }
-    let s = ui.style
-    let fh = ui_font_px(s)
-    draw_rectangle(mid_r.x, mid_r.y, mid_r.w, mid_r.h, s.panel_bg)
-    ui_draw_border(mid_r, s.border_width, s.border)
-    let txt = if label.len() > 0u64 { "${label}: ${v}" } else { "${v}" }
-    let tw = measure_text(txt, fh)
-    draw_text(
-        txt,
-        clamp_i64_to_i32(mid_r.x.to_i64() + (mid_r.w.to_i64() - tw.to_i64()) / 2i64),
-        clamp_i64_to_i32(mid_r.y.to_i64() + (mid_r.h.to_i64() - fh.to_i64()) / 2i64),
-        fh,
-        s.text,
-    )
     if ui_button_sub(mut ui, id, 2u8, plus_r, "+") && v < hi {
         v = v + 1
     }
+    if id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && !ui_is_blocked_by_modal(ui) {
+        if ui.nav_left && v > lo { v = v - 1 }
+        if ui.nav_right && v < hi { v = v + 1 }
+    }
+    let s = ui.style
+    let fh = ui.line_height()
+    draw_rectangle(mid_r.x, mid_r.y, mid_r.w, mid_r.h, s.panel_bg)
+    ui_draw_border(mid_r, s.border_width, s.border)
+    ui_draw_focus_ring(ui, id, bounds)
+    let txt = if label.len() > 0u64 { "${label}: ${v}" } else { "${v}" }
+    let tw = ui.measure_text(txt)
+    ui.draw_text_at(
+        txt,
+        clamp_i64_to_i32(mid_r.x.to_i64() + (mid_r.w.to_i64() - tw.to_i64()) / 2i64),
+        clamp_i64_to_i32(mid_r.y.to_i64() + (mid_r.h.to_i64() - fh.to_i64()) / 2i64),
+        s.text,
+    )
     v
 }
 
@@ -508,7 +917,7 @@ priv fn textbox_visible_tail(text: str, inner_w: i32, font_px: i32) -> str {
     }
 }
 
-/// Single-line text input box supporting ASCII input, UTF-8 backspace, inner-width clipping, and Enter commit.
+/// Single-line text input box supporting full UTF-8 scalar input, UTF-8 backspace, inner-width clipping, and Enter commit.
 /// Returns `true` when the user commits with Enter while focused.
 pub fn ui_textbox(
     mut ui: UiContext,
@@ -520,11 +929,14 @@ pub fn ui_textbox(
     if bounds.w <= 0 || bounds.h <= 0 { return false }
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     let is_valid_id = id != 0u32
+    if is_valid_id {
+        ui_register_focusable(mut ui, id, bounds)
+    }
     if is_valid_id && hovered {
         ui.hot_id = id
         ui.hot_sub = 0u8
     }
-    if ui.mouse_pressed {
+    if ui.mouse_pressed && !ui_is_blocked_by_modal(ui) {
         if is_valid_id && hovered && ui.active_id == 0u32 {
             ui.focus_id = id
             ui.active_id = id
@@ -534,9 +946,9 @@ pub fn ui_textbox(
         }
     }
     let committed = false
-    let focused = is_valid_id && ui.focus_id == id
+    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
     if focused {
-        if ui.key_escape {
+        if ui.key_escape || ui.nav_cancel {
             ui.focus_id = 0u32
             focused = false
         } else {
@@ -546,8 +958,11 @@ pub fn ui_textbox(
             }
             for i in 0..ui.typed_len {
                 let cp = ui.typed_chars[i]
-                if cp >= 32u32 && cp <= 126u32 && text.len() < max_bytes {
-                    text.push(std.text.from_scalar(cp))
+                if cp >= 32u32 && cp != 127u32 && is_valid_input_scalar(cp) {
+                    let ch = std.text.from_scalar(cp)
+                    if text.len() + ch.len() <= max_bytes {
+                        text.push(ch)
+                    }
                 }
             }
             if ui.key_enter {
@@ -558,16 +973,17 @@ pub fn ui_textbox(
         }
     }
     let s = ui.style
-    let fh = ui_font_px(s)
+    let fh = ui.line_height()
     let pad = ui_pad(s)
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, if focused { s.control_active } else { s.control_bg })
     ui_draw_border(bounds, s.border_width, if focused { s.accent } else if hovered { s.control_hover } else { s.border })
+    ui_draw_focus_ring(ui, id, bounds)
     let inner_w = std.num.max(0, bounds.w - pad * 2)
-    let shown = textbox_visible_tail(text, inner_w, fh)
+    let shown = textbox_visible_tail(text, inner_w, ui_font_px(s))
     let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-    draw_text(shown, clamp_i64_to_i32(bounds.x.to_i64() + pad.to_i64()), ty, fh, s.text)
+    ui.draw_text_at(shown, clamp_i64_to_i32(bounds.x.to_i64() + pad.to_i64()), ty, s.text)
     if focused && bounds.w > 2 && bounds.h > 2 {
-        let cx64 = bounds.x.to_i64() + pad.to_i64() + measure_text(shown, fh).to_i64() + 1i64
+        let cx64 = bounds.x.to_i64() + pad.to_i64() + ui.measure_text(shown).to_i64() + 1i64
         let max_cx64 = bounds.x.to_i64() + (bounds.w.to_i64() - 2i64)
         if cx64 >= bounds.x.to_i64() && cx64 < max_cx64 {
             let cx = clamp_i64_to_i32(cx64)

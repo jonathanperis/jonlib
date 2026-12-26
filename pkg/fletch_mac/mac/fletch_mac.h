@@ -443,6 +443,22 @@ uint32_t fletch_mac_audio_push(uint64_t handle, const float *pcm, size_t sample_
 uint32_t fletch_mac_audio_pull_test(uint64_t handle, float *out_pcm, size_t sample_count);
 uint32_t fletch_mac_audio_queued_frames(uint64_t handle);
 
+int32_t fletch_mac_clipboard_get(uint8_t *out_utf8, size_t cap);
+int32_t fletch_mac_clipboard_set(const uint8_t *utf8, size_t len);
+int32_t fletch_mac_file_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+);
+int32_t fletch_mac_shell_open_url(const char *url);
+int32_t fletch_mac_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
+int32_t fletch_mac_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap);
+int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out);
+
 #ifdef __cplusplus
 }
 #endif

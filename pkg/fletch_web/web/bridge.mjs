@@ -5054,6 +5054,44 @@ export function createWebHostHelpers() {
       if (!globalThis.navigator?.clipboard?.writeText) return false;
       try { await globalThis.navigator.clipboard.writeText(String(text)); return true; } catch { return false; }
     },
+    openUrl(url) {
+      if (typeof url !== "string" || url.length === 0 || url.length > 2048) return false;
+      for (let i = 0; i < url.length; i++) {
+        const c = url.charCodeAt(i);
+        if (c <= 0x20 || c === 0x7F || c === 0x22 || c === 0x27 || c === 0x60) return false;
+      }
+      const lower = url.toLowerCase();
+      if (!((lower.startsWith("http://") && url.length > 7) || (lower.startsWith("https://") && url.length > 8) || (lower.startsWith("mailto:") && url.length > 7))) {
+        return false;
+      }
+      if (typeof globalThis.open !== "function") return false;
+      try {
+        globalThis.open(url, "_blank", "noopener,noreferrer");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    attachFileDrop(element, onFiles) {
+      if (!element || typeof element.addEventListener !== "function" || typeof onFiles !== "function") {
+        return () => {};
+      }
+      const onDragOver = (ev) => {
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+      };
+      const onDrop = (ev) => {
+        ev.preventDefault();
+        const files = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
+        if (files.length > 0) onFiles(files);
+      };
+      element.addEventListener("dragover", onDragOver);
+      element.addEventListener("drop", onDrop);
+      return () => {
+        element.removeEventListener?.("dragover", onDragOver);
+        element.removeEventListener?.("drop", onDrop);
+      };
+    },
     downloadBlob(filename, bytes, mime = "application/octet-stream") {
       if (typeof document === "undefined" || !document.body || typeof Blob === "undefined" || typeof URL?.createObjectURL !== "function") return false;
       const blob = bytes instanceof Blob ? bytes : new Blob([bytes], { type: mime });

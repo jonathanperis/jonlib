@@ -2,6 +2,52 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.7] - 2026-12-25
+
+Adds native desktop/editor OS platform services (`Clipboard`, `FileDialog`, `Shell`, drag-and-drop files, UTF-8/IME composition, and modifier/shortcut helpers across all 7 backends) and an expanded immediate-mode Studio UI widget kit (`ttf.blood`/SDF font binding, 9 new widgets, modal focus trap, and Gamepad D-pad/Stick navigation).
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.7 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.7 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.7 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Pure-Blood Core Platform & Input (`pkg/fletch/platform.blood`, `core.blood`, `replay.blood`, `caps: []`):**
+  - Added `KeyModifiers` (`.any()`, `.primary_shortcut()`, `.to_bits()`, `.from_bits()`), `ImeComposition` (`.empty()`, `.is_active()`, `.duplicate()`), `FileFilter`, `format_file_filter_spec`, `is_safe_open_url` (`http://`, `https://`, `mailto:` allowlist), `is_safe_app_name`, and `is_valid_input_scalar`.
+  - Added `service Clipboard` (`get_text`/`set_text`), `service FileDialog` (`open_file`/`save_file`), `service Shell` (`open_url`/`app_data_dir`), free wrappers, and deterministic `fletch.Headless.Platform` + `fletch.Headless.PlatformControl`.
+  - Extended `InputState`, `service Input`, `fletch.Input.Test`, and `fletch.Headless.Replay` with `dropped_files()`, `text_input()`, `ime_composition()`, full valid Unicode scalar queuing, and `get_key_modifiers` / `is_{shift,ctrl,alt,super}_down` / `is_shortcut_pressed` (keeping `"FRPL"` v1 unchanged).
+- **All 6 Hardware Backends (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`):**
+  - **macOS:** `NSPasteboard`, `NSOpenPanel`/`NSSavePanel`, `NSWorkspace` (scheme-allowlisted), `NSApplicationSupportDirectory`, `NSDraggingDestination` file-drop ring, UTF-16 surrogate pair decoding, IME preedit polling, and `fletch_mac.Platform`.
+  - **Linux:** Safe `fork`/`execvp` (`wl-copy`/`wl-paste`, `xclip`/`xsel`, `zenity`, double-fork `xdg-open` — zero `system()`/`popen()`) with in-process headless clipboard fallback, `XDG_DATA_HOME`/`~/.local/share`, and `fletch_linux.Platform`. *(X11 `Xdnd` client message hook deferred to a follow-up.)*
+  - **Windows:** `CF_UNICODETEXT` clipboard, `GetOpenFileNameW`/`GetSaveFileNameW`, `ShellExecuteW`, `%APPDATA%`, `DragAcceptFiles`/`WM_DROPFILES`, `WM_CHAR` surrogate pairs, `ImmGetCompositionStringW` IME preedit, `#else` stubs, and `fletch_win.Platform` (`shell32`, `comdlg32`, `imm32` linked).
+  - **iOS & Android:** `fletch_ios.Platform` (`UIPasteboard`/`NSPasteboard`, `openURL`, `NSApplicationSupportDirectory`) and `fletch_android.Platform` (safe app-data fallback) + `Input` wiring.
+  - **Web (`bridge.mjs`):** Added `openUrl(url)` (strict scheme/control validation + `noopener,noreferrer`) and `attachFileDrop(element, onFiles)` to `createWebHostHelpers()` (asserted in `verify.mjs`).
+- **Studio Immediate-Mode UI Kit (`pkg/fletch/ui.blood`, `ui_studio.blood`, `caps: []`):**
+  - Added `UiFontMode` (`Bitmap`, `Ttf`, `Sdf`, `SdfGpu`) with `Option<FontAtlas>` binding (`set_font_{bitmap,ttf,sdf,sdf_gpu}`), full UTF-8 `ui_textbox`, Gamepad 0 stick hysteresis + D-pad/`A`/`B`/`LB`/`RB` navigation, 2D spatial focus stepping + `Tab`/`Shift+Tab`, and modal focus trap (`ui_begin_modal`/`ui_end_modal`).
+  - Added `ui_dropdown`, `ui_tabs`, `ui_split_pane` (`UiSplitAxis`, `UiSplitResult`), `ui_context_menu_trigger` / `ui_context_menu`, `ui_tooltip` / `ui_draw_pending_tooltip`, `rgb_to_hsv` / `ui_color_picker`, `ui_multiline_textbox` / `ui_multiline_textbox_clipboard` (`Ctrl/Cmd+C/X/V/A`), `ui_virtual_list_range`, `ui_virtual_list`, `ui_outline_row` (`UiOutlineRowState`), and proved zero-alloc kernel **#56** `ui_compute_virtual_row_rects` (`5 proved, 0 checked (100.0% loop-proved)`).
+
+### Verified Snapshot (`v0.1.0-alpha.7`)
+
+- Native/JS syntax: 5/5 C/ObjC `-std=c23 -Wall -Wextra` + 3/3 Node `--check` clean.
+- `blood check`: `ok: check`, `blood lint pkg/ examples/`: `0` findings.
+- `blood test --skip-tag display`: `232/232` passed, `0` failed, `34` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `59/59` passed.
+- Standalone `--prove`: `56/56` kernels at `0 checked` (incl. `fletch.ui_compute_virtual_row_rects` `5/0`).
+- macOS ASan: `8/8` suites green (`fletch_mac` `29`, `fletch_ios` `10`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Engine Bench #43: `ui_studio_virtual_list_100k_1000=0.01475 ms` (`14.8 ns`/pass, `built=25,000`).
+- Wasm32 `--release --opt z`: `fletch_web` `484,174 B`, `nebula_drift_web` `277,729 B`, `terra_bot_web` `499,894 B` (all `0` imports, `stable30=ok`, `helpers=ok`).
+- Chrome 159 CDP: `16/16` green.
+
 ## [0.1.0-alpha.6] - 2026-12-25
 
 Adds custom 3D vertex/fragment WGSL shaders bound on `Draw3D` (`Shader3DId`), upgraded 3D PBR (`Cook-Torrance GGX`, clearcoat, wrap-SSS, and glTF `KHR_materials_clearcoat`/`KHR_materials_specular`), distance + height fog, 2-cascade CSM + PCSS soft shadows, and 16 local lights (`4 + 12`) across all 7 backends.

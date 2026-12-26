@@ -482,6 +482,9 @@ pub struct InputState {
     pub char_head: u64 = 0u64
     pub char_tail: u64 = 0u64
     pub char_count: u64 = 0u64
+    pub text_utf8: str = ""
+    pub ime: ImeComposition
+    pub dropped_files: Vec<str>
     pub cursor_hidden: bool = false
     pub cursor_locked: bool = false
     pub mouse_pos: math.Vec2 = math.Vec2.ZERO
@@ -496,6 +499,7 @@ pub fn InputState.new() -> InputState {
     for _i in 0..MAX_GAMEPADS {
         gamepads.push(GamepadState.new())
     }
+    let dropped_files: Vec<str> = []
     InputState {
         curr_keys: [false; 66],
         prev_keys: [false; 66],
@@ -504,6 +508,8 @@ pub fn InputState.new() -> InputState {
         prev_mouse: [false; 5],
         gamepads,
         char_queue: [0u32; 64],
+        ime: ImeComposition.empty(),
+        dropped_files,
         touches: [TouchPoint.NONE; 10],
     }
 }
@@ -523,6 +529,8 @@ pub fn InputState.begin_frame(mut s: InputState) {
     }
     s.mouse_prev = s.mouse_pos
     s.mouse_wheel = math.Vec2.ZERO
+    s.text_utf8 = ""
+    s.dropped_files.clear()
 }
 
 pub fn InputState.set_key(mut s: InputState, k: Key, down: bool) {
@@ -536,10 +544,92 @@ pub fn InputState.set_key_repeat(mut s: InputState, k: Key) {
 }
 
 pub fn InputState.push_char(mut s: InputState, codepoint: u32) {
-    if codepoint == 0u32 || s.char_count >= CHAR_QUEUE_CAP { return }
-    s.char_queue[s.char_tail] = codepoint
-    s.char_tail = (s.char_tail + 1u64) % CHAR_QUEUE_CAP
-    s.char_count = s.char_count + 1u64
+    if !is_valid_input_scalar(codepoint) { return }
+    s.text_utf8.push(std.text.from_scalar(codepoint))
+    if s.char_count < CHAR_QUEUE_CAP {
+        s.char_queue[s.char_tail] = codepoint
+        s.char_tail = (s.char_tail + 1u64) % CHAR_QUEUE_CAP
+        s.char_count = s.char_count + 1u64
+    }
+}
+
+pub fn InputState.push_text_utf8(mut s: InputState, text: str) {
+    let bytes: [u8] = text
+    let pos = 0u64
+    while pos < bytes.len() {
+        let dec = decode_utf8_next(bytes, pos)
+        pos = dec.1
+        if is_valid_input_scalar(dec.0) {
+            s.push_char(dec.0)
+        }
+    }
+}
+
+pub fn InputState.text_input(s: InputState) -> str {
+    s.text_utf8.clone()
+}
+
+pub fn InputState.set_ime_composition(mut s: InputState, preedit: str, cursor_byte: u64) {
+    let clamped = std.num.min(cursor_byte, preedit.len())
+    s.ime = ImeComposition {
+        preedit: preedit.clone(),
+        cursor_byte: clamped,
+        active: preedit.len() > 0u64,
+    }
+}
+
+pub fn InputState.clear_ime_composition(mut s: InputState) {
+    s.ime = ImeComposition.empty()
+}
+
+pub fn InputState.ime_composition(s: InputState) -> ImeComposition {
+    s.ime.duplicate()
+}
+
+pub fn InputState.push_dropped_file(mut s: InputState, path: str) {
+    if path.len() == 0u64 || s.dropped_files.len() >= 64u64 { return }
+    s.dropped_files.push(path.clone())
+}
+
+pub fn InputState.dropped_files(s: InputState) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..s.dropped_files.len() {
+        out.push(s.dropped_files[i].clone())
+    }
+    out
+}
+
+pub fn InputState.has_dropped_files(s: InputState) -> bool {
+    s.dropped_files.len() > 0u64
+}
+
+pub fn InputState.is_shift_down(s: InputState) -> bool {
+    s.curr_keys[Key.LeftShift.to_index()] || s.curr_keys[Key.RightShift.to_index()]
+}
+
+pub fn InputState.is_ctrl_down(s: InputState) -> bool {
+    s.curr_keys[Key.LeftControl.to_index()] || s.curr_keys[Key.RightControl.to_index()]
+}
+
+pub fn InputState.is_alt_down(s: InputState) -> bool {
+    s.curr_keys[Key.LeftAlt.to_index()] || s.curr_keys[Key.RightAlt.to_index()]
+}
+
+pub fn InputState.is_super_down(s: InputState) -> bool {
+    s.curr_keys[Key.LeftSuper.to_index()] || s.curr_keys[Key.RightSuper.to_index()]
+}
+
+pub fn InputState.modifiers(s: InputState) -> KeyModifiers {
+    KeyModifiers {
+        shift: s.is_shift_down(),
+        ctrl: s.is_ctrl_down(),
+        alt: s.is_alt_down(),
+        super_key: s.is_super_down(),
+    }
+}
+
+pub fn InputState.is_shortcut_pressed(s: InputState, k: Key) -> bool {
+    (s.is_ctrl_down() || s.is_super_down()) && s.is_key_pressed(k)
 }
 
 pub fn InputState.pop_char(mut s: InputState) -> u32 {
@@ -813,6 +903,9 @@ pub service Input {
     fn get_touch_point_count() -> u32
     fn get_touch_position(index: u32) -> math.Vec2
     fn get_touch_point_id(index: u32) -> i32
+    fn dropped_files() -> Vec<str>
+    fn text_input() -> str
+    fn ime_composition() -> ImeComposition
 }
 
 pub fn is_key_down(k: Key) -> bool needs { Input } { Input.is_key_down(k) }
@@ -841,6 +934,25 @@ pub fn set_gamepad_deadzone(deadzone: f32) needs { Input } { Input.set_gamepad_d
 pub fn get_touch_point_count() -> u32 needs { Input } { Input.get_touch_point_count() }
 pub fn get_touch_position(index: u32) -> math.Vec2 needs { Input } { Input.get_touch_position(index) }
 pub fn get_touch_point_id(index: u32) -> i32 needs { Input } { Input.get_touch_point_id(index) }
+pub fn get_dropped_files() -> Vec<str> needs { Input } { Input.dropped_files() }
+pub fn dropped_files() -> Vec<str> needs { Input } { Input.dropped_files() }
+pub fn get_text_input() -> str needs { Input } { Input.text_input() }
+pub fn get_ime_composition() -> ImeComposition needs { Input } { Input.ime_composition() }
+pub fn is_shift_down() -> bool needs { Input } { is_key_down(.LeftShift) || is_key_down(.RightShift) }
+pub fn is_ctrl_down() -> bool needs { Input } { is_key_down(.LeftControl) || is_key_down(.RightControl) }
+pub fn is_alt_down() -> bool needs { Input } { is_key_down(.LeftAlt) || is_key_down(.RightAlt) }
+pub fn is_super_down() -> bool needs { Input } { is_key_down(.LeftSuper) || is_key_down(.RightSuper) }
+pub fn get_key_modifiers() -> KeyModifiers needs { Input } {
+    KeyModifiers {
+        shift: is_shift_down(),
+        ctrl: is_ctrl_down(),
+        alt: is_alt_down(),
+        super_key: is_super_down(),
+    }
+}
+pub fn is_shortcut_pressed(k: Key) -> bool needs { Input } {
+    (is_ctrl_down() || is_super_down()) && is_key_pressed(k)
+}
 
 /// Internal control service paired with `fletch.Input.Test`.
 pub service fletch.Input.TestControl {
@@ -848,6 +960,10 @@ pub service fletch.Input.TestControl {
     fn set_key(k: Key, down: bool)
     fn set_key_repeat(k: Key)
     fn push_char(codepoint: u32)
+    fn push_text_utf8(text: str)
+    fn set_ime_composition(preedit: str, cursor_byte: u64)
+    fn clear_ime_composition()
+    fn push_dropped_file(path: str)
     fn set_cursor_hidden(hidden: bool)
     fn set_cursor_locked(locked: bool)
     fn set_mouse_button(b: MouseButton, down: bool)
@@ -930,6 +1046,9 @@ pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.touch_point_id(index) } }
+    fn dropped_files() -> Vec<str> { Shared.with_mutex(state) { s => s.dropped_files() } }
+    fn text_input() -> str { Shared.with_mutex(state) { s => s.text_input() } }
+    fn ime_composition() -> ImeComposition { Shared.with_mutex(state) { s => s.ime_composition() } }
     fn begin_frame() {
         Shared.with_mutex(state) { mut s => s.begin_frame() }
     }
@@ -941,6 +1060,18 @@ pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
     }
     fn push_char(codepoint: u32) {
         Shared.with_mutex(state) { mut s => s.push_char(codepoint) }
+    }
+    fn push_text_utf8(text: str) {
+        Shared.with_mutex(state) { mut s => s.push_text_utf8(text) }
+    }
+    fn set_ime_composition(preedit: str, cursor_byte: u64) {
+        Shared.with_mutex(state) { mut s => s.set_ime_composition(preedit, cursor_byte) }
+    }
+    fn clear_ime_composition() {
+        Shared.with_mutex(state) { mut s => s.clear_ime_composition() }
+    }
+    fn push_dropped_file(path: str) {
+        Shared.with_mutex(state) { mut s => s.push_dropped_file(path) }
     }
     fn set_cursor_hidden(hidden: bool) {
         Shared.with_mutex(state) { mut s => s.set_cursor_hidden(hidden) }
@@ -994,6 +1125,22 @@ pub fn fletch.Input.Test.set_key_repeat(k: Key) needs { fletch.Input.TestControl
 
 pub fn fletch.Input.Test.push_char(codepoint: u32) needs { fletch.Input.TestControl } {
     fletch.Input.TestControl.push_char(codepoint)
+}
+
+pub fn fletch.Input.Test.push_text_utf8(text: str) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.push_text_utf8(text)
+}
+
+pub fn fletch.Input.Test.set_ime_composition(preedit: str, cursor_byte: u64) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_ime_composition(preedit, cursor_byte)
+}
+
+pub fn fletch.Input.Test.clear_ime_composition() needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.clear_ime_composition()
+}
+
+pub fn fletch.Input.Test.push_dropped_file(path: str) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.push_dropped_file(path)
 }
 
 pub fn fletch.Input.Test.set_cursor_hidden(hidden: bool) needs { fletch.Input.TestControl } {

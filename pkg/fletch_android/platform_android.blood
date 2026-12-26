@@ -1,0 +1,19 @@
+namespace fletch_android
+
+/// Android `Clipboard`, `FileDialog`, and `Shell` layer (pure host fallback; Android JNI hooks plug in above).
+pub layer fletch_android.Platform: fletch.Clipboard, fletch.FileDialog, fletch.Shell {
+    fn get_text() -> str { "" }
+    fn set_text(_text: str) -> bool { false }
+    fn open_file(_title: str, _default_dir: str, _filters: [fletch.FileFilter]) -> Option<str> { .None }
+    fn save_file(
+        _title: str,
+        _default_dir: str,
+        _default_name: str,
+        _filters: [fletch.FileFilter],
+    ) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn app_data_dir(app_name: str) -> Option<str> {
+        if !fletch.is_safe_app_name(app_name) { return .None }
+        .Some("/data/user/0/${app_name}/files")
+    }
+}
