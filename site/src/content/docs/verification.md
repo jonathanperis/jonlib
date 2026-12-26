@@ -1,25 +1,25 @@
 ---
 title: Verification & Benchmarks
-description: Canonical v0.1.0-beta.1 verification snapshot — 59/59 loop-proved kernels, 256 tests, 63 VM properties, 8/8 ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
+description: Canonical v0.1.0-beta.2 verification snapshot — 59/59 loop-proved kernels, 275 macOS / 254 Linux / 243 Windows tests, 63 VM properties, ASan suites, Wasm32 sizes, and Apple M1 benchmarks.
 section: Platform & Proof
 order: 8
 ---
 
-Measured on **`2026-12-26` (`v0.1.0-beta.1`)** on Apple M1 (`arm64`, Darwin `27.3.0`, `blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
+Measured on **`2026-12-26` (`v0.1.0-beta.2`)** on Apple M1 (`arm64`, Darwin `27.3.0`), `ubuntu-24.04`, and `windows-2022` (`blood 0.0.22`). This page tracks the latest SemVer release alongside `.github/workflows/ci.yml`.
 
-## Verification Summary (`v0.1.0-beta.1`)
+## Verification Summary (`v0.1.0-beta.2`)
 
 | Gate | Result |
 |---|---|
 | `blood check` & `blood lint pkg/ examples/` | `ok: check`, `0` lint findings |
-| `blood test --skip-tag display` | **`256/256` passed**, `0` failed, `40` cross-OS skipped |
-| `blood test --seeds 0:64 -k property:` | **`63/63` passed** (VM `std.Tape` shrinking fuzzers) |
+| `blood test --skip-tag display` | macOS **`275/275`** (`49` skipped), Linux **`254/254`** (`68` skipped), Windows **`243/243`** (`81` skipped), `0` failed, `0` refused |
+| `blood test --seeds 0:64 -k property:` | **`63/63` passed** across Linux, macOS, and Windows (VM `std.Tape` shrinking fuzzers) |
 | Standalone `--prove` kernels | **`59/59` at `0 checked`** (strict regex `'(^|[^0-9])0 checked([^0-9]|$)'` across Linux, macOS, Windows CI) |
-| macOS ASan suites | **`8/8` suites clean** (`fletch_mac`/`fletch_ios`/`showcase`/`terra_bot_web` `53/53`, `nebula_core` `1/1`, `terra_core` `4/4`) |
+| Native ASan suites | macOS **`64` tests** (`fletch_mac` `35`, `fletch_ios` `7`, `showcase` `14`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) + Linux Lavapipe/Xvfb/Weston **`42` tests** (`fletch_linux` `20`, `fletch_android` `12`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`, X11 `1`, Wayland `1`) |
 | Bare C23 / ObjC-ARC `-Wall -Wextra` | `5/5` syntax checks clean + `bridge.mjs` `--check` clean |
 | Deterministic `hello_frame.main` | `128x96 RGBA8 draws=3 verts=760 png=1080B fnv1a=14484642444526898942` |
-| Wasm32 `--release --opt z` | `fletch_web` `550,532 B` (full `GpuPassCanvas`), `nebula_drift_web` `189,466 B` (`GpuPassCanvasLite`), `terra_bot_web` `409,457 B` (`GpuPassCanvasLite`) — all **`0` imports**, `stable30=ok`, `helpers=ok` |
-| Chrome 159 CDP (`verify_browser.mjs`, manual/local) | **`16/16` strict-backend green** (WebGPU, WebGL2, Canvas2D, Modern GPU `477`/`473`, Retained `GpuMeshId` `82`/`82`, HDR Diorama `32`/`32`, Custom 3D GGX/CSM/WGSL `258`/`256`, Nebula `503`/`507`, Terra `579`/`569`, AudioWorklet `4096`) |
+| Wasm32 `--release --opt z` | `fletch_web` `691,360 B` (`677,767 B` macOS `clang 23`), `nebula_drift_web` `194,702 B` (`190,392 B` macOS), `terra_bot_web` `420,881 B` (`410,341 B` macOS) — all **`0` imports**, `stable30=ok`, `helpers=ok` |
+| Chrome 159 CDP (`verify_browser.mjs`, Metal Mac Mini) | **`16/16` strict-backend green** (`0` console/WebGPU/AudioWorklet errors, `15/15` PNGs visually verified: Modern GPU `215`/`209`, Retained `GpuMeshId` `25`/`25`, HDR Diorama `89`/`89`, Custom 3D GGX/CSM/WGSL `101`/`101`, Nebula `134`/`154`, Terra `293`/`314`, AudioWorklet `4096`) |
 
 ## Metal 2D Throughput — BunnyMark (`--release`, 3-slot warmed)
 

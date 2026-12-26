@@ -2,6 +2,58 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-beta.2] - 2026-12-26
+
+Completes all 18/18 Round-3 Studio audit items (`R3-01`–`R3-18`) across desktop OS backends, `Shader3D`/PostFX, WebGPU/WebGL2, glTF PBR/meshopt, dynamic Huffman codecs, KTX2/BC7, native audio rings/WASAPI/DSP/MP3, and immediate-mode Studio UI, plus resolves all **47/47** findings from Adversarial Review #20 (`docs/ADVERSARIAL-REVIEW-M69.md`). Also unifies `fletch.WindowControl`, adds GA4 Consent Mode v2 to the docs site, and passes `16/16` live Metal Chrome 159 CDP checks (15/15 PNGs visually audited).
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Desktop OS, Windowing, Input, DPI, Portal, File Drop & Vulkan Culling (`R3-01`–`R3-05`, `R3-15`, `R3-16.3`/`R3-16.4`):**
+  - Fixed Linux and Android Vulkan CCW backface culling (`R3-01`).
+  - Fixed macOS `performKeyEquivalent:`, `Cmd` key-up synthesis, left/right modifiers, `NSTrackingArea`, and backing-scale delegate (`R3-02`, `R3-16.3`).
+  - Upgraded Windows to Unicode `W` window APIs, Per-Monitor V2 DPI, `Alt+F4`, `SetCapture`, and Win32 `FileDialog` (`R3-03`, `R3-05`).
+  - Hardened Wayland `prepare_read`, cursors, HiDPI, key repeat, X11 UTF-8/XIM, `dlopen` `libdbus-1` / private XDG Portal dialogs, and drag-and-drop (`R3-04`, `R3-05`).
+  - Added Linux `xpad`/Steam Deck D-Pad HAT + axis remapping and `pad.name` (`R3-15`).
+  - Unified window lifecycle controls under `fletch.WindowControl` (`R3-16.4`).
+- **`Shader3D`, Depth Copy, PBR Lights/Fog & SSR (`R3-06`–`R3-08`, `R3-13`):**
+  - Added `Shader3D` world-space vertex displacement `displace_world` (`R3-06`), `copy_render_texture_depth` across all 7 backends (`R3-07`), and expanded `Shader3D` transpiler/CPU execution to `1024 B` Params, `8` auxiliary texture slots, arrays, `mat3x3f`, varyings, and `discard;` (`R3-08`).
+  - Unified `rig_lights[1..3]` and `Fog3D` parity in `Shader3D` and fixed SSR ray-depth march + self-intersection bias (`R3-10.3`, `R3-13`).
+- **WebGPU/WebGL2, glTF PBR, Dynamic Huffman Codecs & KTX2 (`R3-10`, `R3-12`, `R3-17`, `R3-18`):**
+  - Fixed WebGPU/WebGL2 mipmaps & anisotropy, compressed-texture slot reuse, `aux` wrap modes, multi-RT `screen_uv()`, `Shader3D` draws above 255, and added `fletch_web/web_host.blood` (`R3-10`).
+  - Enabled glTF 2.0 PBR defaults, `SkinnedPart.material_ext`, and `EXT_meshopt` v1 stride decoding (`R3-12`).
+  - Added `BTYPE=10` dynamic Huffman inflate golden verification, pre-decode Base64 caps, and lenient Base64url decoding in `codec.blood` (`R3-17`).
+  - Fixed KTX2 DFD alignment and reverse mip layout plus CPU BC7 decode fallback (`R3-18`).
+- **Audio Rings, WASAPI, Bus DSP, QOA Loops, MP3 Trim & Studio UI (`R3-09`, `R3-11`, `R3-14`, `R3-16.1`/`R3-16.2`):**
+  - Hardened macOS/iOS/Android native audio carryover rings and enabled Windows WASAPI `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` on an MTA worker (`R3-09`).
+  - Wired proved kernel #59 gain ramping into `Mixer.render_interleaved`, expanded concurrent music streams to `16`, added gapless QOA looping with linear interpolation, per-bus `set_bus_effect` / `get_bus_duck_gain`, and MP3 Xing/LAME priming/padding trim (`R3-14`).
+  - Fixed UI modal/popup z-order, nested modal stack, stationary-mouse & gamepad popup navigation, macOS/Linux/Win32 IME preedit, `ui_multiline_textbox` caret auto-scroll/PageUp/PageDown/wrap-end/Tab/Undo repeat, and `ui_color_picker` external sync & full hex editing (`R3-11`, `R3-16.1`, `R3-16.2`).
+- **Adversarial Review #20 (`docs/ADVERSARIAL-REVIEW-M69.md`):**
+  - Resolved `47/47` findings (`5 P0`, `23 P1`, `19 P2`) across native shims & cross-backend MSAA/Vulkan depth copy (`fletch_linux`, `fletch_android`, `fletch_mac`, `fletch_ios`, `fletch_win`), `Shader3D`/PostFX/WebGPU/WebGL2/glTF/KTX2, audio declick/initial-volume snap, MP3 short-padding flush, and UI popup/hex/wrap-delete edge cases, with targeted regression tests.
+
+### Verification
+
+- `blood check`: `ok: check`; `blood lint pkg/ examples/`: `ok: 0 lint findings`.
+- Cross-OS CI (`3/3` green on `d2dfe8d`): macOS `275/275` (`49` skipped), Linux `254/254` (`68` skipped), Windows `243/243` (`81` skipped), `0` failed, `0` refused.
+- `blood test --seeds 0:64 -k 'property:'`: `63/63` passed across Linux, macOS, and Windows.
+- Standalone `--prove`: `59/59` kernels at `0 checked` (`'(^|[^0-9])0 checked([^0-9]|$)'`) across Linux, macOS, and Windows.
+- Sanitizers (`--asan`): macOS (`fletch_mac` `35/35`, `fletch_ios` `7/7`, `showcase` `14/14`, `nebula_drift` `1/1`, `nebula_core` `1/1`, `terra_bot` `1/1`, `terra_core` `4/4`, `terra_bot_web` `1/1`); Linux Lavapipe + Xvfb X11 + Weston Wayland (`fletch_linux` `20/20`, `fletch_android` `12/12`, `nebula_drift` `1/1`, `nebula_core` `1/1`, `terra_bot` `1/1`, `terra_core` `4/4`, `terra_bot_web` `1/1`, X11 `1/1`, Wayland `1/1`).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Wasm32 `--emit cdylib --release --opt z`: Linux `clang 18` `fletch_web` `691,360 B`, `nebula_drift_web` `194,702 B`, `terra_bot_web` `420,881 B` (macOS `clang 23`: `677,767 B`, `190,392 B`, `410,341 B`) — all `0` imports, `gpumesh=ok`, `hdr_diorama=ok`, `m57_diorama=ok`, `stable30=ok`, `helpers=ok`.
+- Hardware Metal Chrome 159 CDP (`verify_browser.mjs`, Mac Mini): `16/16` passed (`0` console/WebGPU/AudioWorklet errors, `15/15` PNGs visually audited).
+
 ## [0.1.0-beta.1] - 2026-12-26
 
 Completes all 15/15 Round-2 Studio parity items (`R2-01`–`R2-15`), adds pure-Blood RFC 1951 deflate/inflate + Base64url + SHA-256 codecs, `EXT_meshopt_compression`, and KTX2 v2 / GPU compressed textures across all 7 backends, adds opt-in `fletch_web.GpuPassCanvasLite` (cutting non-Shader3D Wasm32 builds by 18%–32%), and resolves all 47 findings from Adversarial Review #19 (`docs/ADVERSARIAL-REVIEW-M63.md`).

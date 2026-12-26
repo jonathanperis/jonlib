@@ -422,3 +422,21 @@
 
 ## M64 — Release `v0.1.0-beta.1` & Canonical Docs Sync *(Done)*
 - Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-beta.1`, rebuilt site Wasm32 (`550,532 B` / `189,466 B` / `409,457 B`, `0` imports), synced `CHANGELOG.md`, `README.md`, `docs/BENCHMARKS.md`, and `site/` (`256/256` tests, `63/63` properties, `59/59` strict `--prove` kernels, `16/16` Chrome 159 CDP), published `v0.1.0-beta.1` tag/release, and prepared Round 3 audit handoff.
+
+## M65 — Desktop OS, Input, DPI, Portal, Vulkan Culling & `WindowControl` (`R3-01`–`R3-05`, `R3-15`, `R3-16.3`/`R3-16.4`) *(Done)*
+- Fixed Linux/Android Vulkan CCW backface culling (`R3-01`), macOS `performKeyEquivalent:` / `Cmd` key-up / L-R modifiers / `NSTrackingArea` / backing-scale delegate (`R3-02`, `R3-16.3`), Windows Unicode `W` / Per-Monitor V2 DPI / `Alt+F4` / `SetCapture` / `FileDialog` (`R3-03`, `R3-05`), Wayland `prepare_read` / cursors / HiDPI / key repeat / X11 UTF-8 / `libdbus-1` Portal & DnD (`R3-04`, `R3-05`), Linux `xpad`/Steam Deck D-Pad HAT + axis remap (`R3-15`), and unified `fletch.WindowControl` (`R3-16.4`).
+
+## M66A–M66B — `Shader3D`, `copy_render_texture_depth`, PBR Lights/Fog & SSR (`R3-06`–`R3-08`, `R3-10.3`, `R3-13`) *(Done)*
+- Added `copy_render_texture_depth` across all 7 backends (`R3-07`), fixed SSR ray-depth march & `normalize` guard (`R3-10.3`, `R3-13.2`), added `Shader3D` `displace_world` (`R3-06`), expanded `Shader3D` transpiler/CPU (`1024 B` Params, `8` aux slots, arrays, `mat3x3f`, varyings, `discard;`, `R3-08`), and unified `rig_lights[1..3]`/`Fog3D` parity (`R3-13.1`).
+
+## M67 — WebGPU/WebGL2, glTF PBR, Dynamic Huffman Codecs & KTX2 (`R3-10`, `R3-12`, `R3-17`, `R3-18`) *(Done)*
+- Fixed WebGPU/WebGL2 mipmaps/anisotropy, compressed-slot reuse, `aux` wrap modes, multi-RT `screen_uv()`, `Shader3D` >255 draws, and added `pkg/fletch_web/web_host.blood` (`R3-10`); added glTF 2.0 PBR default, `SkinnedPart.material_ext`, and `EXT_meshopt` v1 stride (`R3-12`); verified `BTYPE=10` dynamic Huffman inflate, Base64 caps, and lenient Base64url (`R3-17`); fixed KTX2 DFD and added CPU BC7 decode fallback (`R3-18`).
+
+## M68A–M68B — Audio Rings, WASAPI, Bus DSP, QOA/MP3, UI Studio & IME (`R3-09`, `R3-11`, `R3-14`, `R3-16.1`/`R3-16.2`) *(Done)*
+- Hardened macOS/iOS/Android audio carryover rings and Windows WASAPI `AUTOCONVERTPCM` worker (`R3-09`); wired kernel #59 gain ramping, `16` music streams, gapless linear-interp QOA loops, per-bus `set_bus_effect`/`get_bus_duck_gain`, and MP3 Xing/LAME priming trim (`R3-14`); fixed UI modal/popup z-order, nested modal stack, keyboard/gamepad popup nav, native IME preedit, `ui_multiline_textbox`, and `ui_color_picker` (`R3-11`, `R3-16.1`/`R3-16.2`).
+
+## M69 — Adversarial Review #20 & Full Remediation *(Done)*
+- Audited `43921a2..b2c30f1` across 4 axes in [ADVERSARIAL-REVIEW-M69.md](ADVERSARIAL-REVIEW-M69.md) and resolved **`47/47`** findings (`5 P0`, `23 P1`, `19 P2`), passing 3/3 OS CI (`linux`, `macos`, `windows`), `59/59` strict `--prove` kernels, Lavapipe/Xvfb/Weston + macOS ASan, and hardware Metal Chrome 159 CDP (`16/16`, `15/15` PNGs visually verified).
+
+## M70 — Release `v0.1.0-beta.2` & Round 4 Handback *(Done)*
+- Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-beta.2`, rebuilt site Wasm32 (`691,360 B` / `194,702 B` / `420,881 B` Linux `clang 18`; `677,767 B` / `190,392 B` / `410,341 B` macOS `clang 23`; all `0` imports), synced `CHANGELOG.md`, `README.md`, `docs/BENCHMARKS.md`, and `site/`, published `v0.1.0-beta.2` tag/release, and delivered the Round 4 adversarial review handback.

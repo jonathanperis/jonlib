@@ -1,6 +1,6 @@
 Package {
     name: "fletch_ios"
-    version: "0.1.0-beta.1"
+    version: "0.1.0-beta.2"
     entry: "fletch_ios.root"
     caps: []
     test_caps: []
