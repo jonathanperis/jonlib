@@ -457,6 +457,24 @@ int32_t fletch_ios_submit_mesh_3d(
     size_t instance_count,
     const FletchUniforms3D *uniforms
 );
+uint64_t fletch_ios_tex_create_srgb(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+);
+void fletch_ios_tex_set_anisotropy(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t max_anisotropy);
+void fletch_ios_set_render_state_3d(uint64_t handle, uint32_t depth_test, uint32_t depth_write, uint32_t cull_mode);
+int32_t fletch_ios_mesh_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const FletchVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+);
 int32_t fletch_ios_end_frame(uint64_t handle);
 int32_t fletch_ios_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
 int32_t fletch_ios_window_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);

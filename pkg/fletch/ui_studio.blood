@@ -165,6 +165,23 @@ priv fn queue_popup_items(mut ui: UiContext, items: [str]) {
     }
 }
 
+priv fn ui_resolve_popup_rect(raw: Rect, anchor_h: i32, row_h: i32, viewport: Rect) -> Rect {
+    let r = raw
+    if viewport.w > 0 && viewport.h > 0 {
+        let max_x = viewport.x + std.num.max(0, viewport.w - r.w)
+        r.x = std.num.clamp(r.x, viewport.x, max_x)
+        if r.y + r.h > viewport.y + viewport.h {
+            let flipped = r.y - r.h - std.num.max(0, anchor_h)
+            if flipped >= viewport.y {
+                r.y = flipped
+            } else {
+                r.h = std.num.max(row_h, viewport.y + viewport.h - r.y)
+            }
+        }
+    }
+    r
+}
+
 /// Immediate-mode combo box with deferred end-of-frame popup overlay, click consumption, and scrollable max-height.
 pub fn ui_dropdown_ex(
     mut ui: UiContext,
@@ -185,22 +202,24 @@ pub fn ui_dropdown_ex(
     if ui_button_sub(mut ui, id, 0u8, bounds, "${label} v") {
         open = !open
     }
+
     if open {
         let s = ui.style
         let row_h = std.num.max(bounds.h, ui.line_height() + ui_pad(s) * 2)
         let content_h = row_h * items.len().to_i32()
         let vis_h = std.num.min(content_h, std.num.max(row_h, max_height_px))
-        let list_r = Rect {
+        let raw_list_r = Rect {
             x: bounds.x,
             y: clamp_i64_to_i32(bounds.y.to_i64() + bounds.h.to_i64()),
             w: bounds.w,
             h: vis_h,
         }
+        let list_r = ui_resolve_popup_rect(raw_list_r, bounds.h, row_h, ui.last_viewport)
         if ui.popup_scroll_owner != id {
             ui.popup_scroll_y = 0.0f32
             ui.popup_scroll_owner = id
         }
-        let max_scroll = std.f32.max(0.0f32, (content_h - vis_h).to_f32())
+        let max_scroll = std.f32.max(0.0f32, (content_h - list_r.h).to_f32())
         ui.popup_scroll_y = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
         let in_list = !ui_is_blocked_by_modal(ui) && rect_contains_i64(list_r, ui.mouse)
         if in_list && ui.wheel_y != 0.0f32 {
@@ -231,9 +250,9 @@ pub fn ui_dropdown_ex(
                 ui.mouse_released = false
                 ui.mouse_down = false
             }
-        } else if ui.key_escape || ui.nav_cancel {
+        } else if !ui_is_blocked_by_modal(ui) && (ui.key_escape || ui.nav_cancel) {
             open = false
-        } else if ui.mouse_pressed && !rect_contains_i64(bounds, ui.mouse) {
+        } else if !ui_is_blocked_by_modal(ui) && ui.mouse_pressed && !rect_contains_i64(bounds, ui.mouse) {
             open = false
             ui.popup_consumed_click = true
             ui.mouse_pressed = false
@@ -244,6 +263,7 @@ pub fn ui_dropdown_ex(
             ui.popup_id = id
             ui.popup_kind = 1u8
             ui.popup_rect = list_r
+            ui.popup_anchor_h = bounds.h
             ui.popup_selected = selected
             ui.popup_row_h = row_h
             ui.popup_hovered_idx = hovered_idx
@@ -473,9 +493,9 @@ pub fn ui_context_menu(
             ui.mouse_released = false
             ui.mouse_down = false
         }
-    } else if ui.key_escape || ui.nav_cancel {
+    } else if !ui_is_blocked_by_modal(ui) && (ui.key_escape || ui.nav_cancel) {
         state.open = false
-    } else if ui.mouse_pressed {
+    } else if !ui_is_blocked_by_modal(ui) && ui.mouse_pressed {
         state.open = false
         ui.popup_consumed_click = true
         ui.mouse_pressed = false
@@ -486,6 +506,7 @@ pub fn ui_context_menu(
         ui.popup_id = id
         ui.popup_kind = 2u8
         ui.popup_rect = menu_r
+        ui.popup_anchor_h = 0
         ui.popup_selected = -1
         ui.popup_row_h = row_h
         ui.popup_hovered_idx = hovered_idx
@@ -503,19 +524,11 @@ pub fn ui_draw_pending_popup(mut ui: UiContext, viewport: Rect) needs { Draw } {
     let fh = ui.line_height()
     let row_h = std.num.max(8, ui.popup_row_h)
     let content_h = row_h * ui.popup_items.len().to_i32()
-    let r = ui.popup_rect
+    let r = ui_resolve_popup_rect(ui.popup_rect, ui.popup_anchor_h, row_h, viewport)
     if viewport.w > 0 && viewport.h > 0 {
-        let max_x = viewport.x + std.num.max(0, viewport.w - r.w)
-        r.x = std.num.clamp(r.x, viewport.x, max_x)
-        if r.y + r.h > viewport.y + viewport.h {
-            let flipped = r.y - r.h - 20
-            if flipped >= viewport.y {
-                r.y = flipped
-            } else {
-                r.h = std.num.max(row_h, viewport.y + viewport.h - r.y)
-            }
-        }
+        ui.last_viewport = viewport
     }
+    ui.popup_rect = r
     let max_scroll = std.f32.max(0.0f32, (content_h - r.h).to_f32())
     let sy = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
     draw_rectangle(r.x, r.y, r.w, r.h, s.panel_bg)
@@ -613,31 +626,37 @@ pub fn ui_color_picker(
     let changed = false
     let fy = sv_r.y + sv_r.h + pad
     let hex_r = Rect { x: sv_r.x + 24, y: fy, w: std.num.max(32, bounds.x + bounds.w - pad - (sv_r.x + 24)), h: footer_h }
+    if state.hex_editing && id != 0u32 && (ui.focus_id != id || (ui.mouse_pressed && !ui_point_in_ctx(ui, hex_r, ui.mouse))) {
+        let cur_s = ""
+        for i in 0..state.hex_len.to_u64() { cur_s.push(std.text.from_scalar(state.hex_buf[i].to_u32())) }
+        if parse_rgba_hex(cur_s) is .Some(parsed) {
+            color = parsed
+            let hsv = rgb_to_hsv(color)
+            state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
+            changed = true
+        }
+        state.hex_editing = false
+        if ui.focus_id == id { ui.focus_id = 0u32 }
+    }
     if id != 0u32 && ui.mouse_pressed && ui.active_id == 0u32 && !ui_is_blocked_by_modal(ui) {
         if ui_point_in_ctx(ui, sv_r, ui.mouse) {
             ui.active_id = id; ui.active_sub = 1u8; state.hex_editing = false
+            if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, hue_r, ui.mouse) {
             ui.active_id = id; ui.active_sub = 2u8; state.hex_editing = false
+            if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, alpha_r, ui.mouse) {
             ui.active_id = id; ui.active_sub = 3u8; state.hex_editing = false
+            if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, hex_r, ui.mouse) {
             ui.focus_id = id
-            state.hex_editing = true
-            let hstr = format_rgba_hex(color)
-            let hl = std.num.min(hstr.len(), 9u64)
-            for i in 0..hl { state.hex_buf[i] = hstr.byte(i) }
-            state.hex_len = hl.to_u8()
-        } else if state.hex_editing {
-            let cur_s = ""
-            for i in 0..state.hex_len.to_u64() { cur_s.push(std.text.from_scalar(state.hex_buf[i].to_u32())) }
-            if parse_rgba_hex(cur_s) is .Some(parsed) {
-                color = parsed
-                let hsv = rgb_to_hsv(color)
-                state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
-                changed = true
+            if !state.hex_editing {
+                state.hex_editing = true
+                let hstr = format_rgba_hex(color)
+                let hl = std.num.min(hstr.len(), 9u64)
+                for i in 0..hl { state.hex_buf[i] = hstr.byte(i) }
+                state.hex_len = hl.to_u8()
             }
-            state.hex_editing = false
-            if ui.focus_id == id { ui.focus_id = 0u32 }
         }
     }
     if id != 0u32 && ui.active_id == id && (ui.mouse_down || ui.mouse_pressed) {
@@ -772,9 +791,9 @@ priv fn next_utf8_boundary(s: str, pos: u64) -> u64 {
 
 priv fn multiline_replace_range(text: str, lo: u64, hi: u64, ins: str, max_bytes: u64) -> (str, u64, bool) {
     let n = text.len()
-    let slo = std.num.min(lo, n)
-    let shi = std.num.min(std.num.max(slo, hi), n)
-    if n - (shi - slo) + ins.len() > max_bytes { return (text.clone(), slo, false) }
+    let slo = snap_utf8_boundary(text, lo)
+    let shi = snap_utf8_boundary(text, std.num.max(slo, hi))
+    if ins.len() > 0u64 && n - (shi - slo) + ins.len() > max_bytes { return (text.clone(), slo, false) }
     let out = ""
     if slo > 0u64 { out.push(text[0u64..slo]) }
     if ins.len() > 0u64 { out.push(ins) }
@@ -866,18 +885,19 @@ priv fn multiline_edit_core(
     mut state: UiMultilineState,
     max_bytes: u64,
     clip_text_opt: Option<str>,
-) -> (bool, bool, bool, u64, u64) needs { Draw } {
-    // Returns (changed, want_copy, want_cut, sel_lo, sel_hi)
+    allow_cut: bool,
+) -> (bool, bool, bool, str, u64, u64) needs { Draw } {
+    // Returns (changed, want_copy, did_cut, cut_slice, sel_lo, sel_hi)
     state.undo_requested = false
     state.redo_requested = false
-    if bounds.w <= 0 || bounds.h <= 0 { return (false, false, false, 0u64, 0u64) }
+    if bounds.w <= 0 || bounds.h <= 0 { return (false, false, false, "", 0u64, 0u64) }
     let s = ui.style
     let fh = ui.line_height()
     let pad = ui_pad(s)
     let row_h = std.num.max(10, fh + 2)
     let inner_w = std.num.max(1, bounds.w - pad * 2)
-    state.cursor_byte = std.num.min(state.cursor_byte, text.len())
-    state.anchor_byte = std.num.min(state.anchor_byte, text.len())
+    state.cursor_byte = snap_utf8_boundary(text, state.cursor_byte)
+    state.anchor_byte = snap_utf8_boundary(text, state.anchor_byte)
     let vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     if id != 0u32 { ui_register_focusable(mut ui, id, bounds) }
@@ -891,6 +911,9 @@ priv fn multiline_edit_core(
             let sp = vlines[row_i]
             let rx = ui.mouse.x - (bounds.x + pad).to_f32() + (if state.word_wrap { 0.0f32 } else { state.scroll_x })
             let pos = ml_byte_at_x(ui, text, sp.0, sp.1, rx)
+            if row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0 {
+                pos = prev_utf8_boundary(text, sp.1)
+            }
             state.set_caret(pos, ui.modifiers.shift)
             state.preferred_col_x = -1
             state.dragging = true
@@ -906,6 +929,9 @@ priv fn multiline_edit_core(
             let sp = vlines[row_i]
             let rx = ui.mouse.x - (bounds.x + pad).to_f32() + (if state.word_wrap { 0.0f32 } else { state.scroll_x })
             let pos = ml_byte_at_x(ui, text, sp.0, sp.1, rx)
+            if row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0 {
+                pos = prev_utf8_boundary(text, sp.1)
+            }
             state.set_caret(pos, true)
             state.preferred_col_x = -1
         } else {
@@ -914,7 +940,8 @@ priv fn multiline_edit_core(
     }
     let changed = false
     let want_copy = false
-    let want_cut = false
+    let did_cut = false
+    let cut_slice = ""
     let focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
     if focused {
         if ui.key_escape || ui.nav_cancel {
@@ -947,7 +974,21 @@ priv fn multiline_edit_core(
             if do_undo { state.undo_requested = true }
             if do_redo { state.redo_requested = true }
             if do_copy { want_copy = true }
-            if do_cut { want_cut = true }
+            if do_cut && allow_cut {
+                let rng = state.selection_range(text.len())
+                if rng.1 > rng.0 {
+                    cut_slice = text[rng.0..rng.1].clone()
+                    let rep = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
+                    if rep.2 {
+                        text = rep.0
+                        state.set_caret(rep.1, false)
+                        state.preferred_col_x = -1
+                        did_cut = true
+                        changed = true
+                        vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
+                    }
+                }
+            }
             if clip_text_opt is .Some(pasted) {
                 let rng = state.selection_range(text.len())
                 let res = multiline_replace_range(text, rng.0, rng.1, pasted, max_bytes)
@@ -956,6 +997,7 @@ priv fn multiline_edit_core(
                     state.set_caret(res.1, false)
                     state.preferred_col_x = -1
                     changed = true
+                    vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
                 }
             }
             if ui.key_left {
@@ -983,6 +1025,9 @@ priv fn multiline_edit_core(
                 }
                 let tsp = vlines[tgt_row]
                 let np = ml_byte_at_x(ui, text, tsp.0, tsp.1, state.preferred_col_x.to_f32())
+                if tgt_row + 1u64 < vlines.len() && vlines[tgt_row + 1u64].0 == tsp.1 && np == tsp.1 && tsp.1 > tsp.0 {
+                    np = prev_utf8_boundary(text, tsp.1)
+                }
                 state.set_caret(np, ui.modifiers.shift)
             }
             if ui.key_home {
@@ -1057,10 +1102,15 @@ priv fn multiline_edit_core(
         state.scroll_x = if state.scroll_x.is_finite() { std.f32.clamp(state.scroll_x, 0.0f32, max_sx) } else { 0.0f32 }
     }
     let content_h = (vlines.len().to_i32() * row_h + pad * 2).to_f32()
+    let max_sy = std.f32.max(0.0f32, content_h - bounds.h.to_f32())
+    if hovered && ui.wheel_y != 0.0f32 {
+        state.scroll_y = state.scroll_y - ui.wheel_y * (row_h * 2).to_f32()
+        ui.wheel_y = 0.0f32
+    }
+    state.scroll_y = if state.scroll_y.is_finite() { std.f32.clamp(state.scroll_y, 0.0f32, max_sy) } else { 0.0f32 }
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, if focused { s.control_active } else { s.control_bg })
-    ui_draw_border(bounds, s.border_width, if focused { s.accent } else if hovered { s.control_hover } else { s.border })
-    ui_draw_focus_ring(ui, id, bounds)
-    state.scroll_y = ui_begin_scroll(mut ui, id + 100000u32, bounds, content_h, state.scroll_y)
+    let eff_clip = if ui.clip_depth > 0u64 { rect_intersect_i64(ui.clip_stack[ui.clip_depth - 1u64], bounds) } else { bounds }
+    begin_scissor_mode(eff_clip.x, eff_clip.y, eff_clip.w, eff_clip.h)
     let rng = state.selection_range(text.len())
     let sx_off = if state.word_wrap { 0 } else { state.scroll_x.to_i32() }
     let ly = bounds.y + pad - state.scroll_y.to_i32()
@@ -1085,8 +1135,15 @@ priv fn multiline_edit_core(
         }
         ly = ly + row_h
     }
-    ui_end_scroll(mut ui)
-    (changed, want_copy, want_cut, rng.0, rng.1)
+    if ui.clip_depth > 0u64 {
+        let parent = ui.clip_stack[ui.clip_depth - 1u64]
+        begin_scissor_mode(parent.x, parent.y, parent.w, parent.h)
+    } else {
+        end_scissor_mode()
+    }
+    ui_draw_border(bounds, s.border_width, if focused { s.accent } else if hovered { s.control_hover } else { s.border })
+    ui_draw_focus_ring(ui, id, bounds)
+    (changed, want_copy, did_cut, cut_slice, rng.0, rng.1)
 }
 
 /// Multi-line scrollable UTF-8 text editor returning `true` when modified.
@@ -1098,7 +1155,7 @@ pub fn ui_multiline_textbox(
     mut state: UiMultilineState,
     max_bytes: u64,
 ) -> bool needs { Draw } {
-    multiline_edit_core(mut ui, id, bounds, mut text, mut state, max_bytes, .None).0
+    multiline_edit_core(mut ui, id, bounds, mut text, mut state, max_bytes, .None, false).0
 }
 
 /// Multi-line UTF-8 text editor with `Clipboard` copy/cut/paste (`Ctrl/Cmd+A/C/X/V/Z/Y`) operating on selection range.
@@ -1111,23 +1168,17 @@ pub fn ui_multiline_textbox_clipboard(
     max_bytes: u64,
     paste_requested: bool,
 ) -> bool needs { Draw, Clipboard } {
-    let paste_opt: Option<str> = if paste_requested || ui.shortcut_paste { .Some(clipboard_get_text()) } else { .None }
-    let res = multiline_edit_core(mut ui, id, bounds, mut text, mut state, max_bytes, paste_opt)
-    let changed = res.0
-    if res.1 || res.2 {
-        let slice = if res.4 > res.3 { text[res.3..res.4] } else { text }
+    let is_focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    let want_paste = is_focused && (paste_requested || ui.shortcut_paste || ui_has_paste_typed(ui))
+    let paste_opt: Option<str> = if want_paste { .Some(clipboard_get_text()) } else { .None }
+    let res = multiline_edit_core(mut ui, id, bounds, mut text, mut state, max_bytes, paste_opt, true)
+    if res.2 {
+        let _ = clipboard_set_text(res.3)
+    } else if res.1 {
+        let slice = if res.5 > res.4 { text[res.4..res.5] } else { text }
         let _ = clipboard_set_text(slice)
     }
-    if res.2 && res.4 > res.3 {
-        let rep = multiline_replace_range(text, res.3, res.4, "", max_bytes)
-        if rep.2 {
-            text = rep.0
-            state.set_caret(rep.1, false)
-            state.preferred_col_x = -1
-            changed = true
-        }
-    }
-    changed
+    res.0
 }
 
 /// Computes the visible row range `[first_row, end_row)` for a virtualized list/outline.
@@ -1211,11 +1262,15 @@ pub fn ui_virtual_list(
         let r = rects[i]
         let hovered = ui_point_in_ctx(ui, r, ui.mouse)
         let is_sel = selected == row_idx.to_i64()
+        if id != 0u32 && hovered && ui.mouse_pressed && ui.active_id == 0u32 {
+            ui.active_id = id
+            ui.active_sub = (i & 0xFFu64).to_u8()
+        }
         if is_sel || hovered {
             draw_rectangle(r.x, r.y, r.w, r.h, if is_sel { s.selection_bg } else { s.control_hover })
         }
         ui.draw_text_at(items[row_idx], r.x + pad, r.y + (r.h - fh) / 2, s.text)
-        if hovered && ui.mouse_released {
+        if id != 0u32 && ui.active_id == id && ui.active_sub == (i & 0xFFu64).to_u8() && hovered && ui.mouse_released {
             if selected != row_idx.to_i64() {
                 selected = row_idx.to_i64()
                 changed = true
@@ -1251,6 +1306,10 @@ pub fn ui_outline_row(
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     if id != 0u32 {
         ui_register_focusable(mut ui, id, bounds)
+        if hovered && ui.mouse_pressed && ui.active_id == 0u32 {
+            ui.active_id = id
+            ui.active_sub = if row.has_children && ui_point_in_ctx(ui, Rect { x: bounds.x + pad + indent, y: bounds.y, w: 14, h: bounds.h }, ui.mouse) { 1u8 } else { 0u8 }
+        }
     }
     if row.selected || hovered {
         draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, if row.selected { s.selection_bg } else { s.control_hover })
@@ -1259,14 +1318,15 @@ pub fn ui_outline_row(
     let gx = bounds.x + pad + indent
     let chev_r = Rect { x: gx, y: bounds.y, w: 14, h: bounds.h }
     let chev_clicked = false
+    let pressed_here = id != 0u32 && ui.active_id == id
     if row.has_children {
         let chev = if row.expanded { "v" } else { ">" }
         ui.draw_text_at(chev, gx + 2, bounds.y + (bounds.h - fh) / 2, s.accent)
-        if ui_point_in_ctx(ui, chev_r, ui.mouse) && ui.mouse_released {
+        if pressed_here && ui.active_sub == 1u8 && ui_point_in_ctx(ui, chev_r, ui.mouse) && ui.mouse_released {
             row.expanded = !row.expanded
             chev_clicked = true
         }
     }
     ui.draw_text_at(label, gx + 16, bounds.y + (bounds.h - fh) / 2, s.text)
-    !chev_clicked && hovered && ui.mouse_released
+    !chev_clicked && pressed_here && ui.active_sub == 0u8 && hovered && ui.mouse_released
 }

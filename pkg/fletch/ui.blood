@@ -180,9 +180,13 @@ pub struct UiContext {
     pub pending_tooltip: str
     pub pending_tooltip_anchor: Rect
     pub popup_active: bool
+    pub prev_popup_active: bool
     pub popup_id: u32
     pub popup_kind: u8
     pub popup_rect: Rect
+    pub prev_popup_rect: Rect
+    pub popup_anchor_h: i32
+    pub last_viewport: Rect
     pub popup_items: Vec<str>
     pub popup_selected: i32
     pub popup_row_h: i32
@@ -262,9 +266,13 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         pending_tooltip: "",
         pending_tooltip_anchor: Rect { x: 0, y: 0, w: 0, h: 0 },
         popup_active: false,
+        prev_popup_active: false,
         popup_id: 0u32,
         popup_kind: 0u8,
         popup_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        prev_popup_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        popup_anchor_h: 20,
+        last_viewport: Rect { x: 0, y: 0, w: 0, h: 0 },
         popup_items: [],
         popup_selected: -1,
         popup_row_h: 20,
@@ -399,8 +407,11 @@ priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n
     ui.in_modal = false
     ui.pending_tooltip = ""
     ui.pending_tooltip_anchor = Rect { x: 0, y: 0, w: 0, h: 0 }
+    ui.prev_popup_active = ui.popup_active
+    ui.prev_popup_rect = ui.popup_rect
     ui.popup_active = false
     ui.popup_kind = 0u8
+    ui.popup_anchor_h = 20
     ui.popup_items.clear()
     ui.popup_hovered_idx = -1
     ui.popup_consumed_click = false
@@ -687,6 +698,7 @@ priv fn rect_intersect_i64(a: Rect, b: Rect) -> Rect {
 
 priv fn ui_point_in_ctx(ui: view UiContext, bounds: Rect, p: math.Vec2) -> bool {
     if ui_is_blocked_by_modal(ui) { return false }
+    if ui.prev_popup_active && rect_contains_i64(ui.prev_popup_rect, p) { return false }
     if ui.popup_active && rect_contains_i64(ui.popup_rect, p) { return false }
     if !rect_contains_i64(bounds, p) { return false }
     if ui.clip_depth > 0u64 {
@@ -1063,13 +1075,53 @@ priv fn tb_byte_at_x(ui: view UiContext, line: str, rel_x: f32) -> u64 {
     best
 }
 
+/// Clamps `pos` to `s.len()` and walks back to the nearest UTF-8 scalar boundary.
+pub fn snap_utf8_boundary(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let i = std.num.min(pos, n)
+    while i > 0u64 && i < n && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i = i - 1u64
+    }
+    i
+}
+
+priv fn strip_newlines_single_line(s: str) -> str {
+    let has_nl = for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' { break true }
+    } else { false }
+    if !has_nl { return s.clone() }
+    let out = ""
+    let i = 0u64
+    let start = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' {
+            if i > start { out.push(s[start..i]) }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+priv fn ui_has_paste_typed(ui: view UiContext) -> bool {
+    if !ui.modifiers.primary_shortcut() { return false }
+    for i in 0..ui.typed_len {
+        let cp = ui.typed_chars[i]
+        if cp == 'v' || cp == 'V' { return true }
+    }
+    false
+}
+
 priv fn tb_replace_range(text: str, lo: u64, hi: u64, ins: str, max_bytes: u64) -> (str, u64, bool) {
     let n = text.len()
-    let slo = std.num.min(lo, n)
-    let shi = std.num.min(std.num.max(slo, hi), n)
+    let slo = snap_utf8_boundary(text, lo)
+    let shi = snap_utf8_boundary(text, std.num.max(slo, hi))
     let kept = n - (shi - slo)
     let out = ""
-    if kept + ins.len() > max_bytes { return (text.clone(), slo, false) }
+    if ins.len() > 0u64 && kept + ins.len() > max_bytes { return (text.clone(), slo, false) }
     if slo > 0u64 { out.push(text[0u64..slo]) }
     if ins.len() > 0u64 { out.push(ins) }
     if shi < n { out.push(text[shi..n]) }
@@ -1084,17 +1136,18 @@ priv fn textbox_ex_core(
     mut state: UiTextboxState,
     max_bytes: u64,
     clip_paste: Option<str>,
-) -> (bool, bool, bool, u64, u64) needs { Draw } {
-    // Returns (committed, want_copy, want_cut, sel_lo, sel_hi)
+    allow_cut: bool,
+) -> (bool, bool, bool, str, u64, u64) needs { Draw } {
+    // Returns (committed, want_copy, did_cut, cut_slice, sel_lo, sel_hi)
     state.undo_requested = false
     state.redo_requested = false
-    if bounds.w <= 0 || bounds.h <= 0 { return (false, false, false, 0u64, 0u64) }
+    if bounds.w <= 0 || bounds.h <= 0 { return (false, false, false, "", 0u64, 0u64) }
     let s = ui.style
     let fh = ui.line_height()
     let pad = ui_pad(s)
     let inner_w = std.num.max(0, bounds.w - pad * 2)
-    state.cursor_byte = std.num.min(state.cursor_byte, text.len())
-    state.anchor_byte = std.num.min(state.anchor_byte, text.len())
+    state.cursor_byte = snap_utf8_boundary(text, state.cursor_byte)
+    state.anchor_byte = snap_utf8_boundary(text, state.anchor_byte)
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     let is_valid_id = id != 0u32
     if is_valid_id { ui_register_focusable(mut ui, id, bounds) }
@@ -1124,7 +1177,8 @@ priv fn textbox_ex_core(
     }
     let committed = false
     let want_copy = false
-    let want_cut = false
+    let did_cut = false
+    let cut_slice = ""
     let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
     if focused {
         if ui.key_escape || ui.nav_cancel {
@@ -1156,8 +1210,20 @@ priv fn textbox_ex_core(
             if do_undo { state.undo_requested = true }
             if do_redo { state.redo_requested = true }
             if do_copy { want_copy = true }
-            if do_cut { want_cut = true }
-            if clip_paste is .Some(pasted) {
+            if do_cut && allow_cut {
+                let rng = state.selection_range(text.len())
+                if rng.1 > rng.0 {
+                    cut_slice = text[rng.0..rng.1].clone()
+                    let rep = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
+                    if rep.2 {
+                        text = rep.0
+                        state.set_caret(rep.1, false)
+                        did_cut = true
+                    }
+                }
+            }
+            if clip_paste is .Some(raw_pasted) {
+                let pasted = strip_newlines_single_line(raw_pasted)
                 let rng = state.selection_range(text.len())
                 let res = tb_replace_range(text, rng.0, rng.1, pasted, max_bytes)
                 if res.2 {
@@ -1254,7 +1320,7 @@ priv fn textbox_ex_core(
     } else {
         end_scissor_mode()
     }
-    (committed, want_copy, want_cut, rng.0, rng.1)
+    (committed, want_copy, did_cut, cut_slice, rng.0, rng.1)
 }
 
 /// Pro single-line text input with mouse click/drag caret placement, Shift selection, horizontal scroll, and physical shortcuts.
@@ -1266,7 +1332,7 @@ pub fn ui_textbox_ex(
     mut state: UiTextboxState,
     max_bytes: u64,
 ) -> bool needs { Draw } {
-    textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, .None).0
+    textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, .None, false).0
 }
 
 /// Pro single-line text input with OS `Clipboard` integration (`Ctrl/Cmd+A/C/X/V/Z/Y`).
@@ -1278,18 +1344,15 @@ pub fn ui_textbox_clipboard(
     mut state: UiTextboxState,
     max_bytes: u64,
 ) -> bool needs { Draw, Clipboard } {
-    let paste_opt: Option<str> = if ui.shortcut_paste { .Some(clipboard_get_text()) } else { .None }
-    let res = textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, paste_opt)
-    if res.1 || res.2 {
-        let slice = if res.4 > res.3 { text[res.3..res.4] } else { text }
+    let is_focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    let want_paste = is_focused && (ui.shortcut_paste || ui_has_paste_typed(ui))
+    let paste_opt: Option<str> = if want_paste { .Some(clipboard_get_text()) } else { .None }
+    let res = textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, paste_opt, true)
+    if res.2 {
+        let _ = clipboard_set_text(res.3)
+    } else if res.1 {
+        let slice = if res.5 > res.4 { text[res.4..res.5] } else { text }
         let _ = clipboard_set_text(slice)
-    }
-    if res.2 && res.4 > res.3 {
-        let rep = tb_replace_range(text, res.3, res.4, "", max_bytes)
-        if rep.2 {
-            text = rep.0
-            state.set_caret(rep.1, false)
-        }
     }
     res.0
 }

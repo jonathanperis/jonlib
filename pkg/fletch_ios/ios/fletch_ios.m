@@ -2572,6 +2572,10 @@ uint64_t fletch_ios_tex_create_compressed(
 ) {
     if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 7u) return 0u;
     if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    uint32_t max_dim = w > h ? w : h;
+    uint32_t max_mips = 1u;
+    while (max_dim > 1u) { max_dim >>= 1u; max_mips += 1u; }
+    if (mip_count > max_mips) return 0u;
     if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
     if (!fletch_ios_supports_compressed_texture(handle, fmt)) return 0u;
     uint32_t is_blk = (fmt == 6u || fmt == 7u) ? 1u : 0u;
@@ -4766,7 +4770,10 @@ static int32_t submit_batch_3d_impl(
                 [enc setFragmentBytes:&sc length:sizeof(FletchShader3DScene) atIndex:0];
                 [enc setFragmentBytes:ctx->customParams3d length:256 atIndex:1];
                 [enc setFragmentBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:2];
-                [enc setFragmentBytes:&ctx->ext3d length:sizeof(FletchExt3DUniforms) atIndex:3];
+                FletchExt3DUniforms extCopy = ctx->ext3d;
+                extCopy.extra_meta[2] = (float)target.width;
+                extCopy.extra_meta[3] = (float)target.height;
+                [enc setFragmentBytes:&extCopy length:sizeof(FletchExt3DUniforms) atIndex:3];
                 id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
                 [enc setFragmentTexture:shTex atIndex:1];
                 for (uint32_t ai = 0u; ai < 4u; ai++) {
@@ -5000,19 +5007,27 @@ int32_t fletch_ios_mesh_update(
         sync_gpu_before_tex_mutate(ctx);
         size_t vb_bytes = vert_count * sizeof(FletchVertex3D);
         size_t ib_bytes = index_count * sizeof(uint32_t);
-        if (s->vbuf != nil && s->vbuf.length >= vb_bytes) {
-            memcpy(s->vbuf.contents, verts, vb_bytes);
-        } else {
-            id<MTLBuffer> vb = [ctx->device newBufferWithBytes:verts length:vb_bytes options:MTLResourceStorageModeShared];
-            if (vb == nil) return 0;
-            s->vbuf = vb;
+        id<MTLBuffer> newVb = nil;
+        id<MTLBuffer> newIb = nil;
+        int needVb = !(s->vbuf != nil && s->vbuf.length >= vb_bytes);
+        int needIb = !(s->ibuf != nil && s->ibuf.length >= ib_bytes);
+        if (needVb) {
+            newVb = [ctx->device newBufferWithBytes:verts length:vb_bytes options:MTLResourceStorageModeShared];
+            if (newVb == nil) return 0;
         }
-        if (s->ibuf != nil && s->ibuf.length >= ib_bytes) {
-            memcpy(s->ibuf.contents, indices, ib_bytes);
+        if (needIb) {
+            newIb = [ctx->device newBufferWithBytes:indices length:ib_bytes options:MTLResourceStorageModeShared];
+            if (newIb == nil) return 0;
+        }
+        if (needVb) {
+            s->vbuf = newVb;
         } else {
-            id<MTLBuffer> ib = [ctx->device newBufferWithBytes:indices length:ib_bytes options:MTLResourceStorageModeShared];
-            if (ib == nil) return 0;
-            s->ibuf = ib;
+            memcpy(s->vbuf.contents, verts, vb_bytes);
+        }
+        if (needIb) {
+            s->ibuf = newIb;
+        } else {
+            memcpy(s->ibuf.contents, indices, ib_bytes);
         }
         s->vertCount = (uint32_t)vert_count;
         s->indexCount = (uint32_t)index_count;

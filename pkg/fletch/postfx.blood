@@ -647,7 +647,7 @@ pub fn postfx_wgsl_source(kind: PostFxKind) -> str {
             out.push("  let dr = sample_depth(uv + vec2f(tx, 0.0));\n")
             out.push("  let dd = sample_depth(uv + vec2f(0.0, ty));\n")
             out.push("  let sn = normalize(vec3f((d0 - dr) * 24.0, (d0 - dd) * 24.0, 1.0));\n")
-            out.push("  let rdir = normalize(vec2f(sn.x, sn.y - 0.35));\n")
+            out.push("  let raw_rd = vec2f(sn.x, sn.y - 0.35); let rd_len = length(raw_rd); let rdir = select(vec2f(0.0, -1.0), raw_rd / rd_len, rd_len > 1e-4);\n")
             out.push("  let step_px = max(params.p1, 4.0) * 0.125;\n")
             out.push("  let suv1 = uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let sd1 = sample_depth(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 < d0 && (d0 - sd1) < params.p2;\n")
             out.push("  let suv2 = uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let sd2 = sample_depth(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 < d0 && (d0 - sd2) < params.p2;\n")

@@ -495,7 +495,7 @@ priv fn parse_glb_buffer_views(
                     total_decoded = total_decoded + dec.len()
                     let di = decoded_bufs.len().to_i64()
                     let dlen = dec.len()
-                    let bv_stride = json_u64_or(bv_v, "byteStride", estride)
+                    let bv_stride = json_u64_or(bv_v, "byteStride", 0u64)
                     decoded_bufs.push(move dec)
                     bvs.push(GlbBufferView { offset: 0u64, length: dlen, stride: bv_stride, decoded_idx: di })
                 }
@@ -714,6 +714,23 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
             let strength = std.f32.clamp(json_f32_or(es, "emissiveStrength", 1.0f32), 0.0f32, 1000.0f32)
             entry.material.emissive_strength = entry.material.emissive_strength * strength
         }
+    }
+    if entry.material_ext.shading_model != .BlinnPhong {
+        // glTF 2.0 factors are linear; encode to sRGB bytes so GGX/SSS decode recovers exact values.
+        let a = entry.material.albedo
+        entry.material.albedo = Rgba.new(
+            unit_to_u8(linear_to_srgb_f32(a.r.to_f32() / 255.0f32)),
+            unit_to_u8(linear_to_srgb_f32(a.g.to_f32() / 255.0f32)),
+            unit_to_u8(linear_to_srgb_f32(a.b.to_f32() / 255.0f32)),
+            a.a,
+        )
+        let e = entry.material.emissive
+        entry.material.emissive = Rgba.new(
+            unit_to_u8(linear_to_srgb_f32(e.r.to_f32() / 255.0f32)),
+            unit_to_u8(linear_to_srgb_f32(e.g.to_f32() / 255.0f32)),
+            unit_to_u8(linear_to_srgb_f32(e.b.to_f32() / 255.0f32)),
+            e.a,
+        )
     }
     entry
 }

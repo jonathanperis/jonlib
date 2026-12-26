@@ -2544,6 +2544,10 @@ uint64_t fletch_mac_tex_create_compressed(
 ) {
     if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 7u) return 0u;
     if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    uint32_t max_dim = w > h ? w : h;
+    uint32_t max_mips = 1u;
+    while (max_dim > 1u) { max_dim >>= 1u; max_mips += 1u; }
+    if (mip_count > max_mips) return 0u;
     if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
     if (!fletch_mac_supports_compressed_texture(handle, fmt)) return 0u;
     if (metal_fmt_is_block(fmt) && (((w & 3u) != 0u) || ((h & 3u) != 0u))) return 0u;
@@ -4728,7 +4732,10 @@ static int32_t submit_batch_3d_impl(
                 [enc setFragmentBytes:&sc length:sizeof(FletchShader3DScene) atIndex:0];
                 [enc setFragmentBytes:ctx->customParams3d length:256 atIndex:1];
                 [enc setFragmentBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:2];
-                [enc setFragmentBytes:&ctx->ext3d length:sizeof(FletchExt3DUniforms) atIndex:3];
+                FletchExt3DUniforms extCopy = ctx->ext3d;
+                extCopy.extra_meta[2] = (float)target.width;
+                extCopy.extra_meta[3] = (float)target.height;
+                [enc setFragmentBytes:&extCopy length:sizeof(FletchExt3DUniforms) atIndex:3];
                 id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
                 [enc setFragmentTexture:shTex atIndex:1];
                 for (uint32_t ai = 0u; ai < 4u; ai++) {
@@ -4962,19 +4969,27 @@ int32_t fletch_mac_mesh_update(
         sync_gpu_before_tex_mutate(ctx);
         size_t vb_bytes = vert_count * sizeof(FletchVertex3D);
         size_t ib_bytes = index_count * sizeof(uint32_t);
-        if (s->vbuf != nil && s->vbuf.length >= vb_bytes) {
-            memcpy(s->vbuf.contents, verts, vb_bytes);
-        } else {
-            id<MTLBuffer> vb = [ctx->device newBufferWithBytes:verts length:vb_bytes options:MTLResourceStorageModeShared];
-            if (vb == nil) return 0;
-            s->vbuf = vb;
+        id<MTLBuffer> newVb = nil;
+        id<MTLBuffer> newIb = nil;
+        int needVb = !(s->vbuf != nil && s->vbuf.length >= vb_bytes);
+        int needIb = !(s->ibuf != nil && s->ibuf.length >= ib_bytes);
+        if (needVb) {
+            newVb = [ctx->device newBufferWithBytes:verts length:vb_bytes options:MTLResourceStorageModeShared];
+            if (newVb == nil) return 0;
         }
-        if (s->ibuf != nil && s->ibuf.length >= ib_bytes) {
-            memcpy(s->ibuf.contents, indices, ib_bytes);
+        if (needIb) {
+            newIb = [ctx->device newBufferWithBytes:indices length:ib_bytes options:MTLResourceStorageModeShared];
+            if (newIb == nil) return 0;
+        }
+        if (needVb) {
+            s->vbuf = newVb;
         } else {
-            id<MTLBuffer> ib = [ctx->device newBufferWithBytes:indices length:ib_bytes options:MTLResourceStorageModeShared];
-            if (ib == nil) return 0;
-            s->ibuf = ib;
+            memcpy(s->vbuf.contents, verts, vb_bytes);
+        }
+        if (needIb) {
+            s->ibuf = newIb;
+        } else {
+            memcpy(s->ibuf.contents, indices, ib_bytes);
         }
         s->vertCount = (uint32_t)vert_count;
         s->indexCount = (uint32_t)index_count;
@@ -5656,64 +5671,66 @@ int32_t fletch_mac_file_dialog_begin(
     const char *default_name,
     const char *filter_spec
 ) {
-    NSLock *lock = fletch_mac_dlg_lock();
-    [lock lock];
-    if (g_fletch_mac_dlg_status == 1) {
+    @autoreleasepool {
+        NSLock *lock = fletch_mac_dlg_lock();
+        [lock lock];
+        if (g_fletch_mac_dlg_status == 1) {
+            [lock unlock];
+            return 0;
+        }
+        g_fletch_mac_dlg_status = 1;
+        g_fletch_mac_dlg_len = 0u;
+        g_fletch_mac_dlg_path[0] = '\0';
         [lock unlock];
-        return 0;
-    }
-    g_fletch_mac_dlg_status = 1;
-    g_fletch_mac_dlg_len = 0u;
-    g_fletch_mac_dlg_path[0] = '\0';
-    [lock unlock];
 
-    NSString *titleStr = (title != NULL && title[0] != '\0') ? [NSString stringWithUTF8String:title] : nil;
-    NSString *dirStr = (default_dir != NULL && default_dir[0] != '\0') ? [NSString stringWithUTF8String:default_dir] : nil;
-    NSString *nameStr = (is_save && default_name != NULL && default_name[0] != '\0') ? [NSString stringWithUTF8String:default_name] : nil;
-    NSArray<NSString *> *exts = fletch_mac_parse_filter_exts(filter_spec);
+        NSString *titleStr = (title != NULL && title[0] != '\0') ? [NSString stringWithUTF8String:title] : nil;
+        NSString *dirStr = (default_dir != NULL && default_dir[0] != '\0') ? [NSString stringWithUTF8String:default_dir] : nil;
+        NSString *nameStr = (is_save && default_name != NULL && default_name[0] != '\0') ? [NSString stringWithUTF8String:default_name] : nil;
+        NSArray<NSString *> *exts = fletch_mac_parse_filter_exts(filter_spec);
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            NSSavePanel *panel = is_save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
-            if (!is_save) {
-                NSOpenPanel *op = (NSOpenPanel *)panel;
-                op.canChooseFiles = YES;
-                op.canChooseDirectories = NO;
-                op.allowsMultipleSelection = NO;
-            }
-            if (titleStr != nil) panel.title = titleStr;
-            if (dirStr != nil) panel.directoryURL = [NSURL fileURLWithPath:dirStr isDirectory:YES];
-            if (nameStr != nil) panel.nameFieldStringValue = nameStr;
-            if (exts != nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                NSSavePanel *panel = is_save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
+                if (!is_save) {
+                    NSOpenPanel *op = (NSOpenPanel *)panel;
+                    op.canChooseFiles = YES;
+                    op.canChooseDirectories = NO;
+                    op.allowsMultipleSelection = NO;
+                }
+                if (titleStr != nil) panel.title = titleStr;
+                if (dirStr != nil) panel.directoryURL = [NSURL fileURLWithPath:dirStr isDirectory:YES];
+                if (nameStr != nil) panel.nameFieldStringValue = nameStr;
+                if (exts != nil) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                panel.allowedFileTypes = exts;
+                    panel.allowedFileTypes = exts;
 #pragma clang diagnostic pop
-            }
-            [panel beginWithCompletionHandler:^(NSModalResponse resp) {
-                [lock lock];
-                if (resp == NSModalResponseOK && panel.URL != nil) {
-                    const char *p = panel.URL.fileSystemRepresentation;
-                    size_t n = (p != NULL) ? strnlen(p, sizeof(g_fletch_mac_dlg_path) - 1u) : 0u;
-                    if (n > 0u) {
-                        memcpy(g_fletch_mac_dlg_path, p, n);
-                        g_fletch_mac_dlg_path[n] = '\0';
-                        g_fletch_mac_dlg_len = n;
-                        g_fletch_mac_dlg_status = 2;
+                }
+                [panel beginWithCompletionHandler:^(NSModalResponse resp) {
+                    [lock lock];
+                    if (resp == NSModalResponseOK && panel.URL != nil) {
+                        const char *p = panel.URL.fileSystemRepresentation;
+                        size_t n = (p != NULL) ? strnlen(p, sizeof(g_fletch_mac_dlg_path) - 1u) : 0u;
+                        if (n > 0u) {
+                            memcpy(g_fletch_mac_dlg_path, p, n);
+                            g_fletch_mac_dlg_path[n] = '\0';
+                            g_fletch_mac_dlg_len = n;
+                            g_fletch_mac_dlg_status = 2;
+                        } else {
+                            g_fletch_mac_dlg_status = 3;
+                        }
                     } else {
                         g_fletch_mac_dlg_status = 3;
                     }
-                } else {
-                    g_fletch_mac_dlg_status = 3;
-                }
-                [lock unlock];
-            }];
-        }
-    });
-    return 1;
+                    [lock unlock];
+                }];
+            }
+        });
+        return 1;
+    }
 }
 
-int32_t fletch_mac_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status) {
+int32_t fletch_mac_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status, size_t out_status_len) {
     NSLock *lock = fletch_mac_dlg_lock();
     [lock lock];
     int32_t st = g_fletch_mac_dlg_status;
@@ -5731,7 +5748,7 @@ int32_t fletch_mac_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_
         g_fletch_mac_dlg_len = 0u;
     }
     [lock unlock];
-    if (out_status != NULL) *out_status = st;
+    if (out_status != NULL && out_status_len > 0u) *out_status = st;
     return wrote;
 }
 
@@ -5782,8 +5799,8 @@ int32_t fletch_mac_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t 
     }
 }
 
-int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out) {
-    if (cursor_out != NULL) *cursor_out = 0u;
+int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out, size_t cursor_out_len) {
+    if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = 0u;
     if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
     @autoreleasepool {
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
@@ -5791,7 +5808,7 @@ int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t ca
         if (len == 0u) return 0;
         size_t cp = len < cap ? len : cap;
         memcpy(out_utf8, ctx->imePreedit, cp);
-        if (cursor_out != NULL) *cursor_out = ctx->imeCursor;
+        if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = ctx->imeCursor;
         return (int32_t)cp;
     }
 }

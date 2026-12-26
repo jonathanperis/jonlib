@@ -368,11 +368,23 @@ int32_t fletch_win_file_dialog_begin(
     const char *default_name,
     const char *filter_spec
 );
-int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status);
+int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status, size_t out_status_len);
 int32_t fletch_win_shell_open_url(const char *url);
 int32_t fletch_win_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
 int32_t fletch_win_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap);
-int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out);
+int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out, size_t cursor_out_len);
+uint64_t fletch_win_tex_create_srgb(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
+void fletch_win_tex_set_anisotropy(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t max_anisotropy);
+void fletch_win_set_render_state_3d(uint64_t handle, uint32_t depth_test, uint32_t depth_write, uint32_t cull_mode);
+int32_t fletch_win_mesh_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const FletchWinVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+);
 
 #ifdef __cplusplus
 }

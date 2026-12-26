@@ -11403,3 +11403,187 @@ test "property: M62 audio sub-bus gain, ducking, and crossfade invariants" (seed
     let dg = m.get_bus_duck_gain()
     assert std.f32.is_finite(dg) && dg >= 0.0f32 && dg <= 1.0f32
 }
+
+priv fn m63_count_sub(hay: str, needle: str) -> u64 {
+    let hlen = hay.len()
+    let nlen = needle.len()
+    if nlen == 0u64 || nlen > hlen { return 0u64 }
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i + nlen <= hlen {
+        let hit = true
+        for j in 0..nlen {
+            if hay.byte(i + j) != needle.byte(j) {
+                hit = false
+                break
+            }
+        }
+        if hit {
+            cnt = cnt + 1u64
+            i = i + nlen
+        } else {
+            i = i + 1u64
+        }
+    }
+    cnt
+}
+
+test "M63 Shader3D single-module HLSL50/WGSL helper dedup, vec3 params, bool reject, WebGL2 screen_uv, and sky_ibl" {
+    let wgsl = "struct Params {
+  tint: vec3f,
+  gain: f32,
+};
+
+fn boost(x: f32) -> f32 {
+  return x * params.gain;
+}
+
+fn displace(pos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+  let d = boost(uv.x) * 0.1;
+  return vec3f(pos.x, pos.y + d, pos.z);
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+  let ang = atan2(uv.y - 0.5, uv.x - 0.5);
+  let suv = screen_uv();
+  let ibl = sample_sky_ibl(normal, 0.5);
+  let b = boost(0.5 + 0.5 * sin(ang)) + suv.x * 0.0;
+  return vec4f(params.tint * b + ibl, 1.0);
+}"
+    let prog = parse_shader_3d_wgsl(wgsl)?
+    let msl = emit_msl_3d(prog)
+    let hlsl = emit_hlsl50_3d(prog)
+    let out_wgsl = emit_wgsl_3d(prog)
+    let gl3 = emit_glsl300_3d(prog)
+    assert m63_count_sub(hlsl, "_f3d_vs_boost") >= 1u64
+    assert m63_count_sub(hlsl, "float boost(") == 1u64
+    assert m63_count_sub(out_wgsl, "_f3d_vs_boost") >= 1u64
+    assert m63_count_sub(out_wgsl, "fn boost(") == 1u64
+    assert m63_count_sub(gl3.2, "u_flip_y > 0.0") >= 1u64
+    assert m63_count_sub(msl, "packed_float3") == 0u64 && m63_count_sub(hlsl, "_f3d_pad_") >= 1u64 && m63_count_sub(out_wgsl, "_f3d_pad_") >= 1u64
+    assert m63_count_sub(msl, "float _f3d_tail_") == 0u64 || m63_count_sub(msl, "struct C3dParams") >= 1u64
+    assert m63_count_sub(hlsl, "float2(0.0)") == 0u64 && m63_count_sub(hlsl, "float3(0.0)") == 0u64
+
+    let bad_bool = "struct Params { flag: bool, };
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f { return color; }"
+    let bool_rejected = try {
+        let _ = parse_shader_3d_wgsl(bad_bool)?
+        false
+    } catch {
+        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader { .. } => true,
+        ShaderError.RenderFailed { .. } => false,
+    }
+    assert bool_rejected
+
+    // Verify CPU 1-arg user helper, atan2, and sky_ibl(has_ibl=false -> 0, ibl_strength=0.25 -> < 1.0) in Headless.Software.
+    let img_no_ibl = provide { Headless.Software(48u32, 32u32) } {
+        let sh = load_shader_3d_wgsl("m63_ibl_off", wgsl)?
+        assert set_shader_3d_vec3(sh, "tint", math.Vec3.new(0.0f32, 0.0f32, 0.0f32))
+        assert set_shader_3d_f32(sh, "gain", 1.0f32)
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 2.0f32, 4.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 20.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_3d(gen_mesh_plane(4.0f32, 4.0f32, WHITE), math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        let out = Headless.snapshot_image()
+        assert unload_shader_3d(sh)
+        out
+    }
+    let lit_off = image_get_pixel(img_no_ibl, 24u32, 16u32)
+    assert lit_off.r > 0u8 || lit_off.g > 0u8 || lit_off.b > 0u8
+
+    let img_dim_ibl = provide { Headless.Software(48u32, 32u32) } {
+        let sh = load_shader_3d_wgsl("m63_ibl_dim", wgsl)?
+        assert set_shader_3d_vec3(sh, "tint", math.Vec3.new(0.0f32, 0.0f32, 0.0f32))
+        assert set_shader_3d_f32(sh, "gain", 1.0f32)
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 2.0f32, 4.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 20.0f32 }
+        let sky = Skybox3D { zenith: WHITE, horizon: WHITE, ground: WHITE, sun_dir: math.Vec3.Y, ibl_strength: 0.25f32, sun_glow: 0.0f32 }
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_ibl_3d(sky)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_3d(gen_mesh_plane(4.0f32, 4.0f32, WHITE), math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        let out = Headless.snapshot_image()
+        assert unload_shader_3d(sh)
+        out
+    }
+    let lit_dim = image_get_pixel(img_dim_ibl, 24u32, 16u32)
+    assert lit_dim.r > 10u8 && lit_dim.r < 140u8
+}
+
+test "M63 audio QOA loop wrap crossfade persistence and timed fade rewind" {
+    let sr: u32 = 48000u32
+    let n_frames: u64 = 12000u64
+    let src: Vec<f32> = Vec.with_capacity(n_frames * 2u64)
+    for i in 0..n_frames {
+        let t = i.to_f32() / sr.to_f32()
+        let s = 0.5f32 * std.f32.sin(std.f32.TAU * 440.0f32 * t)
+        src.push(s); src.push(s)
+    }
+    let qoa = qoa_encode_stereo_f32(sr, src)
+    let m = Mixer.new(sr)
+    let ma = m.load_music_qoa(qoa)?
+    assert m.set_music_loop_points(ma, 0.02f32, 0.14f32, 0.04f32)
+    m.play_music(ma)
+    let pcm: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let saw_xf_persist = false
+    for _k in 0..45u64 {
+        assert mixer_render_m62_zero_alloc(mut m, mut pcm) == 256u64
+        if m.music[ma.id.to_u64()].loop_xf_rem > 0u64 {
+            saw_xf_persist = true
+        }
+    }
+    assert saw_xf_persist
+    m.fade_music(ma, 0.0f32, 0.01f32, true)
+    for _k in 0..6u64 {
+        assert mixer_render_m62_zero_alloc(mut m, mut pcm) == 256u64
+    }
+    assert !m.is_music_playing(ma)
+    assert m.music[ma.id.to_u64()].loop_xf_rem == 0u64
+    let _ = m.unload_music(ma)
+}
+
+test "M63 UI UTF-8 snap, max u32 id, AltGr, and flipped popup rect" {
+    assert !(KeyModifiers { ctrl: true, alt: true, shift: false, super_key: false }).primary_shortcut()
+    assert (KeyModifiers { ctrl: true, alt: false, shift: false, super_key: false }).primary_shortcut()
+    assert (KeyModifiers { ctrl: false, alt: false, shift: false, super_key: true }).primary_shortcut()
+
+    let vp = Rect { x: 0, y: 0, w: 320, h: 120 }
+    let anchor = Rect { x: 10, y: 90, w: 100, h: 20 }
+    let flipped = ui_resolve_popup_rect(Rect { x: 10, y: 110, w: 100, h: 60 }, anchor.h, 20, vp)
+    assert flipped.y == 30 && flipped.y + flipped.h == anchor.y
+
+    provide { Headless.Software(320u32, 240u32) } {
+        let ui = UiContext.new(UiStyle.dark())
+        let no_chars: [u32] = []
+        let raw = UiRawInput {
+            mouse: math.Vec2.ZERO,
+            wheel_y: 0.0f32,
+            mouse_down: false,
+            mouse_pressed: false,
+            mouse_released: false,
+            key_backspace: false,
+            key_enter: false,
+            key_escape: false,
+        }
+        ui.begin_frame_raw(raw, no_chars)
+        let s_txt = "café"
+        let tbs = UiTextboxState.new()
+        tbs.cursor_byte = 4u64
+        tbs.anchor_byte = 4u64
+        tbs.has_sel = true
+        let _ = ui_textbox_ex(mut ui, 100u32, Rect { x: 10, y: 10, w: 140, h: 24 }, mut s_txt, mut tbs, 64u64)
+        assert tbs.cursor_byte == 3u64 && tbs.anchor_byte == 3u64
+
+        let m_txt = "café\nline"
+        let mls = UiMultilineState.new()
+        mls.cursor_byte = 4u64
+        mls.anchor_byte = 4u64
+        let _ = ui_multiline_textbox(mut ui, 0xFFFFFFF0u32, Rect { x: 10, y: 40, w: 180, h: 60 }, mut m_txt, mut mls, 128u64)
+        assert mls.cursor_byte == 3u64
+    }
+}

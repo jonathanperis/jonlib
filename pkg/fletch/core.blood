@@ -786,7 +786,7 @@ pub fn InputState.modifiers(s: InputState) -> KeyModifiers {
 }
 
 pub fn InputState.is_shortcut_pressed(s: InputState, k: Key) -> bool {
-    (s.is_ctrl_down() || s.is_super_down()) && s.is_key_pressed(k)
+    ((s.is_ctrl_down() && !s.is_alt_down()) || s.is_super_down()) && s.is_key_pressed(k)
 }
 
 pub fn InputState.pop_char(mut s: InputState) -> u32 {
@@ -1156,7 +1156,7 @@ pub fn get_key_modifiers() -> KeyModifiers needs { Input } {
     }
 }
 pub fn is_shortcut_pressed(k: Key) -> bool needs { Input } {
-    (is_ctrl_down() || is_super_down()) && is_key_pressed(k)
+    ((is_ctrl_down() && !is_alt_down()) || is_super_down()) && is_key_pressed(k)
 }
 
 /// Internal control service paired with `fletch.Input.Test`.

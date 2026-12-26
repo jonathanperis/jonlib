@@ -3041,8 +3041,8 @@ static VkPipeline vk_create_depth_resolve_pipe(FletchAndroidWindow *win, VkShade
     VkPipelineRasterizationStateCreateInfo rs = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .polygonMode = VK_POLYGON_MODE_FILL,
-        .cullMode = is_3d ? cull_mode : VK_CULL_MODE_NONE,
-        .frontFace = is_3d ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
         .lineWidth = 1.0f,
     };
     VkPipelineMultisampleStateCreateInfo ms = {
@@ -3104,8 +3104,8 @@ static VkPipeline vk_create_shader_pipe_rp(FletchAndroidWindow *win, VkShaderMod
     VkPipelineRasterizationStateCreateInfo rs = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .polygonMode = VK_POLYGON_MODE_FILL,
-        .cullMode = is_3d ? cull_mode : VK_CULL_MODE_NONE,
-        .frontFace = is_3d ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
         .lineWidth = 1.0f,
     };
     VkPipelineMultisampleStateCreateInfo ms = {
@@ -4127,7 +4127,10 @@ static int vk_submit_common(
             memcpy(win->vk_ubo3d_ptr, &u_copy, sizeof(FletchAndroidUniforms3D));
         }
         memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
-        memcpy(win->vk_ext3d_ptr, &win->vk_ext3d, sizeof(win->vk_ext3d));
+        FletchAndroidExt3DUniforms ext_copy = win->vk_ext3d;
+        ext_copy.extra_meta[2] = (float)aw;
+        ext_copy.extra_meta[3] = (float)ah;
+        memcpy(win->vk_ext3d_ptr, &ext_copy, sizeof(ext_copy));
     }
 
     if ((!use_static && index_count > SIZE_MAX / sizeof(uint32_t)) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchAndroidInstance3D))) return 0;
@@ -4288,12 +4291,12 @@ static int vk_submit_common(
             win->bound_pbr_em_view = em_v;
             win->bound_pbr_em_samp = em_s;
         }
-        if (use_c3d && (a3_v != win->bound_c3d_aux3_view || a3_s != win->bound_c3d_aux3_samp)) {
+        if (a3_v != win->bound_c3d_aux3_view || a3_s != win->bound_c3d_aux3_samp) {
             pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 8u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_a3 };
             win->bound_c3d_aux3_view = a3_v;
             win->bound_c3d_aux3_samp = a3_s;
         }
-        if (use_c3d && sd_v != win->bound_c3d_sdepth_view) {
+        if (sd_v != win->bound_c3d_sdepth_view) {
             pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 9u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_sd };
             win->bound_c3d_sdepth_view = sd_v;
         }
@@ -4819,6 +4822,10 @@ uint64_t fletch_android_tex_create_compressed(uint64_t handle, uint32_t w, uint3
 #if FLETCH_HAVE_VK_RENDER
     if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 7u) return 0u;
     if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    uint32_t max_dim = w > h ? w : h;
+    uint32_t max_mips = 1u;
+    while (max_dim > 1u) { max_dim >>= 1u; max_mips += 1u; }
+    if (mip_count > max_mips) return 0u;
     if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready || !fletch_android_supports_compressed_texture(handle, fmt)) return 0u;

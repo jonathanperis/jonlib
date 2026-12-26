@@ -462,6 +462,7 @@ priv struct MusicSlot {
     loop_start_frame: u64 = 0u64
     loop_end_frame: u64 = 0u64
     loop_xfade_frames: u64 = 0u64
+    loop_xf_rem: u64 = 0u64
     fade_active: bool = false
     fade_start_gain: f32 = 1.0f32
     fade_target_gain: f32 = 1.0f32
@@ -1006,6 +1007,7 @@ pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
     m.music[idx].fade_total_frames = 0u64
     m.music[idx].fade_equal_power = false
     m.music[idx].stop_on_fade_end = false
+    m.music[idx].loop_xf_rem = 0u64
     if m.music[idx].kind == .Qoa && m.music[idx].buf_frames == 0u64 {
         let _ = refill_music_qoa(mut m.music[idx])
     }
@@ -1032,6 +1034,7 @@ pub fn Mixer.stop_music(mut m: Mixer, id: MusicId) {
     m.music[idx].fade_elapsed_frames = 0u64
     m.music[idx].fade_total_frames = 0u64
     m.music[idx].stop_on_fade_end = false
+    m.music[idx].loop_xf_rem = 0u64
     m.music[idx].played_frames = 0.0
     m.music[idx].buf_pos = 0.0
     m.music[idx].buf_frames = 0u64
@@ -1143,9 +1146,11 @@ pub fn Mixer.crossfade_music(
     }
     let ti = to_id.id.to_u64()
     if !m.music[ti].playing {
-        m.music[ti].played_frames = m.music[ti].loop_start_frame.to_f64()
+        let ls = m.music[ti].loop_start_frame
+        m.music[ti].played_frames = ls.to_f64()
         m.music[ti].buf_pos = 0.0
         m.music[ti].buf_frames = 0u64
+        m.music[ti].loop_xf_rem = 0u64
         m.music[ti].playing = true
         m.music[ti].paused = false
         if m.music[ti].kind == .Qoa {
@@ -1153,21 +1158,27 @@ pub fn Mixer.crossfade_music(
             match prev {
                 .Some(stream) => {
                     stream.rewind()
-                    if m.music[ti].loop_start_frame > 0u64 {
-                        let _ = stream.seek_frame(m.music[ti].loop_start_frame)
+                    if ls > 0u64 {
+                        let _ = stream.seek_frame(ls)
                     }
+                    let got = stream.decode_next_frame(mut m.music[ti].pcm_buf)
+                    m.music[ti].buf_frames = got
+                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
+                    let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
+                    let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+                    m.music[ti].buf_pos = std.num.min(in_f, max_in).to_f64()
                     m.music[ti].qoa = .Some(move stream)
                 }
                 .None => {}
             }
-            let _ = refill_music_qoa(mut m.music[ti])
         }
+        m.music[ti].fade_start_gain = 0.0f32
+        m.music[ti].fade_cur_gain = 0.0f32
     } else {
         m.music[ti].paused = false
+        m.music[ti].fade_start_gain = m.music[ti].fade_cur_gain
     }
-    m.music[ti].fade_start_gain = 0.0f32
     m.music[ti].fade_target_gain = 1.0f32
-    m.music[ti].fade_cur_gain = 0.0f32
     m.music[ti].fade_elapsed_frames = 0u64
     m.music[ti].fade_total_frames = total_f
     m.music[ti].fade_equal_power = true
@@ -1515,6 +1526,7 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                             if f_stop {
                                                 still = false
                                                 f_stop = false
+                                                pos = 0.0
                                             }
                                         }
                                     }
@@ -1554,8 +1566,9 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                             let played = m.music[mi].played_frames
                             let looping = m.music[mi].looping
                             let le_q = if loop_e > loop_s { loop_e } else { 0u64 }
-                            let q_xf_rem: u64 = 0u64
+                            let q_xf_rem = m.music[mi].loop_xf_rem
                             let still = true
+                            let did_fade_stop = false
                             for fi in 0..out_frames {
                                 if !still { break }
                                 if le_q > 0u64 && played >= le_q.to_f64() {
@@ -1563,7 +1576,10 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                         let _ = stream.seek_frame(loop_s)
                                         played = loop_s.to_f64()
                                         bframes = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                        bpos = 0.0
+                                        let start_f = if stream.pos_frames >= bframes { stream.pos_frames - bframes } else { 0u64 }
+                                        let in_f = if loop_s >= start_f { loop_s - start_f } else { 0u64 }
+                                        let max_in = if bframes > 0u64 { bframes - 1u64 } else { 0u64 }
+                                        bpos = std.num.min(in_f, max_in).to_f64()
                                         q_xf_rem = loop_xf
                                     } else {
                                         still = false
@@ -1573,11 +1589,13 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 while bpos >= bframes.to_f64() {
                                     let overflow = if bframes > 0u64 { bpos - bframes.to_f64() } else { 0.0 }
                                     let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                    let wrapped_seek = false
                                     if got == 0u64 {
                                         if looping {
                                             if loop_s > 0u64 {
                                                 let _ = stream.seek_frame(loop_s)
                                                 played = loop_s.to_f64()
+                                                wrapped_seek = true
                                             } else {
                                                 stream.rewind()
                                                 played = 0.0
@@ -1591,7 +1609,14 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                         }
                                     }
                                     bframes = got
-                                    bpos = overflow
+                                    if wrapped_seek {
+                                        let start_f = if stream.pos_frames >= bframes { stream.pos_frames - bframes } else { 0u64 }
+                                        let in_f = if loop_s >= start_f { loop_s - start_f } else { 0u64 }
+                                        let max_in = if bframes > 0u64 { bframes - 1u64 } else { 0u64 }
+                                        bpos = std.num.min(in_f, max_in).to_f64()
+                                    } else {
+                                        bpos = overflow
+                                    }
                                 }
                                 if !still { break }
                                 let i0 = std.f64.floor(bpos).to_u64()
@@ -1614,6 +1639,7 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                         if f_stop {
                                             still = false
                                             f_stop = false
+                                            did_fade_stop = true
                                         }
                                     }
                                 }
@@ -1629,9 +1655,17 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 bpos = bpos + step
                                 played = played + step
                             }
+                            if did_fade_stop {
+                                stream.rewind()
+                                bpos = 0.0
+                                bframes = 0u64
+                                played = 0.0
+                                q_xf_rem = 0u64
+                            }
                             m.music[mi].buf_pos = bpos
                             m.music[mi].buf_frames = bframes
                             m.music[mi].played_frames = played
+                            m.music[mi].loop_xf_rem = q_xf_rem
                             m.music[mi].playing = still
                             m.music[mi].fade_active = f_active
                             m.music[mi].fade_cur_gain = f_cur

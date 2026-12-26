@@ -411,7 +411,11 @@ pub fn load_texture_ktx2_bytes(bytes: [u8]) -> TextureId needs { Draw } fails { 
         }
     }
     match tex.format {
-        .Rgba8Unorm | .Rgba8Srgb | .Bc3Unorm | .Bc3Srgb => {
+        .Rgba8Srgb | .Bc3Srgb => {
+            let img = tex.decode_rgba()?
+            load_texture_srgb(img)
+        }
+        .Rgba8Unorm | .Bc3Unorm => {
             let img = tex.decode_rgba()?
             load_texture_from_image(img)
         }

@@ -17,9 +17,9 @@ pub fn KeyModifiers.any(m: KeyModifiers) -> bool {
     m.shift || m.ctrl || m.alt || m.super_key
 }
 
-/// True when the platform primary shortcut modifier is held (`Ctrl` on Linux/Win, `Cmd`/`Super` on macOS).
+/// True when the platform primary shortcut modifier is held (`Ctrl` without `AltGr` on Linux/Win, `Cmd`/`Super` on macOS).
 pub fn KeyModifiers.primary_shortcut(m: KeyModifiers) -> bool {
-    m.ctrl || m.super_key
+    (m.ctrl && !m.alt) || m.super_key
 }
 
 pub fn KeyModifiers.to_bits(m: KeyModifiers) -> u8 {

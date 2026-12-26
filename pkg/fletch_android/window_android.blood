@@ -909,15 +909,28 @@ pub fn AndroidContext.load_texture_compressed(
         if sz0 < need { return fletch.TextureId.NONE }
         let src = mip_bytes[off0..(off0 + need)]
         match format {
-            .Rgba8Unorm | .Rgba8Srgb => {
+            .Rgba8Unorm => {
                 let px: Vec<u8> = Vec.with_capacity_u8(need)
                 for i in 0..need { px.push(src[i]) }
                 ctx.textures.insert(image.Image { w: width, h: height, pixels: move px })
             }
-            .Bc3Unorm | .Bc3Srgb => {
+            .Rgba8Srgb => {
+                let px: Vec<u8> = Vec.with_capacity_u8(need)
+                for i in 0..need { px.push(src[i]) }
+                ctx.textures.insert_srgb(image.Image { w: width, h: height, pixels: move px })
+            }
+            .Bc3Unorm => {
                 try {
                     let px = fletch.decode_bc3_to_rgba(width, height, src)?
                     ctx.textures.insert(image.Image { w: width, h: height, pixels: move px })
+                } catch {
+                    fletch.Ktx2Error.InvalidMagic | fletch.Ktx2Error.UnsupportedFormat | fletch.Ktx2Error.UnsupportedSupercompression | fletch.Ktx2Error.InvalidDimensions | fletch.Ktx2Error.Truncated | fletch.Ktx2Error.OutOfBounds | fletch.Ktx2Error.DecompressFailed | fletch.Ktx2Error.OutputLimitExceeded => fletch.TextureId.NONE,
+                }
+            }
+            .Bc3Srgb => {
+                try {
+                    let px = fletch.decode_bc3_to_rgba(width, height, src)?
+                    ctx.textures.insert_srgb(image.Image { w: width, h: height, pixels: move px })
                 } catch {
                     fletch.Ktx2Error.InvalidMagic | fletch.Ktx2Error.UnsupportedFormat | fletch.Ktx2Error.UnsupportedSupercompression | fletch.Ktx2Error.InvalidDimensions | fletch.Ktx2Error.Truncated | fletch.Ktx2Error.OutOfBounds | fletch.Ktx2Error.DecompressFailed | fletch.Ktx2Error.OutputLimitExceeded => fletch.TextureId.NONE,
                 }

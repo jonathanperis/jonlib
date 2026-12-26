@@ -1092,3 +1092,109 @@ test "M62 GpuPassCanvasLite omits Shader3D and GpuPassCanvas packs 4 aux slots, 
         assert fletch.unload_texture(t0) && fletch.unload_texture(t1) && fletch.unload_texture(t2) && fletch.unload_texture(t3)
     }
 }
+
+test "M63 web update_mesh_gpu live index_count, mid-frame compressed tex unload, and reset_frame render_state_3d" {
+    let bad_bc3 = fletch.Ktx2Texture {
+        width: 5u32,
+        height: 5u32,
+        format: .Bc3Unorm,
+        levels: [fletch.Ktx2MipLevel { width: 5u32, height: 5u32, data: Vec.filled(64u64, 0u8) }],
+    }
+    let bad_bytes = bad_bc3.to_ktx2_bytes(true)?
+    let good_bc3 = fletch.Ktx2Texture {
+        width: 4u32,
+        height: 4u32,
+        format: .Bc3Unorm,
+        levels: [fletch.Ktx2MipLevel { width: 4u32, height: 4u32, data: Vec.filled(16u64, 0xFFu8) }],
+    }
+    let good_bytes = good_bc3.to_ktx2_bytes(true)?
+    let rec = WebGpuRecorder.new_gpu_pass(64u32, 48u32)
+    rec.render_state_3d = fletch.RenderState3D { depth_test: .Always, depth_write: false, cull_mode: .Back }
+    rec.reset_frame()
+    assert rec.render_state_3d.depth_test == .Less && rec.render_state_3d.depth_write && rec.render_state_3d.cull_mode == .None
+
+    provide { fletch_web.GpuPassCanvas(64u32, 48u32) } {
+        FrameControl.set_compressed_texture_caps(0xFFu32)
+        let bad_bc3_px: Vec<u8> = Vec.filled(64u64, 0u8)
+        let bad_offs: [u64; 1] = [0u64]
+        let bad_szs: [u64; 1] = [64u64]
+        let bad_tid = fletch.load_texture_compressed(5u32, 5u32, .Bc3Unorm, bad_bc3_px, bad_offs, bad_szs)
+        assert bad_tid.is_none()
+        // KTX2 CPU fallback may still decode 5x5 BC3 to RGBA without failing.
+        let _ = bad_bytes
+        let tid = fletch.load_texture_ktx2_bytes(good_bytes)?
+        assert !tid.is_none()
+
+        let tri1 = fletch.Mesh3D {
+            vertices: [
+                fletch.Vertex3D.new(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, fletch.WHITE),
+                fletch.Vertex3D.new(math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.Z, math.Vec2.new(1.0f32, 0.0f32), fletch.WHITE),
+                fletch.Vertex3D.new(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 1.0f32), fletch.WHITE),
+            ],
+            indices: [0u32, 1u32, 2u32],
+        }
+        let tri2 = fletch.Mesh3D {
+            vertices: [
+                fletch.Vertex3D.new(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Z, math.Vec2.ZERO, fletch.WHITE),
+                fletch.Vertex3D.new(math.Vec3.new(1.0f32, 0.0f32, 0.0f32), math.Vec3.Z, math.Vec2.new(1.0f32, 0.0f32), fletch.WHITE),
+                fletch.Vertex3D.new(math.Vec3.new(1.0f32, 1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.new(1.0f32, 1.0f32), fletch.WHITE),
+                fletch.Vertex3D.new(math.Vec3.new(0.0f32, 1.0f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.0f32, 1.0f32), fletch.WHITE),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let g = fletch.load_mesh_gpu(tri1)
+        assert g.index_count == 3u32
+        assert fletch.update_mesh_gpu(g, tri2)
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 4.0f32), target: math.Vec3.ZERO, fovy: 45.0f32 }
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_gpu(g, math.Mat4.IDENTITY, tid, fletch.WHITE)
+        fletch.end_mode_3d()
+        // Unload compressed texture mid-frame: descriptor must survive until reset_frame().
+        assert fletch.unload_texture(tid)
+        let cdescs: Vec<WebCompressedTexDesc> = [WebCompressedTexDesc { slot: 0u32, width: 0u32, height: 0u32, fmt: 0u32, mip_count: 0u32, byte_offset: 0u32, byte_len: 0u32, pad: 0u32 }]
+        let cbuf: Vec<u8> = Vec.filled(64u64, 0u8)
+        assert FrameControl.export_compressed_textures(mut cdescs, mut cbuf) == 1u32
+
+        let v3: Vec<WebVertex3D> = []
+        let i3: Vec<u32> = []
+        let d3: Vec<WebDraw3DItem> = []
+        let u3: Vec<WebUniforms3D> = []
+        let v2: Vec<WebVertex2D> = []
+        let i2: Vec<u32> = []
+        let d2: Vec<WebDraw2DItem> = []
+        let td: Vec<WebTexUpload> = []
+        let tp: Vec<u8> = Vec.filled(256u64, 0u8)
+        let sd3: Vec<WebDraw3DExItem> = []
+        let d3x: Vec<WebDraw3DExItem> = []
+        let inst: Vec<WebInstance3D> = []
+        let d2x: Vec<WebDraw2DExItem> = []
+        let rtd: Vec<WebRtDesc> = []
+        let pfx: Vec<WebPostFxCmd> = []
+        for _k in 0..64u64 { v3.push(WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }) }
+        for _k in 0..64u64 { i3.push(0u32) }
+        for _k in 0..16u64 { v2.push(WebVertex2D { px: 0.0f32, py: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }) }
+        for _k in 0..16u64 { i2.push(0u32) }
+        for _k in 0..8u64 {
+            d3.push(WebDraw3DItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32 })
+            d2.push(WebDraw2DItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32 })
+            u3.push(WebUniforms3D { mvp_x: [0.0f32; 4], mvp_y: [0.0f32; 4], mvp_z: [0.0f32; 4], mvp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], ambient: [0.0f32; 4], mat_albedo: [0.0f32; 4], mat_pbr: [0.0f32; 4], mat_emissive: [0.0f32; 4], l0_pos_kind: [0.0f32; 4], l0_dir_range: [0.0f32; 4], l0_color_int: [0.0f32; 4], l0_cone: [0.0f32; 4], l1_pos_kind: [0.0f32; 4], l1_dir_range: [0.0f32; 4], l1_color_int: [0.0f32; 4], l1_cone: [0.0f32; 4], l2_pos_kind: [0.0f32; 4], l2_dir_range: [0.0f32; 4], l2_color_int: [0.0f32; 4], l2_cone: [0.0f32; 4], l3_pos_kind: [0.0f32; 4], l3_dir_range: [0.0f32; 4], l3_color_int: [0.0f32; 4], l3_cone: [0.0f32; 4] })
+            td.push(WebTexUpload { slot: 0u32, width: 0u32, height: 0u32, byte_offset: 0u32 })
+            sd3.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            d3x.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            inst.push(WebInstance3D { model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], tint: [0.0f32; 4] })
+            d2x.push(WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32, sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+            rtd.push(WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
+            pfx.push(WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
+        }
+        let hdr = WebSceneHeader { v3_count: 0u32, i3_count: 0u32, d3_count: 0u32, u3_count: 0u32, v2_count: 0u32, i2_count: 0u32, d2_count: 0u32, tex_count: 0u32, tex_bytes: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, score: 0u32, shield_pct: 0u32, cam_mode: 0u32, dsp_preset: 0u32 }
+        let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
+        let skyu = WebSkyboxUniforms { inv_vp_x: [0.0f32; 4], inv_vp_y: [0.0f32; 4], inv_vp_z: [0.0f32; 4], inv_vp_w: [0.0f32; 4], cam_pos: [0.0f32; 4] }
+        let ehdr = WebM15ExtHeader { shadow_d3_count: 0u32, d3_ex_count: 0u32, inst_count: 0u32, d2_ex_count: 0u32, rt_count: 0u32, postfx_count: 0u32, has_skybox: 0u32, has_shadow: 0u32, shadow_map_size: 0u32, pad0: 0u32, pad1: 0u32, pad2: 0u32, pad3: 0u32, pad4: 0u32, pad5: 0u32, pad6: 0u32 }
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert ehdr.d3_ex_count == 1u32 && d3x[0u64].index_count == 6u32
+        FrameControl.reset_frame()
+        assert FrameControl.export_compressed_textures(mut cdescs, mut cbuf) == 0u32
+        assert fletch.unload_mesh_gpu(g)
+    }
+}

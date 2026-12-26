@@ -698,15 +698,7 @@ pub fn TextureSlotMap.sample_nearest(m: TextureSlotMap, id: TextureId, u: f32, v
     let idx = id.id.to_u64()
     if idx >= m.slots.len() { return BLANK }
     if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return BLANK }
-    if m.slots[idx].color_space == .Srgb {
-        let c = m.sample_rgba_f32(id, u, v)
-        return Rgba {
-            r: std.f32.clamp(c.0 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
-            g: std.f32.clamp(c.1 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
-            b: std.f32.clamp(c.2 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
-            a: std.f32.clamp(c.3 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
-        }
-    }
+    let is_srgb = m.slots[idx].color_space == .Srgb
     match m.slots[idx].img {
         .Some(ref_img) => {
             if ref_img.w == 0u32 || ref_img.h == 0u32 { return BLANK }
@@ -718,11 +710,20 @@ pub fn TextureSlotMap.sample_nearest(m: TextureSlotMap, id: TextureId, u: f32, v
             let ty = std.num.clamp(std.f32.floor(cv * ref_img.h.to_f32()).to_i64(), 0i64, max_y).to_u64()
             let base = (ty * ref_img.w.to_u64() + tx) * 4u64
             if base + 3u64 >= ref_img.pixels.len() { return BLANK }
-            Rgba {
-                r: ref_img.pixels[base],
-                g: ref_img.pixels[base + 1u64],
-                b: ref_img.pixels[base + 2u64],
-                a: ref_img.pixels[base + 3u64],
+            if is_srgb {
+                Rgba {
+                    r: std.f32.clamp(srgb_to_linear_f32(ref_img.pixels[base].to_f32() / 255.0f32) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+                    g: std.f32.clamp(srgb_to_linear_f32(ref_img.pixels[base + 1u64].to_f32() / 255.0f32) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+                    b: std.f32.clamp(srgb_to_linear_f32(ref_img.pixels[base + 2u64].to_f32() / 255.0f32) * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+                    a: ref_img.pixels[base + 3u64],
+                }
+            } else {
+                Rgba {
+                    r: ref_img.pixels[base],
+                    g: ref_img.pixels[base + 1u64],
+                    b: ref_img.pixels[base + 2u64],
+                    a: ref_img.pixels[base + 3u64],
+                }
             }
         }
         .None => BLANK,

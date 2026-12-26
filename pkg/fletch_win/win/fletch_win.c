@@ -2050,13 +2050,23 @@ static DXGI_FORMAT win_compressed_fmt(uint32_t fmt) {
 int32_t fletch_win_supports_compressed_texture(uint64_t handle, uint32_t fmt) {
     if (handle == 0u || fmt > 5u) return 0;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
-    return c->d3d_ready ? 1 : 0;
+    if (!c->d3d_ready || c->dev == NULL) return 0;
+    DXGI_FORMAT df = win_compressed_fmt(fmt);
+    if (df == DXGI_FORMAT_UNKNOWN) return 0;
+    UINT sup = 0u;
+    if (FAILED(ID3D11Device_CheckFormatSupport(c->dev, df, &sup))) return 0;
+    return ((sup & D3D11_FORMAT_SUPPORT_TEXTURE2D) && (sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE)) ? 1 : 0;
 }
 
 uint64_t fletch_win_tex_create_compressed(uint64_t handle, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mip_count, const uint8_t *mip_bytes, size_t total_len, const uint64_t *mip_offsets, size_t offsets_len, const uint64_t *mip_sizes, size_t sizes_len) {
     if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 5u) return 0u;
     if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    uint32_t max_dim = w > h ? w : h;
+    uint32_t max_mips = 1u;
+    while (max_dim > 1u) { max_dim >>= 1u; max_mips += 1u; }
+    if (mip_count > max_mips) return 0u;
     if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
+    if (!fletch_win_supports_compressed_texture(handle, fmt)) return 0u;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0u;
     uint32_t is_blk = (fmt >= 2u && fmt <= 5u) ? 1u : 0u;
@@ -2883,10 +2893,11 @@ static int win_submit_common(
                 ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, &c->env3d, 0u, 0u);
                 c->env_dirty = 0;
             }
-            if (c->ext_dirty) {
-                ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_ext3d, 0u, NULL, &c->ext3d, 0u, 0u);
-                c->ext_dirty = 0;
-            }
+            FletchWinExt3DUniforms ext_copy = c->ext3d;
+            ext_copy.extra_meta[2] = (float)aw;
+            ext_copy.extra_meta[3] = (float)ah;
+            ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_ext3d, 0u, NULL, &ext_copy, 0u, 0u);
+            c->ext_dirty = 0;
             ID3D11Buffer *cbs[4] = { c->cb_c3d_scene, c->cb_c3d_params, c->cb_env, c->cb_ext3d };
             ID3D11DeviceContext_VSSetShader(c->ic, instanced ? cs->vs_inst : cs->vs, NULL, 0u);
             ID3D11DeviceContext_PSSetShader(c->ic, cs->ps, NULL, 0u);
@@ -2925,10 +2936,11 @@ static int win_submit_common(
                 ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, &c->env3d, 0u, 0u);
                 c->env_dirty = 0;
             }
-            if (c->ext_dirty) {
-                ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_ext3d, 0u, NULL, &c->ext3d, 0u, 0u);
-                c->ext_dirty = 0;
-            }
+            FletchWinExt3DUniforms ext_copy = c->ext3d;
+            ext_copy.extra_meta[2] = (float)aw;
+            ext_copy.extra_meta[3] = (float)ah;
+            ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_ext3d, 0u, NULL, &ext_copy, 0u, 0u);
+            c->ext_dirty = 0;
             ID3D11Buffer *cbs[3] = { c->cb3d, c->cb_env, c->cb_ext3d };
             ID3D11DeviceContext_VSSetShader(c->ic, instanced ? c->vs3d_inst : c->vs3d, NULL, 0u);
             ID3D11DeviceContext_PSSetShader(c->ic, c->ps3d, NULL, 0u);
@@ -3262,7 +3274,7 @@ uint64_t fletch_win_shader3d_create(uint64_t handle, const uint8_t *hlsl_src, si
     if (handle == 0u || hlsl_src == NULL || hlsl_len == 0u) return 0u;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready) return 0u;
-    ID3D11Blob *vb = NULL, *vbi = NULL, *vsb = NULL, *vsbi = NULL, *pb = NULL, *err = NULL;
+    ID3DBlob *vb = NULL, *vbi = NULL, *vsb = NULL, *vsbi = NULL, *pb = NULL, *err = NULL;
     HRESULT hr = D3DCompile((const void *)hlsl_src, hlsl_len, "fletch3d.hlsl", NULL, NULL, "vs_main", "vs_5_0", 0u, 0u, &vb, &err);
     if (err != NULL) { ID3D10Blob_Release(err); err = NULL; }
     if (FAILED(hr) || vb == NULL) return 0u;
@@ -3519,7 +3531,7 @@ uint64_t fletch_win_mesh_create(
     D3D11_BUFFER_DESC vbd;
     memset(&vbd, 0, sizeof(vbd));
     vbd.ByteWidth = (UINT)vb_bytes;
-    vbd.Usage = D3D11_USAGE_IMMUTABLE;
+    vbd.Usage = D3D11_USAGE_DEFAULT;
     vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     D3D11_SUBRESOURCE_DATA vsd;
     memset(&vsd, 0, sizeof(vsd));
@@ -3529,7 +3541,7 @@ uint64_t fletch_win_mesh_create(
     D3D11_BUFFER_DESC ibd;
     memset(&ibd, 0, sizeof(ibd));
     ibd.ByteWidth = (UINT)ib_bytes;
-    ibd.Usage = D3D11_USAGE_IMMUTABLE;
+    ibd.Usage = D3D11_USAGE_DEFAULT;
     ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
     D3D11_SUBRESOURCE_DATA isd;
     memset(&isd, 0, sizeof(isd));
@@ -3607,37 +3619,46 @@ int32_t fletch_win_mesh_update(
     if (!c->d3d_ready || slot >= c->mesh_len) return 0;
     FletchWinMeshSlot *ms = &c->meshes[slot];
     if (!ms->alive || ms->gen != gen) return 0;
-    if (ms->vb != NULL && ms->vb_cap >= vb_bytes) {
-        D3D11_BOX box = { 0u, 0u, 0u, (UINT)vb_bytes, 1u, 1u };
-        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)ms->vb, 0u, &box, verts, (UINT)vb_bytes, 0u);
-    } else {
+    ID3D11Buffer *nvb = NULL;
+    ID3D11Buffer *nib = NULL;
+    int need_vb = !(ms->vb != NULL && ms->vb_cap >= vb_bytes);
+    int need_ib = !(ms->ib != NULL && ms->ib_cap >= ib_bytes);
+    if (need_vb) {
         D3D11_BUFFER_DESC bd;
         memset(&bd, 0, sizeof(bd));
         bd.ByteWidth = (UINT)vb_bytes;
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         D3D11_SUBRESOURCE_DATA sd = { verts, 0u, 0u };
-        ID3D11Buffer *nvb = NULL;
-        if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &bd, &sd, &nvb))) return 0;
-        if (ms->vb != NULL) ID3D11Buffer_Release(ms->vb);
-        ms->vb = nvb;
-        ms->vb_cap = vb_bytes;
+        if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &bd, &sd, &nvb)) || nvb == NULL) return 0;
     }
-    if (ms->ib != NULL && ms->ib_cap >= ib_bytes) {
-        D3D11_BOX box = { 0u, 0u, 0u, (UINT)ib_bytes, 1u, 1u };
-        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)ms->ib, 0u, &box, indices, (UINT)ib_bytes, 0u);
-    } else {
+    if (need_ib) {
         D3D11_BUFFER_DESC bd;
         memset(&bd, 0, sizeof(bd));
         bd.ByteWidth = (UINT)ib_bytes;
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
         D3D11_SUBRESOURCE_DATA sd = { indices, 0u, 0u };
-        ID3D11Buffer *nib = NULL;
-        if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &bd, &sd, &nib))) return 0;
+        if (!win_check_hr(c, ID3D11Device_CreateBuffer(c->dev, &bd, &sd, &nib)) || nib == NULL) {
+            if (nvb != NULL) ID3D11Buffer_Release(nvb);
+            return 0;
+        }
+    }
+    if (need_vb) {
+        if (ms->vb != NULL) ID3D11Buffer_Release(ms->vb);
+        ms->vb = nvb;
+        ms->vb_cap = vb_bytes;
+    } else {
+        D3D11_BOX box = { 0u, 0u, 0u, (UINT)vb_bytes, 1u, 1u };
+        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)ms->vb, 0u, &box, verts, (UINT)vb_bytes, 0u);
+    }
+    if (need_ib) {
         if (ms->ib != NULL) ID3D11Buffer_Release(ms->ib);
         ms->ib = nib;
         ms->ib_cap = ib_bytes;
+    } else {
+        D3D11_BOX box = { 0u, 0u, 0u, (UINT)ib_bytes, 1u, 1u };
+        ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)ms->ib, 0u, &box, indices, (UINT)ib_bytes, 0u);
     }
     ms->vert_count = (uint32_t)vert_count;
     ms->index_count = (uint32_t)index_count;
@@ -4313,11 +4334,16 @@ int32_t fletch_win_file_dialog(
     wchar_t file_buf[1024];
     file_buf[0] = L'\0';
     if (default_name != NULL && default_name[0] != '\0') {
-        MultiByteToWideChar(CP_UTF8, 0u, default_name, -1, file_buf, 1023);
+        if (MultiByteToWideChar(CP_UTF8, 0u, default_name, -1, file_buf, 1023) <= 0) {
+            file_buf[0] = L'\0';
+        }
     }
     wchar_t title_buf[256];
+    title_buf[0] = L'\0';
     wchar_t dir_buf[1024];
+    dir_buf[0] = L'\0';
     wchar_t filter_buf[1024];
+    filter_buf[0] = L'\0';
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
@@ -4325,12 +4351,14 @@ int32_t fletch_win_file_dialog(
     ofn.nMaxFile = 1024u;
     ofn.Flags = OFN_NOCHANGEDIR | (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (title != NULL && title[0] != '\0') {
-        MultiByteToWideChar(CP_UTF8, 0u, title, -1, title_buf, 255);
-        ofn.lpstrTitle = title_buf;
+        if (MultiByteToWideChar(CP_UTF8, 0u, title, -1, title_buf, 255) > 0) {
+            ofn.lpstrTitle = title_buf;
+        }
     }
     if (default_dir != NULL && default_dir[0] != '\0') {
-        MultiByteToWideChar(CP_UTF8, 0u, default_dir, -1, dir_buf, 1023);
-        ofn.lpstrInitialDir = dir_buf;
+        if (MultiByteToWideChar(CP_UTF8, 0u, default_dir, -1, dir_buf, 1023) > 0) {
+            ofn.lpstrInitialDir = dir_buf;
+        }
     }
     if (fletch_win_build_filter_w(filter_spec, filter_buf, 1024u) > 0u) {
         ofn.lpstrFilter = filter_buf;
@@ -4362,6 +4390,7 @@ static void fletch_win_dlg_acquire(void) {
 }
 
 static DWORD WINAPI fletch_win_dlg_thread(LPVOID param) {
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     FletchWinDlgJob *job = (FletchWinDlgJob *)param;
     uint8_t local_buf[4096];
     int32_t n = fletch_win_file_dialog(
@@ -4369,6 +4398,7 @@ static DWORD WINAPI fletch_win_dlg_thread(LPVOID param) {
         local_buf, sizeof(local_buf)
     );
     free(job);
+    if (SUCCEEDED(co_hr)) CoUninitialize();
     fletch_win_dlg_acquire();
     if (n > 0) {
         size_t cp = (size_t)n < sizeof(g_win_dlg_path) ? (size_t)n : sizeof(g_win_dlg_path);
@@ -4420,7 +4450,7 @@ int32_t fletch_win_file_dialog_begin(
     return 1;
 }
 
-int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status) {
+int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status, size_t out_status_len) {
     fletch_win_dlg_acquire();
     int32_t st = g_win_dlg_status;
     int32_t wrote = 0;
@@ -4436,7 +4466,7 @@ int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_
         g_win_dlg_len = 0;
     }
     InterlockedExchange(&g_win_dlg_lock, 0);
-    if (out_status != NULL) *out_status = st;
+    if (out_status != NULL && out_status_len > 0u) *out_status = st;
     return wrote;
 }
 
@@ -4482,15 +4512,15 @@ int32_t fletch_win_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t 
     return (int32_t)cp;
 }
 
-int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out) {
-    if (cursor_out != NULL) *cursor_out = 0u;
+int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out, size_t cursor_out_len) {
+    if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = 0u;
     if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     size_t len = strnlen(c->ime_preedit, sizeof(c->ime_preedit) - 1u);
     if (len == 0u) return 0;
     size_t cp = len < cap ? len : cap;
     memcpy(out_utf8, c->ime_preedit, cp);
-    if (cursor_out != NULL) *cursor_out = c->ime_cursor;
+    if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = c->ime_cursor;
     return (int32_t)cp;
 }
 
@@ -4576,10 +4606,10 @@ int32_t fletch_win_clipboard_get(uint8_t *o, size_t c) { (void)o; (void)c; retur
 int32_t fletch_win_clipboard_set(const uint8_t *u, size_t l) { (void)u; (void)l; return 0; }
 int32_t fletch_win_file_dialog(int32_t s, const char *t, const char *d, const char *n, const char *f, uint8_t *o, size_t c) { (void)s; (void)t; (void)d; (void)n; (void)f; (void)o; (void)c; return 0; }
 int32_t fletch_win_file_dialog_begin(int32_t s, const char *t, const char *d, const char *n, const char *f) { (void)s; (void)t; (void)d; (void)n; (void)f; return 0; }
-int32_t fletch_win_file_dialog_poll(uint8_t *o, size_t c, int32_t *st) { (void)o; (void)c; if (st) *st = 0; return 0; }
+int32_t fletch_win_file_dialog_poll(uint8_t *o, size_t c, int32_t *st, size_t sl) { (void)o; (void)c; if (st && sl > 0u) *st = 0; return 0; }
 int32_t fletch_win_shell_open_url(const char *u) { (void)u; return 0; }
 int32_t fletch_win_app_data_dir(const char *a, uint8_t *o, size_t c) { (void)a; (void)o; (void)c; return 0; }
 int32_t fletch_win_poll_dropped_file(uint64_t h, uint8_t *o, size_t c) { (void)h; (void)o; (void)c; return 0; }
-int32_t fletch_win_get_ime_preedit(uint64_t h, uint8_t *o, size_t c, uint32_t *cu) { (void)h; (void)o; (void)c; if (cu) *cu = 0u; return 0; }
+int32_t fletch_win_get_ime_preedit(uint64_t h, uint8_t *o, size_t c, uint32_t *cu, size_t cl) { (void)h; (void)o; (void)c; if (cu && cl > 0u) *cu = 0u; return 0; }
 
 #endif // _WIN32
