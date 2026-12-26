@@ -703,7 +703,7 @@ pub fn meshopt_decode_index_buffer(
             let fea: u8 = if codetri == 0xFEu8 { 0u8 } else { 15u8 }
             let feb = codeaux >> 4u8
             let fec = codeaux & 15u8
-            if codetri == 0xFFu8 && codeaux == 0u8 {
+            if codeaux == 0u8 {
                 next = 0u32
             }
             let a = if fea == 0u8 {

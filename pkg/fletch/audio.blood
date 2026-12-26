@@ -401,6 +401,7 @@ priv enum MusicKind {
     None
     Qoa
     Wav
+    Mp3
 }
 
 /// Audio mixing sub-bus categories for independent gain and ducking control.
@@ -485,6 +486,7 @@ priv struct MusicSlot {
     qoa_loop_head: Vec<f32>
     qoa_loop_head_frames: u64 = 0u64
     qoa: Option<QoaStream> = .None
+    mp3: Option<Mp3Stream> = .None
     wav: Option<SoundClip> = .None
 }
 
@@ -494,39 +496,150 @@ priv fn new_music_slot() -> MusicSlot {
     MusicSlot { pcm_buf: empty_buf, qoa_loop_head: empty_head }
 }
 
-priv fn refill_music_qoa(mut slot: MusicSlot) -> bool {
-    if slot.kind != .Qoa { return false }
-    let prev = std.mem.replace(mut slot.qoa, .None)
-    match prev {
-        .Some(stream) => {
-            let got = stream.decode_next_frame(mut slot.pcm_buf)
-            if got == 0u64 && slot.looping {
-                let ls = slot.loop_start_frame
-                if ls > 0u64 && stream.seek_frame(ls) {
-                    got = stream.decode_next_frame(mut slot.pcm_buf)
-                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
-                    let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
-                    let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
-                    slot.buf_frames = got
-                    slot.buf_pos = std.num.min(in_f, max_in).to_f64()
-                    slot.played_frames = ls.to_f64()
-                } else {
-                    stream.rewind()
-                    got = stream.decode_next_frame(mut slot.pcm_buf)
-                    slot.buf_frames = got
-                    slot.buf_pos = 0.0
-                    slot.played_frames = 0.0
+priv fn music_stream_pos_frames(slot: view MusicSlot) -> u64 {
+    match slot.kind {
+        .Qoa => match slot.qoa { .Some(st) => st.pos_frames, .None => 0u64 },
+        .Mp3 => match slot.mp3 { .Some(st) => st.pos_frames, .None => 0u64 },
+        _ => 0u64,
+    }
+}
+
+priv fn music_stream_seek(mut slot: MusicSlot, target_f: u64) -> bool {
+    match slot.kind {
+        .Qoa => {
+            let prev = std.mem.replace(mut slot.qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    let ok = stream.seek_frame(target_f)
+                    slot.qoa = .Some(move stream)
+                    ok
                 }
-                slot.qoa = .Some(move stream)
-                return got > 0u64
+                .None => false,
             }
+        }
+        .Mp3 => {
+            let prev = std.mem.replace(mut slot.mp3, .None)
+            match prev {
+                .Some(stream) => {
+                    let ok = stream.seek_frame(target_f)
+                    slot.mp3 = .Some(move stream)
+                    ok
+                }
+                .None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+priv fn music_stream_rewind(mut slot: MusicSlot) {
+    match slot.kind {
+        .Qoa => {
+            let prev = std.mem.replace(mut slot.qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    stream.rewind()
+                    slot.qoa = .Some(move stream)
+                }
+                .None => {}
+            }
+        }
+        .Mp3 => {
+            let prev = std.mem.replace(mut slot.mp3, .None)
+            match prev {
+                .Some(stream) => {
+                    stream.rewind()
+                    slot.mp3 = .Some(move stream)
+                }
+                .None => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn music_stream_decode_buf_head(mut slot: MusicSlot) -> u64 {
+    match slot.kind {
+        .Qoa => {
+            let prev = std.mem.replace(mut slot.qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    let got = stream.decode_next_frame(mut slot.pcm_buf)
+                    slot.qoa = .Some(move stream)
+                    got
+                }
+                .None => 0u64,
+            }
+        }
+        .Mp3 => {
+            let prev = std.mem.replace(mut slot.mp3, .None)
+            match prev {
+                .Some(stream) => {
+                    let got = stream.decode_next_frame(mut slot.pcm_buf)
+                    slot.mp3 = .Some(move stream)
+                    got
+                }
+                .None => 0u64,
+            }
+        }
+        _ => 0u64,
+    }
+}
+
+priv fn music_stream_decode_buf_tail(mut slot: MusicSlot) -> u64 {
+    match slot.kind {
+        .Qoa => {
+            let prev = std.mem.replace(mut slot.qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    let got = stream.decode_next_frame(mut slot.pcm_buf[2u64..])
+                    slot.qoa = .Some(move stream)
+                    got
+                }
+                .None => 0u64,
+            }
+        }
+        .Mp3 => {
+            let prev = std.mem.replace(mut slot.mp3, .None)
+            match prev {
+                .Some(stream) => {
+                    let got = stream.decode_next_frame(mut slot.pcm_buf[2u64..])
+                    slot.mp3 = .Some(move stream)
+                    got
+                }
+                .None => 0u64,
+            }
+        }
+        _ => 0u64,
+    }
+}
+
+priv fn refill_music_stream(mut slot: MusicSlot) -> bool {
+    if slot.kind != .Qoa && slot.kind != .Mp3 { return false }
+    let got = music_stream_decode_buf_head(mut slot)
+    if got == 0u64 && slot.looping {
+        let ls = slot.loop_start_frame
+        if ls > 0u64 && music_stream_seek(mut slot, ls) {
+            got = music_stream_decode_buf_head(mut slot)
+            let p_end = music_stream_pos_frames(slot)
+            let start_f = if p_end >= got { p_end - got } else { 0u64 }
+            let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
+            let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+            slot.buf_frames = got
+            slot.buf_pos = std.num.min(in_f, max_in).to_f64()
+            slot.played_frames = ls.to_f64()
+        } else {
+            music_stream_rewind(mut slot)
+            got = music_stream_decode_buf_head(mut slot)
             slot.buf_frames = got
             slot.buf_pos = 0.0
-            slot.qoa = .Some(move stream)
-            got > 0u64
+            slot.played_frames = 0.0
         }
-        .None => false,
+        return got > 0u64
     }
+    slot.buf_frames = got
+    slot.buf_pos = 0.0
+    got > 0u64
 }
 
 priv struct DspChain {
@@ -1207,7 +1320,11 @@ pub fn Mixer.clear_bus_effects(mut m: Mixer, bus: AudioBus) {
 }
 
 priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u64) {
-    let buf: Vec<f32> = if kind == .Qoa { Vec.filled((QOA_FRAME_LEN + 1u64) * 2u64, 0.0f32) } else { [] }
+    let buf: Vec<f32> = match kind {
+        .Qoa => Vec.filled((QOA_FRAME_LEN + 1u64) * 2u64, 0.0f32),
+        .Mp3 => Vec.filled((MP3_MAX_FRAME_LEN + 1u64) * 2u64, 0.0f32),
+        _ => [],
+    }
     let head: Vec<f32> = []
     slot.alive = true
     slot.kind = kind
@@ -1245,6 +1362,7 @@ priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u
     slot.qoa_loop_head = move head
     slot.qoa_loop_head_frames = 0u64
     slot.qoa = .None
+    slot.mp3 = .None
     slot.wav = .None
 }
 
@@ -1300,14 +1418,14 @@ pub fn Mixer.load_music_ogg(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioE
 }
 
 pub fn Mixer.load_music_mp3(mut m: Mixer, bytes: [u8]) -> MusicId fails { AudioError } {
-    let clip = SoundClip.from_mp3_bytes(bytes)?
-    let sr = clip.sample_rate
-    let total = clip.samples.len() / 2u64
+    let stream = Mp3Stream.open(bytes)?
+    let sr = stream.sample_rate
+    let total = stream.total_frames
     for i in 0..m.music.len() {
         if !m.music[i].alive {
             let gen = m.music[i].gen
-            reset_music_slot(mut m.music[i], .Wav, sr, total)
-            m.music[i].wav = .Some(move clip)
+            reset_music_slot(mut m.music[i], .Mp3, sr, total)
+            m.music[i].mp3 = .Some(move stream)
             return MusicId { id: i.to_u32(), gen, sample_rate: sr, total_frames: total.to_u32() }
         }
     }
@@ -1328,6 +1446,7 @@ pub fn Mixer.unload_music(mut m: Mixer, id: MusicId) -> bool {
     m.music[idx].playing = false
     m.music[idx].paused = false
     m.music[idx].qoa = .None
+    m.music[idx].mp3 = .None
     m.music[idx].wav = .None
     let empty_buf: Vec<f32> = []
     m.music[idx].pcm_buf = move empty_buf
@@ -1358,9 +1477,26 @@ pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
     m.music[idx].declick_rem = 0u64
     m.music[idx].declick_l = 0.0f32
     m.music[idx].declick_r = 0.0f32
-    if m.music[idx].kind == .Qoa && m.music[idx].buf_frames == 0u64 {
-        let _ = refill_music_qoa(mut m.music[idx])
+    if (m.music[idx].kind == .Qoa || m.music[idx].kind == .Mp3) && m.music[idx].buf_frames == 0u64 {
+        let _ = refill_music_stream(mut m.music[idx])
     }
+}
+
+/// Atomically starts multiple music streams in one call so layered stems begin on the
+/// exact same output sample frame with zero phase drift. Deduplicates repeated slots.
+pub fn Mixer.play_music_sync(mut m: Mixer, ids: [MusicId]) -> u32 {
+    let seen: [bool; 16] = [false; 16]
+    let started: u32 = 0u32
+    for k in 0..ids.len() {
+        let id = ids[k]
+        if !m.is_music_valid(id) { continue }
+        let idx = id.id.to_u64()
+        if idx >= seen.len() || seen[idx] { continue }
+        seen[idx] = true
+        m.play_music(id)
+        started += 1u32
+    }
+    started
 }
 
 pub fn Mixer.pause_music(mut m: Mixer, id: MusicId) {
@@ -1406,14 +1542,7 @@ pub fn Mixer.stop_music(mut m: Mixer, id: MusicId) {
     m.music[idx].buf_pos = 0.0
     m.music[idx].buf_frames = 0u64
     m.music[idx].gain_init = false
-    let prev = std.mem.replace(mut m.music[idx].qoa, .None)
-    match prev {
-        .Some(stream) => {
-            stream.rewind()
-            m.music[idx].qoa = .Some(move stream)
-        }
-        .None => {}
-    }
+    music_stream_rewind(mut m.music[idx])
 }
 
 pub fn Mixer.set_music_bus(mut m: Mixer, id: MusicId, bus: AudioBus) {
@@ -1445,50 +1574,93 @@ pub fn Mixer.set_music_loop_points(
     m.music[idx].loop_end_frame = le
     m.music[idx].loop_xfade_frames = xf
     m.music[idx].loop_xf_rem = 0u64
-    if m.music[idx].kind == .Qoa {
+    if m.music[idx].kind == .Qoa || m.music[idx].kind == .Mp3 {
         let head: Vec<f32> = []
         let head_frames: u64 = 0u64
         if xf > 0u64 {
-            let prev = std.mem.replace(mut m.music[idx].qoa, .None)
-            match prev {
-                .Some(stream) => {
-                    let opened: Option<QoaStream> = try {
-                        .Some(QoaStream.open(stream.data)?)
-                    } catch {
-                        QoaError.InvalidHeader | QoaError.InvalidFrame | QoaError.Truncated | QoaError.UnsupportedChannels => .None,
-                    }
-                    match opened {
-                        .Some(tmp_s) => {
-                            if tmp_s.seek_frame(ls) {
-                                let want = xf + 1u64
-                                head = Vec.with_capacity(want * 2u64)
-                                let scratch: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
-                                let skip_rem = if ls >= tmp_s.pos_frames { ls - tmp_s.pos_frames } else { 0u64 }
-                                while head_frames < want {
-                                    let got = tmp_s.decode_next_frame(mut scratch)
-                                    if got == 0u64 { break }
-                                    let start_i = if skip_rem >= got {
-                                        skip_rem = skip_rem - got
-                                        got
-                                    } else {
-                                        let si = skip_rem
-                                        skip_rem = 0u64
-                                        si
-                                    }
-                                    for fi in start_i..got {
-                                        if head_frames >= want { break }
-                                        head.push(dsp_flush(scratch[fi * 2u64]))
-                                        head.push(dsp_flush(scratch[fi * 2u64 + 1u64]))
-                                        head_frames += 1u64
+            let want = xf + 1u64
+            if m.music[idx].kind == .Qoa {
+                let prev = std.mem.replace(mut m.music[idx].qoa, .None)
+                match prev {
+                    .Some(stream) => {
+                        let opened: Option<QoaStream> = try {
+                            .Some(QoaStream.open(stream.data)?)
+                        } catch {
+                            QoaError.InvalidHeader | QoaError.InvalidFrame | QoaError.Truncated | QoaError.UnsupportedChannels => .None,
+                        }
+                        match opened {
+                            .Some(tmp_s) => {
+                                if tmp_s.seek_frame(ls) {
+                                    head = Vec.with_capacity(want * 2u64)
+                                    let scratch: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
+                                    let skip_rem = if ls >= tmp_s.pos_frames { ls - tmp_s.pos_frames } else { 0u64 }
+                                    while head_frames < want {
+                                        let got = tmp_s.decode_next_frame(mut scratch)
+                                        if got == 0u64 { break }
+                                        let start_i = if skip_rem >= got {
+                                            skip_rem = skip_rem - got
+                                            got
+                                        } else {
+                                            let si = skip_rem
+                                            skip_rem = 0u64
+                                            si
+                                        }
+                                        for fi in start_i..got {
+                                            if head_frames >= want { break }
+                                            head.push(dsp_flush(scratch[fi * 2u64]))
+                                            head.push(dsp_flush(scratch[fi * 2u64 + 1u64]))
+                                            head_frames += 1u64
+                                        }
                                     }
                                 }
                             }
+                            .None => {}
                         }
-                        .None => {}
+                        m.music[idx].qoa = .Some(move stream)
                     }
-                    m.music[idx].qoa = .Some(move stream)
+                    .None => {}
                 }
-                .None => {}
+            } else {
+                let prev = std.mem.replace(mut m.music[idx].mp3, .None)
+                match prev {
+                    .Some(stream) => {
+                        let opened: Option<Mp3Stream> = try {
+                            .Some(Mp3Stream.open(stream.data)?)
+                        } catch {
+                            AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => .None,
+                        }
+                        match opened {
+                            .Some(tmp_s) => {
+                                if tmp_s.seek_frame(ls) {
+                                    head = Vec.with_capacity(want * 2u64)
+                                    let scratch: Vec<f32> = Vec.filled(MP3_MAX_FRAME_LEN * 2u64, 0.0f32)
+                                    let skip_rem = if ls >= tmp_s.pos_frames { ls - tmp_s.pos_frames } else { 0u64 }
+                                    while head_frames < want {
+                                        let got = tmp_s.decode_next_frame(mut scratch)
+                                        if got == 0u64 { break }
+                                        let start_i = if skip_rem >= got {
+                                            skip_rem = skip_rem - got
+                                            got
+                                        } else {
+                                            let si = skip_rem
+                                            skip_rem = 0u64
+                                            si
+                                        }
+                                        for fi in start_i..got {
+                                            if head_frames >= want { break }
+                                            head.push(dsp_flush(scratch[fi * 2u64]))
+                                            head.push(dsp_flush(scratch[fi * 2u64 + 1u64]))
+                                            head_frames += 1u64
+                                        }
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                        m.music[idx].mp3 = .Some(move stream)
+                    }
+                    .None => {}
+                }
             }
         }
         m.music[idx].qoa_loop_head = move head
@@ -1571,24 +1743,18 @@ pub fn Mixer.crossfade_music(
         m.music[ti].loop_xf_rem = 0u64
         m.music[ti].playing = true
         m.music[ti].paused = false
-        if m.music[ti].kind == .Qoa {
-            let prev = std.mem.replace(mut m.music[ti].qoa, .None)
-            match prev {
-                .Some(stream) => {
-                    stream.rewind()
-                    if ls > 0u64 {
-                        let _ = stream.seek_frame(ls)
-                    }
-                    let got = stream.decode_next_frame(mut m.music[ti].pcm_buf)
-                    m.music[ti].buf_frames = got
-                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
-                    let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
-                    let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
-                    m.music[ti].buf_pos = std.num.min(in_f, max_in).to_f64()
-                    m.music[ti].qoa = .Some(move stream)
-                }
-                .None => {}
+        if m.music[ti].kind == .Qoa || m.music[ti].kind == .Mp3 {
+            music_stream_rewind(mut m.music[ti])
+            if ls > 0u64 {
+                let _ = music_stream_seek(mut m.music[ti], ls)
             }
+            let got = music_stream_decode_buf_head(mut m.music[ti])
+            m.music[ti].buf_frames = got
+            let p_end = music_stream_pos_frames(m.music[ti])
+            let start_f = if p_end >= got { p_end - got } else { 0u64 }
+            let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
+            let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+            m.music[ti].buf_pos = std.num.min(in_f, max_in).to_f64()
         }
         m.music[ti].fade_start_gain = 0.0f32
         m.music[ti].fade_cur_gain = 0.0f32
@@ -1615,25 +1781,19 @@ pub fn Mixer.seek_music(mut m: Mixer, id: MusicId, seconds: f32) -> bool {
     let max_f = if m.music[idx].total_frames > 0u64 { m.music[idx].total_frames - 1u64 } else { 0u64 }
     let target_u = std.num.min(target_f.to_u64(), max_f)
     match m.music[idx].kind {
-        .Qoa => {
-            let prev = std.mem.replace(mut m.music[idx].qoa, .None)
-            match prev {
-                .Some(stream) => {
-                    let ok = stream.seek_frame(target_u)
-                    if ok {
-                        let got = stream.decode_next_frame(mut m.music[idx].pcm_buf)
-                        m.music[idx].buf_frames = got
-                        let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
-                        let in_frame = if target_u >= start_f { target_u - start_f } else { 0u64 }
-                        let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
-                        m.music[idx].buf_pos = std.num.min(in_frame, max_in).to_f64()
-                        m.music[idx].played_frames = target_u.to_f64()
-                    }
-                    m.music[idx].qoa = .Some(move stream)
-                    ok
-                }
-                .None => false,
+        .Qoa | .Mp3 => {
+            let ok = music_stream_seek(mut m.music[idx], target_u)
+            if ok {
+                let got = music_stream_decode_buf_head(mut m.music[idx])
+                m.music[idx].buf_frames = got
+                let p_end = music_stream_pos_frames(m.music[idx])
+                let start_f = if p_end >= got { p_end - got } else { 0u64 }
+                let in_frame = if target_u >= start_f { target_u - start_f } else { 0u64 }
+                let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+                m.music[idx].buf_pos = std.num.min(in_frame, max_in).to_f64()
+                m.music[idx].played_frames = target_u.to_f64()
             }
+            ok
         }
         .Wav => {
             let prev = std.mem.replace(mut m.music[idx].wav, .None)
@@ -1696,7 +1856,7 @@ pub fn Mixer.update_music_stream(mut m: Mixer, id: MusicId) {
     if !m.is_music_valid(id) { return }
     let idx = id.id.to_u64()
     if m.music[idx].playing && !m.music[idx].paused && m.music[idx].buf_frames == 0u64 {
-        let _ = refill_music_qoa(mut m.music[idx])
+        let _ = refill_music_stream(mut m.music[idx])
     }
 }
 
@@ -2078,33 +2238,103 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                         }
                     }
                 }
-                .Qoa => {
-                    let prev = std.mem.replace(mut m.music[mi].qoa, .None)
-                    match prev {
-                        .Some(stream) => {
-                            let bpos = m.music[mi].buf_pos
-                            let bframes = m.music[mi].buf_frames
-                            let played = m.music[mi].played_frames
-                            let looping = m.music[mi].looping
-                            let total_q = m.music[mi].total_frames
-                            let ls = if total_q > 0u64 { std.num.min(loop_s, total_q - 1u64) } else { 0u64 }
-                            let le_q = if loop_e > ls && (total_q == 0u64 || loop_e <= total_q) { loop_e } else { total_q }
-                            let span = if le_q > ls { le_q - ls } else { 0u64 }
-                            let head_frames = m.music[mi].qoa_loop_head_frames
-                            let xfade = if looping && loop_xf > 0u64 && span >= loop_xf * 2u64 && head_frames >= loop_xf { loop_xf } else { 0u64 }
-                            let xf_start = if xfade > 0u64 { (le_q - xfade).to_f64() } else { 0.0 }
-                            let xf_len = xfade.to_f64()
-                            let le_f = le_q.to_f64()
-                            let ls_f = ls.to_f64()
-                            let q_xf_rem = m.music[mi].loop_xf_rem
-                            let eof_reached = false
-                            let still = true
-                            let did_fade_stop = false
-                            for fi in 0..chunk_frames {
-                                if !still { break }
-                                if le_q > 0u64 && played >= le_f {
+                .Qoa | .Mp3 => {
+                    let bpos = m.music[mi].buf_pos
+                    let bframes = m.music[mi].buf_frames
+                    let played = m.music[mi].played_frames
+                    let looping = m.music[mi].looping
+                    let total_q = m.music[mi].total_frames
+                    let ls = if total_q > 0u64 { std.num.min(loop_s, total_q - 1u64) } else { 0u64 }
+                    let le_q = if loop_e > ls && (total_q == 0u64 || loop_e <= total_q) { loop_e } else { total_q }
+                    let span = if le_q > ls { le_q - ls } else { 0u64 }
+                    let head_frames = m.music[mi].qoa_loop_head_frames
+                    let xfade = if looping && loop_xf > 0u64 && span >= loop_xf * 2u64 && head_frames >= loop_xf { loop_xf } else { 0u64 }
+                    let xf_start = if xfade > 0u64 { (le_q - xfade).to_f64() } else { 0.0 }
+                    let xf_len = xfade.to_f64()
+                    let le_f = le_q.to_f64()
+                    let ls_f = ls.to_f64()
+                    let q_xf_rem = m.music[mi].loop_xf_rem
+                    let eof_reached = false
+                    let still = true
+                    let did_fade_stop = false
+                    for fi in 0..chunk_frames {
+                        if !still { break }
+                        if le_q > 0u64 && played >= le_f {
+                            if looping {
+                                let ov = played - le_f
+                                let target = if xfade > 0u64 {
+                                    let post_span = std.f64.max((span - xfade).to_f64(), 1.0)
+                                    (ls + xfade).to_f64() + (ov - std.f64.floor(ov / post_span) * post_span)
+                                } else {
+                                    let sp_f = std.f64.max(span.to_f64(), 1.0)
+                                    ls_f + (ov - std.f64.floor(ov / sp_f) * sp_f)
+                                }
+                                let tf = std.f64.floor(target).to_u64()
+                                if music_stream_seek(mut m.music[mi], tf) {
+                                    let got = music_stream_decode_buf_head(mut m.music[mi])
+                                    let p_end = music_stream_pos_frames(m.music[mi])
+                                    let start_f = if p_end >= got { p_end - got } else { 0u64 }
+                                    bframes = got
+                                    bpos = std.f64.max(0.0, target - start_f.to_f64())
+                                    played = target
+                                    eof_reached = false
+                                    q_xf_rem = 0u64
+                                } else {
+                                    still = false
+                                    break
+                                }
+                            } else {
+                                still = false
+                                break
+                            }
+                        }
+                        let rguard: u32 = 0u32
+                        while still && rguard < 16u32 && (bframes == 0u64 || (bpos >= (bframes - 1u64).to_f64() && !eof_reached)) {
+                            rguard += 1u32
+                            if bframes == 0u64 {
+                                let got = music_stream_decode_buf_head(mut m.music[mi])
+                                if got == 0u64 {
                                     if looping {
-                                        let ov = played - le_f
+                                        let target = ls_f
+                                        if ls > 0u64 && music_stream_seek(mut m.music[mi], ls) {
+                                            got = music_stream_decode_buf_head(mut m.music[mi])
+                                            let p_end = music_stream_pos_frames(m.music[mi])
+                                            let start_f = if p_end >= got { p_end - got } else { 0u64 }
+                                            bframes = got
+                                            bpos = std.f64.max(0.0, target - start_f.to_f64())
+                                        } else {
+                                            music_stream_rewind(mut m.music[mi])
+                                            got = music_stream_decode_buf_head(mut m.music[mi])
+                                            bframes = got
+                                            bpos = 0.0
+                                        }
+                                        played = target
+                                        eof_reached = false
+                                        q_xf_rem = 0u64
+                                    }
+                                    if got == 0u64 {
+                                        still = false
+                                        break
+                                    }
+                                } else {
+                                    bframes = got
+                                    eof_reached = false
+                                }
+                            } else {
+                                let carry_l = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64]
+                                let carry_r = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64 + 1u64]
+                                let got = music_stream_decode_buf_tail(mut m.music[mi])
+                                if got > 0u64 {
+                                    m.music[mi].pcm_buf[0u64] = carry_l
+                                    m.music[mi].pcm_buf[1u64] = carry_r
+                                    bpos = bpos - (bframes - 1u64).to_f64()
+                                    bframes = got + 1u64
+                                } else {
+                                    if bpos < bframes.to_f64() {
+                                        eof_reached = true
+                                        break
+                                    } else if looping {
+                                        let ov = bpos - bframes.to_f64()
                                         let target = if xfade > 0u64 {
                                             let post_span = std.f64.max((span - xfade).to_f64(), 1.0)
                                             (ls + xfade).to_f64() + (ov - std.f64.floor(ov / post_span) * post_span)
@@ -2113,15 +2343,22 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                             ls_f + (ov - std.f64.floor(ov / sp_f) * sp_f)
                                         }
                                         let tf = std.f64.floor(target).to_u64()
-                                        if stream.seek_frame(tf) {
-                                            let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                            let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
-                                            bframes = got
+                                        if tf > 0u64 && music_stream_seek(mut m.music[mi], tf) {
+                                            let ng = music_stream_decode_buf_head(mut m.music[mi])
+                                            let p_end = music_stream_pos_frames(m.music[mi])
+                                            let start_f = if p_end >= ng { p_end - ng } else { 0u64 }
+                                            bframes = ng
                                             bpos = std.f64.max(0.0, target - start_f.to_f64())
-                                            played = target
-                                            eof_reached = false
-                                            q_xf_rem = 0u64
                                         } else {
+                                            music_stream_rewind(mut m.music[mi])
+                                            let ng = music_stream_decode_buf_head(mut m.music[mi])
+                                            bframes = ng
+                                            bpos = target
+                                        }
+                                        played = target
+                                        eof_reached = false
+                                        q_xf_rem = 0u64
+                                        if bframes == 0u64 {
                                             still = false
                                             break
                                         }
@@ -2130,166 +2367,83 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                         break
                                     }
                                 }
-                                let rguard: u32 = 0u32
-                                while still && rguard < 16u32 && (bframes == 0u64 || (bpos >= (bframes - 1u64).to_f64() && !eof_reached)) {
-                                    rguard += 1u32
-                                    if bframes == 0u64 {
-                                        let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                        if got == 0u64 {
-                                            if looping {
-                                                let target = ls_f
-                                                if ls > 0u64 && stream.seek_frame(ls) {
-                                                    got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
-                                                    bframes = got
-                                                    bpos = std.f64.max(0.0, target - start_f.to_f64())
-                                                } else {
-                                                    stream.rewind()
-                                                    got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                                    bframes = got
-                                                    bpos = 0.0
-                                                }
-                                                played = target
-                                                eof_reached = false
-                                                q_xf_rem = 0u64
-                                            }
-                                            if got == 0u64 {
-                                                still = false
-                                                break
-                                            }
-                                        } else {
-                                            bframes = got
-                                            eof_reached = false
-                                        }
-                                    } else {
-                                        let carry_l = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64]
-                                        let carry_r = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64 + 1u64]
-                                        let got = stream.decode_next_frame(mut m.music[mi].pcm_buf[2u64..])
-                                        if got > 0u64 {
-                                            m.music[mi].pcm_buf[0u64] = carry_l
-                                            m.music[mi].pcm_buf[1u64] = carry_r
-                                            bpos = bpos - (bframes - 1u64).to_f64()
-                                            bframes = got + 1u64
-                                        } else {
-                                            if bpos < bframes.to_f64() {
-                                                eof_reached = true
-                                                break
-                                            } else if looping {
-                                                let ov = bpos - bframes.to_f64()
-                                                let target = if xfade > 0u64 {
-                                                    let post_span = std.f64.max((span - xfade).to_f64(), 1.0)
-                                                    (ls + xfade).to_f64() + (ov - std.f64.floor(ov / post_span) * post_span)
-                                                } else {
-                                                    let sp_f = std.f64.max(span.to_f64(), 1.0)
-                                                    ls_f + (ov - std.f64.floor(ov / sp_f) * sp_f)
-                                                }
-                                                let tf = std.f64.floor(target).to_u64()
-                                                if tf > 0u64 && stream.seek_frame(tf) {
-                                                    let ng = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                                    let start_f = if stream.pos_frames >= ng { stream.pos_frames - ng } else { 0u64 }
-                                                    bframes = ng
-                                                    bpos = std.f64.max(0.0, target - start_f.to_f64())
-                                                } else {
-                                                    stream.rewind()
-                                                    let ng = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                                    bframes = ng
-                                                    bpos = target
-                                                }
-                                                played = target
-                                                eof_reached = false
-                                                q_xf_rem = 0u64
-                                                if bframes == 0u64 {
-                                                    still = false
-                                                    break
-                                                }
-                                            } else {
-                                                still = false
-                                                break
-                                            }
-                                        }
-                                    }
-                                }
-                                if !still || bframes == 0u64 { break }
-                                let i0 = std.num.min(std.f64.floor(std.f64.max(0.0, bpos)).to_u64(), bframes - 1u64)
-                                let frac = std.f32.clamp((bpos - i0.to_f64()).to_f32(), 0.0f32, 1.0f32)
-                                let i1 = if i0 + 1u64 < bframes { i0 + 1u64 } else { i0 }
-                                let l0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64])
-                                let r0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64 + 1u64])
-                                let l1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64])
-                                let r1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64 + 1u64])
-                                let sl = dsp_flush(l0 + (l1 - l0) * frac)
-                                let sr = dsp_flush(r0 + (r1 - r0) * frac)
-                                if xfade > 0u64 && played >= xf_start && played < le_f {
-                                    let t = std.f32.clamp(((played - xf_start) / xf_len).to_f32(), 0.0f32, 1.0f32)
-                                    let wa = std.f32.cos(t * half_pi)
-                                    let wb = std.f32.sin(t * half_pi)
-                                    let hpos = std.f64.max(0.0, played - xf_start)
-                                    let hi0 = std.num.min(std.f64.floor(hpos).to_u64(), head_frames - 1u64)
-                                    let hfrac = std.f32.clamp((hpos - hi0.to_f64()).to_f32(), 0.0f32, 1.0f32)
-                                    let hi1 = if hi0 + 1u64 < head_frames { hi0 + 1u64 } else { hi0 }
-                                    let bl0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64])
-                                    let br0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64 + 1u64])
-                                    let bl1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64])
-                                    let br1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64 + 1u64])
-                                    let bsl = dsp_flush(bl0 + (bl1 - bl0) * hfrac)
-                                    let bsr = dsp_flush(br0 + (br1 - br0) * hfrac)
-                                    sl = dsp_flush(sl * wa + bsl * wb)
-                                    sr = dsp_flush(sr * wa + bsr * wb)
-                                    q_xf_rem = std.num.max(1u64, std.f64.ceil(le_f - played).to_u64())
-                                } else {
-                                    q_xf_rem = 0u64
-                                }
-                                if f_active {
-                                    f_cur = eval_fade_gain(f_start, f_target, f_elapsed, f_total, f_eq)
-                                    f_elapsed += 1u64
-                                    if f_elapsed >= f_total {
-                                        f_cur = f_target
-                                        f_active = false
-                                        if f_stop {
-                                            still = false
-                                            f_stop = false
-                                            did_fade_stop = true
-                                        }
-                                    }
-                                }
-                                let t_ramp = fi.to_f32() * inv_chunk_m1
-                                let out_l = sl * (start_gl + dgl * t_ramp) * f_cur
-                                let out_r = sr * (start_gr + dgr * t_ramp) * f_cur
-                                last_l = out_l
-                                last_r = out_r
-                                let base = fi * 2u64
-                                m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + out_l)
-                                m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + out_r)
-                                bpos = bpos + step
-                                played = played + step
                             }
-                            if did_fade_stop {
-                                stream.rewind()
-                                bpos = 0.0
-                                bframes = 0u64
-                                played = 0.0
-                                q_xf_rem = 0u64
+                        }
+                        if !still || bframes == 0u64 { break }
+                        let i0 = std.num.min(std.f64.floor(std.f64.max(0.0, bpos)).to_u64(), bframes - 1u64)
+                        let frac = std.f32.clamp((bpos - i0.to_f64()).to_f32(), 0.0f32, 1.0f32)
+                        let i1 = if i0 + 1u64 < bframes { i0 + 1u64 } else { i0 }
+                        let l0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64])
+                        let r0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64 + 1u64])
+                        let l1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64])
+                        let r1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64 + 1u64])
+                        let sl = dsp_flush(l0 + (l1 - l0) * frac)
+                        let sr = dsp_flush(r0 + (r1 - r0) * frac)
+                        if xfade > 0u64 && played >= xf_start && played < le_f {
+                            let t = std.f32.clamp(((played - xf_start) / xf_len).to_f32(), 0.0f32, 1.0f32)
+                            let wa = std.f32.cos(t * half_pi)
+                            let wb = std.f32.sin(t * half_pi)
+                            let hpos = std.f64.max(0.0, played - xf_start)
+                            let hi0 = std.num.min(std.f64.floor(hpos).to_u64(), head_frames - 1u64)
+                            let hfrac = std.f32.clamp((hpos - hi0.to_f64()).to_f32(), 0.0f32, 1.0f32)
+                            let hi1 = if hi0 + 1u64 < head_frames { hi0 + 1u64 } else { hi0 }
+                            let bl0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64])
+                            let br0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64 + 1u64])
+                            let bl1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64])
+                            let br1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64 + 1u64])
+                            let bsl = dsp_flush(bl0 + (bl1 - bl0) * hfrac)
+                            let bsr = dsp_flush(br0 + (br1 - br0) * hfrac)
+                            sl = dsp_flush(sl * wa + bsl * wb)
+                            sr = dsp_flush(sr * wa + bsr * wb)
+                            q_xf_rem = std.num.max(1u64, std.f64.ceil(le_f - played).to_u64())
+                        } else {
+                            q_xf_rem = 0u64
+                        }
+                        if f_active {
+                            f_cur = eval_fade_gain(f_start, f_target, f_elapsed, f_total, f_eq)
+                            f_elapsed += 1u64
+                            if f_elapsed >= f_total {
+                                f_cur = f_target
+                                f_active = false
+                                if f_stop {
+                                    still = false
+                                    f_stop = false
+                                    did_fade_stop = true
+                                }
                             }
-                            m.music[mi].buf_pos = bpos
-                            m.music[mi].buf_frames = bframes
-                            m.music[mi].played_frames = played
-                            m.music[mi].loop_xf_rem = q_xf_rem
-                            m.music[mi].playing = still
-                            m.music[mi].fade_active = f_active
-                            m.music[mi].fade_cur_gain = f_cur
-                            m.music[mi].fade_elapsed_frames = f_elapsed
-                            m.music[mi].stop_on_fade_end = f_stop
-                            m.music[mi].cur_gain_l = tgt_gl
-                            m.music[mi].cur_gain_r = tgt_gr
-                            m.music[mi].gain_init = true
-                            m.music[mi].declick_l = last_l
-                            m.music[mi].declick_r = last_r
-                            m.music[mi].qoa = .Some(move stream)
                         }
-                        .None => {
-                            m.music[mi].playing = false
-                        }
+                        let t_ramp = fi.to_f32() * inv_chunk_m1
+                        let out_l = sl * (start_gl + dgl * t_ramp) * f_cur
+                        let out_r = sr * (start_gr + dgr * t_ramp) * f_cur
+                        last_l = out_l
+                        last_r = out_r
+                        let base = fi * 2u64
+                        m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + out_l)
+                        m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + out_r)
+                        bpos = bpos + step
+                        played = played + step
                     }
+                    if did_fade_stop {
+                        music_stream_rewind(mut m.music[mi])
+                        bpos = 0.0
+                        bframes = 0u64
+                        played = 0.0
+                        q_xf_rem = 0u64
+                    }
+                    m.music[mi].buf_pos = bpos
+                    m.music[mi].buf_frames = bframes
+                    m.music[mi].played_frames = played
+                    m.music[mi].loop_xf_rem = q_xf_rem
+                    m.music[mi].playing = still
+                    m.music[mi].fade_active = f_active
+                    m.music[mi].fade_cur_gain = f_cur
+                    m.music[mi].fade_elapsed_frames = f_elapsed
+                    m.music[mi].stop_on_fade_end = f_stop
+                    m.music[mi].cur_gain_l = tgt_gl
+                    m.music[mi].cur_gain_r = tgt_gr
+                    m.music[mi].gain_init = true
+                    m.music[mi].declick_l = last_l
+                    m.music[mi].declick_r = last_r
                 }
                 .None => {}
             }
@@ -2386,6 +2540,7 @@ pub service Audio {
     fn unload_music(id: MusicId) -> bool
     fn is_music_valid(id: MusicId) -> bool
     fn play_music(id: MusicId)
+    fn play_music_sync(ids: [MusicId]) -> u32
     fn pause_music(id: MusicId)
     fn resume_music(id: MusicId)
     fn stop_music(id: MusicId)
@@ -2446,6 +2601,7 @@ pub fn load_music_mp3(bytes: [u8]) -> MusicId needs { Audio } fails { AudioError
 pub fn unload_music(id: MusicId) -> bool needs { Audio } { Audio.unload_music(id) }
 pub fn is_music_valid(id: MusicId) -> bool needs { Audio } { Audio.is_music_valid(id) }
 pub fn play_music(id: MusicId) needs { Audio } { Audio.play_music(id) }
+pub fn play_music_sync(ids: [MusicId]) -> u32 needs { Audio } { Audio.play_music_sync(ids) }
 pub fn pause_music(id: MusicId) needs { Audio } { Audio.pause_music(id) }
 pub fn resume_music(id: MusicId) needs { Audio } { Audio.resume_music(id) }
 pub fn stop_music(id: MusicId) needs { Audio } { Audio.stop_music(id) }
@@ -2563,6 +2719,7 @@ pub layer fletch.Headless.Audio(sample_rate: u32): Audio, fletch.Headless.AudioC
     fn unload_music(id: MusicId) -> bool { Shared.with_mutex(state) { mut m => m.unload_music(id) } }
     fn is_music_valid(id: MusicId) -> bool { Shared.with_mutex(state) { m => m.is_music_valid(id) } }
     fn play_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.play_music(id) } }
+    fn play_music_sync(ids: [MusicId]) -> u32 { Shared.with_mutex(state) { mut m => m.play_music_sync(ids) } }
     fn pause_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.pause_music(id) } }
     fn resume_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.resume_music(id) } }
     fn stop_music(id: MusicId) { Shared.with_mutex(state) { mut m => m.stop_music(id) } }

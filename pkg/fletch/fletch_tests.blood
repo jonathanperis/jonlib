@@ -2097,6 +2097,17 @@ test "property: MP3 decoder handles arbitrary bytes without trapping" (seed: u64
         AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
     }
     assert ok
+    let stream_ok = try {
+        let st = Mp3Stream.open(buf)?
+        let pcm: Vec<f32> = Vec.filled(MP3_MAX_FRAME_LEN * 2u64, 0.0f32)
+        let _ = st.decode_next_frame(mut pcm)
+        let _ = st.seek_frame(0u64)
+        st.rewind()
+        st.total_frames > 0u64
+    } catch {
+        AudioError.InvalidWav | AudioError.InvalidQoa | AudioError.InvalidFlac | AudioError.InvalidOgg | AudioError.InvalidMp3 | AudioError.InvalidMusic | AudioError.UnsupportedFormat | AudioError.InvalidSound => true,
+    }
+    assert stream_ok
 }
 
 
@@ -12958,5 +12969,152 @@ test "M69 Review #20 regressions: audio volumes_init/declick, popup stationary m
         ui.focus_id = 77u32
         assert ui_multiline_textbox(mut ui, 77u32, Rect { x: 10, y: 10, w: 100, h: 60 }, mut txt, mut mls, 64u64)
         assert mls.wrap_end_affinity
+    }
+}
+
+priv fn build_meshopt_test_glb(encoded_idx: [u8], idx_count: u64, v_count: u64) -> Vec<u8> {
+    let bin: Vec<u8> = []
+    for vi in 0..v_count {
+        let vf = vi.to_f32()
+        push_test_f32_le(mut bin, vf)
+        push_test_f32_le(mut bin, if vi == 2u64 { 1.0f32 } else { 0.0f32 })
+        push_test_f32_le(mut bin, 0.0f32)
+    }
+    let idx_off = bin.len()
+    for bi in 0..encoded_idx.len() { bin.push(encoded_idx[bi]) }
+    let v_bytes = v_count * 12u64
+    let i_bytes = encoded_idx.len()
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":${v_bytes}},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":${idx_count * 2u64},\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":${idx_off},\"byteLength\":${i_bytes},\"byteStride\":2,\"count\":${idx_count},\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":${v_count},\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":${idx_count},\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    make_test_glb(json, bin)
+}
+
+priv fn decode_mp3_stream_full(bytes: [u8]) -> (u32, Vec<f32>) fails { AudioError } {
+    let st = Mp3Stream.open(bytes)?
+    let out: Vec<f32> = Vec.with_capacity(st.total_frames * 2u64)
+    let tmp: Vec<f32> = Vec.filled(MP3_MAX_FRAME_LEN * 2u64, 0.0f32)
+    while true {
+        let got = st.decode_next_frame(mut tmp)
+        if got == 0u64 { break }
+        for i in 0..(got * 2u64) { out.push(tmp[i]) }
+    }
+    (st.sample_rate, out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_mp3_stream_zero_alloc(mut m: Mixer, mut out: [f32]) -> u64 {
+    m.render_interleaved(mut out)
+}
+
+test "M71 Round 4: EXT_meshopt 0xFE reset (R4-P2), MeshoptError mapping (R4-05b), streaming MP3 & play_music_sync (R4-04)" {
+    // R4-P2: TRIANGLES v1 stream where both triangles emit codetri=0xFE, codeaux=0x00.
+    // Both must reset next=0, decoding [0,1,2, 0,1,2] instead of [0,1,2, 3,4,5].
+    let enc_fe: Vec<u8> = [0xE1u8, 0xFEu8, 0xFEu8, 0x00u8, 0x00u8]
+    for _t in 0..16u64 { enc_fe.push(0u8) }
+    let dec_fe = meshopt_decode_buffer_view(.Triangles, .None, 6u64, 2u64, enc_fe)?
+    assert dec_fe.len() == 12u64
+    assert dec_fe[0u64] == 0u8 && dec_fe[2u64] == 1u8 && dec_fe[4u64] == 2u8
+    assert dec_fe[6u64] == 0u8 && dec_fe[8u64] == 1u8 && dec_fe[10u64] == 2u8
+
+    let glb_fe = build_meshopt_test_glb(enc_fe, 6u64, 3u64)
+    let parsed_fe = parse_glb_bytes(glb_fe)?
+    assert parsed_fe.parts.len() == 1u64 && parsed_fe.parts[0u64].mesh.indices.len() == 6u64
+    assert parsed_fe.parts[0u64].mesh.indices[3u64] == 0u32 && parsed_fe.parts[0u64].mesh.indices[4u64] == 1u32 && parsed_fe.parts[0u64].mesh.indices[5u64] == 2u32
+
+    // R4-05b: Preserve MeshoptError diagnostic categories through ModelError.
+    let enc_ver: Vec<u8> = [0xE2u8, 0xFEu8, 0x00u8]
+    for _t in 0..16u64 { enc_ver.push(0u8) }
+    let err_ver = try {
+        let _ = parse_glb_bytes(build_meshopt_test_glb(enc_ver, 3u64, 3u64))?
+        false
+    } catch {
+        ModelError.UnsupportedFormat => true,
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => false,
+    }
+    assert err_ver
+
+    let enc_trunc: Vec<u8> = [0xE1u8, 0xFEu8]
+    let err_trunc = try {
+        let _ = parse_glb_bytes(build_meshopt_test_glb(enc_trunc, 3u64, 3u64))?
+        false
+    } catch {
+        ModelError.OutOfBounds => true,
+        ModelError.InvalidObj | ModelError.InvalidGlb | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.ImageDecodeFailed => false,
+    }
+    assert err_trunc
+
+    let enc_hdr: Vec<u8> = [0x00u8, 0xFEu8, 0x00u8]
+    for _t in 0..16u64 { enc_hdr.push(0u8) }
+    let err_hdr = try {
+        let _ = parse_glb_bytes(build_meshopt_test_glb(enc_hdr, 3u64, 3u64))?
+        false
+    } catch {
+        ModelError.InvalidGlb => true,
+        ModelError.InvalidObj | ModelError.InvalidJson | ModelError.UnsupportedFormat | ModelError.OutOfBounds | ModelError.ImageDecodeFailed => false,
+    }
+    assert err_hdr
+
+    // R4-04a: Mp3Stream matches SoundClip.from_mp3_bytes bit-for-bit across LAME, Lavf 0/0, and short padding.
+    let raw_mp3 = decode_hex_fixture(R3_14_LAME_INFO_4410_MP3_HEX)
+    let lavc_pos: u64 = 0u64
+    let found_lavc = false
+    for bi in 0..(raw_mp3.len() - 24u64) {
+        if !found_lavc && raw_mp3[bi] == 0x4Cu8 && raw_mp3[bi + 1u64] == 0x61u8 && raw_mp3[bi + 2u64] == 0x76u8 && raw_mp3[bi + 3u64] == 0x63u8 {
+            lavc_pos = bi
+            found_lavc = true
+        }
+    }
+    assert found_lavc
+    let zero_mp3 = raw_mp3.clone()
+    zero_mp3[lavc_pos + 21u64] = 0u8; zero_mp3[lavc_pos + 22u64] = 0u8; zero_mp3[lavc_pos + 23u64] = 0u8
+    let short_mp3 = raw_mp3.clone()
+    short_mp3[lavc_pos + 21u64] = 0x24u8; short_mp3[lavc_pos + 22u64] = 0x01u8; short_mp3[lavc_pos + 23u64] = 0x00u8
+
+    let cases: [Vec<u8>; 3] = [raw_mp3.clone(), zero_mp3, short_mp3]
+    for ci in 0..3u64 {
+        let ref_c = SoundClip.from_mp3_bytes(cases[ci])?
+        let st_res = decode_mp3_stream_full(cases[ci])?
+        assert st_res.0 == ref_c.sample_rate
+        assert st_res.1.len() == ref_c.samples.len()
+        for si in 0..ref_c.samples.len() {
+            assert std.f32.abs(st_res.1[si] - ref_c.samples[si]) < 1e-6f32
+        }
+    }
+
+    // R4-04b: Streaming MP3 in Mixer keeps zero-alloc render path, seeks, loops, pitches, and sync-starts 3 stems.
+    let m1 = Mixer.new(44100u32)
+    let solo = m1.load_music_mp3(raw_mp3.clone())?
+    m1.set_music_volume(solo, 0.25f32)
+    m1.set_music_looping(solo, true)
+    assert m1.play_music_sync([solo, solo]) == 1u32
+    let zbuf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let ref_buf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    assert run_mp3_stream_zero_alloc(mut m1, mut ref_buf) == 256u64
+    let rms_solo: f32 = 0.0f32
+    for i in 0..ref_buf.len() { rms_solo = rms_solo + ref_buf[i] * ref_buf[i] }
+    assert rms_solo > 0.001f32
+    assert m1.seek_music(solo, 0.05f32)
+    m1.set_music_pitch(solo, 1.12f32)
+    assert run_mp3_stream_zero_alloc(mut m1, mut zbuf) == 256u64
+
+    let m3 = Mixer.new(44100u32)
+    let s0 = m3.load_music_mp3(raw_mp3.clone())?
+    let s1 = m3.load_music_mp3(raw_mp3.clone())?
+    let s2 = m3.load_music_mp3(raw_mp3.clone())?
+    m3.set_music_volume(s0, 0.25f32)
+    m3.set_music_volume(s1, 0.25f32)
+    m3.set_music_volume(s2, 0.25f32)
+    assert m3.play_music_sync([s0, s1, s2, s1]) == 3u32
+    let sum_buf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    assert run_mp3_stream_zero_alloc(mut m3, mut sum_buf) == 256u64
+    for i in 0..sum_buf.len() {
+        assert std.f32.abs(sum_buf[i] - ref_buf[i] * 3.0f32) < 1e-5f32
+    }
+
+    // service Audio play_music_sync smoke check.
+    provide { Headless.Audio(44100u32) } {
+        let a = load_music_mp3(raw_mp3.clone())?
+        let b = load_music_mp3(raw_mp3)?
+        assert play_music_sync([a, b]) == 2u32
+        assert is_music_playing(a) && is_music_playing(b)
     }
 }

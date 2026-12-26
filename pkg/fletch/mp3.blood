@@ -1080,6 +1080,497 @@ priv fn mp3_synth_granule(
     }
 }
 
+/// Maximum stereo frames emitted by a single MPEG-1/2/2.5 Layer III frame decode.
+pub const MP3_MAX_FRAME_LEN: u64 = 1152u64
+
+/// Reusable streaming MPEG-1/2/2.5 Layer III (MP3) decoder backed by compressed bytes
+/// and pre-allocated decoder state (zero heap allocations during `decode_next_frame`).
+pub struct Mp3Stream {
+    pub data: Vec<u8>
+    pub sample_rate: u32
+    pub total_frames: u64
+    pub pos_frames: u64
+    frame_offsets: Vec<u64>
+    frame_sizes: Vec<u64>
+    frame_raw_starts: Vec<u64>
+    frame_raw_lens: Vec<u64>
+    raw_total: u64
+    trim_start: u64
+    trim_end: u64
+    has_lame_trim: bool
+    lame_padding: u32
+    last_nch: u64
+    frame_idx: u64
+    raw_emitted: u64
+    flushed_tail: bool
+    qmf: Vec<f32>
+    mdct_ovl: Vec<f32>
+    grbuf: Vec<f32>
+    scf: Vec<f32>
+    lins: Vec<f32>
+    ist_pos: Vec<u8>
+    reserv: Vec<u8>
+    side_bs: Mp3Bs
+    main_bs: Mp3Bs
+    grs: Vec<Mp3GrInfo>
+    frame_pcm: Vec<f32>
+}
+
+priv fn mp3_trim_end_bounds(bytes: [u8]) -> (u64, u64) {
+    let start = mp3_skip_id3v2(bytes)
+    let end = bytes.len()
+    if end >= start + 128u64 && bytes[end - 128u64] == 'T' && bytes[end - 127u64] == 'A' && bytes[end - 126u64] == 'G' {
+        end -= 128u64
+    }
+    (start, end)
+}
+
+priv fn mp3_parse_vbr_tag(bytes: [u8], pos: u64, fsize: u64, h1: u8, nch: u64, hdr_sz: u64) -> (bool, bool, u32, u32) {
+    let side_sz: u64 = if mp3_hdr_mpeg1(h1) {
+        if nch == 1u64 { 17u64 } else { 32u64 }
+    } else {
+        if nch == 1u64 { 9u64 } else { 17u64 }
+    }
+    let xing_off = pos + hdr_sz + side_sz
+    let matched_xing = xing_off + 8u64 <= pos + fsize && (
+        (bytes[xing_off] == 'X' && bytes[xing_off + 1u64] == 'i' && bytes[xing_off + 2u64] == 'n' && bytes[xing_off + 3u64] == 'g') ||
+        (bytes[xing_off] == 'I' && bytes[xing_off + 1u64] == 'n' && bytes[xing_off + 2u64] == 'f' && bytes[xing_off + 3u64] == 'o')
+    )
+    if !matched_xing && hdr_sz == 6u64 {
+        let alt_off = pos + 4u64 + side_sz
+        if alt_off + 8u64 <= pos + fsize && (
+            (bytes[alt_off] == 'X' && bytes[alt_off + 1u64] == 'i' && bytes[alt_off + 2u64] == 'n' && bytes[alt_off + 3u64] == 'g') ||
+            (bytes[alt_off] == 'I' && bytes[alt_off + 1u64] == 'n' && bytes[alt_off + 2u64] == 'f' && bytes[alt_off + 3u64] == 'o')
+        ) {
+            xing_off = alt_off
+            matched_xing = true
+        }
+    }
+    if matched_xing {
+        let f_end = pos + fsize
+        let flags = (bytes[xing_off + 4u64].to_u32() << 24u32) |
+            (bytes[xing_off + 5u64].to_u32() << 16u32) |
+            (bytes[xing_off + 6u64].to_u32() << 8u32) |
+            bytes[xing_off + 7u64].to_u32()
+        let cur = xing_off + 8u64
+        if (flags & 1u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+        if (flags & 2u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+        if (flags & 4u32) != 0u32 && cur <= f_end && f_end - cur >= 100u64 { cur += 100u64 }
+        if (flags & 8u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+        let has_lame = false
+        let lame_delay: u32 = 0u32
+        let lame_padding: u32 = 0u32
+        if cur <= f_end && f_end - cur >= 24u64 {
+            let is_lame = bytes[cur] == 'L' && bytes[cur + 1u64] == 'A' && bytes[cur + 2u64] == 'M' && bytes[cur + 3u64] == 'E'
+            let is_lavc = bytes[cur] == 'L' && bytes[cur + 1u64] == 'a' && bytes[cur + 2u64] == 'v' && (bytes[cur + 3u64] == 'c' || bytes[cur + 3u64] == 'f')
+            if is_lame || is_lavc {
+                let b21 = bytes[cur + 21u64].to_u32()
+                let b22 = bytes[cur + 22u64].to_u32()
+                let b23 = bytes[cur + 23u64].to_u32()
+                lame_delay = (b21 << 4u32) | (b22 >> 4u32)
+                lame_padding = ((b22 & 0x0Fu32) << 8u32) | b23
+                has_lame = lame_delay > 0u32 || lame_padding > 0u32
+            }
+        }
+        return (true, has_lame, lame_delay, lame_padding)
+    }
+    let vbri_off = pos + 36u64
+    if vbri_off + 26u64 <= pos + fsize &&
+       bytes[vbri_off] == 'V' && bytes[vbri_off + 1u64] == 'B' &&
+       bytes[vbri_off + 2u64] == 'R' && bytes[vbri_off + 3u64] == 'I' {
+        return (true, false, 0u32, 0u32)
+    }
+    (false, false, 0u32, 0u32)
+}
+
+priv fn mp3_stream_reset_dsp(mut s: Mp3Stream) {
+    for elem in mut s.qmf { elem = 0.0f32 }
+    for elem in mut s.mdct_ovl { elem = 0.0f32 }
+    for elem in mut s.ist_pos { elem = 0u8 }
+    s.reserv.clear()
+}
+
+priv fn mp3_stream_decode_raw_frame(mut s: Mp3Stream, fi: u64, synth_pcm: bool) -> (u64, u64) {
+    if fi >= s.frame_offsets.len() { return (0u64, 1u64) }
+    let pos = s.frame_offsets[fi]
+    let fsize = s.frame_sizes[fi]
+    let dlen = s.data.len()
+    if pos + 4u64 > dlen || fsize < 20u64 || pos + fsize > dlen { return (0u64, 1u64) }
+    let h1 = s.data[pos + 1u64]
+    let h2 = s.data[pos + 2u64]
+    let h3 = s.data[pos + 3u64]
+    let nch: u64 = if mp3_hdr_mono(h3) { 1u64 } else { 2u64 }
+    let ngr: u64 = if mp3_hdr_mpeg1(h1) { 2u64 } else { 1u64 }
+    let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
+    if hdr_sz >= fsize { return (0u64, nch) }
+
+    s.side_bs.buf.clear()
+    for bi in hdr_sz..fsize {
+        if pos + bi < dlen { s.side_bs.buf.push(s.data[pos + bi]) }
+    }
+    s.side_bs.pos = 0i64
+    s.side_bs.limit = (s.side_bs.buf.len() * 8u64).to_i64()
+    for gi in 0..4u64 { s.grs[gi] = mp3_gr_zero() }
+    let .Some(main_data_begin) = mp3_read_side_info(mut s.side_bs, h1, h2, h3, mut s.grs) else {
+        return (0u64, nch)
+    }
+
+    let side_used = if s.side_bs.pos >= 0i64 { (s.side_bs.pos / 8i64).to_u64() } else { 0u64 }
+    let frame_main_len = if fsize - hdr_sz > side_used { fsize - hdr_sz - side_used } else { 0u64 }
+    let mdb = main_data_begin.to_u64()
+    let rlen = s.reserv.len()
+    let bytes_have = std.num.min(rlen, mdb)
+    let r_start = if rlen > mdb { rlen - mdb } else { 0u64 }
+
+    s.main_bs.buf.clear()
+    for ri in 0..bytes_have {
+        if r_start + ri < rlen && s.main_bs.buf.len() < MP3_MAINDATA_CAP {
+            s.main_bs.buf.push(s.reserv[r_start + ri])
+        }
+    }
+    for ki in 0..frame_main_len {
+        let src_i = pos + hdr_sz + side_used + ki
+        if src_i < dlen && s.main_bs.buf.len() < MP3_MAINDATA_CAP {
+            s.main_bs.buf.push(s.data[src_i])
+        }
+    }
+    s.main_bs.pos = 0i64
+    s.main_bs.limit = (s.main_bs.buf.len() * 8u64).to_i64()
+
+    let emitted: u64 = 0u64
+    if rlen >= mdb {
+        let fsamps = mp3_hdr_frame_samples(h1)
+        if synth_pcm {
+            for z in 0..(fsamps * nch) { s.frame_pcm[z] = 0.0f32 }
+        }
+        for gr_i in 0..ngr {
+            let gbase = gr_i * nch
+            for ch in 0..nch {
+                let g = s.grs[gbase + ch]
+                let lim = s.main_bs.pos + g.part_23_length.to_i64()
+                mp3_decode_scalefactors(h1, h3, mut s.ist_pos, ch * 39u64, mut s.main_bs, g, mut s.scf, ch)
+                mp3_huffman(mut s.grbuf, ch * 576u64, mut s.main_bs, g, s.scf, lim)
+            }
+            if synth_pcm {
+                if nch == 2u64 {
+                    if mp3_hdr_i_stereo(h3) {
+                        mp3_intensity_stereo(mut s.grbuf, mut s.ist_pos, s.grs[gbase], s.grs[gbase + 1u64], h1, h3)
+                    } else if mp3_hdr_ms(h3) {
+                        mp3_midside_stereo(mut s.grbuf, 0u64, 576u64)
+                    }
+                }
+                for ch in 0..nch {
+                    let g = s.grs[gbase + ch]
+                    let n_long: u64 = if g.mixed_block_flag != 0u8 { 2u64 } else { 0u64 }
+                    let aa_bands: i32 = 31
+                    if g.n_short_sfb != 0u8 {
+                        aa_bands = n_long.to_i32() - 1
+                        mp3_reorder(mut s.grbuf, ch * 576u64 + n_long * 18u64, mut s.lins, g)
+                    }
+                    mp3_antialias(mut s.grbuf, ch * 576u64, aa_bands)
+                    let ovl_base = ch * 288u64
+                    if n_long > 0u64 {
+                        mp3_imdct36(mut s.grbuf, ch * 576u64, mut s.mdct_ovl, ovl_base, false, n_long)
+                    }
+                    if g.block_type == MP3_SHORT_BLOCK {
+                        mp3_imdct_short(mut s.grbuf, ch * 576u64 + n_long * 18u64, mut s.mdct_ovl, ovl_base + n_long * 9u64, 32u64 - n_long)
+                    } else {
+                        mp3_imdct36(mut s.grbuf, ch * 576u64 + n_long * 18u64, mut s.mdct_ovl, ovl_base + n_long * 9u64, g.block_type == MP3_STOP_BLOCK, 32u64 - n_long)
+                    }
+                    mp3_change_sign(mut s.grbuf, ch * 576u64)
+                }
+                mp3_synth_granule(mut s.qmf, mut s.grbuf, 18u64, nch, mut s.frame_pcm, gr_i * 576u64 * nch, mut s.lins)
+            }
+        }
+        emitted = fsamps
+        s.last_nch = nch
+    }
+
+    // Copy trailing reservoir bytes directly from main_bs.buf into pre-allocated reserv (zero alloc).
+    let r_pos: u64 = if s.main_bs.pos >= 0i64 { ((s.main_bs.pos + 7i64) / 8i64).to_u64() } else { 0u64 }
+    let mlen = s.main_bs.buf.len()
+    let rem: u64 = if mlen > r_pos { mlen - r_pos } else { 0u64 }
+    if rem > MP3_MAX_RESERVOIR {
+        r_pos += rem - MP3_MAX_RESERVOIR
+        rem = MP3_MAX_RESERVOIR
+    }
+    s.reserv.clear()
+    for ri in 0..rem {
+        s.reserv.push(s.main_bs.buf[r_pos + ri])
+    }
+    (emitted, nch)
+}
+
+/// Opens a streaming MP3 decoder keeping only compressed bytes, a compact frame index,
+/// and reusable DSP scratch buffers. Matches `SoundClip.from_mp3_bytes` framing and LAME trim.
+pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
+    let bounds = mp3_trim_end_bounds(bytes)
+    let start = bounds.0
+    let end = bounds.1
+    if end <= start + 4u64 { fail AudioError.InvalidMp3 }
+
+    let offsets: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let raw_starts: Vec<u64> = []
+    let raw_lens: Vec<u64> = []
+    let out_sr: u32 = 0u32
+    let raw_total: u64 = 0u64
+    let saw_vbr_tag = false
+    let has_lame_trim = false
+    let lame_delay: u32 = 0u32
+    let lame_padding: u32 = 0u32
+    let last_nch: u64 = 1u64
+
+    let pos = start
+    while pos + 4u64 <= end && offsets.len() < MP3_MAX_FRAMES {
+        if !mp3_hdr_valid(bytes[pos], bytes[pos + 1u64], bytes[pos + 2u64]) {
+            pos += 1u64
+            continue
+        }
+        let h1 = bytes[pos + 1u64]
+        let h2 = bytes[pos + 2u64]
+        let h3 = bytes[pos + 3u64]
+        let sr = mp3_hdr_sr(h1, h2)
+        let fbytes = mp3_hdr_frame_bytes(h1, h2)
+        let fsize = fbytes + mp3_hdr_pad(h2)
+        if sr == 0u32 || fsize < 20u64 || pos + fsize > end {
+            pos += 1u64
+            continue
+        }
+        if out_sr == 0u32 {
+            out_sr = sr
+        } else if sr != out_sr {
+            break
+        }
+        let nch: u64 = if mp3_hdr_mono(h3) { 1u64 } else { 2u64 }
+        let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
+        if hdr_sz >= fsize { pos += fsize; continue }
+
+        if offsets.len() == 0u64 && !saw_vbr_tag {
+            let vbr = mp3_parse_vbr_tag(bytes, pos, fsize, h1, nch, hdr_sz)
+            if vbr.0 {
+                has_lame_trim = vbr.1
+                lame_delay = vbr.2
+                lame_padding = vbr.3
+                saw_vbr_tag = true
+                pos += fsize
+                continue
+            }
+        }
+
+        let fsamps = mp3_hdr_frame_samples(h1)
+        if raw_total + fsamps > MP3_MAX_OUT_SAMPLES / 2u64 { break }
+        offsets.push(pos - start)
+        sizes.push(fsize)
+        raw_starts.push(raw_total)
+        raw_lens.push(fsamps)
+        raw_total = raw_total + fsamps
+        last_nch = nch
+        pos += fsize
+    }
+
+    if out_sr == 0u32 || offsets.len() == 0u64 { fail AudioError.InvalidMp3 }
+
+    let data: Vec<u8> = Vec.with_capacity(end - start)
+    for i in start..end { data.push(bytes[i]) }
+
+    let qmf: Vec<f32> = Vec.filled(960u64, 0.0f32)
+    let mdct_ovl: Vec<f32> = Vec.filled(2u64 * 32u64 * 9u64, 0.0f32)
+    let grbuf: Vec<f32> = Vec.filled(2u64 * 576u64, 0.0f32)
+    let scf: Vec<f32> = Vec.filled(40u64, 0.0f32)
+    let lins: Vec<f32> = Vec.filled((15u64 + 18u64) * 64u64, 0.0f32)
+    let ist_pos: Vec<u8> = Vec.filled(2u64 * 39u64, 0u8)
+    let reserv: Vec<u8> = Vec.with_capacity(MP3_MAX_RESERVOIR)
+    let side_buf: Vec<u8> = Vec.with_capacity(2048u64)
+    let main_buf: Vec<u8> = Vec.with_capacity(MP3_MAINDATA_CAP)
+    let grs: Vec<Mp3GrInfo> = Vec.filled(4u64, mp3_gr_zero())
+    let frame_pcm: Vec<f32> = Vec.filled(MP3_MAX_FRAME_LEN * 2u64, 0.0f32)
+
+    let dec_delay: u64 = 529u64
+    let trim_start: u64 = if has_lame_trim { lame_delay.to_u64() + dec_delay } else { 0u64 }
+    let trim_end: u64 = if has_lame_trim {
+        if lame_padding.to_u64() < dec_delay {
+            lame_padding.to_u64() + 576u64 - dec_delay
+        } else {
+            lame_padding.to_u64() - dec_delay
+        }
+    } else {
+        0u64
+    }
+
+    let s = Mp3Stream {
+        data,
+        sample_rate: out_sr,
+        total_frames: 0u64,
+        pos_frames: 0u64,
+        frame_offsets: offsets,
+        frame_sizes: sizes,
+        frame_raw_starts: raw_starts,
+        frame_raw_lens: raw_lens,
+        raw_total,
+        trim_start,
+        trim_end,
+        has_lame_trim,
+        lame_padding,
+        last_nch,
+        frame_idx: 0u64,
+        raw_emitted: 0u64,
+        flushed_tail: false,
+        qmf,
+        mdct_ovl,
+        grbuf,
+        scf,
+        lins,
+        ist_pos,
+        reserv,
+        side_bs: Mp3Bs { buf: side_buf, pos: 0i64, limit: 0i64 },
+        main_bs: Mp3Bs { buf: main_buf, pos: 0i64, limit: 0i64 },
+        grs,
+        frame_pcm,
+    }
+
+    // Reconcile any leading frames skipped due to empty initial bit reservoir (`mdb > 0`)
+    // so `frame_raw_starts` and `total_frames` match `SoundClip.from_mp3_bytes` exactly.
+    let probe_count = std.num.min(s.frame_offsets.len(), 8u64)
+    let saw_skipped = false
+    let adj_total: u64 = 0u64
+    for pi in 0..probe_count {
+        let res = mp3_stream_decode_raw_frame(mut s, pi, false)
+        if res.0 == 0u64 {
+            saw_skipped = true
+        }
+        s.frame_raw_starts[pi] = adj_total
+        s.frame_raw_lens[pi] = res.0
+        adj_total = adj_total + res.0
+    }
+    if saw_skipped {
+        for fi in probe_count..s.frame_offsets.len() {
+            s.frame_raw_starts[fi] = adj_total
+            adj_total = adj_total + s.frame_raw_lens[fi]
+        }
+        s.raw_total = adj_total
+    }
+    mp3_stream_reset_dsp(mut s)
+    s.last_nch = last_nch
+
+    let eff_raw = if has_lame_trim && lame_padding.to_u64() < dec_delay {
+        s.raw_total + 576u64
+    } else {
+        s.raw_total
+    }
+    if eff_raw == 0u64 { fail AudioError.InvalidMp3 }
+    if has_lame_trim {
+        if trim_start + trim_end >= eff_raw { fail AudioError.InvalidMp3 }
+        s.total_frames = eff_raw - trim_start - trim_end
+    } else {
+        s.total_frames = eff_raw
+    }
+    s
+}
+
+/// Resets the streaming MP3 decoder to sample frame 0.
+pub fn Mp3Stream.rewind(mut s: Mp3Stream) {
+    mp3_stream_reset_dsp(mut s)
+    s.frame_idx = 0u64
+    s.raw_emitted = 0u64
+    s.pos_frames = 0u64
+    s.flushed_tail = false
+}
+
+/// Seeks to the frame containing `target_frame` (in trimmed PCM frames) with a 4-frame
+/// silent pre-roll to converge the bit reservoir, MDCT overlap, and QMF filterbank.
+pub fn Mp3Stream.seek_frame(mut s: Mp3Stream, target_frame: u64) -> bool {
+    let nf = s.frame_offsets.len()
+    if nf == 0u64 || s.total_frames == 0u64 { return false }
+    let clamped = std.num.min(target_frame, s.total_frames - 1u64)
+    let target_raw = s.trim_start + clamped
+
+    let lo: u64 = 0u64
+    let hi: u64 = nf
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if s.frame_raw_starts[mid] + s.frame_raw_lens[mid] <= target_raw {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    let fi = if lo < nf { lo } else { nf - 1u64 }
+    let pre = if fi >= 4u64 { fi - 4u64 } else { 0u64 }
+    mp3_stream_reset_dsp(mut s)
+    for pi in pre..fi {
+        let _ = mp3_stream_decode_raw_frame(mut s, pi, true)
+    }
+    s.frame_idx = fi
+    s.raw_emitted = s.frame_raw_starts[fi]
+    s.pos_frames = if s.raw_emitted >= s.trim_start { s.raw_emitted - s.trim_start } else { 0u64 }
+    s.flushed_tail = false
+    true
+}
+
+/// Decodes the next trimmed stereo MP3 frame into interleaved `out_stereo` (L, R, ...).
+/// Returns stereo frame count written (`0` at EOF). Performs zero heap allocations.
+pub fn Mp3Stream.decode_next_frame(mut s: Mp3Stream, mut out_stereo: [f32]) -> u64 {
+    let max_out = out_stereo.len() / 2u64
+    if max_out == 0u64 || s.total_frames == 0u64 { return 0u64 }
+    let trim_end_raw = s.trim_start + s.total_frames
+    let dec_delay: u64 = 529u64
+    let need_flush = s.has_lame_trim && s.lame_padding.to_u64() < dec_delay
+
+    while s.raw_emitted < trim_end_raw {
+        let got: u64 = 0u64
+        let nch: u64 = s.last_nch
+        if s.frame_idx < s.frame_offsets.len() {
+            let fi = s.frame_idx
+            s.frame_idx = fi + 1u64
+            let res = mp3_stream_decode_raw_frame(mut s, fi, true)
+            got = res.0
+            nch = res.1
+            if got == 0u64 { continue }
+        } else if !s.flushed_tail && need_flush {
+            s.flushed_tail = true
+            for k in 0..(2u64 * 576u64) { s.grbuf[k] = 0.0f32 }
+            for ch in 0..s.last_nch {
+                mp3_imdct36(mut s.grbuf, ch * 576u64, mut s.mdct_ovl, ch * 288u64, false, 32u64)
+                mp3_change_sign(mut s.grbuf, ch * 576u64)
+            }
+            for z in 0..(576u64 * s.last_nch) { s.frame_pcm[z] = 0.0f32 }
+            mp3_synth_granule(mut s.qmf, mut s.grbuf, 18u64, s.last_nch, mut s.frame_pcm, 0u64, mut s.lins)
+            got = 576u64
+            nch = s.last_nch
+        } else {
+            return 0u64
+        }
+
+        let r0 = s.raw_emitted
+        let r1 = r0 + got
+        s.raw_emitted = r1
+
+        let c0 = std.num.max(r0, s.trim_start)
+        let c1 = std.num.min(r1, trim_end_raw)
+        if c1 <= c0 { continue }
+
+        let skip_i = c0 - r0
+        let count = std.num.min(c1 - c0, max_out)
+        if nch == 1u64 {
+            for si in 0..count {
+                let sample = s.frame_pcm[skip_i + si]
+                out_stereo[si * 2u64] = sample
+                out_stereo[si * 2u64 + 1u64] = sample
+            }
+        } else {
+            for si in 0..count {
+                let base = (skip_i + si) * 2u64
+                out_stereo[si * 2u64] = s.frame_pcm[base]
+                out_stereo[si * 2u64 + 1u64] = s.frame_pcm[base + 1u64]
+            }
+        }
+        s.pos_frames = c0 - s.trim_start + count
+        return count
+    }
+    0u64
+}
+
 /// Decodes MPEG-1/2/2.5 Layer III (MP3) bytes into interleaved stereo `f32` PCM (`[-1.0, 1.0]`).
 /// Rejects malformed or unsupported data with `AudioError.InvalidMp3` / `UnsupportedFormat`; never traps.
 pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {

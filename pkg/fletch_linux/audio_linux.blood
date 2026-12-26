@@ -100,6 +100,7 @@ pub layer fletch_linux.AudioOutput(sample_rate: u32, headless: bool): fletch.Aud
     fn unload_music(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
     fn is_music_valid(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
     fn play_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }
+    fn play_music_sync(ids: [fletch.MusicId]) -> u32 { Shared.with_mutex(state) { mut s => s.mixer.play_music_sync(ids) } }
     fn pause_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.pause_music(id) } }
     fn resume_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.resume_music(id) } }
     fn stop_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.stop_music(id) } }

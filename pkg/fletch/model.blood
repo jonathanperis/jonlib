@@ -490,7 +490,9 @@ priv fn parse_glb_buffer_views(
                     let dec = try {
                         meshopt_decode_buffer_view(mode, filter, ecount, estride, bin[eoff..(eoff + elen)])?
                     } catch {
-                        _ => fail ModelError.InvalidGlb,
+                        MeshoptError.UnsupportedVersion => fail ModelError.UnsupportedFormat,
+                        MeshoptError.Truncated | MeshoptError.OutputLimitExceeded => fail ModelError.OutOfBounds,
+                        MeshoptError.InvalidHeader | MeshoptError.InvalidParams | MeshoptError.TrailingData => fail ModelError.InvalidGlb,
                     }
                     total_decoded = total_decoded + dec.len()
                     let di = decoded_bufs.len().to_i64()
