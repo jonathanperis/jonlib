@@ -617,7 +617,7 @@ function createCanvas2dBackend(canvas, width, height, e) {
   };
 }
 
-function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn, onAudioStop = null) {
+export function createAudioStreamer(getAudioCtx, renderInterleavedFn, fallbackFn, onAudioStop = null) {
   let node = null;
   let loadedCtx = null;
   let loadingCtx = null;
@@ -1444,6 +1444,7 @@ const M15_ENV_BYTES = 144;
 const M15_ENV_BUF_BYTES = 160;
 const M15_EXT3D_BYTES = 944;
 const M15_EXT3D_BUF_BYTES = 960;
+const M15_EXT3D_STRIDE = 1024;
 const M15_C3D_HEADER_BYTES = 48;
 const M15_C3D_SCENE_BYTES = 480;
 const M15_C3D_SCENE_STRIDE = 512;
@@ -1863,7 +1864,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
   let ext_on = ext_is_active(ext);
   let ggx_on = ext.pbr_ext.x > 0.5 || ext.pbr_ext.y > 0.0 || ext.pbr_ext.w > 0.0;
   if (pbr_flags != 0 || ext_on) {
-    let alb = textureSampleLevel(tex, samp, in.uv, 0.0);
+    let alb = textureSample(tex, samp, in.uv);
     let base_rgb = select(in.base_rgb, srgb_to_linear3(in.base_rgb), ggx_on) * alb.xyz;
     let nlen = length(in.wnrm);
     var nn = select(vec3f(0.0, 1.0, 0.0), in.wnrm / nlen, nlen > 1e-8);
@@ -1891,7 +1892,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
         t = normalize(cross(up, nn));
         b = cross(nn, t);
       }
-      var nm = textureSampleLevel(normal_tex, samp_norm, in.uv, 0.0).xyz * 2.0 - vec3f(1.0);
+      var nm = textureSample(normal_tex, samp_norm, in.uv).xyz * 2.0 - vec3f(1.0);
       nm = vec3f(nm.x * u3.mat_emissive.w, nm.y * u3.mat_emissive.w, nm.z);
       let ml = length(nm);
       nm = select(vec3f(0.0, 0.0, 1.0), nm / ml, ml > 1e-8);
@@ -1903,7 +1904,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
     var eff_rough = clamp(u3.mat_pbr.y, 0.04, 1.0);
     var ao = 1.0;
     if ((pbr_flags & 2) != 0) {
-      let mr = textureSampleLevel(mr_tex, samp_mr, in.uv, 0.0).xyz;
+      let mr = textureSample(mr_tex, samp_mr, in.uv).xyz;
       if ((pbr_flags & 8) != 0) {
         ao = 1.0 + (mr.x - 1.0) * u3.l3_cone.z;
       }
@@ -1951,7 +1952,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
     }
     var em = select(u3.mat_emissive.xyz, srgb_to_linear3(u3.mat_emissive.xyz), ggx_on) * u3.mat_pbr.w;
     if ((pbr_flags & 4) != 0) {
-      em *= textureSampleLevel(em_tex, samp_em, in.uv, 0.0).xyz;
+      em *= textureSample(em_tex, samp_em, in.uv).xyz;
     }
     lit_pbr += em;
     lit_pbr = apply_fog_3d(lit_pbr, in.wpos, u3.camera_pos.xyz, hdr_max_p);
@@ -1975,7 +1976,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
     let spec_w = (0.25 + 0.75 * metal) * sm;
     lit += (in.base_rgb * hemi * 0.5 + env_s * spec_w) * env.sky_horizon.w;
   }
-  let out_col = textureSampleLevel(tex, samp, in.uv, 0.0) * vec4f(clamp(lit, vec3f(0.0), vec3f(hdr_max)), in.alpha);
+  let out_col = textureSample(tex, samp, in.uv) * vec4f(clamp(lit, vec3f(0.0), vec3f(hdr_max)), in.alpha);
   if (out_col.a <= 0.0) { discard; }
   return out_col;
 }
@@ -3518,7 +3519,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: M15_C3D_SCENE_BYTES } },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: M15_C3D_PARAMS_BYTES } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: M15_ENV_BYTES } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: M15_EXT3D_BYTES } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true, minBindingSize: M15_EXT3D_BYTES } },
     ],
   });
   const bglC3dTex = device.createBindGroupLayout({
@@ -3656,7 +3657,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
   let ub2 = device.createBuffer({ size: (1 + M15_MAX_RTD) * M15_VP_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const ubEnv = device.createBuffer({ size: M15_ENV_BUF_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const ubEnvC1 = device.createBuffer({ size: M15_ENV_BUF_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const ubExt3d = device.createBuffer({ size: M15_EXT3D_BUF_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  let ubExt3d = device.createBuffer({ size: (1 + M15_MAX_RTD) * M15_EXT3D_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   let ubC3dScene = device.createBuffer({ size: 8 * M15_C3D_SCENE_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   let ubC3dParams = device.createBuffer({ size: 8 * M15_C3D_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const ubSky = device.createBuffer({ size: M15_SKY_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -3714,10 +3715,10 @@ async function createM15WebGpuBackend(canvas, width, height) {
   let u3Bg = device.createBindGroup({ layout: bglU3, entries: [{ binding: 0, resource: { buffer: ub3, offset: 0, size: UNIFORMS_3D_BYTES } }] });
   let pfxUBg = device.createBindGroup({ layout: bglPfxU, entries: [{ binding: 0, resource: { buffer: ubPfx, offset: 0, size: 64 } }] });
 
-  const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
-  const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
-  const sampNearRep = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "repeat", addressModeV: "repeat" });
-  const sampLinRep = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
+  const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest", mipmapFilter: "nearest", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const sampNearRep = device.createSampler({ magFilter: "nearest", minFilter: "nearest", mipmapFilter: "nearest", addressModeU: "repeat", addressModeV: "repeat" });
+  const sampLinRep = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
   const samplersByFlag = [sampNear, sampLin, sampNearRep, sampLinRep];
   const gpuAnisoLevels = [1, 2, 4, 8, 16];
   const gpuAnisoSamplers = new Map();
@@ -3777,6 +3778,46 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const envStaging = new Uint8Array(M15_ENV_BUF_BYTES);
   const envC1Staging = new Uint8Array(M15_ENV_BUF_BYTES);
   const ext3dStaging = new Uint8Array(M15_EXT3D_BUF_BYTES);
+  let ext3dPerRtStaging = new Uint8Array((1 + M15_MAX_RTD) * M15_EXT3D_STRIDE);
+  const srgbToLinLut = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    srgbToLinLut[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+  const linToSrgbU8 = (c) => {
+    const cl = c < 0 ? 0 : (c > 1 ? 1 : c);
+    const s = cl <= 0.0031308 ? cl * 12.92 : 1.055 * Math.pow(cl, 1 / 2.4) - 0.055;
+    return Math.min(255, Math.max(0, Math.round(s * 255)));
+  };
+  const buildMipLevelRgba = (prev, pw, ph, srgb) => {
+    const nw = Math.max(1, pw >>> 1);
+    const nh = Math.max(1, ph >>> 1);
+    const out = new Uint8Array(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      const y0 = Math.min(ph - 1, y * 2);
+      const y1 = Math.min(ph - 1, y0 + 1);
+      for (let x = 0; x < nw; x++) {
+        const x0 = Math.min(pw - 1, x * 2);
+        const x1 = Math.min(pw - 1, x0 + 1);
+        const i00 = (y0 * pw + x0) * 4;
+        const i10 = (y0 * pw + x1) * 4;
+        const i01 = (y1 * pw + x0) * 4;
+        const i11 = (y1 * pw + x1) * 4;
+        const d = (y * nw + x) * 4;
+        if (srgb) {
+          out[d] = linToSrgbU8(0.25 * (srgbToLinLut[prev[i00]] + srgbToLinLut[prev[i10]] + srgbToLinLut[prev[i01]] + srgbToLinLut[prev[i11]]));
+          out[d + 1] = linToSrgbU8(0.25 * (srgbToLinLut[prev[i00 + 1]] + srgbToLinLut[prev[i10 + 1]] + srgbToLinLut[prev[i01 + 1]] + srgbToLinLut[prev[i11 + 1]]));
+          out[d + 2] = linToSrgbU8(0.25 * (srgbToLinLut[prev[i00 + 2]] + srgbToLinLut[prev[i10 + 2]] + srgbToLinLut[prev[i01 + 2]] + srgbToLinLut[prev[i11 + 2]]));
+        } else {
+          out[d] = (prev[i00] + prev[i10] + prev[i01] + prev[i11] + 2) >>> 2;
+          out[d + 1] = (prev[i00 + 1] + prev[i10 + 1] + prev[i01 + 1] + prev[i11 + 1] + 2) >>> 2;
+          out[d + 2] = (prev[i00 + 2] + prev[i10 + 2] + prev[i01 + 2] + prev[i11 + 2] + 2) >>> 2;
+        }
+        out[d + 3] = (prev[i00 + 3] + prev[i10 + 3] + prev[i01 + 3] + prev[i11 + 3] + 2) >>> 2;
+      }
+    }
+    return { data: out, w: nw, h: nh };
+  };
   let hasExt3dPending = false;
   const c3dDecoder = new TextDecoder();
   const c3dShaderCache = new Map();
@@ -4021,30 +4062,42 @@ async function createM15WebGpuBackend(canvas, width, height) {
         const rawSlot = mv.u32[tdBase + i * 4];
         const slot = rawSlot & 0xFFFFFF;
         const aniso = (rawSlot >>> 24) & 7;
+        const hasMips = ((rawSlot >>> 27) & 1) !== 0;
         const srgb = (rawSlot >>> 31) !== 0;
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
         if (!slot || !validTexDims(tw, th, off, d.texBytes)) continue;
         seenTexSlots.add(slot);
+        const wantMips = (hasMips || aniso > 0) && (tw > 1 || th > 1);
+        const mipCount = wantMips ? (Math.floor(Math.log2(Math.max(tw, th))) + 1) : 1;
         let cached = texCache.get(slot);
-        if (!cached || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb) {
+        if (!cached || cached.isCompressed || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb || (cached.mipCount || 1) !== mipCount) {
           if (cached) cached.tex.destroy();
-          const t = device.createTexture({ size: [tw, th], format: srgb ? "rgba8unorm-srgb" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+          const t = device.createTexture({ size: [tw, th], mipLevelCount: mipCount, format: srgb ? "rgba8unorm-srgb" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
           const tv = t.createView();
-          cached = { tex: t, view: tv, w: tw, h: th, srgb, aniso, ent: makeTexEntries(tv) };
+          cached = { tex: t, view: tv, w: tw, h: th, srgb, aniso, mipCount, ent: makeTexEntries(tv) };
           texCache.set(slot, cached);
           invalidatePbr = true;
         } else {
           cached.aniso = aniso;
         }
-        device.queue.writeTexture({ texture: cached.tex }, mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4), { bytesPerRow: tw * 4 }, [tw, th]);
+        const mip0 = mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4);
+        device.queue.writeTexture({ texture: cached.tex, mipLevel: 0 }, mip0, { bytesPerRow: tw * 4 }, [tw, th]);
+        if (mipCount > 1) {
+          let prev = { data: mip0, w: tw, h: th };
+          for (let lv = 1; lv < mipCount; lv++) {
+            prev = buildMipLevelRgba(prev.data, prev.w, prev.h, srgb);
+            device.queue.writeTexture({ texture: cached.tex, mipLevel: lv }, prev.data, { bytesPerRow: prev.w * 4 }, [prev.w, prev.h]);
+          }
+        }
         texMap.set(slot, cached.ent);
         texAnisoMap.set(slot, aniso);
       }
       for (const [slot, cached] of texCache.entries()) {
         if (cached.isCompressed) {
           texMap.set(slot, cached.ent);
+          texAnisoMap.set(slot, cached.aniso || 0);
         } else if (!seenTexSlots.has(slot)) {
           cached.tex.destroy();
           texCache.delete(slot);
@@ -4144,28 +4197,41 @@ async function createM15WebGpuBackend(canvas, width, height) {
       envStaging.set(mv.u8.subarray(s.env.p, s.env.p + M15_ENV_BYTES), 0);
       device.queue.writeBuffer(ubEnv, 0, envStaging);
       if (!ex.hasExt3d && !hasExt3dPending) ext3dStaging.fill(0);
-      const ext3dMetaF32 = new Float32Array(ext3dStaging.buffer, ext3dStaging.byteOffset, M15_EXT3D_BYTES / 4);
-      let c3dVpW = width;
-      let c3dVpH = height;
-      const c3dDrawCount = Math.floor(c3dDrawsStaging.byteLength / M15_C3D_DRAW_BYTES);
-      if (c3dDrawCount > 0) {
-        let singleRt = -1;
-        for (const it of d3x) {
-          const ci1 = (it.targetRt >>> 8) & 0xFF;
-          if (ci1 > 0 && ci1 <= c3dDrawCount) {
-            const rs = it.targetRt & 0xFF;
-            if (singleRt === -1) singleRt = rs;
-            else if (singleRt !== rs) { singleRt = -2; break; }
-          }
-        }
-        if (singleRt > 0) {
-          const rm = rtMap.get(singleRt);
-          if (rm) { c3dVpW = rm.desc.width; c3dVpH = rm.desc.height; }
-        }
+      const needExtBytes = (1 + maxRtd) * M15_EXT3D_STRIDE;
+      const ge = ensureGpuBuf(ubExt3d, needExtBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+      ubExt3d = ge.buf;
+      if (needExtBytes > ext3dPerRtStaging.byteLength) ext3dPerRtStaging = new Uint8Array(needExtBytes);
+      const writeExtSlice = (slotIdx, vpW, vpH) => {
+        const off = slotIdx * M15_EXT3D_STRIDE;
+        ext3dPerRtStaging.set(ext3dStaging.subarray(0, M15_EXT3D_BYTES), off);
+        const mf = new Float32Array(ext3dPerRtStaging.buffer, ext3dPerRtStaging.byteOffset + off, M15_EXT3D_BYTES / 4);
+        mf[42] = vpW;
+        mf[43] = vpH;
+      };
+      writeExtSlice(0, width, height);
+      for (const rt of rtds) {
+        if (rt.rtSlot >= 1 && rt.rtSlot <= maxRtd) writeExtSlice(rt.rtSlot, rt.width, rt.height);
       }
-      ext3dMetaF32[42] = c3dVpW;
-      ext3dMetaF32[43] = c3dVpH;
-      device.queue.writeBuffer(ubExt3d, 0, ext3dStaging);
+      device.queue.writeBuffer(ubExt3d, 0, ext3dPerRtStaging, 0, needExtBytes);
+      if (ge.grown) {
+        c3dUBg = device.createBindGroup({
+          layout: bglC3dU,
+          entries: [
+            { binding: 0, resource: { buffer: ubC3dScene, offset: 0, size: M15_C3D_SCENE_BYTES } },
+            { binding: 1, resource: { buffer: ubC3dParams, offset: 0, size: M15_C3D_PARAMS_BYTES } },
+            { binding: 2, resource: { buffer: ubEnv, size: M15_ENV_BYTES } },
+            { binding: 3, resource: { buffer: ubExt3d, offset: 0, size: M15_EXT3D_BYTES } },
+          ],
+        });
+        envBg = device.createBindGroup({
+          layout: bglEnv,
+          entries: [
+            { binding: 0, resource: { buffer: ubEnv, size: M15_ENV_BYTES } },
+            { binding: 1, resource: shadowView || dummyShadowView },
+            { binding: 2, resource: { buffer: ubExt3d, size: M15_EXT3D_BYTES } },
+          ],
+        });
+      }
       envC1Staging.set(envStaging.subarray(0, M15_ENV_BYTES), 0);
       if (ex.csmEnabled) envC1Staging.set(ext3dStaging.subarray(80, 144), 0);
       device.queue.writeBuffer(ubEnvC1, 0, envC1Staging);
@@ -4238,7 +4304,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
             if (meshSlot > 0 && !gm) continue;
             if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count))) continue;
             const casc = ex.csmEnabled ? (item.targetRt & 1) : 0;
-            const shC3dIdx1 = (item.targetRt >>> 8) & 0xFF;
+            const shC3dTag = (item.targetRt >>> 8) & 0xFF;
+            const shC3dIdx1 = shC3dTag > 0 ? ((item.flags & 0xFFFF) || shC3dTag) : 0;
             if (gm) { sp.setVertexBuffer(0, gm.vbuf); sp.setIndexBuffer(gm.ibuf, "uint32"); }
             else { sp.setVertexBuffer(0, vb3); sp.setIndexBuffer(ib3, "uint32"); }
             if (shC3dIdx1 > 0 && shC3dIdx1 <= c3dCount) {
@@ -4249,12 +4316,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
                 sp.setViewport(casc * shadowSize, 0, shadowSize, shadowSize, 0, 1);
                 lastCasc = -1;
                 const aEnts = [2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
-                  const rs = cU[idx];
+                  const rs = cU[idx] & 0xFFFFFF;
+                  const aSf = rs !== 0 ? ((cU[idx] >>> 24) & 3) : 1;
                   const ent = rs !== 0 ? (texMap.get(rs) || whiteEnt) : whiteEnt;
                   const an = rs !== 0 ? (texAnisoMap.get(rs) || 0) : 0;
-                  return { ent, an };
+                  return { ent, an, aSf };
                 });
-                const tkey = `sh:${aEnts.map((e) => `${e.ent.viewId}:${e.an}`).join(":")}`;
+                const tkey = `sh:${aEnts.map((e) => `${e.ent.viewId}:${e.aSf}:${e.an}`).join(":")}`;
                 let shTexBg = c3dTexBgCache.get(tkey);
                 if (!shTexBg) {
                   const entries = [
@@ -4263,7 +4331,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
                   ];
                   for (let ai = 0; ai < 8; ai++) {
                     entries.push({ binding: 2 + ai * 2, resource: aEnts[ai].ent.view });
-                    entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(1, aEnts[ai].an) });
+                    entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(aEnts[ai].aSf, aEnts[ai].an) });
                   }
                   shTexBg = device.createBindGroup({
                     layout: bglC3dTex,
@@ -4272,7 +4340,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
                   c3dTexBgCache.set(tkey, shTexBg);
                 }
                 const dummyShBg = getC3dShBg(dummyShadowView, 0, dummyShadowView, 0);
-                sp.setBindGroup(0, c3dUBg, [(shC3dIdx1 - 1) * M15_C3D_SCENE_STRIDE, (shC3dIdx1 - 1) * M15_C3D_PARAMS_BYTES]);
+                sp.setBindGroup(0, c3dUBg, [(shC3dIdx1 - 1) * M15_C3D_SCENE_STRIDE, (shC3dIdx1 - 1) * M15_C3D_PARAMS_BYTES, 0]);
                 sp.setBindGroup(1, shTexBg);
                 sp.setBindGroup(2, dummyShBg);
                 if (item.instanceCount > 0) {
@@ -4328,20 +4396,22 @@ async function createM15WebGpuBackend(canvas, width, height) {
           const texAniso = safeSlot !== 0 ? (texAnisoMap.get(safeSlot) || 0) : 0;
           const pbrMask = item.flags & 0x3FFFFFFF;
           const blendIdx = (item.flags >>> 30) & 3;
-          const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
+          const c3dTag = (item.targetRt >>> 8) & 0xFF;
+          const c3dIdx1 = c3dTag > 0 ? ((item.flags & 0xFFFF) || c3dTag) : 0;
           if (c3dIdx1 > 0 && c3dIdx1 <= c3dCount) {
             const cBase = (c3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
             const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
             const cPipes = getC3dPipes(cU[0], cU[1], pipes.fmt, pipes.depthFmt);
             if (cPipes) {
               const aEnts = [2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
-                const raw = cU[idx];
+                const raw = cU[idx] & 0xFFFFFF;
+                const aSf = raw !== 0 ? ((cU[idx] >>> 24) & 3) : 1;
                 const safe = (selfTex !== 0 && raw === selfTex) ? 0 : raw;
                 const ae = safe !== 0 ? (texMap.get(safe) || whiteEnt) : whiteEnt;
                 const an = safe !== 0 ? (texAnisoMap.get(safe) || 0) : 0;
-                return { ent: ae, an };
+                return { ent: ae, an, aSf };
               });
-              const tkey = `${ent.viewId}:${texSflags}:${texAniso}:${aEnts.map((e) => `${e.ent.viewId}:${e.an}`).join(":")}`;
+              const tkey = `${ent.viewId}:${texSflags}:${texAniso}:${aEnts.map((e) => `${e.ent.viewId}:${e.aSf}:${e.an}`).join(":")}`;
               let cTexBg = c3dTexBgCache.get(tkey);
               if (!cTexBg) {
                 const entries = [
@@ -4350,7 +4420,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
                 ];
                 for (let ai = 0; ai < 8; ai++) {
                   entries.push({ binding: 2 + ai * 2, resource: aEnts[ai].ent.view });
-                  entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(1, aEnts[ai].an) });
+                  entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(aEnts[ai].aSf, aEnts[ai].an) });
                 }
                 cTexBg = device.createBindGroup({
                   layout: bglC3dTex,
@@ -4377,7 +4447,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
               } else {
                 pass.setPipeline(useDynC3 ? (getC3dDynPipe(cU[0], cU[1], pipes.fmt, pipes.depthFmt, false, blendIdx, rsDt, rsDnw, rsCm) || cPipes.p[blendIdx]) : cPipes.p[blendIdx]);
               }
-              pass.setBindGroup(0, c3dUBg, [(c3dIdx1 - 1) * M15_C3D_SCENE_STRIDE, (c3dIdx1 - 1) * M15_C3D_PARAMS_BYTES]);
+              pass.setBindGroup(0, c3dUBg, [(c3dIdx1 - 1) * M15_C3D_SCENE_STRIDE, (c3dIdx1 - 1) * M15_C3D_PARAMS_BYTES, rtSlot * M15_EXT3D_STRIDE]);
               pass.setBindGroup(1, cTexBg);
               pass.setBindGroup(2, shBg);
               if (item.instanceCount > 0) pass.drawIndexed(item.indexCount, item.instanceCount, item.firstIndex, 0, item.firstInstance);
@@ -4619,7 +4689,9 @@ async function createM15WebGpuBackend(canvas, width, height) {
       if (isBlk && ((cd.width & 3) !== 0 || (cd.height & 3) !== 0)) continue;
       seen.add(cd.slot);
       let cached = texCache.get(cd.slot);
-      if (!cached || !cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt) {
+      const cAniso = ((cd.pad || 0) >>> 2) & 7;
+      const cSflags = (cd.pad || 0) & 3;
+      if (!cached || !cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt || (cached.mipCount || 1) !== cd.mipCount) {
         if (cached) cached.tex.destroy();
         const t = device.createTexture({
           size: [cd.width, cd.height],
@@ -4628,8 +4700,11 @@ async function createM15WebGpuBackend(canvas, width, height) {
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
         const tv = t.createView();
-        cached = { tex: t, view: tv, w: cd.width, h: cd.height, fmt: cd.fmt, isCompressed: true, ent: makeTexEntries(tv) };
+        cached = { tex: t, view: tv, w: cd.width, h: cd.height, fmt: cd.fmt, mipCount: cd.mipCount, aniso: cAniso, sflags: cSflags, isCompressed: true, ent: makeTexEntries(tv) };
         texCache.set(cd.slot, cached);
+      } else {
+        cached.aniso = cAniso;
+        cached.sflags = cSflags;
       }
       let cur = cd.byteOffset;
       for (let lv = 0; lv < cd.mipCount; lv++) {
@@ -4818,12 +4893,14 @@ function createM15WebGl2Backend(canvas, width, height) {
   const extAniso = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") || gl.getExtension("MOZ_EXT_texture_filter_anisotropic");
   const maxGlAniso = extAniso ? Number(gl.getParameter(extAniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
   const glAnisoLevels = [1, 2, 4, 8, 16];
-  const mkGlSampler = (lin, rep, anisoBucket = 0) => {
+  const mkGlSampler = (lin, rep, anisoBucket = 0, useMipmap = false) => {
     const smp = gl.createSampler();
-    const f = (lin || anisoBucket > 0) ? gl.LINEAR : gl.NEAREST;
+    const isLin = lin || anisoBucket > 0;
+    const minF = useMipmap ? (isLin ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_NEAREST) : (isLin ? gl.LINEAR : gl.NEAREST);
+    const magF = isLin ? gl.LINEAR : gl.NEAREST;
     const wm = rep ? gl.REPEAT : gl.CLAMP_TO_EDGE;
-    gl.samplerParameteri(smp, gl.TEXTURE_MIN_FILTER, f);
-    gl.samplerParameteri(smp, gl.TEXTURE_MAG_FILTER, f);
+    gl.samplerParameteri(smp, gl.TEXTURE_MIN_FILTER, minF);
+    gl.samplerParameteri(smp, gl.TEXTURE_MAG_FILTER, magF);
     gl.samplerParameteri(smp, gl.TEXTURE_WRAP_S, wm);
     gl.samplerParameteri(smp, gl.TEXTURE_WRAP_T, wm);
     if (extAniso && anisoBucket > 0 && maxGlAniso > 1) {
@@ -4832,20 +4909,20 @@ function createM15WebGl2Backend(canvas, width, height) {
     return smp;
   };
   const glSamplers = [
-    mkGlSampler(false, false, 0),
-    mkGlSampler(true, false, 0),
-    mkGlSampler(false, true, 0),
-    mkGlSampler(true, true, 0),
+    mkGlSampler(false, false, 0, false),
+    mkGlSampler(true, false, 0, false),
+    mkGlSampler(false, true, 0, false),
+    mkGlSampler(true, true, 0, false),
   ];
   const glAnisoSamplers = new Map();
-  const getGlSampler = (sflags, anisoBucket) => {
+  const getGlSampler = (sflags, anisoBucket, useMipmap = false) => {
     const sf = sflags & 3;
     const ab = anisoBucket & 7;
-    if (ab === 0) return glSamplers[sf];
-    const key = `${sf}:${ab}`;
+    if (ab === 0 && !useMipmap) return glSamplers[sf];
+    const key = `${sf}:${ab}:${useMipmap ? 1 : 0}`;
     let s = glAnisoSamplers.get(key);
     if (!s) {
-      s = mkGlSampler((sf & 1) !== 0, (sf & 2) !== 0, ab);
+      s = mkGlSampler((sf & 1) !== 0, (sf & 2) !== 0, ab, useMipmap);
       glAnisoSamplers.set(key, s);
     }
     return s;
@@ -5110,34 +5187,45 @@ function createM15WebGl2Backend(canvas, width, height) {
       const seenTexSlots = new Set();
       const texMap = new Map();
       const texAnisoMap = new Map();
+      const texHasMips = new Set();
       const tdBase = s.td.p >>> 2;
       for (let i = 0; i < d.texCount; i++) {
         const rawSlot = mv.u32[tdBase + i * 4];
         const slot = rawSlot & 0xFFFFFF;
         const aniso = (rawSlot >>> 24) & 7;
+        const hasMips = ((rawSlot >>> 27) & 1) !== 0;
         const srgb = (rawSlot >>> 31) !== 0;
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
         if (!slot || !validTexDims(tw, th, off, d.texBytes)) continue;
         seenTexSlots.add(slot);
+        const wantMips = (hasMips || aniso > 0) && (tw > 1 || th > 1);
         const px = mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4);
         let cached = texCache.get(slot);
-        if (!cached || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb) {
+        if (!cached || cached.isCompressed || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb || Boolean(cached.hasMips) !== wantMips) {
           if (cached) gl.deleteTexture(cached.tex);
-          cached = { tex: mkTex(tw, th, px, false, false, srgb), w: tw, h: th, srgb, aniso };
+          cached = { tex: mkTex(tw, th, px, false, false, srgb), w: tw, h: th, srgb, aniso, hasMips: wantMips };
           texCache.set(slot, cached);
+          if (wantMips) {
+            gl.bindTexture(gl.TEXTURE_2D, cached.tex);
+            gl.generateMipmap(gl.TEXTURE_2D);
+          }
         } else {
           cached.aniso = aniso;
           gl.bindTexture(gl.TEXTURE_2D, cached.tex);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          if (wantMips) gl.generateMipmap(gl.TEXTURE_2D);
         }
         texMap.set(slot, cached.tex);
         texAnisoMap.set(slot, aniso);
+        if (wantMips) texHasMips.add(slot);
       }
       for (const [slot, cached] of texCache.entries()) {
         if (cached.isCompressed) {
           texMap.set(slot, cached.tex);
+          texAnisoMap.set(slot, cached.aniso || 0);
+          if ((cached.mipCount || 1) > 1) texHasMips.add(slot);
         } else if (!seenTexSlots.has(slot)) {
           gl.deleteTexture(cached.tex);
           texCache.delete(slot);
@@ -5202,7 +5290,8 @@ function createM15WebGl2Backend(canvas, width, height) {
           if (meshSlot > 0 && !gm) continue;
           if (item.indexCount === 0 || (gm ? !inRange(item.firstIndex, item.indexCount, gm.indexCount) : !inRange(item.firstIndex, item.indexCount, d.i3Count))) continue;
           const casc = ex.csmEnabled ? (item.targetRt & 1) : 0;
-          const shC3dIdx1 = (item.targetRt >>> 8) & 0xFF;
+          const shC3dTag = (item.targetRt >>> 8) & 0xFF;
+          const shC3dIdx1 = shC3dTag > 0 ? ((item.flags & 0xFFFF) || shC3dTag) : 0;
           gl.viewport(casc * shadowSize, 0, shadowSize, shadowSize);
           const shEnv = casc === 1 ? envArrC1 : envArr;
           if (shC3dIdx1 > 0 && shC3dIdx1 <= c3dCount) {
@@ -5217,10 +5306,11 @@ function createM15WebGl2Backend(canvas, width, height) {
               gl.colorMask(false, false, false, false);
               gl.useProgram(isInst ? cEnt.progShInst : cEnt.progSh);
               for (let ai = 0; ai < 8; ai++) {
-                const raw = cU[2 + ai];
+                const raw = cU[2 + ai] & 0xFFFFFF;
+                const aSf = raw !== 0 ? ((cU[2 + ai] >>> 24) & 3) : 1;
                 gl.activeTexture(gl.TEXTURE2 + ai);
                 gl.bindTexture(gl.TEXTURE_2D, raw !== 0 ? (texMap.get(raw) || whiteTex) : whiteTex);
-                gl.bindSampler(2 + ai, getGlSampler(1, raw !== 0 ? (texAnisoMap.get(raw) || 0) : 0));
+                gl.bindSampler(2 + ai, getGlSampler(aSf, raw !== 0 ? (texAnisoMap.get(raw) || 0) : 0, raw !== 0 && texHasMips.has(raw)));
               }
               gl.activeTexture(gl.TEXTURE0);
               gl.uniform1f(loc.flip, 1.0);
@@ -5317,28 +5407,30 @@ function createM15WebGl2Backend(canvas, width, height) {
           const eSf = es !== 0 ? ((item.texSlot >>> 22) & 3) : 0;
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D, ns !== 0 ? (texMap.get(ns) || whiteTex) : whiteTex);
-          gl.bindSampler(2, getGlSampler(nSf, ns !== 0 ? (texAnisoMap.get(ns) || 0) : 0));
+          gl.bindSampler(2, getGlSampler(nSf, ns !== 0 ? (texAnisoMap.get(ns) || 0) : 0, ns !== 0 && texHasMips.has(ns)));
           gl.activeTexture(gl.TEXTURE3);
           gl.bindTexture(gl.TEXTURE_2D, ms !== 0 ? (texMap.get(ms) || whiteTex) : whiteTex);
-          gl.bindSampler(3, getGlSampler(mSf, ms !== 0 ? (texAnisoMap.get(ms) || 0) : 0));
+          gl.bindSampler(3, getGlSampler(mSf, ms !== 0 ? (texAnisoMap.get(ms) || 0) : 0, ms !== 0 && texHasMips.has(ms)));
           gl.activeTexture(gl.TEXTURE4);
           gl.bindTexture(gl.TEXTURE_2D, es !== 0 ? (texMap.get(es) || whiteTex) : whiteTex);
-          gl.bindSampler(4, getGlSampler(eSf, es !== 0 ? (texAnisoMap.get(es) || 0) : 0));
+          gl.bindSampler(4, getGlSampler(eSf, es !== 0 ? (texAnisoMap.get(es) || 0) : 0, es !== 0 && texHasMips.has(es)));
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, t);
-          gl.bindSampler(0, getGlSampler(texSflags, texAniso));
-          const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
+          gl.bindSampler(0, getGlSampler(texSflags, texAniso, safeSlot !== 0 && texHasMips.has(safeSlot)));
+          const c3dTag = (item.targetRt >>> 8) & 0xFF;
+          const c3dIdx1 = c3dTag > 0 ? ((item.flags & 0xFFFF) || c3dTag) : 0;
           if (c3dIdx1 > 0 && c3dIdx1 <= c3dCount) {
             const cBase = (c3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
             const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
             const cEnt = c3dProgCache.get(`${cU[0]}:${cU[1]}`);
             if (cEnt) {
               for (let ai = 0; ai < 8; ai++) {
-                const raw = cU[2 + ai];
+                const raw = cU[2 + ai] & 0xFFFFFF;
+                const aSf = raw !== 0 ? ((cU[2 + ai] >>> 24) & 3) : 1;
                 const safe = (selfTex !== 0 && raw === selfTex) ? 0 : raw;
                 gl.activeTexture(gl.TEXTURE2 + ai);
                 gl.bindTexture(gl.TEXTURE_2D, safe !== 0 ? (texMap.get(safe) || whiteTex) : whiteTex);
-                gl.bindSampler(2 + ai, getGlSampler(1, safe !== 0 ? (texAnisoMap.get(safe) || 0) : 0));
+                gl.bindSampler(2 + ai, getGlSampler(aSf, safe !== 0 ? (texAnisoMap.get(safe) || 0) : 0, safe !== 0 && texHasMips.has(safe)));
               }
               const sdRaw = cU[10];
               const selfDepth = rtSlot > 0 ? (rtSelfDepth.get(rtSlot) || 0) : 0;
@@ -5652,14 +5744,19 @@ function createM15WebGl2Backend(canvas, width, height) {
       if (!intFmt) continue;
       seen.add(cd.slot);
       let cached = texCache.get(cd.slot);
-      if (cached && (!cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt)) {
+      const cAniso = ((cd.pad || 0) >>> 2) & 7;
+      const cSflags = (cd.pad || 0) & 3;
+      if (cached && (!cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt || (cached.mipCount || 1) !== cd.mipCount)) {
         gl.deleteTexture(cached.tex);
         cached = null;
       }
       if (!cached) {
         const t = gl.createTexture();
-        cached = { tex: t, w: cd.width, h: cd.height, fmt: cd.fmt, isCompressed: true };
+        cached = { tex: t, w: cd.width, h: cd.height, fmt: cd.fmt, mipCount: cd.mipCount, aniso: cAniso, sflags: cSflags, isCompressed: true };
         texCache.set(cd.slot, cached);
+      } else {
+        cached.aniso = cAniso;
+        cached.sflags = cSflags;
       }
       gl.bindTexture(gl.TEXTURE_2D, cached.tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, cd.mipCount > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
@@ -5851,6 +5948,31 @@ export function createWebHostHelpers() {
         element.removeEventListener?.("dragover", onDragOver);
         element.removeEventListener?.("drop", onDrop);
       };
+    },
+    openFilePicker({ accept = "", multiple = false } = {}) {
+      if (typeof document === "undefined" || !document.body) return Promise.resolve([]);
+      return new Promise((resolve) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        if (accept) input.accept = String(accept);
+        if (multiple) input.multiple = true;
+        input.style.display = "none";
+        let settled = false;
+        const finish = (files) => {
+          if (settled) return;
+          settled = true;
+          try { input.remove(); } catch {}
+          resolve(files);
+        };
+        input.addEventListener("change", () => finish(input.files ? Array.from(input.files) : []), { once: true });
+        input.addEventListener("cancel", () => finish([]), { once: true });
+        document.body.appendChild(input);
+        try {
+          input.click();
+        } catch {
+          finish([]);
+        }
+      });
     },
     downloadBlob(filename, bytes, mime = "application/octet-stream") {
       if (typeof document === "undefined" || !document.body || typeof Blob === "undefined" || typeof URL?.createObjectURL !== "function") return false;

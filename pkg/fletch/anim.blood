@@ -69,6 +69,7 @@ pub struct SkinnedPart {
     pub morph_weights: Vec<f32>
     pub material: Material3D
     pub pbr_maps: PbrMaterialMaps
+    pub material_ext: Material3DExt = Material3DExt.default()
     pub texture: TextureId
     pub transform: math.Mat4
     pub node_index: i32
@@ -96,6 +97,7 @@ pub struct ParsedAnimatedGlbPart {
     pub normal_scale: f32
     pub occlusion_strength: f32
     pub use_mr_ao: bool = false
+    pub material_ext: Material3DExt = Material3DExt.default()
     pub transform: math.Mat4
     pub node_index: i32
 }

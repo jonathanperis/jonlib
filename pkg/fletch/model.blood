@@ -69,7 +69,7 @@ priv struct GlbMatEntry {
 priv fn GlbMatEntry.default() -> GlbMatEntry {
     GlbMatEntry {
         material: Material3D.default(),
-        material_ext: Material3DExt.default(),
+        material_ext: Material3DExt.ggx(),
         base_image: .None,
         normal_image: .None,
         mr_image: .None,
@@ -495,7 +495,14 @@ priv fn parse_glb_buffer_views(
                     total_decoded = total_decoded + dec.len()
                     let di = decoded_bufs.len().to_i64()
                     let dlen = dec.len()
-                    let bv_stride = json_u64_or(bv_v, "byteStride", 0u64)
+                    let raw_bv_stride = json_u64_or(bv_v, "byteStride", 0u64)
+                    let bv_stride = if raw_bv_stride > 0u64 {
+                        raw_bv_stride
+                    } else if mode == .Attributes {
+                        estride
+                    } else {
+                        0u64
+                    }
                     decoded_bufs.push(move dec)
                     bvs.push(GlbBufferView { offset: 0u64, length: dlen, stride: bv_stride, decoded_idx: di })
                 }
@@ -651,13 +658,19 @@ priv fn json_tex_image_index(obj: view std.json.Value, field: str, tex_sources: 
 priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u64>]) -> GlbMatEntry {
     let entry = GlbMatEntry.default()
     let mr_tex_idx: Option<u64> = .None
+    let base_lin_r: f32 = 1.0f32
+    let base_lin_g: f32 = 1.0f32
+    let base_lin_b: f32 = 1.0f32
+    let base_lin_a: f32 = 1.0f32
+    let emis_lin_r: f32 = 0.0f32
+    let emis_lin_g: f32 = 0.0f32
+    let emis_lin_b: f32 = 0.0f32
     if mat_val.get_view("pbrMetallicRoughness") is .Some(pbr) {
         if pbr.get_view("baseColorFactor") is .Some(bcf) && bcf.is_array() && bcf.len() >= 4u64 {
-            let r = match bcf.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
-            let g = match bcf.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
-            let b = match bcf.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
-            let a = match bcf.at_view(3u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
-            entry.material.albedo = Rgba.new(unit_to_u8(r), unit_to_u8(g), unit_to_u8(b), unit_to_u8(a))
+            base_lin_r = match bcf.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            base_lin_g = match bcf.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            base_lin_b = match bcf.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
+            base_lin_a = match bcf.at_view(3u64) { .Some(x) => { let f = (x.as_f64() ?? 1.0).to_f32(); if std.f32.is_finite(f) { f } else { 1.0f32 } }, .None => 1.0f32 }
         }
         entry.material.metallic = std.f32.clamp(json_f32_or(pbr, "metallicFactor", 1.0f32), 0.0f32, 1.0f32)
         entry.material.roughness = std.f32.clamp(json_f32_or(pbr, "roughnessFactor", 1.0f32), 0.04f32, 1.0f32)
@@ -687,11 +700,10 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
         }
     }
     if mat_val.get_view("emissiveFactor") is .Some(ef) && ef.is_array() && ef.len() >= 3u64 {
-        let er = match ef.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
-        let eg = match ef.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
-        let eb = match ef.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
-        if er > 0.0f32 || eg > 0.0f32 || eb > 0.0f32 {
-            entry.material.emissive = Rgba.new(unit_to_u8(er), unit_to_u8(eg), unit_to_u8(eb), 255u8)
+        emis_lin_r = match ef.at_view(0u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        emis_lin_g = match ef.at_view(1u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        emis_lin_b = match ef.at_view(2u64) { .Some(x) => { let f = (x.as_f64() ?? 0.0).to_f32(); if std.f32.is_finite(f) { f } else { 0.0f32 } }, .None => 0.0f32 }
+        if emis_lin_r > 0.0f32 || emis_lin_g > 0.0f32 || emis_lin_b > 0.0f32 {
             entry.material.emissive_strength = 1.0f32
         }
     }
@@ -716,21 +728,36 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
         }
     }
     if entry.material_ext.shading_model != .BlinnPhong {
-        // glTF 2.0 factors are linear; encode to sRGB bytes so GGX/SSS decode recovers exact values.
-        let a = entry.material.albedo
+        // glTF 2.0 factors are linear; convert directly from f32 to sRGB bytes to avoid pre-quantization crush.
         entry.material.albedo = Rgba.new(
-            unit_to_u8(linear_to_srgb_f32(a.r.to_f32() / 255.0f32)),
-            unit_to_u8(linear_to_srgb_f32(a.g.to_f32() / 255.0f32)),
-            unit_to_u8(linear_to_srgb_f32(a.b.to_f32() / 255.0f32)),
-            a.a,
+            unit_to_u8(linear_to_srgb_f32(base_lin_r)),
+            unit_to_u8(linear_to_srgb_f32(base_lin_g)),
+            unit_to_u8(linear_to_srgb_f32(base_lin_b)),
+            unit_to_u8(base_lin_a),
         )
-        let e = entry.material.emissive
-        entry.material.emissive = Rgba.new(
-            unit_to_u8(linear_to_srgb_f32(e.r.to_f32() / 255.0f32)),
-            unit_to_u8(linear_to_srgb_f32(e.g.to_f32() / 255.0f32)),
-            unit_to_u8(linear_to_srgb_f32(e.b.to_f32() / 255.0f32)),
-            e.a,
+        if emis_lin_r > 0.0f32 || emis_lin_g > 0.0f32 || emis_lin_b > 0.0f32 {
+            entry.material.emissive = Rgba.new(
+                unit_to_u8(linear_to_srgb_f32(emis_lin_r)),
+                unit_to_u8(linear_to_srgb_f32(emis_lin_g)),
+                unit_to_u8(linear_to_srgb_f32(emis_lin_b)),
+                255u8,
+            )
+        }
+    } else {
+        entry.material.albedo = Rgba.new(
+            unit_to_u8(base_lin_r),
+            unit_to_u8(base_lin_g),
+            unit_to_u8(base_lin_b),
+            unit_to_u8(base_lin_a),
         )
+        if emis_lin_r > 0.0f32 || emis_lin_g > 0.0f32 || emis_lin_b > 0.0f32 {
+            entry.material.emissive = Rgba.new(
+                unit_to_u8(emis_lin_r),
+                unit_to_u8(emis_lin_g),
+                unit_to_u8(emis_lin_b),
+                255u8,
+            )
+        }
     }
     entry
 }
@@ -927,11 +954,29 @@ priv fn parse_glb_images_and_textures(
                         .None => {
                             let bv = bvs[bvi]
                             let src = bv_bytes(bv, bin, decoded)
-                            let decoded_img = try {
-                                image.decode(src[bv.offset..(bv.offset + bv.length)], image.Caps.default())?
-                            } catch {
-                                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
-                                    fail ModelError.ImageDecodeFailed
+                            let img_slice = src[bv.offset..(bv.offset + bv.length)]
+                            let is_ktx2 = (img_slice.len() >= 12u64
+                                && img_slice[0u64] == 0xABu8
+                                && img_slice[1u64] == 0x4Bu8
+                                && img_slice[2u64] == 0x54u8
+                                && img_slice[3u64] == 0x58u8)
+                                || (match iv.get_view("mimeType") {
+                                    .Some(mt) => (mt.as_str() ?? "") == "image/ktx2",
+                                    .None => false,
+                                })
+                            let decoded_img = if is_ktx2 {
+                                try {
+                                    parse_ktx2_bytes(img_slice)?.decode_rgba()?
+                                } catch {
+                                    _ => fail ModelError.ImageDecodeFailed,
+                                }
+                            } else {
+                                try {
+                                    image.decode(img_slice, image.Caps.default())?
+                                } catch {
+                                    image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                                        fail ModelError.ImageDecodeFailed
+                                    }
                                 }
                             }
                             let slot = images.len()
@@ -958,7 +1003,27 @@ priv fn parse_glb_images_and_textures(
                         .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
                         .None => .None,
                     },
-                    .None => .None,
+                    .None => match tv.get_view("extensions") {
+                        .Some(exts) => {
+                            if exts.is_object() {
+                                match exts.get_view("KHR_texture_basisu") {
+                                    .Some(kb) => {
+                                        if kb.is_object() {
+                                            match kb.get_view("source") {
+                                                .Some(sv) => match sv.as_u64() {
+                                                    .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
+                                                    .None => .None,
+                                                },
+                                                .None => .None,
+                                            }
+                                        } else { .None }
+                                    }
+                                    .None => .None,
+                                }
+                            } else { .None }
+                        }
+                        .None => .None,
+                    },
                 }
                 tex_sources.push(src)
             } else {
@@ -1018,6 +1083,13 @@ priv fn parse_glb_primitive(
         .None => .None,
     }
 
+    let mat = GlbMatEntry.default()
+    if prim.get_view("material") is .Some(mv) {
+        if mv.as_u64() is .Some(mi) && mi < mats.len() {
+            mat = mats[mi]
+        }
+    }
+    let encode_srgb = mat.material_ext.shading_model != .BlinnPhong
     let vcount = pos_acc.count
     let verts: Vec<Vertex3D> = Vec.with_capacity(vcount)
     for vi in 0..vcount {
@@ -1064,7 +1136,16 @@ priv fn parse_glb_primitive(
                     let cg = read_acc_f32(csrc, cbv, ca, vi, 1u64)?
                     let cb = read_acc_f32(csrc, cbv, ca, vi, 2u64)?
                     let cal = if ca.components == 4u64 { read_acc_f32(csrc, cbv, ca, vi, 3u64)? } else { 1.0f32 }
-                    Rgba.new(unit_to_u8(cr), unit_to_u8(cg), unit_to_u8(cb), unit_to_u8(cal))
+                    if encode_srgb {
+                        Rgba.new(
+                            unit_to_u8(linear_to_srgb_f32(cr)),
+                            unit_to_u8(linear_to_srgb_f32(cg)),
+                            unit_to_u8(linear_to_srgb_f32(cb)),
+                            unit_to_u8(cal),
+                        )
+                    } else {
+                        Rgba.new(unit_to_u8(cr), unit_to_u8(cg), unit_to_u8(cb), unit_to_u8(cal))
+                    }
                 } else {
                     WHITE
                 }
@@ -1098,12 +1179,6 @@ priv fn parse_glb_primitive(
     if idxs.len() < 3u64 || idxs.len() % 3u64 != 0u64 { fail ModelError.InvalidGlb }
     ensure_flat_normals(mut verts, idxs)
 
-    let mat = GlbMatEntry.default()
-    if prim.get_view("material") is .Some(mv) {
-        if mv.as_u64() is .Some(mi) && mi < mats.len() {
-            mat = mats[mi]
-        }
-    }
     let morph_targets = parse_glb_morph_targets(prim, bin, decoded, bvs, accs, verts.len(), mut morph_deltas_used)?
     ParsedGlbPrim { mesh: Mesh3D { vertices: verts, indices: idxs }, mat, morph_targets }
 }
@@ -1882,6 +1957,7 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                                         normal_scale: p.mat.normal_scale,
                                         occlusion_strength: p.mat.occlusion_strength,
                                         use_mr_ao: p.mat.use_mr_ao,
+                                        material_ext: p.mat.material_ext,
                                         transform: world_m,
                                         node_index: ni.to_i32(),
                                     })
@@ -1918,6 +1994,7 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                             normal_scale: p.mat.normal_scale,
                             occlusion_strength: p.mat.occlusion_strength,
                             use_mr_ao: p.mat.use_mr_ao,
+                            material_ext: p.mat.material_ext,
                             transform: math.Mat4.IDENTITY,
                             node_index: -1,
                         })
@@ -1972,6 +2049,7 @@ pub fn load_animated_glb_bytes(bytes: [u8]) -> AnimatedModel3D needs { Draw } fa
             morph_weights: move p.morph_weights,
             material: p.material,
             pbr_maps,
+            material_ext: p.material_ext,
             texture: tex,
             transform: p.transform,
             node_index: p.node_index,

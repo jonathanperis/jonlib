@@ -11901,3 +11901,190 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
     let c_fog = sm.eval_fragment_ex_full(s_fog, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc_f, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, sky, true, fog, Material3DExt.default(), ExtraLights3D.empty(), math.Vec4.ZERO, math.Vec4.ZERO, S3dDerivDeltas.none())
     assert c_fog.0 < 0.05f32 && c_fog.2 > 0.35f32 && c_fog.2 < 0.55f32
 }
+
+priv fn make_test_glb(json_str: str, bin: [u8]) -> Vec<u8> {
+    let json_bytes: Vec<u8> = []
+    push_test_str(mut json_bytes, json_str)
+    while (json_bytes.len() % 4u64) != 0u64 { json_bytes.push(32u8) }
+    let bin_pad: Vec<u8> = []
+    for i in 0..bin.len() { bin_pad.push(bin[i]) }
+    while (bin_pad.len() % 4u64) != 0u64 { bin_pad.push(0u8) }
+    let total = 12u64 + 8u64 + json_bytes.len() + 8u64 + bin_pad.len()
+    let glb: Vec<u8> = []
+    push_test_u32_le(mut glb, 0x46546C67u32)
+    push_test_u32_le(mut glb, 2u32)
+    push_test_u32_le(mut glb, total.to_u32())
+    push_test_u32_le(mut glb, json_bytes.len().to_u32())
+    push_test_u32_le(mut glb, 0x4E4F534Au32)
+    for bi in 0..json_bytes.len() { glb.push(json_bytes[bi]) }
+    push_test_u32_le(mut glb, bin_pad.len().to_u32())
+    push_test_u32_le(mut glb, 0x004E4942u32)
+    for bi in 0..bin_pad.len() { glb.push(bin_pad[bi]) }
+    glb
+}
+
+test "R3-12 glTF 2.0 PBR default, f32 linear->sRGB, COLOR_0, SkinnedPart.material_ext, meshopt v1 & stride, KHR_texture_basisu" {
+    // 1. Standard pbrMetallicRoughness GLB defaults to .PbrGgx, preserves dark linear baseColorFactor
+    //    (0.001 -> linear_to_srgb = 0.01292 -> ~3u8), encodes linear COLOR_0 (0.214 -> ~127u8),
+    //    and propagates material_ext onto SkinnedPart.
+    let bin: Vec<u8> = []
+    push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32)
+    push_test_f32_le(mut bin, 1.0f32); push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32)
+    push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 1.0f32); push_test_f32_le(mut bin, 0.0f32)
+    let col_off = bin.len()
+    for _vi in 0..3u64 {
+        push_test_f32_le(mut bin, 0.214f32)
+        push_test_f32_le(mut bin, 0.214f32)
+        push_test_f32_le(mut bin, 0.214f32)
+        push_test_f32_le(mut bin, 0.5f32)
+    }
+    let idx_off = bin.len()
+    push_test_u32_le(mut bin, 0u32); push_test_u32_le(mut bin, 1u32); push_test_u32_le(mut bin, 2u32)
+
+    // Embed a 4x4 BC7 Zstd-compressed KTX2 image via KHR_texture_basisu.
+    let ktx_lv: Vec<u8> = [4u8, 254u8, 7u8, 0u8, 0u8, 0u8, 254u8, 7u8, 0u8, 0u8, 0u8, 254u8, 7u8, 0u8, 0u8, 0u8]
+    let ktx_tex = Ktx2Texture {
+        width: 4u32,
+        height: 4u32,
+        format: .Bc7Srgb,
+        levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: move ktx_lv }],
+    }
+    let ktx_bytes = ktx_tex.to_ktx2_bytes(true)?
+    let ktx_off = bin.len()
+    for bi in 0..ktx_bytes.len() { bin.push(ktx_bytes[bi]) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":${col_off},\"byteLength\":48},{\"buffer\":0,\"byteOffset\":${idx_off},\"byteLength\":12},{\"buffer\":0,\"byteOffset\":${ktx_off},\"byteLength\":${ktx_bytes.len()}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5125,\"count\":3,\"type\":\"SCALAR\"}],\"images\":[{\"bufferView\":3,\"mimeType\":\"image/ktx2\"}],\"textures\":[{\"extensions\":{\"KHR_texture_basisu\":{\"source\":0}}}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.001,0.001,0.001,0.75],\"metallicFactor\":0.2,\"roughnessFactor\":0.6,\"baseColorTexture\":{\"index\":0}},\"emissiveFactor\":[0.001,0.0,0.0]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1},\"indices\":2,\"material\":0}]}]}"
+    let glb = make_test_glb(json, bin)
+    let parsed = parse_glb_bytes(glb)?
+    assert parsed.parts.len() == 1u64
+    assert parsed.parts[0u64].material_ext.shading_model == .PbrGgx
+    assert parsed.parts[0u64].material.albedo.r >= 3u8
+    assert parsed.parts[0u64].material.albedo.a >= 190u8 && parsed.parts[0u64].material.albedo.a <= 192u8
+    assert parsed.parts[0u64].material.emissive.r >= 3u8
+    assert parsed.parts[0u64].mesh.vertices[0u64].color.r >= 124u8 && parsed.parts[0u64].mesh.vertices[0u64].color.r <= 130u8
+    assert parsed.parts[0u64].mesh.vertices[0u64].color.a >= 126u8 && parsed.parts[0u64].mesh.vertices[0u64].color.a <= 129u8
+    assert parsed.images.len() == 1u64
+    assert parsed.images[0u64].w == 4u32 && parsed.images[0u64].h == 4u32
+    assert parsed.parts[0u64].image_index == .Some(0u64)
+
+    provide { Headless.Software(16u32, 16u32) } {
+        let anim_m = load_animated_glb_bytes(glb)?
+        assert anim_m.parts.len() == 1u64
+        assert anim_m.parts[0u64].material_ext.shading_model == .PbrGgx
+        unload_animated_model(anim_m)
+    }
+
+    // 2. EXT_meshopt_compression omitted bufferView.byteStride falls back to ext.byteStride (16B padded VEC3).
+    let padded: Vec<u8> = []
+    push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 99.0f32)
+    push_test_f32_le(mut padded, 2.5f32); push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 88.0f32)
+    push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 3.5f32); push_test_f32_le(mut padded, 0.0f32); push_test_f32_le(mut padded, 77.0f32)
+    let enc_pad = meshopt_encode_vertex_buffer(3u64, 16u64, padded)?
+    let pbin: Vec<u8> = []
+    for bi in 0..enc_pad.len() { pbin.push(enc_pad[bi]) }
+    let pjson = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${pbin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":0,\"byteLength\":${enc_pad.len()},\"byteStride\":16,\"count\":3,\"mode\":\"ATTRIBUTES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}]}"
+    let pglb = make_test_glb(pjson, pbin)
+    let pparsed = parse_glb_bytes(pglb)?
+    assert std.f32.abs(pparsed.parts[0u64].mesh.vertices[1u64].pos.x - 2.5f32) < 1e-5f32
+    assert std.f32.abs(pparsed.parts[0u64].mesh.vertices[2u64].pos.y - 3.5f32) < 1e-5f32
+
+    // 3. meshopt vertex codec v1 (0xA1): all 3 channel modes (u8, u16, u32 xor rotate=3) and all 4 ctrl modes (0/1/2/3).
+    let v1_raw: [u8; 192] = [10u8,50u8,77u8,13u8,232u8,3u8,80u8,195u8,0u8,0u8,52u8,18u8,10u8,52u8,77u8,50u8,20u8,5u8,192u8,193u8,3u8,2u8,53u8,18u8,11u8,54u8,77u8,87u8,64u8,6u8,48u8,192u8,6u8,4u8,54u8,18u8,10u8,56u8,77u8,124u8,108u8,7u8,160u8,190u8,9u8,6u8,55u8,18u8,10u8,58u8,77u8,161u8,152u8,8u8,16u8,189u8,12u8,8u8,56u8,18u8,10u8,60u8,77u8,198u8,196u8,9u8,128u8,187u8,15u8,10u8,57u8,18u8,10u8,62u8,77u8,235u8,240u8,10u8,240u8,185u8,18u8,12u8,58u8,18u8,11u8,64u8,77u8,16u8,28u8,12u8,96u8,184u8,21u8,14u8,59u8,18u8,10u8,66u8,77u8,53u8,72u8,13u8,208u8,182u8,24u8,16u8,60u8,18u8,10u8,68u8,77u8,90u8,116u8,14u8,64u8,181u8,27u8,18u8,61u8,18u8,10u8,70u8,77u8,127u8,160u8,15u8,176u8,179u8,30u8,20u8,62u8,18u8,10u8,72u8,77u8,164u8,204u8,16u8,32u8,178u8,33u8,22u8,63u8,18u8,10u8,74u8,77u8,201u8,248u8,17u8,144u8,176u8,36u8,24u8,64u8,18u8,11u8,76u8,77u8,238u8,36u8,19u8,0u8,175u8,39u8,26u8,65u8,18u8,10u8,78u8,77u8,19u8,80u8,20u8,112u8,173u8,42u8,28u8,66u8,18u8,10u8,80u8,77u8,56u8,124u8,21u8,224u8,171u8,45u8,30u8,67u8,18u8]
+    let v1_enc: [u8; 209] = [161u8,228u8,85u8,85u8,1u8,140u8,97u8,2u8,1u8,2u8,1u8,2u8,1u8,1u8,63u8,255u8,255u8,255u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,4u8,0u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,74u8,3u8,0u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,88u8,3u8,0u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,2u8,3u8,0u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,31u8,3u8,0u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,3u8,0u8,24u8,40u8,120u8,40u8,24u8,232u8,56u8,104u8,24u8,40u8,248u8,40u8,24u8,104u8,56u8,3u8,0u8,16u8,48u8,16u8,112u8,16u8,48u8,16u8,240u8,16u8,48u8,17u8,112u8,16u8,48u8,16u8,3u8,0u8,8u8,24u8,8u8,120u8,8u8,24u8,8u8,56u8,8u8,24u8,8u8,248u8,8u8,24u8,8u8,3u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,3u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,10u8,50u8,77u8,13u8,232u8,3u8,80u8,195u8,0u8,0u8,52u8,18u8,0u8,1u8,50u8]
+    let v1_dec = meshopt_decode_vertex_buffer(16u64, 12u64, v1_enc)?
+    assert v1_dec.len() == 192u64
+    for i in 0..192u64 {
+        assert v1_dec[i] == v1_raw[i]
+    }
+}
+
+test "R3-17 codec dynamic Huffman BTYPE=10 smw1z/smwp1z vectors, pre-decode cap & lenient base64url" {
+    // Generated by Node zlib.deflateRawSync({ level: 6 }) — verified BTYPE=10 (dynamic Huffman).
+    let smw_code = "smw1z.7ZPdboJAEIXf5VxPDLM_oPsqjTEoe7GpLkZQ2xrfvQFCATub9AF6S86cfDPf8sDNX5pQRzgm7EN98nBorvHs2_K4O_myqu8gNN5XcKy0sTmhOZf3CPfAB5xZWcInnCJ8wWVPgo9taINv4N4eCBVcRngPsYLDoQ4R1I1xP8Tj0BDkKXgpWz8kzbx-Zces-snu62s8-N25rIaBoh_Qy2otMWR90rxWGwmDdR-2y1qbpOB8vuFUnksgm-UJh2QhYSg1326qXSdBlJ1vOeY3AoZaz1ecurs7_SbRskJOguiESVYCixYtdhKEF5LwyCbJYkSbbAUSkxDZCRZYRJVcJEnsq9AtoQ3H_vfRxLSmnAwpyqggS_9f8r9fY_v8Bg"
+    let dec1 = decode_share_code(smw_code, "smw1z.", 4096u64)?
+    assert dec1.len() == 1247u64
+    assert sha256_hex(dec1) == "37d46a4575ab3b4feeeec75eb244e06c6f44ae6c9e9db6785126382b95640cbc"
+
+    // Multi-block >36KB course pack (exercises 32KB sliding window across blocks).
+    let smwp_code = "smwp1z.7dq9agMxEMTxd1Gtwjo7X_cqwV2uMFyXkASM3z0EAlJnLip0C79ucWV2R_85hrmmrzSXnNblc1nf0_x6TZe37zQfcvq4rMvvL4d8zCWf8pRNdkAH3sKueXC-5T-Glcqwnfw3kx3QgbdwjweVYVNlGHqgB3qgR5CvicqwY2XYTv6byQ7owFu4x4PKsFNlGHqgB3qgR5CvicqwB5n-bq5isgM62J7pP8r0vRwvh4uEc9LKsCeZ_m6uYrIDOtie6T_L9L0cL4eLhHPSyrAXmf5urmKyAzrYnukXRX2ygVA2Es9AG4hp6o8-hskO6KAn1S-q-gQEpgwlnpU2ENPVH30Mkx3QQU-uX5T1CQhMGUo8K20gpq0_-hgmO6CDrmBfXZ-AwJShxLPSBmL6-qOPYbIDOugK9hX2CQhMGUo8K20gprE_-hgmO6CDnmB_0tgnIDBlKPGstIGYxv7oY5jsgA56gv1JY5-AwJShxLPSBmIa-6OPYbIDOugJ9ieNfQICU4YSz0obiGnsjz6GyQ7ooCvY19gnIDBlKPGstIGYxv7oY5jsgA66gn2NfQICU4YSz0obiGnsjz6GyQ7oIP8j2D_ffgA"
+    let decp = decode_share_code(smwp_code, "smwp1z.", 65536u64)?
+    assert decp.len() == 36638u64
+    assert sha256_hex(decp) == "98f7d46fbc43ea8676c41b9e2a37afa0c99767982930e2d5b4fd232992dba958"
+
+    // Pre-decode max_encoded_bytes cap rejects before Base64 decoding (even on invalid chars).
+    let capped_err = try {
+        let _ = decode_share_code_capped("smw1z.!!!!@@@@####", "smw1z.", 8u64, 1024u64)?
+        false
+    } catch {
+        CodecError.OutputLimitExceeded => true,
+        other => fail other,
+    }
+    assert capped_err
+
+    // Lenient decode strips whitespace, accepts optional trailing '=' padding, and maps '+'/'/'.
+    let b_len = base64url_decode_lenient("  ab+c\n /w==  ")?
+    assert b_len.len() == 4u64
+    let smw_lenient = "  smw1z.7ZPdboJAEIXf5VxPDLM/oPsqjTEoe7GpLkZQ2xrfvQFCATub9AF6S86cfDPf8sDNX5pQRzgm7EN98nBorvHs2/K4O/myqu8gNN5XcKy0sTmhOZf3CPfAB5xZWcInnCJ8wWVPgo9taINv4N4eCBVcRngPsYLDoQ4R1I1xP8Tj0BDkKXgpWz8kzbx+Zces+snu62s8+N25rIaBoh/Qy2otMWR90rxWGwmDdR+2y1qbpOB8vuFUnksgm+UJh2QhYSg1326qXSdBlJ1vOeY3AoZaz1ecurs7/SbRskJOguiESVYCixYtdhKEF5LwyCbJYkSbbAUSkxDZCRZYRJVcJEnsq9AtoQ3H/vfRxLSmnAwpyqggS/9f8r9fY/v8Bg==  "
+    let dec_len = decode_share_code_lenient(smw_lenient, "smw1z.", 1024u64, 4096u64)?
+    assert dec_len.len() == 1247u64
+    assert sha256_hex(dec_len) == "37d46a4575ab3b4feeeec75eb244e06c6f44ae6c9e9db6785126382b95640cbc"
+}
+
+test "R3-18 KTX2 spec-compliant DFD and CPU BC7 decoder (modes 0..7, reserved, odd dims & upload)" {
+    let dummy16: Vec<u8> = Vec.filled(16u64, 0u8)
+    let k_rgba = Ktx2Texture { width: 2u32, height: 2u32, format: .Rgba8Srgb, levels: [Ktx2MipLevel { width: 2u32, height: 2u32, data: dummy16.clone() }] }
+    let k_bc3 = Ktx2Texture { width: 4u32, height: 4u32, format: .Bc3Unorm, levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: dummy16.clone() }] }
+    let k_bc7 = Ktx2Texture { width: 4u32, height: 4u32, format: .Bc7Srgb, levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: dummy16.clone() }] }
+    let k_astc = Ktx2Texture { width: 4u32, height: 4u32, format: .Astc4x4Unorm, levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: dummy16 }] }
+
+    let b_rgba = k_rgba.to_ktx2_bytes(false)?
+    let b_bc3 = k_bc3.to_ktx2_bytes(false)?
+    let b_bc7 = k_bc7.to_ktx2_bytes(true)?
+    let b_astc = k_astc.to_ktx2_bytes(false)?
+
+    assert b_rgba[48u64] == 104u8 && b_rgba[52u64] == 92u8
+    assert b_rgba[104u64 + 12u64] == 1u8 && b_rgba[104u64 + 14u64] == 2u8 && b_rgba[104u64 + 20u64] == 4u8
+    assert b_bc3[52u64] == 60u8 && b_bc3[104u64 + 12u64] == 130u8 && b_bc3[104u64 + 14u64] == 1u8 && b_bc3[104u64 + 16u64] == 3u8 && b_bc3[104u64 + 20u64] == 16u8
+    assert b_bc7[52u64] == 44u8 && b_bc7[104u64 + 12u64] == 134u8 && b_bc7[104u64 + 14u64] == 2u8 && b_bc7[104u64 + 20u64] == 16u8
+    assert b_astc[52u64] == 44u8 && b_astc[104u64 + 12u64] == 162u8 && b_astc[104u64 + 14u64] == 1u8 && b_astc[104u64 + 20u64] == 16u8
+
+    // Verified BC7 mode 0..7 blocks + reserved mode 0x00.
+    let bc7_m0: [u8; 16] = [225u8, 31u8, 0u8, 0u8, 224u8, 31u8, 0u8, 0u8, 224u8, 255u8, 7u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let bc7_m1: [u8; 16] = [2u8, 255u8, 15u8, 0u8, 0u8, 0u8, 0u8, 0u8, 240u8, 255u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let bc7_m2: [u8; 16] = [4u8, 254u8, 7u8, 0u8, 0u8, 0u8, 254u8, 7u8, 0u8, 0u8, 0u8, 254u8, 7u8, 0u8, 0u8, 0u8]
+    let bc7_m3: [u8; 16] = [8u8, 252u8, 255u8, 0u8, 0u8, 0u8, 240u8, 255u8, 3u8, 0u8, 0u8, 192u8, 3u8, 0u8, 0u8, 0u8]
+    let bc7_m4: [u8; 16] = [176u8, 224u8, 3u8, 240u8, 1u8, 240u8, 3u8, 0u8, 0u8, 0u8, 56u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let bc7_m5: [u8; 16] = [160u8, 255u8, 63u8, 0u8, 0u8, 0u8, 0u8, 2u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let bc7_m6: [u8; 16] = [64u8, 192u8, 31u8, 240u8, 7u8, 0u8, 254u8, 191u8, 241u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let bc7_m7: [u8; 16] = [128u8, 192u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 222u8, 3u8, 0u8, 0u8, 0u8]
+    let bc7_res: [u8; 16] = [0u8; 16]
+
+    let p0 = decode_bc7_to_rgba(4u32, 4u32, bc7_m0)?
+    assert p0[0u64] == 255u8 && p0[1u64] == 8u8 && p0[3u64] == 255u8 && p0[9u64] == 255u8 && p0[42u64] == 255u8
+    let p1 = decode_bc7_to_rgba(4u32, 4u32, bc7_m1)?
+    assert p1[0u64] == 255u8 && p1[1u64] == 2u8 && p1[10u64] == 255u8
+    let p2 = decode_bc7_to_rgba(4u32, 4u32, bc7_m2)?
+    assert p2[0u64] == 255u8 && p2[1u64] == 0u8 && p2[9u64] == 255u8 && p2[42u64] == 255u8
+    let p3 = decode_bc7_to_rgba(4u32, 4u32, bc7_m3)?
+    assert p3[0u64] == 255u8 && p3[1u64] == 1u8 && p3[9u64] == 255u8
+    let p4 = decode_bc7_to_rgba(4u32, 4u32, bc7_m4)?
+    assert p4[2u64] == 255u8 && p4[3u64] == 0u8 && p4[4u64] == 0u8 && p4[7u64] == 255u8
+    let p5 = decode_bc7_to_rgba(4u32, 4u32, bc7_m5)?
+    assert p5[0u64] == 255u8 && p5[1u64] == 128u8 && p5[2u64] == 0u8 && p5[3u64] == 0u8
+    let p6 = decode_bc7_to_rgba(4u32, 4u32, bc7_m6)?
+    assert p6[0u64] == 1u8 && p6[3u64] == 255u8 && p6[4u64] == 255u8 && p6[5u64] == 255u8 && p6[7u64] == 127u8
+    let p7 = decode_bc7_to_rgba(4u32, 4u32, bc7_m7)?
+    assert p7[0u64] == 255u8 && p7[3u64] == 255u8 && p7[10u64] == 255u8 && p7[11u64] == 125u8
+    let pr = decode_bc7_to_rgba(3u32, 2u32, bc7_res)?
+    assert pr.len() == 24u64 && pr[0u64] == 0u8 && pr[3u64] == 0u8
+
+    // End-to-end Zstd-compressed BC7 KTX2 upload on Headless.Software.
+    let bc7_lv: Vec<u8> = []
+    for i in 0..16u64 { bc7_lv.push(bc7_m2[i]) }
+    let bc7_ktx = Ktx2Texture { width: 4u32, height: 4u32, format: .Bc7Srgb, levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: move bc7_lv }] }
+    let bc7_bytes = bc7_ktx.to_ktx2_bytes(true)?
+    provide { Headless.Software(16u32, 16u32) } {
+        let tid = load_texture_ktx2_bytes(bc7_bytes)?
+        assert !tid.is_none() && tid.width == 4u32 && tid.height == 4u32
+        assert unload_texture(tid)
+    }
+}

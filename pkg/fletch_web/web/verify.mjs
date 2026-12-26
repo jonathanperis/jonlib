@@ -1,7 +1,7 @@
 // Zero-dependency Node verifier for freestanding zero-import fletch_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers } from "./bridge.mjs";
+import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers, createAudioStreamer } from "./bridge.mjs";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
@@ -565,4 +565,6 @@ if (terraPath) {
   assert.equal(el.style.cursor, "not-allowed");
   const sc = h.backingScale();
   assert.ok(Number.isFinite(sc) && sc >= 0.25 && sc <= 8);
+  assert.equal(typeof createAudioStreamer, "function");
+  assert.equal(typeof h.openFilePicker, "function");
 }

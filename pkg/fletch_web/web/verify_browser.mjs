@@ -53,17 +53,17 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
 function decodePngRgba(pngBuf) {
-  let off = 8, w = 0, h = 0, idat = [];
+  let off = 8, w = 0, h = 0, colorType = 6, idat = [];
   while (off + 8 <= pngBuf.length) {
     const len = pngBuf.readUInt32BE(off);
     const type = pngBuf.toString("ascii", off + 4, off + 8);
-    if (type === "IHDR") { w = pngBuf.readUInt32BE(off + 8); h = pngBuf.readUInt32BE(off + 12); }
+    if (type === "IHDR") { w = pngBuf.readUInt32BE(off + 8); h = pngBuf.readUInt32BE(off + 12); colorType = pngBuf[off + 17]; }
     else if (type === "IDAT") idat.push(pngBuf.subarray(off + 8, off + 8 + len));
     else if (type === "IEND") break;
     off += 12 + len;
   }
   const raw = zlib.inflateSync(Buffer.concat(idat));
-  const bpp = 4, stride = w * bpp, recon = Buffer.alloc(w * h * bpp);
+  const bpp = colorType === 2 ? 3 : 4, stride = w * bpp, recon = Buffer.alloc(w * h * bpp);
   const paeth = (a, b, c) => {
     const p = a + b - c;
     const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
@@ -97,12 +97,13 @@ function countCenterColorBuckets(pngBuf) {
 function countPngDiffPx(pngA, pngB, tol = 2) {
   const a = decodePngRgba(pngA);
   const b = decodePngRgba(pngB);
-  const n = Math.min(a.recon.length, b.recon.length);
+  const totalPx = Math.min(a.w * a.h, b.w * b.h);
   let diff = 0;
-  for (let i = 0; i + 3 < n; i += 4) {
-    if (Math.abs(a.recon[i] - b.recon[i]) > tol ||
-        Math.abs(a.recon[i + 1] - b.recon[i + 1]) > tol ||
-        Math.abs(a.recon[i + 2] - b.recon[i + 2]) > tol) diff += 1;
+  for (let px = 0; px < totalPx; px++) {
+    const ia = px * a.bpp, ib = px * b.bpp;
+    if (Math.abs(a.recon[ia] - b.recon[ib]) > tol ||
+        Math.abs(a.recon[ia + 1] - b.recon[ib + 1]) > tol ||
+        Math.abs(a.recon[ia + 2] - b.recon[ib + 2]) > tol) diff += 1;
   }
   return diff;
 }

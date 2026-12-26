@@ -1,0 +1,311 @@
+namespace fletch_web
+
+/// 96-byte extended browser input packet carrying all 82 `fletch.Key` states, modifiers, DPI scale, and gamepad 0.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Eq)
+pub struct WebInputPacketEx {
+    pub keys_down: [u32; 3]
+    pub keys_pressed: [u32; 3]
+    pub keys_repeat: [u32; 3]
+    pub mouse_buttons: u32
+    pub mouse_x: f32
+    pub mouse_y: f32
+    pub wheel_x: f32
+    pub wheel_y: f32
+    pub modifiers: u32
+    pub backing_scale: f32
+    pub flags: u32
+    pub gp_buttons: u32
+    pub gp_axes: [f32; 6]
+}
+
+pub fn WebInputPacketEx.zero() -> WebInputPacketEx {
+    WebInputPacketEx {
+        keys_down: [0u32; 3],
+        keys_pressed: [0u32; 3],
+        keys_repeat: [0u32; 3],
+        mouse_buttons: 0u32,
+        mouse_x: 0.0f32,
+        mouse_y: 0.0f32,
+        wheel_x: 0.0f32,
+        wheel_y: 0.0f32,
+        modifiers: 0u32,
+        backing_scale: 1.0f32,
+        flags: 0u32,
+        gp_buttons: 0u32,
+        gp_axes: [0.0f32; 6],
+    }
+}
+
+/// Host control surface for injecting browser DOM/Gamepad/clipboard/file-drop state into `fletch_web.Input`.
+pub service fletch_web.InputControl {
+    fn apply_packet_ex(pkt: WebInputPacketEx)
+    fn push_text_input(text: str)
+    fn push_char_code(codepoint: u32)
+    fn set_ime_composition(preedit: str, cursor_byte: u64)
+    fn clear_ime_composition()
+    fn push_dropped_file(name: str)
+    fn set_gamepad_name(pad: u32, name: str)
+    fn set_mouse_cursor_host(cursor: fletch.MouseCursor)
+}
+
+/// Host control surface bridging browser clipboard, URL opens, file picker, and storage into `fletch_web.Platform`.
+pub service fletch_web.PlatformControl {
+    fn set_clipboard_cache(text: str)
+    fn queue_open_file(name: str)
+    fn queue_save_file(name: str)
+    fn take_pending_urls() -> Vec<str>
+    fn last_filter_spec() -> str
+}
+
+priv struct WebInputHostState {
+    inp: fletch.InputState
+}
+
+priv fn new_web_input_state() -> Shared<Mutex<WebInputHostState>> {
+    Shared.new_mutex(WebInputHostState { inp: fletch.InputState.new() })
+}
+
+priv fn release_web_input_state(move s: Shared<Mutex<WebInputHostState>>) {
+    Shared.release_mutex(move s)
+}
+
+priv fn apply_web_pkt_to_state(mut s: fletch.InputState, pkt: WebInputPacketEx) {
+    s.begin_frame()
+    for i in 0..fletch.KEY_COUNT {
+        let w = i / 32u64
+        let b = (i % 32u64).to_u32()
+        let down = ((pkt.keys_down[w] >> b) & 1u32) != 0u32
+        let pressed = ((pkt.keys_pressed[w] >> b) & 1u32) != 0u32
+        let rep = ((pkt.keys_repeat[w] >> b) & 1u32) != 0u32
+        s.curr_keys[i] = down || pressed
+        if pressed {
+            s.prev_keys[i] = false
+        }
+        s.curr_repeat_keys[i] = rep
+    }
+    for mb in 0..fletch.MOUSE_BUTTON_COUNT {
+        s.curr_mouse[mb] = ((pkt.mouse_buttons >> mb.to_u32()) & 1u32) != 0u32
+    }
+    let mx = if std.f32.is_finite(pkt.mouse_x) { pkt.mouse_x } else { 0.0f32 }
+    let my = if std.f32.is_finite(pkt.mouse_y) { pkt.mouse_y } else { 0.0f32 }
+    s.mouse_pos = math.Vec2.new(mx, my)
+    let wx = if std.f32.is_finite(pkt.wheel_x) { pkt.wheel_x } else { 0.0f32 }
+    let wy = if std.f32.is_finite(pkt.wheel_y) { pkt.wheel_y } else { 0.0f32 }
+    s.mouse_wheel = math.Vec2.new(wx, wy)
+    if std.f32.is_finite(pkt.backing_scale) && pkt.backing_scale > 0.0f32 {
+        s.backing_scale = std.f32.clamp(pkt.backing_scale, 0.25f32, 8.0f32)
+    }
+    s.window_resized = (pkt.flags & 1u32) != 0u32
+    s.close_requested = (pkt.flags & 2u32) != 0u32
+    s.cursor_hidden = (pkt.flags & 4u32) != 0u32
+    if s.gamepads.len() > 0u64 {
+        s.gamepads[0u64].connected = (pkt.flags & 8u32) != 0u32
+        for bi in 0..fletch.GAMEPAD_BUTTON_COUNT {
+            s.gamepads[0u64].curr_buttons[bi] = ((pkt.gp_buttons >> bi.to_u32()) & 1u32) != 0u32
+        }
+        for ai in 0..6u64 {
+            let av = pkt.gp_axes[ai]
+            s.gamepads[0u64].axes[ai] = if std.f32.is_finite(av) { std.f32.clamp(av, -1.0f32, 1.0f32) } else { 0.0f32 }
+        }
+    }
+    let _ = pkt.modifiers
+}
+
+/// Pure freestanding Wasm32 `fletch.Input` layer driven by `WebInputPacketEx` (zero FFI, `caps: []`).
+pub layer fletch_web.Input: fletch.Input, fletch_web.InputControl {
+    let state: Shared<Mutex<WebInputHostState>> = new_web_input_state()
+    defer release_web_input_state(move state)
+
+    fn is_key_down(k: fletch.Key) -> bool { Shared.with_mutex(state) { s => s.inp.is_key_down(k) } }
+    fn is_key_pressed(k: fletch.Key) -> bool { Shared.with_mutex(state) { s => s.inp.is_key_pressed(k) } }
+    fn is_key_pressed_repeat(k: fletch.Key) -> bool { Shared.with_mutex(state) { s => s.inp.is_key_pressed_repeat(k) } }
+    fn is_key_released(k: fletch.Key) -> bool { Shared.with_mutex(state) { s => s.inp.is_key_released(k) } }
+    fn is_key_up(k: fletch.Key) -> bool { Shared.with_mutex(state) { s => s.inp.is_key_up(k) } }
+    fn get_char_pressed() -> u32 { Shared.with_mutex(state) { mut s => s.inp.pop_char() } }
+    fn is_cursor_hidden() -> bool { Shared.with_mutex(state) { s => s.inp.is_cursor_hidden() } }
+    fn is_mouse_button_down(b: fletch.MouseButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_mouse_button_down(b) } }
+    fn is_mouse_button_pressed(b: fletch.MouseButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_mouse_button_pressed(b) } }
+    fn is_mouse_button_released(b: fletch.MouseButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_mouse_button_released(b) } }
+    fn is_mouse_button_up(b: fletch.MouseButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_mouse_button_up(b) } }
+    fn mouse_position() -> math.Vec2 { Shared.with_mutex(state) { s => s.inp.mouse_position() } }
+    fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { s => s.inp.mouse_delta() } }
+    fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { s => s.inp.mouse_wheel_move() } }
+    fn window_should_close() -> bool { Shared.with_mutex(state) { s => s.inp.window_should_close() } }
+    fn set_mouse_cursor(cursor: fletch.MouseCursor) { Shared.with_mutex(state) { mut s => s.inp.set_mouse_cursor(cursor) } }
+    fn get_mouse_cursor() -> fletch.MouseCursor { Shared.with_mutex(state) { s => s.inp.get_mouse_cursor() } }
+    fn backing_scale() -> f32 { Shared.with_mutex(state) { s => s.inp.get_backing_scale() } }
+    fn is_window_resized() -> bool { Shared.with_mutex(state) { s => s.inp.is_window_resized() } }
+    fn is_close_requested() -> bool { Shared.with_mutex(state) { s => s.inp.is_close_requested() } }
+    fn cancel_window_close() { Shared.with_mutex(state) { mut s => s.inp.cancel_window_close() } }
+    fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_available(pad) } }
+    fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { s => s.inp.get_gamepad_name(pad) } }
+    fn is_gamepad_button_down(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_button_down(pad, btn) } }
+    fn is_gamepad_button_pressed(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_button_pressed(pad, btn) } }
+    fn is_gamepad_button_released(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_button_released(pad, btn) } }
+    fn is_gamepad_button_up(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_button_up(pad, btn) } }
+    fn get_gamepad_axis_movement(pad: u32, axis: fletch.GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.inp.get_gamepad_axis_movement(pad, axis) } }
+    fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.inp.set_gamepad_deadzone(deadzone) } }
+    fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.inp.touch_point_count() } }
+    fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.inp.touch_position(index) } }
+    fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.inp.touch_point_id(index) } }
+    fn dropped_files() -> Vec<str> { Shared.with_mutex(state) { s => s.inp.dropped_files() } }
+    fn text_input() -> str { Shared.with_mutex(state) { s => s.inp.text_input() } }
+    fn ime_composition() -> fletch.ImeComposition { Shared.with_mutex(state) { s => s.inp.ime_composition() } }
+    fn apply_packet_ex(pkt: WebInputPacketEx) {
+        Shared.with_mutex(state) { mut s => apply_web_pkt_to_state(mut s.inp, pkt) }
+    }
+    fn push_text_input(text: str) {
+        Shared.with_mutex(state) { mut s => s.inp.push_text_utf8(text) }
+    }
+    fn push_char_code(codepoint: u32) {
+        Shared.with_mutex(state) { mut s => s.inp.push_char(codepoint) }
+    }
+    fn set_ime_composition(preedit: str, cursor_byte: u64) {
+        Shared.with_mutex(state) { mut s => s.inp.set_ime_composition(preedit, cursor_byte) }
+    }
+    fn clear_ime_composition() {
+        Shared.with_mutex(state) { mut s => s.inp.clear_ime_composition() }
+    }
+    fn push_dropped_file(name: str) {
+        Shared.with_mutex(state) { mut s => s.inp.push_dropped_file(name) }
+    }
+    fn set_gamepad_name(pad: u32, name: str) {
+        Shared.with_mutex(state) { mut s =>
+            let pi = pad.to_u64()
+            if pi < s.inp.gamepads.len() { s.inp.gamepads[pi].name = name.clone() }
+        }
+    }
+    fn set_mouse_cursor_host(cursor: fletch.MouseCursor) {
+        Shared.with_mutex(state) { mut s => s.inp.mouse_cursor = cursor }
+    }
+}
+
+priv struct WebPlatformHostState {
+    clipboard: str
+    open_queue: Vec<str>
+    save_queue: Vec<str>
+    pending_urls: Vec<str>
+    last_filter: str
+    pending_status: fletch.FileDialogStatus = .Idle
+    pending_path: Option<str> = .None
+}
+
+priv fn new_web_platform_state() -> Shared<Mutex<WebPlatformHostState>> {
+    let open_queue: Vec<str> = []
+    let save_queue: Vec<str> = []
+    let pending_urls: Vec<str> = []
+    Shared.new_mutex(WebPlatformHostState {
+        clipboard: "",
+        open_queue,
+        save_queue,
+        pending_urls,
+        last_filter: "",
+    })
+}
+
+priv fn release_web_platform_state(move s: Shared<Mutex<WebPlatformHostState>>) {
+    Shared.release_mutex(move s)
+}
+
+priv fn pop_first_web_str(mut q: Vec<str>) -> Option<str> {
+    if q.len() == 0u64 { return .None }
+    let first = q[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1..q.len() { rest.push(q[i].clone()) }
+    q = rest
+    .Some(first)
+}
+
+/// Pure freestanding Wasm32 `Clipboard` / `FileDialog` / `Shell` layer bridged by `createWebHostHelpers()`.
+pub layer fletch_web.Platform: fletch.Clipboard, fletch.FileDialog, fletch.Shell, fletch_web.PlatformControl {
+    let state: Shared<Mutex<WebPlatformHostState>> = new_web_platform_state()
+    defer release_web_platform_state(move state)
+
+    fn get_text() -> str { Shared.with_mutex(state) { s => s.clipboard.clone() } }
+    fn set_text(text: str) -> bool {
+        Shared.with_mutex(state) { mut s =>
+            s.clipboard = text.clone()
+            true
+        }
+    }
+    fn open_file(_title: str, _default_dir: str, filters: [fletch.FileFilter]) -> Option<str> {
+        let spec = fletch.format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            pop_first_web_str(mut s.open_queue)
+        }
+    }
+    fn save_file(_title: str, _default_dir: str, _default_name: str, filters: [fletch.FileFilter]) -> Option<str> {
+        let spec = fletch.format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            pop_first_web_str(mut s.save_queue)
+        }
+    }
+    fn begin_open_file(_title: str, _default_dir: str, filters: [fletch.FileFilter]) -> bool {
+        let spec = fletch.format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            match pop_first_web_str(mut s.open_queue) {
+                .Some(p) => { s.pending_status = .Ready; s.pending_path = .Some(p) }
+                .None => { s.pending_status = .Cancelled; s.pending_path = .None }
+            }
+            true
+        }
+    }
+    fn begin_save_file(_title: str, _default_dir: str, _default_name: str, filters: [fletch.FileFilter]) -> bool {
+        let spec = fletch.format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            match pop_first_web_str(mut s.save_queue) {
+                .Some(p) => { s.pending_status = .Ready; s.pending_path = .Some(p) }
+                .None => { s.pending_status = .Cancelled; s.pending_path = .None }
+            }
+            true
+        }
+    }
+    fn poll_file_dialog() -> fletch.FileDialogPollResult {
+        Shared.with_mutex(state) { mut s =>
+            let st = s.pending_status
+            let p: Option<str> = match s.pending_path {
+                .Some(ref_p) => .Some(ref_p.clone()),
+                .None => .None,
+            }
+            if st != .Pending {
+                s.pending_status = .Idle
+                s.pending_path = .None
+            }
+            fletch.FileDialogPollResult { status: st, path: p }
+        }
+    }
+    fn open_url(url: str) -> bool {
+        if !fletch.is_safe_open_url(url) { return false }
+        Shared.with_mutex(state) { mut s =>
+            s.pending_urls.push(url.clone())
+            true
+        }
+    }
+    fn app_data_dir(app_name: str) -> Option<str> {
+        if !fletch.is_safe_app_name(app_name) { return .None }
+        .Some(std.text.concat("localstorage://", app_name))
+    }
+    fn set_clipboard_cache(text: str) {
+        Shared.with_mutex(state) { mut s => s.clipboard = text.clone() }
+    }
+    fn queue_open_file(name: str) {
+        Shared.with_mutex(state) { mut s => s.open_queue.push(name.clone()) }
+    }
+    fn queue_save_file(name: str) {
+        Shared.with_mutex(state) { mut s => s.save_queue.push(name.clone()) }
+    }
+    fn take_pending_urls() -> Vec<str> {
+        Shared.with_mutex(state) { mut s =>
+            let out: Vec<str> = Vec.with_capacity(s.pending_urls.len())
+            for i in 0..s.pending_urls.len() { out.push(s.pending_urls[i].clone()) }
+            s.pending_urls.clear()
+            out
+        }
+    }
+    fn last_filter_spec() -> str { Shared.with_mutex(state) { s => s.last_filter.clone() } }
+}

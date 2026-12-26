@@ -107,6 +107,48 @@ pub fn base64url_decode(s: str) -> Vec<u8> fails { CodecError } {
     }
 }
 
+/// Leniently decodes a user-pasted Base64url/Base64 string: strips ASCII whitespace, maps `+`/`/`
+/// to `-`/`_`, and allows up to two trailing `=` padding bytes when the stripped length is a multiple of 4.
+pub fn base64url_decode_lenient(s: str) -> Vec<u8> fails { CodecError } {
+    let n = s.len()
+    let cleaned: Vec<u8> = Vec.with_capacity_u8(n)
+    let pad_count: u64 = 0u64
+    for i in 0..n {
+        let b = std.text.byte(s, i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            continue
+        }
+        if b == 61u8 {
+            pad_count += 1u64
+            continue
+        }
+        if pad_count > 0u64 {
+            fail CodecError.InvalidBase64
+        }
+        if b == 43u8 {
+            cleaned.push(45u8)
+        } else if b == 47u8 {
+            cleaned.push(95u8)
+        } else {
+            cleaned.push(b)
+        }
+    }
+    if pad_count > 2u64 {
+        fail CodecError.InvalidBase64
+    }
+    if pad_count > 0u64 && ((cleaned.len() + pad_count) % 4u64) != 0u64 {
+        fail CodecError.InvalidBase64
+    }
+    if (cleaned.len() % 4u64) == 1u64 {
+        fail CodecError.InvalidBase64
+    }
+    try {
+        std.enc.base64_decode_vec_with(cleaned, std.enc.Base64.UrlNoPad, std.enc.Base64Mode.Strict)?
+    } catch {
+        std.Malformed { .. } => fail CodecError.InvalidBase64,
+    }
+}
+
 /// Computes SHA-256(`bytes`) using Blood's `std.crypto.sha256`.
 /// Intended for content integrity checks and share-code IDs; do not use for audited cryptographic security.
 pub fn sha256(bytes: [u8]) -> [u8; 32] {
@@ -128,15 +170,52 @@ pub fn encode_share_code(prefix: str, payload: [u8]) -> str {
     std.text.concat(prefix, encoded)
 }
 
-/// Decodes a `<prefix><base64url(deflate_raw(payload))>` share code enforcing `expected_prefix` and `max_out`.
-pub fn decode_share_code(code: str, expected_prefix: str, max_out: u64) -> Vec<u8> fails { CodecError } {
+/// Decodes a share code enforcing `expected_prefix`, an upfront `max_encoded_bytes` cap BEFORE
+/// allocating Base64 decode buffers, and a hard `max_out` inflate byte limit.
+pub fn decode_share_code_capped(
+    code: str,
+    expected_prefix: str,
+    max_encoded_bytes: u64,
+    max_out: u64,
+) -> Vec<u8> fails { CodecError } {
     let body = try {
         std.text.strip_prefix(code, expected_prefix)?
     } catch {
         _ => fail CodecError.InvalidPrefix,
     }
+    if body.len() > max_encoded_bytes {
+        fail CodecError.OutputLimitExceeded
+    }
     let compressed = base64url_decode(body)?
     inflate_raw(compressed, max_out)?
+}
+
+/// Decodes a user-pasted share code allowing surrounding/embedded ASCII whitespace, optional `=`
+/// padding, and `+`/`/` characters while enforcing `max_encoded_bytes` upfront before Base64 decoding.
+pub fn decode_share_code_lenient(
+    code: str,
+    expected_prefix: str,
+    max_encoded_bytes: u64,
+    max_out: u64,
+) -> Vec<u8> fails { CodecError } {
+    let trimmed = std.text.trim_view(code)
+    let body = try {
+        std.text.strip_prefix(trimmed, expected_prefix)?
+    } catch {
+        _ => fail CodecError.InvalidPrefix,
+    }
+    if body.len() > max_encoded_bytes {
+        fail CodecError.OutputLimitExceeded
+    }
+    let compressed = base64url_decode_lenient(body)?
+    inflate_raw(compressed, max_out)?
+}
+
+/// Decodes a `<prefix><base64url(deflate_raw(payload))>` share code enforcing `expected_prefix` and `max_out`.
+pub fn decode_share_code(code: str, expected_prefix: str, max_out: u64) -> Vec<u8> fails { CodecError } {
+    let auto_cap = max_out.saturating_add(max_out / 2u64).saturating_add(256u64)
+    let max_enc = if auto_cap < 256u64 { 256u64 } else { auto_cap }
+    decode_share_code_capped(code, expected_prefix, max_enc, max_out)?
 }
 
 /// Encodes `payload` with a trailing 8-byte SHA-256 prefix inside the raw DEFLATE stream for integrity checks.
