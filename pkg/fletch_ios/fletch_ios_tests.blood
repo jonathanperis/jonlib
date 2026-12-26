@@ -511,3 +511,13 @@ test "M58 iOS Platform URL allowlist and app_data_dir" {
         assert fletch.get_app_data_dir("FletchIosSmoke") is .Some(dir) && dir.len() > 0u64
     }
 }
+
+@target(os: "macos")
+test "M59 iOS compressed texture format policy (ASTC yes, BC no)" {
+    provide { IosSys, fletch_ios.Offscreen(32u32, 32u32) } {
+        assert fletch.supports_compressed_texture(.Rgba8Unorm)
+        assert fletch.supports_compressed_texture(.Astc4x4Unorm)
+        assert !fletch.supports_compressed_texture(.Bc7Unorm)
+        assert !fletch.supports_compressed_texture(.Bc3Unorm)
+    }
+}

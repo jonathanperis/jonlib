@@ -1901,3 +1901,60 @@ test "M58 macOS Platform service and Studio UI Metal parity" {
     let diff = image.diff(sw_img, gpu_img, image.DiffOptions.within(4u8))?
     assert diff.mismatched <= 64u64
 }
+
+@target(os: "macos")
+test "M59 macOS Metal BC7, BC3 and Zstd KTX2 compressed texture upload and sampling" {
+    // Valid BC7 Mode 6 solid-color 4x4 block -> expected RGBA (255, 129, 33, 255).
+    let bc7_blk: [u8; 16] = [192u8, 255u8, 31u8, 8u8, 132u8, 64u8, 254u8, 255u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let lv0: Vec<u8> = []
+    for _b in 0..4u64 { for i in 0..16u64 { lv0.push(bc7_blk[i]) } }
+    let lv1: Vec<u8> = []
+    for i in 0..16u64 { lv1.push(bc7_blk[i]) }
+    let kt_bc7 = fletch.Ktx2Texture {
+        width: 8u32,
+        height: 8u32,
+        format: .Bc7Unorm,
+        levels: [
+            fletch.Ktx2MipLevel { width: 8u32, height: 8u32, data: move lv0 },
+            fletch.Ktx2MipLevel { width: 4u32, height: 4u32, data: move lv1 },
+        ],
+    }
+    let ktx_bc7 = kt_bc7.to_ktx2_bytes(true)?
+
+    // Solid red BC3 4x4 block -> expected RGBA (255, 0, 0, 255).
+    let bc3_blk: [u8; 16] = [255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 248u8, 0u8, 248u8, 0u8, 0u8, 0u8, 0u8]
+    let c0: Vec<u8> = []
+    for i in 0..16u64 { c0.push(bc3_blk[i]) }
+    let kt_bc3 = fletch.Ktx2Texture {
+        width: 4u32,
+        height: 4u32,
+        format: .Bc3Unorm,
+        levels: [fletch.Ktx2MipLevel { width: 4u32, height: 4u32, data: move c0 }],
+    }
+    let ktx_bc3 = kt_bc3.to_ktx2_bytes(false)?
+
+    provide { MacSys, fletch_mac.Offscreen(64u32, 32u32) } {
+        assert fletch.supports_compressed_texture(.Rgba8Unorm)
+        assert fletch.supports_compressed_texture(.Bc3Unorm)
+        assert fletch.supports_compressed_texture(.Bc7Unorm)
+        let t_bc7 = fletch.load_texture_ktx2_bytes(ktx_bc7)?
+        let t_bc3 = fletch.load_texture_ktx2_bytes(ktx_bc3)?
+        assert !t_bc7.is_none() && fletch.is_texture_valid(t_bc7)
+        assert !t_bc3.is_none() && fletch.is_texture_valid(t_bc3)
+        // Compressed textures reject CPU RGBA updates and preserve shipped mipmaps.
+        let dummy = image.Image { w: 8u32, h: 8u32, pixels: Vec.filled(256u64, 0u8) }
+        assert !fletch.update_texture(t_bc7, dummy)
+        assert fletch.gen_texture_mipmaps(t_bc7)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_texture_pro(t_bc7, fletch.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, fletch.WHITE)
+        fletch.draw_texture_pro(t_bc3, fletch.RectF.new(0.0f32, 0.0f32, 4.0f32, 4.0f32), fletch.RectF.new(32.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, fletch.WHITE)
+        let img = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        let p7 = fletch.image_get_pixel(img, 16u32, 16u32)
+        assert p7.r >= 250u8 && p7.g >= 124u8 && p7.g <= 134u8 && p7.b >= 28u8 && p7.b <= 38u8
+        let p3 = fletch.image_get_pixel(img, 48u32, 16u32)
+        assert p3.r >= 250u8 && p3.g <= 5u8 && p3.b <= 5u8
+        assert fletch.unload_texture(t_bc7)
+        assert fletch.unload_texture(t_bc3)
+    }
+}

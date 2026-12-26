@@ -1,0 +1,179 @@
+namespace fletch
+
+/// Error variants returned by `fletch` share-code, compression, and encoding helpers.
+@derive(Copy, Eq, Show)
+pub enum CodecError {
+    InvalidBase64
+    DeflateFailed
+    ZstdFailed
+    OutputLimitExceeded
+    InvalidPrefix
+    ChecksumMismatch
+    Truncated
+    UnsupportedFormat
+}
+
+priv fn str_to_bytes(s: str) -> Vec<u8> {
+    let n = s.len()
+    let out: Vec<u8> = Vec.with_capacity_u8(n)
+    for i in 0..n {
+        out.push(std.text.byte(s, i))
+    }
+    out
+}
+
+priv fn map_deflate_err(e: std.compress.deflate.Error) -> CodecError {
+    match e {
+        .OutputTooLarge => .OutputLimitExceeded,
+        .Truncated => .Truncated,
+        .Malformed | .ChecksumMismatch | .BlockLimit | .UnsupportedDictionary => .DeflateFailed,
+    }
+}
+
+priv fn map_zstd_err(e: std.compress.zstd.Error) -> CodecError {
+    match e {
+        .OutputTooLarge => .OutputLimitExceeded,
+        .Truncated => .Truncated,
+        .BadMagic | .Corrupt | .UnsupportedDict | .DictMismatch | .WindowTooLarge | .ChecksumMismatch => .ZstdFailed,
+    }
+}
+
+/// Compresses `input` as a raw RFC 1951 DEFLATE stream at default level (6).
+pub fn deflate_raw(input: [u8]) -> Vec<u8> {
+    std.compress.deflate.deflate(input)
+}
+
+/// Compresses `input` as a raw RFC 1951 DEFLATE stream at `level` (`0..=9`; higher clamps to `9`).
+pub fn deflate_raw_level(input: [u8], level: u8) -> Vec<u8> {
+    let lv = if level > 9u8 { 9u8 } else { level }
+    std.compress.deflate.deflate_level(input, lv)
+}
+
+/// Decompresses a raw RFC 1951 DEFLATE stream (wire-compatible with browser `CompressionStream("deflate-raw")`
+/// and Node `zlib.deflateRawSync`) enforcing a hard `max_out` byte cap.
+pub fn inflate_raw(input: [u8], max_out: u64) -> Vec<u8> fails { CodecError } {
+    try {
+        std.compress.deflate.inflate_raw(input, max_out)?
+    } catch {
+        e => fail map_deflate_err(e),
+    }
+}
+
+/// Compresses `input` as an RFC 1950 zlib-wrapped DEFLATE stream at default level (6).
+pub fn deflate_zlib(input: [u8]) -> Vec<u8> {
+    std.compress.deflate.deflate_zlib(input)
+}
+
+/// Decompresses an RFC 1950 zlib-wrapped DEFLATE stream enforcing a hard `max_out` byte cap.
+pub fn inflate_zlib(input: [u8], max_out: u64) -> Vec<u8> fails { CodecError } {
+    let opts = std.compress.deflate.Options {
+        max_out,
+        max_blocks: std.compress.deflate.DEFAULT_MAX_BLOCKS,
+        size_hint: std.num.min(max_out, 65536u64),
+    }
+    try {
+        std.compress.deflate.inflate_zlib(input, opts)?
+    } catch {
+        e => fail map_deflate_err(e),
+    }
+}
+
+/// Compresses `input` as an RFC 8878 Zstandard frame.
+pub fn zstd_compress(input: [u8]) -> Vec<u8> {
+    std.compress.zstd.compress(input)
+}
+
+/// Decompresses an RFC 8878 Zstandard frame enforcing a hard `max_out` byte cap.
+pub fn zstd_decompress(input: [u8], max_out: u64) -> Vec<u8> fails { CodecError } {
+    try {
+        std.compress.zstd.decompress(input, max_out)?
+    } catch {
+        e => fail map_zstd_err(e),
+    }
+}
+
+/// Encodes `bytes` as unpadded RFC 4648 Base64url (`UrlNoPad`).
+pub fn base64url_encode(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad)
+}
+
+/// Strictly decodes an unpadded RFC 4648 Base64url string (rejects whitespace, padding, and non-zero trailing bits).
+pub fn base64url_decode(s: str) -> Vec<u8> fails { CodecError } {
+    let raw = str_to_bytes(s)
+    try {
+        std.enc.base64_decode_vec_with(raw, std.enc.Base64.UrlNoPad, std.enc.Base64Mode.Strict)?
+    } catch {
+        std.Malformed { .. } => fail CodecError.InvalidBase64,
+    }
+}
+
+/// Computes SHA-256(`bytes`) using Blood's `std.crypto.sha256`.
+/// Intended for content integrity checks and share-code IDs; do not use for audited cryptographic security.
+pub fn sha256(bytes: [u8]) -> [u8; 32] {
+    std.crypto.sha256(bytes)
+}
+
+/// Computes SHA-256(`bytes`) and formats the digest as 64 lowercase ASCII hex digits.
+/// Intended for content integrity checks and share-code IDs; do not use for audited cryptographic security.
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_str(digest)
+}
+
+/// Encodes `payload` into a URL-safe share code `<prefix><base64url(deflate_raw(payload))>`
+/// (wire-compatible with `smw1z.` share codes generated via `deflate-raw` + unpadded Base64url).
+pub fn encode_share_code(prefix: str, payload: [u8]) -> str {
+    let compressed = deflate_raw(payload)
+    let encoded = base64url_encode(compressed)
+    std.text.concat(prefix, encoded)
+}
+
+/// Decodes a `<prefix><base64url(deflate_raw(payload))>` share code enforcing `expected_prefix` and `max_out`.
+pub fn decode_share_code(code: str, expected_prefix: str, max_out: u64) -> Vec<u8> fails { CodecError } {
+    let body = try {
+        std.text.strip_prefix(code, expected_prefix)?
+    } catch {
+        _ => fail CodecError.InvalidPrefix,
+    }
+    let compressed = base64url_decode(body)?
+    inflate_raw(compressed, max_out)?
+}
+
+/// Encodes `payload` with a trailing 8-byte SHA-256 prefix inside the raw DEFLATE stream for integrity checks.
+pub fn encode_share_code_with_sha256(prefix: str, payload: [u8]) -> str {
+    let digest = sha256(payload)
+    let framed: Vec<u8> = Vec.with_capacity_u8(payload.len() + 8u64)
+    for i in 0..payload.len() {
+        framed.push(payload[i])
+    }
+    for i in 0..8u64 {
+        framed.push(digest[i])
+    }
+    encode_share_code(prefix, framed)
+}
+
+/// Decodes a share code produced by `encode_share_code_with_sha256`, verifying its 8-byte SHA-256 trailer.
+pub fn decode_share_code_with_sha256(code: str, expected_prefix: str, max_out: u64) -> Vec<u8> fails { CodecError } {
+    if max_out > std.u64.MAX - 8u64 {
+        fail CodecError.OutputLimitExceeded
+    }
+    let framed = decode_share_code(code, expected_prefix, max_out + 8u64)?
+    if framed.len() < 8u64 {
+        fail CodecError.Truncated
+    }
+    let body_len = framed.len() - 8u64
+    let body = framed[0u64..body_len]
+    let digest = sha256(body)
+    let diff: u8 = 0u8
+    for i in 0..8u64 {
+        diff = diff | (framed[body_len + i] ^ digest[i])
+    }
+    if diff != 0u8 {
+        fail CodecError.ChecksumMismatch
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(body_len)
+    for i in 0..body_len {
+        out.push(body[i])
+    }
+    out
+}

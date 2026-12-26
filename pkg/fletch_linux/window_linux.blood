@@ -811,6 +811,60 @@ pub fn LinuxContext.load_texture(mut ctx: LinuxContext, img: image.Image) -> fle
     }
 }
 
+pub fn LinuxContext.supports_compressed_texture(ctx: LinuxContext, format: fletch.CompressedTextureFormat) -> bool needs { LinuxSys } {
+    if ctx.vk_active {
+        LinuxSys.supports_compressed_texture(ctx.handle, format.to_u32()) != 0
+    } else {
+        match format {
+            .Rgba8Unorm | .Rgba8Srgb | .Bc3Unorm | .Bc3Srgb => true,
+            .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => false,
+        }
+    }
+}
+
+pub fn LinuxContext.load_texture_compressed(
+    mut ctx: LinuxContext,
+    width: u32,
+    height: u32,
+    format: fletch.CompressedTextureFormat,
+    mip_bytes: [u8],
+    mip_offsets: [u64],
+    mip_sizes: [u64],
+) -> fletch.TextureId needs { LinuxSys } {
+    if width == 0u32 || height == 0u32 || mip_offsets.len() == 0u64 || mip_offsets.len() != mip_sizes.len() {
+        return fletch.TextureId.NONE
+    }
+    if ctx.vk_active {
+        let mip_count = mip_offsets.len().to_u32()
+        let packed = LinuxSys.tex_create_compressed(ctx.handle, width, height, format.to_u32(), mip_count, mip_bytes, mip_offsets, mip_sizes)
+        if packed == 0u64 { return fletch.TextureId.NONE }
+        fletch.TextureId { id: (packed & 0xFFFFFFFFu64).to_u32(), gen: (packed >> 32u64).to_u32(), width, height }
+    } else {
+        let off0 = mip_offsets[0u64]
+        let sz0 = mip_sizes[0u64]
+        if off0 > mip_bytes.len() || sz0 > mip_bytes.len() - off0 { return fletch.TextureId.NONE }
+        let .Some(need) = format.mip_byte_size(width, height) else { return fletch.TextureId.NONE }
+        if sz0 < need { return fletch.TextureId.NONE }
+        let src = mip_bytes[off0..(off0 + need)]
+        match format {
+            .Rgba8Unorm | .Rgba8Srgb => {
+                let px: Vec<u8> = Vec.with_capacity_u8(need)
+                for i in 0..need { px.push(src[i]) }
+                ctx.textures.insert(image.Image { w: width, h: height, pixels: move px })
+            }
+            .Bc3Unorm | .Bc3Srgb => {
+                try {
+                    let px = fletch.decode_bc3_to_rgba(width, height, src)?
+                    ctx.textures.insert(image.Image { w: width, h: height, pixels: move px })
+                } catch {
+                    fletch.Ktx2Error.InvalidMagic | fletch.Ktx2Error.UnsupportedFormat | fletch.Ktx2Error.UnsupportedSupercompression | fletch.Ktx2Error.InvalidDimensions | fletch.Ktx2Error.Truncated | fletch.Ktx2Error.OutOfBounds | fletch.Ktx2Error.DecompressFailed | fletch.Ktx2Error.OutputLimitExceeded => fletch.TextureId.NONE,
+                }
+            }
+            .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => fletch.TextureId.NONE,
+        }
+    }
+}
+
 pub fn LinuxContext.update_texture(mut ctx: LinuxContext, id: fletch.TextureId, img: image.Image) -> bool needs { LinuxSys } {
     if ctx.vk_active {
         if id.is_none() || img.w != id.width || img.h != id.height { return false }
@@ -1536,6 +1590,12 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
     }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_compressed(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
+    }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
     }
@@ -1871,6 +1931,12 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
+    }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_compressed(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
     }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }

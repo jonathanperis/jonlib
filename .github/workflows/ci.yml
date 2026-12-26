@@ -113,7 +113,8 @@ jobs:
             fletch.validate_gpu_mesh_indices \
             fletch.agx_tonemap_buffer \
             fletch.eval_pbr_ggx_fog_batch \
-            fletch.ui_compute_virtual_row_rects; do
+            fletch.ui_compute_virtual_row_rects \
+            fletch.meshopt_reconstruct_vertex_plane; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -266,7 +267,8 @@ jobs:
             fletch.validate_gpu_mesh_indices \
             fletch.agx_tonemap_buffer \
             fletch.eval_pbr_ggx_fog_batch \
-            fletch.ui_compute_virtual_row_rects; do
+            fletch.ui_compute_virtual_row_rects \
+            fletch.meshopt_reconstruct_vertex_plane; do
             out=$(blood profile "$fn" --prove)
             echo "=== $fn ==="
             echo "$out"
@@ -407,7 +409,8 @@ jobs:
             'fletch.validate_gpu_mesh_indices',
             'fletch.agx_tonemap_buffer',
             'fletch.eval_pbr_ggx_fog_batch',
-            'fletch.ui_compute_virtual_row_rects'
+            'fletch.ui_compute_virtual_row_rects',
+            'fletch.meshopt_reconstruct_vertex_plane'
           )
           foreach ($fn in $kernels) {
             $out = (& blood profile $fn --prove | Out-String)

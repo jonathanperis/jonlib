@@ -1,0 +1,422 @@
+namespace fletch
+
+/// Error variants returned by KTX2 container parsing, encoding, and BC3 decoding.
+@derive(Copy, Eq, Show)
+pub enum Ktx2Error {
+    InvalidMagic
+    UnsupportedFormat
+    UnsupportedSupercompression
+    InvalidDimensions
+    Truncated
+    OutOfBounds
+    DecompressFailed
+    OutputLimitExceeded
+}
+
+/// One decoded KTX2 mipmap level (level 0 is base dimensions).
+pub struct Ktx2MipLevel {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+}
+
+/// Parsed KTX2 2D texture container holding uncompressed or GPU-block-compressed mip levels.
+pub struct Ktx2Texture {
+    pub width: u32
+    pub height: u32
+    pub format: CompressedTextureFormat
+    pub levels: Vec<Ktx2MipLevel>
+}
+
+pub const KTX2_MAX_DIMENSION: u32 = 16384u32
+pub const KTX2_MAX_LEVELS: u32 = 16u32
+pub const KTX2_MAX_TOTAL_BYTES: u64 = 134217728u64
+
+const KTX2_SUPERCOMP_NONE: u32 = 0u32
+const KTX2_SUPERCOMP_ZSTD: u32 = 2u32
+
+priv fn ktx2_magic_byte(i: u64) -> u8 {
+    match i {
+        0u64 => 0xABu8,
+        1u64 => 0x4Bu8,
+        2u64 => 0x54u8,
+        3u64 => 0x58u8,
+        4u64 => 0x20u8,
+        5u64 => 0x32u8,
+        6u64 => 0x30u8,
+        7u64 => 0xBBu8,
+        8u64 => 0x0Du8,
+        9u64 => 0x0Au8,
+        10u64 => 0x1Au8,
+        _ => 0x0Au8,
+    }
+}
+
+priv fn read_ktx_u32(bytes: [u8], pos: u64) -> u32 {
+    bytes[pos].to_u32() |
+    (bytes[pos + 1u64].to_u32() << 8u32) |
+    (bytes[pos + 2u64].to_u32() << 16u32) |
+    (bytes[pos + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_ktx_u64(bytes: [u8], pos: u64) -> u64 {
+    let lo = read_ktx_u32(bytes, pos).to_u64()
+    let hi = read_ktx_u32(bytes, pos + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn push_ktx_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_ktx_u64(mut out: Vec<u8>, v: u64) {
+    push_ktx_u32(mut out, (v & 0xFFFFFFFFu64).to_u32())
+    push_ktx_u32(mut out, ((v >> 32u64) & 0xFFFFFFFFu64).to_u32())
+}
+
+priv fn ktx2_vk_to_format(vk_fmt: u32) -> Option<CompressedTextureFormat> {
+    match vk_fmt {
+        37u32 => .Some(.Rgba8Unorm),
+        43u32 => .Some(.Rgba8Srgb),
+        137u32 => .Some(.Bc3Unorm),
+        138u32 => .Some(.Bc3Srgb),
+        145u32 => .Some(.Bc7Unorm),
+        146u32 => .Some(.Bc7Srgb),
+        157u32 => .Some(.Astc4x4Unorm),
+        158u32 => .Some(.Astc4x4Srgb),
+        _ => .None,
+    }
+}
+
+priv fn ktx2_format_to_vk(fmt: CompressedTextureFormat) -> u32 {
+    match fmt {
+        .Rgba8Unorm => 37u32,
+        .Rgba8Srgb => 43u32,
+        .Bc3Unorm => 137u32,
+        .Bc3Srgb => 138u32,
+        .Bc7Unorm => 145u32,
+        .Bc7Srgb => 146u32,
+        .Astc4x4Unorm => 157u32,
+        .Astc4x4Srgb => 158u32,
+    }
+}
+
+priv fn mip_dim(base: u32, level: u32) -> u32 {
+    if level >= 31u32 { return 1u32 }
+    let d = base >> level
+    if d == 0u32 { 1u32 } else { d }
+}
+
+/// Parses a 2D KTX2 container supporting `supercompressionScheme` `NONE` (`0`) and `ZSTD` (`2`).
+pub fn parse_ktx2_bytes(bytes: [u8]) -> Ktx2Texture fails { Ktx2Error } {
+    if bytes.len() < 80u64 {
+        fail Ktx2Error.Truncated
+    }
+    for i in 0..12u64 {
+        if bytes[i] != ktx2_magic_byte(i) {
+            fail Ktx2Error.InvalidMagic
+        }
+    }
+    let vk_fmt = read_ktx_u32(bytes, 12u64)
+    let _type_size = read_ktx_u32(bytes, 16u64)
+    let width = read_ktx_u32(bytes, 20u64)
+    let height = read_ktx_u32(bytes, 24u64)
+    let depth = read_ktx_u32(bytes, 28u64)
+    let layers = read_ktx_u32(bytes, 32u64)
+    let faces = read_ktx_u32(bytes, 36u64)
+    let raw_levels = read_ktx_u32(bytes, 40u64)
+    let supercomp = read_ktx_u32(bytes, 44u64)
+
+    let .Some(format) = ktx2_vk_to_format(vk_fmt) else {
+        fail Ktx2Error.UnsupportedFormat
+    }
+    if supercomp != KTX2_SUPERCOMP_NONE && supercomp != KTX2_SUPERCOMP_ZSTD {
+        fail Ktx2Error.UnsupportedSupercompression
+    }
+    if width == 0u32 || height == 0u32 || width > KTX2_MAX_DIMENSION || height > KTX2_MAX_DIMENSION {
+        fail Ktx2Error.InvalidDimensions
+    }
+    if depth > 1u32 || layers > 1u32 || faces != 1u32 {
+        fail Ktx2Error.UnsupportedFormat
+    }
+    let level_count = if raw_levels == 0u32 { 1u32 } else { raw_levels }
+    if level_count > KTX2_MAX_LEVELS {
+        fail Ktx2Error.InvalidDimensions
+    }
+    let idx_bytes = level_count.to_u64() * 24u64
+    if bytes.len() - 80u64 < idx_bytes {
+        fail Ktx2Error.Truncated
+    }
+
+    let levels: Vec<Ktx2MipLevel> = Vec.with_capacity(level_count.to_u64())
+    let total_bytes: u64 = 0u64
+    for lv in 0..level_count {
+        let eoff = 80u64 + lv.to_u64() * 24u64
+        let byte_off = read_ktx_u64(bytes, eoff)
+        let byte_len = read_ktx_u64(bytes, eoff + 8u64)
+        let uncomp_len = read_ktx_u64(bytes, eoff + 16u64)
+        if byte_off > bytes.len() || byte_len > bytes.len() - byte_off {
+            fail Ktx2Error.OutOfBounds
+        }
+        let mw = mip_dim(width, lv)
+        let mh = mip_dim(height, lv)
+        let .Some(expected) = format.mip_byte_size(mw, mh) else {
+            fail Ktx2Error.InvalidDimensions
+        }
+        if total_bytes > KTX2_MAX_TOTAL_BYTES || expected > KTX2_MAX_TOTAL_BYTES - total_bytes {
+            fail Ktx2Error.OutputLimitExceeded
+        }
+        if supercomp == KTX2_SUPERCOMP_NONE {
+            if byte_len != expected {
+                fail Ktx2Error.OutOfBounds
+            }
+            if uncomp_len != 0u64 && uncomp_len != expected {
+                fail Ktx2Error.OutOfBounds
+            }
+            let copy: Vec<u8> = Vec.with_capacity_u8(byte_len)
+            for bi in 0..byte_len {
+                copy.push(bytes[byte_off + bi])
+            }
+            total_bytes = total_bytes + byte_len
+            levels.push(Ktx2MipLevel { width: mw, height: mh, data: move copy })
+        } else {
+            if uncomp_len != expected {
+                fail Ktx2Error.OutOfBounds
+            }
+            let dec = try {
+                zstd_decompress(bytes[byte_off..(byte_off + byte_len)], expected)?
+            } catch {
+                CodecError.OutputLimitExceeded => fail Ktx2Error.OutputLimitExceeded,
+                _ => fail Ktx2Error.DecompressFailed,
+            }
+            if dec.len() != expected {
+                fail Ktx2Error.DecompressFailed
+            }
+            total_bytes = total_bytes + dec.len()
+            levels.push(Ktx2MipLevel { width: mw, height: mh, data: move dec })
+        }
+    }
+    Ktx2Texture { width, height, format, levels }
+}
+
+/// Serializes a `Ktx2Texture` into a valid 2D KTX2 container (optionally Zstd-supercompressed per mip).
+pub fn Ktx2Texture.to_ktx2_bytes(k: view Ktx2Texture, use_zstd: bool) -> Vec<u8> fails { Ktx2Error } {
+    if k.width == 0u32 || k.height == 0u32 || k.width > KTX2_MAX_DIMENSION || k.height > KTX2_MAX_DIMENSION {
+        fail Ktx2Error.InvalidDimensions
+    }
+    if k.levels.len() == 0u64 || k.levels.len() > KTX2_MAX_LEVELS.to_u64() {
+        fail Ktx2Error.InvalidDimensions
+    }
+    let level_count = k.levels.len().to_u32()
+    let payloads: Vec<Vec<u8>> = Vec.with_capacity(k.levels.len())
+    let uncomp_sizes: Vec<u64> = Vec.with_capacity(k.levels.len())
+    for i in 0..k.levels.len() {
+        let mw = mip_dim(k.width, i.to_u32())
+        let mh = mip_dim(k.height, i.to_u32())
+        let .Some(expected) = k.format.mip_byte_size(mw, mh) else {
+            fail Ktx2Error.InvalidDimensions
+        }
+        if k.levels[i].data.len() != expected {
+            fail Ktx2Error.OutOfBounds
+        }
+        uncomp_sizes.push(expected)
+        if use_zstd {
+            let comp = zstd_compress(k.levels[i].data)
+            payloads.push(move comp)
+        } else {
+            let raw: Vec<u8> = Vec.with_capacity_u8(expected)
+            for bi in 0..expected {
+                raw.push(k.levels[i].data[bi])
+            }
+            payloads.push(move raw)
+        }
+    }
+
+    let hdr_and_idx = 80u64 + k.levels.len() * 24u64
+    let data_start = hdr_and_idx
+    let total_payload = 0u64
+    for i in 0..payloads.len() {
+        total_payload = total_payload + payloads[i].len()
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(data_start + total_payload)
+    for i in 0..12u64 {
+        out.push(ktx2_magic_byte(i))
+    }
+    push_ktx_u32(mut out, ktx2_format_to_vk(k.format))
+    push_ktx_u32(mut out, 1u32)
+    push_ktx_u32(mut out, k.width)
+    push_ktx_u32(mut out, k.height)
+    push_ktx_u32(mut out, 0u32)
+    push_ktx_u32(mut out, 0u32)
+    push_ktx_u32(mut out, 1u32)
+    push_ktx_u32(mut out, level_count)
+    push_ktx_u32(mut out, if use_zstd { KTX2_SUPERCOMP_ZSTD } else { KTX2_SUPERCOMP_NONE })
+    // dfd, kvd, sgd omitted (0 offset / 0 length)
+    push_ktx_u32(mut out, 0u32); push_ktx_u32(mut out, 0u32)
+    push_ktx_u32(mut out, 0u32); push_ktx_u32(mut out, 0u32)
+    push_ktx_u64(mut out, 0u64); push_ktx_u64(mut out, 0u64)
+
+    let cursor = data_start
+    for i in 0..payloads.len() {
+        let plen = payloads[i].len()
+        push_ktx_u64(mut out, cursor)
+        push_ktx_u64(mut out, plen)
+        push_ktx_u64(mut out, uncomp_sizes[i])
+        cursor = cursor + plen
+    }
+    for i in 0..payloads.len() {
+        let plen = payloads[i].len()
+        for bi in 0..plen {
+            out.push(payloads[i][bi])
+        }
+    }
+    out
+}
+
+priv fn expand_565_rgb(c: u16) -> (u32, u32, u32) {
+    let r5 = ((c >> 11u16) & 31u16).to_u32()
+    let g6 = ((c >> 5u16) & 63u16).to_u32()
+    let b5 = (c & 31u16).to_u32()
+    let r = (r5 << 3u32) | (r5 >> 2u32)
+    let g = (g6 << 2u32) | (g6 >> 4u32)
+    let b = (b5 << 3u32) | (b5 >> 2u32)
+    (r, g, b)
+}
+
+/// Pure-Blood CPU decoder for BC3 (DXT5) texture blocks into tightly packed `RGBA8` pixels.
+pub fn decode_bc3_to_rgba(width: u32, height: u32, data: [u8]) -> Vec<u8> fails { Ktx2Error } {
+    if width == 0u32 || height == 0u32 || width > KTX2_MAX_DIMENSION || height > KTX2_MAX_DIMENSION {
+        fail Ktx2Error.InvalidDimensions
+    }
+    let .Some(need) = CompressedTextureFormat.Bc3Unorm.mip_byte_size(width, height) else {
+        fail Ktx2Error.InvalidDimensions
+    }
+    if data.len() < need {
+        fail Ktx2Error.Truncated
+    }
+    let wu = width.to_u64()
+    let hu = height.to_u64()
+    let out_bytes = wu * hu * 4u64
+    if out_bytes > KTX2_MAX_TOTAL_BYTES {
+        fail Ktx2Error.OutputLimitExceeded
+    }
+    let out: Vec<u8> = Vec.filled(out_bytes, 0u8)
+    let bx_count = (wu + 3u64) / 4u64
+    let by_count = (hu + 3u64) / 4u64
+
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let boff = (by * bx_count + bx) * 16u64
+            let a0 = data[boff].to_u32()
+            let a1 = data[boff + 1u64].to_u32()
+            let apal: [u8; 8] = [0u8; 8]
+            apal[0] = a0.to_u8()
+            apal[1] = a1.to_u8()
+            if a0 > a1 {
+                for ai in 1..7u32 {
+                    apal[ai.to_u64() + 1u64] = (((7u32 - ai) * a0 + ai * a1 + 3u32) / 7u32).to_u8()
+                }
+            } else {
+                for ai in 1..5u32 {
+                    apal[ai.to_u64() + 1u64] = (((5u32 - ai) * a0 + ai * a1 + 2u32) / 5u32).to_u8()
+                }
+                apal[6] = 0u8
+                apal[7] = 255u8
+            }
+            let abits: u64 = 0u64
+            for ai in 0..6u64 {
+                abits = abits | (data[boff + 2u64 + ai].to_u64() << (ai * 8u64))
+            }
+
+            let c0_raw = data[boff + 8u64].to_u16() | (data[boff + 9u64].to_u16() << 8u16)
+            let c1_raw = data[boff + 10u64].to_u16() | (data[boff + 11u64].to_u16() << 8u16)
+            let c0 = expand_565_rgb(c0_raw)
+            let c1 = expand_565_rgb(c1_raw)
+            let cr: [u8; 4] = [c0.0.to_u8(), c1.0.to_u8(), ((2u32 * c0.0 + c1.0 + 1u32) / 3u32).to_u8(), ((c0.0 + 2u32 * c1.0 + 1u32) / 3u32).to_u8()]
+            let cg: [u8; 4] = [c0.1.to_u8(), c1.1.to_u8(), ((2u32 * c0.1 + c1.1 + 1u32) / 3u32).to_u8(), ((c0.1 + 2u32 * c1.1 + 1u32) / 3u32).to_u8()]
+            let cb: [u8; 4] = [c0.2.to_u8(), c1.2.to_u8(), ((2u32 * c0.2 + c1.2 + 1u32) / 3u32).to_u8(), ((c0.2 + 2u32 * c1.2 + 1u32) / 3u32).to_u8()]
+            let cbits = read_ktx_u32(data, boff + 12u64)
+
+            for py in 0..4u64 {
+                let y = by * 4u64 + py
+                if y >= hu { continue }
+                for px in 0..4u64 {
+                    let x = bx * 4u64 + px
+                    if x >= wu { continue }
+                    let ti = py * 4u64 + px
+                    let aidx = ((abits >> (ti * 3u64)) & 7u64)
+                    let cidx = ((cbits >> (ti.to_u32() * 2u32)) & 3u32).to_u64()
+                    let dst = (y * wu + x) * 4u64
+                    out[dst] = cr[cidx]
+                    out[dst + 1u64] = cg[cidx]
+                    out[dst + 2u64] = cb[cidx]
+                    out[dst + 3u64] = apal[aidx]
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decodes mip 0 of `k` into a CPU `image.Image` (`Rgba8*` and `Bc3*`; fails `UnsupportedFormat` for `Bc7*`/`Astc4x4*`).
+pub fn Ktx2Texture.decode_rgba(k: view Ktx2Texture) -> image.Image fails { Ktx2Error } {
+    if k.levels.len() == 0u64 {
+        fail Ktx2Error.Truncated
+    }
+    let lv0 = k.levels[0u64].data
+    match k.format {
+        .Rgba8Unorm | .Rgba8Srgb => {
+            let need = k.width.to_u64() * k.height.to_u64() * 4u64
+            if lv0.len() < need { fail Ktx2Error.Truncated }
+            let px: Vec<u8> = Vec.with_capacity_u8(need)
+            for i in 0..need { px.push(lv0[i]) }
+            image.Image { w: k.width, h: k.height, pixels: move px }
+        }
+        .Bc3Unorm | .Bc3Srgb => {
+            let px = decode_bc3_to_rgba(k.width, k.height, lv0)?
+            image.Image { w: k.width, h: k.height, pixels: move px }
+        }
+        .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => {
+            fail Ktx2Error.UnsupportedFormat
+        }
+    }
+}
+
+/// Loads a KTX2 2D texture directly onto the active `Draw` backend (with CPU fallback for `Rgba8*`/`Bc3*`).
+pub fn load_texture_ktx2_bytes(bytes: [u8]) -> TextureId needs { Draw } fails { Ktx2Error } {
+    let tex = parse_ktx2_bytes(bytes)?
+    if supports_compressed_texture(tex.format) {
+        let total = 0u64
+        for i in 0..tex.levels.len() {
+            total = total + tex.levels[i].data.len()
+        }
+        let packed: Vec<u8> = Vec.with_capacity_u8(total)
+        let offsets: Vec<u64> = Vec.with_capacity(tex.levels.len())
+        let sizes: Vec<u64> = Vec.with_capacity(tex.levels.len())
+        for i in 0..tex.levels.len() {
+            let off = packed.len()
+            let sz = tex.levels[i].data.len()
+            offsets.push(off)
+            sizes.push(sz)
+            for bi in 0..sz {
+                packed.push(tex.levels[i].data[bi])
+            }
+        }
+        let id = load_texture_compressed(tex.width, tex.height, tex.format, packed, offsets, sizes)
+        if !id.is_none() {
+            return id
+        }
+    }
+    match tex.format {
+        .Rgba8Unorm | .Rgba8Srgb | .Bc3Unorm | .Bc3Srgb => {
+            let img = tex.decode_rgba()?
+            load_texture_from_image(img)
+        }
+        .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => {
+            fail Ktx2Error.UnsupportedFormat
+        }
+    }
+}

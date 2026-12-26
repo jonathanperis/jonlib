@@ -1459,6 +1459,66 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let cw_spd = if cw_ms > 0.0 { cwb_ms / cw_ms } else { 0.0 }
     let cw2_spd = if cw2_ms > 0.0 { cw2b_ms / cw2_ms } else { 0.0 }
 
+    // Bench #44: share-code (deflate-raw+base64url+SHA256) + meshopt vertex/index + Zstd KTX2.
+    let m59_payload: Vec<u8> = []
+    for i in 0..128u64 { m59_payload.push(((i * 7u64) & 31u64).to_u8()) }
+    let m59_verts: Vec<u8> = Vec.filled(256u64 * 12u64, 0u8)
+    for i in 0..(256u64 * 12u64) { m59_verts[i] = ((i * 3u64) & 63u64).to_u8() }
+    let m59_err_sink: u64 = 0u64
+    let m59_enc_v: Vec<u8> = try {
+        fletch.meshopt_encode_vertex_buffer(256u64, 12u64, m59_verts)?
+    } catch {
+        fletch.MeshoptError.InvalidHeader | fletch.MeshoptError.UnsupportedVersion | fletch.MeshoptError.InvalidParams | fletch.MeshoptError.Truncated | fletch.MeshoptError.TrailingData | fletch.MeshoptError.OutputLimitExceeded => {
+            m59_err_sink = m59_err_sink + 1u64
+            []
+        }
+    }
+    let m59_m0: Vec<u8> = Vec.filled(64u64, 16u8)
+    let m59_kt = fletch.Ktx2Texture { width: 8u32, height: 8u32, format: .Bc3Unorm, levels: [fletch.Ktx2MipLevel { width: 8u32, height: 8u32, data: move m59_m0 }] }
+    let m59_ktx: Vec<u8> = try {
+        m59_kt.to_ktx2_bytes(true)?
+    } catch {
+        fletch.Ktx2Error.InvalidMagic | fletch.Ktx2Error.UnsupportedFormat | fletch.Ktx2Error.UnsupportedSupercompression | fletch.Ktx2Error.InvalidDimensions | fletch.Ktx2Error.Truncated | fletch.Ktx2Error.OutOfBounds | fletch.Ktx2Error.DecompressFailed | fletch.Ktx2Error.OutputLimitExceeded => {
+            m59_err_sink = m59_err_sink + 1u64
+            []
+        }
+    }
+    let m59_sink: u64 = 0u64
+    let t_m59_0 = std.perf.now_ns()
+    for _r in 0..50u64 {
+        let code = fletch.encode_share_code_with_sha256("smw1z.", m59_payload)
+        let d_len = try {
+            fletch.decode_share_code_with_sha256(code, "smw1z.", 512u64)?.len()
+        } catch {
+            fletch.CodecError.InvalidBase64 | fletch.CodecError.DeflateFailed | fletch.CodecError.ZstdFailed | fletch.CodecError.OutputLimitExceeded | fletch.CodecError.InvalidPrefix | fletch.CodecError.ChecksumMismatch | fletch.CodecError.Truncated | fletch.CodecError.UnsupportedFormat => {
+                m59_err_sink = m59_err_sink + 1u64
+                0u64
+            }
+        }
+        m59_sink = m59_sink + d_len
+        let dv_len = try {
+            fletch.meshopt_decode_vertex_buffer(256u64, 12u64, m59_enc_v)?.len()
+        } catch {
+            fletch.MeshoptError.InvalidHeader | fletch.MeshoptError.UnsupportedVersion | fletch.MeshoptError.InvalidParams | fletch.MeshoptError.Truncated | fletch.MeshoptError.TrailingData | fletch.MeshoptError.OutputLimitExceeded => {
+                m59_err_sink = m59_err_sink + 1u64
+                0u64
+            }
+        }
+        m59_sink = m59_sink + dv_len
+        let kp_len = try {
+            fletch.parse_ktx2_bytes(m59_ktx)?.levels[0u64].data.len()
+        } catch {
+            fletch.Ktx2Error.InvalidMagic | fletch.Ktx2Error.UnsupportedFormat | fletch.Ktx2Error.UnsupportedSupercompression | fletch.Ktx2Error.InvalidDimensions | fletch.Ktx2Error.Truncated | fletch.Ktx2Error.OutOfBounds | fletch.Ktx2Error.DecompressFailed | fletch.Ktx2Error.OutputLimitExceeded => {
+                m59_err_sink = m59_err_sink + 1u64
+                0u64
+            }
+        }
+        m59_sink = m59_sink + kp_len
+    }
+    let m59_sink_final = m59_sink + m59_err_sink
+    let t_m59_1 = std.perf.now_ns()
+    let m59_ms = (t_m59_1 - t_m59_0).to_f64() / 1000000.0
+
     try {
         std.sys.Stdio.write_out("engine_bench torus_tris=${tri_count} bvh_nodes=${bvh.node_count()} build=${bvh_build_ms}ms\n")?
         std.sys.Stdio.write_out("  bvh_raycast_2000=${bvh_ms}ms brute=${brute_ms}ms speedup=${speedup}x hits=${bvh_hits}/${brute_hits} warm=${(bvh_warm_sink * 10.0).to_i32()}\n")?
@@ -1499,6 +1559,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  agx_tonemap_256x256_50=${agx_ms}ms per_frame_ms=${agx_ms / 50.0} sink=${agx_sink}\n")?
         std.sys.Stdio.write_out("  pbr_ggx_fog_4096_100=${ggx_ms}ms per_pass_us=${ggx_ms * 10.0} sink=${(ggx_sink * 100.0f32).to_i32()}\n")?
         std.sys.Stdio.write_out("  ui_studio_virtual_list_100k_1000=${vl_ms}ms built=${vl_built_sum} sink=${vl_sink}\n")?
+        std.sys.Stdio.write_out("  m59_codec_meshopt_ktx2=${m59_ms}ms enc_v=${m59_enc_v.len()} ktx_zstd=${m59_ktx.len()} sink=${m59_sink_final}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

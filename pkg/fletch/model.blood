@@ -414,6 +414,102 @@ priv struct GlbBufferView {
     offset: u64
     length: u64
     stride: u64
+    decoded_idx: i64 = -1i64
+}
+
+priv fn bv_bytes(bv: GlbBufferView, bin: [u8], decoded: [Vec<u8>]) -> [u8] {
+    if bv.decoded_idx >= 0i64 {
+        let di = bv.decoded_idx.to_u64()
+        if di < decoded.len() {
+            return decoded[di]
+        }
+    }
+    bin
+}
+
+priv fn parse_meshopt_mode(s: str) -> Option<MeshoptMode> {
+    if s == "ATTRIBUTES" { .Some(.Attributes) }
+    else if s == "TRIANGLES" { .Some(.Triangles) }
+    else if s == "INDICES" { .Some(.Indices) }
+    else { .None }
+}
+
+priv fn parse_meshopt_filter(s: str) -> Option<MeshoptFilter> {
+    if s == "NONE" || s == "" { .Some(.None) }
+    else if s == "OCTAHEDRAL" { .Some(.Octahedral) }
+    else if s == "QUATERNION" { .Some(.Quaternion) }
+    else if s == "EXPONENTIAL" { .Some(.Exponential) }
+    else { .None }
+}
+
+priv fn parse_glb_buffer_views(
+    root: view std.json.Value,
+    bin: [u8],
+) -> (Vec<GlbBufferView>, Vec<Vec<u8>>) fails { ModelError } {
+    let bvs: Vec<GlbBufferView> = []
+    let decoded_bufs: Vec<Vec<u8>> = []
+    let total_decoded: u64 = 0u64
+    if root.get_view("bufferViews") is .Some(bvs_v) && bvs_v.is_array() {
+        for i in 0..bvs_v.len() {
+            let .Some(bv_v) = bvs_v.at_view(i) else { fail ModelError.InvalidGlb }
+            if !bv_v.is_object() { fail ModelError.InvalidGlb }
+            let meshopt_ext: Option<view std.json.Value> = match bv_v.get_view("extensions") {
+                .Some(exts) => {
+                    if exts.is_object() {
+                        match exts.get_view("EXT_meshopt_compression") {
+                            .Some(e) => .Some(e),
+                            .None => exts.get_view("KHR_meshopt_compression"),
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None,
+            }
+            match meshopt_ext {
+                .Some(ext) => {
+                    if !ext.is_object() { fail ModelError.InvalidGlb }
+                    let buf_idx = json_u64_or(ext, "buffer", 0u64)
+                    if buf_idx != 0u64 { fail ModelError.UnsupportedFormat }
+                    let eoff = json_u64_or(ext, "byteOffset", 0u64)
+                    let elen = json_u64_or(ext, "byteLength", 0u64)
+                    if eoff > bin.len() || elen > bin.len() - eoff { fail ModelError.OutOfBounds }
+                    let estride = json_u64_or(ext, "byteStride", 0u64)
+                    let ecount = json_u64_or(ext, "count", 0u64)
+                    let mode_s = match ext.get_view("mode") { .Some(mv) => mv.as_str() ?? "", .None => "" }
+                    let .Some(mode) = parse_meshopt_mode(mode_s) else { fail ModelError.UnsupportedFormat }
+                    let filt_s = match ext.get_view("filter") { .Some(fv) => fv.as_str() ?? "NONE", .None => "NONE" }
+                    let .Some(filter) = parse_meshopt_filter(filt_s) else { fail ModelError.UnsupportedFormat }
+                    if estride == 0u64 || ecount > MESHOPT_MAX_DECODED_BYTES / estride {
+                        fail ModelError.OutOfBounds
+                    }
+                    let expected = ecount * estride
+                    if total_decoded > MESHOPT_MAX_DECODED_BYTES || expected > MESHOPT_MAX_DECODED_BYTES - total_decoded {
+                        fail ModelError.OutOfBounds
+                    }
+                    let dec = try {
+                        meshopt_decode_buffer_view(mode, filter, ecount, estride, bin[eoff..(eoff + elen)])?
+                    } catch {
+                        _ => fail ModelError.InvalidGlb,
+                    }
+                    total_decoded = total_decoded + dec.len()
+                    let di = decoded_bufs.len().to_i64()
+                    let dlen = dec.len()
+                    let bv_stride = json_u64_or(bv_v, "byteStride", estride)
+                    decoded_bufs.push(move dec)
+                    bvs.push(GlbBufferView { offset: 0u64, length: dlen, stride: bv_stride, decoded_idx: di })
+                }
+                .None => {
+                    let off = json_u64_or(bv_v, "byteOffset", 0u64)
+                    let len = json_u64_or(bv_v, "byteLength", 0u64)
+                    let stride = json_u64_or(bv_v, "byteStride", 0u64)
+                    if off > bin.len() || len > bin.len() - off { fail ModelError.OutOfBounds }
+                    bvs.push(GlbBufferView { offset: off, length: len, stride, decoded_idx: -1i64 })
+                }
+            }
+        }
+    }
+    (bvs, decoded_bufs)
 }
 
 @derive(Copy)
@@ -638,6 +734,7 @@ priv fn parse_mesh_weights(mesh_obj: view std.json.Value, target_count: u64) -> 
 priv fn parse_glb_morph_targets(
     prim: view std.json.Value,
     bin: [u8],
+    decoded: [Vec<u8>],
     bvs: [GlbBufferView],
     accs: [GlbAccessor],
     vcount: u64,
@@ -661,11 +758,12 @@ priv fn parse_glb_morph_targets(
                 let pacc = accs[ai]
                 if pacc.components == 3u64 && pacc.view_idx < bvs.len() {
                     let pbv = bvs[pacc.view_idx]
+                    let psrc = bv_bytes(pbv, bin, decoded)
                     let lim = std.num.min(pacc.count, vcount)
                     for vi in 0..lim {
-                        let dx = read_acc_f32(bin, pbv, pacc, vi, 0u64)?
-                        let dy = read_acc_f32(bin, pbv, pacc, vi, 1u64)?
-                        let dz = read_acc_f32(bin, pbv, pacc, vi, 2u64)?
+                        let dx = read_acc_f32(psrc, pbv, pacc, vi, 0u64)?
+                        let dy = read_acc_f32(psrc, pbv, pacc, vi, 1u64)?
+                        let dz = read_acc_f32(psrc, pbv, pacc, vi, 2u64)?
                         pos_deltas[vi] = math.Vec3.new(dx, dy, dz)
                     }
                 }
@@ -681,11 +779,12 @@ priv fn parse_glb_morph_targets(
                     morph_deltas_used = morph_deltas_used + vcount
                     normal_deltas = Vec.filled(vcount, math.Vec3.ZERO)
                     let nbv = bvs[nacc.view_idx]
+                    let nsrc = bv_bytes(nbv, bin, decoded)
                     let lim = std.num.min(nacc.count, vcount)
                     for vi in 0..lim {
-                        let nx = read_acc_f32(bin, nbv, nacc, vi, 0u64)?
-                        let ny = read_acc_f32(bin, nbv, nacc, vi, 1u64)?
-                        let nz = read_acc_f32(bin, nbv, nacc, vi, 2u64)?
+                        let nx = read_acc_f32(nsrc, nbv, nacc, vi, 0u64)?
+                        let ny = read_acc_f32(nsrc, nbv, nacc, vi, 1u64)?
+                        let nz = read_acc_f32(nsrc, nbv, nacc, vi, 2u64)?
                         normal_deltas[vi] = math.Vec3.new(nx, ny, nz)
                     }
                 }
@@ -780,6 +879,7 @@ priv fn parse_glb_accessors_safe(root: view std.json.Value) -> Vec<GlbAccessor> 
 priv fn parse_glb_images_and_textures(
     root: view std.json.Value,
     bin: [u8],
+    decoded: [Vec<u8>],
     bvs: [GlbBufferView],
 ) -> (Vec<image.Image>, Vec<Option<u64>>) fails { ModelError } {
     let images: Vec<image.Image> = []
@@ -805,15 +905,16 @@ priv fn parse_glb_images_and_textures(
                         .Some(existing) => img_remap.push(.Some(existing)),
                         .None => {
                             let bv = bvs[bvi]
-                            let decoded = try {
-                                image.decode(bin[bv.offset..(bv.offset + bv.length)], image.Caps.default())?
+                            let src = bv_bytes(bv, bin, decoded)
+                            let decoded_img = try {
+                                image.decode(src[bv.offset..(bv.offset + bv.length)], image.Caps.default())?
                             } catch {
                                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
                                     fail ModelError.ImageDecodeFailed
                                 }
                             }
                             let slot = images.len()
-                            images.push(move decoded)
+                            images.push(move decoded_img)
                             bv_cache_idx.push(bvi)
                             bv_cache_img.push(slot)
                             img_remap.push(.Some(slot))
@@ -850,6 +951,7 @@ priv fn parse_glb_images_and_textures(
 priv fn parse_glb_primitive(
     prim: view std.json.Value,
     bin: [u8],
+    decoded: [Vec<u8>],
     bvs: [GlbBufferView],
     accs: [GlbAccessor],
     mats: [GlbMatEntry],
@@ -871,6 +973,7 @@ priv fn parse_glb_primitive(
     }
     total_verts = total_verts + pos_acc.count
     let pos_bv = bvs[pos_acc.view_idx]
+    let pos_src = bv_bytes(pos_bv, bin, decoded)
 
     let nrm_opt: Option<GlbAccessor> = match attrs.get_view("NORMAL") {
         .Some(v) => match v.as_u64() {
@@ -897,17 +1000,18 @@ priv fn parse_glb_primitive(
     let vcount = pos_acc.count
     let verts: Vec<Vertex3D> = Vec.with_capacity(vcount)
     for vi in 0..vcount {
-        let px = read_acc_f32(bin, pos_bv, pos_acc, vi, 0u64)?
-        let py = read_acc_f32(bin, pos_bv, pos_acc, vi, 1u64)?
-        let pz = read_acc_f32(bin, pos_bv, pos_acc, vi, 2u64)?
+        let px = read_acc_f32(pos_src, pos_bv, pos_acc, vi, 0u64)?
+        let py = read_acc_f32(pos_src, pos_bv, pos_acc, vi, 1u64)?
+        let pz = read_acc_f32(pos_src, pos_bv, pos_acc, vi, 2u64)?
         let nrm = match nrm_opt {
             .Some(na) => {
                 if vi < na.count {
                     let nbv = bvs[na.view_idx]
+                    let nsrc = bv_bytes(nbv, bin, decoded)
                     math.Vec3.new(
-                        read_acc_f32(bin, nbv, na, vi, 0u64)?,
-                        read_acc_f32(bin, nbv, na, vi, 1u64)?,
-                        read_acc_f32(bin, nbv, na, vi, 2u64)?,
+                        read_acc_f32(nsrc, nbv, na, vi, 0u64)?,
+                        read_acc_f32(nsrc, nbv, na, vi, 1u64)?,
+                        read_acc_f32(nsrc, nbv, na, vi, 2u64)?,
                     ).normalize_or_zero()
                 } else {
                     math.Vec3.ZERO
@@ -919,9 +1023,10 @@ priv fn parse_glb_primitive(
             .Some(ta) => {
                 if vi < ta.count {
                     let tbv = bvs[ta.view_idx]
+                    let tsrc = bv_bytes(tbv, bin, decoded)
                     math.Vec2.new(
-                        read_acc_f32(bin, tbv, ta, vi, 0u64)?,
-                        read_acc_f32(bin, tbv, ta, vi, 1u64)?,
+                        read_acc_f32(tsrc, tbv, ta, vi, 0u64)?,
+                        read_acc_f32(tsrc, tbv, ta, vi, 1u64)?,
                     )
                 } else {
                     math.Vec2.ZERO
@@ -933,10 +1038,11 @@ priv fn parse_glb_primitive(
             .Some(ca) => {
                 if vi < ca.count {
                     let cbv = bvs[ca.view_idx]
-                    let cr = read_acc_f32(bin, cbv, ca, vi, 0u64)?
-                    let cg = read_acc_f32(bin, cbv, ca, vi, 1u64)?
-                    let cb = read_acc_f32(bin, cbv, ca, vi, 2u64)?
-                    let cal = if ca.components == 4u64 { read_acc_f32(bin, cbv, ca, vi, 3u64)? } else { 1.0f32 }
+                    let csrc = bv_bytes(cbv, bin, decoded)
+                    let cr = read_acc_f32(csrc, cbv, ca, vi, 0u64)?
+                    let cg = read_acc_f32(csrc, cbv, ca, vi, 1u64)?
+                    let cb = read_acc_f32(csrc, cbv, ca, vi, 2u64)?
+                    let cal = if ca.components == 4u64 { read_acc_f32(csrc, cbv, ca, vi, 3u64)? } else { 1.0f32 }
                     Rgba.new(unit_to_u8(cr), unit_to_u8(cg), unit_to_u8(cb), unit_to_u8(cal))
                 } else {
                     WHITE
@@ -955,8 +1061,9 @@ priv fn parse_glb_primitive(
             let iacc = accs[iai]
             if iacc.view_idx >= bvs.len() || iacc.count > 786432u64 { fail ModelError.OutOfBounds }
             let ibv = bvs[iacc.view_idx]
+            let isrc = bv_bytes(ibv, bin, decoded)
             for k in 0..iacc.count {
-                let idx = read_acc_index(bin, ibv, iacc, k)?
+                let idx = read_acc_index(isrc, ibv, iacc, k)?
                 if idx.to_u64() >= vcount { fail ModelError.OutOfBounds }
                 idxs.push(idx)
             }
@@ -976,7 +1083,7 @@ priv fn parse_glb_primitive(
             mat = mats[mi]
         }
     }
-    let morph_targets = parse_glb_morph_targets(prim, bin, bvs, accs, verts.len(), mut morph_deltas_used)?
+    let morph_targets = parse_glb_morph_targets(prim, bin, decoded, bvs, accs, verts.len(), mut morph_deltas_used)?
     ParsedGlbPrim { mesh: Mesh3D { vertices: verts, indices: idxs }, mat, morph_targets }
 }
 
@@ -1016,23 +1123,10 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
     }
     if !root.is_object() { fail ModelError.InvalidJson }
 
-    let bvs: Vec<GlbBufferView> = []
-    if root.get_view("bufferViews") is .Some(bvs_v) && bvs_v.is_array() {
-        for i in 0..bvs_v.len() {
-            if bvs_v.at_view(i) is .Some(bv_v) && bv_v.is_object() {
-                let off = json_u64_or(bv_v, "byteOffset", 0u64)
-                let len = json_u64_or(bv_v, "byteLength", 0u64)
-                let stride = json_u64_or(bv_v, "byteStride", 0u64)
-                if off > bin.len() || len > bin.len() - off { fail ModelError.OutOfBounds }
-                bvs.push(GlbBufferView { offset: off, length: len, stride })
-            } else {
-                fail ModelError.InvalidGlb
-            }
-        }
-    }
+    let (bvs, decoded_bufs) = parse_glb_buffer_views(root, bin)?
 
     let accs = parse_glb_accessors_safe(root)?
-    let (images, tex_sources) = parse_glb_images_and_textures(root, bin, bvs)?
+    let (images, tex_sources) = parse_glb_images_and_textures(root, bin, decoded_bufs, bvs)?
 
     let mats: Vec<GlbMatEntry> = []
     if root.get_view("materials") is .Some(mats_v) && mats_v.is_array() {
@@ -1099,7 +1193,7 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                             for pi in 0..prims_v.len() {
                                 if parts.len() >= MAX_GLB_PARTS { break }
                                 if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
-                                    let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
+                                    let p = parse_glb_primitive(prim_obj, bin, decoded_bufs, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
                                     let mw = parse_mesh_weights(mesh_obj, p.morph_targets.len())
                                     parts.push(ParsedGlbPart {
                                         mesh: move p.mesh,
@@ -1146,7 +1240,7 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                 for pi in 0..prims_v.len() {
                     if parts.len() >= MAX_GLB_PARTS { break }
                     if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
-                        let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
+                        let p = parse_glb_primitive(prim_obj, bin, decoded_bufs, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
                         let mw = parse_mesh_weights(mesh_obj, p.morph_targets.len())
                         parts.push(ParsedGlbPart {
                             mesh: move p.mesh,
@@ -1402,6 +1496,7 @@ priv fn parse_node_trs_fields(node: view std.json.Value) -> (math.Vec3, math.Qua
 priv fn parse_glb_skin_weights(
     prim: view std.json.Value,
     bin: [u8],
+    decoded: [Vec<u8>],
     bvs: [GlbBufferView],
     accs: [GlbAccessor],
     vcount: u64,
@@ -1419,18 +1514,20 @@ priv fn parse_glb_skin_weights(
     }
     let jbv = bvs[jacc.view_idx]
     let wbv = bvs[wacc.view_idx]
+    let jsrc = bv_bytes(jbv, bin, decoded)
+    let wsrc = bv_bytes(wbv, bin, decoded)
     let joints: Vec<[u16; 4]> = Vec.with_capacity(vcount)
     let weights: Vec<[f32; 4]> = Vec.with_capacity(vcount)
     for vi in 0..vcount {
         if vi < jacc.count && vi < wacc.count {
-            let j0 = read_acc_u16(bin, jbv, jacc, vi, 0u64)?
-            let j1 = read_acc_u16(bin, jbv, jacc, vi, 1u64)?
-            let j2 = read_acc_u16(bin, jbv, jacc, vi, 2u64)?
-            let j3 = read_acc_u16(bin, jbv, jacc, vi, 3u64)?
-            let w0 = read_acc_f32(bin, wbv, wacc, vi, 0u64)?
-            let w1 = read_acc_f32(bin, wbv, wacc, vi, 1u64)?
-            let w2 = read_acc_f32(bin, wbv, wacc, vi, 2u64)?
-            let w3 = read_acc_f32(bin, wbv, wacc, vi, 3u64)?
+            let j0 = read_acc_u16(jsrc, jbv, jacc, vi, 0u64)?
+            let j1 = read_acc_u16(jsrc, jbv, jacc, vi, 1u64)?
+            let j2 = read_acc_u16(jsrc, jbv, jacc, vi, 2u64)?
+            let j3 = read_acc_u16(jsrc, jbv, jacc, vi, 3u64)?
+            let w0 = read_acc_f32(wsrc, wbv, wacc, vi, 0u64)?
+            let w1 = read_acc_f32(wsrc, wbv, wacc, vi, 1u64)?
+            let w2 = read_acc_f32(wsrc, wbv, wacc, vi, 2u64)?
+            let w3 = read_acc_f32(wsrc, wbv, wacc, vi, 3u64)?
             joints.push([j0, j1, j2, j3])
             weights.push([w0, w1, w2, w3])
         } else {
@@ -1474,23 +1571,10 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
     }
     if !root.is_object() { fail ModelError.InvalidJson }
 
-    let bvs: Vec<GlbBufferView> = []
-    if root.get_view("bufferViews") is .Some(bvs_v) && bvs_v.is_array() {
-        for i in 0..bvs_v.len() {
-            if bvs_v.at_view(i) is .Some(bv_v) && bv_v.is_object() {
-                let off = json_u64_or(bv_v, "byteOffset", 0u64)
-                let len = json_u64_or(bv_v, "byteLength", 0u64)
-                let stride = json_u64_or(bv_v, "byteStride", 0u64)
-                if off > bin.len() || len > bin.len() - off { fail ModelError.OutOfBounds }
-                bvs.push(GlbBufferView { offset: off, length: len, stride })
-            } else {
-                fail ModelError.InvalidGlb
-            }
-        }
-    }
+    let (bvs, decoded_bufs) = parse_glb_buffer_views(root, bin)?
 
     let accs = parse_glb_accessors_safe(root)?
-    let (images, tex_sources) = parse_glb_images_and_textures(root, bin, bvs)?
+    let (images, tex_sources) = parse_glb_images_and_textures(root, bin, decoded_bufs, bvs)?
 
     let mats: Vec<GlbMatEntry> = []
     if root.get_view("materials") is .Some(mats_v) && mats_v.is_array() {
@@ -1561,11 +1645,12 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                     let iacc = accs[ai]
                     if iacc.components == 16u64 && iacc.view_idx < bvs.len() {
                         let ibv = bvs[iacc.view_idx]
+                        let isrc = bv_bytes(ibv, bin, decoded_bufs)
                         let lim = std.num.min(iacc.count, joint_nodes.len())
                         for ji in 0..lim {
                             let c: [f32; 16] = [0.0f32; 16]
                             for k in 0..16u64 {
-                                c[k] = read_acc_f32(bin, ibv, iacc, ji, k)?
+                                c[k] = read_acc_f32(isrc, ibv, iacc, ji, k)?
                             }
                             ibms.push(math.Mat4.from_cols(
                                 math.Vec4.new(c[0], c[1], c[2], c[3]),
@@ -1626,6 +1711,8 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                             if in_acc.components != 1u64 || in_acc.view_idx >= bvs.len() || out_acc.view_idx >= bvs.len() { continue }
                             let in_bv = bvs[in_acc.view_idx]
                             let out_bv = bvs[out_acc.view_idx]
+                            let in_src = bv_bytes(in_bv, bin, decoded_bufs)
+                            let out_src = bv_bytes(out_bv, bin, decoded_bufs)
                             let kcount = match path {
                                 .Weights => in_acc.count,
                                 _ => std.num.min(in_acc.count, out_acc.count),
@@ -1648,35 +1735,35 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                                     let tcount = out_acc.count / kcount
                                     if tcount == 0u64 || tcount > 16u64 { continue }
                                     for ki in 0..kcount {
-                                        let kt = read_acc_f32(bin, in_bv, in_acc, ki, 0u64)?
+                                        let kt = read_acc_f32(in_src, in_bv, in_acc, ki, 0u64)?
                                         times.push(kt)
                                         if kt > duration { duration = kt }
                                     }
                                     for si_w in 0..out_acc.count {
-                                        scalar_values.push(read_acc_f32(bin, out_bv, out_acc, si_w, 0u64)?)
+                                        scalar_values.push(read_acc_f32(out_src, out_bv, out_acc, si_w, 0u64)?)
                                     }
                                 }
                                 _ => {
                                     for ki in 0..kcount {
-                                        let kt = read_acc_f32(bin, in_bv, in_acc, ki, 0u64)?
+                                        let kt = read_acc_f32(in_src, in_bv, in_acc, ki, 0u64)?
                                         times.push(kt)
                                         if kt > duration { duration = kt }
                                         match path {
                                             .Translation | .Scale => {
                                                 if out_acc.components != 3u64 { fail ModelError.InvalidGlb }
                                                 vec_values.push(math.Vec3.new(
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 0u64)?,
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 1u64)?,
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 2u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 0u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 1u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 2u64)?,
                                                 ))
                                             }
                                             .Rotation => {
                                                 if out_acc.components != 4u64 { fail ModelError.InvalidGlb }
                                                 quat_values.push(math.Quat.from_xyzw(
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 0u64)?,
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 1u64)?,
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 2u64)?,
-                                                    read_acc_f32(bin, out_bv, out_acc, ki, 3u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 0u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 1u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 2u64)?,
+                                                    read_acc_f32(out_src, out_bv, out_acc, ki, 3u64)?,
                                                 ).normalize_or_identity())
                                             }
                                             .Weights => {}
@@ -1742,8 +1829,8 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                             for pi in 0..prims_v.len() {
                                 if parts.len() >= MAX_GLB_PARTS { break }
                                 if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
-                                    let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
-                                    let skin = parse_glb_skin_weights(prim_obj, bin, bvs, accs, p.mesh.vertices.len())?
+                                    let p = parse_glb_primitive(prim_obj, bin, decoded_bufs, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
+                                    let skin = parse_glb_skin_weights(prim_obj, bin, decoded_bufs, bvs, accs, p.mesh.vertices.len())?
                                     let mw = parse_mesh_weights(mesh_obj, p.morph_targets.len())
                                     parts.push(ParsedAnimatedGlbPart {
                                         base_mesh: move p.mesh,
@@ -1778,8 +1865,8 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
                 for pi in 0..prims_v.len() {
                     if parts.len() >= MAX_GLB_PARTS { break }
                     if prims_v.at_view(pi) is .Some(prim_obj) && prim_obj.is_object() {
-                        let p = parse_glb_primitive(prim_obj, bin, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
-                        let skin = parse_glb_skin_weights(prim_obj, bin, bvs, accs, p.mesh.vertices.len())?
+                        let p = parse_glb_primitive(prim_obj, bin, decoded_bufs, bvs, accs, mats, mut total_verts, mut morph_deltas_used)?
+                        let skin = parse_glb_skin_weights(prim_obj, bin, decoded_bufs, bvs, accs, p.mesh.vertices.len())?
                         let mw = parse_mesh_weights(mesh_obj, p.morph_targets.len())
                         parts.push(ParsedAnimatedGlbPart {
                             base_mesh: move p.mesh,

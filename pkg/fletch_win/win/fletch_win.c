@@ -843,7 +843,7 @@ typedef struct FletchWinTexSlot {
     uint8_t rt_owned;
     uint8_t mip_levels;
     uint8_t is_depth;
-    uint8_t pad_tx;
+    uint8_t is_compressed;
 } FletchWinTexSlot;
 
 typedef struct FletchWinRtSlot {
@@ -1636,6 +1636,7 @@ static void win_reclaim_tex_slot(FletchWinCtx *c, uint32_t slot) {
     c->tex[slot].alive = 0u;
     c->tex[slot].rt_owned = 0u;
     c->tex[slot].is_depth = 0u;
+    c->tex[slot].is_compressed = 0u;
     c->tex[slot].mip_levels = 0u;
     if (c->tex_free_len == c->tex_free_cap) {
         size_t nc = c->tex_free_cap == 0u ? 16u : c->tex_free_cap * 2u;
@@ -1926,7 +1927,79 @@ uint64_t fletch_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const ui
         win_reclaim_tex_slot(c, slot);
         return 0u;
     }
-    s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u; s->mip_levels = 1u; s->alive = 1u;
+    s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u; s->mip_levels = 1u; s->is_compressed = 0u; s->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)s->gen << 32u);
+}
+
+static DXGI_FORMAT win_compressed_fmt(uint32_t fmt) {
+    switch (fmt) {
+        case 0u: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case 1u: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case 2u: return DXGI_FORMAT_BC3_UNORM;
+        case 3u: return DXGI_FORMAT_BC3_UNORM_SRGB;
+        case 4u: return DXGI_FORMAT_BC7_UNORM;
+        case 5u: return DXGI_FORMAT_BC7_UNORM_SRGB;
+        default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+int32_t fletch_win_supports_compressed_texture(uint64_t handle, uint32_t fmt) {
+    if (handle == 0u || fmt > 5u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    return c->d3d_ready ? 1 : 0;
+}
+
+uint64_t fletch_win_tex_create_compressed(uint64_t handle, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mip_count, const uint8_t *mip_bytes, size_t total_len, const uint64_t *mip_offsets, size_t offsets_len, const uint64_t *mip_sizes, size_t sizes_len) {
+    if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 5u) return 0u;
+    if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready) return 0u;
+    uint32_t is_blk = (fmt >= 2u && fmt <= 5u) ? 1u : 0u;
+    if (is_blk && (((w & 3u) != 0u) || ((h & 3u) != 0u))) return 0u;
+    DXGI_FORMAT df = win_compressed_fmt(fmt);
+    if (df == DXGI_FORMAT_UNKNOWN) return 0u;
+    D3D11_SUBRESOURCE_DATA init_d[16];
+    memset(init_d, 0, sizeof(init_d));
+    for (uint32_t lv = 0u; lv < mip_count; lv++) {
+        uint32_t mw = (w >> lv) > 0u ? (w >> lv) : 1u;
+        uint32_t mh = (h >> lv) > 0u ? (h >> lv) : 1u;
+        size_t bx = (size_t)((mw + 3u) / 4u);
+        size_t by = (size_t)((mh + 3u) / 4u);
+        size_t pitch = is_blk ? bx * 16u : (size_t)mw * 4u;
+        size_t need = is_blk ? bx * by * 16u : (size_t)mw * (size_t)mh * 4u;
+        uint64_t off = mip_offsets[lv];
+        uint64_t sz = mip_sizes[lv];
+        if (off > (uint64_t)total_len || sz > (uint64_t)total_len - off || sz < (uint64_t)need) return 0u;
+        if ((uint64_t)pitch > UINT32_MAX || (uint64_t)need > UINT32_MAX) return 0u;
+        init_d[lv].pSysMem = mip_bytes + (size_t)off;
+        init_d[lv].SysMemPitch = (UINT)pitch;
+        init_d[lv].SysMemSlicePitch = (UINT)need;
+    }
+    uint32_t slot = win_alloc_tex_slot(c);
+    if (slot == UINT32_MAX) return 0u;
+    FletchWinTexSlot *s = &c->tex[slot];
+    D3D11_TEXTURE2D_DESC td;
+    memset(&td, 0, sizeof(td));
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = mip_count;
+    td.ArraySize = 1u;
+    td.Format = df;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!win_check_hr(c, ID3D11Device_CreateTexture2D(c->dev, &td, init_d, &s->tex))) {
+        win_reclaim_tex_slot(c, slot);
+        return 0u;
+    }
+    if (!win_check_hr(c, ID3D11Device_CreateShaderResourceView(c->dev, (ID3D11Resource *)s->tex, NULL, &s->srv))) {
+        ID3D11Texture2D_Release(s->tex); s->tex = NULL;
+        win_reclaim_tex_slot(c, slot);
+        return 0u;
+    }
+    s->width = w; s->height = h; s->filter = 0u; s->wrap = 0u;
+    s->mip_levels = (uint8_t)mip_count; s->is_compressed = (uint8_t)is_blk; s->alive = 1u;
     return (uint64_t)slot | ((uint64_t)s->gen << 32u);
 }
 
@@ -1935,7 +2008,7 @@ int32_t fletch_win_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, cons
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready || slot >= c->tex_len) return 0;
     FletchWinTexSlot *s = &c->tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->tex == NULL || len < (size_t)s->width * (size_t)s->height * 4u) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->is_compressed || s->tex == NULL || len < (size_t)s->width * (size_t)s->height * 4u) return 0;
     ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)s->tex, 0u, NULL, rgba, s->width * 4u, 0u);
     if (s->mip_levels > 1u && s->srv != NULL) ID3D11DeviceContext_GenerateMips(c->ic, s->srv);
     return 1;
@@ -1946,7 +2019,7 @@ int32_t fletch_win_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, 
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     if (!c->d3d_ready || slot >= c->tex_len) return 0;
     FletchWinTexSlot *s = &c->tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->tex == NULL || x > s->width || w > s->width - x || y > s->height || h > s->height - y) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->is_compressed || s->tex == NULL || x > s->width || w > s->width - x || y > s->height || h > s->height - y) return 0;
     if ((size_t)w > SIZE_MAX / 4u || (size_t)h > SIZE_MAX / 4u / (size_t)w || len < (size_t)w * (size_t)h * 4u) return 0;
     D3D11_BOX box;
     box.left = x; box.top = y; box.front = 0u;
@@ -1970,6 +2043,7 @@ int32_t fletch_win_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
     if (!c->d3d_ready || slot >= c->tex_len) return 0;
     FletchWinTexSlot *s = &c->tex[slot];
     if (!s->alive || s->gen != gen || s->tex == NULL || s->rt_owned || s->is_depth) return 0;
+    if (s->is_compressed) return (s->mip_levels > 1u) ? 1 : 0;
     if (s->width <= 1u && s->height <= 1u) return 1;
     D3D11_TEXTURE2D_DESC td;
     memset(&td, 0, sizeof(td));
@@ -3949,6 +4023,8 @@ int32_t fletch_win_d3d_is_warp(uint64_t h) { (void)h; return 0; }
 uint32_t fletch_win_poll_events(uint64_t h, FletchWinEvent *e, size_t c) { (void)h; (void)e; (void)c; return 0u; }
 uint32_t fletch_win_poll_gamepads(FletchWinGamepad *p, size_t c) { (void)p; (void)c; return 0u; }
 uint64_t fletch_win_tex_create(uint64_t h, uint32_t w, uint32_t ht, const uint8_t *r, size_t l) { (void)h; (void)w; (void)ht; (void)r; (void)l; return 0u; }
+int32_t fletch_win_supports_compressed_texture(uint64_t h, uint32_t f) { (void)h; (void)f; return 0; }
+uint64_t fletch_win_tex_create_compressed(uint64_t h, uint32_t w, uint32_t ht, uint32_t f, uint32_t mc, const uint8_t *mb, size_t tl, const uint64_t *mo, size_t ol, const uint64_t *ms, size_t sl) { (void)h; (void)w; (void)ht; (void)f; (void)mc; (void)mb; (void)tl; (void)mo; (void)ol; (void)ms; (void)sl; return 0u; }
 int32_t fletch_win_tex_update(uint64_t h, uint32_t s, uint32_t g, const uint8_t *r, size_t l) { (void)h; (void)s; (void)g; (void)r; (void)l; return 0; }
 int32_t fletch_win_tex_update_rec(uint64_t h, uint32_t s, uint32_t g, uint32_t x, uint32_t y, uint32_t w, uint32_t ht, const uint8_t *r, size_t l) { (void)h; (void)s; (void)g; (void)x; (void)y; (void)w; (void)ht; (void)r; (void)l; return 0; }
 void fletch_win_tex_set_filter(uint64_t h, uint32_t s, uint32_t g, uint32_t f) { (void)h; (void)s; (void)g; (void)f; }

@@ -92,6 +92,20 @@ pub struct WebSkyboxUniforms {
     pub cam_pos: [f32; 4]
 }
 
+/// 32-byte compressed texture upload descriptor exported by `FrameControl.export_compressed_textures`.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq)
+pub struct WebCompressedTexDesc {
+    pub slot: u32
+    pub width: u32
+    pub height: u32
+    pub fmt: u32
+    pub mip_count: u32
+    pub byte_offset: u32
+    pub byte_len: u32
+    pub pad: u32
+}
+
 /// 80-byte per-instance 3D model matrix + linear RGBA tint matching `fletch.Instance3D`.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Eq)
@@ -547,6 +561,9 @@ pub struct WebGpuRecorder {
     pub c3d_draws: Vec<WebShader3DDraw>
     pub c3d_src_bytes: Vec<u8>
     pub c3d_dirty: bool
+    pub compressed_tex_caps_mask: u32
+    pub comp_tex_descs: Vec<WebCompressedTexDesc>
+    pub comp_tex_bytes: Vec<u8>
 }
 
 pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
@@ -624,7 +641,93 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         c3d_draws: [],
         c3d_src_bytes: [],
         c3d_dirty: false,
+        compressed_tex_caps_mask: 3u32,
+        comp_tex_descs: [],
+        comp_tex_bytes: [],
     }
+}
+
+priv fn WebGpuRecorder.is_compressed_tex_slot(r: WebGpuRecorder, slot: u32) -> bool {
+    for i in 0..r.comp_tex_descs.len() {
+        if r.comp_tex_descs[i].slot == slot { return true }
+    }
+    false
+}
+
+priv fn WebGpuRecorder.remove_compressed_tex_slot(mut r: WebGpuRecorder, slot: u32) {
+    let keep: Vec<WebCompressedTexDesc> = []
+    let new_bytes: Vec<u8> = []
+    for i in 0..r.comp_tex_descs.len() {
+        let d = r.comp_tex_descs[i]
+        if d.slot != slot {
+            let off = d.byte_offset.to_u64()
+            let len = d.byte_len.to_u64()
+            if off <= r.comp_tex_bytes.len() && len <= r.comp_tex_bytes.len() - off {
+                let noff = new_bytes.len().to_u32()
+                for bi in 0..len {
+                    new_bytes.push(r.comp_tex_bytes[off + bi])
+                }
+                keep.push(WebCompressedTexDesc {
+                    slot: d.slot, width: d.width, height: d.height, fmt: d.fmt,
+                    mip_count: d.mip_count, byte_offset: noff, byte_len: d.byte_len, pad: 0u32,
+                })
+            }
+        }
+    }
+    r.comp_tex_descs = keep
+    r.comp_tex_bytes = new_bytes
+}
+
+priv fn WebGpuRecorder.stage_compressed_texture(
+    mut r: WebGpuRecorder,
+    width: u32,
+    height: u32,
+    format: fletch.CompressedTextureFormat,
+    mip_bytes: [u8],
+    mip_offsets: [u64],
+    mip_sizes: [u64],
+) -> fletch.TextureId {
+    let bit = 1u32 << format.to_u32()
+    if (r.compressed_tex_caps_mask & bit) == 0u32 { return fletch.TextureId.NONE }
+    if width == 0u32 || height == 0u32 || mip_offsets.len() == 0u64 || mip_offsets.len() != mip_sizes.len() || mip_offsets.len() > 16u64 {
+        return fletch.TextureId.NONE
+    }
+    let total_need: u64 = 0u64
+    for lv in 0..mip_offsets.len() {
+        let mw = if lv >= 31u64 { 1u32 } else { let d = width >> lv.to_u32(); if d == 0u32 { 1u32 } else { d } }
+        let mh = if lv >= 31u64 { 1u32 } else { let d = height >> lv.to_u32(); if d == 0u32 { 1u32 } else { d } }
+        let .Some(need) = format.mip_byte_size(mw, mh) else { return fletch.TextureId.NONE }
+        let off = mip_offsets[lv]
+        let sz = mip_sizes[lv]
+        if off > mip_bytes.len() || sz > mip_bytes.len() - off || sz < need { return fletch.TextureId.NONE }
+        if total_need > 0xFFFFFFFFu64 - need { return fletch.TextureId.NONE }
+        total_need = total_need + need
+    }
+    if r.comp_tex_bytes.len() > 0xFFFFFFFFu64 - total_need { return fletch.TextureId.NONE }
+    let gpu_slot = if r.free_tex_slots.len() > 0u64 {
+        r.free_tex_slots.try_pop() ?? 1u32
+    } else {
+        let s = r.next_tex_slot
+        r.next_tex_slot = r.next_tex_slot + 1u32
+        s
+    }
+    let boff = r.comp_tex_bytes.len().to_u32()
+    for lv in 0..mip_offsets.len() {
+        let mw = if lv >= 31u64 { 1u32 } else { let d = width >> lv.to_u32(); if d == 0u32 { 1u32 } else { d } }
+        let mh = if lv >= 31u64 { 1u32 } else { let d = height >> lv.to_u32(); if d == 0u32 { 1u32 } else { d } }
+        let .Some(need) = format.mip_byte_size(mw, mh) else { return fletch.TextureId.NONE }
+        let off = mip_offsets[lv]
+        for bi in 0..need {
+            r.comp_tex_bytes.push(mip_bytes[off + bi])
+        }
+    }
+    r.comp_tex_descs.push(WebCompressedTexDesc {
+        slot: gpu_slot, width, height, fmt: format.to_u32(),
+        mip_count: mip_offsets.len().to_u32(), byte_offset: boff, byte_len: total_need.to_u32(), pad: 0u32,
+    })
+    let id = r.textures.insert_placeholder(width, height)
+    r.record_tex_id(id, gpu_slot)
+    id
 }
 
 pub fn WebGpuRecorder.new_gpu_pass(width: u32, height: u32) -> WebGpuRecorder {
@@ -2717,6 +2820,11 @@ pub service fletch_web.FrameControl {
         mut out_draws: [WebShader3DDraw],
         mut out_src: [u8],
     ) -> u32
+    fn set_compressed_texture_caps(mask: u32)
+    fn export_compressed_textures(
+        mut out_descs: [WebCompressedTexDesc],
+        mut out_bytes: [u8],
+    ) -> u32
 }
 
 priv fn new_web_recorder(width: u32, height: u32) -> Shared<Mutex<WebGpuRecorder>> {
@@ -2930,9 +3038,19 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             id
         }
     }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { r => (r.compressed_tex_caps_mask & (1u32 << format.to_u32())) != 0u32 }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut r => r.stage_compressed_texture(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
+    }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             let existing = r.map_tex_slot(id)
             let ok = r.textures.update(id, img.clone())
             if ok {
@@ -2944,7 +3062,11 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn update_texture_rec(id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             let existing = r.map_tex_slot(id)
             let ok = r.textures.update_rec(id, rec, pixels)
             if ok {
@@ -2975,16 +3097,23 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn unload_texture(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             r.flush_3d_gpu()
             r.flush_2d_gpu()
             let idx = id.id.to_u64()
             let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+            let is_comp = old_slot != 0u32 && r.is_compressed_tex_slot(old_slot)
+            if r.textures.is_placeholder(id) && !is_comp { return false }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
             }
             if ok {
+                if is_comp { r.remove_compressed_tex_slot(old_slot) }
                 r.prune_unused_textures()
                 if old_slot != 0u32 { r.recycle_tex_slot(old_slot) }
             }
@@ -3432,6 +3561,22 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             1u32
         }
     }
+    fn set_compressed_texture_caps(mask: u32) {
+        Shared.with_mutex(state) { mut r => r.compressed_tex_caps_mask = mask }
+    }
+    fn export_compressed_textures(
+        mut out_descs: [WebCompressedTexDesc],
+        mut out_bytes: [u8],
+    ) -> u32 {
+        Shared.with_mutex(state) { r =>
+            if r.comp_tex_descs.len() > out_descs.len() || r.comp_tex_bytes.len() > out_bytes.len() {
+                return 0xFFFFFFFFu32
+            }
+            for i in 0..r.comp_tex_descs.len() { out_descs[i] = r.comp_tex_descs[i] }
+            for i in 0..r.comp_tex_bytes.len() { out_bytes[i] = r.comp_tex_bytes[i] }
+            r.comp_tex_descs.len().to_u32()
+        }
+    }
 }
 
 /// Zero-import Wasm32 `Draw` + `Draw3D` layer recording frames into WebGPU/WebGL2 command buffers.
@@ -3828,9 +3973,19 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             id
         }
     }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { r => (r.compressed_tex_caps_mask & (1u32 << format.to_u32())) != 0u32 }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut r => r.stage_compressed_texture(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
+    }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             let existing = r.map_tex_slot(id)
             let ok = r.textures.update(id, img.clone())
             if ok {
@@ -3842,7 +3997,11 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn update_texture_rec(id: fletch.TextureId, rec: fletch.Rect, pixels: [u8]) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             let existing = r.map_tex_slot(id)
             let ok = r.textures.update_rec(id, rec, pixels)
             if ok {
@@ -3873,16 +4032,23 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn unload_texture(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
-            if r.textures.is_placeholder(id) { return false }
+            if r.textures.is_placeholder(id) {
+                let idx = id.id.to_u64()
+                let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+                if old_slot == 0u32 || !r.is_compressed_tex_slot(old_slot) { return false }
+            }
             r.flush_3d()
             r.flush_2d()
             let idx = id.id.to_u64()
             let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
+            let is_comp = old_slot != 0u32 && r.is_compressed_tex_slot(old_slot)
+            if r.textures.is_placeholder(id) && !is_comp { return false }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
             }
             if ok {
+                if is_comp { r.remove_compressed_tex_slot(old_slot) }
                 r.prune_unused_textures()
                 if old_slot != 0u32 { r.recycle_tex_slot(old_slot) }
             }
@@ -4471,6 +4637,22 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             for i in 0..r.c3d_draws.len() { out_draws[i] = r.c3d_draws[i] }
             for i in 0..r.c3d_src_bytes.len() { out_src[i] = r.c3d_src_bytes[i] }
             1u32
+        }
+    }
+    fn set_compressed_texture_caps(mask: u32) {
+        Shared.with_mutex(state) { mut r => r.compressed_tex_caps_mask = mask }
+    }
+    fn export_compressed_textures(
+        mut out_descs: [WebCompressedTexDesc],
+        mut out_bytes: [u8],
+    ) -> u32 {
+        Shared.with_mutex(state) { r =>
+            if r.comp_tex_descs.len() > out_descs.len() || r.comp_tex_bytes.len() > out_bytes.len() {
+                return 0xFFFFFFFFu32
+            }
+            for i in 0..r.comp_tex_descs.len() { out_descs[i] = r.comp_tex_descs[i] }
+            for i in 0..r.comp_tex_bytes.len() { out_bytes[i] = r.comp_tex_bytes[i] }
+            r.comp_tex_descs.len().to_u32()
         }
     }
 }

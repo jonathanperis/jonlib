@@ -1871,6 +1871,45 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     fn load_texture_from_image(img: image.Image) -> TextureId {
         Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) }
     }
+    fn supports_compressed_texture(format: CompressedTextureFormat) -> bool {
+        match format {
+            .Rgba8Unorm | .Rgba8Srgb | .Bc3Unorm | .Bc3Srgb => true,
+            .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => false,
+        }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> TextureId {
+        if width == 0u32 || height == 0u32 || mip_offsets.len() == 0u64 || mip_sizes.len() == 0u64 {
+            return TextureId.NONE
+        }
+        let off0 = mip_offsets[0u64]
+        let sz0 = mip_sizes[0u64]
+        if off0 > mip_bytes.len() || sz0 > mip_bytes.len() - off0 {
+            return TextureId.NONE
+        }
+        let .Some(need) = format.mip_byte_size(width, height) else { return TextureId.NONE }
+        if sz0 < need { return TextureId.NONE }
+        let src = mip_bytes[off0..(off0 + need)]
+        let img_opt: Option<image.Image> = match format {
+            .Rgba8Unorm | .Rgba8Srgb => {
+                let px: Vec<u8> = Vec.with_capacity_u8(need)
+                for i in 0..need { px.push(src[i]) }
+                .Some(image.Image { w: width, h: height, pixels: move px })
+            }
+            .Bc3Unorm | .Bc3Srgb => {
+                try {
+                    let px = decode_bc3_to_rgba(width, height, src)?
+                    .Some(image.Image { w: width, h: height, pixels: move px })
+                } catch {
+                    Ktx2Error.InvalidMagic | Ktx2Error.UnsupportedFormat | Ktx2Error.UnsupportedSupercompression | Ktx2Error.InvalidDimensions | Ktx2Error.Truncated | Ktx2Error.OutOfBounds | Ktx2Error.DecompressFailed | Ktx2Error.OutputLimitExceeded => .None,
+                }
+            }
+            .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => .None,
+        }
+        match img_opt {
+            .Some(img) => Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) },
+            .None => TextureId.NONE,
+        }
+    }
     fn update_texture(id: TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut r => r.update_texture(id, img) }
     }

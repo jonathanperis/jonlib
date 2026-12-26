@@ -149,6 +149,8 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
 uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pads, size_t cap);
 int32_t fletch_linux_vk_is_active(uint64_t handle);
 uint64_t fletch_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
+int32_t fletch_linux_supports_compressed_texture(uint64_t handle, uint32_t fmt);
+uint64_t fletch_linux_tex_create_compressed(uint64_t handle, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mip_count, const uint8_t *mip_bytes, size_t total_len, const uint64_t *mip_offsets, size_t offsets_len, const uint64_t *mip_sizes, size_t sizes_len);
 int32_t fletch_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, const uint8_t *rgba, size_t len);
 int32_t fletch_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 void fletch_linux_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);

@@ -1,0 +1,989 @@
+namespace fletch
+
+/// Error variants returned by `EXT_meshopt_compression` / `KHR_meshopt_compression` decoders and encoders.
+@derive(Copy, Eq, Show)
+pub enum MeshoptError {
+    InvalidHeader
+    UnsupportedVersion
+    InvalidParams
+    Truncated
+    TrailingData
+    OutputLimitExceeded
+}
+
+/// Compression mode defined by `EXT_meshopt_compression` / `KHR_meshopt_compression`.
+@derive(Copy, Eq, Show)
+pub enum MeshoptMode {
+    Attributes
+    Triangles
+    Indices
+}
+
+/// Post-decompression filter defined by `EXT_meshopt_compression` / `KHR_meshopt_compression`.
+@derive(Copy, Eq, Show)
+pub enum MeshoptFilter {
+    None
+    Octahedral
+    Quaternion
+    Exponential
+}
+
+pub const MESHOPT_MAX_DECODED_BYTES: u64 = 67108864u64
+const MESHOPT_VERTEX_HEADER: u8 = 0xA0u8
+const MESHOPT_INDEX_HEADER: u8 = 0xE0u8
+const MESHOPT_SEQUENCE_HEADER: u8 = 0xD0u8
+const MESHOPT_VERTEX_BLOCK_BYTES: u64 = 8192u64
+const MESHOPT_VERTEX_BLOCK_MAX: u64 = 256u64
+const MESHOPT_BYTE_GROUP_SIZE: u64 = 16u64
+const MESHOPT_BYTE_GROUP_DECODE_LIMIT: u64 = 24u64
+const MESHOPT_TAIL_MAX_SIZE: u64 = 32u64
+
+@overflow(wrap)
+priv fn zigzag8(v: u8) -> u8 {
+    let sign: u8 = if (v & 0x80u8) != 0u8 { 0xFFu8 } else { 0u8 }
+    sign ^ (v << 1u8)
+}
+
+@overflow(wrap)
+priv fn unzigzag8(v: u8) -> u8 {
+    let mask: u8 = 0u8 - (v & 1u8)
+    mask ^ (v >> 1u8)
+}
+
+priv fn vertex_block_size(vertex_size: u64) -> u64 {
+    let raw = MESHOPT_VERTEX_BLOCK_BYTES / vertex_size
+    let aligned = raw & 0xFFFFFFFFFFFFFFF0u64
+    if aligned < MESHOPT_VERTEX_BLOCK_MAX { aligned } else { MESHOPT_VERTEX_BLOCK_MAX }
+}
+
+/// Proved kernel: reconstructs one byte lane across a meshopt vertex block via unzigzag8 + wrapping delta.
+@overflow(wrap)
+@inline(never)
+pub fn meshopt_reconstruct_vertex_plane(
+    deltas: [u8],
+    count: u64,
+    stride: u64,
+    lane: u64,
+    prev: u8,
+    mut dst: [u8],
+) -> u8 {
+    if count == 0u64 || count > 256u64 || stride == 0u64 || stride > 256u64 || lane >= stride {
+        return prev
+    }
+    let safe_n = std.num.min(count, deltas.len())
+    let dlen = dst.len()
+    if safe_n == 0u64 || lane >= dlen {
+        return prev
+    }
+    let max_steps = (dlen - 1u64 - lane) / stride + 1u64
+    let n = std.num.min(safe_n, max_steps)
+    let p = prev
+    let off = lane
+    for i in 0..n {
+        if off >= dlen { break }
+        let d = deltas[i]
+        let uz = (0u8 - (d & 1u8)) ^ (d >> 1u8)
+        p = p + uz
+        dst[off] = p
+        off = off + stride
+    }
+    p
+}
+
+@overflow(wrap)
+priv fn decode_bytes_group(
+    data: [u8],
+    pos: u64,
+    bitslog2: u8,
+    mut buf: [u8],
+    buf_off: u64,
+) -> u64 {
+    match bitslog2 {
+        0u8 => {
+            for i in 0..16u64 {
+                buf[buf_off + i] = 0u8
+            }
+            pos
+        }
+        1u8 => {
+            let dvar = pos + 4u64
+            let out_i = buf_off
+            for bi in 0..4u64 {
+                let b = data[pos + bi]
+                for sh in 0..4u64 {
+                    let shift = (3u64 - sh) * 2u64
+                    let enc = (b >> shift.to_u8()) & 3u8
+                    if enc == 3u8 {
+                        buf[out_i] = data[dvar]
+                        dvar += 1u64
+                    } else {
+                        buf[out_i] = enc
+                    }
+                    out_i += 1u64
+                }
+            }
+            dvar
+        }
+        2u8 => {
+            let dvar = pos + 8u64
+            let out_i = buf_off
+            for bi in 0..8u64 {
+                let b = data[pos + bi]
+                let hi = (b >> 4u8) & 15u8
+                if hi == 15u8 {
+                    buf[out_i] = data[dvar]
+                    dvar += 1u64
+                } else {
+                    buf[out_i] = hi
+                }
+                out_i += 1u64
+                let lo = b & 15u8
+                if lo == 15u8 {
+                    buf[out_i] = data[dvar]
+                    dvar += 1u64
+                } else {
+                    buf[out_i] = lo
+                }
+                out_i += 1u64
+            }
+            dvar
+        }
+        _ => {
+            for i in 0..16u64 {
+                buf[buf_off + i] = data[pos + i]
+            }
+            pos + 16u64
+        }
+    }
+}
+
+priv fn decode_bytes(
+    data: [u8],
+    start_pos: u64,
+    mut buf: [u8],
+    buf_len: u64,
+) -> u64 fails { MeshoptError } {
+    let ngroups = buf_len / MESHOPT_BYTE_GROUP_SIZE
+    let header_size = (ngroups + 3u64) / 4u64
+    if start_pos > data.len() || data.len() - start_pos < header_size {
+        fail MeshoptError.Truncated
+    }
+    let header_pos = start_pos
+    let pos = start_pos + header_size
+    for gi in 0..ngroups {
+        if pos > data.len() || data.len() - pos < MESHOPT_BYTE_GROUP_DECODE_LIMIT {
+            fail MeshoptError.Truncated
+        }
+        let hbyte = data[header_pos + gi / 4u64]
+        let bitslog2 = (hbyte >> ((gi % 4u64) * 2u64).to_u8()) & 3u8
+        pos = decode_bytes_group(data, pos, bitslog2, mut buf, gi * MESHOPT_BYTE_GROUP_SIZE)
+    }
+    pos
+}
+
+/// Decodes a vertex attribute buffer encoded with `meshopt_encodeVertexBuffer` (version 0).
+@overflow(wrap)
+pub fn meshopt_decode_vertex_buffer(
+    vertex_count: u64,
+    vertex_size: u64,
+    data: [u8],
+) -> Vec<u8> fails { MeshoptError } {
+    if vertex_size == 0u64 || vertex_size > 256u64 || (vertex_size % 4u64) != 0u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if vertex_count > 4194304u64 || vertex_count > MESHOPT_MAX_DECODED_BYTES / vertex_size {
+        fail MeshoptError.OutputLimitExceeded
+    }
+    if data.len() < 1u64 + vertex_size {
+        fail MeshoptError.Truncated
+    }
+    let hdr = data[0u64]
+    if (hdr & 0xF0u8) != MESHOPT_VERTEX_HEADER {
+        fail MeshoptError.InvalidHeader
+    }
+    if (hdr & 0x0Fu8) != 0u8 {
+        fail MeshoptError.UnsupportedVersion
+    }
+
+    let total_bytes = vertex_count * vertex_size
+    let out: Vec<u8> = Vec.filled(total_bytes, 0u8)
+    let last_vertex: [u8; 256] = [0u8; 256]
+    let tail_start = data.len() - vertex_size
+    for k in 0..vertex_size {
+        last_vertex[k] = data[tail_start + k]
+    }
+
+    let vbs = vertex_block_size(vertex_size)
+    if vbs == 0u64 {
+        fail MeshoptError.InvalidParams
+    }
+    let plane_buf: [u8; 256] = [0u8; 256]
+    let pos = 1u64
+    let voff = 0u64
+    while voff < vertex_count {
+        let rem = vertex_count - voff
+        let block_count = if rem > vbs { vbs } else { rem }
+        let aligned = (block_count + 15u64) & 0xFFFFFFFFFFFFFFF0u64
+        let dst_base = voff * vertex_size
+        let dst_end = dst_base + block_count * vertex_size
+        for k in 0..vertex_size {
+            pos = decode_bytes(data, pos, mut plane_buf, aligned)?
+            let _ = meshopt_reconstruct_vertex_plane(
+                plane_buf,
+                block_count,
+                vertex_size,
+                k,
+                last_vertex[k],
+                mut out[dst_base..dst_end],
+            )
+        }
+        let last_base = dst_base + (block_count - 1u64) * vertex_size
+        for k in 0..vertex_size {
+            last_vertex[k] = out[last_base + k]
+        }
+        voff = voff + block_count
+    }
+
+    let tail_size = if vertex_size < MESHOPT_TAIL_MAX_SIZE { MESHOPT_TAIL_MAX_SIZE } else { vertex_size }
+    if pos > data.len() || data.len() - pos != tail_size {
+        fail MeshoptError.TrailingData
+    }
+    out
+}
+
+priv fn encode_bytes_group_cost(buf: [u8], off: u64, bitslog2: u8) -> u64 {
+    match bitslog2 {
+        0u8 => {
+            for i in 0..16u64 {
+                if buf[off + i] != 0u8 { return 999u64 }
+            }
+            0u64
+        }
+        1u8 => {
+            let cost = 4u64
+            for i in 0..16u64 {
+                if buf[off + i] >= 3u8 { cost += 1u64 }
+            }
+            cost
+        }
+        2u8 => {
+            let cost = 8u64
+            for i in 0..16u64 {
+                if buf[off + i] >= 15u8 { cost += 1u64 }
+            }
+            cost
+        }
+        _ => 16u64,
+    }
+}
+
+priv fn encode_bytes_group(buf: [u8], off: u64, bitslog2: u8, mut out: Vec<u8>) {
+    match bitslog2 {
+        0u8 => {}
+        1u8 => {
+            for bi in 0..4u64 {
+                let ctrl: u8 = 0u8
+                for sh in 0..4u64 {
+                    let v = buf[off + bi * 4u64 + sh]
+                    let enc: u8 = if v >= 3u8 { 3u8 } else { v }
+                    ctrl = (ctrl << 2u8) | enc
+                }
+                out.push(ctrl)
+            }
+            for i in 0..16u64 {
+                if buf[off + i] >= 3u8 {
+                    out.push(buf[off + i])
+                }
+            }
+        }
+        2u8 => {
+            for bi in 0..8u64 {
+                let v0 = buf[off + bi * 2u64]
+                let v1 = buf[off + bi * 2u64 + 1u64]
+                let e0: u8 = if v0 >= 15u8 { 15u8 } else { v0 }
+                let e1: u8 = if v1 >= 15u8 { 15u8 } else { v1 }
+                out.push((e0 << 4u8) | e1)
+            }
+            for i in 0..16u64 {
+                if buf[off + i] >= 15u8 {
+                    out.push(buf[off + i])
+                }
+            }
+        }
+        _ => {
+            for i in 0..16u64 {
+                out.push(buf[off + i])
+            }
+        }
+    }
+}
+
+/// Encodes a vertex attribute buffer in `EXT_meshopt_compression` v0 format (spec-exact with `meshopt_decodeVertexBuffer`).
+@overflow(wrap)
+pub fn meshopt_encode_vertex_buffer(
+    vertex_count: u64,
+    vertex_size: u64,
+    vertices: [u8],
+) -> Vec<u8> fails { MeshoptError } {
+    if vertex_size == 0u64 || vertex_size > 256u64 || (vertex_size % 4u64) != 0u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if vertex_count > 4194304u64 || vertex_count > MESHOPT_MAX_DECODED_BYTES / vertex_size {
+        fail MeshoptError.OutputLimitExceeded
+    }
+    if vertices.len() < vertex_count * vertex_size {
+        fail MeshoptError.InvalidParams
+    }
+
+    let out: Vec<u8> = Vec.with_capacity_u8(1u64 + vertex_count * vertex_size + 64u64)
+    out.push(MESHOPT_VERTEX_HEADER)
+
+    let first_vertex: [u8; 256] = [0u8; 256]
+    let last_vertex: [u8; 256] = [0u8; 256]
+    if vertex_count > 0u64 {
+        for k in 0..vertex_size {
+            first_vertex[k] = vertices[k]
+            last_vertex[k] = vertices[k]
+        }
+    }
+    let vbs = vertex_block_size(vertex_size)
+    let plane_buf: [u8; 256] = [0u8; 256]
+    let voff = 0u64
+    while voff < vertex_count {
+        let rem = vertex_count - voff
+        let block_count = if rem > vbs { vbs } else { rem }
+        let aligned = (block_count + 15u64) & 0xFFFFFFFFFFFFFFF0u64
+        let ngroups = aligned / MESHOPT_BYTE_GROUP_SIZE
+        let header_size = (ngroups + 3u64) / 4u64
+        for k in 0..vertex_size {
+            for i in 0..aligned {
+                plane_buf[i] = 0u8
+            }
+            let p = last_vertex[k]
+            for i in 0..block_count {
+                let cur = vertices[(voff + i) * vertex_size + k]
+                plane_buf[i] = zigzag8(cur - p)
+                p = cur
+            }
+            let hpos = out.len()
+            for _h in 0..header_size {
+                out.push(0u8)
+            }
+            for gi in 0..ngroups {
+                let goff = gi * MESHOPT_BYTE_GROUP_SIZE
+                let best_bits = 3u8
+                let best_cost = 16u64
+                for cand in 0..3u8 {
+                    let c = encode_bytes_group_cost(plane_buf, goff, cand)
+                    if c < best_cost {
+                        best_cost = c
+                        best_bits = cand
+                    }
+                }
+                let idx = hpos + gi / 4u64
+                out[idx] = out[idx] | (best_bits << ((gi % 4u64) * 2u64).to_u8())
+                encode_bytes_group(plane_buf, goff, best_bits, mut out)
+            }
+        }
+        let last_base = (voff + block_count - 1u64) * vertex_size
+        for k in 0..vertex_size {
+            last_vertex[k] = vertices[last_base + k]
+        }
+        voff = voff + block_count
+    }
+
+    let tail_size = if vertex_size < MESHOPT_TAIL_MAX_SIZE { MESHOPT_TAIL_MAX_SIZE } else { vertex_size }
+    let pad_len = tail_size - vertex_size
+    for _p in 0..pad_len {
+        out.push(0u8)
+    }
+    for k in 0..vertex_size {
+        out.push(first_vertex[k])
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn decode_vbyte(data: [u8], mut pos: u64) -> u32 {
+    let lead = data[pos]
+    pos += 1u64
+    if lead < 128u8 {
+        return lead.to_u32()
+    }
+    let result = (lead & 127u8).to_u32()
+    let shift: u32 = 7u32
+    for _i in 0..4u64 {
+        let group = data[pos]
+        pos += 1u64
+        result = result | ((group & 127u8).to_u32() << shift)
+        shift = shift + 7u32
+        if group < 128u8 {
+            break
+        }
+    }
+    result
+}
+
+@overflow(wrap)
+priv fn encode_vbyte(mut out: Vec<u8>, v: u32) {
+    let cur = v
+    loop {
+        let byte = (cur & 127u32).to_u8() | (if cur > 127u32 { 128u8 } else { 0u8 })
+        out.push(byte)
+        cur = cur >> 7u32
+        if cur == 0u32 { break }
+    }
+}
+
+@overflow(wrap)
+priv fn decode_index_delta(data: [u8], mut pos: u64, last: u32) -> u32 {
+    let v = decode_vbyte(data, mut pos)
+    let mask = 0u32 - (v & 1u32)
+    let d = (v >> 1u32) ^ mask
+    last + d
+}
+
+@overflow(wrap)
+priv fn encode_index_delta(mut out: Vec<u8>, index: u32, last: u32) {
+    let d = index - last
+    let sign = if (d & 0x80000000u32) != 0u32 { 0xFFFFFFFFu32 } else { 0u32 }
+    let v = (d << 1u32) ^ sign
+    encode_vbyte(mut out, v)
+}
+
+@overflow(wrap)
+priv fn write_index_le(mut dst: [u8], elem_i: u64, index_size: u64, val: u32) {
+    if index_size == 2u64 {
+        let off = elem_i * 2u64
+        dst[off] = (val & 0xFFu32).to_u8()
+        dst[off + 1u64] = ((val >> 8u32) & 0xFFu32).to_u8()
+    } else {
+        let off = elem_i * 4u64
+        dst[off] = (val & 0xFFu32).to_u8()
+        dst[off + 1u64] = ((val >> 8u32) & 0xFFu32).to_u8()
+        dst[off + 2u64] = ((val >> 16u32) & 0xFFu32).to_u8()
+        dst[off + 3u64] = ((val >> 24u32) & 0xFFu32).to_u8()
+    }
+}
+
+/// Decodes a triangle index buffer encoded with `meshopt_encodeIndexBuffer` (version 0 or 1).
+@overflow(wrap)
+pub fn meshopt_decode_index_buffer(
+    index_count: u64,
+    index_size: u64,
+    data: [u8],
+) -> Vec<u8> fails { MeshoptError } {
+    if (index_count % 3u64) != 0u64 || (index_size != 2u64 && index_size != 4u64) {
+        fail MeshoptError.InvalidParams
+    }
+    if index_count > 16777216u64 || index_count > MESHOPT_MAX_DECODED_BYTES / index_size {
+        fail MeshoptError.OutputLimitExceeded
+    }
+    let tri_count = index_count / 3u64
+    if data.len() < 1u64 + tri_count + 16u64 {
+        fail MeshoptError.Truncated
+    }
+    let hdr = data[0u64]
+    if (hdr & 0xF0u8) != MESHOPT_INDEX_HEADER {
+        fail MeshoptError.InvalidHeader
+    }
+    let version = hdr & 0x0Fu8
+    if version > 1u8 {
+        fail MeshoptError.UnsupportedVersion
+    }
+
+    let out: Vec<u8> = Vec.filled(index_count * index_size, 0u8)
+    let edge_a: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let edge_b: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let vfifo: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let eoff: u64 = 0u64
+    let voff: u64 = 0u64
+    let next: u32 = 0u32
+    let last: u32 = 0u32
+    let fecmax: u8 = if version >= 1u8 { 13u8 } else { 15u8 }
+
+    let cpos: u64 = 1u64
+    let dpos: u64 = 1u64 + tri_count
+    let data_safe_end = data.len() - 16u64
+
+    let i: u64 = 0u64
+    while i < index_count {
+        if dpos > data_safe_end {
+            fail MeshoptError.Truncated
+        }
+        let codetri = data[cpos]
+        cpos += 1u64
+        if codetri < 0xF0u8 {
+            let fe = (codetri >> 4u8).to_u64()
+            let eidx = (eoff - 1u64 - fe) & 15u64
+            let a = edge_a[eidx]
+            let b = edge_b[eidx]
+            let fec = codetri & 15u8
+            let c: u32 = 0u32
+            if fec < fecmax {
+                let cf = vfifo[(voff - 1u64 - fec.to_u64()) & 15u64]
+                if fec == 0u8 {
+                    c = next
+                    next = next + 1u32
+                } else {
+                    c = cf
+                }
+                write_index_le(mut out, i, index_size, a)
+                write_index_le(mut out, i + 1u64, index_size, b)
+                write_index_le(mut out, i + 2u64, index_size, c)
+                vfifo[voff] = c
+                if fec == 0u8 { voff = (voff + 1u64) & 15u64 }
+            } else {
+                if fec != 15u8 {
+                    let delta = fec.to_i32() - (fec ^ 3u8).to_i32()
+                    last = last + delta.to_u32()
+                    c = last
+                } else {
+                    c = decode_index_delta(data, mut dpos, last)
+                    last = c
+                }
+                write_index_le(mut out, i, index_size, a)
+                write_index_le(mut out, i + 1u64, index_size, b)
+                write_index_le(mut out, i + 2u64, index_size, c)
+                vfifo[voff] = c
+                voff = (voff + 1u64) & 15u64
+            }
+            edge_a[eoff] = c; edge_b[eoff] = b; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = a; edge_b[eoff] = c; eoff = (eoff + 1u64) & 15u64
+        } else if codetri < 0xFEu8 {
+            let codeaux = data[data_safe_end + (codetri & 15u8).to_u64()]
+            let feb = codeaux >> 4u8
+            let fec = codeaux & 15u8
+            let a = next
+            next = next + 1u32
+            let b = if feb == 0u8 {
+                let bv = next
+                next = next + 1u32
+                bv
+            } else {
+                vfifo[(voff - feb.to_u64()) & 15u64]
+            }
+            let c = if fec == 0u8 {
+                let cv = next
+                next = next + 1u32
+                cv
+            } else {
+                vfifo[(voff - fec.to_u64()) & 15u64]
+            }
+            write_index_le(mut out, i, index_size, a)
+            write_index_le(mut out, i + 1u64, index_size, b)
+            write_index_le(mut out, i + 2u64, index_size, c)
+            vfifo[voff] = a; voff = (voff + 1u64) & 15u64
+            vfifo[voff] = b; if feb == 0u8 { voff = (voff + 1u64) & 15u64 }
+            vfifo[voff] = c; if fec == 0u8 { voff = (voff + 1u64) & 15u64 }
+            edge_a[eoff] = b; edge_b[eoff] = a; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = c; edge_b[eoff] = b; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = a; edge_b[eoff] = c; eoff = (eoff + 1u64) & 15u64
+        } else {
+            let codeaux = data[dpos]
+            dpos += 1u64
+            let fea: u8 = if codetri == 0xFEu8 { 0u8 } else { 15u8 }
+            let feb = codeaux >> 4u8
+            let fec = codeaux & 15u8
+            if codeaux == 0u8 {
+                next = 0u32
+            }
+            let a = if fea == 0u8 {
+                let av = next; next = next + 1u32; av
+            } else { 0u32 }
+            let b = if feb == 0u8 {
+                let bv = next; next = next + 1u32; bv
+            } else { vfifo[(voff - feb.to_u64()) & 15u64] }
+            let c = if fec == 0u8 {
+                let cv = next; next = next + 1u32; cv
+            } else { vfifo[(voff - fec.to_u64()) & 15u64] }
+            if fea == 15u8 { a = decode_index_delta(data, mut dpos, last); last = a }
+            if feb == 15u8 { b = decode_index_delta(data, mut dpos, last); last = b }
+            if fec == 15u8 { c = decode_index_delta(data, mut dpos, last); last = c }
+            write_index_le(mut out, i, index_size, a)
+            write_index_le(mut out, i + 1u64, index_size, b)
+            write_index_le(mut out, i + 2u64, index_size, c)
+            vfifo[voff] = a; voff = (voff + 1u64) & 15u64
+            vfifo[voff] = b; if feb == 0u8 || feb == 15u8 { voff = (voff + 1u64) & 15u64 }
+            vfifo[voff] = c; if fec == 0u8 || fec == 15u8 { voff = (voff + 1u64) & 15u64 }
+            edge_a[eoff] = b; edge_b[eoff] = a; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = c; edge_b[eoff] = b; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = a; edge_b[eoff] = c; eoff = (eoff + 1u64) & 15u64
+        }
+        i += 3u64
+    }
+
+    if dpos != data_safe_end {
+        fail MeshoptError.TrailingData
+    }
+    out
+}
+
+/// Encodes a triangle index list in `EXT_meshopt_compression` v1 format (spec-exact with `meshopt_decodeIndexBuffer`).
+@overflow(wrap)
+pub fn meshopt_encode_index_buffer(indices: [u32]) -> Vec<u8> fails { MeshoptError } {
+    if (indices.len() % 3u64) != 0u64 {
+        fail MeshoptError.InvalidParams
+    }
+    let tri_count = indices.len() / 3u64
+    let codes: Vec<u8> = Vec.with_capacity_u8(tri_count)
+    let extra: Vec<u8> = Vec.with_capacity_u8(tri_count * 4u64)
+    let table: [u8; 16] = [
+        0x00u8, 0x76u8, 0x87u8, 0x56u8, 0x67u8, 0x78u8, 0xA9u8, 0x86u8,
+        0x65u8, 0x89u8, 0x68u8, 0x98u8, 0x01u8, 0x69u8, 0x00u8, 0x00u8,
+    ]
+    let edge_a: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let edge_b: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let vfifo: [u32; 16] = [0xFFFFFFFFu32; 16]
+    let eoff: u64 = 0u64
+    let voff: u64 = 0u64
+    let next: u32 = 0u32
+    let last: u32 = 0u32
+
+    let i: u64 = 0u64
+    while i < indices.len() {
+        let a = indices[i]
+        let b = indices[i + 1u64]
+        let c = indices[i + 2u64]
+        let found_edge: i32 = -1
+        let rot: u32 = 0u32
+        for ei in 0..15u64 {
+            let idx = (eoff - 1u64 - ei) & 15u64
+            let ea = edge_a[idx]
+            let eb = edge_b[idx]
+            if ea == a && eb == b { found_edge = ei.to_i32(); rot = 0u32; break }
+            if ea == b && eb == c { found_edge = ei.to_i32(); rot = 1u32; break }
+            if ea == c && eb == a { found_edge = ei.to_i32(); rot = 2u32; break }
+        }
+        if found_edge >= 0 {
+            let ra = if rot == 0u32 { a } else if rot == 1u32 { b } else { c }
+            let rb = if rot == 0u32 { b } else if rot == 1u32 { c } else { a }
+            let rc = if rot == 0u32 { c } else if rot == 1u32 { a } else { b }
+            let fe = found_edge.to_u8()
+            if rc == next {
+                codes.push((fe << 4u8) | 0u8)
+                next = next + 1u32
+                vfifo[voff] = rc; voff = (voff + 1u64) & 15u64
+            } else {
+                let fv: i32 = -1
+                for vi in 1..13u64 {
+                    if vfifo[(voff - 1u64 - vi) & 15u64] == rc { fv = vi.to_i32(); break }
+                }
+                if fv >= 0 {
+                    codes.push((fe << 4u8) | fv.to_u8())
+                    vfifo[voff] = rc
+                } else {
+                    let cd = (rc - last).to_i32()
+                    if cd == -1 {
+                        codes.push((fe << 4u8) | 13u8)
+                        last = rc
+                    } else if cd == 1 {
+                        codes.push((fe << 4u8) | 14u8)
+                        last = rc
+                    } else {
+                        codes.push((fe << 4u8) | 15u8)
+                        encode_index_delta(mut extra, rc, last)
+                        last = rc
+                    }
+                    vfifo[voff] = rc; voff = (voff + 1u64) & 15u64
+                }
+            }
+            edge_a[eoff] = rc; edge_b[eoff] = rb; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = ra; edge_b[eoff] = rc; eoff = (eoff + 1u64) & 15u64
+        } else {
+            let rot2: u32 = if b == next { 1u32 } else if c == next { 2u32 } else { 0u32 }
+            let ra = if rot2 == 0u32 { a } else if rot2 == 1u32 { b } else { c }
+            let rb = if rot2 == 0u32 { b } else if rot2 == 1u32 { c } else { a }
+            let rc = if rot2 == 0u32 { c } else if rot2 == 1u32 { a } else { b }
+            let fea: u8 = if ra == next { next = next + 1u32; 0u8 } else { 15u8 }
+            let feb: u8 = for vi in 1..15u64 {
+                if vfifo[(voff - vi) & 15u64] == rb { break vi.to_u8() }
+            } else {
+                15u8
+            }
+            if feb == 15u8 && rb == next {
+                feb = 0u8
+                next = next + 1u32
+            }
+            let fec: u8 = for vi in 1..15u64 {
+                if vfifo[(voff - vi) & 15u64] == rc { break vi.to_u8() }
+            } else {
+                15u8
+            }
+            if fec == 15u8 && rc == next {
+                fec = 0u8
+                next = next + 1u32
+            }
+            if fea == 15u8 && feb == 0u8 && fec == 0u8 {
+                // Never emit 0xFF 0x00 accidentally (0x00 triggers next=0 reset in decoder).
+                feb = 15u8
+                fec = 15u8
+                next = next - 2u32
+            }
+            vfifo[voff] = ra; voff = (voff + 1u64) & 15u64
+            vfifo[voff] = rb; if feb == 0u8 || feb == 15u8 { voff = (voff + 1u64) & 15u64 }
+            vfifo[voff] = rc; if fec == 0u8 || fec == 15u8 { voff = (voff + 1u64) & 15u64 }
+            let codeaux = (feb << 4u8) | fec
+            let tslot: i32 = -1
+            if fea == 0u8 && feb != 15u8 && fec != 15u8 {
+                for ti in 0..14u64 {
+                    if table[ti] == codeaux { tslot = ti.to_i32(); break }
+                }
+            }
+            if tslot >= 0 {
+                codes.push(0xF0u8 | tslot.to_u8())
+            } else {
+                codes.push(if fea == 0u8 { 0xFEu8 } else { 0xFFu8 })
+                extra.push(codeaux)
+                if fea == 15u8 { encode_index_delta(mut extra, ra, last); last = ra }
+                if feb == 15u8 { encode_index_delta(mut extra, rb, last); last = rb }
+                if fec == 15u8 { encode_index_delta(mut extra, rc, last); last = rc }
+            }
+            edge_a[eoff] = rb; edge_b[eoff] = ra; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = rc; edge_b[eoff] = rb; eoff = (eoff + 1u64) & 15u64
+            edge_a[eoff] = ra; edge_b[eoff] = rc; eoff = (eoff + 1u64) & 15u64
+        }
+        i += 3u64
+    }
+
+    let out: Vec<u8> = Vec.with_capacity_u8(1u64 + codes.len() + extra.len() + 16u64)
+    out.push(MESHOPT_INDEX_HEADER | 1u8)
+    for ci in 0..codes.len() { out.push(codes[ci]) }
+    for xi in 0..extra.len() { out.push(extra[xi]) }
+    for ti in 0..16u64 { out.push(table[ti]) }
+    out
+}
+
+/// Decodes a general index sequence encoded with `meshopt_encodeIndexSequence` (version 0 or 1).
+@overflow(wrap)
+pub fn meshopt_decode_index_sequence(
+    index_count: u64,
+    index_size: u64,
+    data: [u8],
+) -> Vec<u8> fails { MeshoptError } {
+    if index_size != 2u64 && index_size != 4u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if index_count > 16777216u64 || index_count > MESHOPT_MAX_DECODED_BYTES / index_size {
+        fail MeshoptError.OutputLimitExceeded
+    }
+    if data.len() < 1u64 + index_count + 4u64 {
+        fail MeshoptError.Truncated
+    }
+    let hdr = data[0u64]
+    if (hdr & 0xF0u8) != MESHOPT_SEQUENCE_HEADER {
+        fail MeshoptError.InvalidHeader
+    }
+    if (hdr & 0x0Fu8) > 1u8 {
+        fail MeshoptError.UnsupportedVersion
+    }
+
+    let out: Vec<u8> = Vec.filled(index_count * index_size, 0u8)
+    let pos: u64 = 1u64
+    let data_safe_end = data.len() - 4u64
+    let last0: u32 = 0u32
+    let last1: u32 = 0u32
+    for i in 0..index_count {
+        if pos >= data_safe_end {
+            fail MeshoptError.Truncated
+        }
+        let v = decode_vbyte(data, mut pos)
+        let cur = v & 1u32
+        let u = v >> 1u32
+        let mask = 0u32 - (u & 1u32)
+        let d = (u >> 1u32) ^ mask
+        let val = if cur == 0u32 {
+            let nv = last0 + d
+            last0 = nv
+            nv
+        } else {
+            let nv = last1 + d
+            last1 = nv
+            nv
+        }
+        write_index_le(mut out, i, index_size, val)
+    }
+    if pos != data_safe_end {
+        fail MeshoptError.TrailingData
+    }
+    out
+}
+
+/// Encodes a general index sequence in `EXT_meshopt_compression` v1 format.
+@overflow(wrap)
+pub fn meshopt_encode_index_sequence(indices: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(1u64 + indices.len() * 2u64 + 4u64)
+    out.push(MESHOPT_SEQUENCE_HEADER | 1u8)
+    let last0: u32 = 0u32
+    let last1: u32 = 0u32
+    let cur: u32 = 0u32
+    for i in 0..indices.len() {
+        let idx = indices[i]
+        let base = if cur == 0u32 { last0 } else { last1 }
+        let cd = (idx - base).to_i32()
+        let abs_cd = if cd < 0 { 0 - cd } else { cd }
+        if abs_cd >= 30 {
+            cur = cur ^ 1u32
+        }
+        let use_base = if cur == 0u32 { last0 } else { last1 }
+        let d = idx - use_base
+        let sign = if (d & 0x80000000u32) != 0u32 { 0xFFFFFFFFu32 } else { 0u32 }
+        let v = (d << 1u32) ^ sign
+        encode_vbyte(mut out, (v << 1u32) | cur)
+        if cur == 0u32 { last0 = idx } else { last1 = idx }
+    }
+    for _t in 0..4u64 {
+        out.push(0u8)
+    }
+    out
+}
+
+priv fn read_u16_le_m(data: [u8], pos: u64) -> u16 {
+    data[pos].to_u16() | (data[pos + 1u64].to_u16() << 8u16)
+}
+
+priv fn write_u16_le_m(mut data: [u8], pos: u64, v: u16) {
+    data[pos] = (v & 0xFFu16).to_u8()
+    data[pos + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn read_u32_le_m(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32() |
+    (data[pos + 1u64].to_u32() << 8u32) |
+    (data[pos + 2u64].to_u32() << 16u32) |
+    (data[pos + 3u64].to_u32() << 24u32)
+}
+
+priv fn write_u32_le_m(mut data: [u8], pos: u64, v: u32) {
+    data[pos] = (v & 0xFFu32).to_u8()
+    data[pos + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    data[pos + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    data[pos + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+/// Decodes in-place octahedral-filtered normals/tangents (`stride == 4` for `i8`, `stride == 8` for `i16`).
+pub fn meshopt_decode_filter_oct(mut data: [u8], count: u64, stride: u64) fails { MeshoptError } {
+    if stride != 4u64 && stride != 8u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if count > data.len() / stride {
+        fail MeshoptError.Truncated
+    }
+    let max_val: f32 = if stride == 4u64 { 127.0f32 } else { 32767.0f32 }
+    for i in 0..count {
+        let base = i * stride
+        let x: f32 = if stride == 4u64 {
+            data[base].to_i8().to_f32()
+        } else {
+            read_u16_le_m(data, base).to_i16().to_f32()
+        }
+        let y: f32 = if stride == 4u64 {
+            data[base + 1u64].to_i8().to_f32()
+        } else {
+            read_u16_le_m(data, base + 2u64).to_i16().to_f32()
+        }
+        let zf: f32 = if stride == 4u64 {
+            data[base + 2u64].to_i8().to_f32()
+        } else {
+            read_u16_le_m(data, base + 4u64).to_i16().to_f32()
+        }
+        let z = zf - x.abs() - y.abs()
+        let t = if z >= 0.0f32 { 0.0f32 } else { z }
+        x = x + (if x >= 0.0f32 { t } else { -t })
+        y = y + (if y >= 0.0f32 { t } else { -t })
+        let l = std.f32.sqrt(x * x + y * y + z * z)
+        let s = if l > 1e-8f32 { max_val / l } else { 0.0f32 }
+        let xf = (x * s + (if x >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32()
+        let yf = (y * s + (if y >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32()
+        let zo = (z * s + (if z >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32()
+        if stride == 4u64 {
+            data[base] = std.num.clamp(xf, -127, 127).to_i8().to_u8()
+            data[base + 1u64] = std.num.clamp(yf, -127, 127).to_i8().to_u8()
+            data[base + 2u64] = std.num.clamp(zo, -127, 127).to_i8().to_u8()
+        } else {
+            write_u16_le_m(mut data, base, std.num.clamp(xf, -32767, 32767).to_i16().to_u16())
+            write_u16_le_m(mut data, base + 2u64, std.num.clamp(yf, -32767, 32767).to_i16().to_u16())
+            write_u16_le_m(mut data, base + 4u64, std.num.clamp(zo, -32767, 32767).to_i16().to_u16())
+        }
+    }
+}
+
+/// Decodes in-place 3-component `i16` quaternion encoding (`stride == 8`).
+pub fn meshopt_decode_filter_quat(mut data: [u8], count: u64, stride: u64) fails { MeshoptError } {
+    if stride != 8u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if count > data.len() / 8u64 {
+        fail MeshoptError.Truncated
+    }
+    let inv_sqrt2: f32 = 0.7071067811865476f32
+    for i in 0..count {
+        let base = i * 8u64
+        let raw0 = read_u16_le_m(data, base).to_i16().to_i32()
+        let raw1 = read_u16_le_m(data, base + 2u64).to_i16().to_i32()
+        let raw2 = read_u16_le_m(data, base + 4u64).to_i16().to_i32()
+        let raw3 = read_u16_le_m(data, base + 6u64).to_i16().to_i32()
+        let sf = raw3 | 3
+        let ss = inv_sqrt2 / sf.to_f32()
+        let x = raw0.to_f32() * ss
+        let y = raw1.to_f32() * ss
+        let z = raw2.to_f32() * ss
+        let ww = 1.0f32 - x * x - y * y - z * z
+        let w = std.f32.sqrt(if ww >= 0.0f32 { ww } else { 0.0f32 })
+        let xf = std.num.clamp((x * 32767.0f32 + (if x >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32(), -32767, 32767).to_i16().to_u16()
+        let yf = std.num.clamp((y * 32767.0f32 + (if y >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32(), -32767, 32767).to_i16().to_u16()
+        let zf = std.num.clamp((z * 32767.0f32 + (if z >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i32(), -32767, 32767).to_i16().to_u16()
+        let wf = std.num.clamp((w * 32767.0f32 + 0.5f32).to_i32(), 0, 32767).to_i16().to_u16()
+        let qc = (raw3 & 3).to_u64()
+        write_u16_le_m(mut data, base + ((qc + 1u64) & 3u64) * 2u64, xf)
+        write_u16_le_m(mut data, base + ((qc + 2u64) & 3u64) * 2u64, yf)
+        write_u16_le_m(mut data, base + ((qc + 3u64) & 3u64) * 2u64, zf)
+        write_u16_le_m(mut data, base + (qc & 3u64) * 2u64, wf)
+    }
+}
+
+/// Decodes in-place exponential floating-point encoding (`stride > 0 && stride % 4 == 0`).
+pub fn meshopt_decode_filter_exp(mut data: [u8], count: u64, stride: u64) fails { MeshoptError } {
+    if stride == 0u64 || (stride % 4u64) != 0u64 {
+        fail MeshoptError.InvalidParams
+    }
+    if count > data.len() / stride {
+        fail MeshoptError.Truncated
+    }
+    let words = count * (stride / 4u64)
+    for wi in 0..words {
+        let pos = wi * 4u64
+        let v = read_u32_le_m(data, pos)
+        let m_u = v & 0x00FFFFFFu32
+        let m = if (m_u & 0x00800000u32) != 0u32 { (m_u | 0xFF000000u32).to_i32() } else { m_u.to_i32() }
+        let e_u = (v >> 24u32) & 0xFFu32
+        let e = if e_u >= 128u32 { e_u.to_i32() - 256 } else { e_u.to_i32() }
+        let clamped_e = std.num.clamp(e, -126, 127)
+        let scale_bits = (clamped_e + 127).to_u32() << 23u32
+        let f = std.f32.from_bits(scale_bits) * m.to_f32()
+        let out_f = if std.f32.is_finite(f) { f } else { 0.0f32 }
+        write_u32_le_m(mut data, pos, out_f.to_bits())
+    }
+}
+
+/// Unified `EXT_meshopt_compression` / `KHR_meshopt_compression` buffer-view decoder + optional filter.
+pub fn meshopt_decode_buffer_view(
+    mode: MeshoptMode,
+    filter: MeshoptFilter,
+    count: u64,
+    stride: u64,
+    encoded: [u8],
+) -> Vec<u8> fails { MeshoptError } {
+    let out = match mode {
+        .Attributes => meshopt_decode_vertex_buffer(count, stride, encoded)?,
+        .Triangles => meshopt_decode_index_buffer(count, stride, encoded)?,
+        .Indices => meshopt_decode_index_sequence(count, stride, encoded)?,
+    }
+    match filter {
+        .None => {}
+        .Octahedral => meshopt_decode_filter_oct(mut out, count, stride)?,
+        .Quaternion => meshopt_decode_filter_quat(mut out, count, stride)?,
+        .Exponential => meshopt_decode_filter_exp(mut out, count, stride)?,
+    }
+    out
+}

@@ -1286,6 +1286,33 @@ pub fn IosContext.load_texture_from_image(mut ctx: IosContext, img: image.Image)
     fletch.TextureId { id: slot, gen, width: img.w, height: img.h }
 }
 
+pub fn IosContext.supports_compressed_texture(ctx: IosContext, format: fletch.CompressedTextureFormat) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 { return false }
+    IosSys.supports_compressed_texture(ctx.handle, format.to_u32()) != 0
+}
+
+pub fn IosContext.load_texture_compressed(
+    mut ctx: IosContext,
+    width: u32,
+    height: u32,
+    format: fletch.CompressedTextureFormat,
+    mip_bytes: [u8],
+    mip_offsets: [u64],
+    mip_sizes: [u64],
+) -> fletch.TextureId needs { IosSys } {
+    if ctx.handle == 0u64 || width == 0u32 || height == 0u32 || mip_offsets.len() == 0u64 || mip_offsets.len() != mip_sizes.len() {
+        return fletch.TextureId.NONE
+    }
+    let mip_count = mip_offsets.len().to_u32()
+    let packed = IosSys.tex_create_compressed(ctx.handle, width, height, format.to_u32(), mip_count, mip_bytes, mip_offsets, mip_sizes)
+    if packed == 0u64 {
+        return fletch.TextureId.NONE
+    }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    fletch.TextureId { id: slot, gen, width, height }
+}
+
 pub fn IosContext.unload_texture(mut ctx: IosContext, id: fletch.TextureId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
     // Flush queued textured draws before releasing the MTLTexture slot.
@@ -1566,6 +1593,12 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_compressed(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
     }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }
@@ -1860,6 +1893,12 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
+    }
+    fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
+    }
+    fn load_texture_compressed(width: u32, height: u32, format: fletch.CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_compressed(width, height, format, mip_bytes, mip_offsets, mip_sizes) }
     }
     fn update_texture(id: fletch.TextureId, img: image.Image) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.update_texture(id, img) }

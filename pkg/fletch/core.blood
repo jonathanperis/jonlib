@@ -295,6 +295,90 @@ pub enum TextureWrap {
     Repeat
 }
 
+/// GPU/container texture formats supported by `ktx2.blood` and backend compressed upload hooks.
+@derive(Copy, Eq, Show)
+pub enum CompressedTextureFormat {
+    Rgba8Unorm
+    Rgba8Srgb
+    Bc3Unorm
+    Bc3Srgb
+    Bc7Unorm
+    Bc7Srgb
+    Astc4x4Unorm
+    Astc4x4Srgb
+}
+
+pub fn CompressedTextureFormat.to_u32(f: CompressedTextureFormat) -> u32 {
+    match f {
+        .Rgba8Unorm => 0u32,
+        .Rgba8Srgb => 1u32,
+        .Bc3Unorm => 2u32,
+        .Bc3Srgb => 3u32,
+        .Bc7Unorm => 4u32,
+        .Bc7Srgb => 5u32,
+        .Astc4x4Unorm => 6u32,
+        .Astc4x4Srgb => 7u32,
+    }
+}
+
+pub fn CompressedTextureFormat.from_u32(v: u32) -> Option<CompressedTextureFormat> {
+    match v {
+        0u32 => .Some(.Rgba8Unorm),
+        1u32 => .Some(.Rgba8Srgb),
+        2u32 => .Some(.Bc3Unorm),
+        3u32 => .Some(.Bc3Srgb),
+        4u32 => .Some(.Bc7Unorm),
+        5u32 => .Some(.Bc7Srgb),
+        6u32 => .Some(.Astc4x4Unorm),
+        7u32 => .Some(.Astc4x4Srgb),
+        _ => .None,
+    }
+}
+
+pub fn CompressedTextureFormat.is_block_compressed(f: CompressedTextureFormat) -> bool {
+    match f {
+        .Rgba8Unorm | .Rgba8Srgb => false,
+        .Bc3Unorm | .Bc3Srgb | .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => true,
+    }
+}
+
+pub fn CompressedTextureFormat.block_byte_size(f: CompressedTextureFormat) -> u64 {
+    match f {
+        .Rgba8Unorm | .Rgba8Srgb => 4u64,
+        .Bc3Unorm | .Bc3Srgb | .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => 16u64,
+    }
+}
+
+/// Computes exact byte size of one mip level with checked overflow protection.
+pub fn CompressedTextureFormat.mip_byte_size(f: CompressedTextureFormat, width: u32, height: u32) -> Option<u64> {
+    if width == 0u32 || height == 0u32 { return .None }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if f.is_block_compressed() {
+        let bx = (w + 3u64) / 4u64
+        let by = (h + 3u64) / 4u64
+        if bx > std.u64.MAX / 16u64 || by > (std.u64.MAX / 16u64) / bx { return .None }
+        .Some(bx * by * 16u64)
+    } else {
+        if w > std.u64.MAX / 4u64 || h > (std.u64.MAX / 4u64) / w { return .None }
+        .Some(w * h * 4u64)
+    }
+}
+
+/// Computes row pitch in bytes for one mip level (block row bytes for BC/ASTC, pixel row bytes for RGBA8).
+pub fn CompressedTextureFormat.row_pitch(f: CompressedTextureFormat, width: u32) -> Option<u64> {
+    if width == 0u32 { return .None }
+    let w = width.to_u64()
+    if f.is_block_compressed() {
+        let bx = (w + 3u64) / 4u64
+        if bx > std.u64.MAX / 16u64 { return .None }
+        .Some(bx * 16u64)
+    } else {
+        if w > std.u64.MAX / 4u64 { return .None }
+        .Some(w * 4u64)
+    }
+}
+
 pub const DEG_TO_RAD: f32 = 0.017453292519943295f32
 pub const RAD_TO_DEG: f32 = 57.29577951308232f32
 
@@ -1287,6 +1371,8 @@ pub service Draw {
     fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId)
     fn flush()
     fn load_texture_from_image(img: image.Image) -> TextureId
+    fn supports_compressed_texture(format: CompressedTextureFormat) -> bool
+    fn load_texture_compressed(width: u32, height: u32, format: CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> TextureId
     fn update_texture(id: TextureId, img: image.Image) -> bool
     fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool
     fn set_texture_filter(id: TextureId, filter: TextureFilter)
@@ -1326,6 +1412,10 @@ pub fn clear_background(c: Rgba) needs { Draw } { Draw.clear(c) }
 pub fn begin_mode_2d(camera: Camera2D) needs { Draw } { Draw.begin_mode_2d(camera) }
 pub fn end_mode_2d() needs { Draw } { Draw.end_mode_2d() }
 pub fn flush_draw() needs { Draw } { Draw.flush() }
+pub fn supports_compressed_texture(format: CompressedTextureFormat) -> bool needs { Draw } { Draw.supports_compressed_texture(format) }
+pub fn load_texture_compressed(width: u32, height: u32, format: CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> TextureId needs { Draw } {
+    Draw.load_texture_compressed(width, height, format, mip_bytes, mip_offsets, mip_sizes)
+}
 pub fn update_texture(id: TextureId, img: image.Image) -> bool needs { Draw } { Draw.update_texture(id, img) }
 pub fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool needs { Draw } { Draw.update_texture_rec(id, rec, pixels) }
 pub fn set_texture_filter(id: TextureId, filter: TextureFilter) needs { Draw } { Draw.set_texture_filter(id, filter) }

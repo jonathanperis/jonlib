@@ -148,6 +148,7 @@ typedef struct FletchVkTexSlot {
     uint8_t wrap;   // 0=Clamp, 1=Repeat
     uint8_t rt_owned;
     uint8_t is_depth;
+    uint8_t is_compressed;
 } FletchVkTexSlot;
 
 typedef struct FletchVkMeshSlot {
@@ -334,6 +335,8 @@ typedef struct FletchLinuxWindow {
     VkPipelineLayout vk_depth_res_layout;
     VkPipeline vk_depth_res_pipe;
     int32_t vk_hdr_ok;
+    int32_t vk_bc_ok;
+    int32_t vk_astc_ok;
     int32_t vk_depth_sampled_ok;
     VkSampleCountFlagBits vk_msaa_max;
     VkDescriptorSetLayout vk_env_dsl;
@@ -2600,6 +2603,7 @@ static void vk_reclaim_tex_slot(FletchLinuxWindow *win, uint32_t slot) {
     win->vk_tex[slot].alive = 0u;
     win->vk_tex[slot].rt_owned = 0u;
     win->vk_tex[slot].is_depth = 0u;
+    win->vk_tex[slot].is_compressed = 0u;
     win->vk_tex[slot].mip_levels = 0u;
     if (win->vk_tex_free_len == win->vk_tex_free_cap) {
         size_t nc = win->vk_tex_free_cap == 0u ? 16u : win->vk_tex_free_cap * 2u;
@@ -3223,14 +3227,23 @@ static int vk_init_renderer(FletchLinuxWindow *win, VkPhysicalDevice phys, uint3
     };
     const char *dev_exts[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     int want_sc = (win->vk_surface != VK_NULL_HANDLE && vk_has_dev_ext(phys, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) ? 1 : 0;
+    VkPhysicalDeviceFeatures phys_feats;
+    vkGetPhysicalDeviceFeatures(phys, &phys_feats);
+    VkPhysicalDeviceFeatures en_feats;
+    memset(&en_feats, 0, sizeof(en_feats));
+    en_feats.textureCompressionBC = phys_feats.textureCompressionBC;
+    en_feats.textureCompressionASTC_LDR = phys_feats.textureCompressionASTC_LDR;
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1u,
         .pQueueCreateInfos = &qci,
         .enabledExtensionCount = want_sc ? 1u : 0u,
         .ppEnabledExtensionNames = want_sc ? dev_exts : NULL,
+        .pEnabledFeatures = &en_feats,
     };
     if (vkCreateDevice(phys, &dci, NULL, &win->vk_dev) != VK_SUCCESS) return 0;
+    win->vk_bc_ok = phys_feats.textureCompressionBC ? 1 : 0;
+    win->vk_astc_ok = phys_feats.textureCompressionASTC_LDR ? 1 : 0;
     vkGetDeviceQueue(win->vk_dev, qfam, 0u, &win->vk_queue);
 
     win->vk_depth_fmt = VK_FORMAT_D32_SFLOAT;
@@ -4489,6 +4502,133 @@ uint64_t fletch_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const 
 }
 
 #if FLETCH_HAVE_VK_RENDER
+static VkFormat vk_compressed_fmt(uint32_t fmt) {
+    switch (fmt) {
+        case 0u: return VK_FORMAT_R8G8B8A8_UNORM;
+        case 1u: return VK_FORMAT_R8G8B8A8_SRGB;
+        case 2u: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case 3u: return VK_FORMAT_BC3_SRGB_BLOCK;
+        case 4u: return VK_FORMAT_BC7_UNORM_BLOCK;
+        case 5u: return VK_FORMAT_BC7_SRGB_BLOCK;
+        case 6u: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case 7u: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+        default: return VK_FORMAT_UNDEFINED;
+    }
+}
+#endif
+
+int32_t fletch_linux_supports_compressed_texture(uint64_t handle, uint32_t fmt) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || fmt > 7u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_phys == VK_NULL_HANDLE) return 0;
+    if (fmt >= 2u && fmt <= 5u && !win->vk_bc_ok) return 0;
+    if ((fmt == 6u || fmt == 7u) && !win->vk_astc_ok) return 0;
+    VkFormat vf = vk_compressed_fmt(fmt);
+    if (vf == VK_FORMAT_UNDEFINED) return 0;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(win->vk_phys, vf, &fp);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    return ((fp.optimalTilingFeatures & need) == need) ? 1 : 0;
+#else
+    (void)handle; (void)fmt;
+    return 0;
+#endif
+}
+
+uint64_t fletch_linux_tex_create_compressed(uint64_t handle, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mip_count, const uint8_t *mip_bytes, size_t total_len, const uint64_t *mip_offsets, size_t offsets_len, const uint64_t *mip_sizes, size_t sizes_len) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 7u) return 0u;
+    if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || !fletch_linux_supports_compressed_texture(handle, fmt)) return 0u;
+    uint32_t is_blk = (fmt >= 2u && fmt <= 7u) ? 1u : 0u;
+    if (is_blk && (((w & 3u) != 0u) || ((h & 3u) != 0u))) return 0u;
+    VkFormat vf = vk_compressed_fmt(fmt);
+    size_t stg_offsets[16];
+    size_t need_sizes[16];
+    size_t stg_total = 0u;
+    for (uint32_t lv = 0u; lv < mip_count; lv++) {
+        uint32_t mw = (w >> lv) > 0u ? (w >> lv) : 1u;
+        uint32_t mh = (h >> lv) > 0u ? (h >> lv) : 1u;
+        size_t need = is_blk ? (size_t)((mw + 3u) / 4u) * (size_t)((mh + 3u) / 4u) * 16u : (size_t)mw * (size_t)mh * 4u;
+        uint64_t off = mip_offsets[lv];
+        uint64_t sz = mip_sizes[lv];
+        if (off > (uint64_t)total_len || sz > (uint64_t)total_len - off || sz < (uint64_t)need) return 0u;
+        size_t aligned = (stg_total + 15u) & ~(size_t)15u;
+        if (aligned < stg_total || aligned > SIZE_MAX - need) return 0u;
+        stg_offsets[lv] = aligned;
+        need_sizes[lv] = need;
+        stg_total = aligned + need;
+    }
+    if (!vk_ensure_dyn_buf(win, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 65536u, (VkDeviceSize)stg_total,
+            &win->vk_stg_buf, &win->vk_stg_mem, &win->vk_stg_ptr, &win->vk_stg_cap)) {
+        return 0u;
+    }
+    for (uint32_t lv = 0u; lv < mip_count; lv++) {
+        memcpy((uint8_t *)win->vk_stg_ptr + stg_offsets[lv], mip_bytes + (size_t)mip_offsets[lv], need_sizes[lv]);
+    }
+    uint32_t slot = 0u;
+    if (win->vk_tex_free_len > 0u) {
+        slot = win->vk_tex_free[--win->vk_tex_free_len];
+    } else {
+        if (win->vk_tex_len == win->vk_tex_cap) {
+            size_t nc = win->vk_tex_cap == 0u ? 16u : win->vk_tex_cap * 2u;
+            FletchVkTexSlot *nt = realloc(win->vk_tex, nc * sizeof(FletchVkTexSlot));
+            if (nt == NULL) return 0u;
+            memset(nt + win->vk_tex_cap, 0, (nc - win->vk_tex_cap) * sizeof(FletchVkTexSlot));
+            win->vk_tex = nt;
+            win->vk_tex_cap = nc;
+        }
+        slot = (uint32_t)win->vk_tex_len++;
+        win->vk_tex[slot].gen = 1u;
+    }
+    FletchVkTexSlot *s = &win->vk_tex[slot];
+    s->width = w; s->height = h; s->mip_levels = mip_count; s->filter = 0u; s->wrap = 0u;
+    s->rt_owned = 0u; s->is_depth = 0u; s->is_compressed = (uint8_t)is_blk; s->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!vk_create_image_ex(win, w, h, mip_count, VK_SAMPLE_COUNT_1_BIT, vf,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, &s->image, &s->memory, &s->view)) {
+        vk_reclaim_tex_slot(win, slot);
+        return 0u;
+    }
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) {
+        vkDestroyImageView(win->vk_dev, s->view, NULL); vkDestroyImage(win->vk_dev, s->image, NULL); vkFreeMemory(win->vk_dev, s->memory, NULL);
+        s->view = VK_NULL_HANDLE; s->image = VK_NULL_HANDLE; s->memory = VK_NULL_HANDLE;
+        vk_reclaim_tex_slot(win, slot);
+        return 0u;
+    }
+    vk_transition_image_ex(cb, s->image, VK_IMAGE_ASPECT_COLOR_BIT, 0u, mip_count, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for (uint32_t lv = 0u; lv < mip_count; lv++) {
+        uint32_t mw = (w >> lv) > 0u ? (w >> lv) : 1u;
+        uint32_t mh = (h >> lv) > 0u ? (h >> lv) : 1u;
+        VkBufferImageCopy reg = {
+            .bufferOffset = (VkDeviceSize)stg_offsets[lv],
+            .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = lv, .baseArrayLayer = 0u, .layerCount = 1u },
+            .imageOffset = { .x = 0, .y = 0, .z = 0 },
+            .imageExtent = { .width = mw, .height = mh, .depth = 1u },
+        };
+        vkCmdCopyBufferToImage(cb, win->vk_stg_buf, s->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &reg);
+    }
+    vk_transition_image_ex(cb, s->image, VK_IMAGE_ASPECT_COLOR_BIT, 0u, mip_count, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (vk_end_once(win, cb) <= 0 || !vk_alloc_tex_desc(win, s)) {
+        vkDestroyImageView(win->vk_dev, s->view, NULL); vkDestroyImage(win->vk_dev, s->image, NULL); vkFreeMemory(win->vk_dev, s->memory, NULL);
+        s->view = VK_NULL_HANDLE; s->image = VK_NULL_HANDLE; s->memory = VK_NULL_HANDLE;
+        vk_reclaim_tex_slot(win, slot);
+        return 0u;
+    }
+    s->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    s->alive = 1u;
+    return (uint64_t)slot | ((uint64_t)s->gen << 32u);
+#else
+    (void)handle; (void)w; (void)h; (void)fmt; (void)mip_count; (void)mip_bytes; (void)total_len; (void)mip_offsets; (void)offsets_len; (void)mip_sizes; (void)sizes_len;
+    return 0u;
+#endif
+}
+
+#if FLETCH_HAVE_VK_RENDER
 static void vk_unbind_view_from_shared_descs(FletchLinuxWindow *win, VkImageView old_view) {
     if (old_view == VK_NULL_HANDLE || win->vk_white.view == VK_NULL_HANDLE) return;
     VkDescriptorImageInfo wi = {
@@ -4539,7 +4679,7 @@ int32_t fletch_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, co
     FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->is_compressed) return 0;
     return vk_upload_tex_region(win, s, 0u, 0u, s->width, s->height, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)rgba; (void)len;
@@ -4553,7 +4693,7 @@ int32_t fletch_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen
     FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
-    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth) return 0;
+    if (!s->alive || s->gen != gen || s->rt_owned || s->is_depth || s->is_compressed) return 0;
     return vk_upload_tex_region(win, s, x, y, w, h, rgba, len);
 #else
     (void)handle; (void)slot; (void)gen; (void)x; (void)y; (void)w; (void)h; (void)rgba; (void)len;
@@ -4582,6 +4722,7 @@ int32_t fletch_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t ge
     if (!win->vk_ready || slot >= win->vk_tex_len) return 0;
     FletchVkTexSlot *s = &win->vk_tex[slot];
     if (!s->alive || s->gen != gen || s->image == VK_NULL_HANDLE || s->rt_owned || s->is_depth) return 0;
+    if (s->is_compressed) return (s->mip_levels > 1u) ? 1 : 0;
     if (s->width <= 1u && s->height <= 1u) return 1;
     uint32_t max_dim = s->width > s->height ? s->width : s->height;
     uint32_t mips = 1u;

@@ -195,6 +195,20 @@ uint64_t fletch_mac_tex_create(
     const uint8_t *rgba,
     size_t len
 );
+int32_t fletch_mac_supports_compressed_texture(uint64_t handle, uint32_t fmt);
+uint64_t fletch_mac_tex_create_compressed(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    uint32_t fmt,
+    uint32_t mip_count,
+    const uint8_t *mip_bytes,
+    size_t total_len,
+    const uint64_t *mip_offsets,
+    size_t offsets_len,
+    const uint64_t *mip_sizes,
+    size_t sizes_len
+);
 int32_t fletch_mac_tex_update(
     uint64_t handle,
     uint32_t slot,

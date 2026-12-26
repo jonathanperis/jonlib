@@ -864,3 +864,35 @@ test "M57 web ABI sizes, CSM cascade encoding, and custom 3D shader export" {
         assert fletch.unload_shader_3d(sh)
     }
 }
+
+test "M59 GpuPassCanvas compressed texture caps, Zstd KTX2 export, and unload" {
+    let bc7_blk: [u8; 16] = [192u8, 255u8, 31u8, 8u8, 132u8, 64u8, 254u8, 255u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let lv0: Vec<u8> = []
+    for _b in 0..4u64 { for i in 0..16u64 { lv0.push(bc7_blk[i]) } }
+    let lv1: Vec<u8> = []
+    for i in 0..16u64 { lv1.push(bc7_blk[i]) }
+    let kt = fletch.Ktx2Texture {
+        width: 8u32,
+        height: 8u32,
+        format: .Bc7Unorm,
+        levels: [
+            fletch.Ktx2MipLevel { width: 8u32, height: 8u32, data: move lv0 },
+            fletch.Ktx2MipLevel { width: 4u32, height: 4u32, data: move lv1 },
+        ],
+    }
+    let ktx = kt.to_ktx2_bytes(true)?
+    provide { fletch_web.GpuPassCanvas(64u32, 48u32) } {
+        assert fletch.supports_compressed_texture(.Rgba8Unorm)
+        assert !fletch.supports_compressed_texture(.Bc7Unorm)
+        FrameControl.set_compressed_texture_caps(3u32 | (1u32 << 4u32))
+        assert fletch.supports_compressed_texture(.Bc7Unorm)
+        let tid = fletch.load_texture_ktx2_bytes(ktx)?
+        assert !tid.is_none() && fletch.is_texture_valid(tid)
+        let descs: Vec<WebCompressedTexDesc> = [WebCompressedTexDesc { slot: 0u32, width: 0u32, height: 0u32, fmt: 0u32, mip_count: 0u32, byte_offset: 0u32, byte_len: 0u32, pad: 0u32 }]
+        let buf: Vec<u8> = Vec.filled(128u64, 0u8)
+        let n = FrameControl.export_compressed_textures(mut descs, mut buf)
+        assert n == 1u32 && descs[0u64].width == 8u32 && descs[0u64].mip_count == 2u32 && descs[0u64].byte_len == 80u32
+        assert fletch.unload_texture(tid)
+        assert FrameControl.export_compressed_textures(mut descs, mut buf) == 0u32
+    }
+}

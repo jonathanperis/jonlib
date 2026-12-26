@@ -235,6 +235,8 @@ extern service WinSys {
     fn poll_events(handle: u64, mut out_events: [WinEvent]) -> u32 = "fletch_win_poll_events"
     fn poll_gamepads(mut out_pads: [WinGamepad]) -> u32 = "fletch_win_poll_gamepads"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_win_tex_create"
+    fn supports_compressed_texture(handle: u64, fmt: u32) -> i32 = "fletch_win_supports_compressed_texture"
+    fn tex_create_compressed(handle: u64, w: u32, h: u32, fmt: u32, mip_count: u32, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> u64 = "fletch_win_tex_create_compressed"
     fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "fletch_win_tex_update"
     fn tex_update_rec(
         handle: u64,

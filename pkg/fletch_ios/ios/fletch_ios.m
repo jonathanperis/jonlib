@@ -838,6 +838,7 @@ typedef struct FletchTexSlot {
     uint8_t wrap;   // 0=Clamp, 1=Repeat
     uint8_t rt_owned;
     uint8_t is_depth;
+    uint8_t is_compressed;
 } FletchTexSlot;
 
 typedef struct FletchMeshSlot {
@@ -2356,6 +2357,7 @@ static uint64_t alloc_tex_slot(FletchIosCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].wrap = 0u;
         ctx->texSlots[slot].rt_owned = 0u;
         ctx->texSlots[slot].is_depth = 0u;
+        ctx->texSlots[slot].is_compressed = 0u;
     } else {
         if (ctx->texLen >= ctx->texCap) {
             size_t newCap = ctx->texCap * 2u;
@@ -2390,6 +2392,7 @@ static uint64_t alloc_tex_slot(FletchIosCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].wrap = 0u;
         ctx->texSlots[slot].rt_owned = 0u;
         ctx->texSlots[slot].is_depth = 0u;
+        ctx->texSlots[slot].is_compressed = 0u;
     }
     return ((uint64_t)gen << 32) | (uint64_t)slot;
 }
@@ -2440,6 +2443,87 @@ uint64_t fletch_ios_tex_create(
                  withBytes:rgba
                bytesPerRow:(size_t)w * 4u];
         return alloc_tex_slot(ctx, tex, w, h);
+    }
+}
+
+static MTLPixelFormat ios_compressed_fmt(uint32_t fmt) {
+    switch (fmt) {
+        case 0u: return MTLPixelFormatRGBA8Unorm;
+        case 1u: return MTLPixelFormatRGBA8Unorm_sRGB;
+        case 6u: return MTLPixelFormatASTC_4x4_LDR;
+        case 7u: return MTLPixelFormatASTC_4x4_sRGB;
+        default: return MTLPixelFormatInvalid;
+    }
+}
+
+int32_t fletch_ios_supports_compressed_texture(uint64_t handle, uint32_t fmt) {
+    if (handle == 0u || fmt > 7u) return 0;
+    @autoreleasepool {
+        FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->device == nil) return 0;
+        if (fmt <= 1u) return 1;
+        if (fmt == 6u || fmt == 7u) {
+            return [ctx->device supportsFamily:MTLGPUFamilyApple1] ? 1 : 0;
+        }
+        return 0;
+    }
+}
+
+uint64_t fletch_ios_tex_create_compressed(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    uint32_t fmt,
+    uint32_t mip_count,
+    const uint8_t *mip_bytes,
+    size_t total_len,
+    const uint64_t *mip_offsets,
+    size_t offsets_len,
+    const uint64_t *mip_sizes,
+    size_t sizes_len
+) {
+    if (handle == 0u || w == 0u || h == 0u || w > 16384u || h > 16384u || fmt > 7u) return 0u;
+    if (mip_count == 0u || mip_count > 16u || mip_bytes == NULL || mip_offsets == NULL || mip_sizes == NULL) return 0u;
+    if (offsets_len < (size_t)mip_count || sizes_len < (size_t)mip_count) return 0u;
+    if (!fletch_ios_supports_compressed_texture(handle, fmt)) return 0u;
+    uint32_t is_blk = (fmt == 6u || fmt == 7u) ? 1u : 0u;
+    if (is_blk && (((w & 3u) != 0u) || ((h & 3u) != 0u))) return 0u;
+    MTLPixelFormat mfmt = ios_compressed_fmt(fmt);
+    if (mfmt == MTLPixelFormatInvalid) return 0u;
+    for (uint32_t lv = 0u; lv < mip_count; lv++) {
+        uint32_t mw = (w >> lv) > 0u ? (w >> lv) : 1u;
+        uint32_t mh = (h >> lv) > 0u ? (h >> lv) : 1u;
+        size_t need = is_blk ? (size_t)((mw + 3u) / 4u) * (size_t)((mh + 3u) / 4u) * 16u : (size_t)mw * (size_t)mh * 4u;
+        uint64_t off = mip_offsets[lv];
+        uint64_t sz = mip_sizes[lv];
+        if (off > (uint64_t)total_len || sz > (uint64_t)total_len - off || sz < (uint64_t)need) return 0u;
+    }
+    @autoreleasepool {
+        FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mfmt
+                                                             width:w
+                                                            height:h
+                                                         mipmapped:(mip_count > 1u ? YES : NO)];
+        td.mipmapLevelCount = mip_count;
+        td.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = [ctx->device newTextureWithDescriptor:td];
+        if (tex == nil) return 0u;
+        for (uint32_t lv = 0u; lv < mip_count; lv++) {
+            uint32_t mw = (w >> lv) > 0u ? (w >> lv) : 1u;
+            uint32_t mh = (h >> lv) > 0u ? (h >> lv) : 1u;
+            size_t bpr = is_blk ? (size_t)((mw + 3u) / 4u) * 16u : (size_t)mw * 4u;
+            [tex replaceRegion:MTLRegionMake2D(0, 0, mw, mh)
+                   mipmapLevel:lv
+                     withBytes:(mip_bytes + (size_t)mip_offsets[lv])
+                   bytesPerRow:bpr];
+        }
+        uint64_t packed = alloc_tex_slot(ctx, tex, w, h);
+        if (packed != 0u && is_blk) {
+            uint32_t slot = (uint32_t)(packed & 0xFFFFFFFFu);
+            ctx->texSlots[slot].is_compressed = 1u;
+        }
+        return packed;
     }
 }
 
@@ -2509,7 +2593,7 @@ int32_t fletch_ios_tex_update(
         FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
         if ((size_t)slot >= ctx->texLen) return 0;
         FletchTexSlot *s = &ctx->texSlots[slot];
-        if (!s->alive || s->gen != gen || s->tex == nil || s->rt_owned) return 0;
+        if (!s->alive || s->gen != gen || s->tex == nil || s->rt_owned || s->is_compressed) return 0;
         size_t needed = (size_t)s->width * (size_t)s->height * 4u;
         if (len < needed) return 0;
         sync_gpu_before_tex_mutate(ctx);
@@ -2534,7 +2618,7 @@ int32_t fletch_ios_tex_update_rec(
         FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
         if ((size_t)slot >= ctx->texLen) return 0;
         FletchTexSlot *s = &ctx->texSlots[slot];
-        if (!s->alive || s->gen != gen || s->tex == nil || s->rt_owned) return 0;
+        if (!s->alive || s->gen != gen || s->tex == nil || s->rt_owned || s->is_compressed) return 0;
         if (x > s->width || w > s->width - x || y > s->height || h > s->height - y) return 0;
         size_t needed = (size_t)w * (size_t)h * 4u;
         if (len < needed) return 0;
@@ -2561,6 +2645,7 @@ int32_t fletch_ios_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen)
         if ((size_t)slot >= ctx->texLen) return 0;
         FletchTexSlot *s = &ctx->texSlots[slot];
         if (!s->alive || s->gen != gen || s->tex == nil || s->rt_owned) return 0;
+        if (s->is_compressed) return (s->tex.mipmapLevelCount > 1u) ? 1 : 0;
         if (s->width <= 1u && s->height <= 1u) return 1;
         sync_gpu_before_tex_mutate(ctx);
         id<MTLTexture> src = s->tex;

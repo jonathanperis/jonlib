@@ -841,3 +841,22 @@ test "M58 Linux Platform URL allowlist, app_data_dir and clipboard fallback" {
         assert fletch_linux.LinuxSys.poll_dropped_file(0u64, mut dbuf) == 0
     }
 }
+
+@target(os: "linux")
+test "M59 Linux compressed texture query and BC3 KTX2 upload" {
+    let bc3_blk: [u8; 16] = [255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 248u8, 0u8, 248u8, 0u8, 0u8, 0u8, 0u8]
+    let c0: Vec<u8> = []
+    for i in 0..16u64 { c0.push(bc3_blk[i]) }
+    let kt = fletch.Ktx2Texture {
+        width: 4u32,
+        height: 4u32,
+        format: .Bc3Unorm,
+        levels: [fletch.Ktx2MipLevel { width: 4u32, height: 4u32, data: move c0 }],
+    }
+    let ktx = kt.to_ktx2_bytes(true)?
+    provide { LinuxSys, fletch_linux.Offscreen(32u32, 32u32) } {
+        let tid = fletch.load_texture_ktx2_bytes(ktx)?
+        assert !tid.is_none() && fletch.is_texture_valid(tid)
+        assert fletch.unload_texture(tid)
+    }
+}

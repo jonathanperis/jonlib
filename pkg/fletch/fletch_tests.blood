@@ -10380,3 +10380,298 @@ test "property: M58 UI split pane, virtual list range, HSV & modal invariants" (
         assert sp.first.w + sp.handle.w + sp.second.w == bw
     }
 }
+
+priv fn push_test_str(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        out.push(std.text.byte(s, i))
+    }
+}
+
+priv fn push_test_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_test_f32_le(mut out: Vec<u8>, v: f32) {
+    push_test_u32_le(mut out, v.to_bits())
+}
+
+priv fn make_solid_bc3_block(a0: u8, c0_565: u16) -> [u8; 16] {
+    [
+        a0, a0, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        (c0_565 & 0xFFu16).to_u8(), ((c0_565 >> 8u16) & 0xFFu16).to_u8(),
+        (c0_565 & 0xFFu16).to_u8(), ((c0_565 >> 8u16) & 0xFFu16).to_u8(),
+        0u8, 0u8, 0u8, 0u8,
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn call_meshopt_plane_zero_alloc(deltas: [u8], prev: u8, mut dst: [u8]) -> u8 {
+    meshopt_reconstruct_vertex_plane(deltas, deltas.len(), 12u64, 4u64, prev, mut dst)
+}
+
+test "M59 codec share-code, deflate-raw, zstd, base64url, SHA-256 and Node interop" {
+    let empty: [u8] = []
+    assert sha256_hex(empty) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+    let expected_payload_str = "{\"level\":7,\"name\":\"mango-diorama\",\"seed\":42,\"tiles\":[1,1,1,1,2,2,2,2,3,3,3,3]}"
+    let expected_payload: Vec<u8> = []
+    push_test_str(mut expected_payload, expected_payload_str)
+    assert sha256_hex(expected_payload) == "59acdc44125f5c74afe7993a619cbea13a28b0d3ae0bfc9bd85e19cfe8d0aa4d"
+
+    // Golden vector produced by Node.js zlib.deflateRawSync + base64url.
+    let node_code = "smw1z.q1bKSS1LzVGyMtdRykvMTVWyUspNzEvP103JzC9KzE1U0lEqTk1NUbIyMdJRKsnMSS1Wsoo21IFAIyg0hsDYWgA"
+    let decoded_node = decode_share_code(node_code, "smw1z.", 1024u64)?
+    assert decoded_node.len() == expected_payload.len()
+    for i in 0..expected_payload.len() {
+        assert decoded_node[i] == expected_payload[i]
+    }
+
+    // Golden vector with trailing 8-byte SHA-256 trailer from Node.js.
+    let node_sha_code = "smw1z.q1bKSS1LzVGyMtdRykvMTVWyUspNzEvP103JzC9KzE1U0lEqTk1NUbIyMdJRKsnMSS1Wsoo21IFAIyg0hsDY2sg1d1yE4mNKAA"
+    let decoded_sha = decode_share_code_with_sha256(node_sha_code, "smw1z.", 1024u64)?
+    assert decoded_sha.len() == expected_payload.len()
+    for i in 0..expected_payload.len() {
+        assert decoded_sha[i] == expected_payload[i]
+    }
+
+    let round = encode_share_code_with_sha256("smw1z.", expected_payload)
+    let back = decode_share_code_with_sha256(round, "smw1z.", 1024u64)?
+    assert back.len() == expected_payload.len()
+    let zlib_bytes = deflate_zlib(expected_payload)
+    let zlib_back = inflate_zlib(zlib_bytes, 1024u64)?
+    assert zlib_back.len() == expected_payload.len()
+    let zstd_bytes = zstd_compress(expected_payload)
+    let zstd_back = zstd_decompress(zstd_bytes, 1024u64)?
+    assert zstd_back.len() == expected_payload.len()
+
+    let failed_prefix = try {
+        let _ = decode_share_code("wrong.AA", "smw1z.", 64u64)?
+        false
+    } catch {
+        CodecError.InvalidPrefix => true,
+        CodecError.InvalidBase64 | CodecError.DeflateFailed | CodecError.ZstdFailed | CodecError.OutputLimitExceeded | CodecError.ChecksumMismatch | CodecError.Truncated | CodecError.UnsupportedFormat => false,
+    }
+    assert failed_prefix
+    let failed_cap = try {
+        let _ = decode_share_code(node_code, "smw1z.", 8u64)?
+        false
+    } catch {
+        CodecError.OutputLimitExceeded => true,
+        CodecError.InvalidBase64 | CodecError.DeflateFailed | CodecError.ZstdFailed | CodecError.InvalidPrefix | CodecError.ChecksumMismatch | CodecError.Truncated | CodecError.UnsupportedFormat => false,
+    }
+    assert failed_cap
+    let failed_b64 = try {
+        let _ = base64url_decode("abc=")?
+        false
+    } catch {
+        CodecError.InvalidBase64 => true,
+        CodecError.DeflateFailed | CodecError.ZstdFailed | CodecError.OutputLimitExceeded | CodecError.InvalidPrefix | CodecError.ChecksumMismatch | CodecError.Truncated | CodecError.UnsupportedFormat => false,
+    }
+    assert failed_b64
+}
+
+test "M59 EXT_meshopt_compression codecs, filters, zero-alloc kernel and GLB loader" {
+    // 1. Proved zero-alloc vertex-plane reconstruction kernel.
+    let deltas: [u8; 4] = [0u8, 2u8, 1u8, 4u8]
+    let dst: [u8; 48] = [0u8; 48]
+    let last_p = call_meshopt_plane_zero_alloc(deltas, 10u8, mut dst)
+    assert last_p == 12u8
+    assert dst[4u64] == 10u8 && dst[16u64] == 11u8 && dst[28u64] == 10u8 && dst[40u64] == 12u8
+
+    // 2. Vertex buffer + triangle index buffer + sequence roundtrips.
+    let raw_pos: Vec<u8> = []
+    push_test_f32_le(mut raw_pos, 0.0f32); push_test_f32_le(mut raw_pos, 0.0f32); push_test_f32_le(mut raw_pos, 0.0f32)
+    push_test_f32_le(mut raw_pos, 1.0f32); push_test_f32_le(mut raw_pos, 0.0f32); push_test_f32_le(mut raw_pos, 0.0f32)
+    push_test_f32_le(mut raw_pos, 1.0f32); push_test_f32_le(mut raw_pos, 1.0f32); push_test_f32_le(mut raw_pos, 0.0f32)
+    push_test_f32_le(mut raw_pos, 0.0f32); push_test_f32_le(mut raw_pos, 1.0f32); push_test_f32_le(mut raw_pos, 0.0f32)
+    let enc_v = meshopt_encode_vertex_buffer(4u64, 12u64, raw_pos)?
+    let dec_v = meshopt_decode_vertex_buffer(4u64, 12u64, enc_v)?
+    assert dec_v.len() == raw_pos.len()
+    for i in 0..raw_pos.len() { assert dec_v[i] == raw_pos[i] }
+
+    let raw_idx: [u32; 6] = [0u32, 1u32, 2u32, 0u32, 2u32, 3u32]
+    let enc_i = meshopt_encode_index_buffer(raw_idx)?
+    let dec_i = meshopt_decode_index_buffer(6u64, 4u64, enc_i)?
+    assert dec_i.len() == 24u64
+    let dec_i16 = meshopt_decode_index_buffer(6u64, 2u64, enc_i)?
+    assert dec_i16.len() == 12u64
+    let enc_seq = meshopt_encode_index_sequence(raw_idx)
+    let dec_seq = meshopt_decode_index_sequence(6u64, 4u64, enc_seq)?
+    assert dec_seq.len() == 24u64
+    for i in 0..6u64 {
+        let off = i * 4u64
+        let v = dec_i[off].to_u32() | (dec_i[off + 1u64].to_u32() << 8u32) | (dec_i[off + 2u64].to_u32() << 16u32) | (dec_i[off + 3u64].to_u32() << 24u32)
+        assert v == raw_idx[i]
+        let vs = dec_seq[off].to_u32() | (dec_seq[off + 1u64].to_u32() << 8u32) | (dec_seq[off + 2u64].to_u32() << 16u32) | (dec_seq[off + 3u64].to_u32() << 24u32)
+        assert vs == raw_idx[i]
+    }
+
+    // 3. Post-decompression filters: Octahedral, Quaternion, Exponential.
+    let oct_buf: [u8; 4] = [0u8, 0u8, 127u8, 0u8]
+    meshopt_decode_filter_oct(mut oct_buf, 1u64, 4u64)?
+    assert oct_buf[0u64] == 0u8 && oct_buf[1u64] == 0u8 && oct_buf[2u64] == 127u8
+
+    let quat_buf: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8]
+    meshopt_decode_filter_quat(mut quat_buf, 1u64, 8u64)?
+    let qw = quat_buf[6u64].to_u16() | (quat_buf[7u64].to_u16() << 8u16)
+    assert qw == 32767u16
+
+    // Exp word: mantissa=1, exp=2 -> 1 * 2^2 = 4.0f32.
+    let exp_buf: [u8; 4] = [1u8, 0u8, 0u8, 2u8]
+    meshopt_decode_filter_exp(mut exp_buf, 1u64, 4u64)?
+    let fbits = exp_buf[0u64].to_u32() | (exp_buf[1u64].to_u32() << 8u32) | (exp_buf[2u64].to_u32() << 16u32) | (exp_buf[3u64].to_u32() << 24u32)
+    assert std.f32.from_bits(fbits) == 4.0f32
+
+    // 4. End-to-end GLB with EXT_meshopt_compression bufferViews.
+    let bin: Vec<u8> = []
+    let v_off = 0u64
+    let v_len = enc_v.len()
+    for bi in 0..v_len { bin.push(enc_v[bi]) }
+    while (bin.len() % 4u64) != 0u64 { bin.push(0u8) }
+    let i_off = bin.len()
+    let i_len = enc_i.len()
+    for bi in 0..i_len { bin.push(enc_i[bi]) }
+    while (bin.len() % 4u64) != 0u64 { bin.push(0u8) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48,\"byteStride\":12,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":${v_off},\"byteLength\":${v_len},\"byteStride\":12,\"count\":4,\"mode\":\"ATTRIBUTES\"}}},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":24,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len},\"byteStride\":4,\"count\":6,\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5125,\"count\":6,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    let json_bytes: Vec<u8> = []
+    push_test_str(mut json_bytes, json)
+    while (json_bytes.len() % 4u64) != 0u64 { json_bytes.push(32u8) }
+    let total = 12u64 + 8u64 + json_bytes.len() + 8u64 + bin.len()
+    let glb: Vec<u8> = []
+    push_test_u32_le(mut glb, 0x46546C67u32)
+    push_test_u32_le(mut glb, 2u32)
+    push_test_u32_le(mut glb, total.to_u32())
+    push_test_u32_le(mut glb, json_bytes.len().to_u32())
+    push_test_u32_le(mut glb, 0x4E4F534Au32)
+    for bi in 0..json_bytes.len() { glb.push(json_bytes[bi]) }
+    push_test_u32_le(mut glb, bin.len().to_u32())
+    push_test_u32_le(mut glb, 0x004E4942u32)
+    for bi in 0..bin.len() { glb.push(bin[bi]) }
+    let parsed = parse_glb_bytes(glb)?
+    assert parsed.parts.len() == 1u64
+    assert parsed.parts[0u64].mesh.vertices.len() == 4u64
+    assert parsed.parts[0u64].mesh.indices.len() == 6u64
+    assert (parsed.parts[0u64].mesh.vertices[2u64].pos.x - 1.0f32).abs() < 1e-5f32
+    assert (parsed.parts[0u64].mesh.vertices[2u64].pos.y - 1.0f32).abs() < 1e-5f32
+    assert parsed.parts[0u64].mesh.indices[5u64] == 3u32
+}
+
+test "M59 KTX2 parser, Zstd supercompression, BC3 CPU decoder and Headless.Software upload" {
+    let blk_red = make_solid_bc3_block(255u8, 0xF800u16)
+    let lv0: Vec<u8> = []
+    for _b in 0..4u64 { for i in 0..16u64 { lv0.push(blk_red[i]) } }
+    let lv1: Vec<u8> = []
+    for i in 0..16u64 { lv1.push(blk_red[i]) }
+    let kt = Ktx2Texture {
+        width: 8u32,
+        height: 8u32,
+        format: .Bc3Unorm,
+        levels: [
+            Ktx2MipLevel { width: 8u32, height: 8u32, data: move lv0 },
+            Ktx2MipLevel { width: 4u32, height: 4u32, data: move lv1 },
+        ],
+    }
+    let raw_bytes = kt.to_ktx2_bytes(false)?
+    let zstd_bytes = kt.to_ktx2_bytes(true)?
+    assert zstd_bytes.len() < raw_bytes.len()
+    let parsed_raw = parse_ktx2_bytes(raw_bytes)?
+    let parsed_zstd = parse_ktx2_bytes(zstd_bytes)?
+    assert parsed_zstd.width == 8u32 && parsed_zstd.height == 8u32 && parsed_zstd.levels.len() == 2u64
+    let img = parsed_zstd.decode_rgba()?
+    assert img.w == 8u32 && img.h == 8u32
+    assert img.pixels[0u64] == 255u8 && img.pixels[1u64] == 0u8 && img.pixels[2u64] == 0u8 && img.pixels[3u64] == 255u8
+
+    // Reject BasisLZ supercompression (1) cleanly.
+    let bad_sc = parsed_raw.to_ktx2_bytes(false)?
+    bad_sc[44u64] = 1u8
+    let refused = try {
+        let _ = parse_ktx2_bytes(bad_sc)?
+        false
+    } catch {
+        Ktx2Error.UnsupportedSupercompression => true,
+        Ktx2Error.InvalidMagic | Ktx2Error.UnsupportedFormat | Ktx2Error.InvalidDimensions | Ktx2Error.Truncated | Ktx2Error.OutOfBounds | Ktx2Error.DecompressFailed | Ktx2Error.OutputLimitExceeded => false,
+    }
+    assert refused
+
+    provide { fletch.Headless.Software(16u32, 16u32) } {
+        assert supports_compressed_texture(.Rgba8Unorm)
+        assert supports_compressed_texture(.Bc3Unorm)
+        assert !supports_compressed_texture(.Bc7Unorm)
+        let tid = load_texture_ktx2_bytes(zstd_bytes)?
+        assert !tid.is_none() && is_texture_valid(tid)
+        clear_background(BLACK)
+        draw_texture(tid, 0, 0, WHITE)
+        let snap = Headless.snapshot_image()
+        let px = image_get_pixel(snap, 2u32, 2u32)
+        assert px.r == 255u8 && px.g == 0u8 && px.b == 0u8
+        assert unload_texture(tid)
+    }
+}
+
+test "property: M59 codec, meshopt & KTX2 invariants" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let n = 1u64 + random.pick(96u64)
+    let payload: Vec<u8> = []
+    for _i in 0..n { payload.push(random.pick(256u64).to_u8()) }
+    let code = encode_share_code_with_sha256("f1.", payload)
+    let back = decode_share_code_with_sha256(code, "f1.", 128u64)?
+    assert back.len() == payload.len()
+    for i in 0..payload.len() { assert back[i] == payload[i] }
+
+    let vcount = 1u64 + random.pick(32u64)
+    let vsize = (1u64 + random.pick(4u64)) * 4u64
+    let vbytes: Vec<u8> = []
+    for _i in 0..(vcount * vsize) { vbytes.push(random.pick(256u64).to_u8()) }
+    let ev = meshopt_encode_vertex_buffer(vcount, vsize, vbytes)?
+    let dv = meshopt_decode_vertex_buffer(vcount, vsize, ev)?
+    assert dv.len() == vbytes.len()
+    for i in 0..vbytes.len() { assert dv[i] == vbytes[i] }
+
+    let tcount = 1u64 + random.pick(12u64)
+    let max_v = 4u64 + random.pick(16u64)
+    let tris: Vec<u32> = []
+    for _t in 0..tcount {
+        tris.push(random.pick(max_v).to_u32())
+        tris.push(random.pick(max_v).to_u32())
+        tris.push(random.pick(max_v).to_u32())
+    }
+    let ei = meshopt_encode_index_buffer(tris)?
+    let di = meshopt_decode_index_buffer(tris.len(), 4u64, ei)?
+    assert di.len() == tris.len() * 4u64
+    let ti = 0u64
+    while ti < tris.len() {
+        let o0 = ti * 4u64
+        let o1 = (ti + 1u64) * 4u64
+        let o2 = (ti + 2u64) * 4u64
+        let da = di[o0].to_u32() | (di[o0 + 1u64].to_u32() << 8u32) | (di[o0 + 2u64].to_u32() << 16u32) | (di[o0 + 3u64].to_u32() << 24u32)
+        let db = di[o1].to_u32() | (di[o1 + 1u64].to_u32() << 8u32) | (di[o1 + 2u64].to_u32() << 16u32) | (di[o1 + 3u64].to_u32() << 24u32)
+        let dc = di[o2].to_u32() | (di[o2 + 1u64].to_u32() << 8u32) | (di[o2 + 2u64].to_u32() << 16u32) | (di[o2 + 3u64].to_u32() << 24u32)
+        let ta = tris[ti]
+        let tb = tris[ti + 1u64]
+        let tc = tris[ti + 2u64]
+        assert (da == ta && db == tb && dc == tc) || (da == tb && db == tc && dc == ta) || (da == tc && db == ta && dc == tb)
+        ti += 3u64
+    }
+    let es = meshopt_encode_index_sequence(tris)
+    let ds = meshopt_decode_index_sequence(tris.len(), 4u64, es)?
+    assert ds.len() == tris.len() * 4u64
+    for i in 0..tris.len() {
+        let off = i * 4u64
+        let v = ds[off].to_u32() | (ds[off + 1u64].to_u32() << 8u32) | (ds[off + 2u64].to_u32() << 16u32) | (ds[off + 3u64].to_u32() << 24u32)
+        assert v == tris[i]
+    }
+
+    let c565 = random.pick(65536u64).to_u16()
+    let a0 = random.pick(256u64).to_u8()
+    let blk = make_solid_bc3_block(a0, c565)
+    let m0: Vec<u8> = []
+    for i in 0..16u64 { m0.push(blk[i]) }
+    let kt = Ktx2Texture { width: 4u32, height: 4u32, format: .Bc3Unorm, levels: [Ktx2MipLevel { width: 4u32, height: 4u32, data: move m0 }] }
+    let kb = kt.to_ktx2_bytes(true)?
+    let kp = parse_ktx2_bytes(kb)?
+    let img = kp.decode_rgba()?
+    assert img.w == 4u32 && img.h == 4u32 && img.pixels[3u64] == a0
+}

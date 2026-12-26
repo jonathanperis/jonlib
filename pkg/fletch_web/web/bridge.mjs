@@ -3196,6 +3196,26 @@ export function readM15MeshDescs(memory, ptr, count) {
   return out;
 }
 
+export function readM15CompressedTexDescs(memory, ptr, count) {
+  const n = count >>> 0;
+  const u = new Uint32Array(memory.buffer, ptr, n * 8);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const b = i * 8;
+    out.push({
+      slot: u[b],
+      width: u[b + 1],
+      height: u[b + 2],
+      fmt: u[b + 3],
+      mipCount: u[b + 4],
+      byteOffset: u[b + 5],
+      byteLen: u[b + 6],
+      pad: u[b + 7],
+    });
+  }
+  return out;
+}
+
 function readM15D3Ex(memory, ptr, count) {
   const u = new Uint32Array(memory.buffer, ptr, count * 8);
   const out = [];
@@ -3274,7 +3294,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
   if (!navigator.gpu) return null;
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) return null;
-  const device = await adapter.requestDevice();
+  const reqFeatures = [];
+  const hasBc = adapter.features && adapter.features.has("texture-compression-bc");
+  const hasAstc = adapter.features && adapter.features.has("texture-compression-astc");
+  if (hasBc) reqFeatures.push("texture-compression-bc");
+  if (hasAstc) reqFeatures.push("texture-compression-astc");
+  const device = await adapter.requestDevice(reqFeatures.length ? { requiredFeatures: reqFeatures } : undefined);
+  const compressedTexMask = 3 | (hasBc ? (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) : 0) | (hasAstc ? (1 << 6) | (1 << 7) : 0);
   const ctx = canvas.getContext("webgpu");
   if (!ctx) { device.destroy(); return null; }
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -3742,7 +3768,9 @@ async function createM15WebGpuBackend(canvas, width, height) {
         texMap.set(slot, cached.ent);
       }
       for (const [slot, cached] of texCache.entries()) {
-        if (!seenTexSlots.has(slot)) {
+        if (cached.isCompressed) {
+          texMap.set(slot, cached.ent);
+        } else if (!seenTexSlots.has(slot)) {
           cached.tex.destroy();
           texCache.delete(slot);
           invalidatePbr = true;
@@ -4176,9 +4204,57 @@ async function createM15WebGpuBackend(canvas, width, height) {
       device.queue.submit([enc.finish()]);
       return { d, ex };
   };
+  const syncCompressedTextures = (descs, bytes) => {
+    const gpuFmts = ["rgba8unorm", "rgba8unorm-srgb", "bc3-rgba-unorm", "bc3-rgba-unorm-srgb", "bc7-rgba-unorm", "bc7-rgba-unorm-srgb", "astc-4x4-unorm", "astc-4x4-unorm-srgb"];
+    const seen = new Set();
+    for (const cd of descs || []) {
+      if (!cd.slot || cd.fmt > 7 || (compressedTexMask & (1 << cd.fmt)) === 0) continue;
+      if (cd.width < 1 || cd.height < 1 || cd.mipCount < 1 || cd.mipCount > 16) continue;
+      if (cd.byteOffset + cd.byteLen > bytes.byteLength) continue;
+      seen.add(cd.slot);
+      const isBlk = cd.fmt >= 2;
+      if (isBlk && ((cd.width & 3) !== 0 || (cd.height & 3) !== 0)) continue;
+      let cached = texCache.get(cd.slot);
+      if (!cached || !cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt) {
+        if (cached) cached.tex.destroy();
+        const t = device.createTexture({
+          size: [cd.width, cd.height],
+          mipLevelCount: cd.mipCount,
+          format: gpuFmts[cd.fmt],
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        const tv = t.createView();
+        cached = { tex: t, view: tv, w: cd.width, h: cd.height, fmt: cd.fmt, isCompressed: true, ent: makeTexEntries(tv) };
+        texCache.set(cd.slot, cached);
+      }
+      let cur = cd.byteOffset;
+      for (let lv = 0; lv < cd.mipCount; lv++) {
+        const mw = Math.max(1, cd.width >>> lv);
+        const mh = Math.max(1, cd.height >>> lv);
+        const bx = isBlk ? Math.ceil(mw / 4) : mw;
+        const by = isBlk ? Math.ceil(mh / 4) : mh;
+        const bpr = isBlk ? bx * 16 : mw * 4;
+        const sz = bpr * by;
+        if (cur + sz > cd.byteOffset + cd.byteLen) break;
+        const copySize = isBlk ? [bx * 4, by * 4] : [mw, mh];
+        device.queue.writeTexture({ texture: cached.tex, mipLevel: lv }, bytes.subarray(cur, cur + sz), { bytesPerRow: bpr, rowsPerImage: by }, copySize);
+        cur += sz;
+      }
+    }
+    for (const [slot, cached] of texCache.entries()) {
+      if (cached.isCompressed && !seen.has(slot)) {
+        cached.tex.destroy();
+        texCache.delete(slot);
+        pbrBgCache.clear();
+        pfxTexBgCache.clear();
+      }
+    }
+  };
   return {
     name: "webgpu",
+    compressedTexMask,
     syncMeshes,
+    syncCompressedTextures,
     setExt3D,
     syncShaders3D,
     renderPrepared: renderPreparedGpu,
@@ -4602,7 +4678,9 @@ function createM15WebGl2Backend(canvas, width, height) {
         texMap.set(slot, cached.tex);
       }
       for (const [slot, cached] of texCache.entries()) {
-        if (!seenTexSlots.has(slot)) {
+        if (cached.isCompressed) {
+          texMap.set(slot, cached.tex);
+        } else if (!seenTexSlots.has(slot)) {
           gl.deleteTexture(cached.tex);
           texCache.delete(slot);
         }
@@ -4978,9 +5056,76 @@ function createM15WebGl2Backend(canvas, width, height) {
       gl.bindVertexArray(null);
       return { d, ex };
   };
+  const extS3tc = gl.getExtension("WEBGL_compressed_texture_s3tc");
+  const extS3tcSrgb = gl.getExtension("WEBGL_compressed_texture_s3tc_srgb");
+  const extBptc = gl.getExtension("EXT_texture_compression_bptc");
+  const extAstc = gl.getExtension("WEBGL_compressed_texture_astc");
+  const compressedTexMask = 3
+    | (extS3tc ? (1 << 2) : 0)
+    | (extS3tcSrgb ? (1 << 3) : 0)
+    | (extBptc ? (1 << 4) | (1 << 5) : 0)
+    | (extAstc ? (1 << 6) | (1 << 7) : 0);
+  const syncCompressedTextures = (descs, bytes) => {
+    const glIntFmts = [
+      gl.RGBA8, gl.SRGB8_ALPHA8,
+      extS3tc ? extS3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT : 0,
+      extS3tcSrgb ? extS3tcSrgb.COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : 0,
+      extBptc ? extBptc.COMPRESSED_RGBA_BPTC_UNORM_EXT : 0,
+      extBptc ? extBptc.COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT : 0,
+      extAstc ? extAstc.COMPRESSED_RGBA_ASTC_4x4_KHR : 0,
+      extAstc ? extAstc.COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR : 0,
+    ];
+    const seen = new Set();
+    for (const cd of descs || []) {
+      if (!cd.slot || cd.fmt > 7 || (compressedTexMask & (1 << cd.fmt)) === 0) continue;
+      if (cd.width < 1 || cd.height < 1 || cd.mipCount < 1 || cd.mipCount > 16) continue;
+      if (cd.byteOffset + cd.byteLen > bytes.byteLength) continue;
+      const isBlk = cd.fmt >= 2;
+      if (isBlk && ((cd.width & 3) !== 0 || (cd.height & 3) !== 0)) continue;
+      const intFmt = glIntFmts[cd.fmt];
+      if (!intFmt) continue;
+      seen.add(cd.slot);
+      let cached = texCache.get(cd.slot);
+      if (cached && (!cached.isCompressed || cached.w !== cd.width || cached.h !== cd.height || cached.fmt !== cd.fmt)) {
+        gl.deleteTexture(cached.tex);
+        cached = null;
+      }
+      if (!cached) {
+        const t = gl.createTexture();
+        cached = { tex: t, w: cd.width, h: cd.height, fmt: cd.fmt, isCompressed: true };
+        texCache.set(cd.slot, cached);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, cached.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, cd.mipCount > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      let cur = cd.byteOffset;
+      for (let lv = 0; lv < cd.mipCount; lv++) {
+        const mw = Math.max(1, cd.width >>> lv);
+        const mh = Math.max(1, cd.height >>> lv);
+        const bx = isBlk ? Math.ceil(mw / 4) : mw;
+        const by = isBlk ? Math.ceil(mh / 4) : mh;
+        const sz = isBlk ? bx * by * 16 : mw * mh * 4;
+        if (cur + sz > cd.byteOffset + cd.byteLen) break;
+        const slice = bytes.subarray(cur, cur + sz);
+        if (isBlk) gl.compressedTexImage2D(gl.TEXTURE_2D, lv, intFmt, mw, mh, 0, slice);
+        else gl.texImage2D(gl.TEXTURE_2D, lv, intFmt, mw, mh, 0, gl.RGBA, gl.UNSIGNED_BYTE, slice);
+        cur += sz;
+      }
+    }
+    for (const [slot, cached] of texCache.entries()) {
+      if (cached.isCompressed && !seen.has(slot)) {
+        gl.deleteTexture(cached.tex);
+        texCache.delete(slot);
+      }
+    }
+  };
   return {
     name: "webgl2",
+    compressedTexMask,
     syncMeshes,
+    syncCompressedTextures,
     setExt3D,
     syncShaders3D,
     renderPrepared: renderPreparedGl,
@@ -5138,7 +5283,9 @@ export async function createM15WebRenderer({
   if (!backend) throw new Error("neither WebGPU nor WebGL2 available for M15");
   return {
     backend: backend.name,
+    compressedTexMask: backend.compressedTexMask || 3,
     syncMeshes: backend.syncMeshes,
+    syncCompressedTextures: backend.syncCompressedTextures,
     setExt3D: backend.setExt3D,
     syncShaders3D: backend.syncShaders3D,
     renderPrepared: backend.renderPrepared,
@@ -5212,7 +5359,9 @@ export async function mountM15Web({
 
   return {
     backend: backend.name,
+    compressedTexMask: backend.compressedTexMask || 3,
     syncMeshes: backend.syncMeshes,
+    syncCompressedTextures: backend.syncCompressedTextures,
     dispose,
   };
 }
