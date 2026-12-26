@@ -188,7 +188,7 @@ const ogImageUrl = new URL(withBase(ogImage), Astro.site ?? SITE_META.siteUrl).h
 
       <div class="footer-colophon">
         <span>&copy; 2026 <a href={SITE_META.authorUrl} target="_blank" rel="noopener noreferrer">{SITE_META.authorName}</a> &middot; <a href={`${SITE_META.repoUrl}/blob/main/LICENSE`} target="_blank" rel="noopener noreferrer">MIT OR Apache-2.0</a></span>
-        <span>Fletch {SITE_META.version} &middot; Blood {SITE_META.bloodVersion} &middot; Set in Anton &amp; IBM Plex Mono &middot; Pure core (caps: [])</span>
+        <span>Fletch {SITE_META.version} &middot; Blood {SITE_META.bloodVersion} &middot; Set in Anton &amp; IBM Plex Mono &middot; Pure core (caps: []) <button type="button" class="analytics-settings-btn" data-analytics-settings hidden>Analytics settings</button></span>
       </div>
     </footer>
 
