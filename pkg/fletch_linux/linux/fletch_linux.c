@@ -41,7 +41,24 @@ FLETCH_LINUX_DEP_LIB("xkbcommon");
 #define FLETCH_HAVE_X11 1
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#if __has_include(<X11/cursorfont.h>)
+#include <X11/cursorfont.h>
+#define FLETCH_HAVE_X11_CURSORFONT 1
+#endif
+#if __has_include(<X11/Xatom.h>)
+#include <X11/Xatom.h>
+#define FLETCH_HAVE_X11_XATOM 1
+#endif
+#if __has_include(<X11/Xutil.h>)
+#include <X11/Xutil.h>
+#define FLETCH_HAVE_X11_XUTIL 1
+#endif
 FLETCH_LINUX_DEP_LIB("X11");
+#endif
+#if __has_include(<dbus/dbus.h>)
+#define FLETCH_HAVE_DBUS 1
+#include <dbus/dbus.h>
+FLETCH_LINUX_DEP_LIB("dbus-1");
 #endif
 #if __has_include(<vulkan/vulkan.h>)
 #define FLETCH_HAVE_VULKAN 1
@@ -269,6 +286,8 @@ typedef struct FletchLinuxWindow {
     uint32_t drop_count;
     char ime_preedit[512];
     uint32_t ime_cursor;
+    float backing_scale;
+    uint32_t cursor_id;
 
 #if FLETCH_HAVE_WAYLAND
     struct wl_display *wl_display;
@@ -283,6 +302,7 @@ typedef struct FletchLinuxWindow {
     struct wl_keyboard *wl_keyboard;
     struct wl_pointer *wl_pointer;
     struct wl_touch *wl_touch;
+    struct wl_output *wl_output;
 #if FLETCH_HAVE_XKB
     struct xkb_context *xkb_ctx;
     struct xkb_keymap *xkb_keymap;
@@ -294,6 +314,19 @@ typedef struct FletchLinuxWindow {
     Display *x11_display;
     Window x11_window;
     Atom x11_wm_delete;
+    Atom x11_xdnd_aware;
+    Atom x11_xdnd_enter;
+    Atom x11_xdnd_position;
+    Atom x11_xdnd_status;
+    Atom x11_xdnd_drop;
+    Atom x11_xdnd_finished;
+    Atom x11_xdnd_selection;
+    Atom x11_xdnd_action_copy;
+    Atom x11_uri_list;
+    Atom x11_prop_target;
+    Window x11_xdnd_source;
+    Cursor x11_cursors[11];
+    uint8_t x11_cursors_loaded[11];
 #endif
 
 #if FLETCH_HAVE_VULKAN
@@ -898,6 +931,30 @@ static const struct wl_seat_listener k_wl_seat_listener = {
     .capabilities = wl_seat_caps,
 };
 
+static void wl_output_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) {
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sp; (void)mk; (void)md; (void)tr;
+}
+static void wl_output_mode(void *d, struct wl_output *o, uint32_t fl, int32_t w, int32_t h, int32_t ref) {
+    (void)d; (void)o; (void)fl; (void)w; (void)h; (void)ref;
+}
+static void wl_output_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+static void wl_output_scale(void *data, struct wl_output *o, int32_t factor) {
+    (void)o;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)data;
+    if (win != NULL && factor > 0) {
+        float sc = (float)factor;
+        if (sc < 0.5f) sc = 0.5f;
+        if (sc > 4.0f) sc = 4.0f;
+        win->backing_scale = sc;
+    }
+}
+static const struct wl_output_listener k_wl_output_listener = {
+    .geometry = wl_output_geom,
+    .mode = wl_output_mode,
+    .done = wl_output_done,
+    .scale = wl_output_scale,
+};
+
 static void wl_reg_global(
     void *data,
     struct wl_registry *reg,
@@ -918,6 +975,12 @@ static void wl_reg_global(
         win->wl_seat = wl_registry_bind(reg, id, &wl_seat_interface, seat_ver);
         if (win->wl_seat != NULL) {
             wl_seat_add_listener(win->wl_seat, &k_wl_seat_listener, win);
+        }
+    } else if (strcmp(interface, wl_output_interface.name) == 0 && win->wl_output == NULL && version >= 2u) {
+        uint32_t out_ver = version < 3u ? version : 3u;
+        win->wl_output = wl_registry_bind(reg, id, &wl_output_interface, out_ver);
+        if (win->wl_output != NULL) {
+            wl_output_add_listener(win->wl_output, &k_wl_output_listener, win);
         }
     }
 }
@@ -943,6 +1006,7 @@ static void wl_cleanup(FletchLinuxWindow *win) {
     if (win->wl_touch != NULL) { wl_touch_destroy(win->wl_touch); win->wl_touch = NULL; }
     if (win->wl_keyboard != NULL) { wl_keyboard_destroy(win->wl_keyboard); win->wl_keyboard = NULL; }
     if (win->wl_pointer != NULL) { wl_pointer_destroy(win->wl_pointer); win->wl_pointer = NULL; }
+    if (win->wl_output != NULL) { wl_output_destroy(win->wl_output); win->wl_output = NULL; }
     if (win->wl_seat != NULL) { wl_seat_destroy(win->wl_seat); win->wl_seat = NULL; }
     if (win->wl_surface != NULL) { wl_surface_destroy(win->wl_surface); win->wl_surface = NULL; }
     if (win->wl_compositor != NULL) { wl_compositor_destroy(win->wl_compositor); win->wl_compositor = NULL; }
@@ -1020,6 +1084,20 @@ static int try_init_x11(FletchLinuxWindow *win, const char *title, uint32_t w, u
     }
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, xwin, &wm_delete, 1);
+    win->x11_xdnd_aware = XInternAtom(dpy, "XdndAware", False);
+    win->x11_xdnd_enter = XInternAtom(dpy, "XdndEnter", False);
+    win->x11_xdnd_position = XInternAtom(dpy, "XdndPosition", False);
+    win->x11_xdnd_status = XInternAtom(dpy, "XdndStatus", False);
+    win->x11_xdnd_drop = XInternAtom(dpy, "XdndDrop", False);
+    win->x11_xdnd_finished = XInternAtom(dpy, "XdndFinished", False);
+    win->x11_xdnd_selection = XInternAtom(dpy, "XdndSelection", False);
+    win->x11_xdnd_action_copy = XInternAtom(dpy, "XdndActionCopy", False);
+    win->x11_uri_list = XInternAtom(dpy, "text/uri-list", False);
+    win->x11_prop_target = XInternAtom(dpy, "FLETCH_XDND_DATA", False);
+#if FLETCH_HAVE_X11_XATOM
+    Atom xdnd_ver = 5u;
+    XChangeProperty(dpy, xwin, win->x11_xdnd_aware, XA_ATOM, 32, PropModeReplace, (unsigned char *)&xdnd_ver, 1);
+#endif
     XSelectInput(
         dpy,
         xwin,
@@ -4472,6 +4550,12 @@ void fletch_linux_window_destroy(uint64_t handle) {
 #endif
 #if FLETCH_HAVE_X11
     if (win->x11_display != NULL) {
+        for (int ci = 0; ci < 11; ci++) {
+            if (win->x11_cursors_loaded[ci]) {
+                XFreeCursor(win->x11_display, win->x11_cursors[ci]);
+                win->x11_cursors_loaded[ci] = 0u;
+            }
+        }
         XDestroyWindow(win->x11_display, win->x11_window);
         XCloseDisplay(win->x11_display);
         win->x11_display = NULL;
@@ -4528,6 +4612,18 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
                 case KeyPress: {
                     uint32_t kc = xev.xkey.keycode;
                     linux_push_event(win, FLETCH_EV_KEY_DOWN, kc >= 8u ? kc - 8u : kc, 0.0f, 0.0f);
+#if FLETCH_HAVE_X11_XUTIL
+                    if ((xev.xkey.state & (ControlMask | Mod1Mask)) == 0u) {
+                        char ch_buf[16];
+                        int n = XLookupString(&xev.xkey, ch_buf, (int)sizeof(ch_buf), NULL, NULL);
+                        for (int ci = 0; ci < n; ci++) {
+                            uint8_t b = (uint8_t)ch_buf[ci];
+                            if (b >= 32u && b != 127u) {
+                                linux_push_event(win, FLETCH_EV_CHAR, (uint32_t)b, 0.0f, 0.0f);
+                            }
+                        }
+                    }
+#endif
                     break;
                 }
                 case KeyRelease: {
@@ -4575,6 +4671,78 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
                 case ClientMessage:
                     if ((Atom)xev.xclient.data.l[0] == win->x11_wm_delete) {
                         linux_push_event(win, FLETCH_EV_CLOSE, 0u, 0.0f, 0.0f);
+                    } else if (xev.xclient.message_type == win->x11_xdnd_enter) {
+                        win->x11_xdnd_source = (Window)xev.xclient.data.l[0];
+                    } else if (xev.xclient.message_type == win->x11_xdnd_position) {
+                        Window src = (Window)xev.xclient.data.l[0];
+                        win->x11_xdnd_source = src;
+                        XEvent reply;
+                        memset(&reply, 0, sizeof(reply));
+                        reply.xclient.type = ClientMessage;
+                        reply.xclient.display = win->x11_display;
+                        reply.xclient.window = src;
+                        reply.xclient.message_type = win->x11_xdnd_status;
+                        reply.xclient.format = 32;
+                        reply.xclient.data.l[0] = (long)win->x11_window;
+                        reply.xclient.data.l[1] = 1L;
+                        reply.xclient.data.l[2] = 0L;
+                        reply.xclient.data.l[3] = 0L;
+                        reply.xclient.data.l[4] = (long)win->x11_xdnd_action_copy;
+                        XSendEvent(win->x11_display, src, False, NoEventMask, &reply);
+                        XFlush(win->x11_display);
+                    } else if (xev.xclient.message_type == win->x11_xdnd_drop) {
+                        win->x11_xdnd_source = (Window)xev.xclient.data.l[0];
+                        Time ts = (Time)xev.xclient.data.l[2];
+                        XConvertSelection(win->x11_display, win->x11_xdnd_selection, win->x11_uri_list, win->x11_prop_target, win->x11_window, ts);
+                        XFlush(win->x11_display);
+                    }
+                    break;
+                case SelectionNotify:
+                    if (xev.xselection.property == win->x11_prop_target) {
+                        Atom actual_type = None;
+                        int actual_fmt = 0;
+                        unsigned long item_count = 0ul, bytes_after = 0ul;
+                        unsigned char *data = NULL;
+                        int ok_drop = 0;
+                        if (XGetWindowProperty(win->x11_display, win->x11_window, win->x11_prop_target, 0L, 65536L, False, AnyPropertyType, &actual_type, &actual_fmt, &item_count, &bytes_after, &data) == Success && data != NULL && actual_fmt == 8 && item_count > 0ul) {
+                            uint8_t decoded[8192];
+                            int32_t dlen = fletch_linux_decode_uri_list(data, (size_t)item_count, decoded, sizeof(decoded) - 1u);
+                            if (dlen > 0) {
+                                decoded[dlen] = '\0';
+                                char *line = (char *)decoded;
+                                while (*line != '\0' && win->drop_count < 32u) {
+                                    char *nl = strchr(line, '\n');
+                                    if (nl != NULL) *nl = '\0';
+                                    size_t ll = strnlen(line, 1023u);
+                                    if (ll > 0u) {
+                                        memcpy(win->drop_paths[win->drop_tail], line, ll);
+                                        win->drop_paths[win->drop_tail][ll] = '\0';
+                                        win->drop_tail = (win->drop_tail + 1u) % 32u;
+                                        win->drop_count += 1u;
+                                        ok_drop = 1;
+                                    }
+                                    if (nl == NULL) break;
+                                    line = nl + 1;
+                                }
+                            }
+                            XFree(data);
+                        }
+                        XDeleteProperty(win->x11_display, win->x11_window, win->x11_prop_target);
+                        if (win->x11_xdnd_source != None) {
+                            XEvent fin;
+                            memset(&fin, 0, sizeof(fin));
+                            fin.xclient.type = ClientMessage;
+                            fin.xclient.display = win->x11_display;
+                            fin.xclient.window = win->x11_xdnd_source;
+                            fin.xclient.message_type = win->x11_xdnd_finished;
+                            fin.xclient.format = 32;
+                            fin.xclient.data.l[0] = (long)win->x11_window;
+                            fin.xclient.data.l[1] = ok_drop ? 1L : 0L;
+                            fin.xclient.data.l[2] = ok_drop ? (long)win->x11_xdnd_action_copy : 0L;
+                            XSendEvent(win->x11_display, win->x11_xdnd_source, False, NoEventMask, &fin);
+                            XFlush(win->x11_display);
+                            win->x11_xdnd_source = None;
+                        }
                     }
                     break;
                 default:
@@ -7752,6 +7920,409 @@ int32_t fletch_linux_clipboard_set(const uint8_t *utf8, size_t len) {
     return 1;
 }
 
+static int fletch_linux_hex_digit(uint8_t b) {
+    if (b >= '0' && b <= '9') return (int)(b - '0');
+    if (b >= 'a' && b <= 'f') return 10 + (int)(b - 'a');
+    if (b >= 'A' && b <= 'F') return 10 + (int)(b - 'A');
+    return -1;
+}
+
+int32_t fletch_linux_decode_uri_list(const uint8_t *in_bytes, size_t in_len, uint8_t *out_utf8, size_t cap) {
+    if (in_bytes == NULL || out_utf8 == NULL || cap == 0u) return 0;
+    size_t pos = 0u, wpos = 0u;
+    while (pos < in_len && wpos < cap) {
+        while (pos < in_len && (in_bytes[pos] == '\r' || in_bytes[pos] == '\n' || in_bytes[pos] == ' ' || in_bytes[pos] == '\t')) pos++;
+        if (pos >= in_len) break;
+        size_t lend = pos;
+        while (lend < in_len && in_bytes[lend] != '\r' && in_bytes[lend] != '\n') lend++;
+        if (in_bytes[pos] == '#') { pos = lend; continue; }
+        size_t start = pos;
+        if (lend - start >= 16u && strncasecmp((const char *)(in_bytes + start), "file://localhost", 16u) == 0) {
+            start += 16u;
+        } else if (lend - start >= 7u && strncasecmp((const char *)(in_bytes + start), "file://", 7u) == 0) {
+            start += 7u;
+        }
+        if (wpos > 0u && wpos < cap) out_utf8[wpos++] = '\n';
+        for (size_t i = start; i < lend && wpos < cap; i++) {
+            if (in_bytes[i] == '%' && i + 2u < lend) {
+                int h0 = fletch_linux_hex_digit(in_bytes[i + 1u]);
+                int h1 = fletch_linux_hex_digit(in_bytes[i + 2u]);
+                if (h0 >= 0 && h1 >= 0) {
+                    uint8_t dec = (uint8_t)((h0 << 4) | h1);
+                    if (dec != 0u) out_utf8[wpos++] = dec;
+                    i += 2u;
+                    continue;
+                }
+            }
+            if (in_bytes[i] != 0u) out_utf8[wpos++] = in_bytes[i];
+        }
+        pos = lend;
+    }
+    return (wpos > (size_t)INT32_MAX) ? INT32_MAX : (int32_t)wpos;
+}
+
+int32_t fletch_linux_format_dialog_filter(int32_t kind, const char *filter_spec, uint8_t *out_utf8, size_t cap) {
+    if (filter_spec == NULL || filter_spec[0] == '\0' || out_utf8 == NULL || cap == 0u) return 0;
+    size_t wpos = 0u;
+    const char *p = filter_spec;
+    int wrote_any = 0;
+    while (*p != '\0' && wpos + 8u < cap) {
+        const char *semi = strchr(p, ';');
+        size_t len = semi ? (size_t)(semi - p) : strlen(p);
+        const char *bar = (const char *)memchr(p, '|', len);
+        if (bar != NULL) {
+            size_t nlen = (size_t)(bar - p);
+            const char *exts = bar + 1;
+            size_t elen = len - nlen - 1u;
+            if (nlen > 0u && elen > 0u) {
+                if (wrote_any) {
+                    if (kind == 1) {
+                        if (wpos + 2u >= cap) break;
+                        out_utf8[wpos++] = ';'; out_utf8[wpos++] = ';';
+                    } else {
+                        out_utf8[wpos++] = '\n';
+                    }
+                }
+                size_t nc = nlen < (cap - wpos - 4u) ? nlen : (cap - wpos - 4u);
+                memcpy(out_utf8 + wpos, p, nc);
+                wpos += nc;
+                if (kind == 1) {
+                    if (wpos + 2u < cap) { out_utf8[wpos++] = ' '; out_utf8[wpos++] = '('; }
+                } else {
+                    if (wpos + 3u < cap) { out_utf8[wpos++] = ' '; out_utf8[wpos++] = '|'; out_utf8[wpos++] = ' '; }
+                }
+                const char *ep = exts;
+                const char *eend = exts + elen;
+                int wrote_ext = 0;
+                while (ep < eend && wpos + 4u < cap) {
+                    const char *cm = (const char *)memchr(ep, ',', (size_t)(eend - ep));
+                    size_t tok = cm ? (size_t)(cm - ep) : (size_t)(eend - ep);
+                    if (tok > 0u) {
+                        if (wrote_ext && wpos + 1u < cap) out_utf8[wpos++] = ' ';
+                        if (ep[0] != '*' && wpos + 2u < cap) { out_utf8[wpos++] = '*'; out_utf8[wpos++] = '.'; }
+                        size_t tc = tok < (cap - wpos - 1u) ? tok : (cap - wpos - 1u);
+                        memcpy(out_utf8 + wpos, ep, tc);
+                        wpos += tc;
+                        wrote_ext = 1;
+                    }
+                    if (!cm) break;
+                    ep = cm + 1;
+                }
+                if (kind == 1 && wpos + 1u < cap) out_utf8[wpos++] = ')';
+                wrote_any = 1;
+            }
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    return (int32_t)wpos;
+}
+
+static int fletch_linux_exe_in_path(const char *name) {
+    if (name == NULL || name[0] == '\0') return 0;
+    const char *path_env = getenv("PATH");
+    if (path_env == NULL || path_env[0] == '\0') return 0;
+    char cand[2048];
+    const char *p = path_env;
+    while (*p != '\0') {
+        const char *colon = strchr(p, ':');
+        size_t len = colon ? (size_t)(colon - p) : strlen(p);
+        if (len > 0u && len + strlen(name) + 2u < sizeof(cand)) {
+            memcpy(cand, p, len);
+            cand[len] = '/';
+            strcpy(cand + len + 1u, name);
+            if (access(cand, X_OK) == 0) return 1;
+        }
+        if (!colon) break;
+        p = colon + 1;
+    }
+    return 0;
+}
+
+#if FLETCH_HAVE_DBUS
+static int32_t fletch_linux_try_portal_dialog(
+    int32_t is_save,
+    const char *title,
+    const char *default_name,
+    const char *filter_spec,
+    uint8_t *out_utf8,
+    size_t cap
+) {
+    (void)filter_spec;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+    if (conn == NULL || dbus_error_is_set(&err)) { dbus_error_free(&err); return -1; }
+    const char *method = is_save ? "SaveFile" : "OpenFile";
+    DBusMessage *msg = dbus_message_new_method_call(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser",
+        method
+    );
+    if (msg == NULL) { dbus_connection_unref(conn); return -1; }
+    const char *parent = "";
+    const char *ttl = (title != NULL && title[0] != '\0') ? title : (is_save ? "Save File" : "Open File");
+    DBusMessageIter it, arr;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &parent);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &ttl);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &arr);
+    if (is_save && default_name != NULL && default_name[0] != '\0') {
+        DBusMessageIter ent, val;
+        const char *k = "current_name";
+        dbus_message_iter_open_container(&arr, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k);
+        dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &val);
+        dbus_message_iter_append_basic(&val, DBUS_TYPE_STRING, &default_name);
+        dbus_message_iter_close_container(&ent, &val);
+        dbus_message_iter_close_container(&arr, &ent);
+    }
+    dbus_message_iter_close_container(&it, &arr);
+    dbus_bus_add_match(conn, "type='signal',interface='org.freedesktop.portal.Request',member='Response'", &err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, 5000, &err);
+    dbus_message_unref(msg);
+    if (reply == NULL || dbus_error_is_set(&err)) {
+        if (reply != NULL) dbus_message_unref(reply);
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return -1;
+    }
+    const char *req_path = NULL;
+    if (!dbus_message_get_args(reply, &err, DBUS_TYPE_OBJECT_PATH, &req_path, DBUS_TYPE_INVALID) || req_path == NULL) {
+        dbus_message_unref(reply);
+        dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        return -1;
+    }
+    char expected_path[256];
+    strncpy(expected_path, req_path, sizeof(expected_path) - 1u);
+    expected_path[sizeof(expected_path) - 1u] = '\0';
+    dbus_message_unref(reply);
+    int32_t out_len = 0;
+    for (int wait_i = 0; wait_i < 6000; wait_i++) {
+        dbus_connection_read_write(conn, 50);
+        DBusMessage *sig = dbus_connection_pop_message(conn);
+        if (sig == NULL) continue;
+        if (dbus_message_is_signal(sig, "org.freedesktop.portal.Request", "Response")) {
+            const char *sp = dbus_message_get_path(sig);
+            if (sp != NULL && strcmp(sp, expected_path) == 0) {
+                DBusMessageIter si, darr;
+                dbus_uint32_t code = 1u;
+                if (dbus_message_iter_init(sig, &si) && dbus_message_iter_get_arg_type(&si) == DBUS_TYPE_UINT32) {
+                    dbus_message_iter_get_basic(&si, &code);
+                    if (code == 0u && dbus_message_iter_next(&si) && dbus_message_iter_get_arg_type(&si) == DBUS_TYPE_ARRAY) {
+                        dbus_message_iter_recurse(&si, &darr);
+                        while (dbus_message_iter_get_arg_type(&darr) == DBUS_TYPE_DICT_ENTRY) {
+                            DBusMessageIter de, dv, uarr;
+                            const char *dk = NULL;
+                            dbus_message_iter_recurse(&darr, &de);
+                            dbus_message_iter_get_basic(&de, &dk);
+                            if (dk != NULL && strcmp(dk, "uris") == 0 && dbus_message_iter_next(&de) && dbus_message_iter_get_arg_type(&de) == DBUS_TYPE_VARIANT) {
+                                dbus_message_iter_recurse(&de, &dv);
+                                if (dbus_message_iter_get_arg_type(&dv) == DBUS_TYPE_ARRAY) {
+                                    dbus_message_iter_recurse(&dv, &uarr);
+                                    if (dbus_message_iter_get_arg_type(&uarr) == DBUS_TYPE_STRING) {
+                                        const char *uri = NULL;
+                                        dbus_message_iter_get_basic(&uarr, &uri);
+                                        if (uri != NULL) {
+                                            out_len = fletch_linux_decode_uri_list((const uint8_t *)uri, strlen(uri), out_utf8, cap);
+                                        }
+                                    }
+                                }
+                            }
+                            dbus_message_iter_next(&darr);
+                        }
+                    }
+                }
+                dbus_message_unref(sig);
+                dbus_connection_unref(conn);
+                return out_len;
+            }
+        }
+        dbus_message_unref(sig);
+    }
+    dbus_connection_unref(conn);
+    return 0;
+}
+#endif
+
+static pthread_mutex_t g_fletch_dlg_mu = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_fletch_dlg_pid = -1;
+static int g_fletch_dlg_fd = -1;
+static int32_t g_fletch_dlg_status = 0; // 0=Idle, 1=Pending, 2=Ready, 3=Cancelled
+static uint8_t g_fletch_dlg_buf[4096];
+static size_t g_fletch_dlg_len = 0u;
+
+int32_t fletch_linux_file_dialog_begin(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec
+) {
+    if (!fletch_linux_has_display()) return 0;
+    (void)pthread_mutex_lock(&g_fletch_dlg_mu);
+    if (g_fletch_dlg_status == 1) {
+        (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
+        return 0;
+    }
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        (void)close(pfd[0]);
+        (void)close(pfd[1]);
+        (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
+        return 0;
+    }
+    if (pid == 0) {
+        (void)close(pfd[0]);
+        (void)dup2(pfd[1], STDOUT_FILENO);
+        (void)close(pfd[1]);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) { (void)dup2(dn, STDERR_FILENO); (void)close(dn); }
+
+        const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+        const int is_kde = (desktop != NULL && (strstr(desktop, "KDE") != NULL || strstr(desktop, "kde") != NULL));
+        const int has_kdialog = fletch_linux_exe_in_path("kdialog");
+        const int has_zenity = fletch_linux_exe_in_path("zenity");
+        const int has_yad = fletch_linux_exe_in_path("yad");
+
+#if FLETCH_HAVE_DBUS
+        if (getenv("FLATPAK_ID") != NULL || (!has_kdialog && !has_zenity && !has_yad)) {
+            uint8_t pbuf[4096];
+            int32_t pn = fletch_linux_try_portal_dialog(is_save, title, default_name, filter_spec, pbuf, sizeof(pbuf));
+            if (pn >= 0) {
+                if (pn > 0) (void)write(STDOUT_FILENO, pbuf, (size_t)pn);
+                _exit(pn > 0 ? 0 : 1);
+            }
+        }
+#endif
+        char start_path[1024];
+        start_path[0] = '\0';
+        if (default_dir != NULL && default_dir[0] != '\0' && default_name != NULL && default_name[0] != '\0') {
+            (void)snprintf(start_path, sizeof(start_path), "%s/%s", default_dir, default_name);
+        } else if (default_dir != NULL && default_dir[0] != '\0') {
+            (void)snprintf(start_path, sizeof(start_path), "%s/", default_dir);
+        } else if (default_name != NULL && default_name[0] != '\0') {
+            (void)snprintf(start_path, sizeof(start_path), "%s", default_name);
+        }
+
+        if (has_kdialog && (is_kde || !has_zenity)) {
+            char kf[2048];
+            int32_t kfl = fletch_linux_format_dialog_filter(1, filter_spec, (uint8_t *)kf, sizeof(kf) - 1u);
+            kf[kfl > 0 ? kfl : 0] = '\0';
+            char *kargv[12];
+            int ka = 0;
+            kargv[ka++] = (char *)"kdialog";
+            kargv[ka++] = (char *)(is_save ? "--getsavefilename" : "--getopenfilename");
+            kargv[ka++] = (char *)(start_path[0] != '\0' ? start_path : ".");
+            if (kfl > 0) kargv[ka++] = kf;
+            if (title != NULL && title[0] != '\0') {
+                kargv[ka++] = (char *)"--title";
+                kargv[ka++] = (char *)title;
+            }
+            kargv[ka] = NULL;
+            execvp(kargv[0], kargv);
+        }
+        if (has_zenity || has_yad) {
+            char zf[2048];
+            int32_t zfl = fletch_linux_format_dialog_filter(0, filter_spec, (uint8_t *)zf, sizeof(zf) - 1u);
+            zf[zfl > 0 ? zfl : 0] = '\0';
+            char filt_args[8][300];
+            char title_arg[256];
+            char file_arg[1100];
+            char *zargv[24];
+            int za = 0;
+            zargv[za++] = (char *)(has_zenity ? "zenity" : "yad");
+            zargv[za++] = (char *)"--file-selection";
+            if (is_save) {
+                zargv[za++] = (char *)"--save";
+                zargv[za++] = (char *)"--confirm-overwrite";
+            }
+            if (title != NULL && title[0] != '\0') {
+                (void)snprintf(title_arg, sizeof(title_arg), "--title=%s", title);
+                zargv[za++] = title_arg;
+            }
+            if (start_path[0] != '\0') {
+                (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s", start_path);
+                zargv[za++] = file_arg;
+            }
+            int fc = 0;
+            char *lp = zf;
+            while (zfl > 0 && *lp != '\0' && fc < 8 && za < 22) {
+                char *nl = strchr(lp, '\n');
+                if (nl != NULL) *nl = '\0';
+                if (lp[0] != '\0') {
+                    (void)snprintf(filt_args[fc], sizeof(filt_args[fc]), "--file-filter=%s", lp);
+                    zargv[za++] = filt_args[fc++];
+                }
+                if (nl == NULL) break;
+                lp = nl + 1;
+            }
+            zargv[za] = NULL;
+            execvp(zargv[0], zargv);
+        }
+        _exit(127);
+    }
+    (void)close(pfd[1]);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    g_fletch_dlg_pid = pid;
+    g_fletch_dlg_fd = pfd[0];
+    g_fletch_dlg_len = 0u;
+    g_fletch_dlg_status = 1;
+    (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
+    return 1;
+}
+
+int32_t fletch_linux_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status) {
+    (void)pthread_mutex_lock(&g_fletch_dlg_mu);
+    if (g_fletch_dlg_status == 1 && g_fletch_dlg_fd >= 0) {
+        while (g_fletch_dlg_len < sizeof(g_fletch_dlg_buf)) {
+            ssize_t r = read(g_fletch_dlg_fd, g_fletch_dlg_buf + g_fletch_dlg_len, sizeof(g_fletch_dlg_buf) - g_fletch_dlg_len);
+            if (r > 0) { g_fletch_dlg_len += (size_t)r; }
+            else break;
+        }
+        int status = 0;
+        pid_t wp = waitpid(g_fletch_dlg_pid, &status, WNOHANG);
+        if (wp == g_fletch_dlg_pid || wp < 0) {
+            while (g_fletch_dlg_len < sizeof(g_fletch_dlg_buf)) {
+                ssize_t r = read(g_fletch_dlg_fd, g_fletch_dlg_buf + g_fletch_dlg_len, sizeof(g_fletch_dlg_buf) - g_fletch_dlg_len);
+                if (r > 0) { g_fletch_dlg_len += (size_t)r; }
+                else break;
+            }
+            (void)close(g_fletch_dlg_fd);
+            g_fletch_dlg_fd = -1;
+            g_fletch_dlg_pid = -1;
+            while (g_fletch_dlg_len > 0u && (g_fletch_dlg_buf[g_fletch_dlg_len - 1u] == '\n' || g_fletch_dlg_buf[g_fletch_dlg_len - 1u] == '\r')) {
+                g_fletch_dlg_len -= 1u;
+            }
+            g_fletch_dlg_status = (WIFEXITED(status) && WEXITSTATUS(status) == 0 && g_fletch_dlg_len > 0u) ? 2 : 3;
+        }
+    }
+    int32_t st = g_fletch_dlg_status;
+    int32_t wrote = 0;
+    if (st == 2) {
+        if (out_utf8 != NULL && g_fletch_dlg_len <= cap) {
+            memcpy(out_utf8, g_fletch_dlg_buf, g_fletch_dlg_len);
+            wrote = (int32_t)g_fletch_dlg_len;
+        }
+        g_fletch_dlg_status = 0;
+        g_fletch_dlg_len = 0u;
+    } else if (st == 3) {
+        g_fletch_dlg_status = 0;
+        g_fletch_dlg_len = 0u;
+    }
+    (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
+    if (out_status != NULL) *out_status = st;
+    return wrote;
+}
+
 int32_t fletch_linux_file_dialog(
     int32_t is_save,
     const char *title,
@@ -7761,39 +8332,86 @@ int32_t fletch_linux_file_dialog(
     uint8_t *out_utf8,
     size_t cap
 ) {
-    (void)filter_spec;
     if (out_utf8 == NULL || cap == 0u || !fletch_linux_has_display()) return 0;
-    char *argv[12];
-    int argc = 0;
-    argv[argc++] = (char *)"zenity";
-    argv[argc++] = (char *)"--file-selection";
-    if (is_save) {
-        argv[argc++] = (char *)"--save";
-        argv[argc++] = (char *)"--confirm-overwrite";
+    if (!fletch_linux_file_dialog_begin(is_save, title, default_dir, default_name, filter_spec)) return 0;
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 10000000L };
+    for (int i = 0; i < 60000; i++) {
+        int32_t st = 0;
+        int32_t n = fletch_linux_file_dialog_poll(out_utf8, cap, &st);
+        if (st == 2) return n;
+        if (st != 1) return 0;
+        (void)nanosleep(&ts, NULL);
     }
-    char title_arg[256];
-    if (title != NULL && title[0] != '\0') {
-        (void)snprintf(title_arg, sizeof(title_arg), "--title=%s", title);
-        argv[argc++] = title_arg;
+    return 0;
+}
+
+void fletch_linux_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
+    if (handle == 0u) return;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    uint32_t cid = cursor_id < 11u ? cursor_id : 0u;
+    win->cursor_id = cid;
+#if FLETCH_HAVE_X11 && FLETCH_HAVE_X11_CURSORFONT
+    if (win->backend == FLETCH_BACKEND_X11 && win->x11_display != NULL) {
+        if (!win->x11_cursors_loaded[cid]) {
+            unsigned int shape = XC_left_ptr;
+            switch (cid) {
+                case 1u: shape = XC_hand2; break;
+                case 2u: shape = XC_xterm; break;
+                case 3u: shape = XC_crosshair; break;
+                case 4u: shape = XC_sb_h_double_arrow; break;
+                case 5u: shape = XC_sb_v_double_arrow; break;
+                case 6u: shape = XC_top_right_corner; break;
+                case 7u: shape = XC_top_left_corner; break;
+                case 8u: shape = XC_hand1; break;
+                case 9u: shape = XC_fleur; break;
+                case 10u: shape = XC_X_cursor; break;
+                default: shape = XC_left_ptr; break;
+            }
+            win->x11_cursors[cid] = XCreateFontCursor(win->x11_display, shape);
+            win->x11_cursors_loaded[cid] = 1u;
+        }
+        XDefineCursor(win->x11_display, win->x11_window, win->x11_cursors[cid]);
+        XFlush(win->x11_display);
     }
-    char file_arg[1024];
-    if (default_dir != NULL && default_dir[0] != '\0' && default_name != NULL && default_name[0] != '\0') {
-        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s/%s", default_dir, default_name);
-        argv[argc++] = file_arg;
-    } else if (default_dir != NULL && default_dir[0] != '\0') {
-        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s/", default_dir);
-        argv[argc++] = file_arg;
-    } else if (default_name != NULL && default_name[0] != '\0') {
-        (void)snprintf(file_arg, sizeof(file_arg), "--filename=%s", default_name);
-        argv[argc++] = file_arg;
+#endif
+}
+
+float fletch_linux_backing_scale(uint64_t handle) {
+    if (handle != 0u) {
+        FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+        if (win->backing_scale >= 0.5f && win->backing_scale <= 4.0f) {
+            return win->backing_scale;
+        }
+#if FLETCH_HAVE_X11
+        if (win->backend == FLETCH_BACKEND_X11 && win->x11_display != NULL) {
+            char *rms = XResourceManagerString(win->x11_display);
+            if (rms != NULL) {
+                const char *dpi_p = strstr(rms, "Xft.dpi:");
+                if (dpi_p != NULL) {
+                    float dpi = strtof(dpi_p + 8, NULL);
+                    if (dpi >= 48.0f && dpi <= 480.0f) {
+                        float sc = dpi / 96.0f;
+                        if (sc < 0.5f) sc = 0.5f;
+                        if (sc > 4.0f) sc = 4.0f;
+                        win->backing_scale = sc;
+                        return sc;
+                    }
+                }
+            }
+        }
+#endif
     }
-    argv[argc] = NULL;
-    int32_t n = 0;
-    if (!fletch_linux_run_capture(argv, out_utf8, cap, &n)) return 0;
-    while (n > 0 && (out_utf8[n - 1] == '\n' || out_utf8[n - 1] == '\r')) {
-        n -= 1;
+    const char *gdk = getenv("GDK_SCALE");
+    if (gdk != NULL && gdk[0] != '\0') {
+        float sc = strtof(gdk, NULL);
+        if (sc >= 0.5f && sc <= 4.0f) return sc;
     }
-    return n;
+    const char *qt = getenv("QT_SCALE_FACTOR");
+    if (qt != NULL && qt[0] != '\0') {
+        float sc = strtof(qt, NULL);
+        if (sc >= 0.5f && sc <= 4.0f) return sc;
+    }
+    return 1.0f;
 }
 
 int32_t fletch_linux_shell_open_url(const char *url) {

@@ -835,3 +835,20 @@ test "M60 Windows D3D11 PBR parity vs Headless.Software, sRGB, RenderState3D, an
     let diff = image.diff(sw, d3d, image.DiffOptions.within(6u8))?
     assert diff.mismatched <= 180u64
 }
+
+@target(os: "windows")
+test "M61 Windows VK 82-key map, MouseCursor, backing_scale, and async FileDialog" {
+    assert match win_vk_to_key(0x24u32) { .Some(.Home) => true, _ => false }
+    assert match win_vk_to_key(0x23u32) { .Some(.End) => true, _ => false }
+    assert match win_vk_to_key(0x21u32) { .Some(.PageUp) => true, _ => false }
+    assert match win_vk_to_key(0x22u32) { .Some(.PageDown) => true, _ => false }
+    assert match win_vk_to_key(0x2Du32) { .Some(.Insert) => true, _ => false }
+    assert match win_vk_to_key(0xC0u32) { .Some(.Grave) => true, _ => false }
+    provide { WinSys } {
+        let sc = WinSys.backing_scale(0u64)
+        assert std.f32.is_finite(sc) && sc >= 0.5f32 && sc <= 4.0f32
+        let buf: [u8; 64] = [0u8; 64]
+        let st: [i32; 1] = [0]
+        assert WinSys.file_dialog_poll(mut buf, mut st) == 0 && st[0u64] == 0
+    }
+}

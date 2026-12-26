@@ -180,10 +180,28 @@ pub service Clipboard {
     fn set_text(text: str) -> bool
 }
 
-/// Native open/save file dialog service.
+/// Status returned by non-blocking `FileDialog.poll_file_dialog()`.
+@derive(Copy, Eq, Show)
+pub enum FileDialogStatus {
+    Idle
+    Pending
+    Ready
+    Cancelled
+}
+
+/// Result returned by non-blocking `FileDialog.poll_file_dialog()`.
+pub struct FileDialogPollResult {
+    pub status: FileDialogStatus = .Idle
+    pub path: Option<str> = .None
+}
+
+/// Native open/save file dialog service (blocking and non-blocking async variants).
 pub service FileDialog {
     fn open_file(title: str, default_dir: str, filters: [FileFilter]) -> Option<str>
     fn save_file(title: str, default_dir: str, default_name: str, filters: [FileFilter]) -> Option<str>
+    fn begin_open_file(title: str, default_dir: str, filters: [FileFilter]) -> bool
+    fn begin_save_file(title: str, default_dir: str, default_name: str, filters: [FileFilter]) -> bool
+    fn poll_file_dialog() -> FileDialogPollResult
 }
 
 /// Safe desktop shell integration (scheme-allowlisted URL open & persistent app-data directory).
@@ -208,6 +226,23 @@ pub fn save_file_dialog(
     FileDialog.save_file(title, default_dir, default_name, filters)
 }
 
+pub fn begin_open_file_dialog(title: str, default_dir: str, filters: [FileFilter]) -> bool needs { FileDialog } {
+    FileDialog.begin_open_file(title, default_dir, filters)
+}
+
+pub fn begin_save_file_dialog(
+    title: str,
+    default_dir: str,
+    default_name: str,
+    filters: [FileFilter],
+) -> bool needs { FileDialog } {
+    FileDialog.begin_save_file(title, default_dir, default_name, filters)
+}
+
+pub fn poll_file_dialog() -> FileDialogPollResult needs { FileDialog } {
+    FileDialog.poll_file_dialog()
+}
+
 pub fn shell_open_url(url: str) -> bool needs { Shell } { Shell.open_url(url) }
 pub fn get_app_data_dir(app_name: str) -> Option<str> needs { Shell } { Shell.app_data_dir(app_name) }
 
@@ -228,6 +263,8 @@ priv struct HeadlessPlatformState {
     opened_urls: Vec<str>
     last_filter: str
     app_data_base: str
+    pending_status: FileDialogStatus = .Idle
+    pending_path: Option<str> = .None
 }
 
 priv fn new_platform_state() -> Shared<Mutex<HeadlessPlatformState>> {
@@ -285,6 +322,52 @@ pub layer fletch.Headless.Platform: Clipboard, FileDialog, Shell, fletch.Headles
         Shared.with_mutex(state) { mut s =>
             s.last_filter = spec
             pop_first_str(mut s.save_queue)
+        }
+    }
+    fn begin_open_file(_title: str, _default_dir: str, filters: [FileFilter]) -> bool {
+        let spec = format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            match pop_first_str(mut s.open_queue) {
+                .Some(p) => {
+                    s.pending_status = .Ready
+                    s.pending_path = .Some(p)
+                }
+                .None => {
+                    s.pending_status = .Cancelled
+                    s.pending_path = .None
+                }
+            }
+            true
+        }
+    }
+    fn begin_save_file(_title: str, _default_dir: str, _default_name: str, filters: [FileFilter]) -> bool {
+        let spec = format_file_filter_spec(filters)
+        Shared.with_mutex(state) { mut s =>
+            s.last_filter = spec
+            match pop_first_str(mut s.save_queue) {
+                .Some(p) => {
+                    s.pending_status = .Ready
+                    s.pending_path = .Some(p)
+                }
+                .None => {
+                    s.pending_status = .Cancelled
+                    s.pending_path = .None
+                }
+            }
+            true
+        }
+    }
+    fn poll_file_dialog() -> FileDialogPollResult {
+        Shared.with_mutex(state) { mut s =>
+            let st = s.pending_status
+            let p: Option<str> = match s.pending_path {
+                .Some(ref_p) => .Some(ref_p.clone()),
+                .None => .None,
+            }
+            s.pending_status = .Idle
+            s.pending_path = .None
+            FileDialogPollResult { status: st, path: p }
         }
     }
     fn open_url(url: str) -> bool {

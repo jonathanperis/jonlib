@@ -186,6 +186,8 @@ void fletch_win_rt_pop_discard(uint64_t handle);
 void fletch_win_set_blend_mode(uint64_t handle, uint32_t mode);
 void fletch_win_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
 void fletch_win_set_cursor_visible(uint64_t handle, int32_t visible);
+void fletch_win_set_mouse_cursor(uint64_t handle, uint32_t cursor_id);
+float fletch_win_backing_scale(uint64_t handle);
 void fletch_win_set_title(uint64_t handle, const char *title);
 void fletch_win_toggle_fullscreen(uint64_t handle);
 int32_t fletch_win_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
@@ -353,6 +355,14 @@ int32_t fletch_win_file_dialog(
     uint8_t *out_utf8,
     size_t cap
 );
+int32_t fletch_win_file_dialog_begin(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec
+);
+int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status);
 int32_t fletch_win_shell_open_url(const char *url);
 int32_t fletch_win_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
 int32_t fletch_win_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap);

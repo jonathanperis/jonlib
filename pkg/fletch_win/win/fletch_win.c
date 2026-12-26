@@ -913,6 +913,9 @@ typedef struct FletchWinCtx {
     int32_t fullscreen;
     RECT saved_rect;
     DWORD saved_style;
+    HCURSOR current_cursor;
+    uint32_t cursor_id;
+    float backing_scale;
     uint32_t width;
     uint32_t height;
     uint32_t blend_mode;
@@ -1176,6 +1179,18 @@ static int win_create_main_targets(FletchWinCtx *c, uint32_t w, uint32_t h) {
 static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
     switch (msg) {
+        case WM_SETCURSOR:
+            if (c != NULL && LOWORD(lp) == HTCLIENT && c->current_cursor != NULL) {
+                SetCursor(c->current_cursor);
+                return TRUE;
+            }
+            return DefWindowProcA(hwnd, msg, wp, lp);
+        case 0x02E0u: /* WM_DPICHANGED */
+            if (c != NULL) {
+                uint32_t dpi = (uint32_t)LOWORD(wp);
+                if (dpi >= 24u && dpi <= 768u) c->backing_scale = (float)dpi / 96.0f;
+            }
+            return 0;
         case WM_CLOSE:
             if (c != NULL) win_push_event(c, FLETCH_WIN_EV_CLOSE, 0u, 0.0f, 0.0f);
             return 0;
@@ -1716,6 +1731,8 @@ uint64_t fletch_win_offscreen_create(uint32_t w, uint32_t h) {
     return (uint64_t)(uintptr_t)c;
 }
 
+static float fletch_win_query_dpi_scale(HWND hwnd);
+
 uint64_t fletch_win_window_create(const char *title, uint32_t w, uint32_t h) {
     if (w == 0u || h == 0u) return 0u;
     HINSTANCE inst = GetModuleHandleA(NULL);
@@ -1742,6 +1759,8 @@ uint64_t fletch_win_window_create(const char *title, uint32_t w, uint32_t h) {
     c->hwnd = hwnd;
     c->width = w;
     c->height = h;
+    c->backing_scale = fletch_win_query_dpi_scale(hwnd);
+    c->current_cursor = LoadCursorA(NULL, IDC_ARROW);
     c->clear_rgba[3] = 255u;
     SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)(uintptr_t)c);
     DragAcceptFiles(hwnd, TRUE);
@@ -2508,6 +2527,64 @@ void fletch_win_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t
 void fletch_win_set_cursor_visible(uint64_t handle, int32_t visible) {
     (void)handle;
     ShowCursor(visible ? TRUE : FALSE);
+}
+
+static float fletch_win_query_dpi_scale(HWND hwnd) {
+    typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
+    static GetDpiForWindowFn pGetDpi = NULL;
+    static int probed = 0;
+    if (!probed) {
+        HMODULE u32 = GetModuleHandleA("user32.dll");
+        if (u32 != NULL) {
+            union { FARPROC fp; GetDpiForWindowFn fn; } u;
+            u.fp = GetProcAddress(u32, "GetDpiForWindow");
+            pGetDpi = u.fn;
+        }
+        probed = 1;
+    }
+    if (hwnd != NULL && pGetDpi != NULL) {
+        UINT dpi = pGetDpi(hwnd);
+        if (dpi >= 24u && dpi <= 768u) return (float)dpi / 96.0f;
+    }
+    HDC hdc = GetDC(hwnd);
+    float sc = 1.0f;
+    if (hdc != NULL) {
+        int px = GetDeviceCaps(hdc, LOGPIXELSX);
+        if (px >= 24 && px <= 768) sc = (float)px / 96.0f;
+        ReleaseDC(hwnd, hdc);
+    }
+    return sc;
+}
+
+float fletch_win_backing_scale(uint64_t handle) {
+    if (handle == 0u) return 1.0f;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (c->backing_scale > 0.0f) return c->backing_scale;
+    return fletch_win_query_dpi_scale(c->hwnd);
+}
+
+void fletch_win_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
+    if (handle == 0u) return;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    LPCSTR idc = IDC_ARROW;
+    switch (cursor_id) {
+        case 1u: idc = IDC_HAND; break;
+        case 2u: idc = IDC_IBEAM; break;
+        case 3u: idc = IDC_CROSS; break;
+        case 4u: idc = IDC_SIZEWE; break;
+        case 5u: idc = IDC_SIZENS; break;
+        case 6u: idc = IDC_SIZENESW; break;
+        case 7u: idc = IDC_SIZENWSE; break;
+        case 8u: idc = IDC_HAND; break;
+        case 9u: idc = IDC_SIZEALL; break;
+        case 10u: idc = IDC_NO; break;
+        default: idc = IDC_ARROW; break;
+    }
+    c->cursor_id = cursor_id;
+    c->current_cursor = LoadCursorA(NULL, idc);
+    if (!c->offscreen && c->current_cursor != NULL) {
+        SetCursor(c->current_cursor);
+    }
 }
 
 void fletch_win_set_title(uint64_t handle, const char *title) {
@@ -4063,6 +4140,60 @@ int32_t fletch_win_clipboard_set(const uint8_t *utf8, size_t len) {
     return 1;
 }
 
+static size_t fletch_win_build_filter_w(const char *spec, wchar_t *out, size_t cap) {
+    if (spec == NULL || spec[0] == '\0' || out == NULL || cap < 4u) return 0u;
+    size_t pos = 0u;
+    const char *p = spec;
+    while (*p != '\0' && pos + 8u < cap) {
+        const char *semi = strchr(p, ';');
+        size_t len = semi ? (size_t)(semi - p) : strlen(p);
+        const char *bar = (const char *)memchr(p, '|', len);
+        if (bar != NULL) {
+            size_t nlen = (size_t)(bar - p);
+            const char *exts = bar + 1;
+            size_t elen = len - nlen - 1u;
+            if (nlen > 0u && elen > 0u) {
+                char label[256];
+                size_t lcopy = nlen < 255u ? nlen : 255u;
+                memcpy(label, p, lcopy);
+                label[lcopy] = '\0';
+                char pat[512];
+                size_t ppos = 0u;
+                const char *ep = exts;
+                const char *eend = exts + elen;
+                while (ep < eend && ppos + 6u < sizeof(pat)) {
+                    const char *cm = (const char *)memchr(ep, ',', (size_t)(eend - ep));
+                    size_t tok = cm ? (size_t)(cm - ep) : (size_t)(eend - ep);
+                    if (tok > 0u) {
+                        if (ppos > 0u) pat[ppos++] = ';';
+                        if (ep[0] != '*') { pat[ppos++] = '*'; pat[ppos++] = '.'; }
+                        size_t tc = tok < (sizeof(pat) - ppos - 1u) ? tok : (sizeof(pat) - ppos - 1u);
+                        memcpy(pat + ppos, ep, tc);
+                        ppos += tc;
+                    }
+                    if (!cm) break;
+                    ep = cm + 1;
+                }
+                pat[ppos] = '\0';
+                if (ppos > 0u) {
+                    int wn = MultiByteToWideChar(CP_UTF8, 0u, label, -1, out + pos, (int)(cap - pos - 2u));
+                    if (wn > 1) {
+                        size_t save_pos = pos;
+                        pos += (size_t)wn;
+                        int wp = MultiByteToWideChar(CP_UTF8, 0u, pat, -1, out + pos, (int)(cap - pos - 1u));
+                        if (wp > 1) { pos += (size_t)wp; } else { pos = save_pos; }
+                    }
+                }
+            }
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    if (pos == 0u) return 0u;
+    out[pos++] = L'\0';
+    return pos;
+}
+
 int32_t fletch_win_file_dialog(
     int32_t is_save,
     const char *title,
@@ -4072,7 +4203,6 @@ int32_t fletch_win_file_dialog(
     uint8_t *out_utf8,
     size_t cap
 ) {
-    (void)filter_spec;
     if (out_utf8 == NULL || cap == 0u) return 0;
     wchar_t file_buf[1024];
     file_buf[0] = L'\0';
@@ -4081,6 +4211,7 @@ int32_t fletch_win_file_dialog(
     }
     wchar_t title_buf[256];
     wchar_t dir_buf[1024];
+    wchar_t filter_buf[1024];
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
@@ -4095,12 +4226,112 @@ int32_t fletch_win_file_dialog(
         MultiByteToWideChar(CP_UTF8, 0u, default_dir, -1, dir_buf, 1023);
         ofn.lpstrInitialDir = dir_buf;
     }
+    if (fletch_win_build_filter_w(filter_spec, filter_buf, 1024u) > 0u) {
+        ofn.lpstrFilter = filter_buf;
+        ofn.nFilterIndex = 1u;
+    }
     BOOL ok = is_save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
     if (!ok) return 0;
     int needed = WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, NULL, 0, NULL, NULL);
     if (needed <= 1 || (size_t)(needed - 1) > cap) return 0;
     WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, (char *)out_utf8, (int)cap, NULL, NULL);
     return (int32_t)(needed - 1);
+}
+
+typedef struct FletchWinDlgJob {
+    int32_t is_save;
+    char title[256];
+    char default_dir[1024];
+    char default_name[512];
+    char filter_spec[1024];
+} FletchWinDlgJob;
+
+static volatile LONG g_win_dlg_lock = 0;
+static int32_t g_win_dlg_status = 0; // 0=Idle, 1=Pending, 2=Ready, 3=Cancelled
+static uint8_t g_win_dlg_path[4096];
+static int32_t g_win_dlg_len = 0;
+
+static void fletch_win_dlg_acquire(void) {
+    while (InterlockedCompareExchange(&g_win_dlg_lock, 1, 0) != 0) { Sleep(0); }
+}
+
+static DWORD WINAPI fletch_win_dlg_thread(LPVOID param) {
+    FletchWinDlgJob *job = (FletchWinDlgJob *)param;
+    uint8_t local_buf[4096];
+    int32_t n = fletch_win_file_dialog(
+        job->is_save, job->title, job->default_dir, job->default_name, job->filter_spec,
+        local_buf, sizeof(local_buf)
+    );
+    free(job);
+    fletch_win_dlg_acquire();
+    if (n > 0) {
+        size_t cp = (size_t)n < sizeof(g_win_dlg_path) ? (size_t)n : sizeof(g_win_dlg_path);
+        memcpy(g_win_dlg_path, local_buf, cp);
+        g_win_dlg_len = (int32_t)cp;
+        g_win_dlg_status = 2;
+    } else {
+        g_win_dlg_len = 0;
+        g_win_dlg_status = 3;
+    }
+    InterlockedExchange(&g_win_dlg_lock, 0);
+    return 0;
+}
+
+int32_t fletch_win_file_dialog_begin(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec
+) {
+    fletch_win_dlg_acquire();
+    if (g_win_dlg_status == 1) {
+        InterlockedExchange(&g_win_dlg_lock, 0);
+        return 0;
+    }
+    FletchWinDlgJob *job = (FletchWinDlgJob *)calloc(1u, sizeof(FletchWinDlgJob));
+    if (job == NULL) {
+        InterlockedExchange(&g_win_dlg_lock, 0);
+        return 0;
+    }
+    job->is_save = is_save;
+    if (title != NULL) { size_t l = strnlen(title, sizeof(job->title) - 1u); memcpy(job->title, title, l); }
+    if (default_dir != NULL) { size_t l = strnlen(default_dir, sizeof(job->default_dir) - 1u); memcpy(job->default_dir, default_dir, l); }
+    if (default_name != NULL) { size_t l = strnlen(default_name, sizeof(job->default_name) - 1u); memcpy(job->default_name, default_name, l); }
+    if (filter_spec != NULL) { size_t l = strnlen(filter_spec, sizeof(job->filter_spec) - 1u); memcpy(job->filter_spec, filter_spec, l); }
+    g_win_dlg_status = 1;
+    g_win_dlg_len = 0;
+    InterlockedExchange(&g_win_dlg_lock, 0);
+    HANDLE th = CreateThread(NULL, 0u, fletch_win_dlg_thread, job, 0u, NULL);
+    if (th == NULL) {
+        free(job);
+        fletch_win_dlg_acquire();
+        g_win_dlg_status = 0;
+        InterlockedExchange(&g_win_dlg_lock, 0);
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+}
+
+int32_t fletch_win_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status) {
+    fletch_win_dlg_acquire();
+    int32_t st = g_win_dlg_status;
+    int32_t wrote = 0;
+    if (st == 2) {
+        if (out_utf8 != NULL && g_win_dlg_len > 0 && (size_t)g_win_dlg_len <= cap) {
+            memcpy(out_utf8, g_win_dlg_path, (size_t)g_win_dlg_len);
+            wrote = g_win_dlg_len;
+        }
+        g_win_dlg_status = 0;
+        g_win_dlg_len = 0;
+    } else if (st == 3) {
+        g_win_dlg_status = 0;
+        g_win_dlg_len = 0;
+    }
+    InterlockedExchange(&g_win_dlg_lock, 0);
+    if (out_status != NULL) *out_status = st;
+    return wrote;
 }
 
 int32_t fletch_win_shell_open_url(const char *url) {
@@ -4195,6 +4426,8 @@ void fletch_win_set_blend_mode(uint64_t h, uint32_t m) { (void)h; (void)m; }
 void fletch_win_set_render_state_3d(uint64_t h, uint32_t dt, uint32_t dw, uint32_t cm) { (void)h; (void)dt; (void)dw; (void)cm; }
 void fletch_win_set_scissor(uint64_t h, int32_t e, int32_t x, int32_t y, int32_t w, int32_t ht) { (void)h; (void)e; (void)x; (void)y; (void)w; (void)ht; }
 void fletch_win_set_cursor_visible(uint64_t h, int32_t v) { (void)h; (void)v; }
+void fletch_win_set_mouse_cursor(uint64_t h, uint32_t c) { (void)h; (void)c; }
+float fletch_win_backing_scale(uint64_t h) { (void)h; return 1.0f; }
 void fletch_win_set_title(uint64_t h, const char *t) { (void)h; (void)t; }
 void fletch_win_toggle_fullscreen(uint64_t h) { (void)h; }
 int32_t fletch_win_clear_active(uint64_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) { (void)h; (void)r; (void)g; (void)b; (void)a; return 0; }
@@ -4235,6 +4468,8 @@ int32_t fletch_win_audio_is_live(uint64_t h) { (void)h; return 0; }
 int32_t fletch_win_clipboard_get(uint8_t *o, size_t c) { (void)o; (void)c; return 0; }
 int32_t fletch_win_clipboard_set(const uint8_t *u, size_t l) { (void)u; (void)l; return 0; }
 int32_t fletch_win_file_dialog(int32_t s, const char *t, const char *d, const char *n, const char *f, uint8_t *o, size_t c) { (void)s; (void)t; (void)d; (void)n; (void)f; (void)o; (void)c; return 0; }
+int32_t fletch_win_file_dialog_begin(int32_t s, const char *t, const char *d, const char *n, const char *f) { (void)s; (void)t; (void)d; (void)n; (void)f; return 0; }
+int32_t fletch_win_file_dialog_poll(uint8_t *o, size_t c, int32_t *st) { (void)o; (void)c; if (st) *st = 0; return 0; }
 int32_t fletch_win_shell_open_url(const char *u) { (void)u; return 0; }
 int32_t fletch_win_app_data_dir(const char *a, uint8_t *o, size_t c) { (void)a; (void)o; (void)c; return 0; }
 int32_t fletch_win_poll_dropped_file(uint64_t h, uint8_t *o, size_t c) { (void)h; (void)o; (void)c; return 0; }

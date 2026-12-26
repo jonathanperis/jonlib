@@ -917,3 +917,34 @@ test "M60 Linux Vulkan PBR parity vs Headless.Software, sRGB, RenderState3D, ani
     let diff = image.diff(sw, vk, image.DiffOptions.within(6u8))?
     assert diff.mismatched <= 180u64
 }
+
+@target(os: "linux")
+test "M61 Linux evdev 82-key map, dialog filter formatter, and URI-list decoder" {
+    assert match linux_evdev_to_key(2u32) { .Some(.Key1) => true, _ => false }
+    assert match linux_evdev_to_key(11u32) { .Some(.Key0) => true, _ => false }
+    assert match linux_evdev_to_key(102u32) { .Some(.Home) => true, _ => false }
+    assert match linux_evdev_to_key(107u32) { .Some(.End) => true, _ => false }
+    assert match linux_evdev_to_key(104u32) { .Some(.PageUp) => true, _ => false }
+    assert match linux_evdev_to_key(109u32) { .Some(.PageDown) => true, _ => false }
+    assert match linux_evdev_to_key(41u32) { .Some(.Grave) => true, _ => false }
+
+    provide { LinuxSys } {
+        let out_z: [u8; 256] = [0u8; 256]
+        let out_k: [u8; 256] = [0u8; 256]
+        let spec = c"Images|png,jpg;Scenes|json"
+        let nz = LinuxSys.format_dialog_filter(0, spec, mut out_z)
+        let nk = LinuxSys.format_dialog_filter(1, spec, mut out_k)
+        assert nz > 0 && nk > 0
+        assert std.text.from_utf8_lossy(out_z[0u64..nz.to_u64()]) == "Images | *.png *.jpg\nScenes | *.json"
+        assert std.text.from_utf8_lossy(out_k[0u64..nk.to_u64()]) == "Images (*.png *.jpg);;Scenes (*.json)"
+
+        let raw_uris: [u8] = "# comment\r\nfile:///tmp/hello%20world.png\r\nfile://localhost/home/deck/a%26b.json\r\n"
+        let out_u: [u8; 256] = [0u8; 256]
+        let nu = LinuxSys.decode_uri_list(raw_uris, mut out_u)
+        assert nu > 0
+        assert std.text.from_utf8_lossy(out_u[0u64..nu.to_u64()]) == "/tmp/hello world.png\n/home/deck/a&b.json"
+
+        let sc = LinuxSys.backing_scale(0u64)
+        assert std.f32.is_finite(sc) && sc >= 0.5f32 && sc <= 4.0f32
+    }
+}

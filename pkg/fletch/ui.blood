@@ -103,6 +103,14 @@ pub struct UiRawInput {
     pub key_delete: bool = false
     pub key_home: bool = false
     pub key_end: bool = false
+    pub key_page_up: bool = false
+    pub key_page_down: bool = false
+    pub shortcut_select_all: bool = false
+    pub shortcut_copy: bool = false
+    pub shortcut_cut: bool = false
+    pub shortcut_paste: bool = false
+    pub shortcut_undo: bool = false
+    pub shortcut_redo: bool = false
     pub modifiers: KeyModifiers = KeyModifiers {}
     pub nav_up: bool = false
     pub nav_down: bool = false
@@ -148,6 +156,14 @@ pub struct UiContext {
     pub key_delete: bool
     pub key_home: bool
     pub key_end: bool
+    pub key_page_up: bool
+    pub key_page_down: bool
+    pub shortcut_select_all: bool
+    pub shortcut_copy: bool
+    pub shortcut_cut: bool
+    pub shortcut_paste: bool
+    pub shortcut_undo: bool
+    pub shortcut_redo: bool
     pub modifiers: KeyModifiers
     pub nav_up: bool
     pub nav_down: bool
@@ -163,6 +179,18 @@ pub struct UiContext {
     pub in_modal: bool
     pub pending_tooltip: str
     pub pending_tooltip_anchor: Rect
+    pub popup_active: bool
+    pub popup_id: u32
+    pub popup_kind: u8
+    pub popup_rect: Rect
+    pub popup_items: Vec<str>
+    pub popup_selected: i32
+    pub popup_row_h: i32
+    pub popup_scroll_y: f32
+    pub popup_scroll_owner: u32
+    pub popup_hovered_idx: i32
+    pub popup_max_h: i32
+    pub popup_consumed_click: bool
     focus_order: Vec<u32>
     focus_bounds: Vec<Rect>
     stick_up_held: bool
@@ -210,6 +238,14 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         key_delete: false,
         key_home: false,
         key_end: false,
+        key_page_up: false,
+        key_page_down: false,
+        shortcut_select_all: false,
+        shortcut_copy: false,
+        shortcut_cut: false,
+        shortcut_paste: false,
+        shortcut_undo: false,
+        shortcut_redo: false,
         modifiers: KeyModifiers.none(),
         nav_up: false,
         nav_down: false,
@@ -225,6 +261,18 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         in_modal: false,
         pending_tooltip: "",
         pending_tooltip_anchor: Rect { x: 0, y: 0, w: 0, h: 0 },
+        popup_active: false,
+        popup_id: 0u32,
+        popup_kind: 0u8,
+        popup_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        popup_items: [],
+        popup_selected: -1,
+        popup_row_h: 20,
+        popup_scroll_y: 0.0f32,
+        popup_scroll_owner: 0u32,
+        popup_hovered_idx: -1,
+        popup_max_h: 240,
+        popup_consumed_click: false,
         focus_order,
         focus_bounds,
         stick_up_held: false,
@@ -351,6 +399,11 @@ priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n
     ui.in_modal = false
     ui.pending_tooltip = ""
     ui.pending_tooltip_anchor = Rect { x: 0, y: 0, w: 0, h: 0 }
+    ui.popup_active = false
+    ui.popup_kind = 0u8
+    ui.popup_items.clear()
+    ui.popup_hovered_idx = -1
+    ui.popup_consumed_click = false
     ui.focus_order.clear()
     ui.focus_bounds.clear()
     ui.mouse = if inp.mouse.x.is_finite() && inp.mouse.y.is_finite() { inp.mouse } else { math.Vec2.ZERO }
@@ -371,6 +424,14 @@ priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n
     ui.key_delete = inp.key_delete
     ui.key_home = inp.key_home
     ui.key_end = inp.key_end
+    ui.key_page_up = inp.key_page_up
+    ui.key_page_down = inp.key_page_down
+    ui.shortcut_select_all = inp.shortcut_select_all
+    ui.shortcut_copy = inp.shortcut_copy
+    ui.shortcut_cut = inp.shortcut_cut
+    ui.shortcut_paste = inp.shortcut_paste
+    ui.shortcut_undo = inp.shortcut_undo
+    ui.shortcut_redo = inp.shortcut_redo
     ui.modifiers = inp.modifiers
     ui.nav_up = inp.nav_up
     ui.nav_down = inp.nav_down
@@ -421,6 +482,8 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
     ui.stick_left_held = if sx > -0.35f32 { false } else { left_now || ui.stick_left_held }
     ui.stick_right_held = if sx < 0.35f32 { false } else { right_now || ui.stick_right_held }
     let gp_avail = is_gamepad_available(0u32)
+    let mods = get_key_modifiers()
+    let prim = mods.primary_shortcut()
     let raw = UiRawInput {
         mouse: get_mouse_position(),
         wheel_y: wheel.y,
@@ -438,9 +501,17 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
         key_left: is_key_pressed(.Left) || is_key_pressed_repeat(.Left),
         key_right: is_key_pressed(.Right) || is_key_pressed_repeat(.Right),
         key_delete: is_key_pressed(.Delete) || is_key_pressed_repeat(.Delete),
-        key_home: false,
-        key_end: false,
-        modifiers: get_key_modifiers(),
+        key_home: is_key_pressed(.Home) || is_key_pressed_repeat(.Home),
+        key_end: is_key_pressed(.End) || is_key_pressed_repeat(.End),
+        key_page_up: is_key_pressed(.PageUp) || is_key_pressed_repeat(.PageUp),
+        key_page_down: is_key_pressed(.PageDown) || is_key_pressed_repeat(.PageDown),
+        shortcut_select_all: prim && is_key_pressed(.A),
+        shortcut_copy: prim && is_key_pressed(.C),
+        shortcut_cut: prim && is_key_pressed(.X),
+        shortcut_paste: prim && is_key_pressed(.V),
+        shortcut_undo: prim && !mods.shift && is_key_pressed(.Z),
+        shortcut_redo: prim && (is_key_pressed(.Y) || (mods.shift && is_key_pressed(.Z))),
+        modifiers: mods,
         nav_up: stick_up || (gp_avail && is_gamepad_button_pressed(0u32, .DpadUp)),
         nav_down: stick_down || (gp_avail && is_gamepad_button_pressed(0u32, .DpadDown)),
         nav_left: stick_left || (gp_avail && is_gamepad_button_pressed(0u32, .DpadLeft)),
@@ -616,6 +687,7 @@ priv fn rect_intersect_i64(a: Rect, b: Rect) -> Rect {
 
 priv fn ui_point_in_ctx(ui: view UiContext, bounds: Rect, p: math.Vec2) -> bool {
     if ui_is_blocked_by_modal(ui) { return false }
+    if ui.popup_active && rect_contains_i64(ui.popup_rect, p) { return false }
     if !rect_contains_i64(bounds, p) { return false }
     if ui.clip_depth > 0u64 {
         let top = ui.clip_stack[ui.clip_depth - 1u64]
@@ -917,6 +989,311 @@ priv fn textbox_visible_tail(text: str, inner_w: i32, font_px: i32) -> str {
     }
 }
 
+/// Persistent caret, selection, and horizontal scroll state for `ui_textbox_ex` / `ui_textbox_clipboard`.
+@derive(Copy)
+pub struct UiTextboxState {
+    pub cursor_byte: u64 = 0u64
+    pub anchor_byte: u64 = 0u64
+    pub has_sel: bool = false
+    pub scroll_x: f32 = 0.0f32
+    pub dragging: bool = false
+    pub undo_requested: bool = false
+    pub redo_requested: bool = false
+}
+
+pub fn UiTextboxState.new() -> UiTextboxState {
+    UiTextboxState {}
+}
+
+pub fn UiTextboxState.selection_range(s: UiTextboxState, text_len: u64) -> (u64, u64) {
+    let c = std.num.min(s.cursor_byte, text_len)
+    if !s.has_sel { return (c, c) }
+    let a = std.num.min(s.anchor_byte, text_len)
+    if a <= c { (a, c) } else { (c, a) }
+}
+
+pub fn UiTextboxState.set_caret(mut s: UiTextboxState, pos: u64, extend: bool) {
+    if extend {
+        if !s.has_sel {
+            s.anchor_byte = s.cursor_byte
+        }
+        s.cursor_byte = pos
+        s.has_sel = s.anchor_byte != s.cursor_byte
+    } else {
+        s.cursor_byte = pos
+        s.anchor_byte = pos
+        s.has_sel = false
+    }
+}
+
+priv fn tb_prev_utf8(s: str, pos: u64) -> u64 {
+    let p = std.num.min(pos, s.len())
+    if p == 0u64 { return 0u64 }
+    let i = p - 1u64
+    while i > 0u64 && (s.byte(i) & 0xC0u8) == 0x80u8 { i = i - 1u64 }
+    i
+}
+
+priv fn tb_next_utf8(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let p = std.num.min(pos, n)
+    if p >= n { return n }
+    let i = p + 1u64
+    while i < n && (s.byte(i) & 0xC0u8) == 0x80u8 { i = i + 1u64 }
+    i
+}
+
+priv fn tb_byte_at_x(ui: view UiContext, line: str, rel_x: f32) -> u64 {
+    let n = line.len()
+    if n == 0u64 || rel_x <= 0.0f32 { return 0u64 }
+    let best = 0u64
+    let best_d = rel_x.abs()
+    let p = 0u64
+    while p < n {
+        let np = tb_next_utf8(line, p)
+        let wx = ui.measure_text(line[0u64..np]).to_f32()
+        let d = (wx - rel_x).abs()
+        if d <= best_d {
+            best_d = d
+            best = np
+        }
+        if wx > rel_x + best_d { break }
+        p = np
+    }
+    best
+}
+
+priv fn tb_replace_range(text: str, lo: u64, hi: u64, ins: str, max_bytes: u64) -> (str, u64, bool) {
+    let n = text.len()
+    let slo = std.num.min(lo, n)
+    let shi = std.num.min(std.num.max(slo, hi), n)
+    let kept = n - (shi - slo)
+    let out = ""
+    if kept + ins.len() > max_bytes { return (text.clone(), slo, false) }
+    if slo > 0u64 { out.push(text[0u64..slo]) }
+    if ins.len() > 0u64 { out.push(ins) }
+    if shi < n { out.push(text[shi..n]) }
+    (out, slo + ins.len(), ins.len() > 0u64 || shi > slo)
+}
+
+priv fn textbox_ex_core(
+    mut ui: UiContext,
+    id: u32,
+    bounds: Rect,
+    mut text: str,
+    mut state: UiTextboxState,
+    max_bytes: u64,
+    clip_paste: Option<str>,
+) -> (bool, bool, bool, u64, u64) needs { Draw } {
+    // Returns (committed, want_copy, want_cut, sel_lo, sel_hi)
+    state.undo_requested = false
+    state.redo_requested = false
+    if bounds.w <= 0 || bounds.h <= 0 { return (false, false, false, 0u64, 0u64) }
+    let s = ui.style
+    let fh = ui.line_height()
+    let pad = ui_pad(s)
+    let inner_w = std.num.max(0, bounds.w - pad * 2)
+    state.cursor_byte = std.num.min(state.cursor_byte, text.len())
+    state.anchor_byte = std.num.min(state.anchor_byte, text.len())
+    let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
+    let is_valid_id = id != 0u32
+    if is_valid_id { ui_register_focusable(mut ui, id, bounds) }
+    if is_valid_id && hovered { ui.hot_id = id; ui.hot_sub = 0u8 }
+    if ui.mouse_pressed && !ui_is_blocked_by_modal(ui) {
+        if is_valid_id && hovered && ui.active_id == 0u32 {
+            ui.focus_id = id
+            ui.active_id = id
+            ui.active_sub = 0u8
+            let rel_x = ui.mouse.x - (bounds.x + pad).to_f32() + state.scroll_x
+            let pos = tb_byte_at_x(ui, text, rel_x)
+            state.set_caret(pos, ui.modifiers.shift)
+            state.dragging = true
+        } else if is_valid_id && !hovered && ui.focus_id == id {
+            ui.focus_id = 0u32
+            state.dragging = false
+        }
+    }
+    if state.dragging {
+        if ui.mouse_down && is_valid_id && ui.active_id == id {
+            let rel_x = ui.mouse.x - (bounds.x + pad).to_f32() + state.scroll_x
+            let pos = tb_byte_at_x(ui, text, rel_x)
+            state.set_caret(pos, true)
+        } else {
+            state.dragging = false
+        }
+    }
+    let committed = false
+    let want_copy = false
+    let want_cut = false
+    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    if focused {
+        if ui.key_escape || ui.nav_cancel {
+            ui.focus_id = 0u32
+            state.dragging = false
+            focused = false
+        } else {
+            let do_all = ui.shortcut_select_all
+            let do_copy = ui.shortcut_copy
+            let do_cut = ui.shortcut_cut
+            let do_undo = ui.shortcut_undo
+            let do_redo = ui.shortcut_redo
+            if ui.modifiers.primary_shortcut() {
+                for i in 0..ui.typed_len {
+                    let cp = ui.typed_chars[i]
+                    if cp == 'a' || cp == 'A' { do_all = true }
+                    else if cp == 'c' || cp == 'C' { do_copy = true }
+                    else if cp == 'x' || cp == 'X' { do_cut = true }
+                    else if cp == 'z' || cp == 'Z' {
+                        if ui.modifiers.shift { do_redo = true } else { do_undo = true }
+                    } else if cp == 'y' || cp == 'Y' { do_redo = true }
+                }
+            }
+            if do_all {
+                state.anchor_byte = 0u64
+                state.cursor_byte = text.len()
+                state.has_sel = text.len() > 0u64
+            }
+            if do_undo { state.undo_requested = true }
+            if do_redo { state.redo_requested = true }
+            if do_copy { want_copy = true }
+            if do_cut { want_cut = true }
+            if clip_paste is .Some(pasted) {
+                let rng = state.selection_range(text.len())
+                let res = tb_replace_range(text, rng.0, rng.1, pasted, max_bytes)
+                if res.2 {
+                    text = res.0
+                    state.set_caret(res.1, false)
+                }
+            }
+            if ui.key_left {
+                let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).0 } else { tb_prev_utf8(text, state.cursor_byte) }
+                state.set_caret(next_p, ui.modifiers.shift)
+            }
+            if ui.key_right {
+                let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).1 } else { tb_next_utf8(text, state.cursor_byte) }
+                state.set_caret(next_p, ui.modifiers.shift)
+            }
+            if ui.key_home { state.set_caret(0u64, ui.modifiers.shift) }
+            if ui.key_end { state.set_caret(text.len(), ui.modifiers.shift) }
+            if ui.key_backspace {
+                let rng = state.selection_range(text.len())
+                if rng.1 > rng.0 {
+                    let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
+                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+                } else if state.cursor_byte > 0u64 {
+                    let prev_p = tb_prev_utf8(text, state.cursor_byte)
+                    let res = tb_replace_range(text, prev_p, state.cursor_byte, "", max_bytes)
+                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+                }
+            }
+            if ui.key_delete {
+                let rng = state.selection_range(text.len())
+                if rng.1 > rng.0 {
+                    let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
+                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+                } else if state.cursor_byte < text.len() {
+                    let next_p = tb_next_utf8(text, state.cursor_byte)
+                    let res = tb_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
+                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+                }
+            }
+            if !ui.modifiers.primary_shortcut() {
+                for i in 0..ui.typed_len {
+                    let cp = ui.typed_chars[i]
+                    if cp >= 32u32 && cp != 127u32 && is_valid_input_scalar(cp) {
+                        let ch = std.text.from_scalar(cp)
+                        let rng = state.selection_range(text.len())
+                        let res = tb_replace_range(text, rng.0, rng.1, ch, max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false) }
+                    }
+                }
+            }
+            if ui.key_enter {
+                committed = true
+                ui.focus_id = 0u32
+                state.dragging = false
+                focused = false
+            }
+        }
+    }
+    let rng = state.selection_range(text.len())
+    let total_w = ui.measure_text(text).to_f32()
+    let caret_x_abs = ui.measure_text(text[0u64..std.num.min(state.cursor_byte, text.len())]).to_f32()
+    let iw_f = inner_w.to_f32()
+    let max_sx = std.f32.max(0.0f32, total_w - iw_f + 4.0f32)
+    if caret_x_abs - state.scroll_x > iw_f - 2.0f32 {
+        state.scroll_x = caret_x_abs - iw_f + 2.0f32
+    } else if caret_x_abs - state.scroll_x < 0.0f32 {
+        state.scroll_x = caret_x_abs
+    }
+    state.scroll_x = if state.scroll_x.is_finite() { std.f32.clamp(state.scroll_x, 0.0f32, max_sx) } else { 0.0f32 }
+
+    draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, if focused { s.control_active } else { s.control_bg })
+    ui_draw_border(bounds, s.border_width, if focused { s.accent } else if hovered { s.control_hover } else { s.border })
+    ui_draw_focus_ring(ui, id, bounds)
+    let clip_r = Rect { x: bounds.x + pad, y: bounds.y + 1, w: inner_w, h: std.num.max(0, bounds.h - 2) }
+    let eff_clip = if ui.clip_depth > 0u64 { rect_intersect_i64(ui.clip_stack[ui.clip_depth - 1u64], clip_r) } else { clip_r }
+    begin_scissor_mode(eff_clip.x, eff_clip.y, eff_clip.w, eff_clip.h)
+    let base_x = bounds.x + pad - state.scroll_x.to_i32()
+    let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
+    if rng.1 > rng.0 {
+        let sx0 = base_x + ui.measure_text(text[0u64..rng.0])
+        let sx1 = base_x + ui.measure_text(text[0u64..rng.1])
+        draw_rectangle(sx0, ty, std.num.max(1, sx1 - sx0), fh, s.selection_bg)
+    }
+    ui.draw_text_at(text, base_x, ty, s.text)
+    if focused && bounds.w > 2 && bounds.h > 2 {
+        let cx = base_x + caret_x_abs.to_i32()
+        let cy = clamp_i64_to_i32(bounds.y.to_i64() + std.num.min(3, bounds.h / 4).to_i64())
+        let ch = std.num.max(1, bounds.h - std.num.min(6, (bounds.h / 4) * 2))
+        draw_rectangle(cx, cy, 2, ch, s.accent)
+    }
+    if ui.clip_depth > 0u64 {
+        let parent = ui.clip_stack[ui.clip_depth - 1u64]
+        begin_scissor_mode(parent.x, parent.y, parent.w, parent.h)
+    } else {
+        end_scissor_mode()
+    }
+    (committed, want_copy, want_cut, rng.0, rng.1)
+}
+
+/// Pro single-line text input with mouse click/drag caret placement, Shift selection, horizontal scroll, and physical shortcuts.
+pub fn ui_textbox_ex(
+    mut ui: UiContext,
+    id: u32,
+    bounds: Rect,
+    mut text: str,
+    mut state: UiTextboxState,
+    max_bytes: u64,
+) -> bool needs { Draw } {
+    textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, .None).0
+}
+
+/// Pro single-line text input with OS `Clipboard` integration (`Ctrl/Cmd+A/C/X/V/Z/Y`).
+pub fn ui_textbox_clipboard(
+    mut ui: UiContext,
+    id: u32,
+    bounds: Rect,
+    mut text: str,
+    mut state: UiTextboxState,
+    max_bytes: u64,
+) -> bool needs { Draw, Clipboard } {
+    let paste_opt: Option<str> = if ui.shortcut_paste { .Some(clipboard_get_text()) } else { .None }
+    let res = textbox_ex_core(mut ui, id, bounds, mut text, mut state, max_bytes, paste_opt)
+    if res.1 || res.2 {
+        let slice = if res.4 > res.3 { text[res.3..res.4] } else { text }
+        let _ = clipboard_set_text(slice)
+    }
+    if res.2 && res.4 > res.3 {
+        let rep = tb_replace_range(text, res.3, res.4, "", max_bytes)
+        if rep.2 {
+            text = rep.0
+            state.set_caret(rep.1, false)
+        }
+    }
+    res.0
+}
+
 /// Single-line text input box supporting full UTF-8 scalar input, UTF-8 backspace, inner-width clipping, and Enter commit.
 /// Returns `true` when the user commits with Enter while focused.
 pub fn ui_textbox(
@@ -952,16 +1329,18 @@ pub fn ui_textbox(
             ui.focus_id = 0u32
             focused = false
         } else {
-            if ui.key_backspace {
+            if ui.key_backspace || ui.key_delete {
                 let next_text = trim_last_utf8_char(text).clone()
                 text = next_text
             }
-            for i in 0..ui.typed_len {
-                let cp = ui.typed_chars[i]
-                if cp >= 32u32 && cp != 127u32 && is_valid_input_scalar(cp) {
-                    let ch = std.text.from_scalar(cp)
-                    if text.len() + ch.len() <= max_bytes {
-                        text.push(ch)
+            if !ui.modifiers.primary_shortcut() {
+                for i in 0..ui.typed_len {
+                    let cp = ui.typed_chars[i]
+                    if cp >= 32u32 && cp != 127u32 && is_valid_input_scalar(cp) {
+                        let ch = std.text.from_scalar(cp)
+                        if text.len() + ch.len() <= max_bytes {
+                            text.push(ch)
+                        }
                     }
                 }
             }

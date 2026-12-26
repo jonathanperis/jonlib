@@ -1388,6 +1388,7 @@ priv fn drain_linux_events(mut ctx: AndroidContext) needs { AndroidSys } {
         } else if ev.kind == EV_RESIZE {
             ctx.width = ev.a.to_u32_sat()
             ctx.height = ev.b.to_u32_sat()
+            ctx.input.mark_window_resized()
         } else if ev.kind == EV_CLOSE {
             ctx.input.request_close(true)
         } else if ev.kind == EV_CHAR {
@@ -2123,6 +2124,12 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_delta() } }
     fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.mouse_wheel_move() } }
     fn window_should_close() -> bool { Shared.with_mutex(state) { ctx => ctx.input.window_should_close() } }
+    fn set_mouse_cursor(cursor: fletch.MouseCursor) { Shared.with_mutex(state) { mut ctx => ctx.input.set_mouse_cursor(cursor) } }
+    fn get_mouse_cursor() -> fletch.MouseCursor { Shared.with_mutex(state) { ctx => ctx.input.get_mouse_cursor() } }
+    fn backing_scale() -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_backing_scale() } }
+    fn is_window_resized() -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_window_resized() } }
+    fn is_close_requested() -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_close_requested() } }
+    fn cancel_window_close() { Shared.with_mutex(state) { mut ctx => ctx.input.cancel_window_close() } }
     fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
     fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
     fn is_gamepad_button_down(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }

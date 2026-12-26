@@ -196,10 +196,13 @@ pub fn win_vk_to_key(vk: u32) -> Option<fletch.Key> {
         0x12u32 => .Some(.LeftAlt),
         0x1Bu32 => .Some(.Escape),
         0x20u32 => .Some(.Space),
+        0x21u32 => .Some(.PageUp), 0x22u32 => .Some(.PageDown),
+        0x23u32 => .Some(.End), 0x24u32 => .Some(.Home),
         0x25u32 => .Some(.Left),
         0x26u32 => .Some(.Up),
         0x27u32 => .Some(.Right),
         0x28u32 => .Some(.Down),
+        0x2Du32 => .Some(.Insert),
         0x2Eu32 => .Some(.Delete),
         0x30u32 => .Some(.Key0), 0x31u32 => .Some(.Key1), 0x32u32 => .Some(.Key2),
         0x33u32 => .Some(.Key3), 0x34u32 => .Some(.Key4), 0x35u32 => .Some(.Key5),
@@ -219,6 +222,10 @@ pub fn win_vk_to_key(vk: u32) -> Option<fletch.Key> {
         0xA0u32 => .Some(.LeftShift), 0xA1u32 => .Some(.RightShift),
         0xA2u32 => .Some(.LeftControl), 0xA3u32 => .Some(.RightControl),
         0xA4u32 => .Some(.LeftAlt), 0xA5u32 => .Some(.RightAlt),
+        0xBAu32 => .Some(.Semicolon), 0xBBu32 => .Some(.Equal), 0xBCu32 => .Some(.Comma),
+        0xBDu32 => .Some(.Minus), 0xBEu32 => .Some(.Period), 0xBFu32 => .Some(.Slash),
+        0xC0u32 => .Some(.Grave), 0xDBu32 => .Some(.LeftBracket), 0xDCu32 => .Some(.Backslash),
+        0xDDu32 => .Some(.RightBracket), 0xDEu32 => .Some(.Apostrophe),
         _ => .None,
     }
 }
@@ -420,6 +427,16 @@ extern service WinSys {
         filter_spec: std.ffi.CStr,
         mut out_utf8: [u8],
     ) -> i32 = "fletch_win_file_dialog"
+    fn file_dialog_begin(
+        is_save: i32,
+        title: std.ffi.CStr,
+        default_dir: std.ffi.CStr,
+        default_name: std.ffi.CStr,
+        filter_spec: std.ffi.CStr,
+    ) -> i32 = "fletch_win_file_dialog_begin"
+    fn file_dialog_poll(mut out_utf8: [u8], mut out_status: [i32]) -> i32 = "fletch_win_file_dialog_poll"
+    fn set_mouse_cursor(handle: u64, cursor_id: u32) = "fletch_win_set_mouse_cursor"
+    fn backing_scale(handle: u64) -> f32 = "fletch_win_backing_scale"
     fn shell_open_url(url: std.ffi.CStr) -> i32 = "fletch_win_shell_open_url"
     fn app_data_dir(app_name: std.ffi.CStr, mut out_utf8: [u8]) -> i32 = "fletch_win_app_data_dir"
     fn poll_dropped_file(handle: u64, mut out_utf8: [u8]) -> i32 = "fletch_win_poll_dropped_file"

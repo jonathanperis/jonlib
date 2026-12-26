@@ -2133,3 +2133,26 @@ test "M60 macOS Metal PBR parity vs Headless.Software, sRGB albedo, RenderState3
         assert fletch.unload_render_texture(rt_hdr)
     }
 }
+
+@target(os: "macos")
+test "M61 macOS 82-key map, MouseCursor, portable backing_scale/resize/close interception" {
+    assert match mac_key_from_index(66u32) { .Some(.Home) => true, _ => false }
+    assert match mac_key_from_index(67u32) { .Some(.End) => true, _ => false }
+    assert match mac_key_from_index(68u32) { .Some(.PageUp) => true, _ => false }
+    assert match mac_key_from_index(81u32) { .Some(.Grave) => true, _ => false }
+    provide { fletch_mac.MacSys, fletch.Input.Test } {
+        let sc = MacSys.scale(0u64)
+        assert std.f32.is_finite(sc) && sc >= 0.5f32
+        MacSys.set_mouse_cursor(0u64, 1u32)
+        fletch.set_mouse_cursor(.Pointer)
+        assert fletch.get_mouse_cursor() == .Pointer
+        fletch.set_mouse_cursor(.ResizeNWSE)
+        assert fletch.get_mouse_cursor() == .ResizeNWSE
+        assert !fletch.is_close_requested()
+        fletch.cancel_window_close()
+        assert !fletch.is_close_requested()
+        let buf: [u8; 64] = [0u8; 64]
+        let st: [i32; 1] = [0]
+        assert MacSys.file_dialog_poll(mut buf, mut st) == 0 && st[0u64] == 0
+    }
+}

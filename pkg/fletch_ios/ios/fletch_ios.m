@@ -831,6 +831,22 @@ static int32_t map_mac_keycode(unsigned short keycode) {
         case 109: return 63;  // F10
         case 103: return 64;  // F11
         case 111: return 65;  // F12
+        case 115: return 66;  // Home
+        case 119: return 67;  // End
+        case 116: return 68;  // PageUp
+        case 121: return 69;  // PageDown
+        case 114: return 70;  // Insert (Help)
+        case 27:  return 71;  // Minus
+        case 24:  return 72;  // Equal
+        case 33:  return 73;  // LeftBracket
+        case 30:  return 74;  // RightBracket
+        case 42:  return 75;  // Backslash
+        case 41:  return 76;  // Semicolon
+        case 39:  return 77;  // Apostrophe
+        case 43:  return 78;  // Comma
+        case 47:  return 79;  // Period
+        case 44:  return 80;  // Slash
+        case 50:  return 81;  // Grave
         default: return -1;
     }
 }

@@ -547,3 +547,22 @@ if (terraPath) {
   for (const b of [st, inp, tv3, ti3, td3, tu3, tv2, ti2, td2, ttd, ttp, thdr, tsd3, td3x, tinstb, td2x, trtd, tpfx, tenv, tsky, tehdr, apcm]) te.blood_free(b.p, b.n);
   console.log(`ok: ${terraPath} (${tb.length} bytes, 0 imports, st=${stBytes}B, gpu=${tv3C}v3/${ti3C}i3/${tsd3C}sd3/${td3xC}d3x/${td2xC}d2x/${ttexC}tex, audio_peak=${apeak.toFixed(3)}, max_jump=${amaxJump.toFixed(4)}, stable30=ok)`);
 }
+
+// M61 host helper checks: 82-key DOM mapping, CSS cursor shapes, and backingScale clamp.
+{
+  const h = createWebHostHelpers();
+  assert.equal(h.domCodeToKeyIndex("Home"), 66);
+  assert.equal(h.domCodeToKeyIndex("End"), 67);
+  assert.equal(h.domCodeToKeyIndex("PageUp"), 68);
+  assert.equal(h.domCodeToKeyIndex("Backquote"), 81);
+  assert.equal(h.domCodeToKeyIndex("UnknownKey"), -1);
+  const el = { style: { cursor: "" } };
+  assert.equal(h.setMouseCursor(el, 1), true);
+  assert.equal(el.style.cursor, "pointer");
+  assert.equal(h.setMouseCursor(el, 7), true);
+  assert.equal(el.style.cursor, "nwse-resize");
+  assert.equal(h.setMouseCursor(el, 10), true);
+  assert.equal(el.style.cursor, "not-allowed");
+  const sc = h.backingScale();
+  assert.ok(Number.isFinite(sc) && sc >= 0.25 && sc <= 8);
+}

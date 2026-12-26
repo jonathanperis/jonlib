@@ -172,6 +172,7 @@ float fletch_mac_scale(uint64_t handle);
 uint64_t fletch_mac_now_ns(void);
 void fletch_mac_set_cursor_hidden(uint64_t handle, int32_t hidden);
 void fletch_mac_set_cursor_locked(uint64_t handle, int32_t locked);
+void fletch_mac_set_mouse_cursor(uint64_t handle, uint32_t cursor_id);
 void fletch_mac_toggle_fullscreen(uint64_t handle);
 void fletch_mac_set_title(uint64_t handle, const char *title);
 void fletch_mac_set_size(uint64_t handle, uint32_t w, uint32_t h);
@@ -468,6 +469,14 @@ int32_t fletch_mac_file_dialog(
     uint8_t *out_utf8,
     size_t cap
 );
+int32_t fletch_mac_file_dialog_begin(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec
+);
+int32_t fletch_mac_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status);
 int32_t fletch_mac_shell_open_url(const char *url);
 int32_t fletch_mac_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t cap);
 int32_t fletch_mac_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t cap);

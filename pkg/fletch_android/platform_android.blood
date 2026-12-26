@@ -11,6 +11,9 @@ pub layer fletch_android.Platform: fletch.Clipboard, fletch.FileDialog, fletch.S
         _default_name: str,
         _filters: [fletch.FileFilter],
     ) -> Option<str> { .None }
+    fn begin_open_file(_title: str, _default_dir: str, _filters: [fletch.FileFilter]) -> bool { false }
+    fn begin_save_file(_title: str, _default_dir: str, _default_name: str, _filters: [fletch.FileFilter]) -> bool { false }
+    fn poll_file_dialog() -> fletch.FileDialogPollResult { fletch.FileDialogPollResult {} }
     fn open_url(_url: str) -> bool { false }
     fn app_data_dir(app_name: str) -> Option<str> {
         if !fletch.is_safe_app_name(app_name) { return .None }

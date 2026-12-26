@@ -824,6 +824,22 @@ static int32_t map_mac_keycode(unsigned short keycode) {
         case 109: return 63;  // F10
         case 103: return 64;  // F11
         case 111: return 65;  // F12
+        case 115: return 66;  // Home
+        case 119: return 67;  // End
+        case 116: return 68;  // PageUp
+        case 121: return 69;  // PageDown
+        case 114: return 70;  // Insert (Help)
+        case 27:  return 71;  // Minus
+        case 24:  return 72;  // Equal
+        case 33:  return 73;  // LeftBracket
+        case 30:  return 74;  // RightBracket
+        case 42:  return 75;  // Backslash
+        case 41:  return 76;  // Semicolon
+        case 39:  return 77;  // Apostrophe
+        case 43:  return 78;  // Comma
+        case 47:  return 79;  // Period
+        case 44:  return 80;  // Slash
+        case 50:  return 81;  // Grave
         default: return -1;
     }
 }
@@ -959,6 +975,8 @@ typedef struct FletchShader3DSlot {
     BOOL semAcquired;
     BOOL cursorHidden;
     BOOL cursorLocked;
+    uint32_t cursorId;
+    __strong NSCursor *currentCursor;
     uint32_t width;
     uint32_t height;
     float scale;
@@ -1374,11 +1392,25 @@ typedef struct FletchShader3DSlot {
 - (void)mouseMoved:(NSEvent *)event {
     FletchMacCtx *c = ctx;
     if (c == nil) return;
+    if (!c->cursorHidden && c->currentCursor != nil) {
+        [c->currentCursor set];
+    }
     if (c->cursorLocked) {
         [c pushEventKind:FLETCH_EV_MOUSE_MOVE code:1u a:(float)event.deltaX b:(float)event.deltaY];
     } else {
         NSPoint p = [self toTopLeft:event];
         [c pushEventKind:FLETCH_EV_MOUSE_MOVE code:0u a:(float)p.x b:(float)p.y];
+    }
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+    (void)event;
+    FletchMacCtx *c = ctx;
+    if (c == nil || c->cursorHidden) return;
+    if (c->currentCursor != nil) {
+        [c->currentCursor set];
+    } else {
+        [[NSCursor arrowCursor] set];
     }
 }
 
@@ -2186,6 +2218,47 @@ void fletch_mac_set_cursor_locked(uint64_t handle, int32_t locked) {
             } else {
                 fletch_mac_set_cursor_hidden(handle, 0);
             }
+        }
+    }
+}
+
+static NSCursor *fletch_mac_resolve_cursor(uint32_t cursor_id) {
+    switch (cursor_id) {
+        case 1u: return [NSCursor pointingHandCursor];
+        case 2u: return [NSCursor IBeamCursor];
+        case 3u: return [NSCursor crosshairCursor];
+        case 4u: return [NSCursor resizeLeftRightCursor];
+        case 5u: return [NSCursor resizeUpDownCursor];
+        case 6u:
+        case 7u: {
+            SEL diagSel = (cursor_id == 6u)
+                ? NSSelectorFromString(@"_windowResizeNorthEastSouthWestCursor")
+                : NSSelectorFromString(@"_windowResizeNorthWestSouthEastCursor");
+            if ([[NSCursor class] respondsToSelector:diagSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                id cur = [[NSCursor class] performSelector:diagSel];
+#pragma clang diagnostic pop
+                if ([cur isKindOfClass:[NSCursor class]]) return (NSCursor *)cur;
+            }
+            return [NSCursor crosshairCursor];
+        }
+        case 8u: return [NSCursor openHandCursor];
+        case 9u: return [NSCursor closedHandCursor];
+        case 10u: return [NSCursor operationNotAllowedCursor];
+        default: return [NSCursor arrowCursor];
+    }
+}
+
+void fletch_mac_set_mouse_cursor(uint64_t handle, uint32_t cursor_id) {
+    if (handle == 0u) return;
+    @autoreleasepool {
+        FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+        NSCursor *cur = fletch_mac_resolve_cursor(cursor_id);
+        ctx->cursorId = cursor_id;
+        ctx->currentCursor = cur;
+        if (!ctx->offscreen && !ctx->cursorHidden && cur != nil) {
+            [cur set];
         }
     }
 }
@@ -5476,6 +5549,103 @@ int32_t fletch_mac_file_dialog(
         memcpy(out_utf8, path, len);
         return (int32_t)len;
     }
+}
+
+static NSLock *fletch_mac_dlg_lock(void) {
+    static NSLock *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; });
+    return lock;
+}
+
+static int32_t g_fletch_mac_dlg_status = 0; // 0=Idle, 1=Pending, 2=Ready, 3=Cancelled
+static char g_fletch_mac_dlg_path[4096];
+static size_t g_fletch_mac_dlg_len = 0u;
+
+int32_t fletch_mac_file_dialog_begin(
+    int32_t is_save,
+    const char *title,
+    const char *default_dir,
+    const char *default_name,
+    const char *filter_spec
+) {
+    NSLock *lock = fletch_mac_dlg_lock();
+    [lock lock];
+    if (g_fletch_mac_dlg_status == 1) {
+        [lock unlock];
+        return 0;
+    }
+    g_fletch_mac_dlg_status = 1;
+    g_fletch_mac_dlg_len = 0u;
+    g_fletch_mac_dlg_path[0] = '\0';
+    [lock unlock];
+
+    NSString *titleStr = (title != NULL && title[0] != '\0') ? [NSString stringWithUTF8String:title] : nil;
+    NSString *dirStr = (default_dir != NULL && default_dir[0] != '\0') ? [NSString stringWithUTF8String:default_dir] : nil;
+    NSString *nameStr = (is_save && default_name != NULL && default_name[0] != '\0') ? [NSString stringWithUTF8String:default_name] : nil;
+    NSArray<NSString *> *exts = fletch_mac_parse_filter_exts(filter_spec);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            NSSavePanel *panel = is_save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
+            if (!is_save) {
+                NSOpenPanel *op = (NSOpenPanel *)panel;
+                op.canChooseFiles = YES;
+                op.canChooseDirectories = NO;
+                op.allowsMultipleSelection = NO;
+            }
+            if (titleStr != nil) panel.title = titleStr;
+            if (dirStr != nil) panel.directoryURL = [NSURL fileURLWithPath:dirStr isDirectory:YES];
+            if (nameStr != nil) panel.nameFieldStringValue = nameStr;
+            if (exts != nil) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                panel.allowedFileTypes = exts;
+#pragma clang diagnostic pop
+            }
+            [panel beginWithCompletionHandler:^(NSModalResponse resp) {
+                [lock lock];
+                if (resp == NSModalResponseOK && panel.URL != nil) {
+                    const char *p = panel.URL.fileSystemRepresentation;
+                    size_t n = (p != NULL) ? strnlen(p, sizeof(g_fletch_mac_dlg_path) - 1u) : 0u;
+                    if (n > 0u) {
+                        memcpy(g_fletch_mac_dlg_path, p, n);
+                        g_fletch_mac_dlg_path[n] = '\0';
+                        g_fletch_mac_dlg_len = n;
+                        g_fletch_mac_dlg_status = 2;
+                    } else {
+                        g_fletch_mac_dlg_status = 3;
+                    }
+                } else {
+                    g_fletch_mac_dlg_status = 3;
+                }
+                [lock unlock];
+            }];
+        }
+    });
+    return 1;
+}
+
+int32_t fletch_mac_file_dialog_poll(uint8_t *out_utf8, size_t cap, int32_t *out_status) {
+    NSLock *lock = fletch_mac_dlg_lock();
+    [lock lock];
+    int32_t st = g_fletch_mac_dlg_status;
+    int32_t wrote = 0;
+    if (st == 2) {
+        size_t cp = (out_utf8 != NULL && g_fletch_mac_dlg_len <= cap) ? g_fletch_mac_dlg_len : 0u;
+        if (cp > 0u) {
+            memcpy(out_utf8, g_fletch_mac_dlg_path, cp);
+            wrote = (int32_t)cp;
+        }
+        g_fletch_mac_dlg_status = 0;
+        g_fletch_mac_dlg_len = 0u;
+    } else if (st == 3) {
+        g_fletch_mac_dlg_status = 0;
+        g_fletch_mac_dlg_len = 0u;
+    }
+    [lock unlock];
+    if (out_status != NULL) *out_status = st;
+    return wrote;
 }
 
 int32_t fletch_mac_shell_open_url(const char *url) {

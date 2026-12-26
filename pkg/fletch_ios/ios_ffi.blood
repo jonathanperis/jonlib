@@ -459,6 +459,11 @@ pub fn ios_key_from_index(idx: u32) -> Option<fletch.Key> {
         54u32 => .Some(.F1), 55u32 => .Some(.F2), 56u32 => .Some(.F3), 57u32 => .Some(.F4),
         58u32 => .Some(.F5), 59u32 => .Some(.F6), 60u32 => .Some(.F7), 61u32 => .Some(.F8),
         62u32 => .Some(.F9), 63u32 => .Some(.F10), 64u32 => .Some(.F11), 65u32 => .Some(.F12),
+        66u32 => .Some(.Home), 67u32 => .Some(.End), 68u32 => .Some(.PageUp), 69u32 => .Some(.PageDown),
+        70u32 => .Some(.Insert), 71u32 => .Some(.Minus), 72u32 => .Some(.Equal),
+        73u32 => .Some(.LeftBracket), 74u32 => .Some(.RightBracket), 75u32 => .Some(.Backslash),
+        76u32 => .Some(.Semicolon), 77u32 => .Some(.Apostrophe), 78u32 => .Some(.Comma),
+        79u32 => .Some(.Period), 80u32 => .Some(.Slash), 81u32 => .Some(.Grave),
         _ => .None,
     }
 }

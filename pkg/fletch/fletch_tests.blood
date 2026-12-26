@@ -10976,3 +10976,218 @@ test "property: M60 sRGB monotonicity, anisotropy buckets, GGX bounds, and Rende
     }
     assert rs.depth_test.code() == dt && rs.cull_mode.code() == cm
 }
+
+test "M61 82-key enum, physical shortcuts, deferred UI popups, MouseCursor, portable window lifecycle, async FileDialog, and pro text/color widgets" {
+    // 1. 82-key enum indices + MouseCursor round-trip + portable window lifecycle + physical shortcuts.
+    assert KEY_COUNT == 82u64
+    assert Key.Home.to_index() == 66u64 && Key.End.to_index() == 67u64
+    assert Key.PageUp.to_index() == 68u64 && Key.PageDown.to_index() == 69u64
+    assert Key.Insert.to_index() == 70u64 && Key.Grave.to_index() == 81u64
+    for ci in 0..11u32 {
+        let cur = MouseCursor.from_u32(ci)
+        assert cur.to_u32() == ci
+    }
+    provide { fletch.Input.Test, fletch.Headless.Software(320u32, 240u32), fletch.Headless.Platform } {
+        fletch.Input.Test.begin_frame()
+        set_mouse_cursor(.Grabbing)
+        assert get_mouse_cursor() == .Grabbing
+        fletch.Input.Test.set_backing_scale(2.0f32)
+        assert (backing_scale() - 2.0f32).abs() < 1e-4f32
+        fletch.Input.Test.set_backing_scale(-5.0f32)
+        assert (backing_scale() - 1.0f32).abs() < 1e-4f32
+        fletch.Input.Test.mark_window_resized()
+        assert is_window_resized()
+        fletch.Input.Test.begin_frame()
+        assert !is_window_resized()
+        fletch.Input.Test.request_close(true)
+        assert is_close_requested() && window_should_close()
+        cancel_window_close()
+        assert !is_close_requested() && !window_should_close()
+
+        // Physical Ctrl+A/C/X/V/Z/Y + Home/End shortcuts without typed_chars.
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_key(.LeftControl, true)
+        fletch.Input.Test.set_key(.A, true)
+        fletch.Input.Test.set_key(.C, true)
+        fletch.Input.Test.set_key(.X, true)
+        fletch.Input.Test.set_key(.V, true)
+        fletch.Input.Test.set_key(.Z, true)
+        fletch.Input.Test.set_key(.Home, true)
+        fletch.Input.Test.set_key(.End, true)
+        let ui = UiContext.new(UiStyle.dark())
+        ui.begin_frame()
+        assert ui.key_home && ui.key_end
+        assert ui.shortcut_select_all && ui.shortcut_copy && ui.shortcut_cut && ui.shortcut_paste && ui.shortcut_undo && !ui.shortcut_redo
+        fletch.Input.Test.set_key(.A, false)
+        fletch.Input.Test.set_key(.C, false)
+        fletch.Input.Test.set_key(.X, false)
+        fletch.Input.Test.set_key(.V, false)
+        fletch.Input.Test.set_key(.Z, false)
+        fletch.Input.Test.set_key(.Home, false)
+        fletch.Input.Test.set_key(.End, false)
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_key(.Y, true)
+        ui.begin_frame()
+        assert ui.shortcut_redo && !ui.shortcut_undo
+        fletch.Input.Test.set_key(.Y, false)
+        fletch.Input.Test.set_key(.LeftControl, false)
+
+        // 2. Async non-blocking FileDialog queue + poll.
+        let flts: [FileFilter; 1] = [FileFilter.new("Scenes", ["json", "smw"])]
+        fletch.Headless.Platform.queue_open_response("/tmp/demo.json")
+        assert begin_open_file_dialog("Open", "/tmp", flts)
+        let res_open = poll_file_dialog()
+        assert res_open.status == .Ready
+        assert match res_open.path { .Some(p) => p == "/tmp/demo.json", .None => false }
+        assert poll_file_dialog().status == .Idle
+        assert begin_save_file_dialog("Save", "/tmp", "out.json", flts)
+        assert poll_file_dialog().status == .Cancelled
+
+        // 3. Deferred popup overlay blocks click-through to widget emitted below dropdown.
+        let sel = 0
+        let dd_open = true
+        let below_clicked = false
+        let no_chars: [u32; 0] = []
+        let click_in_popup = UiRawInput {
+            mouse: math.Vec2.new(30.0f32, 60.0f32),
+            wheel_y: 0.0f32,
+            mouse_down: false,
+            mouse_pressed: true,
+            mouse_released: true,
+            key_backspace: false,
+            key_enter: false,
+            key_escape: false,
+        }
+        ui.begin_frame_raw(click_in_popup, no_chars)
+        let items: [str; 5] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+        assert ui_dropdown_ex(mut ui, 10u32, Rect { x: 10, y: 10, w: 120, h: 20 }, items, mut sel, mut dd_open, 60)
+        assert sel == 1 && !dd_open
+        below_clicked = ui_button(mut ui, 11u32, Rect { x: 10, y: 40, w: 120, h: 40 }, "Under")
+        assert !below_clicked
+        ui_draw_overlays(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+
+        // Wheel scroll inside open max-height dropdown moves scroll offset and consumes wheel.
+        dd_open = true
+        let wheel_raw = UiRawInput {
+            mouse: math.Vec2.new(30.0f32, 50.0f32),
+            wheel_y: -1.0f32,
+            mouse_down: false,
+            mouse_pressed: false,
+            mouse_released: false,
+            key_backspace: false,
+            key_enter: false,
+            key_escape: false,
+        }
+        ui.begin_frame_raw(wheel_raw, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 10u32, Rect { x: 10, y: 10, w: 120, h: 20 }, items, mut sel, mut dd_open, 40)
+        assert ui.popup_active && ui.popup_scroll_y > 0.0f32 && ui.wheel_y == 0.0f32
+        ui_draw_overlays(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+
+        // 4. Pro single-line & multiline editing (caret click, Shift selection, range copy/cut/paste, Up/Down).
+        let line_txt = "hello world"
+        let tbs = UiTextboxState.new()
+        ui.focus_id = 20u32
+        tbs.cursor_byte = 5u64
+        tbs.anchor_byte = 0u64
+        tbs.has_sel = true
+        let copy_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, shortcut_cut: true,
+        }
+        ui.begin_frame_raw(copy_raw, no_chars)
+        let _ = ui_textbox_clipboard(mut ui, 20u32, Rect { x: 10, y: 100, w: 160, h: 20 }, mut line_txt, mut tbs, 64u64)
+        assert clipboard_get_text() == "hello"
+        assert line_txt == " world"
+
+        let ml_txt = "abc\ndefg"
+        let mls = UiMultilineState.new()
+        ui.focus_id = 21u32
+        mls.cursor_byte = 2u64
+        let down_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_down: true,
+        }
+        ui.begin_frame_raw(down_raw, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 21u32, Rect { x: 10, y: 130, w: 160, h: 60 }, mut ml_txt, mut mls, 128u64)
+        assert mls.cursor_byte == 6u64
+
+        // Smooth color picker + hex parse/edit round-trip.
+        assert match parse_rgba_hex("#F80") { .Some(c) => c.r == 255u8 && c.g == 136u8 && c.b == 0u8 && c.a == 255u8, .None => false }
+        assert match parse_rgba_hex("#11223344") { .Some(c) => c.r == 0x11u8 && c.g == 0x22u8 && c.b == 0x33u8 && c.a == 0x44u8, .None => false }
+        assert parse_rgba_hex("nope").is_none()
+        let pcol = Rgba.new(10u8, 20u8, 30u8, 255u8)
+        let cpst = UiColorPickerState.new()
+        let idle_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(idle_raw, no_chars)
+        let _ = ui_color_picker(mut ui, 30u32, Rect { x: 180, y: 10, w: 130, h: 110 }, mut pcol, mut cpst)
+        // Enter hex editing via click on hex box, type "#00FF80CC", press Enter.
+        let hex_click = UiRawInput {
+            mouse: math.Vec2.new(230.0f32, 100.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: true, mouse_released: true,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(hex_click, no_chars)
+        let _ = ui_color_picker(mut ui, 30u32, Rect { x: 180, y: 10, w: 130, h: 110 }, mut pcol, mut cpst)
+        assert cpst.hex_editing
+        cpst.hex_len = 0u8
+        let hex_chars: [u32; 9] = ['#', '0', '0', 'F', 'F', '8', '0', 'C', 'C']
+        let hex_commit = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: true, key_escape: false,
+        }
+        ui.begin_frame_raw(hex_commit, hex_chars)
+        assert ui_color_picker(mut ui, 30u32, Rect { x: 180, y: 10, w: 130, h: 110 }, mut pcol, mut cpst)
+        assert pcol.r == 0u8 && pcol.g == 255u8 && pcol.b == 128u8 && pcol.a == 204u8
+    }
+}
+
+test "property: M61 82-key replay, parse_rgba_hex round-trip, UTF-8 caret/selection bounds, and deferred popup clamping" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    // 1. 82-key replay round-trip (zero wire break on 128-bit ReplayFrame.key_bits).
+    let rf = ReplayFrame.zero(0.016f32)
+    let k_idx = random.pick(KEY_COUNT)
+    let test_keys: [Key; 16] = [
+        .Home, .End, .PageUp, .PageDown, .Insert, .Minus, .Equal, .LeftBracket,
+        .RightBracket, .Backslash, .Semicolon, .Apostrophe, .Comma, .Period, .Slash, .Grave,
+    ]
+    let k = test_keys[k_idx % 16u64]
+    rf.press_key(k)
+    assert rf.key_down(k)
+    rf.release_key(k)
+    assert !rf.key_down(k)
+
+    // 2. parse_rgba_hex round-trip for arbitrary RGBA bytes.
+    let r = random.pick(256u64).to_u8()
+    let g = random.pick(256u64).to_u8()
+    let b = random.pick(256u64).to_u8()
+    let a = random.pick(256u64).to_u8()
+    let hx = "#${ui_hex_nibble(r >> 4)}${ui_hex_nibble(r)}${ui_hex_nibble(g >> 4)}${ui_hex_nibble(g)}${ui_hex_nibble(b >> 4)}${ui_hex_nibble(b)}${ui_hex_nibble(a >> 4)}${ui_hex_nibble(a)}"
+    assert match parse_rgba_hex(hx) {
+        .Some(p) => p.r == r && p.g == g && p.b == b && p.a == a,
+        .None => false,
+    }
+
+    // 3. MouseCursor round-trip & UiTextboxState / UiMultilineState selection bounds.
+    let cid = random.pick(11u64).to_u32()
+    assert MouseCursor.from_u32(cid).to_u32() == cid
+    let max_len = random.pick(128u64)
+    let tbs = UiTextboxState.new()
+    tbs.set_caret(random.pick(256u64), false)
+    tbs.set_caret(random.pick(256u64), true)
+    let tr = tbs.selection_range(max_len)
+    assert tr.0 <= tr.1 && tr.1 <= max_len
+    let mls = UiMultilineState.new()
+    mls.set_caret(random.pick(256u64), false)
+    mls.set_caret(random.pick(256u64), true)
+    let mr = mls.selection_range(max_len)
+    assert mr.0 <= mr.1 && mr.1 <= max_len
+
+    // 4. InputState backing_scale clamping invariants.
+    let inp = InputState.new()
+    let raw_sc = (random.pick(1000u64).to_f32() - 200.0f32) / 50.0f32
+    inp.set_backing_scale(raw_sc)
+    let got_sc = inp.get_backing_scale()
+    assert std.f32.is_finite(got_sc) && got_sc >= 0.25f32 && got_sc <= 8.0f32
+}

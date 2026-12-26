@@ -105,6 +105,11 @@ priv fn replay_key_from_index(idx: u64) -> Option<Key> {
         54u64 => .Some(.F1), 55u64 => .Some(.F2), 56u64 => .Some(.F3), 57u64 => .Some(.F4),
         58u64 => .Some(.F5), 59u64 => .Some(.F6), 60u64 => .Some(.F7), 61u64 => .Some(.F8),
         62u64 => .Some(.F9), 63u64 => .Some(.F10), 64u64 => .Some(.F11), 65u64 => .Some(.F12),
+        66u64 => .Some(.Home), 67u64 => .Some(.End), 68u64 => .Some(.PageUp), 69u64 => .Some(.PageDown),
+        70u64 => .Some(.Insert), 71u64 => .Some(.Minus), 72u64 => .Some(.Equal),
+        73u64 => .Some(.LeftBracket), 74u64 => .Some(.RightBracket), 75u64 => .Some(.Backslash),
+        76u64 => .Some(.Semicolon), 77u64 => .Some(.Apostrophe), 78u64 => .Some(.Comma),
+        79u64 => .Some(.Period), 80u64 => .Some(.Slash), 81u64 => .Some(.Grave),
         _ => .None,
     }
 }
@@ -491,6 +496,12 @@ pub layer fletch.Headless.Replay(replay: InputReplay): Input, Time, ReplayContro
     fn mouse_delta() -> math.Vec2 { Shared.with_mutex(state) { s => s.input.mouse_delta() } }
     fn mouse_wheel_move() -> math.Vec2 { Shared.with_mutex(state) { s => s.input.mouse_wheel_move() } }
     fn window_should_close() -> bool { Shared.with_mutex(state) { s => s.input.window_should_close() } }
+    fn set_mouse_cursor(cursor: MouseCursor) { Shared.with_mutex(state) { mut s => s.input.set_mouse_cursor(cursor) } }
+    fn get_mouse_cursor() -> MouseCursor { Shared.with_mutex(state) { s => s.input.get_mouse_cursor() } }
+    fn backing_scale() -> f32 { Shared.with_mutex(state) { s => s.input.get_backing_scale() } }
+    fn is_window_resized() -> bool { Shared.with_mutex(state) { s => s.input.is_window_resized() } }
+    fn is_close_requested() -> bool { Shared.with_mutex(state) { s => s.input.is_close_requested() } }
+    fn cancel_window_close() { Shared.with_mutex(state) { mut s => s.input.cancel_window_close() } }
     fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { s => s.input.is_gamepad_available(pad) } }
     fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { s => s.input.get_gamepad_name(pad) } }
     fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.input.is_gamepad_button_down(pad, btn) } }

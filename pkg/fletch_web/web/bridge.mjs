@@ -5415,8 +5415,49 @@ function createM15WebGl2Backend(canvas, width, height) {
   };
 }
 
+const DOM_CODE_TO_KEY_INDEX = Object.freeze({
+  KeyA: 0, KeyB: 1, KeyC: 2, KeyD: 3, KeyE: 4, KeyF: 5, KeyG: 6, KeyH: 7,
+  KeyI: 8, KeyJ: 9, KeyK: 10, KeyL: 11, KeyM: 12, KeyN: 13, KeyO: 14, KeyP: 15,
+  KeyQ: 16, KeyR: 17, KeyS: 18, KeyT: 19, KeyU: 20, KeyV: 21, KeyW: 22, KeyX: 23,
+  KeyY: 24, KeyZ: 25,
+  Digit0: 26, Digit1: 27, Digit2: 28, Digit3: 29, Digit4: 30,
+  Digit5: 31, Digit6: 32, Digit7: 33, Digit8: 34, Digit9: 35,
+  ArrowUp: 36, ArrowDown: 37, ArrowLeft: 38, ArrowRight: 39,
+  Space: 40, Enter: 41, Escape: 42, Tab: 43, Backspace: 44, Delete: 45,
+  ShiftLeft: 46, ShiftRight: 47, ControlLeft: 48, ControlRight: 49,
+  AltLeft: 50, AltRight: 51, MetaLeft: 52, MetaRight: 53,
+  F1: 54, F2: 55, F3: 56, F4: 57, F5: 58, F6: 59,
+  F7: 60, F8: 61, F9: 62, F10: 63, F11: 64, F12: 65,
+  Home: 66, End: 67, PageUp: 68, PageDown: 69, Insert: 70,
+  Minus: 71, Equal: 72, BracketLeft: 73, BracketRight: 74, Backslash: 75,
+  Semicolon: 76, Quote: 77, Comma: 78, Period: 79, Slash: 80, Backquote: 81,
+});
+
+const WEB_MOUSE_CURSORS = Object.freeze([
+  "default", "pointer", "text", "crosshair",
+  "ew-resize", "ns-resize", "nesw-resize", "nwse-resize",
+  "grab", "grabbing", "not-allowed",
+]);
+
 export function createWebHostHelpers() {
   return {
+    domCodeToKeyIndex(code) {
+      return Object.prototype.hasOwnProperty.call(DOM_CODE_TO_KEY_INDEX, code)
+        ? DOM_CODE_TO_KEY_INDEX[code]
+        : -1;
+    },
+    setMouseCursor(element, cursor) {
+      if (!element || !element.style) return false;
+      const css = (typeof cursor === "number" && cursor >= 0 && cursor < WEB_MOUSE_CURSORS.length)
+        ? WEB_MOUSE_CURSORS[cursor]
+        : (WEB_MOUSE_CURSORS.includes(cursor) ? cursor : "default");
+      element.style.cursor = css;
+      return true;
+    },
+    backingScale() {
+      const dpr = Number(globalThis.devicePixelRatio);
+      return Number.isFinite(dpr) && dpr > 0 ? Math.min(8, Math.max(0.25, dpr)) : 1;
+    },
     async fetchBytes(url) {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`fetch ${url} failed (${res.status})`);

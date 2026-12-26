@@ -45,6 +45,48 @@ pub layer fletch_linux.Platform: fletch.Clipboard, fletch.FileDialog, fletch.She
         let len = std.num.min(n.to_u64(), 4096u64)
         .Some(std.text.from_utf8_lossy(buf[0u64..len]))
     }
+    fn begin_open_file(title: str, default_dir: str, filters: [fletch.FileFilter]) -> bool {
+        let spec = fletch.format_file_filter_spec(filters)
+        provide { std.mem.Arena } {
+            let ct = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"" }
+            let cd = try { std.ffi.CStr.from_str(default_dir)? } catch { std.Malformed { .. } => c"" }
+            let cs = try { std.ffi.CStr.from_str(spec)? } catch { std.Malformed { .. } => c"" }
+            LinuxSys.file_dialog_begin(0, ct, cd, c"", cs) != 0
+        }
+    }
+    fn begin_save_file(
+        title: str,
+        default_dir: str,
+        default_name: str,
+        filters: [fletch.FileFilter],
+    ) -> bool {
+        let spec = fletch.format_file_filter_spec(filters)
+        provide { std.mem.Arena } {
+            let ct = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"" }
+            let cd = try { std.ffi.CStr.from_str(default_dir)? } catch { std.Malformed { .. } => c"" }
+            let cn = try { std.ffi.CStr.from_str(default_name)? } catch { std.Malformed { .. } => c"" }
+            let cs = try { std.ffi.CStr.from_str(spec)? } catch { std.Malformed { .. } => c"" }
+            LinuxSys.file_dialog_begin(1, ct, cd, cn, cs) != 0
+        }
+    }
+    fn poll_file_dialog() -> fletch.FileDialogPollResult {
+        let buf: [u8; 4096] = [0u8; 4096]
+        let st: [i32; 1] = [0]
+        let n = LinuxSys.file_dialog_poll(mut buf, mut st)
+        match st[0u64] {
+            1 => fletch.FileDialogPollResult { status: .Pending, path: .None },
+            2 => {
+                if n > 0 {
+                    let len = std.num.min(n.to_u64(), 4096u64)
+                    fletch.FileDialogPollResult { status: .Ready, path: .Some(std.text.from_utf8_lossy(buf[0u64..len])) }
+                } else {
+                    fletch.FileDialogPollResult { status: .Cancelled, path: .None }
+                }
+            }
+            3 => fletch.FileDialogPollResult { status: .Cancelled, path: .None },
+            _ => fletch.FileDialogPollResult { status: .Idle, path: .None },
+        }
+    }
     fn open_url(url: str) -> bool {
         if !fletch.is_safe_open_url(url) { return false }
         provide { std.mem.Arena } {

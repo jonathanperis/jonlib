@@ -160,6 +160,10 @@ priv fn drain_events(mut ctx: MacContext) needs { MacSys } {
         } else if ev.kind == EV_RESIZE {
             ctx.width = ev.a.to_u32_sat()
             ctx.height = ev.b.to_u32_sat()
+            ctx.input.mark_window_resized()
+            if ctx.handle != 0u64 {
+                ctx.input.set_backing_scale(MacSys.scale(ctx.handle))
+            }
         } else if ev.kind == EV_CLOSE {
             ctx.input.request_close(true)
         }
@@ -1806,7 +1810,6 @@ pub service fletch_mac.WindowControl {
     fn end_drawing()
     fn is_active() -> bool
     fn last_frame_failed() -> bool
-    fn backing_scale() -> f32
     fn hide_cursor()
     fn show_cursor()
     fn disable_cursor()
@@ -2123,6 +2126,24 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn window_should_close() -> bool {
         Shared.with_mutex(state) { ctx => ctx.input.window_should_close() }
     }
+    fn set_mouse_cursor(cursor: fletch.MouseCursor) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.input.set_mouse_cursor(cursor)
+            if ctx.handle != 0u64 { MacSys.set_mouse_cursor(ctx.handle, cursor.to_u32()) }
+        }
+    }
+    fn get_mouse_cursor() -> fletch.MouseCursor {
+        Shared.with_mutex(state) { ctx => ctx.input.get_mouse_cursor() }
+    }
+    fn is_window_resized() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_window_resized() }
+    }
+    fn is_close_requested() -> bool {
+        Shared.with_mutex(state) { ctx => ctx.input.is_close_requested() }
+    }
+    fn cancel_window_close() {
+        Shared.with_mutex(state) { mut ctx => ctx.input.cancel_window_close() }
+    }
     fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_available(pad) } }
     fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_name(pad) } }
     fn is_gamepad_button_down(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_down(pad, btn) } }
@@ -2242,8 +2263,8 @@ pub fn last_frame_failed() -> bool needs { fletch_mac.WindowControl } {
     fletch_mac.WindowControl.last_frame_failed()
 }
 
-pub fn backing_scale() -> f32 needs { fletch_mac.WindowControl } {
-    fletch_mac.WindowControl.backing_scale()
+pub fn backing_scale() -> f32 needs { fletch.Input } {
+    fletch.backing_scale()
 }
 
 pub fn hide_cursor() needs { fletch_mac.WindowControl } { fletch_mac.WindowControl.hide_cursor() }

@@ -448,7 +448,7 @@ pub fn get_screen_to_world_2d(pos: math.Vec2, camera: Camera2D) -> math.Vec2 {
     camera.screen_to_world(pos)
 }
 
-pub const KEY_COUNT: u64 = 66u64
+pub const KEY_COUNT: u64 = 82u64
 
 /// Platform-independent keyboard key identifiers.
 @derive(Copy, Eq, Show)
@@ -460,7 +460,10 @@ pub enum Key {
     Space, Enter, Escape, Tab, Backspace, Delete,
     LeftShift, RightShift, LeftControl, RightControl,
     LeftAlt, RightAlt, LeftSuper, RightSuper,
-    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    Home, End, PageUp, PageDown, Insert,
+    Minus, Equal, LeftBracket, RightBracket, Backslash,
+    Semicolon, Apostrophe, Comma, Period, Slash, Grave
 }
 
 pub fn Key.to_index(k: Key) -> u64 {
@@ -478,6 +481,58 @@ pub fn Key.to_index(k: Key) -> u64 {
         .LeftAlt => 50u64, .RightAlt => 51u64, .LeftSuper => 52u64, .RightSuper => 53u64,
         .F1 => 54u64, .F2 => 55u64, .F3 => 56u64, .F4 => 57u64, .F5 => 58u64, .F6 => 59u64,
         .F7 => 60u64, .F8 => 61u64, .F9 => 62u64, .F10 => 63u64, .F11 => 64u64, .F12 => 65u64,
+        .Home => 66u64, .End => 67u64, .PageUp => 68u64, .PageDown => 69u64, .Insert => 70u64,
+        .Minus => 71u64, .Equal => 72u64, .LeftBracket => 73u64, .RightBracket => 74u64,
+        .Backslash => 75u64, .Semicolon => 76u64, .Apostrophe => 77u64,
+        .Comma => 78u64, .Period => 79u64, .Slash => 80u64, .Grave => 81u64,
+    }
+}
+
+/// Cross-platform OS mouse cursor shapes.
+@derive(Copy, Eq, Show)
+pub enum MouseCursor {
+    Default
+    Pointer
+    Text
+    Crosshair
+    ResizeEW
+    ResizeNS
+    ResizeNESW
+    ResizeNWSE
+    Grab
+    Grabbing
+    NotAllowed
+}
+
+pub fn MouseCursor.to_u32(c: MouseCursor) -> u32 {
+    match c {
+        .Default => 0u32,
+        .Pointer => 1u32,
+        .Text => 2u32,
+        .Crosshair => 3u32,
+        .ResizeEW => 4u32,
+        .ResizeNS => 5u32,
+        .ResizeNESW => 6u32,
+        .ResizeNWSE => 7u32,
+        .Grab => 8u32,
+        .Grabbing => 9u32,
+        .NotAllowed => 10u32,
+    }
+}
+
+pub fn MouseCursor.from_u32(v: u32) -> MouseCursor {
+    match v {
+        1u32 => .Pointer,
+        2u32 => .Text,
+        3u32 => .Crosshair,
+        4u32 => .ResizeEW,
+        5u32 => .ResizeNS,
+        6u32 => .ResizeNESW,
+        7u32 => .ResizeNWSE,
+        8u32 => .Grab,
+        9u32 => .Grabbing,
+        10u32 => .NotAllowed,
+        _ => .Default,
     }
 }
 
@@ -569,9 +624,9 @@ pub fn GamepadState.new() -> GamepadState {
 
 /// Snapshot of current and previous-frame keyboard/mouse/gamepad state for edge-triggered queries.
 pub struct InputState {
-    pub curr_keys: [bool; 66]
-    pub prev_keys: [bool; 66]
-    pub curr_repeat_keys: [bool; 66]
+    pub curr_keys: [bool; 82]
+    pub prev_keys: [bool; 82]
+    pub curr_repeat_keys: [bool; 82]
     pub curr_mouse: [bool; 5]
     pub prev_mouse: [bool; 5]
     pub gamepads: Vec<GamepadState>
@@ -585,6 +640,9 @@ pub struct InputState {
     pub dropped_files: Vec<str>
     pub cursor_hidden: bool = false
     pub cursor_locked: bool = false
+    pub mouse_cursor: MouseCursor = .Default
+    pub backing_scale: f32 = 1.0f32
+    pub window_resized: bool = false
     pub mouse_pos: math.Vec2 = math.Vec2.ZERO
     pub mouse_prev: math.Vec2 = math.Vec2.ZERO
     pub mouse_wheel: math.Vec2 = math.Vec2.ZERO
@@ -599,9 +657,9 @@ pub fn InputState.new() -> InputState {
     }
     let dropped_files: Vec<str> = []
     InputState {
-        curr_keys: [false; 66],
-        prev_keys: [false; 66],
-        curr_repeat_keys: [false; 66],
+        curr_keys: [false; 82],
+        prev_keys: [false; 82],
+        curr_repeat_keys: [false; 82],
         curr_mouse: [false; 5],
         prev_mouse: [false; 5],
         gamepads,
@@ -629,6 +687,7 @@ pub fn InputState.begin_frame(mut s: InputState) {
     s.mouse_wheel = math.Vec2.ZERO
     s.text_utf8 = ""
     s.dropped_files.clear()
+    s.window_resized = false
 }
 
 pub fn InputState.set_key(mut s: InputState, k: Key, down: bool) {
@@ -763,6 +822,42 @@ pub fn InputState.add_mouse_wheel(mut s: InputState, delta: math.Vec2) {
 
 pub fn InputState.request_close(mut s: InputState, should_close: bool) {
     s.close_requested = should_close
+}
+
+pub fn InputState.set_mouse_cursor(mut s: InputState, cursor: MouseCursor) {
+    s.mouse_cursor = cursor
+}
+
+pub fn InputState.get_mouse_cursor(s: InputState) -> MouseCursor {
+    s.mouse_cursor
+}
+
+pub fn InputState.set_backing_scale(mut s: InputState, scale: f32) {
+    if scale.is_finite() && scale > 0.0f32 {
+        s.backing_scale = std.f32.clamp(scale, 0.25f32, 8.0f32)
+    } else {
+        s.backing_scale = 1.0f32
+    }
+}
+
+pub fn InputState.get_backing_scale(s: InputState) -> f32 {
+    s.backing_scale
+}
+
+pub fn InputState.mark_window_resized(mut s: InputState) {
+    s.window_resized = true
+}
+
+pub fn InputState.is_window_resized(s: InputState) -> bool {
+    s.window_resized
+}
+
+pub fn InputState.is_close_requested(s: InputState) -> bool {
+    s.close_requested
+}
+
+pub fn InputState.cancel_window_close(mut s: InputState) {
+    s.close_requested = false
 }
 
 pub fn InputState.is_key_down(s: InputState, k: Key) -> bool {
@@ -990,6 +1085,12 @@ pub service Input {
     fn mouse_delta() -> math.Vec2
     fn mouse_wheel_move() -> math.Vec2
     fn window_should_close() -> bool
+    fn set_mouse_cursor(cursor: MouseCursor)
+    fn get_mouse_cursor() -> MouseCursor
+    fn backing_scale() -> f32
+    fn is_window_resized() -> bool
+    fn is_close_requested() -> bool
+    fn cancel_window_close()
     fn is_gamepad_available(pad: u32) -> bool
     fn get_gamepad_name(pad: u32) -> str
     fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool
@@ -1021,6 +1122,12 @@ pub fn get_mouse_position() -> math.Vec2 needs { Input } { Input.mouse_position(
 pub fn get_mouse_delta() -> math.Vec2 needs { Input } { Input.mouse_delta() }
 pub fn get_mouse_wheel_move() -> math.Vec2 needs { Input } { Input.mouse_wheel_move() }
 pub fn window_should_close() -> bool needs { Input } { Input.window_should_close() }
+pub fn set_mouse_cursor(cursor: MouseCursor) needs { Input } { Input.set_mouse_cursor(cursor) }
+pub fn get_mouse_cursor() -> MouseCursor needs { Input } { Input.get_mouse_cursor() }
+pub fn backing_scale() -> f32 needs { Input } { Input.backing_scale() }
+pub fn is_window_resized() -> bool needs { Input } { Input.is_window_resized() }
+pub fn is_close_requested() -> bool needs { Input } { Input.is_close_requested() }
+pub fn cancel_window_close() needs { Input } { Input.cancel_window_close() }
 pub fn is_gamepad_available(pad: u32) -> bool needs { Input } { Input.is_gamepad_available(pad) }
 pub fn get_gamepad_name(pad: u32) -> str needs { Input } { Input.get_gamepad_name(pad) }
 pub fn is_gamepad_button_down(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_down(pad, btn) }
@@ -1073,6 +1180,8 @@ pub service fletch.Input.TestControl {
     fn set_touch_point(id: i32, pos: math.Vec2)
     fn clear_touch_point(id: i32)
     fn clear_all_touches()
+    fn set_backing_scale(scale: f32)
+    fn mark_window_resized()
     fn request_close(should_close: bool)
 }
 
@@ -1132,6 +1241,24 @@ pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
     }
     fn window_should_close() -> bool {
         Shared.with_mutex(state) { s => s.window_should_close() }
+    }
+    fn set_mouse_cursor(cursor: MouseCursor) {
+        Shared.with_mutex(state) { mut s => s.set_mouse_cursor(cursor) }
+    }
+    fn get_mouse_cursor() -> MouseCursor {
+        Shared.with_mutex(state) { s => s.get_mouse_cursor() }
+    }
+    fn backing_scale() -> f32 {
+        Shared.with_mutex(state) { s => s.get_backing_scale() }
+    }
+    fn is_window_resized() -> bool {
+        Shared.with_mutex(state) { s => s.is_window_resized() }
+    }
+    fn is_close_requested() -> bool {
+        Shared.with_mutex(state) { s => s.is_close_requested() }
+    }
+    fn cancel_window_close() {
+        Shared.with_mutex(state) { mut s => s.cancel_window_close() }
     }
     fn is_gamepad_available(pad: u32) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_available(pad) } }
     fn get_gamepad_name(pad: u32) -> str { Shared.with_mutex(state) { s => s.get_gamepad_name(pad) } }
@@ -1203,6 +1330,12 @@ pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
     }
     fn clear_all_touches() {
         Shared.with_mutex(state) { mut s => s.clear_all_touches() }
+    }
+    fn set_backing_scale(scale: f32) {
+        Shared.with_mutex(state) { mut s => s.set_backing_scale(scale) }
+    }
+    fn mark_window_resized() {
+        Shared.with_mutex(state) { mut s => s.mark_window_resized() }
     }
     fn request_close(should_close: bool) {
         Shared.with_mutex(state) { mut s => s.request_close(should_close) }
@@ -1277,6 +1410,14 @@ pub fn fletch.Input.Test.clear_touch_point(id: i32) needs { fletch.Input.TestCon
 }
 pub fn fletch.Input.Test.clear_all_touches() needs { fletch.Input.TestControl } {
     fletch.Input.TestControl.clear_all_touches()
+}
+
+pub fn fletch.Input.Test.set_backing_scale(scale: f32) needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.set_backing_scale(scale)
+}
+
+pub fn fletch.Input.Test.mark_window_resized() needs { fletch.Input.TestControl } {
+    fletch.Input.TestControl.mark_window_resized()
 }
 
 pub fn fletch.Input.Test.request_close(should_close: bool) needs { fletch.Input.TestControl } {
