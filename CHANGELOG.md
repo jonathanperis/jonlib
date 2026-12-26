@@ -2,6 +2,64 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-beta.1] - 2026-12-26
+
+Completes all 15/15 Round-2 Studio parity items (`R2-01`–`R2-15`), adds pure-Blood RFC 1951 deflate/inflate + Base64url + SHA-256 codecs, `EXT_meshopt_compression`, and KTX2 v2 / GPU compressed textures across all 7 backends, adds opt-in `fletch_web.GpuPassCanvasLite` (cutting non-Shader3D Wasm32 builds by 18%–32%), and resolves all 47 findings from Adversarial Review #19 (`docs/ADVERSARIAL-REVIEW-M63.md`).
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.1 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.1 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.1 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Pure-Blood Codecs & GPU Compressed Textures (`codec.blood`, `meshopt.blood`, `ktx2.blood`, `caps: []`):**
+  - Added pure-Blood RFC 1951 raw deflate/inflate, Base64url, and SHA-256 (`codec.blood`), `EXT_meshopt_compression` decoding (`meshopt.blood` + proved kernel #57 `fletch.meshopt_reconstruct_vertex_plane` `8/0`), and KTX2 v2 + BC3/BC7/ASTC4x4 GPU compressed texture upload across all 7 backends (with CPU BC3 fallback and strict `mip_count <= max_mips` + block-alignment validation).
+- **Linear/sRGB Color, Cross-OS PBR Parity, Render State, Anisotropy & PostFX (`R2-01`–`R2-03`, `R2-06`, `R2-07`, `R2-09`):**
+  - Added `TextureColorSpace` (`.Srgb`/`.Linear` + `load_texture_srgb` + proved kernel #58 `fletch.srgb_rgba8_to_linear_batch` `18/0`) across all 7 backends to eliminate double-gamma washout.
+  - Unified Cook-Torrance GGX diffuse energy conservation `(1 - F) * (1 - metal) / PI` across all 7 backends.
+  - Added `RenderState3D` (`begin_render_state_3d`/`end_render_state_3d`: `depth_test`, `depth_write`, `cull_mode`, plus consistent 3D/`Shader3D` `BlendMode`).
+  - Added configurable `1x`–`16x` anisotropic texture sampling (`set_texture_anisotropy`).
+  - Added `PostFxKind.CasSharpen` (AMD FidelityFX CAS) and `PostFxKind.Ssr` (depth-aware Screen-Space Reflections) -> **15** built-in PostFX passes.
+  - Parsed `KHR_materials_emissive_strength` in `model.blood` and added in-place `update_mesh_gpu(id, mesh)` across all 7 backends (`D3D11_USAGE_DEFAULT` on Windows, atomic VB/IB replacement on Metal/D3D11).
+- **82-Key Input, Deferred Popups, OS Desktop UX & Pro Text Editing (`R2-04`, `R2-05`, `R2-10`–`R2-13`):**
+  - Expanded `Key` to 82 keys (+16 navigation/punctuation keys), wired `Home`/`End`, and switched Studio editing shortcuts (`Ctrl/Cmd+A/C/X/V/Z/Y`) to physical keys with `AltGr` excluded from `KeyModifiers.primary_shortcut()`.
+  - Deferred open `ui_dropdown_ex` and `ui_context_menu` rendering/hit-testing/scrolling into an end-of-frame overlay pass with prev-frame click blocking, modal guards, and viewport flip/clamp.
+  - Added 11-shape `MouseCursor` + `set_mouse_cursor` across desktop/web, non-blocking async `FileDialog` (Linux XDG Desktop Portal worker thread with `optional=dbus-1`, `kdialog`/`zenity`/`yad` fallback via `fork`/`execvp`, X11 `Xdnd` file drop, Win32 `CoInitializeEx`), and portable `backing_scale`/`is_window_resized`/`is_close_requested`/`cancel_window_close`.
+  - Upgraded `ui_textbox_ex`/`ui_multiline_textbox` (click-to-place caret, Shift/drag selection, Up/Down line navigation, word wrap, UTF-8 boundary snapping, pre-draw Cut) and smooth interpolated SV/Hue + `#RRGGBBAA` hex `ui_color_picker`.
+- **`Shader3D` Expressiveness, Audio Sub-Buses & `GpuPassCanvasLite` (`R2-08`, `R2-14`, `R2-15`):**
+  - Added `Shader3D` readable scene `Depth32F` (`sample_scene_depth`, `screen_uv()` with viewport dims via `ext3d.extra_meta.zw`), 4 auxiliary texture slots + vertex `sample_aux_lod`, `dFdx`/`dFdy`/`fwidth`, 2-cascade CSM+PCSS, `eval_extra_lights`, `sample_sky_ibl`, and shadow-pass vertex displacement across all 5 GPU emitters + CPU.
+  - Added `Music`/`Sfx`/`Ambience` sub-bus gains, `AudioDuckMode { Off, Manual, AutoOnSfx }`, loop points with persisted QOA crossfade state, equal-power BGM crossfade, and proved kernel #59 `fletch.audio_apply_bus_gain_ramp_stereo` (`9/0`).
+  - Split `Shader3DSlotMap` out of `fletch_web.GpuPassCanvasLite` (`nebula_drift_web`: `189,466 B`, `terra_bot_web`: `409,457 B`, `fletch_web_demo`: `550,532 B`, all `0` Wasm32 imports).
+- **Adversarial Review #19 (`docs/ADVERSARIAL-REVIEW-M63.md`):**
+  - Resolved `47/47` findings (`11 P0`, `22 P1`, `14 P2`) across core rendering/`Shader3D`/audio/codecs, UI/input/platform, all 5 native C/Obj-C shims (incl. Linux/Android Vulkan `vk_create_depth_resolve_pipe`/`vk_create_shader_pipe_rp`, Windows `ID3DBlob`/`D3D11_USAGE_DEFAULT`/`CheckFormatSupport`, slice ABI `size_t len` on `file_dialog_poll`/`get_ime_preedit`, missing `.h` prototypes), and Wasm32/`bridge.mjs` (WebGPU `lastCasc = -1`, WebGL2 depth-only shadow programs `progSh`/`progShInst`, `depthMapGl` lookup, deferred compressed texture retirement).
+
+### API Notes
+
+- `Mixer.set_bus_ducking` takes `AudioDuckMode { Off, Manual, AutoOnSfx }`.
+- `fletch_web.GpuPassCanvasLite` is the opt-in layer for Wasm32 apps that do not use custom 3D shaders.
+- `Shader3D` rejects `bool` in `struct Params` and packs `vec3*` at 16B stride. `sample_sky_ibl(dir, roughness)` scales by `ibl_strength` when `has_ibl` is true, else `1.0`.
+- `KeyModifiers.primary_shortcut()` returns `(ctrl && !alt) || super_key` (excluding `AltGr`).
+
+### Verification
+
+- `blood check`: `ok: check`; `blood lint pkg/ examples/`: `ok: 0 lint findings`.
+- `blood test --skip-tag display`: `256/256` passed (`0` failed, `40` cross-OS skipped, `0` refused).
+- `blood test --seeds 0:64 -k 'property:'`: `63/63` passed.
+- Standalone `--prove`: `59/59` kernels at `0 checked` (`'(^|[^0-9])0 checked([^0-9]|$)'`).
+- macOS ASan: `53/53` (`fletch_mac`/`ios`/`showcase`/`terra_bot_web`), `1/1` (`nebula_core` deterministic), `4/4` (`terra_core` M3).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Wasm32 `--emit cdylib --release --opt z`: `fletch_web` `550,532 B`, `nebula_drift_web` `189,466 B`, `terra_bot_web` `409,457 B` (`0` imports, `stable30=ok`, `helpers=ok`).
+- Chrome 159 CDP (`verify_browser.mjs`): `16/16` passed.
+
 ## [0.1.0-alpha.7] - 2026-12-25
 
 Adds native desktop/editor OS platform services (`Clipboard`, `FileDialog`, `Shell`, drag-and-drop files, UTF-8/IME composition, and modifier/shortcut helpers across all 7 backends) and an expanded immediate-mode Studio UI widget kit (`ttf.blood`/SDF font binding, 9 new widgets, modal focus trap, and Gamepad D-pad/Stick navigation).

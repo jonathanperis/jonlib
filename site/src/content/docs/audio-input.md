@@ -16,6 +16,7 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
   - `Ogg Vorbis I` streaming decoder with Floor 1, Residue 0/1/2, FFT IMDCT (`ogg_vorbis.blood`)
   - `MPEG-1/2/2.5 Layer III` MP3 decoder with bit reservoir & ID3 skipping (`mp3.blood`)
 - **Arcade SFX (`sfx.blood`):** Deterministic 8-preset synthesizer (`Laser`, `Jump`, `Coin`, `Explosion`, `Powerup`, `Hit`, `Blip`, `Alarm`) with ADSR, pitch sweep, vibrato, and xorshift64* noise.
+- **Sub-buses, ducking & seamless crossfade:** `Music`/`Sfx`/`Ambience` sub-bus gains, `AudioDuckMode` (`Off`, `Manual`, `AutoOnSfx`), sample-accurate loop points with persisted QOA crossfade state, equal-power BGM crossfade, and proved kernel `audio_apply_bus_gain_ramp_stereo` (`9/0`).
 - **Handles:** Generational `SoundId` and `MusicId` (backed by `Mixer.music: Vec<MusicSlot>`) inside `SoundSlotMap`.
 
 ## 3D Spatial Audio & Master DSP (`spatial_audio.blood`, `audio.blood`)
@@ -30,9 +31,9 @@ Fletch handles decoding, mixing, spatialization, DSP effects, input gestures, an
 
 `service Input` plus pure-core `Clipboard`, `FileDialog`, and `Shell` services unify desktop, mobile, and browser integration without global state (isolated in per-OS `Platform` layers and deterministic `fletch.Headless.Platform` for tests):
 
-- Keyboard (`is_key_down`, `is_key_pressed`, repeat, full valid Unicode scalar ring, `text_input()`, `ImeComposition`, `KeyModifiers`, `is_shortcut_pressed`)
-- Mouse (position, delta, buttons, wheel, hide/lock) & drag-and-drop (`dropped_files()`, live on macOS `NSDraggingDestination`, Windows `WM_DROPFILES`, and Web `attachFileDrop`)
-- Native OS services: UTF-8 `Clipboard` (`get_text`/`set_text`), `FileDialog` (`open_file`/`save_file` with sanitized extension filters), and `Shell` (scheme-allowlisted `open_url` + validated `app_data_dir`)
+- Keyboard (`82` keys incl. navigation & punctuation, `is_key_down`, `is_key_pressed`, repeat, full valid Unicode scalar ring, `text_input()`, `ImeComposition`, `KeyModifiers` with `AltGr`-safe `primary_shortcut()`, physical-key editing shortcuts)
+- Mouse (position, delta, buttons, wheel, hide/lock, 11-shape `MouseCursor` via `set_mouse_cursor`) & drag-and-drop (`dropped_files()`, live on macOS `NSDraggingDestination`, Linux X11 `Xdnd`, Windows `WM_DROPFILES`, and Web `attachFileDrop`)
+- Native OS services & portable window lifecycle: UTF-8 `Clipboard` (`get_text`/`set_text`), non-blocking async `FileDialog` (Linux XDG Desktop Portal worker thread / `kdialog` / `zenity` fallback, macOS `NSOpenPanel`/`NSSavePanel`, Windows `GetOpenFileNameW`/`GetSaveFileNameW` with sanitized extension filters), `Shell` (scheme-allowlisted `open_url` + validated `app_data_dir`), `backing_scale()`, `is_window_resized()`, and close interception (`is_close_requested()` / `cancel_window_close()`)
 - Gamepads (`GameController` macOS/iOS, `evdev` Linux, `XInput` Windows, Gamepad API Web)
 - Multi-touch up to `MAX_TOUCH_POINTS` (10) across all 7 backends
 - Pure-Blood `GestureDetector` emitting `Tap`, `DoubleTap`, `Hold`, `Drag`, `SwipeRight`, `SwipeLeft`, `SwipeUp`, `SwipeDown`, `PinchIn`, and `PinchOut`

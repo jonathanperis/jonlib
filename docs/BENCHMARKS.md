@@ -79,15 +79,15 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **484,174 B** *(M57: includes `gpumesh`, `hdr_diorama`, `m57_diorama` + `Shader3DSlotMap`, `0` imports)* | **0** | Strict backend (M57): WebGPU `235`, WebGL2 `256`, Canvas2D `205`, Modern GPU WebGPU `489`, WebGL2 `477`, Retained `GpuMeshId` WebGPU `82` / WebGL2 `82`, HDR Diorama WebGPU `32` / WebGL2 `32`, **M57 Diorama WebGPU `244` / WebGL2 `242`** (`ext3d=true csm=true c3d=2/2`) |
-| `nebula_drift_web-optz.wasm` | **277,729 B** *(M57: `-61.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M57): WebGPU `415`, WebGL2 `507`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **499,894 B** *(M57: `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M57): WebGPU `592` (`toggleDiff=110094 reset=ok`), WebGL2 `563` (`toggleDiff=118034 reset=ok`) |
+| `fletch_web-optz.wasm` | **550,532 B** *(`v0.1.0-beta.1`: full `GpuPassCanvas` + `R2-08` `Shader3D`, `0` imports)* | **0** | Strict backend (`v0.1.0-beta.1`): WebGPU `235`, WebGL2 `256`, Canvas2D `197`, Modern GPU WebGPU `477` / WebGL2 `473`, Retained `GpuMeshId` WebGPU `82` / WebGL2 `82`, HDR Diorama WebGPU `32` / WebGL2 `32`, **GGX/CSM/WGSL Diorama WebGPU `258` / WebGL2 `256`** (`ext3d=true csm=true c3d=2/2`) |
+| `nebula_drift_web-optz.wasm` | **189,466 B** *(`v0.1.0-beta.1`: `GpuPassCanvasLite`, `-73.6%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (`v0.1.0-beta.1`): WebGPU `503`, WebGL2 `507`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **409,457 B** *(`v0.1.0-beta.1`: `GpuPassCanvasLite`, `st=800 B`, `stable30=ok`)* | **0** | Strict backend (`v0.1.0-beta.1`): WebGPU `579` (`toggleDiff=107474 reset=ok`), WebGL2 `569` (`toggleDiff=118186 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M58 (**`56/56` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M63 / `v0.1.0-beta.1` (**`59/59` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -149,6 +149,9 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.agx_tonemap_buffer` | **`100.0%` loop-proved** *(M56)* | `18 proved, 0 checked` |
 | `fletch.eval_pbr_ggx_fog_batch` | **`100.0%` loop-proved** *(M57)* | `12 proved, 0 checked` |
 | `fletch.ui_compute_virtual_row_rects` | **`100.0%` loop-proved** *(M58)* | `5 proved, 0 checked` |
+| `fletch.meshopt_reconstruct_vertex_plane` | **`100.0%` loop-proved** *(M59)* | `8 proved, 0 checked` |
+| `fletch.srgb_rgba8_to_linear_batch` | **`100.0%` loop-proved** *(M60)* | `18 proved, 0 checked` |
+| `fletch.audio_apply_bus_gain_ramp_stereo` | **`100.0%` loop-proved** *(M62)* | `9 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
