@@ -66,6 +66,7 @@ export interface WasmDemo {
   poster: string;
   wasm: string;
   source: string;
+  snippet: string[];
 }
 
 export interface DocNavEntry {
@@ -114,16 +115,16 @@ export const SITE_META = {
 export const BENCH_TABS: BenchTab[] = [
   {
     id: 'metal',
-    label: '2D Metal',
+    label: 'Metal 2D/3D',
     headlineStamp: '1.70×',
-    headlineCopy: 'faster than Raylib v6.2 rendering 250,000 bunnies (1M vertices/frame) on Apple M1 Metal via a zero-mutex direct-to-ring fast path.',
+    headlineCopy: 'faster than Raylib v6.2 at 250,000 bunnies (1M verts/frame) on Apple M1 Metal — plus 307.2k-tri retained GpuMeshId scenes at 850 fps.',
     leftHead: 'workload (apple m1, --release)',
     fletchHead: 'fletch',
-    baselineHead: 'raylib v6.2',
+    baselineHead: 'raylib / stream',
     rows: [
       {
         label: '250k bunnies (bulk)',
-        sub: '1,000,000 verts/frame · 100 fps',
+        sub: '1M verts/frame · 100 fps',
         fletchVal: '9.93 ms',
         baselineVal: '16.86 ms',
         gain: '1.70× faster',
@@ -139,7 +140,7 @@ export const BENCH_TABS: BenchTab[] = [
       },
       {
         label: '100k bunnies (bulk)',
-        sub: '400,000 verts/frame · 247 fps',
+        sub: '400k verts/frame · 247 fps',
         fletchVal: '4.05 ms',
         baselineVal: '7.64 ms',
         gain: '1.89× faster',
@@ -147,11 +148,19 @@ export const BENCH_TABS: BenchTab[] = [
       },
       {
         label: '50k bunnies (bulk)',
-        sub: '200,000 verts/frame · 454 fps',
+        sub: '200k verts/frame · 454 fps',
         fletchVal: '2.20 ms',
         baselineVal: '4.49 ms',
         gain: '2.04× faster',
         barPct: 49.0,
+      },
+      {
+        label: '307.2k tris (GpuMeshId)',
+        sub: '256k static + 51.2k shadow · 850 fps',
+        fletchVal: '1.18 ms',
+        baselineVal: '1.37 ms',
+        gain: '1.16× faster',
+        barPct: 86.0,
       },
     ],
   },
@@ -572,6 +581,19 @@ export const WASM_DEMOS: WasmDemo[] = [
     poster: '/posters/terra-bot.png',
     wasm: '/wasm/terra_bot_web.wasm',
     source: 'examples/terra_bot_web/',
+    snippet: [
+      '// examples/terra_bot_web — pure Blood, 0 JS imports',
+      'pub fn step_and_draw(game: mut TerraGame, dt: f32)',
+      '    needs { fletch.Draw, fletch.Draw3D, fletch.Collision3D } {',
+      '    terra_core.step_fixed(game, dt)',
+      '    fletch.begin_shadow_pass(game.sun, game.shadow_rt)',
+      '    terra_core.draw_casters(game)',
+      '    fletch.end_shadow_pass()',
+      '    fletch.begin_mode_3d(game.camera)',
+      '    terra_core.draw_terrain_ik_and_boids(game)',
+      '    fletch.end_mode_3d()',
+      '}',
+    ],
   },
   {
     id: 'nebula',
@@ -584,6 +606,19 @@ export const WASM_DEMOS: WasmDemo[] = [
     poster: '/posters/nebula-drift.png',
     wasm: '/wasm/nebula_drift_web.wasm',
     source: 'examples/nebula_drift_web/',
+    snippet: [
+      '// examples/nebula_drift_web — shared core across 7 targets',
+      'pub fn render_frame(sim: view NebulaSim)',
+      '    needs { fletch.Draw, fletch.Draw3D, fletch.Audio } {',
+      '    fletch.begin_texture_mode(sim.radar_rt)',
+      '    nebula_core.draw_radar_pip(sim)',
+      '    fletch.end_texture_mode()',
+      '    fletch.begin_mode_3d(sim.chase_cam)',
+      '    nebula_core.draw_canyon_and_rings(sim)',
+      '    fletch.end_mode_3d()',
+      '    fletch.draw_texture_pro(sim.radar_rt, hud_src, hud_dst)',
+      '}',
+    ],
   },
   {
     id: 'gpu',
@@ -596,6 +631,18 @@ export const WASM_DEMOS: WasmDemo[] = [
     poster: '/posters/gpu-showcase.png',
     wasm: '/wasm/fletch_web.wasm',
     source: 'examples/fletch_web_demo/',
+    snippet: [
+      '// examples/fletch_web_demo — universal 400B PBR ABI',
+      'provide {',
+      '    fletch_web.GpuPassCanvas(800u32, 600u32),',
+      '    fletch.Collision3D.World(256u64),',
+      '} {',
+      '    fletch.set_skybox_ibl(env_cubemap, 0.42f32)',
+      '    fletch.draw_mesh_gpu_instanced(pillar_id, pillars, mat)',
+      '    fletch.draw_mesh_gpu(torus_id, torus_xf, gold_pbr)',
+      '    fletch.apply_postfx(hdr_rt, fletch.PostFxKind.AgxTonemap)',
+      '}',
+    ],
   },
 ];
 

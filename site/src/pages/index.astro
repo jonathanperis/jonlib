@@ -50,10 +50,10 @@ const effModes = [
     line1: 'fletch.Headless.Software(128u32, 96u32),',
     line2: 'fletch.Collision3D.World(256u64),',
     line3: 'fletch.Headless.Audio',
-    note: 'deterministic software frame, zero-dynamics traces, and PCM checksum. zero window, zero GPU.',
-    devA: { name: 'software fb', sub: 'Headless.Software', kind: 'fb' },
-    devB: { name: 'collision world', sub: 'BVH + SAP · 0 alloc', kind: 'bvh' },
-    devC: { name: 'pcm capture', sub: 'Headless.Audio', kind: 'audio' },
+    note: 'deterministic software frame, zero-dynamics traces, and PCM checksum — zero window, zero GPU.',
+    devA: { name: 'software fb', sub: 'Headless.Software' },
+    devB: { name: 'collision world', sub: 'BVH + SAP · 0 alloc' },
+    devC: { name: 'pcm capture', sub: 'Headless.Audio' },
   },
   {
     id: 'metal',
@@ -62,9 +62,20 @@ const effModes = [
     line2: 'fletch.Collision3D.World(1024u64),',
     line3: 'fletch_mac.CoreAudio(48000u32, false)',
     note: 'AppKit + zero-mutex Metal 2D/3D rings, live Source-inspired traces, and CoreAudio pull loop.',
-    devA: { name: 'metal gpu', sub: 'CAMetalLayer · 400B PBR', kind: 'gpu' },
-    devB: { name: 'collision world', sub: '7 shapes · GJK-Cast', kind: 'bvh' },
-    devC: { name: 'coreaudio', sub: 'AudioQueue · 48 kHz', kind: 'audio' },
+    devA: { name: 'metal gpu', sub: 'CAMetalLayer · 400B PBR' },
+    devB: { name: 'collision world', sub: '7 shapes · GJK-Cast' },
+    devC: { name: 'coreaudio', sub: 'AudioQueue · 48 kHz' },
+  },
+  {
+    id: 'vulkan',
+    label: 'Linux Vulkan',
+    line1: 'fletch_linux.Window("Fletch", 1280u32, 720u32),',
+    line2: 'fletch.Collision3D.World(1024u64),',
+    line3: 'fletch_linux.PulseAudio(48000u32, false)',
+    note: 'Wayland/X11 + Vulkan 1.0 & shaderc runtime pipelines, evdev/gamepad input, and PulseAudio.',
+    devA: { name: 'vulkan 1.0', sub: 'shaderc · Wayland/X11' },
+    devB: { name: 'collision world', sub: '7 shapes · 0 alloc' },
+    devC: { name: 'pulse / alsa', sub: '48 kHz stereo ring' },
   },
   {
     id: 'wasm',
@@ -73,17 +84,11 @@ const effModes = [
     line2: 'fletch.Collision3D.World(512u64),',
     line3: '// AudioWorklet mounted by bridge.mjs',
     note: 'freestanding cdylib with 0 JS host imports. bridge.mjs runs WebGPU/WebGL2 + AudioWorklet.',
-    devA: { name: 'webgpu / gl2', sub: 'GpuPassCanvas · 0 imp', kind: 'gpu' },
-    devB: { name: 'collision world', sub: 'pure Blood in Wasm32', kind: 'bvh' },
-    devC: { name: 'audioworklet', sub: '16k-frame stereo ring', kind: 'audio' },
+    devA: { name: 'webgpu / gl2', sub: 'GpuPassCanvas · 0 imp' },
+    devB: { name: 'collision world', sub: 'pure Blood in Wasm32' },
+    devC: { name: 'audioworklet', sub: '16k-frame stereo ring' },
   },
 ] as const;
-
-const sapCells = Array.from({ length: 20 }, (_, i) => ({
-  idx: i,
-  oob: i >= 16,
-  label: i < 16 ? String(i).padStart(2, '0') : '×',
-}));
 ---
 
 <BaseLayout
@@ -124,16 +129,16 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
   </div>
 
   <main class="bs-wide-main">
-    <!-- Hero: 2-Column Editorial + Live Collision2D/BVH Instrument -->
+    <!-- Hero: Borderless Editorial + Live 60 FPS Bayer-Halftone 3D Monument -->
     <header id="top" class="bs-hero">
       <div class="hero-copy">
-        <a class="hero-release-pill" href={SITE_META.releasesUrl} target="_blank" rel="noopener noreferrer">
-          <span class="pill-ver">{SITE_META.version}</span>
-          <span class="pill-sep">·</span>
+        <a class="hero-eyebrow" href={SITE_META.releasesUrl} target="_blank" rel="noopener noreferrer">
+          <span class="ver">{SITE_META.version}</span>
+          <span>·</span>
           <span>blood {SITE_META.bloodVersion}</span>
-          <span class="pill-sep">·</span>
+          <span>·</span>
           <span>caps: []</span>
-          <span class="pill-arrow">↗</span>
+          <span>↗</span>
         </a>
 
         <div class="bs-lockup">
@@ -147,11 +152,12 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
 
         <div class="bs-hero-sub">
           <p class="bs-hero-lead">
-            a <a class="bs-stamp" href="#bench">stupidly fast</a> 2D/3D game engine for Blood with <a class="bs-stamp" href="#effects">embedded collision</a>, {SITE_META.proofCount} proved kernels, and <a class="bs-stamp" href="#wasm">0-import wasm32</a>.
+            a <a class="bs-stamp" href="#bench">zero-overhead</a> 2D/3D game engine for Blood.<br />
+            <a class="bs-stamp" href="#collision">embedded collision</a>, <a class="bs-stamp" href="#proofs">{SITE_META.proofCount} proved kernels</a>, and <a class="bs-stamp" href="#wasm">0-import wasm32</a>.
           </p>
 
           <p class="hero-note">
-            pure simulation core (<code>caps: []</code>, {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties). no ambient globals. originally inspired by raylib.
+            <span class="red">pure core (caps: []).</span> no ambient globals. {SITE_META.testCount} tests, {SITE_META.propertyCount} std.Tape properties, 7 hardware targets. originally inspired by raylib.
           </p>
 
           <div class="bs-install" data-install-root>
@@ -187,28 +193,25 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         </div>
       </div>
 
-      <!-- Interactive Collision2D & BVH Raycast Instrument -->
-      <div class="hero-instrument" aria-label="Interactive 2D BVH collision and raycast demo">
-        <div class="inst-bar">
-          <span class="inst-title">COLLISION2D · LIVE TRACE</span>
-          <button type="button" class="inst-mode-btn" id="hero-sim-mode" title="Click to switch trace mode">
-            ray + bounce ↻
-          </button>
+      <!-- Borderless Live 3D Bayer-Halftone Monument -->
+      <div class="hero-stage" aria-label="Interactive 3D halftone engine visualization">
+        <div class="hero-stage-wrap" id="hero-3d-wrap">
+          <canvas id="hero-3d-canvas" width="560" height="440" tabindex="0" aria-label="Interactive 3D sculpted monument with raycast bounce and cloth ribbon. Drag to orbit."></canvas>
         </div>
-        <div class="inst-canvas-wrap">
-          <canvas id="hero-sim-canvas" width="460" height="350" tabindex="0" aria-label="Interactive BVH trace visualizer. Move cursor to aim or click to switch modes."></canvas>
-        </div>
-        <div class="inst-telemetry" id="hero-sim-telemetry">
-          <span>nodes: <strong id="sim-nodes">0</strong> · hit: <strong id="sim-surf">NONE</strong></span>
-          <span>t=<strong id="sim-t">—</strong> · <span class="ok">0 allocs</span></span>
+        <div class="hero-stage-bar">
+          <div class="hero-modes" role="group" aria-label="Render mode">
+            <button type="button" class="hero-mode-btn" data-hero-mode="pbr" aria-pressed="true">halftone pbr</button>
+            <button type="button" class="hero-mode-btn" data-hero-mode="bvh" aria-pressed="false">bvh + normals</button>
+            <button type="button" class="hero-mode-btn" data-hero-mode="depth" aria-pressed="false">depth32f</button>
+          </div>
+          <span class="hero-stage-stat" id="hero-stage-stat"><strong>307k</strong> tri gpu path · drag to orbit · <span class="ok">0 allocs</span></span>
         </div>
       </div>
     </header>
 
-    <!-- Band 01: Really Fast -->
+    <!-- Band: Really Fast (Canvas Halftone Ink Bars) -->
     <section id="bench" class="bs-band bs-band-first" aria-label="Benchmarks">
       <div class="bs-rail">
-        <span class="band-idx">01 / BENCHMARKS</span>
         <h2>really fast</h2>
         <p class="rail-stat">
           <span class="bs-stamp" id="bench-rail-stamp">{BENCH_TABS[0].headlineStamp}</span>
@@ -261,8 +264,8 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                   <strong>{row.label}</strong>
                   <small>{row.sub}</small>
                 </div>
-                <div class="bench-track-bg" aria-hidden="true">
-                  <div class="bench-bar-fill" style={`width: ${row.barPct}%`}></div>
+                <div class="bench-canvas-track" aria-hidden="true">
+                  <canvas class="bench-bar-canvas" data-pct={row.barPct}></canvas>
                 </div>
                 <span class="r bench-gain">{row.gain}</span>
                 <span class="r bench-fletch">{row.fletchVal}</span>
@@ -274,13 +277,90 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 02: Effects, Not Globals (3-Service Live SVG Patch Wires) -->
+    <!-- Flagship Band: Embedded Collision Lab (Source-Inspired) -->
+    <section id="collision" class="bs-band" aria-label="Embedded collision and physics lab">
+      <div class="bs-rail">
+        <h2>embedded collision</h2>
+        <p>Inspired by Valve&rsquo;s Source engine: collision and physics live inside the engine core from day one, not bolted on afterward.</p>
+        <p><code>trace_hull_3d</code>, swept BVH, GJK+EPA convex manifolds, and XPBD cloth share the exact same world, materials, and zero-alloc queries.</p>
+        <a class="bs-rail-link" href={withBase('/docs/simulation/')}>simulation &amp; physics ↗</a>
+      </div>
+
+      <div class="bs-body" data-col-root>
+        <div class="bs-tabs-head">
+          <div class="bs-tabs" role="tablist" aria-label="Collision lab modes">
+            <button type="button" role="tab" id="col-tab-mover" aria-controls="col-panel-mover" tabindex="0" class="bs-tab" data-col-tab="mover" aria-selected="true">Capsule mover</button>
+            <button type="button" role="tab" id="col-tab-gjk" aria-controls="col-panel-gjk" tabindex="-1" class="bs-tab" data-col-tab="gjk" aria-selected="false">GJK + EPA</button>
+            <button type="button" role="tab" id="col-tab-cloth" aria-controls="col-panel-cloth" tabindex="-1" class="bs-tab" data-col-tab="cloth" aria-selected="false">XPBD cloth</button>
+          </div>
+          <button type="button" class="bs-action-link" id="col-play-btn">pause</button>
+        </div>
+
+        <p class="bs-try" id="col-hint">
+          a kinematic capsule sweeps across stairs, a steel ramp, low ceiling, and ice. <span class="act">scrub the timeline or drag directly on the cutaway.</span>
+        </p>
+
+        <div class="col-stage">
+          <canvas id="col-lab-canvas" width="780" height="320" aria-label="Interactive Source-inspired collision lab canvas"></canvas>
+        </div>
+
+        <div class="col-scrubber-row" id="col-scrubber-row">
+          <div class="col-scrub-track" id="col-scrub-track" role="slider" tabindex="0" aria-label="Capsule motion timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="28">
+            <div class="col-scrub-rail">
+              <div class="col-scrub-fill" id="col-scrub-fill"></div>
+              <div class="col-scrub-thumb" id="col-scrub-thumb"></div>
+            </div>
+          </div>
+          <span class="proof-meta" id="col-phase-pct">28%</span>
+        </div>
+
+        <div class="col-readout" id="col-readout">
+          <span class="bs-stamp">STEP UP</span>
+          <span><code>trace_hull_3d</code> cleared 3 concrete steps with auto-step lift · 0 runtime allocs</span>
+        </div>
+
+        <!-- Synced Blood code panels -->
+        <div class="col-panel" id="col-panel-mover" role="tabpanel" aria-labelledby="col-tab-mover" data-col-panel="mover">
+          <div class="home-source">
+            <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">move_and_slide</span>(world: <span class="tk-k">view</span> <span class="tk-t">CollisionWorld3D</span>, cap: <span class="tk-k">mut</span> <span class="tk-t">CapsuleMover</span>, vel: <span class="tk-t">Vec3</span>) {'{'}</span></div>
+            <div class="source-row" data-cm-line="sweep"><span class="source-text">    <span class="tk-k">let</span> tr = world.<span class="tk-f">trace_hull_3d</span>(cap.pos, vel, cap.shape, <span class="tk-n">0xFFFFu32</span>)</span></div>
+            <div class="source-row" data-cm-line="step"><span class="source-text">    <span class="tk-k">if</span> tr.hit &amp;&amp; tr.normal.y &lt; <span class="tk-n">0.35f32</span> &amp;&amp; world.<span class="tk-f">try_step_up</span>(cap, <span class="tk-n">0.45f32</span>) {'{'} <span class="tk-k">return</span> {'}'}</span></div>
+            <div class="source-row" data-cm-line="slide"><span class="source-text">    <span class="tk-k">if</span> tr.hit {'{'} cap.vel = <span class="tk-f">clip_velocity</span>(cap.vel, tr.normal, tr.surface.friction) {'}'}</span></div>
+            <div class="source-row" data-cm-line="ceil"><span class="source-text">    <span class="tk-k">if</span> tr.hit &amp;&amp; tr.normal.y &lt; -<span class="tk-n">0.6f32</span> {'{'} cap.vel.y = <span class="tk-f">min</span>(cap.vel.y, <span class="tk-n">0.0f32</span>) {'}'}</span></div>
+            <div class="source-row"><span class="source-text">{'}'}</span></div>
+          </div>
+        </div>
+
+        <div class="col-panel" id="col-panel-gjk" role="tabpanel" aria-labelledby="col-tab-gjk" data-col-panel="gjk" hidden>
+          <div class="home-source">
+            <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">solve_convex_pair</span>(a: <span class="tk-k">view</span> <span class="tk-t">ConvexHull</span>, b: <span class="tk-k">view</span> <span class="tk-t">Capsule</span>) -&gt; <span class="tk-t">Option</span>&lt;<span class="tk-t">Contact</span>&gt; {'{'}</span></div>
+            <div class="source-row" data-gjk-line="simplex"><span class="source-text">    <span class="tk-k">let</span> simplex = <span class="tk-f">gjk3d_intersect</span>(a, b) <span class="tk-c">// searches A ⊖ B for origin (0,0,0)</span></span></div>
+            <div class="source-row" data-gjk-line="sep"><span class="source-text">    <span class="tk-k">if</span> !simplex.contains_origin {'{'} <span class="tk-k">return</span> .<span class="tk-f">None</span> {'}'} <span class="tk-c">// witness distance &gt; 0</span></span></div>
+            <div class="source-row" data-gjk-line="epa"><span class="source-text">    <span class="tk-k">let</span> pen = <span class="tk-f">epa_expand_manifold</span>(a, b, simplex) <span class="tk-c">// min penetration normal + depth</span></span></div>
+            <div class="source-row"><span class="source-text">    .<span class="tk-f">Some</span>(<span class="tk-t">Contact</span> {'{'} normal: pen.normal, depth: pen.depth {'}'})</span></div>
+            <div class="source-row"><span class="source-text">{'}'}</span></div>
+          </div>
+        </div>
+
+        <div class="col-panel" id="col-panel-cloth" role="tabpanel" aria-labelledby="col-tab-cloth" data-col-panel="cloth" hidden>
+          <div class="home-source">
+            <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">tick_cloth</span>(cloth: <span class="tk-k">mut</span> <span class="tk-t">Cloth3D</span>, sphere: <span class="tk-t">ClothCollider3D</span>, dt: <span class="tk-t">f32</span>) {'{'}</span></div>
+            <div class="source-row hl-ok"><span class="source-text">    <span class="tk-f">cloth_xpbd_predict</span>(cloth, dt, wind) <span class="tk-c">// proved 10/0 · aerodynamic drag</span></span></div>
+            <div class="source-row hl-hot"><span class="source-text">    <span class="tk-f">cloth_xpbd_solve_constraints</span>(cloth, <span class="tk-n">6u32</span>) <span class="tk-c">// proved 5/0 · Gauss-Seidel</span></span></div>
+            <div class="source-row"><span class="source-text">    cloth.<span class="tk-f">collide_sphere</span>(sphere) <span class="tk-c">// 0 allocs · normal pushout + friction</span></span></div>
+            <div class="source-row"><span class="source-text">    cloth.<span class="tk-f">build_mesh_into</span>(mesh_out) <span class="tk-c">// smooth normals + double-sided</span></span></div>
+            <div class="source-row"><span class="source-text">{'}'}</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band: Effects, Not Globals (Upgraded Hardware Patchbay) -->
     <section id="effects" class="bs-band" aria-label="Typed effects">
       <div class="bs-rail">
-        <span class="band-idx">02 / TYPED EFFECTS</span>
-        <h2>effects</h2>
+        <h2>typed effects</h2>
         <p><code>needs</code> declares rendering, collision, and audio services directly in the function signature.</p>
-        <p><code>provide</code> swaps software tests for Metal, Vulkan, D3D11, or Wasm32 — zero ambient globals, LIFO teardown.</p>
+        <p><code>provide</code> swaps software tests for Metal, Vulkan, D3D11, or Wasm32 — zero ambient globals, deterministic LIFO teardown.</p>
         <a class="bs-rail-link" href={withBase('/docs/architecture/')}>architecture guide ↗</a>
       </div>
 
@@ -314,7 +394,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
             data-eff-panel={m.id}
             hidden={idx !== 0}
           >
-            <p class="bs-try">{m.note} <span class="act">hover a schematic or switch backends.</span></p>
+            <p class="bs-try">{m.note} <span class="act">hover a module or swap targets.</span></p>
             <div class="eff-stage" data-eff-stage>
               <svg class="eff-wires" aria-hidden="true">
                 {[0, 1, 2].map((wi) => (
@@ -323,7 +403,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                     <path class="wire-path" />
                     <path class="wire-spark" pathLength="1" />
                     <circle class="eff-dot" r="3" />
-                    <circle class="eff-socket" r="5" />
+                    <circle class="eff-socket" r="4.5" />
                   </g>
                 ))}
               </svg>
@@ -332,7 +412,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                 <div class="home-source">
                   <div class="source-row"><span class="source-text"><span class="tk-k">fn</span> <span class="tk-f">step_and_render</span>(world: <span class="tk-k">view</span> <span class="tk-t">World</span>)</span></div>
                   <div class="source-row"><span class="source-text">    <span class="tk-k">needs</span> {'{ fletch.Draw3D, fletch.Collision3D, fletch.Audio } {'}</span></div>
-                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">draw_mesh_3d</span>(world.mesh, xf, tex, tint)<span class="eff-pin" data-pin="0"></span></span></div>
+                  <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">draw_mesh_gpu</span>(world.mesh, xf, tex, tint)<span class="eff-pin" data-pin="0"></span></span></div>
                   <div class="source-row"><span class="source-text">    <span class="tk-k">let</span> hit = fletch.<span class="tk-f">trace_ray_3d</span>(origin, dir, <span class="tk-n">64.0f32</span>, mask)<span class="eff-pin" data-pin="1"></span></span></div>
                   <div class="source-row"><span class="source-text">    fletch.<span class="tk-f">play_sound_3d</span>(world.hit_sfx, hit.point)<span class="eff-pin" data-pin="2"></span></span></div>
                   <div class="source-row"><span class="source-text">{'}'}</span></div>
@@ -353,12 +433,12 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                 <div class="eff-device" data-dev="0">
                   <div class="eff-device-anchor">
                     <span class="eff-jack" data-jack="0"></span>
-                    <svg viewBox="0 0 112 72" aria-hidden="true">
-                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
-                      <rect x="18" y="20" width="38" height="32" fill="#0d0d0c" stroke="#74726c" stroke-width="1" />
-                      <path d="M24 28h26M24 36h26M24 44h26M31 22v28M43 22v28" stroke="#353532" stroke-width="1" />
-                      <circle cx="78" cy="36" r="14" fill="#0d0d0c" stroke="#d8d6d0" stroke-width="1.4" />
-                      <circle cx="78" cy="36" r="5" fill="#dc1f3a" />
+                    <svg viewBox="0 0 146 78" aria-hidden="true">
+                      <line x1="2" y1="39" x2="26" y2="39" stroke="#302f2b" stroke-width="1" />
+                      <polygon points="34,54 74,68 120,52 80,38" fill="none" stroke="#57554f" stroke-width="1.1" />
+                      <polygon points="34,40 74,54 120,38 80,24" fill="rgba(220,31,58,0.12)" stroke="#dc1f3a" stroke-width="1.2" />
+                      <polygon points="34,26 74,40 120,24 80,10" fill="rgba(244,243,239,0.06)" stroke="#f4f3ef" stroke-width="1.3" />
+                      <circle cx="77" cy="25" r="3" fill="#f43250" />
                     </svg>
                   </div>
                   <strong>{m.devA.name}</strong>
@@ -368,13 +448,15 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                 <div class="eff-device" data-dev="1">
                   <div class="eff-device-anchor">
                     <span class="eff-jack" data-jack="1"></span>
-                    <svg viewBox="0 0 112 72" aria-hidden="true">
-                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
-                      <rect x="18" y="18" width="44" height="36" fill="none" stroke="#dc1f3a" stroke-width="1" stroke-dasharray="3 2" />
-                      <rect x="64" y="22" width="30" height="28" fill="none" stroke="#74726c" stroke-width="1" stroke-dasharray="3 2" />
-                      <polygon points="32,46 46,24 56,42" fill="#242422" stroke="#f4f3ef" stroke-width="1.2" />
-                      <line x1="12" y1="22" x2="96" y2="48" stroke="#f23652" stroke-width="1.5" />
-                      <circle cx="46" cy="33" r="3" fill="#7ee787" />
+                    <svg viewBox="0 0 146 78" aria-hidden="true">
+                      <line x1="2" y1="39" x2="24" y2="39" stroke="#302f2b" stroke-width="1" />
+                      <polygon points="48,14 98,14 114,28 64,28" fill="none" stroke="#504e49" stroke-width="1" stroke-dasharray="3 2" />
+                      <polygon points="48,14 64,28 64,64 48,50" fill="none" stroke="#504e49" stroke-width="1" stroke-dasharray="3 2" />
+                      <polygon points="64,28 114,28 114,64 64,64" fill="rgba(220,31,58,0.06)" stroke="#dc1f3a" stroke-width="1.2" />
+                      <polygon points="74,52 90,34 104,49" fill="#181816" stroke="#f4f3ef" stroke-width="1.2" />
+                      <line x1="24" y1="22" x2="128" y2="56" stroke="#f43250" stroke-width="1.5" />
+                      <line x1="82" y1="41" x2="72" y2="26" stroke="#7ee787" stroke-width="1.3" />
+                      <circle cx="82" cy="41" r="3" fill="#080808" stroke="#7ee787" stroke-width="1.5" />
                     </svg>
                   </div>
                   <strong>{m.devB.name}</strong>
@@ -384,10 +466,12 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
                 <div class="eff-device" data-dev="2">
                   <div class="eff-device-anchor">
                     <span class="eff-jack" data-jack="2"></span>
-                    <svg viewBox="0 0 112 72" aria-hidden="true">
-                      <rect x="8" y="10" width="96" height="52" rx="3" fill="#161614" stroke="#d8d6d0" stroke-width="1.6" />
-                      <path d="M18 36h10l6-16 8 32 8-24 6 14 6-10 6 8h24" fill="none" stroke="#f23652" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
-                      <line x1="18" y1="36" x2="94" y2="36" stroke="#2c2c29" stroke-width="1" />
+                    <svg viewBox="0 0 146 78" aria-hidden="true">
+                      <line x1="2" y1="39" x2="132" y2="39" stroke="#262623" stroke-width="1" />
+                      <line x1="22" y1="16" x2="22" y2="62" stroke="#262623" stroke-width="1" />
+                      <path d="M22 39 C34 12, 46 66, 58 39 C68 18, 76 60, 86 39 C96 24, 104 54, 114 39 C120 30, 126 44, 132 39" fill="none" stroke="#f43250" stroke-width="1.6" stroke-linecap="round" />
+                      <path d="M22 39 C36 28, 50 50, 64 39 C78 28, 92 50, 106 39 C116 32, 124 44, 132 39" fill="none" stroke="#706e68" stroke-width="1" stroke-dasharray="2 3" />
+                      <circle cx="58" cy="39" r="2.6" fill="#f4f3ef" />
                     </svg>
                   </div>
                   <strong>{m.devC.name}</strong>
@@ -400,10 +484,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 03: WebAssembly -->
+    <!-- Band: WebAssembly Seamless Cinema Stage -->
     <section id="wasm" class="bs-band" aria-label="WebAssembly demos">
       <div class="bs-rail">
-        <span class="band-idx">03 / WEBASSEMBLY</span>
         <h2>WebAssembly</h2>
         <p>
           Same pure-Blood simulation compiled with LLVM ThinLTO (<code>--release --opt z</code>) into freestanding modules with <code>0</code> JS host imports.
@@ -417,16 +500,15 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
 
       <div class="bs-body">
         <p class="bs-try">
-          real Blood Wasm32 rendered by WebGPU or WebGL2. <span class="act">click the canvas to boot a live build.</span>
+          real Blood Wasm32 rendered by WebGPU or WebGL2. <span class="act">run live below or inspect the pure-Blood source.</span>
         </p>
         <DemoStage compact={true} uid="home-stage" />
       </div>
     </section>
 
-    <!-- Band 04: Zero Bounds Checks (Interactive Proof Window + Live Line Sync) -->
+    <!-- Band: Zero Bounds Checks (Interactive Halftone Memory Oscilloscope) -->
     <section id="proofs" class="bs-band" aria-label="Static loop proofs">
       <div class="bs-rail">
-        <span class="band-idx">04 / STATIC PROOFS</span>
         <h2>zero bounds checks</h2>
         <p>
           Blood checks integer and slice bounds by default even in release mode. All <strong>{SITE_META.proofCount} engine kernels</strong> prove <code>0 checked</code> across Linux, macOS, and Windows CI.
@@ -438,35 +520,25 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
 
       <div class="bs-body" data-proof-section>
-        <div class="proof-tape-wrap">
+        <div class="proof-osc-wrap">
           <div class="proof-tape-head">
             <p class="bs-try" style="margin: 0;">
-              step through <code>entries[i]</code> where <code>e_len = 16</code>. <span class="act">drag past slot 15 to trigger the guard.</span>
+              scrub <code>entries[i]</code> where <code>e_len = 16</code>. <span class="act">drag past the crimson wall to trigger the exit guard.</span>
             </p>
-            <button type="button" class="bs-action-link" id="proof-replay">replay</button>
-          </div>
-
-          <div class="proof-legend" aria-hidden="true">
-            <span class="leg-ok">00–15 · proved in-bounds</span>
-            <span class="leg-oob">16–19 · exit guard</span>
+            <button type="button" class="bs-action-link" id="proof-replay">replay sweep</button>
           </div>
 
           <div
-            class="proof-window"
-            id="proof-window"
+            class="proof-osc-canvas-wrap"
+            id="proof-osc-wrap"
             role="slider"
             tabindex="0"
-            aria-label="Loop index i over 16 valid slots and 4 out-of-bounds slots"
+            aria-label="Loop index i over 16 proved memory slots and 4 unreachable guard slots"
             aria-valuemin="0"
             aria-valuemax="19"
             aria-valuenow="4"
           >
-            <div class="proof-bracket" id="proof-bracket"></div>
-            {sapCells.map((cell) => (
-              <div class={`proof-cell ${cell.oob ? 'oob' : ''} ${cell.idx === 15 ? 'wall-right' : ''}`} data-cell-idx={cell.idx}>
-                {cell.label}
-              </div>
-            ))}
+            <canvas id="proof-osc-canvas" width="760" height="148"></canvas>
           </div>
 
           <div class="proof-readout" id="proof-readout">
@@ -529,10 +601,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 05: Universal ABI + 7 Hardware Targets -->
+    <!-- Band: Universal ABI + 7 Hardware Targets -->
     <section id="targets" class="bs-band" aria-label="Hardware targets and ABI">
       <div class="bs-rail">
-        <span class="band-idx">05 / UNIVERSAL ABI</span>
         <h2>one abi, seven targets</h2>
         <p>
           Metal, Vulkan, D3D11, WebGPU, WebGL2, and CPU Software all read the exact same <code>@repr(C)</code> byte layouts.
@@ -628,10 +699,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 06: Lean Docs Index -->
+    <!-- Band: Lean Docs Index -->
     <section id="docs" class="bs-band" aria-label="Documentation">
       <div class="bs-rail">
-        <span class="band-idx">06 / DOCUMENTATION</span>
         <h2>lean docs</h2>
         <p>Eight tight, source-of-truth guides covering rendering, physics, cloth, NavMesh, shaders, audio, and Wasm32.</p>
         <a class="bs-rail-link" href={withBase('/docs/')}>start reading ↗</a>
@@ -650,10 +720,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       </div>
     </section>
 
-    <!-- Band 07: Support -->
+    <!-- Band: Support -->
     <section id="support" class="bs-band" aria-label="Support Fletch">
       <div class="bs-rail">
-        <span class="band-idx">07 / SUPPORT</span>
         <h2>support</h2>
         <p>Free, open-source, and zero-ad. Optional tips keep development, CI, and live Wasm demos moving.</p>
       </div>
@@ -665,7 +734,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
   </main>
 
   <script>
-    // Subtle muted-by-default WebAudio micro-click feedback
+    // Shared subtle muted-by-default WebAudio micro-click feedback
     let soundOn = false;
     let audioCtx: AudioContext | null = null;
     const sndBtn = document.getElementById('sound-toggle') as HTMLButtonElement | null;
@@ -679,7 +748,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(620, t);
         osc.frequency.exponentialRampToValueAtTime(190, t + 0.032);
-        gain.gain.setValueAtTime(0.035, t);
+        gain.gain.setValueAtTime(0.03, t);
         gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
         osc.connect(gain);
         gain.connect(audioCtx.destination);
@@ -701,327 +770,1165 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     }
 
-    // Shared WAI-ARIA tab wiring helper
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const BAYER4 = [
+      0, 8, 2, 10,
+      12, 4, 14, 6,
+      3, 11, 1, 9,
+      15, 7, 13, 5,
+    ];
+
     const wireTabs = (tabs: HTMLButtonElement[], activate: (tab: HTMLButtonElement, focus: boolean) => void) => {
       tabs.forEach((tab, idx) => {
-        tab.addEventListener('click', () => {
-          tick();
-          activate(tab, false);
-        });
+        tab.addEventListener('click', () => { tick(); activate(tab, false); });
         tab.addEventListener('keydown', (e) => {
           let nextIdx = -1;
           if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
           else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
           else if (e.key === 'Home') nextIdx = 0;
           else if (e.key === 'End') nextIdx = tabs.length - 1;
-          if (nextIdx >= 0) {
-            e.preventDefault();
-            tick();
-            activate(tabs[nextIdx], true);
-          }
+          if (nextIdx >= 0) { e.preventDefault(); tick(); activate(tabs[nextIdx], true); }
         });
       });
     };
 
-    // Hero Interactive Collision2D & BVH Raycast Instrument
+    // =========================================================================
+    // 1. Subtle Concentric Contour Atmospheric Field
+    // =========================================================================
     (() => {
-      const canvas = document.getElementById('hero-sim-canvas') as HTMLCanvasElement | null;
-      const modeBtn = document.getElementById('hero-sim-mode') as HTMLButtonElement | null;
-      const elNodes = document.getElementById('sim-nodes');
-      const elSurf = document.getElementById('sim-surf');
-      const elT = document.getElementById('sim-t');
+      const canvas = document.getElementById('ink-field-canvas') as HTMLCanvasElement | null;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      let vw = 0, vh = 0, px = 0, py = 0, tx = 0, ty = 0, raf = 0;
+      const resize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        vw = window.innerWidth; vh = window.innerHeight;
+        canvas.width = Math.floor(vw * dpr);
+        canvas.height = Math.floor(vh * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      const draw = () => {
+        px += (tx - px) * 0.04;
+        py += (ty - py) * 0.04;
+        ctx.clearRect(0, 0, vw, vh);
+        const cx = vw * 0.68 + px * 18;
+        const cy = Math.min(vh * 0.44, 410) + py * 12;
+        const radii = [160, 260, 380, 520, 680, 860];
+        radii.forEach((r, i) => {
+          ctx.beginPath();
+          ctx.strokeStyle = i === 2 ? 'rgba(220,31,58,0.048)' : `rgba(255,255,255,${Math.max(0.012, 0.032 - i * 0.004)})`;
+          ctx.lineWidth = 1;
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+        });
+        ctx.strokeStyle = 'rgba(255,255,255,0.02)';
+        ctx.beginPath();
+        ctx.moveTo(cx - 560, cy); ctx.lineTo(cx + 560, cy);
+        ctx.moveTo(cx, cy - 420); ctx.lineTo(cx, cy + 420);
+        ctx.stroke();
+        if (!reducedMotion) raf = requestAnimationFrame(draw);
+      };
+      resize();
+      draw();
+      window.addEventListener('resize', () => { resize(); if (reducedMotion) draw(); }, { passive: true });
+      window.addEventListener('pointermove', (e) => {
+        tx = (e.clientX / Math.max(1, vw)) - 0.5;
+        ty = (e.clientY / Math.max(1, vh)) - 0.5;
+      }, { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
+        else if (!reducedMotion && !raf) raf = requestAnimationFrame(draw);
+      });
+    })();
+
+    // =========================================================================
+    // 2. Hero Live 3D Bayer-Halftone Monument (Zero Dependencies)
+    // =========================================================================
+    (() => {
+      const canvas = document.getElementById('hero-3d-canvas') as HTMLCanvasElement | null;
+      const wrap = document.getElementById('hero-3d-wrap');
+      const modeBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-hero-mode]'));
+      const statEl = document.getElementById('hero-stage-stat');
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const W = 460;
-      const H = 350;
+      const W = 560, H = 440;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = W * dpr;
       canvas.height = H * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      type Shape =
-        | { kind: 'obb'; name: string; surf: string; cx: number; cy: number; hw: number; hh: number; ang: number }
-        | { kind: 'circle'; name: string; surf: string; cx: number; cy: number; r: number }
-        | { kind: 'cap'; name: string; surf: string; cx: number; cy: number; hl: number; r: number; ang: number };
+      // Crisp micro-stipple Z-buffered halftone raster buffer (2x crisp Risograph dots)
+      const RW = 280, RH = 220;
+      const zbuf = new Float32Array(RW * RH);
+      const colR = new Uint8Array(RW * RH);
+      const colG = new Uint8Array(RW * RH);
+      const colB = new Uint8Array(RW * RH);
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = RW;
+      offCanvas.height = RH;
+      const offCtx = offCanvas.getContext('2d')!;
+      const imgData = offCtx.createImageData(RW, RH);
 
-      const shapes: Shape[] = [
-        { kind: 'obb', name: 'OBB', surf: 'METAL', cx: 162, cy: 122, hw: 54, hh: 22, ang: -0.34 },
-        { kind: 'circle', name: 'CIRCLE', surf: 'ICE', cx: 332, cy: 196, r: 46 },
-        { kind: 'cap', name: 'CAPSULE', surf: 'RUBBER', cx: 150, cy: 256, hl: 42, r: 17, ang: 0.2 },
-        { kind: 'obb', name: 'OBB', surf: 'CONCRETE', cx: 344, cy: 74, hw: 44, hh: 18, ang: 0.42 },
+      type V3 = [number, number, number];
+      type Tri = [V3, V3, V3, V3, V3, V3, number]; // a,b,c, na,nb,nc, mat (0=core, 1=torus, 2=cloth)
+
+      const norm3 = (v: V3): V3 => {
+        const l = Math.hypot(v[0], v[1], v[2]) || 1;
+        return [v[0] / l, v[1] / l, v[2] / l];
+      };
+      const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const cross3 = (a: V3, b: V3): V3 => [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
       ];
+      const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-      const shapeAabb = (s: Shape) => {
-        if (s.kind === 'circle') return { x0: s.cx - s.r, y0: s.cy - s.r, x1: s.cx + s.r, y1: s.cy + s.r };
-        if (s.kind === 'obb') {
-          const c = Math.abs(Math.cos(s.ang)), sn = Math.abs(Math.sin(s.ang));
-          const ex = c * s.hw + sn * s.hh, ey = sn * s.hw + c * s.hh;
-          return { x0: s.cx - ex, y0: s.cy - ey, x1: s.cx + ex, y1: s.cy + ey };
+      // Build 2x subdivided geodesic icosahedron (320 crisp sculpted triangles with smooth vertex normals)
+      const phi = (1 + Math.sqrt(5)) / 2;
+      const baseV: V3[] = [
+        [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+        [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+        [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+      ].map((v) => norm3(v as V3));
+      const baseF: [number, number, number][] = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+      ];
+      const coreTris: Tri[] = [];
+      const coreR = 0.96;
+      const sCore = (v: V3): V3 => [v[0] * coreR, v[1] * coreR, v[2] * coreR];
+      const subdivide = (a: V3, b: V3, c: V3, depth: number) => {
+        if (depth === 0) {
+          coreTris.push([sCore(a), sCore(b), sCore(c), a, b, c, 0]);
+          return;
         }
-        const dx = Math.abs(Math.cos(s.ang)) * s.hl, dy = Math.abs(Math.sin(s.ang)) * s.hl;
-        return { x0: s.cx - dx - s.r, y0: s.cy - dy - s.r, x1: s.cx + dx + s.r, y1: s.cy + dy + s.r };
+        const ab = norm3([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]);
+        const bc = norm3([(b[0] + c[0]) * 0.5, (b[1] + c[1]) * 0.5, (b[2] + c[2]) * 0.5]);
+        const ca = norm3([(c[0] + a[0]) * 0.5, (c[1] + a[1]) * 0.5, (c[2] + a[2]) * 0.5]);
+        subdivide(a, ab, ca, depth - 1);
+        subdivide(b, bc, ab, depth - 1);
+        subdivide(c, ca, bc, depth - 1);
+        subdivide(ab, bc, ca, depth - 1);
       };
-      const unionBox = (a: ReturnType<typeof shapeAabb>, b: ReturnType<typeof shapeAabb>) => ({
-        x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1),
-      });
-      const padBox = (b: ReturnType<typeof shapeAabb>, p: number) => ({
-        x0: b.x0 - p, y0: b.y0 - p, x1: b.x1 + p, y1: b.y1 + p,
-      });
-      const leafBoxes = shapes.map(shapeAabb);
-      const bvhL = unionBox(leafBoxes[0], leafBoxes[2]);
-      const bvhR = unionBox(leafBoxes[1], leafBoxes[3]);
-      const bvhRoot = unionBox(bvhL, bvhR);
+      for (const [ia, ib, ic] of baseF) {
+        subdivide(baseV[ia], baseV[ib], baseV[ic], 2);
+      }
 
-      const rayAabb = (ox: number, oy: number, dx: number, dy: number, b: ReturnType<typeof shapeAabb>, maxT: number) => {
-        const invX = Math.abs(dx) > 1e-8 ? 1 / dx : 1e8;
-        const invY = Math.abs(dy) > 1e-8 ? 1 / dy : 1e8;
-        let t1 = (b.x0 - ox) * invX, t2 = (b.x1 - ox) * invX;
-        let tmin = Math.min(t1, t2), tmax = Math.max(t1, t2);
-        let ty1 = (b.y0 - oy) * invY, ty2 = (b.y1 - oy) * invY;
-        tmin = Math.max(tmin, Math.min(ty1, ty2));
-        tmax = Math.min(tmax, Math.max(ty1, ty2));
-        return tmax >= Math.max(0, tmin) && tmin <= maxT;
+      // Build orbiting Saturn torus ring (36 x 10 segments, OUTWARD winding + smooth vertex normals)
+      const torusTris: Tri[] = [];
+      const R = 1.66, r = 0.115, uSeg = 36, vSeg = 10;
+      const torusPt = (u: number, v: number): [V3, V3] => {
+        const cu = Math.cos(u), su = Math.sin(u), cv = Math.cos(v), sv = Math.sin(v);
+        const ct = R + r * cv;
+        return [[ct * cu, r * sv, ct * su], [cv * cu, sv, cv * su]];
       };
-
-      interface Hit { t: number; x: number; y: number; nx: number; ny: number; surf: string; shapeIdx: number }
-
-      const hitCircle = (ox: number, oy: number, dx: number, dy: number, cx: number, cy: number, r: number, maxT: number) => {
-        const fx = ox - cx, fy = oy - cy;
-        const b = fx * dx + fy * dy;
-        const c = fx * fx + fy * fy - r * r;
-        const disc = b * b - c;
-        if (disc < 0) return null;
-        const t = -b - Math.sqrt(disc);
-        if (t < 0.001 || t > maxT) return null;
-        const hx = ox + dx * t, hy = oy + dy * t;
-        const inv = 1 / Math.max(1e-6, Math.hypot(hx - cx, hy - cy));
-        return { t, x: hx, y: hy, nx: (hx - cx) * inv, ny: (hy - cy) * inv };
-      };
-
-      const hitShape = (ox: number, oy: number, dx: number, dy: number, s: Shape, idx: number, maxT: number, pad = 0): Hit | null => {
-        if (s.kind === 'circle') {
-          const h = hitCircle(ox, oy, dx, dy, s.cx, s.cy, s.r + pad, maxT);
-          return h ? { ...h, surf: s.surf, shapeIdx: idx } : null;
+      for (let i = 0; i < uSeg; i++) {
+        const u0 = (i / uSeg) * Math.PI * 2, u1 = ((i + 1) / uSeg) * Math.PI * 2;
+        for (let j = 0; j < vSeg; j++) {
+          const v0 = (j / vSeg) * Math.PI * 2, v1 = ((j + 1) / vSeg) * Math.PI * 2;
+          const [p00, n00] = torusPt(u0, v0), [p10, n10] = torusPt(u1, v0);
+          const [p11, n11] = torusPt(u1, v1), [p01, n01] = torusPt(u0, v1);
+          // Outward CCW winding: (p00, p11, p10) and (p00, p01, p11)
+          torusTris.push([p00, p11, p10, n00, n11, n10, 1], [p00, p01, p11, n00, n01, n11, 1]);
         }
-        if (s.kind === 'obb') {
-          const c = Math.cos(-s.ang), sn = Math.sin(-s.ang);
-          const lox = (ox - s.cx) * c - (oy - s.cy) * sn;
-          const loy = (ox - s.cx) * sn + (oy - s.cy) * c;
-          const ldx = dx * c - dy * sn;
-          const ldy = dx * sn + dy * c;
-          const hw = s.hw + pad, hh = s.hh + pad;
-          let tmin = -1e9, tmax = maxT, nx = 0, ny = 0;
-          if (Math.abs(ldx) < 1e-8) { if (lox < -hw || lox > hw) return null; }
-          else {
-            let t1 = (-hw - lox) / ldx, t2 = (hw - lox) / ldx, sgn = -1;
-            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; sgn = 1; }
-            if (t1 > tmin) { tmin = t1; nx = sgn; ny = 0; }
-            tmax = Math.min(tmax, t2);
+      }
+
+      const rotY = (v: V3, a: number): V3 => {
+        const c = Math.cos(a), s = Math.sin(a);
+        return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+      };
+      const rotX = (v: V3, a: number): V3 => {
+        const c = Math.cos(a), s = Math.sin(a);
+        return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
+      };
+      const rotZ = (v: V3, a: number): V3 => {
+        const c = Math.cos(a), s = Math.sin(a);
+        return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
+      };
+
+      const project = (p: V3, w: number, h: number): [number, number, number] => {
+        const camZ = 4.65;
+        const z = p[2] + camZ;
+        const fov = Math.min(w, h) * 0.96;
+        return [w * 0.5 + (p[0] * fov) / z, h * 0.5 - (p[1] * fov) / z, z];
+      };
+
+      let mode: 'pbr' | 'bvh' | 'depth' = 'pbr';
+      let yaw = -0.42, pitch = 0.22;
+      let dragging = false, lastX = 0, lastY = 0;
+      let hoverX = 0.52, hoverY = 0.36;
+      let raf = 0;
+
+      const rasterTri = (
+        a: V3, b: V3, c: V3,
+        na: V3, nb: V3, nc: V3,
+        mat: number,
+        lightDir: V3,
+        rimDir: V3,
+        wireList: { p0: [number, number, number]; p1: [number, number, number]; p2: [number, number, number]; n: V3; cen: V3; mat: number; lit: number }[],
+      ) => {
+        const e1 = sub3(b, a), e2 = sub3(c, a);
+        let flatN = norm3(cross3(e1, e2));
+        const cen: V3 = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+        if (mat !== 2 && dot3(flatN, [cen[0], cen[1], cen[2] + 4.65]) > 0) return;
+        if (mat === 2 && dot3(flatN, [0, 0, -1]) < 0) flatN = [-flatN[0], -flatN[1], -flatN[2]];
+
+        const p0 = project(a, RW, RH), p1 = project(b, RW, RH), p2 = project(c, RW, RH);
+        const hVec = norm3([lightDir[0], lightDir[1], lightDir[2] - 1]);
+
+        if (mode === 'bvh') {
+          const ndl = Math.max(0, dot3(flatN, lightDir));
+          const lit = 0.1 + ndl * 0.78;
+          wireList.push({ p0: project(a, W, H), p1: project(b, W, H), p2: project(c, W, H), n: flatN, cen, mat, lit });
+          return;
+        }
+
+        const minX = Math.max(0, Math.floor(Math.min(p0[0], p1[0], p2[0])));
+        const maxX = Math.min(RW - 1, Math.ceil(Math.max(p0[0], p1[0], p2[0])));
+        const minY = Math.max(0, Math.floor(Math.min(p0[1], p1[1], p2[1])));
+        const maxY = Math.min(RH - 1, Math.ceil(Math.max(p0[1], p1[1], p2[1])));
+        const denom = (p1[1] - p2[1]) * (p0[0] - p2[0]) + (p2[0] - p1[0]) * (p0[1] - p2[1]);
+        if (Math.abs(denom) < 1e-4) return;
+        const invD = 1 / denom;
+
+        for (let y = minY; y <= maxY; y++) {
+          for (let x = minX; x <= maxX; x++) {
+            const w0 = ((p1[1] - p2[1]) * (x - p2[0]) + (p2[0] - p1[0]) * (y - p2[1])) * invD;
+            const w1 = ((p2[1] - p0[1]) * (x - p2[0]) + (p0[0] - p2[0]) * (y - p2[1])) * invD;
+            const w2 = 1 - w0 - w1;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            const z = w0 * p0[2] + w1 * p1[2] + w2 * p2[2];
+            const idx = y * RW + x;
+            if (z >= zbuf[idx]) continue;
+            zbuf[idx] = z;
+
+            // Smooth Phong-interpolated normal blended 78% smooth / 22% flat for sculpted faceted halftone
+            const snx = w0 * na[0] + w1 * nb[0] + w2 * nc[0];
+            const sny = w0 * na[1] + w1 * nb[1] + w2 * nc[1];
+            const snz = w0 * na[2] + w1 * nb[2] + w2 * nc[2];
+            const sn = mat === 2 ? flatN : norm3([
+              snx * 0.78 + flatN[0] * 0.22,
+              sny * 0.78 + flatN[1] * 0.22,
+              snz * 0.78 + flatN[2] * 0.22,
+            ]);
+
+            const ndl = Math.max(0, dot3(sn, lightDir));
+            const spec = Math.pow(Math.max(0, dot3(sn, hVec)), mat === 1 ? 30 : 18);
+            const rim = Math.pow(1 - Math.max(0, -sn[2]), 2.2) * Math.max(0, 0.35 + 0.65 * dot3(sn, rimDir));
+            const lit = 0.08 + ndl * (mat === 2 ? 0.68 : 0.76) + spec * (mat === 1 ? 0.92 : 0.58);
+            const thr = (BAYER4[((y & 3) << 2) | (x & 3)] + 0.5) / 16;
+
+            if (mode === 'depth') {
+              const d = Math.max(0, Math.min(1, 1 - (z - 2.65) / 3.4));
+              const band = Math.abs(((z * 6.5) % 1) - 0.5) < 0.04;
+              if (band) {
+                colR[idx] = 244; colG[idx] = 50; colB[idx] = 80;
+              } else if (d > thr) {
+                const v = Math.round(48 + d * 195);
+                colR[idx] = v; colG[idx] = v - 2; colB[idx] = v - 5;
+              } else {
+                colR[idx] = 10; colG[idx] = 10; colB[idx] = 10;
+              }
+            } else if (mat === 2) {
+              if (lit > thr * 1.05) {
+                colR[idx] = lit > 0.66 ? 246 : 216;
+                colG[idx] = lit > 0.66 ? 78 : 34;
+                colB[idx] = lit > 0.66 ? 102 : 60;
+              } else {
+                colR[idx] = 48; colG[idx] = 12; colB[idx] = 18;
+              }
+            } else if (rim > 0.24 && rim > thr * 0.88) {
+              colR[idx] = 232; colG[idx] = 34; colB[idx] = 62;
+            } else if (mat === 1) {
+              if (lit > thr) {
+                if (lit > 0.74) { colR[idx] = 246; colG[idx] = 245; colB[idx] = 240; }
+                else if (lit > 0.42) { colR[idx] = 224; colG[idx] = 46; colB[idx] = 74; }
+                else { colR[idx] = 112; colG[idx] = 20; colB[idx] = 34; }
+              } else {
+                colR[idx] = 8; colG[idx] = 8; colB[idx] = 8;
+              }
+            } else if (lit > thr) {
+              if (lit > 0.78) { colR[idx] = 246; colG[idx] = 245; colB[idx] = 240; }
+              else if (lit > 0.5) { colR[idx] = 192; colG[idx] = 190; colB[idx] = 184; }
+              else if (lit > 0.26) { colR[idx] = 116; colG[idx] = 114; colB[idx] = 108; }
+              else { colR[idx] = 56; colG[idx] = 54; colB[idx] = 52; }
+            } else {
+              colR[idx] = 8; colG[idx] = 8; colB[idx] = 8;
+            }
           }
-          if (Math.abs(ldy) < 1e-8) { if (loy < -hh || loy > hh) return null; }
-          else {
-            let t1 = (-hh - loy) / ldy, t2 = (hh - loy) / ldy, sgn = -1;
-            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; sgn = 1; }
-            if (t1 > tmin) { tmin = t1; nx = 0; ny = sgn; }
-            tmax = Math.min(tmax, t2);
-          }
-          if (tmax < tmin || tmin < 0.001 || tmin > maxT) return null;
-          const wc = Math.cos(s.ang), ws = Math.sin(s.ang);
-          return { t: tmin, x: ox + dx * tmin, y: oy + dy * tmin, nx: nx * wc - ny * ws, ny: nx * ws + ny * wc, surf: s.surf, shapeIdx: idx };
         }
-        // Capsule: 2 end circles + oriented core box
-        const c = Math.cos(s.ang), sn = Math.sin(s.ang);
-        const ax = s.cx - c * s.hl, ay = s.cy - sn * s.hl;
-        const bx = s.cx + c * s.hl, by = s.cy + sn * s.hl;
-        let best: Hit | null = null;
-        for (const [ex, ey] of [[ax, ay], [bx, by]]) {
-          const h = hitCircle(ox, oy, dx, dy, ex, ey, s.r + pad, best ? best.t : maxT);
-          if (h) best = { ...h, surf: s.surf, shapeIdx: idx };
-        }
-        const core = hitShape(ox, oy, dx, dy, { kind: 'obb', name: '', surf: s.surf, cx: s.cx, cy: s.cy, hw: s.hl, hh: s.r, ang: s.ang }, idx, best ? best.t : maxT, pad);
-        if (core && (!best || core.t < best.t)) best = core;
-        return best;
-      };
-
-      const modes = ['ray + bounce', 'swept capsule', 'slide mover'] as const;
-      let modeIdx = 0;
-      const origin = { x: 46, y: 74 };
-      const aim = { x: 240, y: 158 };
-      let pointerActive = false;
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-      const drawBox = (b: ReturnType<typeof shapeAabb>, stroke: string, dash: number[], fill?: string) => {
-        ctx.save();
-        if (fill) { ctx.fillStyle = fill; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1;
-        ctx.setLineDash(dash);
-        ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
-        ctx.restore();
       };
 
       const render = (time: number) => {
-        if (!pointerActive && !reduced) {
-          aim.x = 225 + Math.cos(time * 0.00075) * 115;
-          aim.y = 165 + Math.sin(time * 0.0011) * 95;
+        const t = reducedMotion ? 1.4 : time * 0.00045;
+        if (!dragging && !reducedMotion) yaw += 0.0038;
+        const lightDir = norm3([0.58 + (hoverX - 0.5) * 0.8, 0.72 - (hoverY - 0.5) * 0.45, -0.78]);
+        const rimDir = norm3([-0.74, -0.42, 0.48]);
+
+        zbuf.fill(999);
+        colR.fill(8); colG.fill(8); colB.fill(8);
+        const wireList: { p0: [number, number, number]; p1: [number, number, number]; p2: [number, number, number]; n: V3; cen: V3; mat: number; lit: number }[] = [];
+
+        const xformCore = (v: V3): V3 => rotX(rotY(v, yaw), pitch);
+        // Heroic Saturn diagonal tilt: front swings across lower-left, back sweeps behind upper-right
+        const xformTorus = (v: V3): V3 => rotZ(rotX(rotY(v, -yaw * 0.55 + t * 0.55), 0.36 + pitch * 0.22), -0.44);
+
+        for (const [a, b, c, na, nb, nc, mat] of coreTris) {
+          rasterTri(xformCore(a), xformCore(b), xformCore(c), xformCore(na), xformCore(nb), xformCore(nc), mat, lightDir, rimDir, wireList);
         }
-        const pad = modeIdx === 0 ? 0 : 12;
+        for (const [a, b, c, na, nb, nc, mat] of torusTris) {
+          rasterTri(xformTorus(a), xformTorus(b), xformTorus(c), xformTorus(na), xformTorus(nb), xformTorus(nc), mat, lightDir, rimDir, wireList);
+        }
+
+        // Fluttering XPBD cloth banner cleanly on the left flank outside the torus ring
+        const cols = 8, rows = 4;
+        const grid: V3[][] = [];
+        for (let gy = 0; gy < rows; gy++) {
+          const row: V3[] = [];
+          for (let gx = 0; gx < cols; gx++) {
+            const fx = gx / (cols - 1), fy = gy / (rows - 1);
+            const wave = Math.sin(fx * 5.0 - t * 4.4 + fy * 1.4) * (0.025 + fx * 0.14) + (hoverY - 0.5) * fx * 0.18;
+            const droop = fx * fx * 0.12;
+            const lv: V3 = [-2.02 + fx * 0.74, 0.28 - fy * 0.62 - droop, -0.18 + wave];
+            row.push(lv);
+          }
+          grid.push(row);
+        }
+        const nZero: V3 = [0, 0, -1];
+        for (let gy = 0; gy < rows - 1; gy++) {
+          for (let gx = 0; gx < cols - 1; gx++) {
+            rasterTri(grid[gy][gx], grid[gy][gx + 1], grid[gy + 1][gx + 1], nZero, nZero, nZero, 2, lightDir, rimDir, wireList);
+            rasterTri(grid[gy][gx], grid[gy + 1][gx + 1], grid[gy + 1][gx], nZero, nZero, nZero, 2, lightDir, rimDir, wireList);
+          }
+        }
+
         ctx.clearRect(0, 0, W, H);
 
-        // Background grid
-        ctx.strokeStyle = 'rgba(255,255,255,0.032)';
-        ctx.lineWidth = 1;
-        for (let gx = 0; gx <= W; gx += 32) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
-        for (let gy = 0; gy <= H; gy += 32) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
-
-        const dlen = Math.max(1e-5, Math.hypot(aim.x - origin.x, aim.y - origin.y));
-        const baseDx = (aim.x - origin.x) / dlen;
-        const baseDy = (aim.y - origin.y) / dlen;
-
-        // Trace ray / swept hull / slide mover first so highlights and BVH pruning reflect actual hits
-        const traceOnce = (ox: number, oy: number, dx: number, dy: number, maxT: number): Hit | null => {
-          let best: Hit | null = null;
-          shapes.forEach((s, idx) => {
-            const h = hitShape(ox, oy, dx, dy, s, idx, best ? best.t : maxT, pad);
-            if (h) best = h;
+        if (mode !== 'bvh') {
+          const d = imgData.data;
+          for (let i = 0; i < RW * RH; i++) {
+            const k = i * 4;
+            d[k] = colR[i];
+            d[k + 1] = colG[i];
+            d[k + 2] = colB[i];
+            d[k + 3] = (colR[i] === 8 && colG[i] === 8 && colB[i] === 8) ? 0 : 255;
+          }
+          offCtx.putImageData(imgData, 0, 0);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(offCanvas, 0, 0, W, H);
+          ctx.imageSmoothingEnabled = true;
+        } else {
+          // BVH + wireframe + outward face normals
+          wireList.sort((a, b) => b.cen[2] - a.cen[2]);
+          ctx.lineWidth = 0.75;
+          for (const tri of wireList) {
+            ctx.beginPath();
+            ctx.moveTo(tri.p0[0], tri.p0[1]);
+            ctx.lineTo(tri.p1[0], tri.p1[1]);
+            ctx.lineTo(tri.p2[0], tri.p2[1]);
+            ctx.closePath();
+            ctx.strokeStyle = tri.mat === 2
+              ? 'rgba(244,50,80,0.48)'
+              : tri.mat === 1
+                ? 'rgba(244,50,80,0.32)'
+                : `rgba(232,230,225,${0.08 + tri.lit * 0.24})`;
+            ctx.stroke();
+            if (tri.mat === 0 && tri.lit > 0.56) {
+              const c0 = project(tri.cen, W, H);
+              const c1 = project([tri.cen[0] + tri.n[0] * 0.16, tri.cen[1] + tri.n[1] * 0.16, tri.cen[2] + tri.n[2] * 0.16], W, H);
+              ctx.strokeStyle = 'rgba(126,231,135,0.52)';
+              ctx.beginPath(); ctx.moveTo(c0[0], c0[1]); ctx.lineTo(c1[0], c1[1]); ctx.stroke();
+            }
+          }
+          // 3D AABB BVH bounding cage around core
+          const b = 1.06;
+          const corners: V3[] = [
+            [-b, -b, -b], [b, -b, -b], [b, b, -b], [-b, b, -b],
+            [-b, -b, b], [b, -b, b], [b, b, b], [-b, b, b],
+          ].map((v) => xformCore(v as V3));
+          const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+          ctx.save();
+          ctx.strokeStyle = 'rgba(244,50,80,0.68)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          edges.forEach(([i, j]) => {
+            const p0 = project(corners[i], W, H), p1 = project(corners[j], W, H);
+            ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
           });
-          return best;
+          ctx.restore();
+        }
+
+        // Sleek vertical mast anchoring the left cloth banner
+        const mastTop = project([-2.02, 0.42, -0.18], W, H);
+        const mastBot = project([-2.02, -0.82, -0.18], W, H);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(232,230,225,0.42)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath(); ctx.moveTo(mastTop[0], mastTop[1]); ctx.lineTo(mastBot[0], mastBot[1]); ctx.stroke();
+        ctx.fillStyle = '#f43250';
+        ctx.beginPath(); ctx.arc(mastTop[0], mastTop[1], 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+
+        // Exact 3D raycast beam hitting the sculpted core + emerald normal + bounce
+        const rayHitLocal = norm3([-0.38, 0.42, -0.82]);
+        const hitW = xformCore([rayHitLocal[0] * coreR, rayHitLocal[1] * coreR, rayHitLocal[2] * coreR]);
+        const nW = xformCore(rayHitLocal);
+        const rayOriginW: V3 = [-2.3, 1.48, -1.5];
+        const inc = norm3(sub3(hitW, rayOriginW));
+        const dn = dot3(inc, nW);
+        const refl: V3 = [inc[0] - 2 * dn * nW[0], inc[1] - 2 * dn * nW[1], inc[2] - 2 * dn * nW[2]];
+        const bounceEnd: V3 = [hitW[0] + refl[0] * 1.48, hitW[1] + refl[1] * 1.48, hitW[2] + refl[2] * 1.48];
+
+        const prO = project(rayOriginW, W, H);
+        const prH = project(hitW, W, H);
+        const prN = project([hitW[0] + nW[0] * 0.44, hitW[1] + nW[1] * 0.44, hitW[2] + nW[2] * 0.44], W, H);
+        const prB = project(bounceEnd, W, H);
+
+        ctx.save();
+        ctx.strokeStyle = '#f43250';
+        ctx.lineWidth = 1.65;
+        ctx.beginPath(); ctx.moveTo(prO[0], prO[1]); ctx.lineTo(prH[0], prH[1]); ctx.stroke();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(244,50,80,0.68)';
+        ctx.beginPath(); ctx.moveTo(prH[0], prH[1]); ctx.lineTo(prB[0], prB[1]); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#7ee787';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(prH[0], prH[1]); ctx.lineTo(prN[0], prN[1]); ctx.stroke();
+        ctx.fillStyle = '#080808';
+        ctx.strokeStyle = '#f43250';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(prH[0], prH[1], 4.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+
+        // Crisp 3D-tracked technical callout hairlines with ZERO overlap
+        const drawCallout = (anchor: [number, number], lx: number, ly: number, text: string, accent = false) => {
+          const right = lx > anchor[0];
+          const elbowX = right ? lx - 12 : lx + 12;
+          ctx.save();
+          ctx.strokeStyle = accent ? 'rgba(244,50,80,0.75)' : 'rgba(232,230,225,0.42)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(anchor[0], anchor[1]);
+          ctx.lineTo(elbowX, ly);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+          ctx.fillStyle = accent ? '#f43250' : '#f4f3ef';
+          ctx.beginPath(); ctx.arc(anchor[0], anchor[1], 2.1, 0, Math.PI * 2); ctx.fill();
+          ctx.font = '500 10.5px "IBM Plex Mono", monospace';
+          ctx.textAlign = right ? 'left' : 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = accent ? '#f43250' : '#e8e6e1';
+          ctx.fillText(text, right ? lx + 5 : lx - 5, ly);
+          ctx.restore();
         };
 
-        const segments: { rx: number; ry: number; ex: number; ey: number; bounce: number; hit: Hit | null }[] = [];
-        const hitShapes = new Set<number>();
-        let rx = origin.x, ry = origin.y, dx = baseDx, dy = baseDy;
-        let firstHit: Hit | null = null;
-        const maxBounces = modeIdx === 0 ? 3 : 2;
-        for (let b = 0; b < maxBounces; b++) {
-          const h = traceOnce(rx, ry, dx, dy, 520);
-          if (b === 0) firstHit = h;
-          const ex = h ? h.x : rx + dx * 520;
-          const ey = h ? h.y : ry + dy * 520;
-          segments.push({ rx, ry, ex, ey, bounce: b, hit: h });
-          if (!h) break;
-          hitShapes.add(h.shapeIdx);
-          rx = h.x + h.nx * 1.2;
-          ry = h.y + h.ny * 1.2;
-          if (modeIdx === 2) {
-            // Slide along tangent
-            const dot = dx * h.nx + dy * h.ny;
-            dx -= dot * h.nx; dy -= dot * h.ny;
-            const l = Math.hypot(dx, dy);
-            if (l < 1e-4) break;
-            dx /= l; dy /= l;
-          } else {
-            // Reflect
-            const dot = dx * h.nx + dy * h.ny;
-            dx -= 2 * dot * h.nx; dy -= 2 * dot * h.ny;
-          }
-        }
+        const ringAnchorRight = project(xformTorus([R * 0.88, 0, -R * 0.48]), W, H);
+        const ringAnchorLow = project(xformTorus([R * 0.56, 0, R * 0.82]), W, H);
+        const clothAnchor = project(grid[2][3], W, H);
 
-        // BVH node traversal count clipped to the primary hit distance
-        const primaryMaxT = (firstHit ? firstHit.t : 520) + 1e-3;
-        let visited = 1;
-        const hitL = rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(bvhL, pad), primaryMaxT);
-        const hitR = rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(bvhR, pad), primaryMaxT);
-        if (hitL) visited += 1;
-        if (hitR) visited += 1;
-        drawBox(bvhRoot, '#2d2d2a', [4, 4]);
-        drawBox(bvhL, hitL ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitL ? 'rgba(220,31,58,0.045)' : undefined);
-        drawBox(bvhR, hitR ? 'rgba(220,31,58,0.52)' : '#282825', [3, 3], hitR ? 'rgba(220,31,58,0.045)' : undefined);
+        drawCallout([prH[0], prH[1]], 368, 52, 'bvh3d_hit', true);
+        drawCallout([ringAnchorRight[0], ringAnchorRight[1]], 462, 160, mode === 'depth' ? 'depth32f_zo' : 'ggx_brdf');
+        drawCallout([clothAnchor[0], clothAnchor[1]], 88, 330, 'xpbd_cloth');
+        drawCallout([ringAnchorLow[0], ringAnchorLow[1]], 456, 372, '0_checked', mode === 'bvh');
+      };
 
-        // Shapes (only highlight white on actual narrowphase hit across primary/bounce/slide segments)
-        shapes.forEach((s, si) => {
-          const lb = leafBoxes[si];
-          const branchHit = (si === 0 || si === 2) ? hitL : hitR;
-          const tested = branchHit && rayAabb(origin.x, origin.y, baseDx, baseDy, padBox(lb, pad), primaryMaxT);
-          if (tested) visited += 1;
-          const isHit = hitShapes.has(si);
-          drawBox(lb, (tested || isHit) ? 'rgba(242,54,82,0.34)' : '#22221f', [2, 3]);
-          ctx.save();
-          ctx.translate(s.cx, s.cy);
-          ctx.fillStyle = isHit ? '#1d1d1a' : '#151513';
-          ctx.strokeStyle = isHit ? '#f4f3ef' : '#706e68';
-          ctx.lineWidth = isHit ? 1.8 : 1.2;
-          if (s.kind === 'circle') {
-            ctx.beginPath(); ctx.arc(0, 0, s.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          } else if (s.kind === 'obb') {
-            ctx.rotate(s.ang);
-            ctx.fillRect(-s.hw, -s.hh, s.hw * 2, s.hh * 2);
-            ctx.strokeRect(-s.hw, -s.hh, s.hw * 2, s.hh * 2);
-          } else {
-            ctx.rotate(s.ang);
-            ctx.beginPath();
-            ctx.roundRect(-s.hl - s.r, -s.r, (s.hl + s.r) * 2, s.r * 2, s.r);
-            ctx.fill(); ctx.stroke();
-          }
-          ctx.restore();
-          ctx.fillStyle = isHit ? '#f4f3ef' : '#6e6c66';
-          ctx.font = '500 9px "IBM Plex Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(s.surf, s.cx, s.cy + 3);
+      render(1400);
+      if (!reducedMotion) {
+        const loop = (t: number) => { render(t); raf = requestAnimationFrame(loop); };
+        raf = requestAnimationFrame(loop);
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
+          else if (!raf) raf = requestAnimationFrame(loop);
         });
+      }
 
-        // Draw recorded ray segments, contact rings, and surface normals
-        for (const seg of segments) {
-          ctx.save();
-          ctx.strokeStyle = seg.bounce === 0 ? '#f23652' : `rgba(242,54,82,${Math.max(0.35, 0.85 - seg.bounce * 0.25)})`;
-          ctx.lineWidth = seg.bounce === 0 ? 2.1 : 1.5;
-          if (seg.bounce >= 2) ctx.setLineDash([5, 4]);
-          ctx.beginPath(); ctx.moveTo(seg.rx, seg.ry); ctx.lineTo(seg.ex, seg.ey); ctx.stroke();
-          ctx.restore();
-          const h = seg.hit;
-          if (!h) continue;
-          ctx.save();
-          ctx.strokeStyle = '#7ee787';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo(h.x, h.y); ctx.lineTo(h.x + h.nx * 24, h.y + h.ny * 24); ctx.stroke();
-          ctx.fillStyle = '#0a0a0a';
-          ctx.strokeStyle = '#f23652';
-          ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          if (pad > 0) {
-            ctx.strokeStyle = 'rgba(244,243,239,0.55)';
-            ctx.lineWidth = 1.1;
-            ctx.setLineDash([3, 3]);
-            ctx.beginPath(); ctx.arc(h.x, h.y, pad, 0, Math.PI * 2); ctx.stroke();
+      if (wrap) {
+        wrap.addEventListener('pointerdown', (e) => {
+          dragging = true;
+          lastX = e.clientX; lastY = e.clientY;
+          wrap.setPointerCapture(e.pointerId);
+        });
+        wrap.addEventListener('pointermove', (e) => {
+          const rect = wrap.getBoundingClientRect();
+          hoverX = (e.clientX - rect.left) / Math.max(1, rect.width);
+          hoverY = (e.clientY - rect.top) / Math.max(1, rect.height);
+          if (dragging) {
+            yaw += (e.clientX - lastX) * 0.008;
+            pitch = Math.max(-0.9, Math.min(0.9, pitch + (e.clientY - lastY) * 0.006));
+            lastX = e.clientX; lastY = e.clientY;
+            if (reducedMotion) render(1400);
           }
+        });
+        wrap.addEventListener('pointerup', () => { dragging = false; });
+        wrap.addEventListener('pointercancel', () => { dragging = false; });
+      }
+
+      modeBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          tick();
+          const m = btn.dataset.heroMode as 'pbr' | 'bvh' | 'depth';
+          mode = m;
+          modeBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+          if (statEl) {
+            statEl.innerHTML = m === 'pbr'
+              ? '<strong>307k</strong> tri gpu path · drag to orbit · <span class="ok">0 allocs</span>'
+              : m === 'bvh'
+                ? '<strong>320</strong> facets · AABB cage + normals · <span class="ok">0 checked</span>'
+                : '<strong>ZO [0,1]</strong> linear depth32f + iso-contours';
+          }
+          if (reducedMotion) render(1400);
+        });
+      });
+    })();
+
+    // =========================================================================
+    // 3. Canvas Halftone Ink Benchmark Bars (with smooth reveal)
+    // =========================================================================
+    const drawBenchCanvas = (canvas: HTMLCanvasElement, progress: number) => {
+      const parent = canvas.parentElement;
+      const w = Math.floor(parent?.clientWidth || 300);
+      if (w <= 0) return;
+      const h = 14;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // Hatched baseline track (100%)
+      ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+      ctx.lineWidth = 1;
+      for (let x = -h; x < w + h; x += 6) {
+        ctx.beginPath(); ctx.moveTo(x, h); ctx.lineTo(x + h, 0); ctx.stroke();
+      }
+
+      // Bayer-stippled crimson ink bar dissolving gently at the leading tip
+      const pct = Math.max(0.5, Math.min(100, Number(canvas.dataset.pct || 50)));
+      const fillW = Math.max(6, (pct / 100) * w * progress);
+      const cell = 2;
+      for (let py = 1; py < h - 1; py += cell) {
+        for (let px = 0; px < fillW; px += cell) {
+          const edge = Math.min(1, (fillW - px) / 14);
+          const thr = (BAYER4[(((py / cell) & 3) << 2) | ((px / cell) & 3)] + 0.5) / 16;
+          if (edge > thr * 0.85) {
+            ctx.fillStyle = edge < 0.35 ? '#f43250' : (px < fillW * 0.15 ? '#a81429' : '#dc1f3a');
+            ctx.fillRect(px, py, cell, cell);
+          }
+        }
+      }
+      // Crisp bright tip tick
+      ctx.fillStyle = '#f6f5f0';
+      ctx.fillRect(Math.max(0, fillW - 1.5), 0, 1.5, h);
+    };
+
+    const animatePanelBars = (panel: Element | null) => {
+      if (!panel) return;
+      const canvases = Array.from(panel.querySelectorAll<HTMLCanvasElement>('.bench-bar-canvas'));
+      if (reducedMotion) {
+        canvases.forEach((c) => drawBenchCanvas(c, 1));
+        return;
+      }
+      const start = performance.now();
+      const dur = 520;
+      const step = (now: number) => {
+        const p = Math.min(1, (now - start) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        canvases.forEach((c) => drawBenchCanvas(c, eased));
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    };
+
+    const benchStamp = document.getElementById('bench-rail-stamp');
+    const benchCopy = document.getElementById('bench-rail-copy');
+    const benchRoot = document.querySelector<HTMLElement>('[data-bench-root]');
+    if (benchRoot) {
+      const tabs = Array.from(benchRoot.querySelectorAll<HTMLButtonElement>('[data-bench-tab]'));
+      const panels = Array.from(benchRoot.querySelectorAll<HTMLElement>('[data-bench-panel]'));
+      animatePanelBars(panels[0]);
+      wireTabs(tabs, (tab, focus) => {
+        const target = tab.dataset.benchTab;
+        if (benchStamp && tab.dataset.headlineStamp) benchStamp.textContent = tab.dataset.headlineStamp;
+        if (benchCopy && tab.dataset.headlineCopy) benchCopy.textContent = tab.dataset.headlineCopy;
+        tabs.forEach((t) => {
+          const sel = t === tab;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
+        });
+        panels.forEach((p) => {
+          const show = p.dataset.benchPanel === target;
+          p.hidden = !show;
+          if (show) requestAnimationFrame(() => animatePanelBars(p));
+        });
+      });
+      window.addEventListener('resize', () => {
+        const vis = benchRoot.querySelector('[data-bench-panel]:not([hidden])');
+        vis?.querySelectorAll<HTMLCanvasElement>('.bench-bar-canvas').forEach((c) => drawBenchCanvas(c, 1));
+      }, { passive: true });
+      if ('IntersectionObserver' in window) {
+        const obs = new IntersectionObserver((entries) => {
+          if (entries[0]?.isIntersecting) {
+            animatePanelBars(benchRoot.querySelector('[data-bench-panel]:not([hidden])'));
+            obs.disconnect();
+          }
+        }, { threshold: 0.2 });
+        obs.observe(benchRoot);
+      }
+    }
+
+    // =========================================================================
+    // 4. Flagship Band: Embedded Collision Lab (Capsule Mover / GJK+EPA / XPBD Cloth)
+    // =========================================================================
+    (() => {
+      const root = document.querySelector<HTMLElement>('[data-col-root]');
+      const canvas = document.getElementById('col-lab-canvas') as HTMLCanvasElement | null;
+      if (!root || !canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const W = 780, H = 320;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-col-tab]'));
+      const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-col-panel]'));
+      const playBtn = document.getElementById('col-play-btn') as HTMLButtonElement | null;
+      const hintEl = document.getElementById('col-hint');
+      const readoutEl = document.getElementById('col-readout');
+      const scrubRow = document.getElementById('col-scrubber-row');
+      const scrubTrack = document.getElementById('col-scrub-track');
+      const scrubFill = document.getElementById('col-scrub-fill');
+      const scrubThumb = document.getElementById('col-scrub-thumb');
+      const phasePct = document.getElementById('col-phase-pct');
+
+      let mode: 'mover' | 'gjk' | 'cloth' = 'mover';
+      let playing = !reducedMotion;
+      let phase = 0.26;
+      let draggingScrub = false;
+      let draggingCanvas = false;
+      let ptrX = 390, ptrY = 160;
+      let dragTarget: 'hex' | 'cap' | 'sphere' | 'mover' | null = null;
+
+      // GJK + EPA interactive bodies (start cleanly overlapping to showcase EPA vector + Minkowski radar!)
+      const hex = { x: 222, y: 162, r: 58, rot: 0.22 };
+      const cap = { x: 288, y: 146, hl: 34, r: 24, rot: -0.28 };
+      const getHexVerts = () => {
+        const pts: [number, number][] = [];
+        for (let i = 0; i < 6; i++) {
+          const a = hex.rot + (i / 6) * Math.PI * 2;
+          pts.push([hex.x + Math.cos(a) * hex.r, hex.y + Math.sin(a) * hex.r]);
+        }
+        return pts;
+      };
+      const getCapVerts = () => {
+        const pts: [number, number][] = [];
+        const dx = Math.cos(cap.rot) * cap.hl, dy = Math.sin(cap.rot) * cap.hl;
+        for (let i = 0; i <= 6; i++) {
+          const a = cap.rot - Math.PI / 2 + (i / 6) * Math.PI;
+          pts.push([cap.x + dx + Math.cos(a) * cap.r, cap.y + dy + Math.sin(a) * cap.r]);
+        }
+        for (let i = 0; i <= 6; i++) {
+          const a = cap.rot + Math.PI / 2 + (i / 6) * Math.PI;
+          pts.push([cap.x - dx + Math.cos(a) * cap.r, cap.y - dy + Math.sin(a) * cap.r]);
+        }
+        return pts;
+      };
+      const convexHull2D = (pts: [number, number][]) => {
+        const s = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+          (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        const lo: [number, number][] = [], hi: [number, number][] = [];
+        for (const p of s) {
+          while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop();
+          lo.push(p);
+        }
+        for (let i = s.length - 1; i >= 0; i--) {
+          const p = s[i];
+          while (hi.length >= 2 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop();
+          hi.push(p);
+        }
+        lo.pop(); hi.pop();
+        return lo.concat(hi);
+      };
+      // Compute signed min penetration / min separation on Minkowski difference polygon
+      const minkowskiQuery = (a: [number, number][], b: [number, number][]) => {
+        const diff: [number, number][] = [];
+        for (const pa of a) for (const pb of b) diff.push([pa[0] - pb[0], pa[1] - pb[1]]);
+        const hull = convexHull2D(diff);
+        let inside = true;
+        let minEdgeDist = Infinity, bestNx = 1, bestNy = 0, bestPx = 0, bestPy = 0;
+        for (let i = 0; i < hull.length; i++) {
+          const p0 = hull[i], p1 = hull[(i + 1) % hull.length];
+          const ex = p1[0] - p0[0], ey = p1[1] - p0[1];
+          // Outward normal for CCW hull is (ey, -ex)
+          const l = Math.hypot(ex, ey) || 1;
+          const nx = ey / l, ny = -ex / l;
+          const signed = -(p0[0] * nx + p0[1] * ny); // distance of origin inside edge (>0 if inside)
+          if (signed < 0) inside = false;
+          // Closest point on segment p0..p1 to origin
+          const t = Math.max(0, Math.min(1, -(p0[0] * ex + p0[1] * ey) / (ex * ex + ey * ey || 1)));
+          const cx = p0[0] + ex * t, cy = p0[1] + ey * t;
+          const d = Math.hypot(cx, cy);
+          if (d < minEdgeDist) {
+            minEdgeDist = d;
+            bestNx = nx; bestNy = ny;
+            bestPx = cx; bestPy = cy;
+          }
+        }
+        return { hull, inside, dist: minEdgeDist, nx: bestNx, ny: bestNy, px: bestPx, py: bestPy };
+      };
+
+      // XPBD Cloth state (16 x 9 pinned top bar + draggable sphere)
+      const CW = 16, CH = 9;
+      interface Node { x: number; y: number; px: number; py: number; pin: boolean }
+      const nodes: Node[] = [];
+      const rest = 24;
+      for (let r = 0; r < CH; r++) {
+        for (let c = 0; c < CW; c++) {
+          const x = 210 + c * rest;
+          const y = 38 + r * rest;
+          nodes.push({ x, y, px: x, py: y, pin: r === 0 && (c === 0 || c === 5 || c === 10 || c === 15) });
+        }
+      }
+      const sphere = { x: 392, y: 178, r: 44 };
+      const stepCloth = (time: number) => {
+        const dt = 0.016;
+        for (const n of nodes) {
+          if (n.pin) continue;
+          const vx = (n.x - n.px) * 0.985;
+          const vy = (n.y - n.py) * 0.985;
+          n.px = n.x; n.py = n.y;
+          const windX = 0.14 + Math.sin(time * 0.0022 + n.y * 0.04) * 0.12 + Math.cos(time * 0.0034 + n.x * 0.03) * 0.07;
+          n.x += vx + windX;
+          n.y += vy + 380 * dt * dt;
+        }
+        const solveDist = (i: number, j: number, target: number) => {
+          const a = nodes[i], b = nodes[j];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const d = Math.hypot(dx, dy) || 1e-4;
+          const diff = (d - target) / d;
+          if (!a.pin && !b.pin) {
+            a.x += dx * diff * 0.5; a.y += dy * diff * 0.5;
+            b.x -= dx * diff * 0.5; b.y -= dy * diff * 0.5;
+          } else if (!a.pin) {
+            a.x += dx * diff; a.y += dy * diff;
+          } else if (!b.pin) {
+            b.x -= dx * diff; b.y -= dy * diff;
+          }
+        };
+        for (let iter = 0; iter < 5; iter++) {
+          for (let r = 0; r < CH; r++) {
+            for (let c = 0; c < CW; c++) {
+              const i = r * CW + c;
+              if (c + 1 < CW) solveDist(i, i + 1, rest);
+              if (r + 1 < CH) solveDist(i, i + CW, rest);
+            }
+          }
+          for (const n of nodes) {
+            if (n.pin) continue;
+            const dx = n.x - sphere.x, dy = n.y - sphere.y;
+            const d = Math.hypot(dx, dy);
+            if (d < sphere.r + 3) {
+              const nx = d > 1e-4 ? dx / d : 0;
+              const ny = d > 1e-4 ? dy / d : -1;
+              n.x = sphere.x + nx * (sphere.r + 3);
+              n.y = sphere.y + ny * (sphere.r + 3);
+            }
+            if (n.y > H - 22) n.y = H - 22;
+          }
+        }
+      };
+      // Warm cloth drape before first paint so frame 0 looks sculpted
+      for (let w = 0; w < 90; w++) stepCloth(w * 16);
+
+      // Halftone helper fill for cutaway floor & sphere
+      const halftoneRect = (x: number, y: number, w: number, h: number, density: number, tint = 'rgba(190,188,180,0.22)') => {
+        ctx.fillStyle = tint;
+        for (let py = y; py < y + h; py += 5) {
+          for (let px = x; px < x + w; px += 5) {
+            const thr = (BAYER4[(((py / 5) & 3) << 2) | ((px / 5) & 3)] + 0.5) / 16;
+            if (density > thr) ctx.fillRect(px, py, 2, 2);
+          }
+        }
+      };
+
+      const drawMover = () => {
+        const floorY = (x: number) => {
+          if (x < 170) return 262;
+          if (x < 210) return 244;
+          if (x < 250) return 226;
+          if (x < 290) return 208;
+          if (x < 430) return 208 - ((x - 290) / 140) * 44; // metal ramp up
+          if (x < 560) return 164; // upper deck under low beam
+          return 222; // ice drop + floor
+        };
+        const surfAt = (x: number) => {
+          if (x < 170) return { name: 'CONCRETE', line: 'sweep', stamp: 'TRACE', desc: 'ground sweep locked via trace_hull_3d · 0 allocs' };
+          if (x < 295) return { name: 'STAIRS', line: 'step', stamp: 'STEP UP', desc: 'auto-step-up cleared 3 concrete risers (+18 px each)' };
+          if (x < 435) return { name: 'METAL RAMP', line: 'slide', stamp: 'SLIDE', desc: 'clip_velocity projected along 17° steel slope normal' };
+          if (x < 560) return { name: 'LOW BEAM', line: 'ceil', stamp: 'CEILING', desc: 'overhead clearance hit clamped vertical velocity' };
+          if (x < 688) return { name: 'ICE', line: 'slide', stamp: 'LOW μ', desc: 'surface.friction = 0.04 glides capsule toward wall' };
+          return { name: 'WALL', line: 'slide', stamp: 'BLOCKED', desc: 'vertical normal clamped horizontal penetration' };
+        };
+
+        // Cutaway ground silhouette
+        ctx.fillStyle = '#121210';
+        ctx.beginPath();
+        ctx.moveTo(0, H);
+        ctx.lineTo(0, 262); ctx.lineTo(170, 262);
+        ctx.lineTo(170, 244); ctx.lineTo(210, 244);
+        ctx.lineTo(210, 226); ctx.lineTo(250, 226);
+        ctx.lineTo(250, 208); ctx.lineTo(290, 208);
+        ctx.lineTo(430, 164); ctx.lineTo(560, 164);
+        ctx.lineTo(560, 222); ctx.lineTo(722, 222);
+        ctx.lineTo(722, 92); ctx.lineTo(780, 92);
+        ctx.lineTo(780, H);
+        ctx.closePath();
+        ctx.fill();
+
+        // Halftone interior stipple
+        ctx.save();
+        ctx.clip();
+        halftoneRect(0, 90, W, H - 90, 0.32, 'rgba(180,178,170,0.16)');
+        ctx.restore();
+
+        // Low overhead beam
+        ctx.fillStyle = '#141412';
+        ctx.fillRect(458, 42, 92, 46);
+        halftoneRect(458, 42, 92, 46, 0.48, 'rgba(220,31,58,0.22)');
+        ctx.strokeStyle = 'rgba(244,50,80,0.6)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(458, 88); ctx.lineTo(550, 88); ctx.stroke();
+
+        // Top collision outline + ice highlight
+        ctx.strokeStyle = '#cfcdc7';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, 262); ctx.lineTo(170, 262);
+        ctx.lineTo(170, 244); ctx.lineTo(210, 244);
+        ctx.lineTo(210, 226); ctx.lineTo(250, 226);
+        ctx.lineTo(250, 208); ctx.lineTo(290, 208);
+        ctx.lineTo(430, 164); ctx.lineTo(560, 164);
+        ctx.lineTo(560, 222); ctx.lineTo(722, 222);
+        ctx.lineTo(722, 92); ctx.lineTo(780, 92);
+        ctx.stroke();
+
+        // Ice patch accent
+        ctx.strokeStyle = '#7ec8ff';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.moveTo(564, 222); ctx.lineTo(718, 222); ctx.stroke();
+
+        // Material annotations
+        ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+        ctx.fillStyle = '#706e68';
+        ctx.fillText('CONCRETE', 38, 282);
+        ctx.fillText('STAIRS', 212, 260);
+        ctx.fillText('METAL · 17°', 330, 212);
+        ctx.fillStyle = '#f43250';
+        ctx.fillText('LOW BEAM', 474, 34);
+        ctx.fillStyle = '#7ec8ff';
+        ctx.fillText('ICE · μ=0.04', 606, 242);
+
+        // Capsule position driven by timeline phase
+        const cx = 68 + phase * 636;
+        const fy = floorY(cx);
+        const capH = 54, capR = 14;
+        const cy = fy - capH * 0.5;
+        const gx = Math.max(40, cx - 44);
+        const gfy = floorY(gx);
+
+        // Swept trail ghost capsule
+        ctx.save();
+        ctx.strokeStyle = 'rgba(244,50,80,0.34)';
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(gx - capR, gfy - capH, capR * 2, capH, capR);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(gx, gfy - capH * 0.5); ctx.lineTo(cx, cy);
+        ctx.stroke();
+        ctx.restore();
+
+        // Active capsule
+        ctx.save();
+        ctx.fillStyle = '#181816';
+        ctx.strokeStyle = '#f6f5f0';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(cx - capR, fy - capH, capR * 2, capH, capR);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f43250';
+        ctx.beginPath(); ctx.arc(cx, cy - 8, 3.2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+
+        // Contact normal + velocity tangent vector
+        let nx = 0, ny = -1;
+        if (cx >= 290 && cx < 430) {
+          const l = Math.hypot(44, 140);
+          nx = -44 / l; ny = -140 / l;
+        } else if (cx >= 690) {
+          nx = -1; ny = 0;
+        }
+        ctx.strokeStyle = '#7ee787';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.moveTo(cx, fy); ctx.lineTo(cx + nx * 32, fy + ny * 32); ctx.stroke();
+        ctx.fillStyle = '#080808'; ctx.strokeStyle = '#f43250'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, fy, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+        // Ceiling clearance ping under beam
+        if (cx >= 452 && cx <= 558) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(244,50,80,0.85)';
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath(); ctx.moveTo(cx, fy - capH); ctx.lineTo(cx, 88); ctx.stroke();
           ctx.restore();
         }
 
-        // Origin marker
-        ctx.fillStyle = '#f4f3ef';
-        ctx.beginPath(); ctx.arc(origin.x, origin.y, 4.5, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#9c9a94';
-        ctx.font = '500 9px "IBM Plex Mono", monospace';
-        ctx.textAlign = 'left';
-        ctx.fillText('origin', origin.x + 8, origin.y + 3);
-
-        if (elNodes) elNodes.textContent = String(visited);
-        if (elSurf) elSurf.textContent = firstHit ? firstHit.surf : 'NONE';
-        if (elT) elT.textContent = firstHit ? (firstHit.t / 520).toFixed(3) : '—';
+        // Sync code & scrubber UI
+        const info = surfAt(cx);
+        root.querySelectorAll<HTMLElement>('[data-cm-line]').forEach((el) => {
+          el.classList.toggle('hl-hot', el.dataset.cmLine === info.line);
+        });
+        if (readoutEl) {
+          readoutEl.innerHTML = `<span class="bs-stamp">${info.stamp}</span><span><code>${info.name}</code> — ${info.desc}</span>`;
+        }
+        const pct = Math.round(phase * 100);
+        if (scrubFill) scrubFill.style.width = `${pct}%`;
+        if (scrubThumb) scrubThumb.style.left = `${pct}%`;
+        if (scrubTrack) scrubTrack.setAttribute('aria-valuenow', String(pct));
+        if (phasePct) phasePct.textContent = `${pct}%`;
       };
 
-      const setAimFromPointer = (e: PointerEvent) => {
-        const r = canvas.getBoundingClientRect();
-        aim.x = ((e.clientX - r.left) / Math.max(1, r.width)) * W;
-        aim.y = ((e.clientY - r.top) / Math.max(1, r.height)) * H;
-        pointerActive = true;
+      const drawGjk = () => {
+        const va = getHexVerts(), vb = getCapVerts();
+        const mq = minkowskiQuery(va, vb);
+
+        const polyDraw = (pts: [number, number][], fill: string, stroke: string, lw = 1.6) => {
+          ctx.beginPath();
+          pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+          ctx.closePath();
+          ctx.fillStyle = fill; ctx.fill();
+          ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
+        };
+
+        // Left arena: Convex Hull A + Capsule B
+        polyDraw(va, 'rgba(244,243,239,0.06)', mq.inside ? '#f43250' : '#f4f3ef', 1.8);
+        polyDraw(vb, 'rgba(220,31,58,0.12)', mq.inside ? '#f4f3ef' : '#a09e97', 1.8);
+
+        ctx.font = '500 10px "IBM Plex Mono", monospace';
+        ctx.fillStyle = '#e8e6e1'; ctx.textAlign = 'center';
+        ctx.fillText('HULL A', hex.x, hex.y + 4);
+        ctx.fillText('CAPSULE B', cap.x, cap.y + 4);
+
+        // Witness / EPA vector
+        const midX = (hex.x + cap.x) * 0.5, midY = (hex.y + cap.y) * 0.5;
+        ctx.save();
+        if (mq.inside) {
+          ctx.strokeStyle = '#f43250'; ctx.lineWidth = 2.4;
+          ctx.beginPath(); ctx.moveTo(midX, midY); ctx.lineTo(midX + mq.nx * Math.max(18, mq.dist), midY + mq.ny * Math.max(18, mq.dist)); ctx.stroke();
+          ctx.fillStyle = '#f43250';
+          ctx.beginPath(); ctx.arc(midX, midY, 4, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.strokeStyle = '#7ee787'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(hex.x, hex.y); ctx.lineTo(cap.x, cap.y); ctx.stroke();
+        }
+        ctx.restore();
+
+        // Divider hairline
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(476, 20); ctx.lineTo(476, H - 20); ctx.stroke();
+
+        // Right arena: Live Minkowski Difference Radar (A ⊖ B)
+        const ox = 630, oy = 166, scale = 0.68;
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.beginPath(); ctx.moveTo(496, oy); ctx.lineTo(764, oy); ctx.moveTo(ox, 28); ctx.lineTo(ox, H - 28); ctx.stroke();
+        const mPts = mq.hull.map(([x, y]): [number, number] => [ox + x * scale, oy + y * scale]);
+        polyDraw(mPts, mq.inside ? 'rgba(244,50,80,0.14)' : 'rgba(232,230,225,0.05)', mq.inside ? '#f43250' : '#706e68', 1.4);
+
+        // Closest point on boundary to origin
+        const bx = ox + mq.px * scale, by = oy + mq.py * scale;
+        ctx.strokeStyle = mq.inside ? '#f43250' : '#7ee787';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(bx, by); ctx.stroke();
+        // Origin crosshair
+        ctx.fillStyle = mq.inside ? '#f43250' : '#f6f5f0';
+        ctx.beginPath(); ctx.arc(ox, oy, 3.6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#a09e97'; ctx.textAlign = 'left';
+        ctx.fillText('A ⊖ B  MINKOWSKI', 498, 28);
+        ctx.fillText('(0,0)', ox + 7, oy - 7);
+
+        // Sync code & readout
+        root.querySelectorAll<HTMLElement>('[data-gjk-line]').forEach((el) => {
+          const hit = (mq.inside && el.dataset.gjkLine === 'epa') || (!mq.inside && el.dataset.gjkLine === 'sep');
+          el.classList.toggle('hl-hot', mq.inside && hit);
+          el.classList.toggle('hl-ok', !mq.inside && hit);
+        });
+        if (readoutEl) {
+          readoutEl.innerHTML = mq.inside
+            ? `<span class="bs-stamp">OVERLAP</span><span>origin enclosed in <code>A ⊖ B</code> · EPA depth <code>${mq.dist.toFixed(1)} px</code></span>`
+            : `<span class="ok">SEPARATED</span><span>· closest witness distance <code>${mq.dist.toFixed(1)} px</code> (drag shapes together)</span>`;
+        }
       };
-      canvas.addEventListener('pointermove', setAimFromPointer);
-      canvas.addEventListener('pointerleave', () => { pointerActive = false; });
-      const cycleMode = () => {
-        tick();
-        modeIdx = (modeIdx + 1) % modes.length;
-        if (modeBtn) modeBtn.textContent = `${modes[modeIdx]} ↻`;
+
+      const drawCloth = (time: number) => {
+        if (playing) stepCloth(time);
+
+        // Subtle halftone sphere collider
+        ctx.save();
+        ctx.beginPath(); ctx.arc(sphere.x, sphere.y, sphere.r, 0, Math.PI * 2); ctx.fillStyle = '#141412'; ctx.fill();
+        ctx.clip();
+        halftoneRect(sphere.x - sphere.r, sphere.y - sphere.r, sphere.r * 2, sphere.r * 2, 0.45, 'rgba(232,230,225,0.22)');
+        ctx.restore();
+        ctx.strokeStyle = '#cfcdc7'; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(sphere.x, sphere.y, sphere.r, 0, Math.PI * 2); ctx.stroke();
+
+        // Top anchor bar
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(190, 38); ctx.lineTo(590, 38); ctx.stroke();
+
+        // Cloth mesh edges colored by XPBD strain
+        ctx.lineWidth = 1.25;
+        for (let r = 0; r < CH; r++) {
+          for (let c = 0; c < CW; c++) {
+            const a = nodes[r * CW + c];
+            const drawEdge = (b: Node) => {
+              const strain = Math.max(0, Math.min(1, (Math.hypot(b.x - a.x, b.y - a.y) - rest) / 7));
+              ctx.strokeStyle = strain > 0.35 ? `rgba(244,50,80,${0.48 + strain * 0.5})` : 'rgba(232,230,225,0.42)';
+              ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+            };
+            if (c + 1 < CW) drawEdge(nodes[r * CW + c + 1]);
+            if (r + 1 < CH) drawEdge(nodes[(r + 1) * CW + c]);
+          }
+        }
+        nodes.forEach((n) => {
+          if (n.pin) {
+            ctx.fillStyle = '#f43250';
+            ctx.beginPath(); ctx.arc(n.x, n.y, 4, 0, Math.PI * 2); ctx.fill();
+          }
+        });
+        ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+        ctx.fillStyle = '#706e68'; ctx.textAlign = 'center';
+        ctx.fillText('DRAG SPHERE', sphere.x, sphere.y + 4);
+        if (readoutEl) {
+          readoutEl.innerHTML = `<span class="bs-stamp">XPBD</span><span><code>144</code> particles · <code>5</code> Gauss-Seidel iterations · crimson edges mark tension</span>`;
+        }
+      };
+
+      const render = (time: number) => {
+        ctx.clearRect(0, 0, W, H);
+        if (mode === 'mover') {
+          if (playing && !draggingScrub && !draggingCanvas) {
+            phase = (phase + 0.0028) % 1;
+          }
+          drawMover();
+        } else if (mode === 'gjk') {
+          drawGjk();
+        } else {
+          drawCloth(time);
+        }
+      };
+
+      const setMode = (next: 'mover' | 'gjk' | 'cloth', focus = false) => {
+        mode = next;
+        tabs.forEach((t) => {
+          const sel = t.dataset.colTab === next;
+          t.setAttribute('aria-selected', sel ? 'true' : 'false');
+          t.tabIndex = sel ? 0 : -1;
+          if (sel && focus) t.focus();
+        });
+        panels.forEach((p) => { p.hidden = p.dataset.colPanel !== next; });
+        if (scrubRow) scrubRow.hidden = next !== 'mover';
+        if (hintEl) {
+          hintEl.innerHTML = next === 'mover'
+            ? 'a kinematic capsule sweeps across stairs, a steel ramp, low ceiling, and ice. <span class="act">scrub the timeline or drag directly on the cutaway.</span>'
+            : next === 'gjk'
+              ? 'live convex hull vs capsule with exact Minkowski difference <code>A ⊖ B</code>. <span class="act">drag either shape to test overlap and EPA depth.</span>'
+              : 'real-time XPBD cloth pinned to a gantry with wind and tension coloring. <span class="act">drag the sphere collider through the sheet.</span>';
+        }
         render(performance.now());
       };
-      canvas.addEventListener('click', cycleMode);
-      modeBtn?.addEventListener('click', cycleMode);
 
-      if (reduced) {
-        render(1200);
-      } else {
+      wireTabs(tabs, (tab, focus) => setMode(tab.dataset.colTab as 'mover' | 'gjk' | 'cloth', focus));
+      playBtn?.addEventListener('click', () => {
+        tick();
+        playing = !playing;
+        playBtn.textContent = playing ? 'pause' : 'play';
+      });
+      if (reducedMotion && playBtn) playBtn.textContent = 'play';
+
+      const toCanvas = (e: PointerEvent) => {
+        const r = canvas.getBoundingClientRect();
+        return [((e.clientX - r.left) / Math.max(1, r.width)) * W, ((e.clientY - r.top) / Math.max(1, r.height)) * H] as const;
+      };
+      canvas.addEventListener('pointerdown', (e) => {
+        const [x, y] = toCanvas(e);
+        ptrX = x; ptrY = y;
+        draggingCanvas = true;
+        canvas.setPointerCapture(e.pointerId);
+        if (mode === 'mover') {
+          dragTarget = 'mover';
+          phase = Math.max(0, Math.min(1, (x - 68) / 636));
+        } else if (mode === 'gjk') {
+          dragTarget = Math.hypot(x - cap.x, y - cap.y) < Math.hypot(x - hex.x, y - hex.y) ? 'cap' : 'hex';
+        } else {
+          dragTarget = 'sphere';
+        }
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        const [x, y] = toCanvas(e);
+        if (!draggingCanvas) return;
+        const dx = x - ptrX, dy = y - ptrY;
+        ptrX = x; ptrY = y;
+        if (dragTarget === 'mover') {
+          phase = Math.max(0, Math.min(1, (x - 68) / 636));
+        } else if (dragTarget === 'hex') {
+          hex.x = Math.max(66, Math.min(410, hex.x + dx));
+          hex.y = Math.max(66, Math.min(H - 66, hex.y + dy));
+        } else if (dragTarget === 'cap') {
+          cap.x = Math.max(66, Math.min(410, cap.x + dx));
+          cap.y = Math.max(66, Math.min(H - 66, cap.y + dy));
+        } else if (dragTarget === 'sphere') {
+          sphere.x = Math.max(120, Math.min(660, sphere.x + dx));
+          sphere.y = Math.max(82, Math.min(H - 52, sphere.y + dy));
+        }
+        render(performance.now());
+      });
+      canvas.addEventListener('pointerup', () => { draggingCanvas = false; dragTarget = null; });
+      canvas.addEventListener('pointercancel', () => { draggingCanvas = false; dragTarget = null; });
+
+      if (scrubTrack) {
+        const pick = (clientX: number) => {
+          const r = scrubTrack.getBoundingClientRect();
+          phase = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+          render(performance.now());
+        };
+        scrubTrack.addEventListener('pointerdown', (e) => { draggingScrub = true; scrubTrack.setPointerCapture(e.pointerId); pick(e.clientX); });
+        scrubTrack.addEventListener('pointermove', (e) => { if (draggingScrub) pick(e.clientX); });
+        scrubTrack.addEventListener('pointerup', () => { draggingScrub = false; });
+        scrubTrack.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight') { e.preventDefault(); phase = Math.min(1, phase + 0.04); render(performance.now()); }
+          else if (e.key === 'ArrowLeft') { e.preventDefault(); phase = Math.max(0, phase - 0.04); render(performance.now()); }
+        });
+      }
+
+      render(1000);
+      if (!reducedMotion) {
         let raf = 0;
         const loop = (t: number) => { render(t); raf = requestAnimationFrame(loop); };
         raf = requestAnimationFrame(loop);
@@ -1032,83 +1939,21 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       }
     })();
 
-    // Ambient fletching vector field canvas
-    const fieldCanvas = document.getElementById('ink-field-canvas') as HTMLCanvasElement | null;
-    if (fieldCanvas && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const ctx = fieldCanvas.getContext('2d');
-      if (ctx) {
-        let vw = 0, vh = 0, mx = -9999, my = -9999, raf = 0;
-        const streaks: { x: number; y: number; len: number; baseA: number; hot: boolean; speed: number }[] = [];
-        const init = () => {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          vw = window.innerWidth; vh = window.innerHeight;
-          fieldCanvas.width = Math.floor(vw * dpr);
-          fieldCanvas.height = Math.floor(vh * dpr);
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          streaks.length = 0;
-          const cols = Math.max(8, Math.floor(vw / 120));
-          const rows = Math.max(6, Math.floor(vh / 110));
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const seed = (r * 73856093 ^ c * 19349663) >>> 0;
-              streaks.push({
-                x: (c + 0.5) * (vw / cols) + ((seed % 37) - 18),
-                y: (r + 0.5) * (vh / rows) + (((seed >> 5) % 37) - 18),
-                len: 9 + (seed % 12),
-                baseA: -0.68 + ((seed % 9) - 4) * 0.04,
-                hot: (seed % 21) === 0,
-                speed: 0.4 + (seed % 7) * 0.08,
-              });
-            }
-          }
-        };
-        const draw = (t: number) => {
-          ctx.clearRect(0, 0, vw, vh);
-          ctx.lineWidth = 1;
-          for (const s of streaks) {
-            const dx = mx - s.x, dy = my - s.y;
-            const near = Math.max(0, 1 - (dx * dx + dy * dy) / (210 * 210));
-            const ang = s.baseA + Math.sin(t * 0.0005 * s.speed + s.x * 0.01) * 0.1 + (near > 0 ? (Math.atan2(dy, dx) - s.baseA) * near * 0.65 : 0);
-            const hl = s.len + near * 9;
-            ctx.strokeStyle = s.hot || near > 0.35
-              ? `rgba(220, 31, 58, ${0.1 + near * 0.38})`
-              : `rgba(180, 178, 170, ${0.045 + near * 0.13})`;
-            ctx.beginPath();
-            ctx.moveTo(s.x - Math.cos(ang) * hl * 0.5, s.y - Math.sin(ang) * hl * 0.5);
-            ctx.lineTo(s.x + Math.cos(ang) * hl * 0.5, s.y + Math.sin(ang) * hl * 0.5);
-            ctx.stroke();
-          }
-          raf = requestAnimationFrame(draw);
-        };
-        window.addEventListener('resize', init, { passive: true });
-        window.addEventListener('pointermove', (e) => { mx = e.clientX; my = e.clientY; }, { passive: true });
-        window.addEventListener('pointerleave', () => { mx = -9999; my = -9999; }, { passive: true });
-        init();
-        raf = requestAnimationFrame(draw);
-        document.addEventListener('visibilitychange', () => {
-          if (document.hidden) { cancelAnimationFrame(raf); raf = 0; }
-          else if (!raf) raf = requestAnimationFrame(draw);
-        });
-      }
-    }
-
-    // Copy buttons
+    // =========================================================================
+    // 5. Copy Buttons & Install Tabs
+    // =========================================================================
     document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         tick();
-        const text = btn.dataset.copy || '';
         try {
-          await navigator.clipboard.writeText(text);
+          await navigator.clipboard.writeText(btn.dataset.copy || '');
           const prev = btn.textContent;
           btn.textContent = 'copied';
           setTimeout(() => { btn.textContent = prev || 'copy'; }, 1400);
-        } catch {
-          btn.textContent = 'select';
-        }
+        } catch { btn.textContent = 'select'; }
       });
     });
 
-    // Install tabs (INSTALL | AGENT | CLONE)
     document.querySelectorAll<HTMLElement>('[data-install-root]').forEach((root) => {
       const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-inst-tab]'));
       const panels = root.querySelectorAll<HTMLElement>('[data-inst-panel]');
@@ -1124,27 +1969,9 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     });
 
-    // Benchmark tabs + dynamic rail headline
-    const benchStamp = document.getElementById('bench-rail-stamp');
-    const benchCopy = document.getElementById('bench-rail-copy');
-    document.querySelectorAll<HTMLElement>('[data-bench-root]').forEach((root) => {
-      const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-bench-tab]'));
-      const panels = root.querySelectorAll<HTMLElement>('[data-bench-panel]');
-      wireTabs(tabs, (tab, focus) => {
-        const target = tab.dataset.benchTab;
-        if (benchStamp && tab.dataset.headlineStamp) benchStamp.textContent = tab.dataset.headlineStamp;
-        if (benchCopy && tab.dataset.headlineCopy) benchCopy.textContent = tab.dataset.headlineCopy;
-        tabs.forEach((t) => {
-          const sel = t === tab;
-          t.setAttribute('aria-selected', sel ? 'true' : 'false');
-          t.tabIndex = sel ? 0 : -1;
-          if (sel && focus) t.focus();
-        });
-        panels.forEach((p) => { p.hidden = p.dataset.benchPanel !== target; });
-      });
-    });
-
-    // Effects 3-wire SVG Bezier patch cables + hover highlight
+    // =========================================================================
+    // 6. Effects 3-Wire Hardware Patchbay
+    // =========================================================================
     const drawEffWires = (stage: HTMLElement | null, pulse = false) => {
       if (!stage) return;
       const svg = stage.querySelector<SVGSVGElement>('.eff-wires');
@@ -1163,15 +1990,15 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
         const y1 = pR.top + pR.height / 2 - sRect.top;
         const x2 = jR.left - sRect.left;
         const y2 = jR.top + jR.height / 2 - sRect.top;
-        const dx = Math.max(42, (x2 - x1) * 0.52);
+        const dx = Math.max(46, (x2 - x1) * 0.54);
         const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
         grp.querySelector('.wire-ghost')?.setAttribute('d', d);
         grp.querySelector('.wire-path')?.setAttribute('d', d);
         grp.querySelector('.wire-spark')?.setAttribute('d', d);
-        const dot = grp.querySelector('.eff-dot');
-        if (dot) { dot.setAttribute('cx', x1.toFixed(1)); dot.setAttribute('cy', y1.toFixed(1)); }
-        const sock = grp.querySelector('.eff-socket');
-        if (sock) { sock.setAttribute('cx', x2.toFixed(1)); sock.setAttribute('cy', y2.toFixed(1)); }
+        grp.querySelector('.eff-dot')?.setAttribute('cx', x1.toFixed(1));
+        grp.querySelector('.eff-dot')?.setAttribute('cy', y1.toFixed(1));
+        grp.querySelector('.eff-socket')?.setAttribute('cx', x2.toFixed(1));
+        grp.querySelector('.eff-socket')?.setAttribute('cy', y2.toFixed(1));
       });
       if (pulse) {
         svg.classList.remove('pulsing');
@@ -1199,90 +2026,152 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       effRoot.querySelectorAll<HTMLElement>('[data-dev]').forEach((dev) => {
         const idx = dev.dataset.dev;
         dev.addEventListener('mouseenter', () => {
-          const svg = dev.closest('[data-eff-stage]')?.querySelector('.eff-wires');
-          svg?.querySelectorAll('[data-wire]').forEach((g) => {
+          dev.closest('[data-eff-stage]')?.querySelectorAll('[data-wire]').forEach((g) => {
             g.classList.toggle('dim', g.getAttribute('data-wire') !== idx);
           });
         });
         dev.addEventListener('mouseleave', () => {
-          const svg = dev.closest('[data-eff-stage]')?.querySelector('.eff-wires');
-          svg?.querySelectorAll('[data-wire]').forEach((g) => g.classList.remove('dim'));
+          dev.closest('[data-eff-stage]')?.querySelectorAll('[data-wire]').forEach((g) => g.classList.remove('dim'));
         });
       });
-      document.getElementById('eff-replay')?.addEventListener('click', () => {
-        tick();
-        drawEffWires(getActiveStage(), true);
-      });
+      document.getElementById('eff-replay')?.addEventListener('click', () => { tick(); drawEffWires(getActiveStage(), true); });
       window.addEventListener('resize', () => drawEffWires(getActiveStage(), false), { passive: true });
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => drawEffWires(getActiveStage(), true));
-      } else {
-        requestAnimationFrame(() => drawEffWires(getActiveStage(), true));
-      }
+      if (document.fonts?.ready) document.fonts.ready.then(() => drawEffWires(getActiveStage(), true));
+      else requestAnimationFrame(() => drawEffWires(getActiveStage(), true));
     }
 
-    // Proof bounds-window slider + live kernel line highlight
-    const proofWin = document.getElementById('proof-window');
-    const proofBracket = document.getElementById('proof-bracket');
-    const proofReadout = document.getElementById('proof-readout');
-    const proofCells = Array.from(document.querySelectorAll<HTMLElement>('[data-cell-idx]'));
-    const lineGuard = document.querySelector<HTMLElement>('[data-proof-line="guard"]');
-    const lineWrite = document.querySelector<HTMLElement>('[data-proof-line="write"]');
-    let proofIdx = 4;
-    const syncBracket = () => {
-      if (!proofBracket || !proofCells[proofIdx]) return;
-      const cell = proofCells[proofIdx];
-      proofBracket.style.transform = `translate(${cell.offsetLeft - 2}px, ${cell.offsetTop - 2}px)`;
-      proofBracket.style.width = `${cell.offsetWidth + 4}px`;
-      proofBracket.style.height = `${cell.offsetHeight + 4}px`;
-      proofBracket.classList.toggle('oob', proofIdx >= 16);
-    };
-    const setProofIdx = (next: number) => {
-      proofIdx = Math.max(0, Math.min(19, next));
-      const isOob = proofIdx >= 16;
-      if (proofWin) proofWin.setAttribute('aria-valuenow', String(proofIdx));
-      proofCells.forEach((c) => {
-        c.classList.toggle('active', Number(c.dataset.cellIdx) === proofIdx);
-      });
-      lineGuard?.classList.toggle('hl-oob', isOob);
-      lineWrite?.classList.toggle('hl-ok', !isOob);
-      syncBracket();
-      if (proofReadout) {
-        proofReadout.innerHTML = !isOob
-          ? `<code>i = ${proofIdx} &lt; e_len (16)</code> — <span class="ok">proved in-bounds · 0 runtime checks emitted</span>`
-          : `<code>i = ${proofIdx} &gt;= e_len (16)</code> — <span class="trap">loop exits via guard · OOB access impossible</span>`;
-      }
-    };
-    setProofIdx(4);
-    window.addEventListener('resize', syncBracket, { passive: true });
-    if (proofWin) {
+    // =========================================================================
+    // 7. Interactive Halftone Memory Oscilloscope (Zero Bounds Checks)
+    // =========================================================================
+    (() => {
+      const wrap = document.getElementById('proof-osc-wrap');
+      const canvas = document.getElementById('proof-osc-canvas') as HTMLCanvasElement | null;
+      const readout = document.getElementById('proof-readout');
+      const lineGuard = document.querySelector<HTMLElement>('[data-proof-line="guard"]');
+      const lineWrite = document.querySelector<HTMLElement>('[data-proof-line="write"]');
+      if (!wrap || !canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      let proofIdx = 4;
+      const drawOsc = () => {
+        const W = Math.max(300, Math.floor(wrap.clientWidth || 760));
+        const H = 148;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
+          canvas.width = Math.floor(W * dpr);
+          canvas.height = Math.floor(H * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+
+        const padX = 8, slotW = (W - padX * 2) / 20;
+        const baseH = 112;
+
+        // Baseline hairline
+        ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padX, baseH); ctx.lineTo(W - padX, baseH); ctx.stroke();
+
+        // Top legend
+        ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+        ctx.fillStyle = '#7ee787'; ctx.textAlign = 'left';
+        ctx.fillText('00–15 · PROVED IN-BOUNDS (0 CHECKS)', padX, 14);
+        ctx.fillStyle = '#f43250'; ctx.textAlign = 'right';
+        ctx.fillText('16–19 · EXIT GUARD', W - padX, 14);
+
+        // Bars + stippled memory envelope
+        for (let i = 0; i < 20; i++) {
+          const sx = padX + i * slotW + 2;
+          const sw = Math.max(6, slotW - 4);
+          const isOob = i >= 16;
+          const isAct = i === proofIdx;
+          const amp = isOob ? 36 : 32 + Math.round(Math.sin(i * 0.55 + 0.4) * 26 + 24);
+          const topY = baseH - amp;
+
+          if (isOob) {
+            ctx.strokeStyle = isAct ? '#f43250' : 'rgba(244,50,80,0.28)';
+            for (let hy = topY; hy < baseH; hy += 7) {
+              ctx.beginPath(); ctx.moveTo(sx, hy + 4); ctx.lineTo(sx + sw, hy); ctx.stroke();
+            }
+          } else {
+            const cell = 3;
+            for (let py = topY; py < baseH; py += cell) {
+              for (let px = sx; px < sx + sw; px += cell) {
+                const normY = (py - topY) / Math.max(1, amp);
+                const thr = (BAYER4[(((py / cell) & 3) << 2) | ((px / cell) & 3)] + 0.5) / 16;
+                if (isAct || normY * 0.85 + 0.15 > thr) {
+                  ctx.fillStyle = isAct ? '#f6f5f0' : (i < proofIdx ? 'rgba(126,231,135,0.48)' : 'rgba(232,230,225,0.22)');
+                  ctx.fillRect(px, py, cell - 1, cell - 1);
+                }
+              }
+            }
+          }
+
+          // Active playhead glow
+          if (isAct) {
+            ctx.strokeStyle = isOob ? '#f43250' : '#7ee787';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(sx - 1, topY - 4, sw + 2, baseH - topY + 6);
+          }
+
+          ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = isAct ? (isOob ? '#f43250' : '#f6f5f0') : (isOob ? '#793640' : '#706e68');
+          ctx.fillText(isOob ? '×' : String(i).padStart(2, '0'), sx + sw * 0.5, baseH + 18);
+        }
+
+        // Static-proof wall at e_len = 16
+        const wallX = padX + 16 * slotW;
+        ctx.save();
+        ctx.strokeStyle = '#f43250';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(wallX, 24); ctx.lineTo(wallX, baseH + 26); ctx.stroke();
+        ctx.restore();
+      };
+
+      const setProofIdx = (next: number) => {
+        proofIdx = Math.max(0, Math.min(19, next));
+        const isOob = proofIdx >= 16;
+        wrap.setAttribute('aria-valuenow', String(proofIdx));
+        lineGuard?.classList.toggle('hl-oob', isOob);
+        lineWrite?.classList.toggle('hl-ok', !isOob);
+        drawOsc();
+        if (readout) {
+          readout.innerHTML = !isOob
+            ? `<code>i = ${proofIdx} &lt; e_len (16)</code> — <span class="ok">proved in-bounds · 0 runtime checks emitted</span>`
+            : `<code>i = ${proofIdx} &gt;= e_len (16)</code> — <span class="trap">loop exits via guard · OOB access impossible</span>`;
+        }
+      };
+
+      setProofIdx(4);
+      window.addEventListener('resize', drawOsc, { passive: true });
       let dragging = false;
-      const pickAt = (clientX: number, clientY: number) => {
-        const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-cell-idx]');
-        if (el) { setProofIdx(Number(el.dataset.cellIdx)); return; }
-        const r = proofWin.getBoundingClientRect();
-        const frac = (clientX - r.left) / Math.max(1, r.width);
+      const pickAt = (clientX: number) => {
+        const r = wrap.getBoundingClientRect();
+        const frac = (clientX - r.left - 8) / Math.max(1, r.width - 16);
         setProofIdx(Math.floor(frac * 20));
       };
-      proofWin.addEventListener('pointerdown', (e) => { dragging = true; proofWin.setPointerCapture(e.pointerId); pickAt(e.clientX, e.clientY); tick(); });
-      proofWin.addEventListener('pointermove', (e) => { if (dragging) pickAt(e.clientX, e.clientY); });
-      proofWin.addEventListener('pointerup', () => { dragging = false; });
-      proofWin.addEventListener('keydown', (e) => {
+      wrap.addEventListener('pointerdown', (e) => { dragging = true; wrap.setPointerCapture(e.pointerId); pickAt(e.clientX); tick(); });
+      wrap.addEventListener('pointermove', (e) => { if (dragging) pickAt(e.clientX); });
+      wrap.addEventListener('pointerup', () => { dragging = false; });
+      wrap.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowRight') { e.preventDefault(); setProofIdx(proofIdx + 1); tick(); }
         else if (e.key === 'ArrowLeft') { e.preventDefault(); setProofIdx(proofIdx - 1); tick(); }
         else if (e.key === 'Home') { e.preventDefault(); setProofIdx(0); tick(); }
         else if (e.key === 'End') { e.preventDefault(); setProofIdx(19); tick(); }
       });
-    }
-    document.getElementById('proof-replay')?.addEventListener('click', () => {
-      tick();
-      let step = 0;
-      const timer = setInterval(() => {
-        setProofIdx(step);
-        step += 1;
-        if (step > 17) clearInterval(timer);
-      }, 65);
-    });
+
+      document.getElementById('proof-replay')?.addEventListener('click', () => {
+        tick();
+        let step = 0;
+        const timer = setInterval(() => {
+          setProofIdx(step);
+          step += 1;
+          if (step > 17) clearInterval(timer);
+        }, 62);
+      });
+    })();
 
     // Proof tabs & category filter
     document.querySelectorAll<HTMLElement>('[data-proof-section]').forEach((root) => {
@@ -1310,7 +2199,7 @@ const sapCells = Array.from({ length: 20 }, (_, i) => ({
       });
     });
 
-    // Interactive Universal ABI inspector
+    // Interactive Universal ABI register map
     document.querySelectorAll<HTMLElement>('[data-abi-root]').forEach((root) => {
       const abiTabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-abi-tab]'));
       const abiPanels = root.querySelectorAll<HTMLElement>('[data-abi-panel]');
