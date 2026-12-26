@@ -1781,3 +1781,87 @@ test "M56 Metal HDR RGBA16F (1x + 4x MSAA), readable Depth32F, DualKawaseBloomCh
         assert !fletch_mac.Offscreen.last_frame_failed()
     }
 }
+
+@target(os: "macos")
+test "M57 Metal custom 3D WGSL shaders, GGX clearcoat/SSS, fog, 2-cascade CSM/PCSS, and 16 lights" {
+    assert std.mem.size_of<MetalExt3DUniforms>() == 944u64
+    assert std.mem.size_of<MetalShader3DScene>() == 288u64
+    provide { fletch_mac.MacSys, fletch_mac.Offscreen(128u32, 96u32) } {
+        let ld = math.Vec3.new(0.45f32, 0.78f32, 0.42f32).normalize_or_zero()
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(0.0f32, 4.6f32, 8.2f32),
+            target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 44.0f32,
+            projection: .Perspective,
+            z_near: 0.2f32,
+            z_far: 50.0f32,
+        }
+        let csm = fletch.CsmShadowConfig.ortho_cascades(ld, math.Vec3.ZERO, 6.0f32, 16.0f32, 10.0f32, 256u32, 0.008f32, 0.65f32, 2.5f32)
+        let extra = fletch.ExtraLights3D.empty()
+        for i in 0..8u64 {
+            let _ = extra.push(fletch.Light3D.point(math.Vec3.new(i.to_f32() - 3.5f32, 1.4f32, -0.5f32), fletch.Rgba.rgb(255u8, 170u8, 90u8), 5.0f32, 0.9f32))
+        }
+        let water_sh = fletch.load_shader_3d_wgsl("mtl_water", fletch.SHADER_3D_WATER_WGSL)?
+        assert fletch.is_shader_3d_valid(water_sh)
+        assert fletch.set_shader_3d_vec4(water_sh, "deep_color", math.Vec4.new(0.06f32, 0.25f32, 0.60f32, 1.0f32))
+        assert fletch.set_shader_3d_vec4(water_sh, "shallow_color", math.Vec4.new(0.20f32, 0.78f32, 0.88f32, 1.0f32))
+        assert fletch.set_shader_3d_f32(water_sh, "wave_amp", 0.16f32)
+        assert fletch.set_shader_3d_f32(water_sh, "wave_freq", 1.8f32)
+        assert fletch.set_shader_3d_f32(water_sh, "wave_speed", 2.0f32)
+
+        let island = fletch.gen_mesh_cube(3.5f32, 0.8f32, 3.5f32, fletch.Rgba.rgb(218u8, 130u8, 86u8))
+        let orb = fletch.gen_mesh_sphere(0.85f32, 16u32, 12u32, fletch.Rgba.rgb(248u8, 142u8, 42u8))
+        let water = fletch.gen_mesh_plane(12.0f32, 12.0f32, fletch.WHITE)
+
+        fletch.begin_shadow_cascade_3d(0u32, csm)
+        fletch.draw_mesh_3d(island, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(orb, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.2f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_shadow_cascade_3d(1u32, csm)
+        fletch.draw_mesh_3d(island, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+
+        // Render 1: GGX + clearcoat + wrap-SSS + fog + 8 extra lights + water shader.
+        fletch.clear_background(fletch.Rgba.rgb(24u8, 36u8, 64u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.2f32, intensity: 1.1f32 })
+        fletch.set_fog_3d(fletch.Fog3D.height_mist(fletch.Rgba.rgb(190u8, 212u8, 232u8), 9.0f32, 32.0f32, 0.0f32, 0.5f32, 0.4f32))
+        fletch.set_extra_lights_3d(extra)
+        fletch.set_material_ext_3d(fletch.Material3DExt {
+            shading_model: .PbrGgx,
+            clearcoat: 0.9f32,
+            clearcoat_roughness: 0.1f32,
+            sss_color: fletch.Rgba.rgb(255u8, 140u8, 90u8),
+            sss_strength: 0.6f32,
+            sss_wrap: 0.5f32,
+            specular_ior: 1.25f32,
+        })
+        fletch.draw_mesh_3d(island, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(orb, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.2f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.begin_shader_mode_3d(water_sh, 1.0f32)
+        fletch.draw_mesh_3d(water, math.Mat4.from_translation(math.Vec3.new(0.0f32, -0.35f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+        fletch.end_mode_3d()
+        let img_a = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        // Render 2: legacy Blinn-Phong without fog/custom water shader must differ clearly.
+        fletch.clear_shadow_map_3d()
+        fletch.clear_background(fletch.Rgba.rgb(24u8, 36u8, 64u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_fog_3d(fletch.Fog3D.off())
+        fletch.set_extra_lights_3d(fletch.ExtraLights3D.empty())
+        fletch.set_material_ext_3d(fletch.Material3DExt.default())
+        fletch.draw_mesh_3d(island, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(orb, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.2f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        let img_b = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        let diff = image.diff(img_a, img_b, image.DiffOptions.within(4u8))?
+        assert diff.mismatched > 1500u64
+        assert fletch.unload_shader_3d(water_sh)
+        assert !fletch.is_shader_3d_valid(water_sh)
+    }
+}

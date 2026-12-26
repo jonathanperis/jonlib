@@ -9923,3 +9923,201 @@ test "property: agx_tonemap_buffer stays finite, bounded, monotonic, and NaN-saf
     assert bad_out[0u64] <= 2u8 && bad_out[1u64] <= 2u8 && bad_out[2u64] <= 2u8 && bad_out[3u64] == 0u8
     assert bad_out[4u64] > 200u8 && bad_out[5u64] > 200u8 && bad_out[6u64] > 200u8 && bad_out[7u64] == 255u8
 }
+
+// -----------------------------------------------------------------------------
+// M57: Custom 3D WGSL Shaders, GGX/Clearcoat/Wrap-SSS PBR, Fog, CSM/PCSS & 16 Lights
+// -----------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn m57_pbr_ggx_fog_zero_alloc(
+    positions: [math.Vec3],
+    normals: [math.Vec3],
+    albedos: [Rgba],
+    cam_pos: math.Vec3,
+    light_dir: math.Vec3,
+    light_rgb: math.Vec3,
+    mat: Material3D,
+    ext: Material3DExt,
+    fog: Fog3D,
+    mut out_rgb: [f32],
+) -> u64 {
+    eval_pbr_ggx_fog_batch(positions, normals, albedos, cam_pos, light_dir, light_rgb, mat, ext, fog, mut out_rgb)
+}
+
+priv fn build_glb_with_clearcoat_specular() -> Vec<u8> {
+    let bin: Vec<u8> = []
+    m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_u16_le(mut bin, 0u16); m7_u16_le(mut bin, 1u16); m7_u16_le(mut bin, 2u16)
+    while bin.len() % 4u64 != 0u64 { bin.push(0u8) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.9,0.5,0.3,1.0],\"metallicFactor\":0.1,\"roughnessFactor\":0.4},\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.75,\"clearcoatRoughnessFactor\":0.12},\"KHR_materials_specular\":{\"specularFactor\":1.35}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let jb = std.bytes.of_str(json)
+    let jpad = (4u64 - (jb.len() % 4u64)) % 4u64
+    let jchunk_len = jb.len() + jpad
+    let total = 12u64 + 8u64 + jchunk_len + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32); m7_u32_le(mut out, 2u32); m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jchunk_len.to_u32()); m7_u32_le(mut out, 0x4E4F534Au32)
+    for i in 0..jb.len() { out.push(jb[i]) }
+    for _k in 0..jpad { out.push(0x20u8) }
+    m7_u32_le(mut out, bin.len().to_u32()); m7_u32_le(mut out, 0x004E4942u32)
+    for i in 0..bin.len() { out.push(bin[i]) }
+    out
+}
+
+test "M57 GGX, clearcoat, wrap-SSS, fog, 16 lights, and CSM/PCSS math" {
+    assert std.mem.size_of<Ext3DUniforms>() == 944u64
+    assert std.mem.size_of<Shader3DSceneUniforms>() == 288u64
+
+    let n = math.Vec3.Y
+    let v = math.Vec3.new(0.0f32, 0.7f32, 0.714f32).normalize_or_zero()
+    let l = math.Vec3.new(0.0f32, 0.7f32, -0.714f32).normalize_or_zero()
+    let base = math.Vec3.new(0.8f32, 0.3f32, 0.2f32)
+    let lrgb = math.Vec3.new(1.2f32, 1.1f32, 1.0f32)
+    let plain = eval_pbr_ggx_light(n, v, l, base, lrgb, 0.0f32, 0.55f32, Material3DExt.ggx())
+    let coat = eval_pbr_ggx_light(n, v, l, base, lrgb, 0.0f32, 0.55f32, Material3DExt.clearcoat(1.0f32, 0.08f32))
+    assert coat.x > plain.x && coat.y > plain.y && coat.z > plain.z
+    let back_l = math.Vec3.new(0.0f32, -0.5f32, -0.866f32).normalize_or_zero()
+    let no_sss = eval_pbr_ggx_light(n, v, back_l, base, lrgb, 0.0f32, 0.5f32, Material3DExt.ggx())
+    let with_sss = eval_pbr_ggx_light(n, v, back_l, base, lrgb, 0.0f32, 0.5f32, Material3DExt.clay_sss(Rgba.rgb(255u8, 120u8, 80u8), 1.0f32, 0.5f32))
+    assert no_sss.x == 0.0f32 && with_sss.x > 0.01f32
+
+    let fog_l = Fog3D.linear(Rgba.rgb(200u8, 220u8, 240u8), 10.0f32, 50.0f32)
+    assert eval_fog_factor(fog_l, math.Vec3.new(0.0f32, 0.0f32, 5.0f32), math.Vec3.ZERO) == 0.0f32
+    let f_mid = eval_fog_factor(fog_l, math.Vec3.new(0.0f32, 0.0f32, 30.0f32), math.Vec3.ZERO)
+    assert std.f32.abs(f_mid - 0.5f32) < 1e-4f32
+    assert std.f32.abs(eval_fog_factor(fog_l, math.Vec3.new(0.0f32, 0.0f32, 80.0f32), math.Vec3.ZERO) - 1.0f32) < 1e-4f32
+    let fog_h = Fog3D.height_mist(SKYBLUE, 100.0f32, 200.0f32, 0.0f32, 0.8f32, 0.6f32)
+    let fh_low = eval_fog_factor(fog_h, math.Vec3.new(0.0f32, 0.1f32, 25.0f32), math.Vec3.ZERO)
+    let fh_high = eval_fog_factor(fog_h, math.Vec3.new(0.0f32, 12.0f32, 25.0f32), math.Vec3.ZERO)
+    assert fh_low > fh_high
+
+    let extra = ExtraLights3D.empty()
+    for i in 0..14u64 {
+        let added = extra.push(Light3D.point(math.Vec3.new(i.to_f32(), 1.0f32, 0.0f32), WHITE, 4.0f32, 1.0f32))
+        if i < 12u64 { assert added } else { assert !added }
+    }
+    assert extra.count == 12u32
+    let csm = CsmShadowConfig.ortho_cascades(math.Vec3.new(0.4f32, 0.8f32, 0.4f32), math.Vec3.ZERO, 6.0f32, 24.0f32, 14.0f32, 256u32, 0.008f32, 0.7f32, 2.0f32)
+    let packed = Ext3DUniforms.pack(Material3DExt.clearcoat(0.8f32, 0.1f32), fog_h, csm, extra)
+    assert packed.is_active()
+    assert packed.extra_meta[0] == 12.0f32
+    assert packed.csm_params[0] == 1.0f32 && packed.csm_params[2] == 2.0f32
+
+    let pos_arr: [math.Vec3; 2] = [math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.new(0.0f32, 0.0f32, 40.0f32)]
+    let nrm_arr: [math.Vec3; 2] = [math.Vec3.Y, math.Vec3.Y]
+    let alb_arr: [Rgba; 2] = [Rgba.rgb(220u8, 120u8, 60u8), Rgba.rgb(220u8, 120u8, 60u8)]
+    let out_rgb: [f32; 6] = [0.0f32; 6]
+    let done = m57_pbr_ggx_fog_zero_alloc(
+        pos_arr, nrm_arr, alb_arr, math.Vec3.new(0.0f32, 3.0f32, 0.0f32),
+        math.Vec3.new(0.4f32, 0.8f32, 0.4f32), lrgb,
+        Material3D.default(), Material3DExt.clearcoat(0.9f32, 0.1f32), fog_l, mut out_rgb,
+    )
+    assert done == 2u64
+    assert out_rgb[5u64] > out_rgb[2u64]
+}
+
+test "M57 glTF KHR_materials_clearcoat and KHR_materials_specular parsing" {
+    let glb = build_glb_with_clearcoat_specular()
+    let parsed = parse_glb_bytes(glb)?
+    assert parsed.parts.len() == 1u64
+    let ext = parsed.parts[0u64].material_ext
+    assert std.f32.abs(ext.clearcoat - 0.75f32) < 1e-4f32
+    assert std.f32.abs(ext.clearcoat_roughness - 0.12f32) < 1e-4f32
+    assert std.f32.abs(ext.specular_ior - 1.35f32) < 1e-4f32
+    assert ext.is_active()
+}
+
+test "M57 shader3d WGSL parser, 5-target emitters, and Headless.Software parity" {
+    let sm = Shader3DSlotMap.new()
+    let water = sm.load_wgsl("water", SHADER_3D_WATER_WGSL)?
+    let foliage = sm.load_wgsl("foliage", SHADER_3D_FOLIAGE_WIND_WGSL)?
+    let clay = sm.load_wgsl("clay", SHADER_3D_CLAY_STRATA_WGSL)?
+    assert sm.is_valid(water) && sm.is_valid(foliage) && sm.is_valid(clay)
+    assert sm.set_vec4(water, "deep_color", math.Vec4.new(0.05f32, 0.2f32, 0.5f32, 1.0f32))
+    assert sm.set_f32(water, "wave_amp", 0.25f32)
+    assert sm.set_f32(water, "wave_freq", 2.0f32)
+    assert sm.set_f32(water, "wave_speed", 1.5f32)
+
+    let msl = sm.emit_msl(water) ?? ""
+    let wgsl = sm.emit_wgsl(water) ?? ""
+    let hlsl = sm.emit_hlsl50(water) ?? ""
+    let g450 = sm.emit_glsl450(water) ?? ("", "", "")
+    let g300 = sm.emit_glsl300(water) ?? ("", "", "")
+    assert msl.contains("fletch_vs_c3d") && msl.contains("fletch_fs_c3d")
+    assert msl.contains("stex.get_width() > stex.get_height()")
+    assert wgsl.contains("vs_c3d") && wgsl.contains("fs_c3d") && wgsl.contains("dims.x > dims.y")
+    assert hlsl.contains("vs_main") && hlsl.contains("ps_main") && hlsl.contains("sw > sh")
+    assert g450.0.contains("clip.y = -clip.y") && g450.2.contains("dims.x > dims.y")
+    assert g300.0.contains("u_flip_y") && g300.2.contains("dims.x > dims.y")
+
+    let bad_res = try { let _ = sm.load_wgsl("bad", "fn broken( {")?; true } catch {
+        ShaderError.CompileFailed { .. } | ShaderError.InvalidShader | ShaderError.RenderFailed { .. } => false,
+    }
+    assert !bad_res
+
+    let sw = provide { Headless.Software(64u32, 48u32) } {
+        clear_background(BLACK)
+        let sh = load_shader_3d_wgsl("sw_water", SHADER_3D_WATER_WGSL)?
+        assert is_shader_3d_valid(sh)
+        assert set_shader_3d_vec4(sh, "deep_color", math.Vec4.new(0.05f32, 0.25f32, 0.65f32, 1.0f32))
+        assert set_shader_3d_vec4(sh, "shallow_color", math.Vec4.new(0.25f32, 0.85f32, 0.90f32, 1.0f32))
+        assert set_shader_3d_f32(sh, "wave_amp", 0.2f32)
+        assert set_shader_3d_f32(sh, "wave_freq", 2.0f32)
+        assert set_shader_3d_f32(sh, "wave_speed", 1.5f32)
+        let cam = Camera3D {
+            position: math.Vec3.new(0.0f32, 3.2f32, 5.2f32),
+            target: math.Vec3.ZERO,
+            up: math.Vec3.Y,
+            fovy: 45.0f32,
+            projection: .Perspective,
+            z_near: 0.2f32,
+            z_far: 30.0f32,
+        }
+        let plane = gen_mesh_plane(6.0f32, 6.0f32, WHITE)
+        begin_mode_3d(cam)
+        set_fog_3d(Fog3D.linear(Rgba.rgb(200u8, 220u8, 240u8), 2.0f32, 20.0f32))
+        begin_shader_mode_3d(sh, 1.2f32)
+        draw_mesh_3d(plane, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        assert unload_shader_3d(sh)
+        assert !is_shader_3d_valid(sh)
+        Headless.snapshot_image()
+    }
+    let c = image_get_pixel(sw, 32u32, 24u32)
+    assert c.b > 40u8 && (c.r != 0u8 || c.g != 0u8)
+}
+
+test "property: M57 GGX/clearcoat/fog monotonicity and finiteness" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let n = math.Vec3.Y
+    let v = math.Vec3.new(0.0f32, 0.7f32, 0.714f32).normalize_or_zero()
+    let l = math.Vec3.new(0.2f32, 0.75f32, -0.63f32).normalize_or_zero()
+    let r = (random.pick(255u64) + 1u64).to_f32() / 255.0f32
+    let g = (random.pick(255u64) + 1u64).to_f32() / 255.0f32
+    let b = (random.pick(255u64) + 1u64).to_f32() / 255.0f32
+    let metal = random.pick(100u64).to_f32() * 0.01f32
+    let rough = 0.04f32 + random.pick(96u64).to_f32() * 0.01f32
+    let cc = random.pick(100u64).to_f32() * 0.01f32
+    let sss = random.pick(150u64).to_f32() * 0.01f32
+    let base = math.Vec3.new(r, g, b)
+    let lrgb = math.Vec3.new(1.0f32, 0.95f32, 0.9f32)
+    let out_base = eval_pbr_ggx_light(n, v, l, base, lrgb, metal, rough, Material3DExt.ggx())
+    let out_ext = eval_pbr_ggx_light(n, v, l, base, lrgb, metal, rough, Material3DExt {
+        shading_model: .PbrGgx,
+        clearcoat: cc,
+        clearcoat_roughness: 0.1f32 + rough * 0.5f32,
+        sss_color: Rgba.rgb(255u8, 160u8, 120u8),
+        sss_strength: sss,
+        sss_wrap: 0.45f32,
+        specular_ior: 1.0f32,
+    })
+    assert std.f32.is_finite(out_base.x) && std.f32.is_finite(out_base.y) && std.f32.is_finite(out_base.z)
+    assert std.f32.is_finite(out_ext.x) && std.f32.is_finite(out_ext.y) && std.f32.is_finite(out_ext.z)
+    assert out_ext.x >= 0.0f32 && out_ext.y >= 0.0f32 && out_ext.z >= 0.0f32
+    let f_near = eval_fog_factor(Fog3D.exp2(SKYBLUE, 0.01f32 + random.pick(10u64).to_f32() * 0.01f32), math.Vec3.new(0.0f32, 0.0f32, 5.0f32), math.Vec3.ZERO)
+    let f_far = eval_fog_factor(Fog3D.exp2(SKYBLUE, 0.01f32 + random.pick(10u64).to_f32() * 0.01f32), math.Vec3.new(0.0f32, 0.0f32, 50.0f32), math.Vec3.ZERO)
+    assert f_near >= 0.0f32 && f_near <= 1.0f32 && f_far >= f_near && f_far <= 1.0f32
+}

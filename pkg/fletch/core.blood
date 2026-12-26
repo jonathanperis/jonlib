@@ -238,6 +238,19 @@ pub fn ShaderId.is_none(s: ShaderId) -> bool {
     s.gen == 0u32
 }
 
+/// Generational handle referencing a loaded custom 3D vertex/fragment WGSL shader.
+@derive(Copy, Eq, Show)
+pub struct Shader3DId {
+    pub id: u32
+    pub gen: u32
+}
+
+pub const Shader3DId.NONE: Shader3DId = Shader3DId { id: 0u32, gen: 0u32 }
+
+pub fn Shader3DId.is_none(s: Shader3DId) -> bool {
+    s.gen == 0u32
+}
+
 /// Generational handle referencing a retained static 3D mesh uploaded to a backend.
 @derive(Copy, Eq, Show)
 pub struct GpuMeshId {

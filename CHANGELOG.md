@@ -2,6 +2,54 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-alpha.6] - 2026-12-25
+
+Adds custom 3D vertex/fragment WGSL shaders bound on `Draw3D` (`Shader3DId`), upgraded 3D PBR (`Cook-Torrance GGX`, clearcoat, wrap-SSS, and glTF `KHR_materials_clearcoat`/`KHR_materials_specular`), distance + height fog, 2-cascade CSM + PCSS soft shadows, and 16 local lights (`4 + 12`) across all 7 backends.
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.6 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.6 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-alpha.6 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **Custom 3D WGSL Shaders (`pkg/fletch/shader3d.blood`, `core.blood`, `render3d.blood`, `software.blood`):**
+  - Added generational `@derive(Copy)` `Shader3DId`, `Shader3DSceneUniforms` (`288 B`), `Shader3DProg`, `Shader3DSlotMap` (`pack_params_256`), parser/checker (`parse_shader_3d_wgsl`), CPU evaluator, and 3 built-in WGSL presets (`SHADER_3D_WATER_WGSL`, `SHADER_3D_FOLIAGE_WIND_WGSL`, `SHADER_3D_CLAY_STRATA_WGSL`).
+  - Added 5 lazy backend emitters (`emit_msl_3d`, `emit_glsl450_3d`, `emit_hlsl50_3d`, `emit_wgsl_3d`, `emit_glsl300_3d`) with cross-API Y-flip, Z-remap, shadow-V mapping, and 2:1 CSM atlas left-half clamping.
+  - Added `Draw3D` methods and free wrappers: `load_shader_3d_wgsl`, `unload_shader_3d`, `is_shader_3d_valid`, `set_shader_3d_{f32,vec2,vec3,vec4,color,texture}`, `begin_shader_mode_3d`, and `end_shader_mode_3d`.
+- **Upgraded 3D PBR, Fog, CSM/PCSS & 16 Local Lights (`render3d.blood`, `model.blood`):**
+  - Added `ShadingModel3D` (`.BlinnPhong`, `.PbrGgx`, `.ClaySss`), `Material3DExt`, `FogMode3D`, `Fog3D`, `CsmShadowConfig`, `ExtraLights3D` (12 extra lights for 16 total), and `Ext3DUniforms` (`944 B`), plus `set_material_ext_3d`, `set_fog_3d`, `set_extra_lights_3d`, and `begin_shadow_cascade_3d`.
+  - Added `eval_pbr_ggx_light`, `eval_vogel_sample`, `sample_shadow_csm_pcss`, `rasterize_shadow_batch_3d_atlas`, `rasterize_env_screen_tri_ext`, `rasterize_batch_3d_env_ext`, and `rasterize_batch_3d_custom`.
+  - Fixed pre-texture lighting clamp in the legacy `!has_pbr` branch of `rasterize_env_screen_tri_ext` to preserve exact Metal vs. `Headless.Software` parity.
+  - Added proved zero-panic batch kernel `eval_pbr_ggx_fog_batch` (**kernel #55**, `12 proved, 0 checked (100.0% loop-proved)`, `@budget(max_heap_allocs: 0)` verified).
+  - Parsed glTF 2.0 `KHR_materials_clearcoat` and `KHR_materials_specular` extensions in `model.blood`.
+- **All 6 Hardware Backends (`fletch_mac`, `fletch_ios`, `fletch_linux`, `fletch_android`, `fletch_win`, `fletch_web`):**
+  - Added `Ext3DUniforms` (`944 B`), `Shader3DSceneUniforms` (`288 B`), 2-cascade CSM shadow atlas + PCSS sampling, 16-light evaluation, fog, and custom 3D shader pipelines across Metal, iOS, Vulkan, Android (`#if FLETCH_HAVE_VK_RENDER` guarded), D3D11, WebGPU, and WebGL2 with ABI size assertions on every backend.
+  - Extended `pkg/fletch_web` (`caps: []`, zero `ffi:`) with `WebExt3DUniforms` (`944 B`), `WebShader3DScene` (`288 B`), `WebShader3DDesc` (`40 B`), `WebShader3DDraw` (`560 B`), `export_ext_3d`, `export_custom_shaders_3d`, and updated `bridge.mjs` (replacing invalid WGSL matrix `select()` with `if` branch).
+  - Added `fletch_web_build_m57_diorama_frame` in `examples/fletch_web_demo/main.blood`, `m57_diorama=ok` in `verify.mjs`, and WebGPU/WebGL2 diorama checks in `verify_browser.mjs` (`16/16` Chrome 159 CDP cases green, PNGs visually inspected).
+- **Wasm32 Size Note:** Referencing `Shader3DSlotMap` (WGSL 3D parser + WGSL/GLSL ES 3.00 emitters) inside `GpuPassCanvas`/`GpuCanvas` raised `--opt z` sizes to `fletch_web` `484,174 B`, `nebula_drift_web` `277,729 B`, and `terra_bot_web` `499,894 B` (all `0` imports). Splitting `Shader3DSlotMap` behind an optional layer/flag is planned as a follow-up to reclaim ~100 KB for non-custom-3D-shader builds.
+
+### Verified Snapshot (`v0.1.0-alpha.6`)
+
+- `blood check`: `ok: check`, `blood lint pkg/ examples/`: `0` findings.
+- Native/JS syntax: 5/5 C/ObjC `-Wall -Wextra` + 3/3 Node `--check` clean.
+- `blood test --skip-tag display`: `225/225` passed, `0` failed, `32` cross-OS skipped.
+- `blood test --seeds 0:64 -k property:`: `58/58` passed.
+- Standalone `--prove`: `55/55` kernels at `0 checked` (incl. `fletch.eval_pbr_ggx_fog_batch` `12/0`).
+- macOS ASan: `8/8` suites green (`fletch_mac` `28`, `fletch_ios` `9`, `showcase` `7`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Engine Bench #42: `pbr_ggx_fog_4096_100=20.432 ms` (`204.3 µs`/pass, `4,096` verts × `100`).
+- Wasm32 `--release --opt z`: `fletch_web` `484,174 B`, `nebula_drift_web` `277,729 B`, `terra_bot_web` `499,894 B` (all `0` imports, `stable30=ok`).
+- Chrome 159 CDP: `16/16` green (incl. `m57-diorama-webgpu` `244` and `m57-diorama-webgl2` `242`, `ext3d=true csm=true c3d=2/2`).
+
 ## [0.1.0-alpha.5] - 2026-12-25
 
 Adds linear HDR `RGBA16F` render targets, readable `Depth32F` textures, and a cross-backend diorama Post-FX stack (AgX filmic tonemapping, multi-mip Dual-Kawase bloom, depth-aware Tilt-Shift / Split DoF, SSAO + screen-space contact shadows, and depth-aware volumetric mist) across all 7 backends.

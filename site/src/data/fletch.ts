@@ -94,7 +94,7 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  version: 'v0.1.0-alpha.5',
+  version: 'v0.1.0-alpha.6',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   releasesUrl: 'https://github.com/jonathanperis/fletch/releases',
@@ -104,11 +104,11 @@ export const SITE_META = {
   authorGithub: 'https://github.com/jonathanperis',
   bmcUrl: 'https://buymeacoffee.com/jonathanperis',
   pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
-  testCount: 209,
-  propertyCount: 56,
-  proofCount: 53,
-  workloadCount: 40,
-  sectionCount: 36,
+  testCount: 225,
+  propertyCount: 58,
+  proofCount: 55,
+  workloadCount: 42,
+  sectionCount: 38,
 } as const;
 
 export const BENCH_TABS: BenchTab[] = [
@@ -484,6 +484,7 @@ export const PROVED_KERNELS: ProvedKernel[] = [
   { fn: 'fletch.world3d_count_body_contacts', module: 'world_synergy.blood', proved: 15, category: 'Physics', note: 'body-body + body-world contact count' },
   { fn: 'fletch.validate_gpu_mesh_indices', module: 'render3d.blood', proved: 3, category: 'Rendering & Anim', note: 'retained GpuMeshId index bounds' },
   { fn: 'fletch.agx_tonemap_buffer', module: 'postfx.blood', proved: 18, category: 'Rendering & Anim', note: 'linear HDR AgX tonemap kernel' },
+  { fn: 'fletch.eval_pbr_ggx_fog_batch', module: 'render3d.blood', proved: 12, category: 'Rendering & Anim', note: 'GGX + clearcoat + SSS + fog batch' },
 ];
 
 export const PROOF_SAMPLE = {
@@ -493,7 +494,7 @@ export const PROOF_SAMPLE = {
 43 proved, 0 checked (100.0% loop-proved)
 
 # CI strict gate across ubuntu-24.04 · macos-15 · windows-2022:
-grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 54 / 54 kernels pass`,
+grep -Eq '(^|[^0-9])0 checked([^0-9]|$)'   # 55 / 55 kernels pass`,
 } as const;
 
 export const BACKEND_TARGETS: BackendTarget[] = [
@@ -595,12 +596,12 @@ export const WASM_DEMOS: WasmDemo[] = [
 ];
 
 export const DOCS_NAV: DocNavEntry[] = [
-  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-alpha.5, run tests, and render your first headless or native frame.' },
+  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-alpha.6, run tests, and render your first headless or native frame.' },
   { slug: 'architecture', title: 'Architecture & Effects', section: 'Start', order: 2, shortDesc: 'caps: [] core boundary, service/layer/provide, generational handles, and 400B PBR ABI.' },
-  { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, retained GpuMeshId, HDR RGBA16F & Depth32F, 3D PBR, shadows, IBL, WGSL transpilation, 13 PostFX passes, models, LOD, UI, and fonts.' },
+  { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, retained GpuMeshId, custom 3D WGSL shaders, HDR RGBA16F & Depth32F, GGX/clearcoat/SSS PBR, fog, CSM/PCSS, 16 lights, 13 PostFX passes, models, LOD, UI, and fonts.' },
   { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, world_synergy unified step_with_collision, CollisionWorld2D/3D, PhysicsWorld2D/3D (GJK+EPA), Ragdoll3D, Cloth3D & IK.' },
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, 3D spatial audio, zero-alloc DSP, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, GpuPassCanvas, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '54/54 proved kernels, 57 std.Tape properties, 8/8 ASan suites, and v0.1.0-alpha.5 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '55/55 proved kernels, 58 std.Tape properties, 8/8 ASan suites, and v0.1.0-alpha.6 benchmarks.' },
 ];

@@ -8,8 +8,12 @@ pub struct MacContext {
     pub height: u32
     pub batch3d: fletch.Batcher3D
     pub shaders: fletch.ShaderSlotMap
+    pub shaders_3d: fletch.Shader3DSlotMap
+    pub active_shader_3d: fletch.Shader3DId = fletch.Shader3DId.NONE
+    pub active_shader_3d_time: f32 = 0.0f32
     pub postfx_cache: [fletch.ShaderId; 13]
     pub shadow_cfg: fletch.ShadowConfig
+    pub csm_cfg: fletch.CsmShadowConfig
     pub shadow_active: bool = false
     pub shadow_failed: bool = false
     pub skybox: fletch.Skybox3D
@@ -51,8 +55,12 @@ pub fn MacContext.new_offscreen(width: u32, height: u32) -> MacContext needs { M
         height,
         batch3d: fletch.Batcher3D.new(),
         shaders: fletch.ShaderSlotMap.new(),
+        shaders_3d: fletch.Shader3DSlotMap.new(),
+        active_shader_3d: fletch.Shader3DId.NONE,
+        active_shader_3d_time: 0.0f32,
         postfx_cache: [fletch.ShaderId.NONE; 13],
         shadow_cfg: fletch.ShadowConfig.default(),
+        csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
         shadow_failed: false,
         skybox: fletch.Skybox3D.default(),
@@ -86,8 +94,12 @@ pub fn MacContext.new_window(title: str, width: u32, height: u32) -> MacContext 
         height: actual_h,
         batch3d: fletch.Batcher3D.new(),
         shaders: fletch.ShaderSlotMap.new(),
+        shaders_3d: fletch.Shader3DSlotMap.new(),
+        active_shader_3d: fletch.Shader3DId.NONE,
+        active_shader_3d_time: 0.0f32,
         postfx_cache: [fletch.ShaderId.NONE; 13],
         shadow_cfg: fletch.ShadowConfig.default(),
+        csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
         shadow_failed: false,
         skybox: fletch.Skybox3D.default(),
@@ -554,10 +566,155 @@ pub fn MacContext.begin_mode_3d(mut ctx: MacContext, cam: fletch.Camera3D) needs
 
 pub fn MacContext.end_mode_3d(mut ctx: MacContext) needs { MacSys } {
     ctx.flush_3d()
+    ctx.active_shader_3d = fletch.Shader3DId.NONE
+    MacSys.clear_custom_shader_3d(ctx.handle)
     ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
+    ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
     ctx.batch3d.set_material(fletch.Material3D.default())
     MacSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    ctx.sync_ext_3d()
     ctx.batch3d.end_camera()
+}
+
+priv fn pack_metal_ext(ext: fletch.Material3DExt, fog: fletch.Fog3D, csm: view fletch.CsmShadowConfig, extra: view fletch.ExtraLights3D) -> MetalExt3DUniforms {
+    let e = fletch.Ext3DUniforms.pack(ext, fog, csm, extra)
+    MetalExt3DUniforms {
+        pbr_ext: e.pbr_ext,
+        sss_color_wrap: e.sss_color_wrap,
+        fog_color_mode: e.fog_color_mode,
+        fog_params: e.fog_params,
+        fog_height: e.fog_height,
+        light_vp1_x: e.light_vp1_x,
+        light_vp1_y: e.light_vp1_y,
+        light_vp1_z: e.light_vp1_z,
+        light_vp1_w: e.light_vp1_w,
+        csm_params: e.csm_params,
+        extra_meta: e.extra_meta,
+        extra_lights: e.extra_lights,
+    }
+}
+
+priv fn pack_metal_scene3d(s: view fletch.Shader3DSceneUniforms) -> MetalShader3DScene {
+    MetalShader3DScene {
+        vp_x: s.vp_x, vp_y: s.vp_y, vp_z: s.vp_z, vp_w: s.vp_w,
+        model_x: s.model_x, model_y: s.model_y, model_z: s.model_z, model_w: s.model_w,
+        light_vp_x: s.light_vp_x, light_vp_y: s.light_vp_y, light_vp_z: s.light_vp_z, light_vp_w: s.light_vp_w,
+        camera_pos: s.camera_pos, light_dir: s.light_dir, light_color: s.light_color,
+        fog_color: s.fog_color, fog_params: s.fog_params, env_params: s.env_params,
+    }
+}
+
+priv fn MacContext.sync_ext_3d(ctx: view MacContext) needs { MacSys } {
+    if ctx.handle == 0u64 { return }
+    MacSys.set_ext_3d(ctx.handle, pack_metal_ext(ctx.batch3d.material_ext, ctx.batch3d.fog, ctx.csm_cfg, ctx.batch3d.extra_lights))
+}
+
+priv fn MacContext.push_active_custom_shader_3d(mut ctx: MacContext, cam: fletch.Camera3D, model: math.Mat4, w: u32, h: u32) needs { MacSys } {
+    if ctx.active_shader_3d.is_none() || ctx.shadow_active {
+        MacSys.clear_custom_shader_3d(ctx.handle)
+        return
+    }
+    let .Some((bslot, bgen)) = ctx.shaders_3d.backend_handle(ctx.active_shader_3d) else {
+        MacSys.clear_custom_shader_3d(ctx.handle)
+        return
+    }
+    let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let sc = fletch.Shader3DSceneUniforms.pack(vp, model, cam.position, ctx.active_shader_3d_time, ctx.batch3d.light_rig, ctx.shadow_cfg, ctx.batch3d.fog, false)
+    let aux = ctx.shaders_3d.aux_texture(ctx.active_shader_3d)
+    let params = ctx.shaders_3d.pack_params_256(ctx.active_shader_3d)
+    let _ = MacSys.set_custom_shader_3d(ctx.handle, bslot, bgen, aux.id, aux.gen, pack_metal_scene3d(sc), params)
+}
+
+pub fn MacContext.set_material_ext_3d(mut ctx: MacContext, ext: fletch.Material3DExt) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_material_ext(ext)
+    ctx.sync_ext_3d()
+}
+
+pub fn MacContext.set_fog_3d(mut ctx: MacContext, fog: fletch.Fog3D) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_fog(fog)
+    ctx.sync_ext_3d()
+}
+
+pub fn MacContext.set_extra_lights_3d(mut ctx: MacContext, extra: fletch.ExtraLights3D) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.batch3d.set_extra_lights(extra)
+    ctx.sync_ext_3d()
+}
+
+pub fn MacContext.begin_shadow_cascade_3d(mut ctx: MacContext, cascade: u32, config: fletch.CsmShadowConfig) needs { MacSys } {
+    ctx.flush()
+    if ctx.handle == 0u64 || ctx.frame_failed {
+        ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; return
+    }
+    let sz = std.num.clamp(config.cascade0.map_size, 32u32, 2048u32)
+    ctx.csm_cfg = fletch.CsmShadowConfig {
+        cascade0: fletch.ShadowConfig { light_vp: config.cascade0.light_vp, map_size: sz, bias: config.cascade0.bias, strength: config.cascade0.strength, enabled: true },
+        cascade1: fletch.ShadowConfig { light_vp: config.cascade1.light_vp, map_size: sz, bias: config.cascade1.bias, strength: config.cascade1.strength, enabled: true },
+        split_dist: config.split_dist,
+        pcss_radius: config.pcss_radius,
+        enabled: true,
+    }
+    ctx.shadow_cfg = fletch.ShadowConfig { light_vp: config.cascade0.light_vp, map_size: sz, bias: config.cascade0.bias, strength: config.cascade0.strength, enabled: true }
+    let c_cfg = if cascade == 0u32 { ctx.csm_cfg.cascade0 } else { ctx.csm_cfg.cascade1 }
+    let env = pack_metal_env(c_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
+    if MacSys.begin_shadow_cascade_3d(ctx.handle, if cascade == 0u32 { 0u32 } else { 1u32 }, sz, env) == 0 {
+        ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; ctx.shadow_cfg.enabled = false
+        MacSys.shadow_clear(ctx.handle)
+        return
+    }
+    ctx.sync_ext_3d()
+    ctx.shadow_active = true
+    ctx.shadow_failed = false
+}
+
+pub fn MacContext.load_shader_3d_wgsl(mut ctx: MacContext, id: str, source: str) -> fletch.Shader3DId needs { MacSys } fails { fletch.ShaderError } {
+    if ctx.handle == 0u64 { fail fletch.ShaderError.InvalidShader }
+    let sid = ctx.shaders_3d.load_wgsl(id, source)?
+    let .Some(msl) = ctx.shaders_3d.emit_msl(sid) else {
+        let _ = ctx.shaders_3d.remove(sid)
+        fail fletch.ShaderError.CompileFailed { message: "failed to emit MSL 3D shader" }
+    }
+    let msl_bytes = std.bytes.of_str(msl)
+    let packed = MacSys.shader3d_create(ctx.handle, msl_bytes)
+    if packed == 0u64 {
+        let _ = ctx.shaders_3d.remove(sid)
+        fail fletch.ShaderError.CompileFailed { message: "Metal rejected custom 3D shader" }
+    }
+    let _ = ctx.shaders_3d.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+    sid
+}
+
+pub fn MacContext.unload_shader_3d(mut ctx: MacContext, id: fletch.Shader3DId) -> bool needs { MacSys } {
+    if ctx.active_shader_3d == id {
+        ctx.active_shader_3d = fletch.Shader3DId.NONE
+        if ctx.handle != 0u64 { MacSys.clear_custom_shader_3d(ctx.handle) }
+    }
+    if ctx.handle != 0u64 {
+        if ctx.shaders_3d.backend_handle(id) is .Some((bslot, bgen)) {
+            let _ = MacSys.shader3d_destroy(ctx.handle, bslot, bgen)
+        }
+    }
+    ctx.shaders_3d.remove(id)
+}
+
+pub fn MacContext.begin_shader_mode_3d(mut ctx: MacContext, id: fletch.Shader3DId, time: f32) needs { MacSys } {
+    ctx.flush_3d()
+    if ctx.shaders_3d.is_valid(id) {
+        ctx.active_shader_3d = id
+        ctx.active_shader_3d_time = time
+    } else {
+        ctx.active_shader_3d = fletch.Shader3DId.NONE
+        if ctx.handle != 0u64 { MacSys.clear_custom_shader_3d(ctx.handle) }
+    }
+}
+
+pub fn MacContext.end_shader_mode_3d(mut ctx: MacContext) needs { MacSys } {
+    ctx.flush_3d()
+    ctx.active_shader_3d = fletch.Shader3DId.NONE
+    if ctx.handle != 0u64 { MacSys.clear_custom_shader_3d(ctx.handle) }
 }
 
 pub fn MacContext.set_light_3d(mut ctx: MacContext, light: fletch.DirLight) needs { MacSys } {
@@ -632,6 +789,8 @@ pub fn MacContext.begin_shadow_pass_3d(mut ctx: MacContext, config: fletch.Shado
         strength: config.strength,
         enabled: true,
     }
+    ctx.csm_cfg.enabled = false
+    ctx.sync_ext_3d()
     let env = pack_metal_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
     if MacSys.shadow_begin(ctx.handle, sz, env) == 0 {
         ctx.shadow_active = false
@@ -674,8 +833,10 @@ pub fn MacContext.clear_shadow_map_3d(mut ctx: MacContext) needs { MacSys } {
     ctx.shadow_active = false
     ctx.shadow_failed = false
     ctx.shadow_cfg.enabled = false
+    ctx.csm_cfg.enabled = false
     if ctx.handle != 0u64 {
         MacSys.shadow_clear(ctx.handle)
+        ctx.sync_ext_3d()
     }
 }
 
@@ -739,6 +900,8 @@ pub fn MacContext.draw_mesh_instanced_3d(
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, aw, ah)
     let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
     let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
     let cmds: [MetalDrawCmd; 1] = [MetalDrawCmd {
@@ -814,6 +977,8 @@ pub fn MacContext.draw_mesh_gpu_instanced(
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, aw, ah)
     let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
     let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
     if MacSys.submit_mesh_3d(ctx.handle, id.id, id.gen, texture.id, texture.gen, instances, u) == 0 {
@@ -967,6 +1132,8 @@ pub fn MacContext.flush_3d(mut ctx: MacContext) needs { MacSys } {
     }
     let aw = MacSys.width(ctx.handle)
     let ah = MacSys.height(ctx.handle)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, aw, ah)
     let live = live_metal_pbr_maps(ctx.handle, ctx.batch3d.pbr_maps)
     let u = uniforms_from_camera(cam, ctx.batch3d.light_rig, ctx.batch3d.material, live, aw, ah)
     if MacSys.submit_batch_3d(ctx.handle, ctx.batch3d.vertices, ctx.batch3d.indices, ctx.cmd_scratch, u) == 0 {
@@ -1302,8 +1469,20 @@ pub layer fletch_mac.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn set_material_maps_3d(maps: fletch.PbrMaterialMaps) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
     }
+    fn set_material_ext_3d(ext: fletch.Material3DExt) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_ext_3d(ext) }
+    }
+    fn set_fog_3d(fog: fletch.Fog3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_fog_3d(fog) }
+    }
+    fn set_extra_lights_3d(extra: fletch.ExtraLights3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_extra_lights_3d(extra) }
+    }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn begin_shadow_cascade_3d(cascade: u32, config: fletch.CsmShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_cascade_3d(cascade, config) }
     }
     fn end_shadow_pass_3d() {
         Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
@@ -1334,6 +1513,39 @@ pub layer fletch_mac.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
+    }
+    fn unload_shader_3d(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader_3d(id) }
+    }
+    fn is_shader_3d_valid(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders_3d.is_valid(id) }
+    }
+    fn set_shader_3d_f32(id: fletch.Shader3DId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_f32(id, name, value) }
+    }
+    fn set_shader_3d_vec2(id: fletch.Shader3DId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec2(id, name, v) }
+    }
+    fn set_shader_3d_vec3(id: fletch.Shader3DId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec3(id, name, v) }
+    }
+    fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }
+    }
+    fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }
+    }
+    fn end_shader_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shader_mode_3d() }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }
@@ -1552,8 +1764,20 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn set_material_maps_3d(maps: fletch.PbrMaterialMaps) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_maps_3d(maps) }
     }
+    fn set_material_ext_3d(ext: fletch.Material3DExt) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_material_ext_3d(ext) }
+    }
+    fn set_fog_3d(fog: fletch.Fog3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_fog_3d(fog) }
+    }
+    fn set_extra_lights_3d(extra: fletch.ExtraLights3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_extra_lights_3d(extra) }
+    }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
+    }
+    fn begin_shadow_cascade_3d(cascade: u32, config: fletch.CsmShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_cascade_3d(cascade, config) }
     }
     fn end_shadow_pass_3d() {
         Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
@@ -1584,6 +1808,39 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
+    }
+    fn unload_shader_3d(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader_3d(id) }
+    }
+    fn is_shader_3d_valid(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders_3d.is_valid(id) }
+    }
+    fn set_shader_3d_f32(id: fletch.Shader3DId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_f32(id, name, value) }
+    }
+    fn set_shader_3d_vec2(id: fletch.Shader3DId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec2(id, name, v) }
+    }
+    fn set_shader_3d_vec3(id: fletch.Shader3DId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec3(id, name, v) }
+    }
+    fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }
+    }
+    fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }
+    }
+    fn end_shader_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shader_mode_3d() }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.push_triangle_3d(v0, v1, v2, texture) }

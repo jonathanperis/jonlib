@@ -739,3 +739,161 @@ pub fn fletch_web_build_hdr_diorama_frame(
         if ok_base == 1u32 && ok_ext == 1u32 { 1u32 } else { 0u32 }
     }
 }
+
+/// Builds an M57 diorama frame exercising GGX + clearcoat + wrap-SSS clay, atmospheric height fog,
+/// 2-cascade CSM + PCSS soft shadows, 8 local point lights (12 total slots), and custom 3D WGSL
+/// water + wind-swaying foliage shaders.
+@export("fletch_web_build_m57_diorama_frame")
+pub fn fletch_web_build_m57_diorama_frame(
+    w: u32,
+    h: u32,
+    tick: u32,
+    mut out_v3: [fletch_web.WebVertex3D],
+    mut out_i3: [u32],
+    mut out_d3: [fletch_web.WebDraw3DItem],
+    mut out_u3: [fletch_web.WebUniforms3D],
+    mut out_v2: [fletch_web.WebVertex2D],
+    mut out_i2: [u32],
+    mut out_d2: [fletch_web.WebDraw2DItem],
+    mut out_tex_desc: [fletch_web.WebTexUpload],
+    mut out_tex_px: [u8],
+    mut out_hdr: fletch_web.WebSceneHeader,
+    mut out_shadow_d3: [fletch_web.WebDraw3DExItem],
+    mut out_d3_ex: [fletch_web.WebDraw3DExItem],
+    mut out_inst: [fletch_web.WebInstance3D],
+    mut out_d2_ex: [fletch_web.WebDraw2DExItem],
+    mut out_rt_desc: [fletch_web.WebRtDesc],
+    mut out_postfx: [fletch_web.WebPostFxCmd],
+    mut out_env: fletch_web.WebEnvShadowUniforms,
+    mut out_sky: fletch_web.WebSkyboxUniforms,
+    mut out_ext_hdr: fletch_web.WebM15ExtHeader,
+    mut out_ext3d: fletch_web.WebExt3DUniforms,
+    mut out_c3d_descs: [fletch_web.WebShader3DDesc],
+    mut out_c3d_draws: [fletch_web.WebShader3DDraw],
+    mut out_c3d_src: [u8],
+) -> u32 {
+    if w == 0u32 || h == 0u32 || w > 16384u32 || h > 16384u32 { return 0u32 }
+    provide { fletch_web.GpuPassCanvas(w, h) } {
+        let t = tick.to_f32() * 0.06f32
+        let sc_t = std.f32.sin_cos(t * 0.25f32)
+        let ld = math.Vec3.new(0.42f32, 0.78f32, 0.45f32).normalize_or_zero()
+        let sky = fletch.Skybox3D {
+            zenith: fletch.Rgba.rgb(28u8, 68u8, 138u8),
+            horizon: fletch.Rgba.rgb(206u8, 224u8, 242u8),
+            ground: fletch.Rgba.rgb(48u8, 42u8, 38u8),
+            sun_dir: ld,
+            ibl_strength: 0.35f32,
+            sun_glow: 0.7f32,
+        }
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(sc_t.0 * 9.5f32, 5.2f32, sc_t.1 * 9.5f32),
+            target: math.Vec3.new(0.0f32, 0.6f32, 0.0f32),
+            up: math.Vec3.Y,
+            fovy: 42.0f32,
+            projection: .Perspective,
+            z_near: 0.2f32,
+            z_far: 60.0f32,
+        }
+        let csm = fletch.CsmShadowConfig.ortho_cascades(ld, math.Vec3.ZERO, 6.5f32, 16.0f32, 11.0f32, 256u32, 0.008f32, 0.65f32, 2.5f32)
+        let fog = fletch.Fog3D.height_mist(fletch.Rgba.rgb(196u8, 214u8, 232u8), 10.0f32, 36.0f32, 0.0f32, 0.55f32, 0.42f32)
+        let extra = fletch.ExtraLights3D.empty()
+        for li in 0..8u64 {
+            let ang = li.to_f32() * 0.7853982f32
+            let sc = std.f32.sin_cos(ang)
+            let col = if li % 2u64 == 0u64 { fletch.Rgba.rgb(255u8, 178u8, 88u8) } else { fletch.Rgba.rgb(88u8, 198u8, 255u8) }
+            let _ = extra.push(fletch.Light3D.point(math.Vec3.new(sc.1 * 3.6f32, 1.35f32, sc.0 * 3.6f32), col, 5.5f32, 1.15f32))
+        }
+        let water_sh = try {
+            fletch.load_shader_3d_wgsl("m57_water", fletch.SHADER_3D_WATER_WGSL)?
+        } catch {
+            fletch.ShaderError.CompileFailed { .. } | fletch.ShaderError.InvalidShader | fletch.ShaderError.RenderFailed { .. } => return 0u32,
+        }
+        let _ = fletch.set_shader_3d_vec4(water_sh, "deep_color", math.Vec4.new(0.06f32, 0.24f32, 0.52f32, 1.0f32))
+        let _ = fletch.set_shader_3d_vec4(water_sh, "shallow_color", math.Vec4.new(0.18f32, 0.68f32, 0.78f32, 1.0f32))
+        let _ = fletch.set_shader_3d_f32(water_sh, "wave_amp", 0.14f32)
+        let _ = fletch.set_shader_3d_f32(water_sh, "wave_freq", 1.8f32)
+        let _ = fletch.set_shader_3d_f32(water_sh, "wave_speed", 2.0f32)
+        let _ = fletch.set_shader_3d_f32(water_sh, "foam_strength", 0.45f32)
+
+        let foliage_sh = try {
+            fletch.load_shader_3d_wgsl("m57_foliage", fletch.SHADER_3D_FOLIAGE_WIND_WGSL)?
+        } catch {
+            fletch.ShaderError.CompileFailed { .. } | fletch.ShaderError.InvalidShader | fletch.ShaderError.RenderFailed { .. } => {
+                let _ = fletch.unload_shader_3d(water_sh)
+                return 0u32
+            }
+        }
+        let _ = fletch.set_shader_3d_vec4(foliage_sh, "base_color", math.Vec4.new(0.12f32, 0.36f32, 0.14f32, 1.0f32))
+        let _ = fletch.set_shader_3d_vec4(foliage_sh, "tip_color", math.Vec4.new(0.42f32, 0.76f32, 0.24f32, 1.0f32))
+        let _ = fletch.set_shader_3d_f32(foliage_sh, "sway_amp", 0.18f32)
+        let _ = fletch.set_shader_3d_f32(foliage_sh, "sway_speed", 2.2f32)
+        let _ = fletch.set_shader_3d_f32(foliage_sh, "sway_freq", 1.1f32)
+        let _ = fletch.set_shader_3d_f32(foliage_sh, "sss_boost", 0.45f32)
+
+        let island_m = fletch.gen_mesh_cube(4.8f32, 0.9f32, 4.8f32, fletch.Rgba.rgb(214u8, 128u8, 92u8))
+        let pillar_m = fletch.gen_mesh_cube(0.75f32, 2.2f32, 0.75f32, fletch.Rgba.rgb(236u8, 224u8, 204u8))
+        let sphere_m = fletch.gen_mesh_sphere(0.85f32, 18u32, 14u32, fletch.Rgba.rgb(252u8, 142u8, 38u8))
+        let water_m = fletch.gen_mesh_plane(14.0f32, 14.0f32, fletch.WHITE)
+        let canopy_m = fletch.gen_mesh_sphere(0.95f32, 14u32, 10u32, fletch.WHITE)
+
+        // 2-cascade CSM shadow pass.
+        fletch.begin_shadow_cascade_3d(0u32, csm)
+        fletch.draw_mesh_3d(island_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(pillar_m, math.Mat4.from_translation(math.Vec3.new(-1.5f32, 1.3f32, -1.2f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(sphere_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.45f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_shadow_cascade_3d(1u32, csm)
+        fletch.draw_mesh_3d(island_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(pillar_m, math.Mat4.from_translation(math.Vec3.new(1.7f32, 1.3f32, -1.1f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+
+        fletch.clear_background(fletch.Rgba.rgb(42u8, 68u8, 118u8))
+        fletch.begin_mode_3d(cam)
+        fletch.draw_skybox_3d(sky)
+        fletch.set_ibl_3d(sky)
+        fletch.set_light_3d(fletch.DirLight { dir: ld, color: fletch.WHITE, ambient: 0.22f32, intensity: 1.15f32 })
+        fletch.set_fog_3d(fog)
+        fletch.set_extra_lights_3d(extra)
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.08f32, roughness: 0.36f32, specular: 0.7f32, emissive: fletch.BLACK, emissive_strength: 0.0f32 })
+        let clay_ext = fletch.Material3DExt {
+            shading_model: .PbrGgx,
+            clearcoat: 0.85f32,
+            clearcoat_roughness: 0.12f32,
+            sss_color: fletch.Rgba.rgb(255u8, 148u8, 92u8),
+            sss_strength: 0.55f32,
+            sss_wrap: 0.5f32,
+            specular_ior: 1.25f32,
+        }
+        fletch.set_material_ext_3d(clay_ext)
+        fletch.draw_mesh_3d(island_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.1f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(pillar_m, math.Mat4.from_translation(math.Vec3.new(-1.5f32, 1.3f32, -1.2f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(pillar_m, math.Mat4.from_translation(math.Vec3.new(1.7f32, 1.3f32, -1.1f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(sphere_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 1.45f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+
+        fletch.begin_shader_mode_3d(water_sh, t)
+        fletch.draw_mesh_3d(water_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, -0.35f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+
+        fletch.begin_shader_mode_3d(foliage_sh, t)
+        fletch.draw_mesh_3d(canopy_m, math.Mat4.from_translation(math.Vec3.new(-1.5f32, 2.9f32, -1.2f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(canopy_m, math.Mat4.from_translation(math.Vec3.new(1.7f32, 2.8f32, -1.1f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+
+        fletch.end_mode_3d()
+        fletch.draw_text("GGX + CSM + WGSL 3D", 10, 10, 8, fletch.RAYWHITE)
+
+        let ok_base = fletch_web.FrameControl.export_frame(
+            mut out_v3, mut out_i3, mut out_d3, mut out_u3,
+            mut out_v2, mut out_i2, mut out_d2, mut out_tex_desc, mut out_tex_px, mut out_hdr,
+        )
+        let ok_ext = fletch_web.FrameControl.export_m15_ext(
+            mut out_shadow_d3, mut out_d3_ex, mut out_inst, mut out_d2_ex,
+            mut out_rt_desc, mut out_postfx, mut out_env, mut out_sky, mut out_ext_hdr,
+        )
+        let ok_e3d = fletch_web.FrameControl.export_ext_3d(mut out_ext3d)
+        let ok_c3d = fletch_web.FrameControl.export_custom_shaders_3d(mut out_c3d_descs, mut out_c3d_draws, mut out_c3d_src)
+        let _ = fletch.unload_shader_3d(foliage_sh)
+        let _ = fletch.unload_shader_3d(water_sh)
+        if ok_base == 1u32 && ok_ext == 1u32 && ok_e3d == 1u32 && ok_c3d == 1u32 { 1u32 } else { 0u32 }
+    }
+}

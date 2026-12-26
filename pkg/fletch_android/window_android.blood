@@ -14,8 +14,12 @@ pub struct AndroidContext {
     pub render_targets: fletch.RenderTextureSlotMap
     pub target_stack: Vec<fletch.RenderTextureId>
     pub shaders: fletch.ShaderSlotMap
+    pub shaders_3d: fletch.Shader3DSlotMap
+    pub active_shader_3d: fletch.Shader3DId = fletch.Shader3DId.NONE
+    pub active_shader_3d_time: f32 = 0.0f32
     pub postfx_cache: [fletch.ShaderId; 13]
     pub shadow_cfg: fletch.ShadowConfig
+    pub csm_cfg: fletch.CsmShadowConfig
     pub shadow_active: bool = false
     pub shadow_failed: bool = false
     pub skybox: fletch.Skybox3D
@@ -56,8 +60,12 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         render_targets: fletch.RenderTextureSlotMap.new(),
         target_stack,
         shaders: fletch.ShaderSlotMap.new(),
+        shaders_3d: fletch.Shader3DSlotMap.new(),
+        active_shader_3d: fletch.Shader3DId.NONE,
+        active_shader_3d_time: 0.0f32,
         postfx_cache: [fletch.ShaderId.NONE; 13],
         shadow_cfg: fletch.ShadowConfig.default(),
+        csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
         shadow_failed: false,
         skybox: fletch.Skybox3D.default(),
@@ -169,6 +177,126 @@ priv fn pack_linux_env(shadow: view fletch.ShadowConfig, sky: fletch.Skybox3D, h
     }
 }
 
+priv fn pack_android_ext(ext: fletch.Material3DExt, fog: fletch.Fog3D, csm: view fletch.CsmShadowConfig, extra: view fletch.ExtraLights3D) -> AndroidExt3DUniforms {
+    let e = fletch.Ext3DUniforms.pack(ext, fog, csm, extra)
+    AndroidExt3DUniforms {
+        pbr_ext: e.pbr_ext, sss_color_wrap: e.sss_color_wrap,
+        fog_color_mode: e.fog_color_mode, fog_params: e.fog_params, fog_height: e.fog_height,
+        light_vp1_x: e.light_vp1_x, light_vp1_y: e.light_vp1_y, light_vp1_z: e.light_vp1_z, light_vp1_w: e.light_vp1_w,
+        csm_params: e.csm_params, extra_meta: e.extra_meta, extra_lights: e.extra_lights,
+    }
+}
+
+priv fn pack_android_scene3d(s: view fletch.Shader3DSceneUniforms) -> AndroidShader3DScene {
+    AndroidShader3DScene {
+        vp_x: s.vp_x, vp_y: s.vp_y, vp_z: s.vp_z, vp_w: s.vp_w,
+        model_x: s.model_x, model_y: s.model_y, model_z: s.model_z, model_w: s.model_w,
+        light_vp_x: s.light_vp_x, light_vp_y: s.light_vp_y, light_vp_z: s.light_vp_z, light_vp_w: s.light_vp_w,
+        camera_pos: s.camera_pos, light_dir: s.light_dir, light_color: s.light_color,
+        fog_color: s.fog_color, fog_params: s.fog_params, env_params: s.env_params,
+    }
+}
+
+priv fn AndroidContext.sync_ext_3d(ctx: view AndroidContext) needs { AndroidSys } {
+    if !is_vk_live(ctx) { return }
+    AndroidSys.set_ext_3d(ctx.handle, pack_android_ext(ctx.batch3d.material_ext, ctx.batch3d.fog, ctx.csm_cfg, ctx.batch3d.extra_lights))
+}
+
+priv fn AndroidContext.push_active_custom_shader_3d(mut ctx: AndroidContext, cam: fletch.Camera3D, model: math.Mat4, w: u32, h: u32) needs { AndroidSys } {
+    if !is_vk_live(ctx) { return }
+    if ctx.active_shader_3d.is_none() || ctx.shadow_active {
+        AndroidSys.clear_custom_shader_3d(ctx.handle)
+        return
+    }
+    let .Some((bslot, bgen)) = ctx.shaders_3d.backend_handle(ctx.active_shader_3d) else {
+        AndroidSys.clear_custom_shader_3d(ctx.handle)
+        return
+    }
+    let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
+    let vp = cam.view_projection(aspect)
+    let sc = fletch.Shader3DSceneUniforms.pack(vp, model, cam.position, ctx.active_shader_3d_time, ctx.batch3d.light_rig, ctx.shadow_cfg, ctx.batch3d.fog, false)
+    let aux = ctx.shaders_3d.aux_texture(ctx.active_shader_3d)
+    let params = ctx.shaders_3d.pack_params_256(ctx.active_shader_3d)
+    let _ = AndroidSys.set_custom_shader_3d(ctx.handle, bslot, bgen, aux.id, aux.gen, pack_android_scene3d(sc), params)
+}
+
+pub fn AndroidContext.begin_shadow_cascade_3d(mut ctx: AndroidContext, cascade: u32, config: fletch.CsmShadowConfig) needs { AndroidSys } {
+    if ctx.frame_failed { ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; return }
+    ctx.flush()
+    if ctx.frame_failed { ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; return }
+    let sz = std.num.clamp(config.cascade0.map_size, 32u32, 2048u32)
+    ctx.csm_cfg = fletch.CsmShadowConfig {
+        cascade0: fletch.ShadowConfig { light_vp: config.cascade0.light_vp, map_size: sz, bias: config.cascade0.bias, strength: config.cascade0.strength, enabled: true },
+        cascade1: fletch.ShadowConfig { light_vp: config.cascade1.light_vp, map_size: sz, bias: config.cascade1.bias, strength: config.cascade1.strength, enabled: true },
+        split_dist: config.split_dist,
+        pcss_radius: config.pcss_radius,
+        enabled: true,
+    }
+    ctx.shadow_cfg = fletch.ShadowConfig { light_vp: config.cascade0.light_vp, map_size: sz, bias: config.cascade0.bias, strength: config.cascade0.strength, enabled: true }
+    ctx.shadow_active = true
+    ctx.shadow_failed = false
+    if ctx.vk_active {
+        if !is_vk_live(ctx) {
+            ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; ctx.shadow_cfg.enabled = false; ctx.frame_failed = true; return
+        }
+        let c_cfg = if cascade == 0u32 { ctx.csm_cfg.cascade0 } else { ctx.csm_cfg.cascade1 }
+        let env = pack_linux_env(c_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
+        if AndroidSys.begin_shadow_cascade_3d(ctx.handle, if cascade == 0u32 { 0u32 } else { 1u32 }, sz, env) == 0 {
+            ctx.shadow_active = false; ctx.shadow_failed = true; ctx.csm_cfg.enabled = false; ctx.shadow_cfg.enabled = false
+            AndroidSys.shadow_clear(ctx.handle)
+            return
+        }
+        ctx.sync_ext_3d()
+    }
+}
+
+pub fn AndroidContext.load_shader_3d_wgsl(mut ctx: AndroidContext, id: str, source: str) -> fletch.Shader3DId needs { AndroidSys } fails { fletch.ShaderError } {
+    if ctx.handle == 0u64 { fail fletch.ShaderError.InvalidShader }
+    let sid = ctx.shaders_3d.load_wgsl(id, source)?
+    if !is_vk_live(ctx) { return sid }
+    let .Some((vs, vsi, fs)) = ctx.shaders_3d.emit_glsl450(sid) else {
+        let _ = ctx.shaders_3d.remove(sid)
+        fail fletch.ShaderError.CompileFailed { message: "failed to emit GLSL 450 3D shader" }
+    }
+    let packed = AndroidSys.shader3d_create(ctx.handle, std.bytes.of_str(vs), std.bytes.of_str(vsi), std.bytes.of_str(fs))
+    if packed == 0u64 {
+        let _ = ctx.shaders_3d.remove(sid)
+        fail fletch.ShaderError.CompileFailed { message: "Vulkan rejected custom 3D shader" }
+    }
+    let _ = ctx.shaders_3d.set_backend_handle(sid, (packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32u64).to_u32())
+    sid
+}
+
+pub fn AndroidContext.unload_shader_3d(mut ctx: AndroidContext, id: fletch.Shader3DId) -> bool needs { AndroidSys } {
+    if ctx.active_shader_3d == id {
+        ctx.active_shader_3d = fletch.Shader3DId.NONE
+        if ctx.vk_active && ctx.handle != 0u64 { AndroidSys.clear_custom_shader_3d(ctx.handle) }
+    }
+    if ctx.vk_active && ctx.handle != 0u64 {
+        if ctx.shaders_3d.backend_handle(id) is .Some((bslot, bgen)) {
+            let _ = AndroidSys.shader3d_destroy(ctx.handle, bslot, bgen)
+        }
+    }
+    ctx.shaders_3d.remove(id)
+}
+
+pub fn AndroidContext.begin_shader_mode_3d(mut ctx: AndroidContext, id: fletch.Shader3DId, time: f32) needs { AndroidSys } {
+    ctx.flush_3d()
+    if ctx.shaders_3d.is_valid(id) {
+        ctx.active_shader_3d = id
+        ctx.active_shader_3d_time = time
+    } else {
+        ctx.active_shader_3d = fletch.Shader3DId.NONE
+        if ctx.vk_active && ctx.handle != 0u64 { AndroidSys.clear_custom_shader_3d(ctx.handle) }
+    }
+}
+
+pub fn AndroidContext.end_shader_mode_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush_3d()
+    ctx.active_shader_3d = fletch.Shader3DId.NONE
+    if ctx.vk_active && ctx.handle != 0u64 { AndroidSys.clear_custom_shader_3d(ctx.handle) }
+}
+
 pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: fletch.ShadowConfig) needs { AndroidSys } {
     if ctx.frame_failed {
         ctx.shadow_active = false
@@ -202,6 +330,8 @@ pub fn AndroidContext.begin_shadow_pass_3d(mut ctx: AndroidContext, config: flet
             return
         }
         let env = pack_linux_env(ctx.shadow_cfg, ctx.skybox, ctx.has_ibl, ctx.batch3d.pbr_maps.occlusion_strength)
+        ctx.csm_cfg.enabled = false
+        ctx.sync_ext_3d()
         if AndroidSys.shadow_begin(ctx.handle, sz, env) == 0 {
             ctx.shadow_active = false
             ctx.shadow_failed = true
@@ -243,6 +373,7 @@ pub fn AndroidContext.clear_shadow_map_3d(mut ctx: AndroidContext) needs { Andro
     ctx.shadow_active = false
     ctx.shadow_failed = false
     ctx.shadow_cfg.enabled = false
+    ctx.csm_cfg.enabled = false
     if ctx.vk_active {
         AndroidSys.shadow_clear(ctx.handle)
     }
@@ -320,6 +451,8 @@ pub fn AndroidContext.draw_mesh_instanced_3d(
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
     let live_maps = live_android_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, sz.0, sz.1)
     let u = AndroidUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
@@ -458,6 +591,8 @@ pub fn AndroidContext.draw_mesh_gpu_instanced(
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
     let live_maps = live_android_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, sz.0, sz.1)
     let u = AndroidUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
@@ -580,6 +715,8 @@ pub fn AndroidContext.flush_3d(mut ctx: AndroidContext) needs { AndroidSys } {
     let l2 = rig.lights[2u64]
     let l3 = rig.lights[3u64]
     let live_maps = live_android_pbr_maps(ctx.handle, is_vk_live(ctx), ctx.batch3d.pbr_maps)
+    ctx.sync_ext_3d()
+    ctx.push_active_custom_shader_3d(cam, math.Mat4.IDENTITY, aw, ah)
     let u = AndroidUniforms3D {
         mvp_x: [vp.x_axis.x, vp.x_axis.y, vp.x_axis.z, vp.x_axis.w],
         mvp_y: [vp.y_axis.x, vp.y_axis.y, vp.y_axis.z, vp.y_axis.w],
@@ -1227,10 +1364,14 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     fn end_mode_3d() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush_3d()
+            ctx.active_shader_3d = fletch.Shader3DId.NONE
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
+            ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
             if ctx.vk_active {
+                AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
         }
@@ -1274,6 +1415,30 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
     }
+    fn set_material_ext_3d(ext: fletch.Material3DExt) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_material_ext(ext)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn set_fog_3d(fog: fletch.Fog3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_fog(fog)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn set_extra_lights_3d(extra: fletch.ExtraLights3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_extra_lights(extra)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn begin_shadow_cascade_3d(cascade: u32, config: fletch.CsmShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_cascade_3d(cascade, config) }
+    }
     fn end_shadow_pass_3d() {
         Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
     }
@@ -1303,6 +1468,39 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
+    }
+    fn unload_shader_3d(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader_3d(id) }
+    }
+    fn is_shader_3d_valid(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders_3d.is_valid(id) }
+    }
+    fn set_shader_3d_f32(id: fletch.Shader3DId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_f32(id, name, value) }
+    }
+    fn set_shader_3d_vec2(id: fletch.Shader3DId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec2(id, name, v) }
+    }
+    fn set_shader_3d_vec3(id: fletch.Shader3DId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec3(id, name, v) }
+    }
+    fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }
+    }
+    fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }
+    }
+    fn end_shader_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shader_mode_3d() }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }
@@ -1502,10 +1700,14 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn end_mode_3d() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush_3d()
+            ctx.active_shader_3d = fletch.Shader3DId.NONE
             ctx.batch3d.set_material_maps(fletch.PbrMaterialMaps.default())
+            ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
             ctx.batch3d.set_material(fletch.Material3D.default())
             if ctx.vk_active {
+                AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
         }
@@ -1549,6 +1751,30 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) }
     }
+    fn set_material_ext_3d(ext: fletch.Material3DExt) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_material_ext(ext)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn set_fog_3d(fog: fletch.Fog3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_fog(fog)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn set_extra_lights_3d(extra: fletch.ExtraLights3D) {
+        Shared.with_mutex(state) { mut ctx =>
+            ctx.flush_3d()
+            ctx.batch3d.set_extra_lights(extra)
+            ctx.sync_ext_3d()
+        }
+    }
+    fn begin_shadow_cascade_3d(cascade: u32, config: fletch.CsmShadowConfig) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_cascade_3d(cascade, config) }
+    }
     fn end_shadow_pass_3d() {
         Shared.with_mutex(state) { mut ctx => ctx.end_shadow_pass_3d() }
     }
@@ -1578,6 +1804,39 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
+        Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
+    }
+    fn unload_shader_3d(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.unload_shader_3d(id) }
+    }
+    fn is_shader_3d_valid(id: fletch.Shader3DId) -> bool {
+        Shared.with_mutex(state) { ctx => ctx.shaders_3d.is_valid(id) }
+    }
+    fn set_shader_3d_f32(id: fletch.Shader3DId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_f32(id, name, value) }
+    }
+    fn set_shader_3d_vec2(id: fletch.Shader3DId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec2(id, name, v) }
+    }
+    fn set_shader_3d_vec3(id: fletch.Shader3DId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec3(id, name, v) }
+    }
+    fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }
+    }
+    fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }
+    }
+    fn end_shader_mode_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_shader_mode_3d() }
     }
     fn push_triangle_3d(v0: fletch.Vertex3D, v1: fletch.Vertex3D, v2: fletch.Vertex3D, texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_triangle(v0, v1, v2, texture) }

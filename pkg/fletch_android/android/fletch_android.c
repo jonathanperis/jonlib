@@ -192,6 +192,19 @@ typedef struct FletchVkShaderSlot {
     uint32_t gen;
     uint32_t alive;
 } FletchVkShaderSlot;
+
+typedef struct FletchVkShader3DSlot {
+    VkPipeline pipes[4];
+    VkPipeline pipes_inst[4];
+    VkPipeline pipes_msaa[4];
+    VkPipeline pipes_inst_msaa[4];
+    VkPipeline pipes_hdr[4];
+    VkPipeline pipes_inst_hdr[4];
+    VkPipeline pipes_msaa_hdr[4];
+    VkPipeline pipes_inst_msaa_hdr[4];
+    uint32_t gen;
+    uint32_t alive;
+} FletchVkShader3DSlot;
 #endif
 
 typedef struct FletchAndroidWindow {
@@ -272,6 +285,19 @@ typedef struct FletchAndroidWindow {
     uint32_t *vk_sh_free;
     size_t vk_sh_free_len;
     size_t vk_sh_free_cap;
+    FletchVkShader3DSlot *vk_shaders_3d;
+    size_t vk_sh3d_len;
+    size_t vk_sh3d_cap;
+    uint32_t *vk_sh3d_free;
+    size_t vk_sh3d_free_len;
+    size_t vk_sh3d_free_cap;
+    int32_t vk_c3d_active;
+    uint32_t vk_c3d_slot;
+    uint32_t vk_c3d_gen;
+    uint32_t vk_c3d_aux_slot;
+    uint32_t vk_c3d_aux_gen;
+    FletchAndroidShader3DScene vk_c3d_scene;
+    uint8_t vk_c3d_params[256];
     VkSwapchainKHR vk_swapchain;
     VkFormat vk_sc_fmt;
     VkExtent2D vk_sc_extent;
@@ -326,6 +352,15 @@ typedef struct FletchAndroidWindow {
     VkBuffer vk_env_ubo;
     VkDeviceMemory vk_env_mem;
     void *vk_env_ptr;
+    VkBuffer vk_ext3d_ubo;
+    VkDeviceMemory vk_ext3d_mem;
+    void *vk_ext3d_ptr;
+    FletchAndroidExt3DUniforms vk_ext3d;
+    FletchAndroidEnvShadowUniforms vk_shadow_vp1;
+    uint32_t vk_shadow_w;
+    uint32_t vk_shadow_h;
+    int32_t vk_shadow_csm;
+    uint32_t vk_shadow_cascade;
     VkBuffer vk_sky_ubo;
     VkDeviceMemory vk_sky_mem;
     void *vk_sky_ptr;
@@ -1023,6 +1058,22 @@ static const char *const kFletchVkVs3D =
     "    vec4 sky_ground;\n"
     "    vec4 sun_dir_ibl;\n"
     "} env;\n"
+    "layout(set=1, binding=7, std140) uniform Ext3D {\n"
+    "    vec4 pbr_ext;\n"
+    "    vec4 sss_color_wrap;\n"
+    "    vec4 fog_color_mode;\n"
+    "    vec4 fog_params;\n"
+    "    vec4 fog_height;\n"
+    "    vec4 lvp1_x; vec4 lvp1_y; vec4 lvp1_z; vec4 lvp1_w;\n"
+    "    vec4 csm_params;\n"
+    "    vec4 extra_meta;\n"
+    "    vec4 extra_lights[48];\n"
+    "} ext;\n"
+    "bool extIsActive() {\n"
+    "    return ext.pbr_ext.x > 0.5 || ext.pbr_ext.y > 0.0 || ext.pbr_ext.w > 0.0 ||\n"
+    "           ext.fog_color_mode.w > 0.5 || ext.extra_meta.x > 0.5 ||\n"
+    "           ext.csm_params.x > 0.5 || ext.csm_params.z > 0.0;\n"
+    "}\n"
     "layout(location=0) out vec2 v_uv;\n"
     "layout(location=1) out vec3 v_other;\n"
     "layout(location=2) out vec3 v_dir0;\n"
@@ -1089,7 +1140,7 @@ static const char *const kFletchVkVs3D =
     "    float diffFactor = 1.0 - 0.5 * metal;\n"
     "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
     "    int vs_pbr_flags = int(u.camera_pos.w + 0.5);\n"
-    "    if (vs_pbr_flags != 0) {\n"
+    "    if (vs_pbr_flags != 0 || extIsActive()) {\n"
     "        v_other = vec3(0.0);\n"
     "        v_dir0 = vec3(0.0);\n"
     "    } else {\n"
@@ -1140,6 +1191,22 @@ static const char *const kFletchVkVs3DInst =
     "    vec4 sky_ground;\n"
     "    vec4 sun_dir_ibl;\n"
     "} env;\n"
+    "layout(set=1, binding=7, std140) uniform Ext3D {\n"
+    "    vec4 pbr_ext;\n"
+    "    vec4 sss_color_wrap;\n"
+    "    vec4 fog_color_mode;\n"
+    "    vec4 fog_params;\n"
+    "    vec4 fog_height;\n"
+    "    vec4 lvp1_x; vec4 lvp1_y; vec4 lvp1_z; vec4 lvp1_w;\n"
+    "    vec4 csm_params;\n"
+    "    vec4 extra_meta;\n"
+    "    vec4 extra_lights[48];\n"
+    "} ext;\n"
+    "bool extIsActive() {\n"
+    "    return ext.pbr_ext.x > 0.5 || ext.pbr_ext.y > 0.0 || ext.pbr_ext.w > 0.0 ||\n"
+    "           ext.fog_color_mode.w > 0.5 || ext.extra_meta.x > 0.5 ||\n"
+    "           ext.csm_params.x > 0.5 || ext.csm_params.z > 0.0;\n"
+    "}\n"
     "layout(set=1, binding=2, std430) readonly buffer Insts { Inst items[]; } insts;\n"
     "layout(location=0) out vec2 v_uv;\n"
     "layout(location=1) out vec3 v_other;\n"
@@ -1212,7 +1279,7 @@ static const char *const kFletchVkVs3DInst =
     "    float diffFactor = 1.0 - 0.5 * metal;\n"
     "    vec3 specTint = vec3(1.0) + (baseRgb - vec3(1.0)) * metal;\n"
     "    int vs_pbr_flags = int(u.camera_pos.w + 0.5);\n"
-    "    if (vs_pbr_flags != 0) {\n"
+    "    if (vs_pbr_flags != 0 || extIsActive()) {\n"
     "        v_other = vec3(0.0);\n"
     "        v_dir0 = vec3(0.0);\n"
     "    } else {\n"
@@ -1263,6 +1330,22 @@ static const char *const kFletchVkFs3D =
     "layout(set=1, binding=4) uniform sampler2D u_normal_tex;\n"
     "layout(set=1, binding=5) uniform sampler2D u_mr_tex;\n"
     "layout(set=1, binding=6) uniform sampler2D u_em_tex;\n"
+    "layout(set=1, binding=7, std140) uniform Ext3D {\n"
+    "    vec4 pbr_ext;\n"
+    "    vec4 sss_color_wrap;\n"
+    "    vec4 fog_color_mode;\n"
+    "    vec4 fog_params;\n"
+    "    vec4 fog_height;\n"
+    "    vec4 lvp1_x; vec4 lvp1_y; vec4 lvp1_z; vec4 lvp1_w;\n"
+    "    vec4 csm_params;\n"
+    "    vec4 extra_meta;\n"
+    "    vec4 extra_lights[48];\n"
+    "} ext;\n"
+    "bool extIsActive() {\n"
+    "    return ext.pbr_ext.x > 0.5 || ext.pbr_ext.y > 0.0 || ext.pbr_ext.w > 0.0 ||\n"
+    "           ext.fog_color_mode.w > 0.5 || ext.extra_meta.x > 0.5 ||\n"
+    "           ext.csm_params.x > 0.5 || ext.csm_params.z > 0.0;\n"
+    "}\n"
     "layout(location=0) in vec2 v_uv;\n"
     "layout(location=1) in vec3 v_other;\n"
     "layout(location=2) in vec3 v_dir0;\n"
@@ -1326,32 +1409,177 @@ static const char *const kFletchVkFs3D =
     "    }\n"
     "    return clamp(col, 0.0, max_rgb);\n"
     "}\n"
+    "float ggxNdf(float ndh, float a2) {\n"
+    "    float d = ndh * ndh * (a2 - 1.0) + 1.0;\n"
+    "    return a2 / max(3.14159265 * d * d, 1e-6);\n"
+    "}\n"
+    "float smithGgx(float ndv, float ndl, float k) {\n"
+    "    return (ndv / max(ndv * (1.0 - k) + k, 1e-6)) * (ndl / max(ndl * (1.0 - k) + k, 1e-6));\n"
+    "}\n"
+    "vec3 evalGgxLight(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float metal, float rough, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {\n"
+    "    int kind = int(pk.w + 0.5);\n"
+    "    if (kind == 0) return vec3(0.0);\n"
+    "    vec3 lvec = vec3(0.0);\n"
+    "    float atten = 0.0;\n"
+    "    if (kind == 1) {\n"
+    "        float ll = length(dr.xyz);\n"
+    "        lvec = (ll > 1e-8) ? (dr.xyz / ll) : vec3(0.0);\n"
+    "        atten = 1.0;\n"
+    "    } else {\n"
+    "        vec3 toL = pk.xyz - wpos;\n"
+    "        float dist = length(toL);\n"
+    "        if (dist <= 0.0001) return vec3(0.0);\n"
+    "        lvec = toL / dist;\n"
+    "        float norm = (dr.w > 0.001) ? clamp(1.0 - dist / dr.w, 0.0, 1.0) : 1.0;\n"
+    "        float dAtt = (norm * norm) / (1.0 + 0.09 * dist + 0.032 * dist * dist);\n"
+    "        if (kind == 3) {\n"
+    "            float al = length(dr.xyz);\n"
+    "            vec3 axis = (al > 1e-8) ? (dr.xyz / al) : vec3(0.0);\n"
+    "            float ct = dot(-lvec, axis);\n"
+    "            float span = max(cp.x - cp.y, 0.0001);\n"
+    "            atten = dAtt * clamp((ct - cp.y) / span, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            atten = dAtt;\n"
+    "        }\n"
+    "    }\n"
+    "    if (atten <= 0.0) return vec3(0.0);\n"
+    "    float ndl = max(dot(nn, lvec), 0.0);\n"
+    "    float ndv = max(dot(nn, vdir), 0.001);\n"
+    "    float r = clamp(rough, 0.04, 1.0);\n"
+    "    float alpha = r * r;\n"
+    "    float a2 = alpha * alpha;\n"
+    "    float k = ((r + 1.0) * (r + 1.0)) * 0.125;\n"
+    "    float specScale = clamp(ext.extra_meta.y, 0.0, 2.0);\n"
+    "    vec3 f0 = mix(vec3(0.04 * specScale), baseRgb, metal);\n"
+    "    vec3 diff = vec3(0.0);\n"
+    "    vec3 spec = vec3(0.0);\n"
+    "    if (ndl > 0.0) {\n"
+    "        vec3 hv = lvec + vdir;\n"
+    "        float hl = length(hv);\n"
+    "        vec3 hn = (hl > 1e-8) ? (hv / hl) : nn;\n"
+    "        float ndh = max(dot(nn, hn), 0.0);\n"
+    "        float vdh = max(dot(vdir, hn), 0.0);\n"
+    "        float om = 1.0 - vdh;\n"
+    "        float om2 = om * om;\n"
+    "        vec3 f = f0 + (vec3(1.0) - f0) * (om2 * om2 * om);\n"
+    "        float d = ggxNdf(ndh, a2);\n"
+    "        float g = smithGgx(ndv, ndl, k);\n"
+    "        spec = (d * g * f) / max(4.0 * ndv * ndl, 1e-5) * ndl;\n"
+    "        vec3 kd = (vec3(1.0) - f) * (1.0 - metal);\n"
+    "        diff = kd * baseRgb * (ndl * 0.31830989 * 2.2);\n"
+    "        if (ext.pbr_ext.y > 0.0) {\n"
+    "            float cr = clamp(ext.pbr_ext.z, 0.04, 1.0);\n"
+    "            float ca2 = (cr * cr) * (cr * cr);\n"
+    "            float ck = ((cr + 1.0) * (cr + 1.0)) * 0.125;\n"
+    "            float cf = 0.04 + 0.96 * (om2 * om2 * om);\n"
+    "            float cd = ggxNdf(ndh, ca2);\n"
+    "            float cg = smithGgx(ndv, ndl, ck);\n"
+    "            float cs = (cd * cg * cf) / max(4.0 * ndv * ndl, 1e-5) * ndl;\n"
+    "            spec += vec3(cs * clamp(ext.pbr_ext.y, 0.0, 1.0));\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 sss = vec3(0.0);\n"
+    "    if (ext.pbr_ext.w > 0.0) {\n"
+    "        float wrap = clamp(ext.sss_color_wrap.w, 0.0, 1.0);\n"
+    "        float wndl = clamp((dot(nn, lvec) + wrap) / (1.0 + wrap), 0.0, 1.0);\n"
+    "        float back = max(dot(vdir, -lvec), 0.0);\n"
+    "        float sa = (wndl * 0.5 + back * back * 0.5) * clamp(ext.pbr_ext.w, 0.0, 2.0) * (1.0 - metal);\n"
+    "        sss = ext.sss_color_wrap.xyz * baseRgb * sa;\n"
+    "    }\n"
+    "    return (diff + spec + sss) * ci.xyz * (ci.w * atten);\n"
+    "}\n"
+    "vec2 vogel(int i, int total, float rot) {\n"
+    "    float r = sqrt((float(i) + 0.5) / float(total));\n"
+    "    float th = float(i) * 2.39996323 + rot;\n"
+    "    return vec2(cos(th) * r, sin(th) * r);\n"
+    "}\n"
+    "vec3 applyFog(vec3 col, vec3 wpos, vec3 camPos, float maxRgb) {\n"
+    "    float mode = ext.fog_color_mode.w;\n"
+    "    if (mode < 0.5 || ext.fog_height.z <= 0.0) return col;\n"
+    "    float dist = length(wpos - camPos);\n"
+    "    float fd = 0.0;\n"
+    "    if (mode < 1.5) {\n"
+    "        fd = clamp((dist - ext.fog_params.x) / max(ext.fog_params.y - ext.fog_params.x, 0.0001), 0.0, 1.0);\n"
+    "    } else if (mode < 2.5) {\n"
+    "        fd = clamp(1.0 - exp(-ext.fog_params.z * dist), 0.0, 1.0);\n"
+    "    } else {\n"
+    "        float d = ext.fog_params.z * dist;\n"
+    "        fd = clamp(1.0 - exp(-(d * d)), 0.0, 1.0);\n"
+    "    }\n"
+    "    float fh = 0.0;\n"
+    "    if (ext.fog_height.y > 0.0 && ext.fog_params.w > 0.0) {\n"
+    "        float dy = max(wpos.y - ext.fog_height.x, 0.0);\n"
+    "        fh = clamp(exp(-dy * ext.fog_params.w) * ext.fog_height.y * (1.0 - exp(-dist * 0.08)), 0.0, 1.0);\n"
+    "    }\n"
+    "    float ff = clamp(max(fd, fh), 0.0, ext.fog_height.z);\n"
+    "    vec3 fcol = ext.fog_color_mode.xyz;\n"
+    "    if (ext.fog_height.w > 0.0) {\n"
+    "        fcol = mix(fcol, evalSky(wpos - camPos, maxRgb), ext.fog_height.w);\n"
+    "    }\n"
+    "    return mix(col, fcol, ff);\n"
+    "}\n"
     "void main() {\n"
     "    float sh = 1.0;\n"
     "    if (env.shadow_params.x > 0.5) {\n"
-    "        mat4 lvp = mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
+    "        bool useCsm = ext.csm_params.x > 0.5;\n"
+    "        float camDist = length(v_wpos - u.camera_pos.xyz);\n"
+    "        bool useC1 = useCsm && (camDist > ext.csm_params.y);\n"
+    "        mat4 lvp = useC1 ? mat4(ext.lvp1_x, ext.lvp1_y, ext.lvp1_z, ext.lvp1_w) : mat4(env.lvp_x, env.lvp_y, env.lvp_z, env.lvp_w);\n"
     "        vec4 lc = lvp * vec4(v_wpos, 1.0);\n"
     "        if (lc.w > 1e-6) {\n"
     "            vec3 ndc = lc.xyz / lc.w;\n"
-    "            float uvx = ndc.x * 0.5 + 0.5;\n"
+    "            float uxLoc = ndc.x * 0.5 + 0.5;\n"
     "            float uvy = 0.5 - ndc.y * 0.5;\n"
-    "            if (ndc.z >= 0.0 && ndc.z <= 1.0 && uvx >= 0.0 && uvx <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {\n"
-    "                float inv_sz = env.shadow_params.w;\n"
+    "            if (ndc.z >= 0.0 && ndc.z <= 1.0 && uxLoc >= 0.0 && uxLoc <= 1.0 && uvy >= 0.0 && uvy <= 1.0) {\n"
+    "                float uOff = useCsm ? (useC1 ? 0.5 : 0.0) : 0.0;\n"
+    "                float uScale = useCsm ? 0.5 : 1.0;\n"
+    "                float invSz = env.shadow_params.w;\n"
     "                float bias = env.shadow_params.y;\n"
-    "                float occ = 0.0;\n"
-    "                for (int dy = -1; dy <= 1; dy++) {\n"
-    "                    for (int dx = -1; dx <= 1; dx++) {\n"
-    "                        float md = texture(u_shadow, vec2(uvx + float(dx) * inv_sz, uvy + float(dy) * inv_sz)).r;\n"
+    "                float pcss = ext.csm_params.z;\n"
+    "                if (pcss > 0.0) {\n"
+    "                    float rot = fract(sin(dot(v_wpos.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n"
+    "                    float blkSum = 0.0;\n"
+    "                    float blkCnt = 0.0;\n"
+    "                    for (int bi = 0; bi < 8; bi++) {\n"
+    "                        vec2 vo = vogel(bi, 8, rot) * (invSz * 6.0);\n"
+    "                        float su = clamp(uxLoc + vo.x, 0.0, 1.0) * uScale + uOff;\n"
+    "                        float sv = clamp(uvy + vo.y, 0.0, 1.0);\n"
+    "                        float md = texture(u_shadow, vec2(su, sv)).r;\n"
+    "                        if (ndc.z - bias > md) { blkSum += md; blkCnt += 1.0; }\n"
+    "                    }\n"
+    "                    float rad = 1.0;\n"
+    "                    if (blkCnt > 0.0) {\n"
+    "                        float avg = blkSum / blkCnt;\n"
+    "                        rad = clamp(((ndc.z - avg) / max(avg, 0.001)) * pcss * 6.0, 1.0, 8.0);\n"
+    "                    }\n"
+    "                    float occ = 0.0;\n"
+    "                    for (int pi = 0; pi < 16; pi++) {\n"
+    "                        vec2 vo = vogel(pi, 16, rot + 1.1) * (invSz * rad);\n"
+    "                        float su = clamp(uxLoc + vo.x, 0.0, 1.0) * uScale + uOff;\n"
+    "                        float sv = clamp(uvy + vo.y, 0.0, 1.0);\n"
+    "                        float md = texture(u_shadow, vec2(su, sv)).r;\n"
     "                        if (ndc.z - bias > md) occ += 1.0;\n"
     "                    }\n"
+    "                    sh = 1.0 - (occ / 16.0) * env.shadow_params.z;\n"
+    "                } else {\n"
+    "                    float occ = 0.0;\n"
+    "                    for (int dy = -1; dy <= 1; dy++) {\n"
+    "                        for (int dx = -1; dx <= 1; dx++) {\n"
+    "                            float su = clamp(uxLoc + float(dx) * invSz, 0.0, 1.0) * uScale + uOff;\n"
+    "                            float sv = clamp(uvy + float(dy) * invSz, 0.0, 1.0);\n"
+    "                            float md = texture(u_shadow, vec2(su, sv)).r;\n"
+    "                            if (ndc.z - bias > md) occ += 1.0;\n"
+    "                        }\n"
+    "                    }\n"
+    "                    sh = 1.0 - (occ / 9.0) * env.shadow_params.z;\n"
     "                }\n"
-    "                sh = 1.0 - (occ / 9.0) * env.shadow_params.z;\n"
     "            }\n"
     "        }\n"
     "    }\n"
     "    float max_rgb = (u.l3_cp.w > 0.5) ? 65504.0 : 1.0;\n"
     "    int pbr_flags = int(u.camera_pos.w + 0.5);\n"
-    "    if (pbr_flags != 0) {\n"
+    "    bool useExt = extIsActive();\n"
+    "    if (pbr_flags != 0 || useExt) {\n"
     "        vec4 alb = texture(u_tex, v_uv);\n"
     "        vec3 base_rgb = v_base_rgb * alb.rgb;\n"
     "        float nlen = length(v_wnrm);\n"
@@ -1407,10 +1635,30 @@ static const char *const kFletchVkFs3D =
     "        float vl = length(vd);\n"
     "        vec3 vdir = (vl > 1e-8) ? (vd / vl) : vec3(0.0, 0.0, 1.0);\n"
     "        vec3 lit = base_rgb * (u.ambient.rgb * u.ambient.w * ao);\n"
-    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp) * sh;\n"
-    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
-    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
-    "        lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        if (ext.pbr_ext.x > 0.5) {\n"
+    "            lit += evalGgxLight(v_wpos, nn, vdir, base_rgb, eff_metal, eff_rough, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp) * sh;\n"
+    "            lit += evalGgxLight(v_wpos, nn, vdir, base_rgb, eff_metal, eff_rough, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "            lit += evalGgxLight(v_wpos, nn, vdir, base_rgb, eff_metal, eff_rough, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "            lit += evalGgxLight(v_wpos, nn, vdir, base_rgb, eff_metal, eff_rough, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        } else {\n"
+    "            lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l0_pk, u.l0_dr, u.l0_ci, u.l0_cp) * sh;\n"
+    "            lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l1_pk, u.l1_dr, u.l1_ci, u.l1_cp);\n"
+    "            lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l2_pk, u.l2_dr, u.l2_ci, u.l2_cp);\n"
+    "            lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, u.l3_pk, u.l3_dr, u.l3_ci, u.l3_cp);\n"
+    "        }\n"
+    "        int extraN = int(ext.extra_meta.x + 0.5);\n"
+    "        for (int ei = 0; ei < 12; ei++) {\n"
+    "            if (ei >= extraN) break;\n"
+    "            vec4 epk = ext.extra_lights[ei * 4];\n"
+    "            vec4 edr = ext.extra_lights[ei * 4 + 1];\n"
+    "            vec4 eci = ext.extra_lights[ei * 4 + 2];\n"
+    "            vec4 ecp = ext.extra_lights[ei * 4 + 3];\n"
+    "            if (ext.pbr_ext.x > 0.5) {\n"
+    "                lit += evalGgxLight(v_wpos, nn, vdir, base_rgb, eff_metal, eff_rough, epk, edr, eci, ecp);\n"
+    "            } else {\n"
+    "                lit += evalLight(v_wpos, nn, vdir, base_rgb, diff_f, spec_tint, shininess, u.mat_pbr.z, epk, edr, eci, ecp);\n"
+    "            }\n"
+    "        }\n"
     "        if (env.sky_zenith.w > 0.5 && env.sky_horizon.w > 0.0) {\n"
     "            vec3 hemi = evalSky(nn, max_rgb);\n"
     "            vec3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;\n"
@@ -1423,6 +1671,7 @@ static const char *const kFletchVkFs3D =
     "            em *= texture(u_em_tex, v_uv).rgb;\n"
     "        }\n"
     "        lit += em;\n"
+    "        lit = applyFog(lit, v_wpos, u.camera_pos.xyz, max_rgb);\n"
     "        o_col = vec4(clamp(lit, 0.0, max_rgb), clamp(v_alpha * alb.a, 0.0, 1.0));\n"
     "        if (o_col.a <= 0.0) discard;\n"
     "        return;\n"
@@ -2793,6 +3042,24 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
     }
     free(win->vk_sh_free);
     win->vk_sh_free = NULL;
+    if (win->vk_shaders_3d != NULL) {
+        for (size_t i = 0u; i < win->vk_sh3d_len; i++) {
+            for (int b = 0; b < 4; b++) {
+                if (win->vk_shaders_3d[i].pipes[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_inst[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_inst[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_msaa[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_inst_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_inst_msaa[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_hdr[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_inst_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_inst_hdr[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_msaa_hdr[b], NULL);
+                if (win->vk_shaders_3d[i].pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_inst_msaa_hdr[b], NULL);
+            }
+        }
+        free(win->vk_shaders_3d);
+        win->vk_shaders_3d = NULL;
+    }
+    free(win->vk_sh3d_free);
+    win->vk_sh3d_free = NULL;
     if (win->vk_depth_res_pipe != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, win->vk_depth_res_pipe, NULL); win->vk_depth_res_pipe = VK_NULL_HANDLE; }
     if (win->vk_depth_res_layout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(win->vk_dev, win->vk_depth_res_layout, NULL); win->vk_depth_res_layout = VK_NULL_HANDLE; }
     if (win->vk_depth_res_dsl != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(win->vk_dev, win->vk_depth_res_dsl, NULL); win->vk_depth_res_dsl = VK_NULL_HANDLE; }
@@ -2893,6 +3160,9 @@ static void vk_destroy_renderer(FletchAndroidWindow *win) {
     if (win->vk_env_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_env_mem); win->vk_env_ptr = NULL; }
     if (win->vk_env_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_env_ubo, NULL); win->vk_env_ubo = VK_NULL_HANDLE; }
     if (win->vk_env_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_env_mem, NULL); win->vk_env_mem = VK_NULL_HANDLE; }
+    if (win->vk_ext3d_ptr != NULL) { vkUnmapMemory(win->vk_dev, win->vk_ext3d_mem); win->vk_ext3d_ptr = NULL; }
+    if (win->vk_ext3d_ubo != VK_NULL_HANDLE) { vkDestroyBuffer(win->vk_dev, win->vk_ext3d_ubo, NULL); win->vk_ext3d_ubo = VK_NULL_HANDLE; }
+    if (win->vk_ext3d_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_ext3d_mem, NULL); win->vk_ext3d_mem = VK_NULL_HANDLE; }
     if (win->vk_ubo3d_ptr != NULL) vkUnmapMemory(win->vk_dev, win->vk_ubo3d_mem);
     if (win->vk_ubo3d != VK_NULL_HANDLE) vkDestroyBuffer(win->vk_dev, win->vk_ubo3d, NULL);
     if (win->vk_ubo3d_mem != VK_NULL_HANDLE) vkFreeMemory(win->vk_dev, win->vk_ubo3d_mem, NULL);
@@ -3024,24 +3294,25 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &dslci, NULL, &win->vk_dsl) != VK_SUCCESS) goto fail;
 
-    VkDescriptorSetLayoutBinding env_bindings[7] = {
+    VkDescriptorSetLayoutBinding env_bindings[8] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT },
-        { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 5u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 6u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 7u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo env_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 7u,
+        .bindingCount = 8u,
         .pBindings = env_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &env_dslci, NULL, &win->vk_env_dsl) != VK_SUCCESS) goto fail;
 
     VkDescriptorPoolSize pools[3] = {
-        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 600u },
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 640u },
         { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 680u },
         { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 16u },
     };
@@ -3275,10 +3546,20 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
     if (vkMapMemory(win->vk_dev, win->vk_env_mem, 0u, sizeof(FletchAndroidEnvShadowUniforms), 0u, &win->vk_env_ptr) != VK_SUCCESS || win->vk_env_ptr == NULL) goto fail;
     memset(&win->vk_env3d, 0, sizeof(win->vk_env3d));
     memset(win->vk_env_ptr, 0, sizeof(win->vk_env3d));
-    if (!vk_create_buffer(win, sizeof(FletchAndroidSkyboxUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+    if (!vk_create_buffer(win, 256u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &win->vk_sky_ubo, &win->vk_sky_mem)) goto fail;
-    if (vkMapMemory(win->vk_dev, win->vk_sky_mem, 0u, sizeof(FletchAndroidSkyboxUniforms), 0u, &win->vk_sky_ptr) != VK_SUCCESS || win->vk_sky_ptr == NULL) goto fail;
+    if (vkMapMemory(win->vk_dev, win->vk_sky_mem, 0u, 256u, 0u, &win->vk_sky_ptr) != VK_SUCCESS || win->vk_sky_ptr == NULL) goto fail;
+    memset(win->vk_sky_ptr, 0, 256u);
+    if (!vk_create_buffer(win, sizeof(FletchAndroidExt3DUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &win->vk_ext3d_ubo, &win->vk_ext3d_mem)) goto fail;
+    if (vkMapMemory(win->vk_dev, win->vk_ext3d_mem, 0u, sizeof(FletchAndroidExt3DUniforms), 0u, &win->vk_ext3d_ptr) != VK_SUCCESS || win->vk_ext3d_ptr == NULL) goto fail;
+    memset(&win->vk_ext3d, 0, sizeof(win->vk_ext3d));
+    win->vk_ext3d.pbr_ext[2] = 0.2f;
+    win->vk_ext3d.extra_meta[1] = 1.0f;
+    win->vk_ext3d.fog_height[2] = 1.0f;
+    memcpy(win->vk_ext3d_ptr, &win->vk_ext3d, sizeof(win->vk_ext3d));
     if (!vk_create_buffer(win, sizeof(FletchAndroidInstance3D), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &win->vk_dummy_inst_buf, &win->vk_dummy_inst_mem)) goto fail;
@@ -3334,14 +3615,16 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
         VkDescriptorBufferInfo ebi = { .buffer = win->vk_env_ubo, .offset = 0u, .range = sizeof(FletchAndroidEnvShadowUniforms) };
         VkDescriptorImageInfo sii = { .sampler = win->vk_shadow_sampler, .imageView = win->vk_dummy_shadow_view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkDescriptorBufferInfo ibi = { .buffer = win->vk_dummy_inst_buf, .offset = 0u, .range = sizeof(FletchAndroidInstance3D) };
-        VkDescriptorBufferInfo sbi = { .buffer = win->vk_sky_ubo, .offset = 0u, .range = sizeof(FletchAndroidSkyboxUniforms) };
-        VkWriteDescriptorSet ew[4] = {
+        VkDescriptorBufferInfo sbi = { .buffer = win->vk_sky_ubo, .offset = 0u, .range = 256u };
+        VkDescriptorBufferInfo xbi = { .buffer = win->vk_ext3d_ubo, .offset = 0u, .range = sizeof(FletchAndroidExt3DUniforms) };
+        VkWriteDescriptorSet ew[5] = {
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 0u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &ebi },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 1u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sii },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &ibi },
             { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &sbi },
+            { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 7u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &xbi },
         };
-        vkUpdateDescriptorSets(win->vk_dev, 4u, ew, 0u, NULL);
+        vkUpdateDescriptorSets(win->vk_dev, 5u, ew, 0u, NULL);
         win->bound_inst_buf = win->vk_dummy_inst_buf;
         win->bound_inst_size = sizeof(FletchAndroidInstance3D);
     }
@@ -3528,9 +3811,12 @@ static int vk_submit_common(
             vk_update_env_inst_buf(win, win->vk_dyn_inst_buf, win->vk_dyn_inst_cap);
             has_inst = 1;
         }
-        memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
+        const FletchAndroidEnvShadowUniforms *senv = (win->vk_shadow_csm && win->vk_shadow_cascade) ? &win->vk_shadow_vp1 : &win->vk_env3d;
+        memcpy(win->vk_env_ptr, senv, sizeof(*senv));
         VkCommandBuffer cb = vk_begin_once(win);
         if (cb != VK_NULL_HANDLE) {
+            uint32_t sw = win->vk_shadow_w ? win->vk_shadow_w : win->vk_shadow_size;
+            uint32_t sh = win->vk_shadow_h ? win->vk_shadow_h : win->vk_shadow_size;
             int do_clear = (win->vk_shadow_pending_clear || win->vk_shadow_layout == VK_IMAGE_LAYOUT_UNDEFINED);
             if (!do_clear && win->vk_shadow_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
                 vk_transition_image_ex(cb, win->vk_shadow_img, VK_IMAGE_ASPECT_DEPTH_BIT, 0u, 1u,
@@ -3543,14 +3829,15 @@ static int vk_submit_common(
                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                 .renderPass = do_clear ? win->vk_rp_shadow_clear : win->vk_rp_shadow_load,
                 .framebuffer = win->vk_shadow_fb,
-                .renderArea = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } },
+                .renderArea = { .offset = { 0, 0 }, .extent = { sw, sh } },
                 .clearValueCount = do_clear ? 1u : 0u,
                 .pClearValues = do_clear ? &cv : NULL,
             };
             vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, has_inst ? win->vk_pipe_shadow_inst : win->vk_pipe_shadow);
-            VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)win->vk_shadow_size, .height = (float)win->vk_shadow_size, .minDepth = 0.0f, .maxDepth = 1.0f };
-            VkRect2D sc = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } };
+            int32_t vx = (win->vk_shadow_csm && win->vk_shadow_cascade) ? (int32_t)win->vk_shadow_size : 0;
+            VkViewport vp = { .x = (float)vx, .y = 0.0f, .width = (float)win->vk_shadow_size, .height = (float)win->vk_shadow_size, .minDepth = 0.0f, .maxDepth = 1.0f };
+            VkRect2D sc = { .offset = { vx, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } };
             vkCmdSetViewport(cb, 0u, 1u, &vp);
             vkCmdSetScissor(cb, 0u, 1u, &sc);
             VkDescriptorSet sets[2] = { win->vk_white.desc, win->vk_env_desc };
@@ -3597,11 +3884,21 @@ static int vk_submit_common(
         sc.extent.height = (uint32_t)(y1 - y0);
     }
 
+    int use_c3d = (is_3d && win->vk_c3d_active && (size_t)win->vk_c3d_slot < win->vk_sh3d_len &&
+        win->vk_shaders_3d[win->vk_c3d_slot].alive && win->vk_shaders_3d[win->vk_c3d_slot].gen == win->vk_c3d_gen);
     if (is_3d && uniforms != NULL) {
-        FletchAndroidUniforms3D u_copy = *uniforms;
-        u_copy.l3_cone[3] = vk_active_is_hdr(win) ? 1.0f : 0.0f;
-        memcpy(win->vk_ubo3d_ptr, &u_copy, sizeof(FletchAndroidUniforms3D));
+        if (use_c3d) {
+            FletchAndroidShader3DScene sc_copy = win->vk_c3d_scene;
+            sc_copy.env_params[0] = vk_active_is_hdr(win) ? 65504.0f : 1.0f;
+            memcpy(win->vk_ubo3d_ptr, &sc_copy, sizeof(FletchAndroidShader3DScene));
+            memcpy(win->vk_sky_ptr, win->vk_c3d_params, 256u);
+        } else {
+            FletchAndroidUniforms3D u_copy = *uniforms;
+            u_copy.l3_cone[3] = vk_active_is_hdr(win) ? 1.0f : 0.0f;
+            memcpy(win->vk_ubo3d_ptr, &u_copy, sizeof(FletchAndroidUniforms3D));
+        }
         memcpy(win->vk_env_ptr, &win->vk_env3d, sizeof(win->vk_env3d));
+        memcpy(win->vk_ext3d_ptr, &win->vk_ext3d, sizeof(win->vk_ext3d));
     }
 
     if ((!use_static && index_count > SIZE_MAX / sizeof(uint32_t)) || (instances != NULL && instance_count > SIZE_MAX / sizeof(FletchAndroidInstance3D))) return 0;
@@ -3670,7 +3967,16 @@ static int vk_submit_common(
         VkSampler nm_s = win->vk_samplers[0];
         VkSampler mr_s = win->vk_samplers[0];
         VkSampler em_s = win->vk_samplers[0];
-        if ((pbr_flags & 1) != 0 && win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
+        if (use_c3d) {
+            if (win->vk_c3d_aux_gen != 0u && win->vk_c3d_aux_slot < win->vk_tex_len) {
+                FletchVkTexSlot *ts = &win->vk_tex[win->vk_c3d_aux_slot];
+                if (ts->alive && ts->gen == win->vk_c3d_aux_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->vk_c3d_aux_slot, win->vk_c3d_aux_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                    uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
+                    nm_v = ts->view;
+                    nm_s = win->vk_samplers[fi * 2u + (uint32_t)(ts->wrap & 1u)];
+                }
+            }
+        } else if ((pbr_flags & 1) != 0 && win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
             FletchVkTexSlot *ts = &win->vk_tex[win->pbr_normal_slot];
             if (ts->alive && ts->gen == win->pbr_normal_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_normal_slot, win->pbr_normal_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 uint32_t fi = ts->filter <= 2u ? (uint32_t)ts->filter : 1u;
@@ -3721,7 +4027,16 @@ static int vk_submit_common(
     VkPipeline pipe = VK_NULL_HANDLE;
     VkPipelineLayout play = is_3d ? win->vk_pipe_layout_3d : win->vk_pipe_layout;
     if (is_3d) {
-        if (has_inst) {
+        if (use_c3d) {
+            FletchVkShader3DSlot *cs = &win->vk_shaders_3d[win->vk_c3d_slot];
+            if (has_inst) {
+                pipe = is_hdr ? (is_msaa && cs->pipes_inst_msaa_hdr[bm] != VK_NULL_HANDLE ? cs->pipes_inst_msaa_hdr[bm] : cs->pipes_inst_hdr[bm])
+                              : (is_msaa && cs->pipes_inst_msaa[bm] != VK_NULL_HANDLE ? cs->pipes_inst_msaa[bm] : cs->pipes_inst[bm]);
+            } else {
+                pipe = is_hdr ? (is_msaa && cs->pipes_msaa_hdr[bm] != VK_NULL_HANDLE ? cs->pipes_msaa_hdr[bm] : cs->pipes_hdr[bm])
+                              : (is_msaa && cs->pipes_msaa[bm] != VK_NULL_HANDLE ? cs->pipes_msaa[bm] : cs->pipes[bm]);
+            }
+        } else if (has_inst) {
             pipe = is_hdr ? (is_msaa ? win->vk_pipe3d_inst_msaa_hdr[bm] : win->vk_pipe3d_inst_hdr[bm])
                           : (is_msaa ? win->vk_pipe3d_inst_msaa[bm] : win->vk_pipe3d_inst[bm]);
         } else {
@@ -5168,7 +5483,7 @@ int32_t fletch_android_shadow_begin(
     if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     if (!win->vk_ready) return 0;
-    if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_size != map_size) {
+    if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_w != map_size || win->vk_shadow_h != map_size) {
         if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
             win->vk_ready = 0;
             win->vk_lost = 1;
@@ -5211,8 +5526,12 @@ int32_t fletch_android_shadow_begin(
             return 0;
         }
         win->vk_shadow_size = map_size;
+        win->vk_shadow_w = map_size;
+        win->vk_shadow_h = map_size;
         win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
+    win->vk_shadow_csm = 0;
+    win->vk_shadow_cascade = 0u;
     win->vk_env3d = *env;
     win->vk_shadow_active = 1;
     win->vk_shadow_pending_clear = 1;
@@ -5246,7 +5565,7 @@ int32_t fletch_android_shadow_end(uint64_t handle) {
                 .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                 .renderPass = win->vk_rp_shadow_clear,
                 .framebuffer = win->vk_shadow_fb,
-                .renderArea = { .offset = { 0, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } },
+                .renderArea = { .offset = { 0, 0 }, .extent = { win->vk_shadow_w ? win->vk_shadow_w : win->vk_shadow_size, win->vk_shadow_h ? win->vk_shadow_h : win->vk_shadow_size } },
                 .clearValueCount = 1u,
                 .pClearValues = &cv,
             };
@@ -5285,7 +5604,11 @@ void fletch_android_shadow_clear(uint64_t handle) {
     FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
     win->vk_shadow_active = 0;
     win->vk_shadow_pending_clear = 0;
+    win->vk_shadow_csm = 0;
+    win->vk_shadow_cascade = 0u;
     win->vk_env3d.shadow_params[0] = 0.0f;
+    win->vk_ext3d.csm_params[0] = 0.0f;
+    if (win->vk_ext3d_ptr != NULL) memcpy(win->vk_ext3d_ptr, &win->vk_ext3d, sizeof(win->vk_ext3d));
     if (win->vk_ready && win->vk_dummy_shadow_view != VK_NULL_HANDLE) {
         vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
     }
@@ -5301,6 +5624,281 @@ void fletch_android_set_env_3d(uint64_t handle, const FletchAndroidEnvShadowUnif
     win->vk_env3d = *env;
 #else
     (void)handle; (void)env;
+#endif
+}
+
+void fletch_android_set_ext_3d(uint64_t handle, const FletchAndroidExt3DUniforms *ext) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || ext == NULL) return;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    win->vk_ext3d = *ext;
+    if (win->vk_ext3d_ptr != NULL) memcpy(win->vk_ext3d_ptr, &win->vk_ext3d, sizeof(win->vk_ext3d));
+#else
+    (void)handle; (void)ext;
+#endif
+}
+
+int32_t fletch_android_begin_shadow_cascade_3d(
+    uint64_t handle,
+    uint32_t cascade,
+    uint32_t map_size,
+    const FletchAndroidEnvShadowUniforms *env
+) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || env == NULL || map_size < 32u || map_size > 2048u) return 0;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready) return 0;
+    uint32_t aw = map_size * 2u;
+    if (win->vk_shadow_img == VK_NULL_HANDLE || win->vk_shadow_w != aw || win->vk_shadow_h != map_size) {
+        if (vkDeviceWaitIdle(win->vk_dev) == VK_ERROR_DEVICE_LOST) {
+            win->vk_ready = 0;
+            win->vk_lost = 1;
+            return 0;
+        }
+        vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
+        if (win->vk_shadow_fb != VK_NULL_HANDLE) { vkDestroyFramebuffer(win->vk_dev, win->vk_shadow_fb, NULL); win->vk_shadow_fb = VK_NULL_HANDLE; }
+        if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
+        if (win->vk_shadow_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, win->vk_shadow_img, NULL); win->vk_shadow_img = VK_NULL_HANDLE; }
+        if (win->vk_shadow_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_shadow_mem, NULL); win->vk_shadow_mem = VK_NULL_HANDLE; }
+        if (!vk_create_image(win, aw, map_size, VK_FORMAT_D32_SFLOAT,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT, &win->vk_shadow_img, &win->vk_shadow_mem, &win->vk_shadow_view)) {
+            win->vk_shadow_size = 0u; win->vk_shadow_w = 0u; win->vk_shadow_h = 0u;
+            win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            win->vk_shadow_active = 0; win->vk_shadow_csm = 0; win->vk_env3d.shadow_params[0] = 0.0f;
+            return 0;
+        }
+        VkFramebufferCreateInfo fbci = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = win->vk_rp_shadow_load,
+            .attachmentCount = 1u,
+            .pAttachments = &win->vk_shadow_view,
+            .width = aw, .height = map_size, .layers = 1u,
+        };
+        if (vkCreateFramebuffer(win->vk_dev, &fbci, NULL, &win->vk_shadow_fb) != VK_SUCCESS) {
+            win->vk_shadow_fb = VK_NULL_HANDLE;
+            if (win->vk_shadow_view != VK_NULL_HANDLE) { vkDestroyImageView(win->vk_dev, win->vk_shadow_view, NULL); win->vk_shadow_view = VK_NULL_HANDLE; }
+            if (win->vk_shadow_img != VK_NULL_HANDLE) { vkDestroyImage(win->vk_dev, win->vk_shadow_img, NULL); win->vk_shadow_img = VK_NULL_HANDLE; }
+            if (win->vk_shadow_mem != VK_NULL_HANDLE) { vkFreeMemory(win->vk_dev, win->vk_shadow_mem, NULL); win->vk_shadow_mem = VK_NULL_HANDLE; }
+            win->vk_shadow_size = 0u; win->vk_shadow_w = 0u; win->vk_shadow_h = 0u;
+            win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            win->vk_shadow_active = 0; win->vk_shadow_csm = 0; win->vk_env3d.shadow_params[0] = 0.0f;
+            return 0;
+        }
+        win->vk_shadow_size = map_size;
+        win->vk_shadow_w = aw;
+        win->vk_shadow_h = map_size;
+        win->vk_shadow_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        win->vk_shadow_pending_clear = 1;
+    } else if (cascade == 0u) {
+        win->vk_shadow_pending_clear = 1;
+    }
+    if (cascade == 0u) {
+        win->vk_env3d = *env;
+        win->vk_shadow_cascade = 0u;
+    } else {
+        win->vk_shadow_vp1 = *env;
+        win->vk_shadow_cascade = 1u;
+    }
+    win->vk_shadow_csm = 1;
+    win->vk_shadow_active = 1;
+    return 1;
+#else
+    (void)handle; (void)cascade; (void)map_size; (void)env;
+    return 0;
+#endif
+}
+
+#if FLETCH_HAVE_VK_RENDER
+static VkShaderModule vk_compile_glsl_bytes(FletchAndroidWindow *win, shaderc_compiler_t comp, const uint8_t *src, size_t len, shaderc_shader_kind kind) {
+    shaderc_compilation_result_t res = shaderc_compile_into_spv(comp, (const char *)src, len, kind, "fletch3d.glsl", "main", NULL);
+    if (res == NULL || shaderc_result_get_compilation_status(res) != shaderc_compilation_status_success) {
+        if (res != NULL) shaderc_result_release(res);
+        return VK_NULL_HANDLE;
+    }
+    VkShaderModuleCreateInfo smci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = shaderc_result_get_length(res),
+        .pCode = (const uint32_t *)shaderc_result_get_bytes(res),
+    };
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(win->vk_dev, &smci, NULL, &mod) != VK_SUCCESS) mod = VK_NULL_HANDLE;
+    shaderc_result_release(res);
+    return mod;
+}
+#endif
+
+uint64_t fletch_android_shader3d_create(
+    uint64_t handle,
+    const uint8_t *vs_src,
+    size_t vs_len,
+    const uint8_t *vsi_src,
+    size_t vsi_len,
+    const uint8_t *fs_src,
+    size_t fs_len
+) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || vs_src == NULL || vs_len == 0u || vsi_src == NULL || vsi_len == 0u || fs_src == NULL || fs_len == 0u) return 0u;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || win->vk_shaderc == NULL) return 0u;
+    VkShaderModule m_vs = vk_compile_glsl_bytes(win, win->vk_shaderc, vs_src, vs_len, shaderc_glsl_vertex_shader);
+    VkShaderModule m_vsi = vk_compile_glsl_bytes(win, win->vk_shaderc, vsi_src, vsi_len, shaderc_glsl_vertex_shader);
+    VkShaderModule m_fs = vk_compile_glsl_bytes(win, win->vk_shaderc, fs_src, fs_len, shaderc_glsl_fragment_shader);
+    if (m_vs == VK_NULL_HANDLE || m_vsi == VK_NULL_HANDLE || m_fs == VK_NULL_HANDLE) {
+        if (m_vs != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, m_vs, NULL);
+        if (m_vsi != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, m_vsi, NULL);
+        if (m_fs != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, m_fs, NULL);
+        return 0u;
+    }
+    FletchVkShader3DSlot ns;
+    memset(&ns, 0, sizeof(ns));
+    int ok = 1;
+    for (uint32_t b = 0u; b < 4u && ok; b++) {
+        ns.pipes[b] = vk_create_pipeline_ex(win, m_vs, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+        ns.pipes_inst[b] = vk_create_pipeline_ex(win, m_vsi, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+        if (ns.pipes[b] == VK_NULL_HANDLE || ns.pipes_inst[b] == VK_NULL_HANDLE) ok = 0;
+        if (ok && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT && win->vk_rp_msaa_load != VK_NULL_HANDLE) {
+            ns.pipes_msaa[b] = vk_create_pipeline_ex(win, m_vs, m_fs, 1, 0, 1, b, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            ns.pipes_inst_msaa[b] = vk_create_pipeline_ex(win, m_vsi, m_fs, 1, 0, 1, b, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+        }
+        if (ok && win->vk_hdr_ok && win->vk_rp_hdr_load != VK_NULL_HANDLE) {
+            ns.pipes_hdr[b] = vk_create_pipeline_ex(win, m_vs, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_hdr_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            ns.pipes_inst_hdr[b] = vk_create_pipeline_ex(win, m_vsi, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_hdr_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            if (ns.pipes_hdr[b] == VK_NULL_HANDLE || ns.pipes_inst_hdr[b] == VK_NULL_HANDLE) ok = 0;
+            if (ok && win->vk_msaa_max > VK_SAMPLE_COUNT_1_BIT && win->vk_rp_hdr_msaa_load != VK_NULL_HANDLE) {
+                ns.pipes_msaa_hdr[b] = vk_create_pipeline_ex(win, m_vs, m_fs, 1, 0, 1, b, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_hdr_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+                ns.pipes_inst_msaa_hdr[b] = vk_create_pipeline_ex(win, m_vsi, m_fs, 1, 0, 1, b, win->vk_msaa_max, win->vk_pipe_layout_3d, win->vk_rp_hdr_msaa_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS);
+            }
+        }
+    }
+    vkDestroyShaderModule(win->vk_dev, m_vs, NULL);
+    vkDestroyShaderModule(win->vk_dev, m_vsi, NULL);
+    vkDestroyShaderModule(win->vk_dev, m_fs, NULL);
+    if (!ok) {
+        for (int b = 0; b < 4; b++) {
+            if (ns.pipes[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes[b], NULL);
+            if (ns.pipes_inst[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst[b], NULL);
+            if (ns.pipes_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa[b], NULL);
+            if (ns.pipes_inst_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa[b], NULL);
+            if (ns.pipes_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_hdr[b], NULL);
+            if (ns.pipes_inst_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_hdr[b], NULL);
+            if (ns.pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa_hdr[b], NULL);
+            if (ns.pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa_hdr[b], NULL);
+        }
+        return 0u;
+    }
+    uint32_t slot = 0u, gen = 1u;
+    if (win->vk_sh3d_free_len > 0u) {
+        slot = win->vk_sh3d_free[--win->vk_sh3d_free_len];
+        gen = win->vk_shaders_3d[slot].gen;
+    } else {
+        if (win->vk_sh3d_len >= win->vk_sh3d_cap) {
+            size_t nc = win->vk_sh3d_cap == 0u ? 16u : win->vk_sh3d_cap * 2u;
+            FletchVkShader3DSlot *next = realloc(win->vk_shaders_3d, nc * sizeof(FletchVkShader3DSlot));
+            if (next == NULL) {
+                for (int b = 0; b < 4; b++) {
+                    if (ns.pipes[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes[b], NULL);
+                    if (ns.pipes_inst[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst[b], NULL);
+                    if (ns.pipes_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa[b], NULL);
+                    if (ns.pipes_inst_msaa[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa[b], NULL);
+                    if (ns.pipes_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_hdr[b], NULL);
+                    if (ns.pipes_inst_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_hdr[b], NULL);
+                    if (ns.pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa_hdr[b], NULL);
+                    if (ns.pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa_hdr[b], NULL);
+                }
+                return 0u;
+            }
+            win->vk_shaders_3d = next;
+            win->vk_sh3d_cap = nc;
+        }
+        slot = (uint32_t)win->vk_sh3d_len++;
+        gen = 1u;
+    }
+    ns.gen = gen;
+    ns.alive = 1u;
+    win->vk_shaders_3d[slot] = ns;
+    return ((uint64_t)gen << 32) | (uint64_t)slot;
+#else
+    (void)handle; (void)vs_src; (void)vs_len; (void)vsi_src; (void)vsi_len; (void)fs_src; (void)fs_len;
+    return 0u;
+#endif
+}
+
+int32_t fletch_android_shader3d_destroy(uint64_t handle, uint32_t slot, uint32_t gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u) return 0;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || (size_t)slot >= win->vk_sh3d_len) return 0;
+    FletchVkShader3DSlot *cs = &win->vk_shaders_3d[slot];
+    if (!cs->alive || cs->gen != gen) return 0;
+    vkDeviceWaitIdle(win->vk_dev);
+    for (int b = 0; b < 4; b++) {
+        if (cs->pipes[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes[b], NULL); cs->pipes[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_inst[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_inst[b], NULL); cs->pipes_inst[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_msaa[b], NULL); cs->pipes_msaa[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_inst_msaa[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_inst_msaa[b], NULL); cs->pipes_inst_msaa[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_hdr[b], NULL); cs->pipes_hdr[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_inst_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_inst_hdr[b], NULL); cs->pipes_inst_hdr[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_msaa_hdr[b], NULL); cs->pipes_msaa_hdr[b] = VK_NULL_HANDLE; }
+        if (cs->pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_inst_msaa_hdr[b], NULL); cs->pipes_inst_msaa_hdr[b] = VK_NULL_HANDLE; }
+    }
+    cs->alive = 0u;
+    cs->gen = (cs->gen == UINT32_MAX) ? 1u : (cs->gen + 1u);
+    if (win->vk_c3d_active && win->vk_c3d_slot == slot && win->vk_c3d_gen == gen) win->vk_c3d_active = 0;
+    if (win->vk_sh3d_free_len >= win->vk_sh3d_free_cap) {
+        size_t nc = win->vk_sh3d_free_cap == 0u ? 16u : win->vk_sh3d_free_cap * 2u;
+        uint32_t *next = realloc(win->vk_sh3d_free, nc * sizeof(uint32_t));
+        if (next == NULL) return 1;
+        win->vk_sh3d_free = next; win->vk_sh3d_free_cap = nc;
+    }
+    win->vk_sh3d_free[win->vk_sh3d_free_len++] = slot;
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen;
+    return 0;
+#endif
+}
+
+int32_t fletch_android_set_custom_shader_3d(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t aux_tex_slot,
+    uint32_t aux_tex_gen,
+    const FletchAndroidShader3DScene *scene,
+    const uint8_t *params_ptr,
+    size_t params_len
+) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || gen == 0u || scene == NULL) return 0;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || (size_t)slot >= win->vk_sh3d_len) return 0;
+    if (!win->vk_shaders_3d[slot].alive || win->vk_shaders_3d[slot].gen != gen) return 0;
+    win->vk_c3d_active = 1;
+    win->vk_c3d_slot = slot;
+    win->vk_c3d_gen = gen;
+    win->vk_c3d_aux_slot = aux_tex_slot;
+    win->vk_c3d_aux_gen = aux_tex_gen;
+    win->vk_c3d_scene = *scene;
+    memset(win->vk_c3d_params, 0, sizeof(win->vk_c3d_params));
+    if (params_ptr != NULL && params_len > 0u) {
+        size_t cp = params_len < 256u ? params_len : 256u;
+        memcpy(win->vk_c3d_params, params_ptr, cp);
+    }
+    return 1;
+#else
+    (void)handle; (void)slot; (void)gen; (void)aux_tex_slot; (void)aux_tex_gen; (void)scene; (void)params_ptr; (void)params_len;
+    return 0;
+#endif
+}
+
+void fletch_android_clear_custom_shader_3d(uint64_t handle) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u) return;
+    FletchAndroidWindow *win = (FletchAndroidWindow *)(uintptr_t)handle;
+    win->vk_c3d_active = 0;
+#else
+    (void)handle;
 #endif
 }
 

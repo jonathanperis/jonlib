@@ -572,3 +572,8 @@ test "M56 Android HDR RGBA16F and readable Depth32F lifecycle" {
         assert fletch.unload_render_texture(rt)
     }
 }
+
+test "M57 Android ABI struct sizes for Ext3DUniforms and Shader3DScene" {
+    assert std.mem.size_of<AndroidExt3DUniforms>() == 944u64
+    assert std.mem.size_of<AndroidShader3DScene>() == 288u64
+}

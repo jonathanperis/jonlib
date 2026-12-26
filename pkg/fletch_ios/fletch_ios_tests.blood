@@ -497,3 +497,8 @@ test "M56 iOS Metal HDR RGBA16F (1x + 4x MSAA), readable Depth32F, and diorama P
         assert fletch.unload_render_texture(rt)
     }
 }
+
+test "M57 iOS ABI struct sizes for Ext3DUniforms and Shader3DScene" {
+    assert std.mem.size_of<IosExt3DUniforms>() == 944u64
+    assert std.mem.size_of<IosShader3DScene>() == 288u64
+}

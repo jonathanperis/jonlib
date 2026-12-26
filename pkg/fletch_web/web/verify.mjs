@@ -1,7 +1,7 @@
 // Zero-dependency Node verifier for freestanding zero-import fletch_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { readM15MeshDescs, createWebHostHelpers } from "./bridge.mjs";
+import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers } from "./bridge.mjs";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
@@ -237,7 +237,43 @@ for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, 
   for (const b of [hv3, hi3, hd3, hu3, hv2, hi2, hd2, htd, htp, hhdr, hsd3, hd3x, hinst, hd2x, hrtd, hpfx, henv, hsky, hehdr]) e.blood_free(b.p, b.n);
 }
 
-console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx, gpumesh=ok, hdr_diorama=ok, helpers=ok)`);
+// 8. Verify M57 diorama export (GGX/clearcoat/wrap-SSS, fog, 2-cascade CSM/PCSS, >4 lights, custom 3D WGSL shaders).
+{
+  const dv3 = must(4096 * 36), di3 = must(12288 * 4), dd3 = must(32 * 16), du3 = must(32 * 400);
+  const dv2 = must(2048 * 20), di2 = must(4096 * 4), dd2 = must(32 * 16), dtd = must(8 * 16), dtp = must(4096), dhdr = must(64);
+  const dsd3 = must(32 * 32), dd3x = must(32 * 32), dinst = must(16 * 80), dd2x = must(64 * 32);
+  const drtd = must(8 * 32), dpfx = must(16 * 64), denv = must(144), dsky = must(80), dehdr = must(64);
+  const dext3 = must(944), dcdesc = must(8 * 40), dcdraw = must(8 * 560), dcsrc = must(65536);
+  const okM57 = e.fletch_web_build_m57_diorama_frame(
+    320, 240, 8,
+    dv3.p, 4096, di3.p, 12288, dd3.p, 32, du3.p, 32,
+    dv2.p, 2048, di2.p, 4096, dd2.p, 32, dtd.p, 8, dtp.p, 4096, dhdr.p,
+    dsd3.p, 32, dd3x.p, 32, dinst.p, 16, dd2x.p, 64, drtd.p, 8, dpfx.p, 16,
+    denv.p, dsky.p, dehdr.p,
+    dext3.p, dcdesc.p, 8, dcdraw.p, 8, dcsrc.p, 65536,
+  ) >>> 0;
+  assert.equal(okM57, 1, "fletch_web_build_m57_diorama_frame failed");
+  const meh = new Uint32Array(e.memory.buffer, dehdr.p, 16);
+  assert.ok((meh[9] & 1) !== 0, `expected hasExt3d bit set in pad0=${meh[9]}`);
+  assert.ok((meh[9] & 2) !== 0, `expected csmEnabled bit set in pad0=${meh[9]}`);
+  assert.ok(meh[10] >= 2, `expected c3dDescCount >= 2, got ${meh[10]}`);
+  assert.ok(meh[11] >= 2, `expected c3dDrawCount >= 2, got ${meh[11]}`);
+  assert.ok(meh[12] > 500, `expected c3dSrcBytes > 500, got ${meh[12]}`);
+  const extBytes = readM15Ext3D(e.memory, dext3.p);
+  const extF = new Float32Array(extBytes.buffer, extBytes.byteOffset, 236);
+  assert.ok(extF[0] > 0.5 && extF[1] > 0.5 && extF[3] > 0.1, `expected GGX/clearcoat/SSS active: ${extF[0]},${extF[1]},${extF[3]}`);
+  assert.ok(extF[11] > 0.5, `expected fog mode active: ${extF[11]}`);
+  assert.ok(extF[36] > 0.5 && extF[38] > 0.5, `expected CSM+PCSS active: ${extF[36]},${extF[38]}`);
+  assert.equal(extF[40], 8, `expected 8 extra lights, got ${extF[40]}`);
+  const descs = readM15Shader3DDescs(e.memory, dcdesc.p, meh[10]);
+  const draws = readM15Shader3DDraws(e.memory, dcdraw.p, meh[11]);
+  assert.equal(descs.length, meh[10]);
+  assert.equal(draws.byteLength, meh[11] * 560);
+  assert.ok(descs[0].wgslLen > 100 && descs[0].vsLen > 100 && descs[0].fsLen > 100);
+  for (const b of [dv3, di3, dd3, du3, dv2, di2, dd2, dtd, dtp, dhdr, dsd3, dd3x, dinst, dd2x, drtd, dpfx, denv, dsky, dehdr, dext3, dcdesc, dcdraw, dcsrc]) e.blood_free(b.p, b.n);
+}
+
+console.log(`ok: ${wasmPath} (${bytes.length} bytes, 0 imports, fnv1a=${sum1}, peak=${peak.toFixed(3)}, gpu=${v3Count}v3/${i3Count}i3/${c3Count}c3/${v2Count}v2/${c2Count}c2, m15=${sd3C}sh/${d3xC}d3/${instC}inst/${d2xC}d2/${rtC}rt/${pfxC}pfx, gpumesh=ok, hdr_diorama=ok, m57_diorama=ok, helpers=ok)`);
 
 if (nebulaPath) {
   const nb = fs.readFileSync(nebulaPath);

@@ -18,8 +18,8 @@ All rendering primitives live in `pkg/fletch` and produce identical command stre
 ## Focused 3D & PBR (`render3d.blood`, `camera.blood`, `frustum.blood`)
 
 - **Camera3D & `camera.blood`:** Right-handed ZO `[0,1]` projections, `Free`/`Orbital`/`FirstPerson`/`ThirdPerson` modes with gimbal clamp, and screen-to-world ray picking.
-- **4-light `LightRig` & OpenPBR:** `Directional`, `Point`, and `Spot` lights paired with `Material3D` (mapped from `pkg/materials.MatSpec`) and optional `PbrMaterialMaps` (`normal_map`, `metallic_roughness_map`, `emissive_map`) using cotangent TBN and dedicated per-map samplers on every hardware backend.
-- **Shadows, IBL & Instancing:** 3×3 PCF directional shadow maps (`begin_shadow_pass_3d`/`end_shadow_pass_3d`), trig-free procedural `Skybox3D` + hemisphere/reflection IBL, and 80B `Instance3D` hardware instancing (`draw_mesh_instanced_3d`).
+- **4-light `LightRig`, `ExtraLights3D` & PBR:** `Directional`, `Point`, and `Spot` lights (4 core + 12 extra = 16 local lights via `set_extra_lights_3d`), `Material3D` (mapped from `pkg/materials.MatSpec`), `PbrMaterialMaps` (`normal_map`, `metallic_roughness_map`, `emissive_map`) using cotangent TBN and dedicated per-map samplers, plus `ShadingModel3D` (`.BlinnPhong`, `.PbrGgx`, `.ClaySss`), `Material3DExt` (clearcoat + wrap-SSS + specular), and `Fog3D` (distance + height fog via `set_fog_3d`, `eval_pbr_ggx_fog_batch` kernel `12/0` loop-proved).
+- **Shadows, IBL & Instancing:** 3×3 PCF directional shadow maps (`begin_shadow_pass_3d`/`end_shadow_pass_3d`), 2-cascade CSM + PCSS soft shadows (`CsmShadowConfig`, `begin_shadow_cascade_3d`, `sample_shadow_csm_pcss`), trig-free procedural `Skybox3D` + hemisphere/reflection IBL, and 80B `Instance3D` hardware instancing (`draw_mesh_instanced_3d`).
 - **Retained static GPU meshes (`GpuMeshId`):** Upload geometry once via `load_mesh_gpu(mesh)` and draw single or instanced transforms via `draw_mesh_gpu` / `draw_mesh_gpu_instanced` with `is_mesh_gpu_valid` / `unload_mesh_gpu` across all 7 backends (bounds checked by proved kernel `validate_gpu_mesh_indices` `3/0`; `256,000` static + `51,200` shadow = **`307,200` tris/frame in `1.18 ms` / `850 fps`** on Apple M1 Metal `--release`, `1.16×` faster than streaming).
 - **Frustum culling:** ZO `[0,1]` Gribb-Hartmann `Frustum3D` with `fletch.cull_boxes` (`5/0` proved, `0.070 ms` per 10,000 AABBs).
 
@@ -31,11 +31,12 @@ Write fragment shaders once in WGSL using Blood's `pkg/shader`. Codegen is **laz
 - **Metal / iOS:** Native MSL 3.x pipelines with transitive texture/sampler argument threading.
 - **Vulkan / Android:** Pure-Blood transpiler emits GLSL 450 (`std140`) compiled via `shaderc`.
 - **D3D11:** Pure-Blood transpiler emits HLSL SM 5.0 (`cbuffer` explicit padding) compiled via `D3DCompile`.
+- **Custom 3D WGSL Shaders (`shader3d.blood`):** Bind vertex/fragment shaders directly onto `Draw3D` meshes via `load_shader_3d_wgsl` / `begin_shader_mode_3d` / `end_shader_mode_3d` / `set_shader_3d_*` (`Shader3DId`, `288 B` `Shader3DSceneUniforms`, `Shader3DSlotMap`). Ships 3 presets (`SHADER_3D_WATER_WGSL`, `SHADER_3D_FOLIAGE_WIND_WGSL`, `SHADER_3D_CLAY_STRATA_WGSL`), CPU evaluation, and 5 lazy emitters (`emit_msl_3d`, `emit_glsl450_3d`, `emit_hlsl50_3d`, `emit_wgsl_3d`, `emit_glsl300_3d`) with cross-API clip/shadow parity.
 - **13 built-in `PostFxKind` presets + depth/HDR diorama stack:** `Passthrough`, `Bloom`, `CrtScanline`, `ChromaticAberration`, `VignetteGrade`, `WaterRipple`, `EdgeDetect`, `AgxTonemap` (`agx_tonemap_buffer` kernel `18/0` loop-proved), `DualKawaseDown` / `DualKawaseUp` (plus `DualKawaseBloomChain`), `TiltShiftDof`, `SsaoContactShadow`, and `VolumetricMist` via `draw_postfx` / `draw_postfx_depth`. Output clamps automatically widen to `65504.0` RGB on HDR targets.
 
 ## Models & QEM LOD (`model.blood`, `lod.blood`)
 
-- **`.obj` & binary glTF 2.0 `.glb`:** Loads meshes, PBR texture maps, morph targets (up to 16/primitive), weights, skins, and animations with fuzz-tested bounds checks.
+- **`.obj` & binary glTF 2.0 `.glb`:** Loads meshes, PBR texture maps, `KHR_materials_clearcoat` & `KHR_materials_specular` extensions, morph targets (up to 16/primitive), weights, skins, and animations with fuzz-tested bounds checks.
 - **Garland-Heckbert QEM (`lod.blood`):** Position-welded crack-free UV-seam edge collapse (`simplify_mesh_3d`) with `f64` symmetric quadrics, link-condition + duplicate-face guards, boundary preservation planes, and area-weighted `f64` normals. `lod_accumulate_quadrics` is `19/0` loop-proved. `LodGroup3D.select_lod` applies step-by-step upgrade/downgrade hysteresis.
 
 ## Immediate-Mode UI & Typography (`ui.blood`, `ttf.blood`, `text_layout.blood`)

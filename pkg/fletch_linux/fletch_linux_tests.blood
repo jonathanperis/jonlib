@@ -824,3 +824,8 @@ test "M56 Linux Vulkan HDR RGBA16F (1x + 4x MSAA), readable Depth32F, and dioram
         assert fletch.unload_render_texture(rt)
     }
 }
+
+test "M57 Linux ABI struct sizes for Ext3DUniforms and Shader3DScene" {
+    assert std.mem.size_of<LinuxExt3DUniforms>() == 944u64
+    assert std.mem.size_of<LinuxShader3DScene>() == 288u64
+}

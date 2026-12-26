@@ -777,3 +777,90 @@ test "M56 HDR RGBA16F RT, readable Depth32F, draw_postfx_depth, deferred depth r
         assert fletch.unload_render_texture(rt)
     }
 }
+
+test "M57 web ABI sizes, CSM cascade encoding, and custom 3D shader export" {
+    assert std.mem.size_of<WebExt3DUniforms>() == 944u64
+    assert std.mem.size_of<WebShader3DScene>() == 288u64
+    assert std.mem.size_of<WebShader3DDesc>() == 40u64
+    assert std.mem.size_of<WebShader3DDraw>() == 560u64
+
+    provide { fletch_web.GpuPassCanvas(128u32, 96u32) } {
+        let ld = math.Vec3.new(0.4f32, 0.8f32, 0.4f32).normalize_or_zero()
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 6.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 40.0f32 }
+        let csm = fletch.CsmShadowConfig.ortho_cascades(ld, math.Vec3.ZERO, 6.0f32, 16.0f32, 10.0f32, 256u32, 0.008f32, 0.65f32, 2.0f32)
+        let extra = fletch.ExtraLights3D.empty()
+        let _ = extra.push(fletch.Light3D.point(math.Vec3.new(1.0f32, 2.0f32, 1.0f32), fletch.GOLD, 5.0f32, 1.0f32))
+        let cube = fletch.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, fletch.WHITE)
+        let sh = fletch.load_shader_3d_wgsl("w_water", fletch.SHADER_3D_WATER_WGSL)?
+        assert fletch.is_shader_3d_valid(sh)
+
+        fletch.begin_shadow_cascade_3d(0u32, csm)
+        fletch.draw_mesh_3d(cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+        fletch.begin_shadow_cascade_3d(1u32, csm)
+        fletch.draw_mesh_3d(cube, math.Mat4.from_translation(math.Vec3.new(3.0f32, 0.0f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shadow_pass_3d()
+
+        fletch.begin_mode_3d(cam)
+        fletch.set_fog_3d(fletch.Fog3D.linear(fletch.SKYBLUE, 5.0f32, 25.0f32))
+        fletch.set_extra_lights_3d(extra)
+        fletch.set_material_ext_3d(fletch.Material3DExt.clearcoat(0.8f32, 0.12f32))
+        fletch.draw_mesh_3d(cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.begin_shader_mode_3d(sh, 0.5f32)
+        fletch.draw_mesh_3d(cube, math.Mat4.from_translation(math.Vec3.new(-2.0f32, 0.0f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+        fletch.end_mode_3d()
+
+        let v3: Vec<WebVertex3D> = []
+        let i3: Vec<u32> = []
+        let d3: Vec<WebDraw3DItem> = []
+        let u3: Vec<WebUniforms3D> = []
+        let v2: Vec<WebVertex2D> = []
+        let i2: Vec<u32> = []
+        let d2: Vec<WebDraw2DItem> = []
+        let td: Vec<WebTexUpload> = []
+        let tp: Vec<u8> = []
+        let sd3: Vec<WebDraw3DExItem> = []
+        let d3x: Vec<WebDraw3DExItem> = []
+        let inst: Vec<WebInstance3D> = []
+        let d2x: Vec<WebDraw2DExItem> = []
+        let rtd: Vec<WebRtDesc> = []
+        let pfx: Vec<WebPostFxCmd> = []
+        let cdesc: Vec<WebShader3DDesc> = []
+        let cdraw: Vec<WebShader3DDraw> = []
+        let csrc: Vec<u8> = Vec.filled(65536u64, 0u8)
+        for _k in 0..256u64 { v3.push(WebVertex3D { px: 0.0f32, py: 0.0f32, pz: 0.0f32, nx: 0.0f32, ny: 0.0f32, nz: 0.0f32, u: 0.0f32, v: 0.0f32, rgba: 0u32 }) }
+        for _k in 0..512u64 { i3.push(0u32) }
+        for _k in 0..16u64 {
+            d3.push(WebDraw3DItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32 })
+            u3.push(WebUniforms3D { mvp_x: [0.0f32; 4], mvp_y: [0.0f32; 4], mvp_z: [0.0f32; 4], mvp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], ambient: [0.0f32; 4], mat_albedo: [0.0f32; 4], mat_pbr: [0.0f32; 4], mat_emissive: [0.0f32; 4], l0_pos_kind: [0.0f32; 4], l0_dir_range: [0.0f32; 4], l0_color_int: [0.0f32; 4], l0_cone: [0.0f32; 4], l1_pos_kind: [0.0f32; 4], l1_dir_range: [0.0f32; 4], l1_color_int: [0.0f32; 4], l1_cone: [0.0f32; 4], l2_pos_kind: [0.0f32; 4], l2_dir_range: [0.0f32; 4], l2_color_int: [0.0f32; 4], l2_cone: [0.0f32; 4], l3_pos_kind: [0.0f32; 4], l3_dir_range: [0.0f32; 4], l3_color_int: [0.0f32; 4], l3_cone: [0.0f32; 4] })
+            sd3.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            d3x.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            inst.push(WebInstance3D { model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], tint: [0.0f32; 4] })
+            d2x.push(WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32, sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+            rtd.push(WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
+            pfx.push(WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
+            cdesc.push(WebShader3DDesc { slot: 0u32, gen: 0u32, wgsl_off: 0u32, wgsl_len: 0u32, vs_off: 0u32, vs_len: 0u32, vsi_off: 0u32, vsi_len: 0u32, fs_off: 0u32, fs_len: 0u32 })
+            cdraw.push(WebShader3DDraw { shader_slot: 0u32, shader_gen: 0u32, aux_tex_slot: 0u32, aux_tex_gen: 0u32, scene: WebShader3DScene { vp_x: [0.0f32; 4], vp_y: [0.0f32; 4], vp_z: [0.0f32; 4], vp_w: [0.0f32; 4], model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], light_dir: [0.0f32; 4], light_color: [0.0f32; 4], fog_color: [0.0f32; 4], fog_params: [0.0f32; 4], env_params: [0.0f32; 4] }, params: [[0u32; 4]; 16] })
+        }
+        let hdr = WebSceneHeader { v3_count: 0u32, i3_count: 0u32, d3_count: 0u32, u3_count: 0u32, v2_count: 0u32, i2_count: 0u32, d2_count: 0u32, tex_count: 0u32, tex_bytes: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, score: 0u32, shield_pct: 0u32, cam_mode: 0u32, dsp_preset: 0u32 }
+        let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
+        let skyu = WebSkyboxUniforms { inv_vp_x: [0.0f32; 4], inv_vp_y: [0.0f32; 4], inv_vp_z: [0.0f32; 4], inv_vp_w: [0.0f32; 4], cam_pos: [0.0f32; 4] }
+        let ehdr = WebM15ExtHeader { shadow_d3_count: 0u32, d3_ex_count: 0u32, inst_count: 0u32, d2_ex_count: 0u32, rt_count: 0u32, postfx_count: 0u32, has_skybox: 0u32, has_shadow: 0u32, shadow_map_size: 0u32, pad0: 0u32, pad1: 0u32, pad2: 0u32, pad3: 0u32, pad4: 0u32, pad5: 0u32, pad6: 0u32 }
+        let ext3 = WebExt3DUniforms.default()
+        assert FrameControl.export_frame(mut v3, mut i3, mut d3, mut u3, mut v2, mut i2, mut d2, mut td, mut tp, mut hdr) == 1u32
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert FrameControl.export_ext_3d(mut ext3) == 1u32
+        assert FrameControl.export_custom_shaders_3d(mut cdesc, mut cdraw, mut csrc) == 1u32
+        assert (ehdr.pad0 & 3u32) == 3u32
+        assert ehdr.pad1 == 1u32 && ehdr.pad2 == 1u32 && ehdr.pad3 > 200u32
+        assert ehdr.shadow_d3_count == 2u32
+        assert (sd3[0u64].target_rt & 1u32) == 0u32
+        assert (sd3[1u64].target_rt & 1u32) == 1u32
+        assert ehdr.d3_ex_count == 2u32
+        assert ((d3x[0u64].target_rt >> 8u32) & 0xFFu32) == 0u32
+        assert ((d3x[1u64].target_rt >> 8u32) & 0xFFu32) == 1u32
+        assert ext3.csm_params[0] == 1.0f32 && ext3.extra_meta[0] == 1.0f32 && ext3.pbr_ext[1] > 0.7f32
+        assert fletch.unload_shader_3d(sh)
+    }
+}

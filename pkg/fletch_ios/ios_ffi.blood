@@ -98,6 +98,48 @@ pub struct IosEnvShadowUniforms {
     pub sun_dir_ibl: [f32; 4]
 }
 
+/// 944-byte extended 3D PBR/Fog/CSM/extra-lights uniform block matching `FletchExt3DUniforms`.
+@repr(C)
+@derive(abi.C, abi.Metal)
+pub struct IosExt3DUniforms {
+    pub pbr_ext: [f32; 4]
+    pub sss_color_wrap: [f32; 4]
+    pub fog_color_mode: [f32; 4]
+    pub fog_params: [f32; 4]
+    pub fog_height: [f32; 4]
+    pub light_vp1_x: [f32; 4]
+    pub light_vp1_y: [f32; 4]
+    pub light_vp1_z: [f32; 4]
+    pub light_vp1_w: [f32; 4]
+    pub csm_params: [f32; 4]
+    pub extra_meta: [f32; 4]
+    pub extra_lights: [[f32; 4]; 48]
+}
+
+/// 288-byte custom 3D shader scene uniform block matching `FletchShader3DScene`.
+@repr(C)
+@derive(abi.C, abi.Metal)
+pub struct IosShader3DScene {
+    pub vp_x: [f32; 4]
+    pub vp_y: [f32; 4]
+    pub vp_z: [f32; 4]
+    pub vp_w: [f32; 4]
+    pub model_x: [f32; 4]
+    pub model_y: [f32; 4]
+    pub model_z: [f32; 4]
+    pub model_w: [f32; 4]
+    pub light_vp_x: [f32; 4]
+    pub light_vp_y: [f32; 4]
+    pub light_vp_z: [f32; 4]
+    pub light_vp_w: [f32; 4]
+    pub camera_pos: [f32; 4]
+    pub light_dir: [f32; 4]
+    pub light_color: [f32; 4]
+    pub fog_color: [f32; 4]
+    pub fog_params: [f32; 4]
+    pub env_params: [f32; 4]
+}
+
 /// 80-byte skybox unprojection uniforms matching `FletchSkyboxUniforms`.
 @repr(C)
 @derive(abi.C, abi.Metal)
@@ -311,6 +353,25 @@ extern service IosSys {
     fn shadow_end(handle: u64) -> i32 = "fletch_ios_shadow_end"
     fn shadow_clear(handle: u64) = "fletch_ios_shadow_clear"
     fn set_env_3d(handle: u64, env: IosEnvShadowUniforms) = "fletch_ios_set_env_3d"
+    fn set_ext_3d(handle: u64, ext: IosExt3DUniforms) = "fletch_ios_set_ext_3d"
+    fn begin_shadow_cascade_3d(
+        handle: u64,
+        cascade: u32,
+        map_size: u32,
+        env: IosEnvShadowUniforms,
+    ) -> i32 = "fletch_ios_begin_shadow_cascade_3d"
+    fn shader3d_create(handle: u64, msl: [u8]) -> u64 = "fletch_ios_shader3d_create"
+    fn shader3d_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_ios_shader3d_destroy"
+    fn set_custom_shader_3d(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        aux_tex_slot: u32,
+        aux_tex_gen: u32,
+        scene: IosShader3DScene,
+        params: [u8],
+    ) -> i32 = "fletch_ios_set_custom_shader_3d"
+    fn clear_custom_shader_3d(handle: u64) = "fletch_ios_clear_custom_shader_3d"
     fn tex_is_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_ios_tex_is_valid"
     fn set_material_maps(
         handle: u64,

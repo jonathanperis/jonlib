@@ -699,11 +699,18 @@ pub struct SoftwareRenderer {
     pub render_targets: RenderTextureSlotMap
     pub target_stack: Vec<RenderTextureId>
     pub shaders: ShaderSlotMap
+    pub shaders_3d: Shader3DSlotMap
+    pub active_shader_3d: Shader3DId = Shader3DId.NONE
+    pub active_shader_3d_time: f32 = 0.0f32
     tex_progs: Vec<TexShaderCacheEntry>
     pub shadow_map: Vec<f32>
     pub shadow_size: u32 = 0u32
+    pub shadow_w: u32 = 0u32
+    pub shadow_h: u32 = 0u32
     pub shadow_active: bool = false
+    pub shadow_cascade: u32 = 0u32
     pub shadow_cfg: ShadowConfig
+    pub csm_cfg: CsmShadowConfig
     pub skybox: Skybox3D
     pub has_ibl: bool = false
     pub blend_mode: BlendMode = .Alpha
@@ -726,11 +733,18 @@ pub fn SoftwareRenderer.new(width: u32, height: u32) -> SoftwareRenderer {
         render_targets: RenderTextureSlotMap.new(),
         target_stack,
         shaders: ShaderSlotMap.new(),
+        shaders_3d: Shader3DSlotMap.new(),
+        active_shader_3d: Shader3DId.NONE,
+        active_shader_3d_time: 0.0f32,
         tex_progs,
         shadow_map,
         shadow_size: 0u32,
+        shadow_w: 0u32,
+        shadow_h: 0u32,
         shadow_active: false,
+        shadow_cascade: 0u32,
         shadow_cfg: ShadowConfig.default(),
+        csm_cfg: CsmShadowConfig.default(),
         skybox: Skybox3D.default(),
         has_ibl: false,
         blend_mode: .Alpha,
@@ -801,7 +815,9 @@ pub fn SoftwareRenderer.begin_mode_3d(mut r: SoftwareRenderer, cam: Camera3D) {
 
 pub fn SoftwareRenderer.end_mode_3d(mut r: SoftwareRenderer) {
     r.flush_3d()
+    r.active_shader_3d = Shader3DId.NONE
     r.batch3d.set_material_maps(PbrMaterialMaps.default())
+    r.batch3d.set_material_ext(Material3DExt.default())
     r.batch3d.set_material(Material3D.default())
     r.batch3d.end_camera()
 }
@@ -826,13 +842,30 @@ pub fn SoftwareRenderer.set_material_maps_3d(mut r: SoftwareRenderer, maps: PbrM
     r.batch3d.set_material_maps(maps)
 }
 
+pub fn SoftwareRenderer.set_material_ext_3d(mut r: SoftwareRenderer, ext: Material3DExt) {
+    r.flush_3d()
+    r.batch3d.set_material_ext(ext)
+}
+
+pub fn SoftwareRenderer.set_fog_3d(mut r: SoftwareRenderer, fog: Fog3D) {
+    r.flush_3d()
+    r.batch3d.set_fog(fog)
+}
+
+pub fn SoftwareRenderer.set_extra_lights_3d(mut r: SoftwareRenderer, extra: ExtraLights3D) {
+    r.flush_3d()
+    r.batch3d.set_extra_lights(extra)
+}
+
 pub fn SoftwareRenderer.begin_shadow_pass_3d(mut r: SoftwareRenderer, config: ShadowConfig) {
     r.flush()
     let sz = std.num.clamp(config.map_size, 32u32, 2048u32)
     let need = sz.to_u64() * sz.to_u64()
-    if r.shadow_size != sz || r.shadow_map.len() != need {
+    if r.shadow_w != sz || r.shadow_h != sz || r.shadow_map.len() != need {
         r.shadow_map = Vec.filled(need, 1.0f32)
         r.shadow_size = sz
+        r.shadow_w = sz
+        r.shadow_h = sz
     } else {
         for d in mut r.shadow_map { d = 1.0f32 }
     }
@@ -843,6 +876,53 @@ pub fn SoftwareRenderer.begin_shadow_pass_3d(mut r: SoftwareRenderer, config: Sh
         strength: config.strength,
         enabled: true,
     }
+    r.csm_cfg.enabled = false
+    r.shadow_cascade = 0u32
+    r.shadow_active = true
+}
+
+pub fn SoftwareRenderer.begin_shadow_cascade_3d(mut r: SoftwareRenderer, cascade: u32, config: CsmShadowConfig) {
+    r.flush()
+    let sz = std.num.clamp(config.cascade0.map_size, 32u32, 2048u32)
+    let aw = sz * 2u32
+    let need = aw.to_u64() * sz.to_u64()
+    if cascade == 0u32 || r.shadow_w != aw || r.shadow_h != sz || r.shadow_map.len() != need {
+        if r.shadow_w != aw || r.shadow_h != sz || r.shadow_map.len() != need {
+            r.shadow_map = Vec.filled(need, 1.0f32)
+            r.shadow_size = sz
+            r.shadow_w = aw
+            r.shadow_h = sz
+        } else {
+            for d in mut r.shadow_map { d = 1.0f32 }
+        }
+    }
+    r.csm_cfg = CsmShadowConfig {
+        cascade0: ShadowConfig {
+            light_vp: config.cascade0.light_vp,
+            map_size: config.cascade0.map_size,
+            bias: config.cascade0.bias,
+            strength: config.cascade0.strength,
+            enabled: config.cascade0.enabled,
+        },
+        cascade1: ShadowConfig {
+            light_vp: config.cascade1.light_vp,
+            map_size: config.cascade1.map_size,
+            bias: config.cascade1.bias,
+            strength: config.cascade1.strength,
+            enabled: config.cascade1.enabled,
+        },
+        split_dist: config.split_dist,
+        pcss_radius: config.pcss_radius,
+        enabled: true,
+    }
+    r.shadow_cfg = ShadowConfig {
+        light_vp: config.cascade0.light_vp,
+        map_size: config.cascade0.map_size,
+        bias: config.cascade0.bias,
+        strength: config.cascade0.strength,
+        enabled: true,
+    }
+    r.shadow_cascade = if cascade == 0u32 { 0u32 } else { 1u32 }
     r.shadow_active = true
 }
 
@@ -855,7 +935,24 @@ pub fn SoftwareRenderer.clear_shadow_map_3d(mut r: SoftwareRenderer) {
     r.flush_3d()
     r.shadow_active = false
     r.shadow_cfg.enabled = false
+    r.csm_cfg.enabled = false
+    r.shadow_cascade = 0u32
     for d in mut r.shadow_map { d = 1.0f32 }
+}
+
+pub fn SoftwareRenderer.begin_shader_mode_3d(mut r: SoftwareRenderer, id: Shader3DId, time: f32) {
+    r.flush_3d()
+    if r.shaders_3d.is_valid(id) {
+        r.active_shader_3d = id
+        r.active_shader_3d_time = time
+    } else {
+        r.active_shader_3d = Shader3DId.NONE
+    }
+}
+
+pub fn SoftwareRenderer.end_shader_mode_3d(mut r: SoftwareRenderer) {
+    r.flush_3d()
+    r.active_shader_3d = Shader3DId.NONE
 }
 
 pub fn SoftwareRenderer.set_ibl_3d(mut r: SoftwareRenderer, sky: Skybox3D) {
@@ -1003,16 +1100,23 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
     r.total_vertices = r.total_vertices + r.batch3d.vertex_count()
     r.total_indices = r.total_indices + r.batch3d.index_count()
     if r.shadow_active {
-        rasterize_shadow_batch_3d(mut r.shadow_map, r.shadow_size, r.batch3d, r.shadow_cfg.light_vp)
+        if r.csm_cfg.enabled {
+            let lvp = if r.shadow_cascade == 0u32 { r.csm_cfg.cascade0.light_vp } else { r.csm_cfg.cascade1.light_vp }
+            let x_off = if r.shadow_cascade == 0u32 { 0u32 } else { r.shadow_h }
+            rasterize_shadow_batch_3d_atlas(mut r.shadow_map, r.shadow_w, r.shadow_h, x_off, r.shadow_h, r.batch3d, lvp)
+        } else {
+            rasterize_shadow_batch_3d(mut r.shadow_map, r.shadow_size, r.batch3d, r.shadow_cfg.light_vp)
+        }
         r.batch3d.clear_geometry()
         return
     }
+    let use_custom = !r.active_shader_3d.is_none() && r.shaders_3d.is_valid(r.active_shader_3d)
     let live_mask: u32 =
         (if r.textures.is_valid(r.batch3d.pbr_maps.normal_map) { 1u32 } else { 0u32 }) |
         (if r.textures.is_valid(r.batch3d.pbr_maps.metallic_roughness_map) { 2u32 } else { 0u32 }) |
         (if r.textures.is_valid(r.batch3d.pbr_maps.emissive_map) { 4u32 } else { 0u32 })
     let live_maps = r.batch3d.pbr_maps.mask_flags(live_mask)
-    let use_env = (r.shadow_cfg.enabled && r.shadow_size > 0u32) || r.has_ibl || live_maps.has_any()
+    let use_env = (r.shadow_cfg.enabled && r.shadow_h > 0u32) || r.csm_cfg.enabled || r.has_ibl || live_maps.has_any() || r.batch3d.material_ext.is_active() || r.batch3d.fog.is_active() || r.batch3d.extra_lights.count > 0u32
     if r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
@@ -1026,8 +1130,10 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
                             .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
                             .None => .None,
                         }
-                        if use_env {
-                            mfb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+                        if use_custom {
+                            mfb.rasterize_batch_3d_custom(r.batch3d, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg)
+                        } else if use_env {
+                            mfb.rasterize_batch_3d_env_ext(r.batch3d, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
                         } else {
                             mfb.rasterize_batch_3d(r.batch3d, r.textures)
                         }
@@ -1041,8 +1147,10 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
                         rfb.scissor = r.scissor
-                        if use_env {
-                            rfb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+                        if use_custom {
+                            rfb.rasterize_batch_3d_custom(r.batch3d, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg)
+                        } else if use_env {
+                            rfb.rasterize_batch_3d_env_ext(r.batch3d, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
                         } else {
                             rfb.rasterize_batch_3d(r.batch3d, r.textures)
                         }
@@ -1057,8 +1165,10 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
     }
     r.fb.blend = r.blend_mode
     r.fb.scissor = r.scissor
-    if use_env {
-        r.fb.rasterize_batch_3d_env(r.batch3d, r.textures, r.shadow_map, r.shadow_size, r.shadow_cfg, r.skybox, r.has_ibl)
+    if use_custom {
+        r.fb.rasterize_batch_3d_custom(r.batch3d, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg)
+    } else if use_env {
+        r.fb.rasterize_batch_3d_env_ext(r.batch3d, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
     } else {
         r.fb.rasterize_batch_3d(r.batch3d, r.textures)
     }
@@ -1665,8 +1775,20 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     fn set_material_maps_3d(maps: PbrMaterialMaps) {
         Shared.with_mutex(state) { mut r => r.set_material_maps_3d(maps) }
     }
+    fn set_material_ext_3d(ext: Material3DExt) {
+        Shared.with_mutex(state) { mut r => r.set_material_ext_3d(ext) }
+    }
+    fn set_fog_3d(fog: Fog3D) {
+        Shared.with_mutex(state) { mut r => r.set_fog_3d(fog) }
+    }
+    fn set_extra_lights_3d(extra: ExtraLights3D) {
+        Shared.with_mutex(state) { mut r => r.set_extra_lights_3d(extra) }
+    }
     fn begin_shadow_pass_3d(config: ShadowConfig) {
         Shared.with_mutex(state) { mut r => r.begin_shadow_pass_3d(config) }
+    }
+    fn begin_shadow_cascade_3d(cascade: u32, config: CsmShadowConfig) {
+        Shared.with_mutex(state) { mut r => r.begin_shadow_cascade_3d(cascade, config) }
     }
     fn end_shadow_pass_3d() {
         Shared.with_mutex(state) { mut r => r.end_shadow_pass_3d() }
@@ -1697,6 +1819,42 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn load_shader_3d_wgsl(id: str, source: str) -> Shader3DId fails { ShaderError } {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.load_wgsl(id, source)? }
+    }
+    fn unload_shader_3d(id: Shader3DId) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            if r.active_shader_3d == id { r.active_shader_3d = Shader3DId.NONE }
+            r.shaders_3d.remove(id)
+        }
+    }
+    fn is_shader_3d_valid(id: Shader3DId) -> bool {
+        Shared.with_mutex(state) { r => r.shaders_3d.is_valid(id) }
+    }
+    fn set_shader_3d_f32(id: Shader3DId, name: str, value: f32) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_f32(id, name, value) }
+    }
+    fn set_shader_3d_vec2(id: Shader3DId, name: str, v: math.Vec2) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_vec2(id, name, v) }
+    }
+    fn set_shader_3d_vec3(id: Shader3DId, name: str, v: math.Vec3) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_vec3(id, name, v) }
+    }
+    fn set_shader_3d_vec4(id: Shader3DId, name: str, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_color(id, name, c) }
+    }
+    fn set_shader_3d_texture(id: Shader3DId, tex: TextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn begin_shader_mode_3d(id: Shader3DId, time: f32) {
+        Shared.with_mutex(state) { mut r => r.begin_shader_mode_3d(id, time) }
+    }
+    fn end_shader_mode_3d() {
+        Shared.with_mutex(state) { mut r => r.end_shader_mode_3d() }
     }
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.push_triangle_3d(v0, v1, v2, texture) }

@@ -14,6 +14,7 @@ pub struct ModelPart {
     pub mesh: Mesh3D
     pub material: Material3D
     pub pbr_maps: PbrMaterialMaps
+    pub material_ext: Material3DExt = Material3DExt.default()
     pub texture: TextureId
     pub morph_targets: Vec<MorphTarget>
     pub morph_weights: Vec<f32>
@@ -42,6 +43,7 @@ pub struct ParsedGlbPart {
     pub normal_scale: f32
     pub occlusion_strength: f32
     pub use_mr_ao: bool = false
+    pub material_ext: Material3DExt = Material3DExt.default()
     pub morph_targets: Vec<MorphTarget>
     pub morph_weights: Vec<f32>
     pub transform: math.Mat4
@@ -54,6 +56,7 @@ pub struct ParsedGlb {
 
 priv struct GlbMatEntry {
     pub material: Material3D
+    pub material_ext: Material3DExt
     pub base_image: Option<u64>
     pub normal_image: Option<u64>
     pub mr_image: Option<u64>
@@ -66,6 +69,7 @@ priv struct GlbMatEntry {
 priv fn GlbMatEntry.default() -> GlbMatEntry {
     GlbMatEntry {
         material: Material3D.default(),
+        material_ext: Material3DExt.default(),
         base_image: .None,
         normal_image: .None,
         mr_image: .None,
@@ -596,6 +600,21 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
         }
     }
     entry.emissive_image = json_tex_image_index(mat_val, "emissiveTexture", tex_sources)
+    if mat_val.get_view("extensions") is .Some(exts) && exts.is_object() {
+        if exts.get_view("KHR_materials_clearcoat") is .Some(cc) && cc.is_object() {
+            let cf = std.f32.clamp(json_f32_or(cc, "clearcoatFactor", 0.0f32), 0.0f32, 1.0f32)
+            let cr = std.f32.clamp(json_f32_or(cc, "clearcoatRoughnessFactor", 0.2f32), 0.04f32, 1.0f32)
+            entry.material_ext.clearcoat = cf
+            entry.material_ext.clearcoat_roughness = cr
+            if cf > 0.0f32 { entry.material_ext.shading_model = .PbrGgx }
+        }
+        if exts.get_view("KHR_materials_specular") is .Some(sp) && sp.is_object() {
+            let sf = std.f32.clamp(json_f32_or(sp, "specularFactor", 1.0f32), 0.0f32, 2.0f32)
+            entry.material_ext.specular_ior = sf
+            entry.material.specular = std.f32.clamp(entry.material.specular * sf, 0.0f32, 1.5f32)
+            entry.material_ext.shading_model = .PbrGgx
+        }
+    }
     entry
 }
 
@@ -1092,6 +1111,7 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                                         normal_scale: p.mat.normal_scale,
                                         occlusion_strength: p.mat.occlusion_strength,
                                         use_mr_ao: p.mat.use_mr_ao,
+                                        material_ext: p.mat.material_ext,
                                         morph_targets: move p.morph_targets,
                                         morph_weights: mw,
                                         transform: world_m,
@@ -1138,6 +1158,7 @@ pub fn parse_glb_bytes(bytes: [u8]) -> ParsedGlb fails { ModelError } {
                             normal_scale: p.mat.normal_scale,
                             occlusion_strength: p.mat.occlusion_strength,
                             use_mr_ao: p.mat.use_mr_ao,
+                            material_ext: p.mat.material_ext,
                             morph_targets: move p.morph_targets,
                             morph_weights: mw,
                             transform: math.Mat4.IDENTITY,
@@ -1181,6 +1202,7 @@ pub fn load_glb_bytes(bytes: [u8]) -> Model3D needs { Draw } fails { ModelError 
             mesh: move p.mesh,
             material: p.material,
             pbr_maps,
+            material_ext: p.material_ext,
             texture: tex,
             morph_targets: move p.morph_targets,
             morph_weights: move p.morph_weights,
@@ -1205,8 +1227,10 @@ priv fn draw_model_world(model: view Model3D, world: math.Mat4, tint: Rgba) need
     if model.parts.len() == 0u64 { return }
     let def_mat = Material3D.default()
     let def_maps = PbrMaterialMaps.default()
+    let def_ext = Material3DExt.default()
     let cur_mat = def_mat
     let cur_maps = def_maps
+    let cur_ext = def_ext
     let touched = false
     for i in 0..model.parts.len() {
         let part: view ModelPart = model.parts[i]
@@ -1220,9 +1244,15 @@ priv fn draw_model_world(model: view Model3D, world: math.Mat4, tint: Rgba) need
             cur_maps = part.pbr_maps
             touched = true
         }
+        if part.material_ext != cur_ext {
+            set_material_ext_3d(part.material_ext)
+            cur_ext = part.material_ext
+            touched = true
+        }
         draw_mesh_3d(part.mesh, world.mul(part.transform), part.texture, tint)
     }
     if touched {
+        if cur_ext != def_ext { set_material_ext_3d(def_ext) }
         if cur_maps != def_maps { set_material_maps_3d(def_maps) }
         if cur_mat != def_mat { set_material_3d(def_mat) }
     }

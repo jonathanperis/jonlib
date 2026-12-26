@@ -742,3 +742,8 @@ test "M56 Windows D3D11 HDR RGBA16F (1x + 4x MSAA), readable Depth32F, and diora
         assert fletch.unload_render_texture(rt)
     }
 }
+
+test "M57 Windows ABI struct sizes for Ext3DUniforms and Shader3DScene" {
+    assert std.mem.size_of<WinExt3DUniforms>() == 944u64
+    assert std.mem.size_of<WinShader3DScene>() == 288u64
+}

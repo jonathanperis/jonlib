@@ -79,6 +79,34 @@ typedef struct FletchAndroidEnvShadowUniforms {
 
 _Static_assert(sizeof(FletchAndroidEnvShadowUniforms) == 144, "FletchAndroidEnvShadowUniforms must be 144 bytes");
 
+typedef struct FletchAndroidExt3DUniforms {
+    float pbr_ext[4];
+    float sss_color_wrap[4];
+    float fog_color_mode[4];
+    float fog_params[4];
+    float fog_height[4];
+    float light_vp1[16];
+    float csm_params[4];
+    float extra_meta[4];
+    float extra_lights[48][4];
+} FletchAndroidExt3DUniforms;
+
+_Static_assert(sizeof(FletchAndroidExt3DUniforms) == 944, "FletchAndroidExt3DUniforms must be 944 bytes");
+
+typedef struct FletchAndroidShader3DScene {
+    float vp[16];
+    float model[16];
+    float light_vp[16];
+    float camera_pos[4];
+    float light_dir[4];
+    float light_color[4];
+    float fog_color[4];
+    float fog_params[4];
+    float env_params[4];
+} FletchAndroidShader3DScene;
+
+_Static_assert(sizeof(FletchAndroidShader3DScene) == 288, "FletchAndroidShader3DScene must be 288 bytes");
+
 typedef struct FletchAndroidSkyboxUniforms {
     float inv_vp[16];
     float cam_pos[4];
@@ -223,6 +251,34 @@ int32_t fletch_android_shadow_begin(
 int32_t fletch_android_shadow_end(uint64_t handle);
 void fletch_android_shadow_clear(uint64_t handle);
 void fletch_android_set_env_3d(uint64_t handle, const FletchAndroidEnvShadowUniforms *env);
+void fletch_android_set_ext_3d(uint64_t handle, const FletchAndroidExt3DUniforms *ext);
+int32_t fletch_android_begin_shadow_cascade_3d(
+    uint64_t handle,
+    uint32_t cascade,
+    uint32_t map_size,
+    const FletchAndroidEnvShadowUniforms *env
+);
+uint64_t fletch_android_shader3d_create(
+    uint64_t handle,
+    const uint8_t *vs_src,
+    size_t vs_len,
+    const uint8_t *vsi_src,
+    size_t vsi_len,
+    const uint8_t *fs_src,
+    size_t fs_len
+);
+int32_t fletch_android_shader3d_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_android_set_custom_shader_3d(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t aux_tex_slot,
+    uint32_t aux_tex_gen,
+    const FletchAndroidShader3DScene *scene,
+    const uint8_t *params_ptr,
+    size_t params_len
+);
+void fletch_android_clear_custom_shader_3d(uint64_t handle);
 void fletch_android_set_material_maps(
     uint64_t handle,
     uint32_t normal_slot,

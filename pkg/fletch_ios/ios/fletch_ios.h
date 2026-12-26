@@ -105,6 +105,34 @@ typedef struct FletchEnvShadowUniforms {
 
 _Static_assert(sizeof(FletchEnvShadowUniforms) == 144, "FletchEnvShadowUniforms must be 144 bytes");
 
+typedef struct FletchExt3DUniforms {
+    float pbr_ext[4];
+    float sss_color_wrap[4];
+    float fog_color_mode[4];
+    float fog_params[4];
+    float fog_height[4];
+    float light_vp1[16];
+    float csm_params[4];
+    float extra_meta[4];
+    float extra_lights[48][4];
+} FletchExt3DUniforms;
+
+_Static_assert(sizeof(FletchExt3DUniforms) == 944, "FletchExt3DUniforms must be 944 bytes");
+
+typedef struct FletchShader3DScene {
+    float vp[16];
+    float model[16];
+    float light_vp[16];
+    float camera_pos[4];
+    float light_dir[4];
+    float light_color[4];
+    float fog_color[4];
+    float fog_params[4];
+    float env_params[4];
+} FletchShader3DScene;
+
+_Static_assert(sizeof(FletchShader3DScene) == 288, "FletchShader3DScene must be 288 bytes");
+
 typedef struct FletchInstance3D {
     float model[16];
     float tint[4];
@@ -336,6 +364,26 @@ int32_t fletch_ios_shadow_begin(
 int32_t fletch_ios_shadow_end(uint64_t handle);
 void fletch_ios_shadow_clear(uint64_t handle);
 void fletch_ios_set_env_3d(uint64_t handle, const FletchEnvShadowUniforms *env);
+void fletch_ios_set_ext_3d(uint64_t handle, const FletchExt3DUniforms *ext);
+int32_t fletch_ios_begin_shadow_cascade_3d(
+    uint64_t handle,
+    uint32_t cascade,
+    uint32_t map_size,
+    const FletchEnvShadowUniforms *env
+);
+uint64_t fletch_ios_shader3d_create(uint64_t handle, const uint8_t *msl_src, size_t msl_len);
+int32_t fletch_ios_shader3d_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
+int32_t fletch_ios_set_custom_shader_3d(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    uint32_t aux_tex_slot,
+    uint32_t aux_tex_gen,
+    const FletchShader3DScene *scene,
+    const uint8_t *params_ptr,
+    size_t params_len
+);
+void fletch_ios_clear_custom_shader_3d(uint64_t handle);
 int32_t fletch_ios_tex_is_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 void fletch_ios_set_material_maps(
     uint64_t handle,

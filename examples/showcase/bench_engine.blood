@@ -1361,6 +1361,36 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
     let t_agx1 = std.perf.now_ns()
     let agx_ms = (t_agx1 - t_agx0).to_f64() / 1000000.0
 
+    // 42. M57 Cook-Torrance GGX + clearcoat + wrap-SSS + fog kernel: 4096 vertices x 100 passes.
+    let ggx_n: u64 = 4096u64
+    let ggx_pos: Vec<math.Vec3> = Vec.with_capacity(ggx_n)
+    let ggx_nrm: Vec<math.Vec3> = Vec.with_capacity(ggx_n)
+    let ggx_alb: Vec<fletch.Rgba> = Vec.with_capacity(ggx_n)
+    let ggx_out: Vec<f32> = Vec.filled(ggx_n * 3u64, 0.0f32)
+    for gi in 0..ggx_n {
+        let gf = gi.to_f32()
+        ggx_pos.push(math.Vec3.new((gi % 64u64).to_f32() * 0.5f32 - 16.0f32, 0.25f32, (gi / 64u64).to_f32() * 0.5f32))
+        ggx_nrm.push(math.Vec3.new((gf * 0.01f32).sin() * 0.3f32, 1.0f32, (gf * 0.013f32).cos() * 0.3f32).normalize_or_zero())
+        ggx_alb.push(fletch.Rgba.rgb((gi % 255u64).to_u8(), ((gi * 3u64) % 255u64).to_u8(), 120u8))
+    }
+    let ggx_mat = fletch.Material3D { albedo: fletch.WHITE, metallic: 0.2f32, roughness: 0.38f32, specular: 0.6f32, emissive: fletch.BLACK, emissive_strength: 0.0f32 }
+    let ggx_ext = fletch.Material3DExt { shading_model: .PbrGgx, clearcoat: 0.85f32, clearcoat_roughness: 0.12f32, sss_color: fletch.Rgba.rgb(255u8, 150u8, 100u8), sss_strength: 0.45f32, sss_wrap: 0.45f32, specular_ior: 1.2f32 }
+    let ggx_fog = fletch.Fog3D.height_mist(fletch.Rgba.rgb(190u8, 210u8, 232u8), 8.0f32, 48.0f32, 0.0f32, 0.4f32, 0.35f32)
+    let ggx_sink: f32 = 0.0f32
+    let t_ggx0 = std.perf.now_ns()
+    for _gf in 0..100u64 {
+        let _ = fletch.eval_pbr_ggx_fog_batch(
+            ggx_pos, ggx_nrm, ggx_alb,
+            math.Vec3.new(0.0f32, 4.0f32, -8.0f32),
+            math.Vec3.new(0.4f32, 0.8f32, 0.4f32),
+            math.Vec3.new(1.2f32, 1.1f32, 1.0f32),
+            ggx_mat, ggx_ext, ggx_fog, mut ggx_out,
+        )
+        ggx_sink = ggx_sink + ggx_out[1024u64]
+    }
+    let t_ggx1 = std.perf.now_ns()
+    let ggx_ms = (t_ggx1 - t_ggx0).to_f64() / 1000000.0
+
     let bvh_build_ms = (tb1 - tb0).to_f64() / 1000000.0
     let bvh_ms = (t_bvh1 - t_bvh0).to_f64() / 1000000.0
     let brute_ms = (t_brute1 - t_brute0).to_f64() / 1000000.0
@@ -1447,6 +1477,7 @@ priv fn run_engine_benchmarks() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.write_out("  world_synergy_3d_64x100=${syn_ms}ms body_c=${syn_bc} world_c=${syn_wc} sensor_ev=${syn_ev} sink=${syn_sink.to_i32()}\n")?
         std.sys.Stdio.write_out("  mixer_dsp_reverb_chorus_48k=${fx_ms}ms realtime_x=${fx_xrt}x frames=${fx_frames} sink=${(fx_sink * 1000.0f32).to_i32()}\n")?
         std.sys.Stdio.write_out("  agx_tonemap_256x256_50=${agx_ms}ms per_frame_ms=${agx_ms / 50.0} sink=${agx_sink}\n")?
+        std.sys.Stdio.write_out("  pbr_ggx_fog_4096_100=${ggx_ms}ms per_pass_us=${ggx_ms * 10.0} sink=${(ggx_sink * 100.0f32).to_i32()}\n")?
     } catch {
         std.sys.IoError { .. } => return 1u8,
     }

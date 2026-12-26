@@ -1,6 +1,6 @@
 # Fletch Benchmarks (Blood `0.0.22`)
 
-Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2 & 5 at **M44A–M56** — #36 `world_synergy_3d_64x100`, #41 `agx_tonemap_256x256_50`, unbiased `FLETCH_BENCH_GPUMESH=1`, Wasm32 re-check, Chrome 159 CDP `14/14`, and **`54/54`** proofs re-verified at **M56**; release LLVM `-O3`, ThinLTO where applicable).
+Measured on `2026-12-25` (Section 1 at **M20B**, Sections 2 & 5 at **M44A–M57** — #36 `world_synergy_3d_64x100`, #41 `agx_tonemap_256x256_50`, #42 `pbr_ggx_fog_4096_100`, unbiased `FLETCH_BENCH_GPUMESH=1`, Wasm32 re-check, Chrome 159 CDP `16/16`, and **`55/55`** proofs re-verified at **M57**; release LLVM `-O3`, ThinLTO where applicable).
 
 ## Environment
 
@@ -66,6 +66,7 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 | `CollisionWorld2D` (`trace_ray`/`trace_hull`/mover) | 256 static (Circle/OBB/Capsule/ConvexPoly + `Chain2D` + `TileGrid2D`) + 32 dynamic (`2,000` distinct multi-angle rays hitting `TileGrid2D` BVH vs brute + `500` distinct `trace_hull` + `500` `move_and_slide`, warmed, parity asserted) | **1.201 ms** | **28.02× speedup** vs. brute `33.653 ms` (`902/902` exact hit parity; `hull500=0.615 ms (482/500)`, `mover500=0.711 ms` = `1.42 µs`/step, `sink=6,377`; `collision2d_bvh_ray_candidates` `16/0`, `collision2d_bvh_aabb_candidates` `16/0`, `collision2d_sap_pair_candidates` `9/0` proved) |
 | `world_synergy_3d_64x100` (M51 unified world) | 64 staggered mixed dynamic bodies + 4 joints (`step_with_collision` vs floor/close wood & ice pillars/ramp/adjacent ridged heightfield/live trigger crossings) + `CharacterState3D.step_in_world` + `ParticleEmitter3D.update_in_world` + `Cloth3D.step_in_world` + `spawn_decal_from_trace3d` × 100 (10-step warmup) | **97.837 ms** | **`0.978 ms` / frame** (`body_c=10,474`, `world_c=5,859`, `sensor_ev=14`, `sink=869`; `world3d_count_body_contacts` `15/0` proved) |
 | `agx_tonemap_256x256_50` (M56 CPU fallback) | 256×256 linear HDR `RGBA` → `RGBA8` AgX filmic tonemapping (`log2` + 6-deg poly + 6× `pow`/px) × 50 frames | **442.282 ms** | **`8.85 ms` / frame** CPU fallback (`sink=8,450`; GPU runs in hardware shader; `agx_tonemap_buffer` `18/0` proved, `@budget(max_heap_allocs: 0)`) |
+| `pbr_ggx_fog_4096_100` (M57 CPU GGX + fog) | 4,096 verts × 100 passes (`Cook-Torrance GGX` + clearcoat + wrap-SSS + distance/height fog) | **20.432 ms** | **`204.3 µs` / pass** (`sink=1,719`; `eval_pbr_ggx_fog_batch` `12/0` proved, `@budget(max_heap_allocs: 0)`) |
 
 ### Retained 3D GPU Meshes (`FLETCH_BENCH_GPUMESH=1`, Apple M1 Metal `--release`)
 
@@ -77,15 +78,15 @@ All timed loops include printed checksum sinks so LLVM cannot dead-code-eliminat
 
 | Artifact | Raw Size | Wasm Imports | Live Chrome 159 Audio / Render Check |
 |---|---:|---:|---|
-| `fletch_web-optz.wasm` | **260,752 B** *(M56: includes `fletch_web_build_gpumesh_frame` + `fletch_web_build_hdr_diorama_frame`, `0` imports)* | **0** | Strict backend (M56): WebGPU `250`, WebGL2 `240`, Canvas2D `197`, Modern GPU WebGPU `484`, WebGL2 `486`, Retained `GpuMeshId` WebGPU `82` / WebGL2 `82`, **HDR Diorama WebGPU `32` / WebGL2 `32`** (`rts=6`, `pfxs=7`) |
-| `nebula_drift_web-optz.wasm` | **181,158 B** *(M56: `-74.8%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M56): WebGPU `506`, WebGL2 `529`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
-| `terra_bot_web-optz.wasm` | **401,024 B** *(M56: `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M56): WebGPU `604` (`toggleDiff=110941 reset=ok`), WebGL2 `558` (`toggleDiff=118379 reset=ok`) |
+| `fletch_web-optz.wasm` | **484,174 B** *(M57: includes `gpumesh`, `hdr_diorama`, `m57_diorama` + `Shader3DSlotMap`, `0` imports)* | **0** | Strict backend (M57): WebGPU `235`, WebGL2 `256`, Canvas2D `205`, Modern GPU WebGPU `489`, WebGL2 `477`, Retained `GpuMeshId` WebGPU `82` / WebGL2 `82`, HDR Diorama WebGPU `32` / WebGL2 `32`, **M57 Diorama WebGPU `244` / WebGL2 `242`** (`ext3d=true csm=true c3d=2/2`) |
+| `nebula_drift_web-optz.wasm` | **277,729 B** *(M57: `-61.3%` from M18 `718,244 B`; `stable30=ok`)* | **0** | Strict backend (M57): WebGPU `415`, WebGL2 `507`, `AudioWorklet` `4096` frames (`nebulaStarted=true`, `terraStarted=true`) |
+| `terra_bot_web-optz.wasm` | **499,894 B** *(M57: `st=800 B`, `stable30=ok`)* | **0** | Strict backend (M57): WebGPU `592` (`toggleDiff=110094 reset=ok`), WebGL2 `563` (`toggleDiff=118034 reset=ok`) |
 
 - *Historical reference (M24B Wasm32 frame timing, Node `v26.13.1`, 100 warmed frames at `640×480`, `GpuPassCanvas` + `export_m15_ext`):* `1.142 ms/frame` (`53,248 B` uploaded = `bg_tex` + `canyon_tex` only).
 
 ## 4. Static Loop & Bounds Proofs (`blood profile <fn> --prove`)
 
-Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M56 (**`54/54` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
+Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOTH the outer driver harness proofs AND the real underlying engine kernel proofs measured at M57 (**`55/55` heavy kernels at `0 checked`**, strictly enforced across `linux`, `macos`, and `windows` CI via anchored regex `'(^|[^0-9])0 checked([^0-9]|$)'`).
 
 ### True Engine Kernels
 
@@ -145,6 +146,7 @@ Blood's `--prove` pass is intraprocedural per function (`BirCfg`). Below are BOT
 | `fletch.world3d_count_body_contacts` | **`100.0%` loop-proved** *(M50)* | `15 proved, 0 checked` |
 | `fletch.validate_gpu_mesh_indices` | **`100.0%` loop-proved** *(M54)* | `3 proved, 0 checked` |
 | `fletch.agx_tonemap_buffer` | **`100.0%` loop-proved** *(M56)* | `18 proved, 0 checked` |
+| `fletch.eval_pbr_ggx_fog_batch` | **`100.0%` loop-proved** *(M57)* | `12 proved, 0 checked` |
 | `fletch.SpringVec3.step` | branch-free scalar | `0 proved, 0 checked` |
 | `fletch.compute_spatial_params` | branch-free scalar | `0 proved, 0 checked` |
 
@@ -235,4 +237,5 @@ blood profile fletch.collision2d_sap_pair_candidates --prove
 blood profile fletch.world3d_count_body_contacts --prove
 blood profile fletch.validate_gpu_mesh_indices --prove
 blood profile fletch.agx_tonemap_buffer --prove
+blood profile fletch.eval_pbr_ggx_fog_batch --prove
 ```
