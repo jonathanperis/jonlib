@@ -710,6 +710,10 @@ priv fn parse_glb_material(mat_val: view std.json.Value, tex_sources: [Option<u6
             entry.material.specular = std.f32.clamp(entry.material.specular * sf, 0.0f32, 1.5f32)
             entry.material_ext.shading_model = .PbrGgx
         }
+        if exts.get_view("KHR_materials_emissive_strength") is .Some(es) && es.is_object() {
+            let strength = std.f32.clamp(json_f32_or(es, "emissiveStrength", 1.0f32), 0.0f32, 1000.0f32)
+            entry.material.emissive_strength = entry.material.emissive_strength * strength
+        }
     }
     entry
 }
@@ -1273,12 +1277,28 @@ priv fn lookup_owned_tex(opt: Option<u64>, owned: [TextureId]) -> TextureId {
     }
 }
 
-/// Loads a binary glTF 2.0 (`.glb`) asset and uploads embedded textures through `Draw`.
+/// Loads a binary glTF 2.0 (`.glb`) asset and uploads embedded textures through `Draw`
+/// (albedo and emissive as `.Srgb`, normal and metallic-roughness data maps as `.Linear`).
 pub fn load_glb_bytes(bytes: [u8]) -> Model3D needs { Draw } fails { ModelError } {
     let parsed = parse_glb_bytes(bytes)?
+    let img_srgb: Vec<bool> = Vec.filled(parsed.images.len(), false)
+    for i in 0..parsed.parts.len() {
+        let p = parsed.parts[i]
+        if p.image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = true }
+        if p.emissive_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = true }
+    }
+    for i in 0..parsed.parts.len() {
+        let p = parsed.parts[i]
+        if p.normal_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = false }
+        if p.mr_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = false }
+    }
     let owned_textures: Vec<TextureId> = Vec.with_capacity(parsed.images.len())
     for i in 0..parsed.images.len() {
-        owned_textures.push(load_texture_from_image(parsed.images[i]))
+        if img_srgb[i] {
+            owned_textures.push(load_texture_srgb(parsed.images[i]))
+        } else {
+            owned_textures.push(load_texture_from_image(parsed.images[i]))
+        }
     }
     let parts: Vec<ModelPart> = Vec.with_capacity(parsed.parts.len())
     for i in 0..parsed.parts.len() {
@@ -1893,12 +1913,28 @@ pub fn parse_glb_animated_bytes(bytes: [u8]) -> ParsedAnimatedGlb fails { ModelE
     ParsedAnimatedGlb { parts, skeleton, clips, images }
 }
 
-/// Loads an animated binary glTF 2.0 (`.glb`) asset and uploads embedded textures through `Draw`.
+/// Loads an animated binary glTF 2.0 (`.glb`) asset and uploads embedded textures through `Draw`
+/// (albedo and emissive as `.Srgb`, normal and metallic-roughness data maps as `.Linear`).
 pub fn load_animated_glb_bytes(bytes: [u8]) -> AnimatedModel3D needs { Draw } fails { ModelError } {
     let parsed = parse_glb_animated_bytes(bytes)?
+    let img_srgb: Vec<bool> = Vec.filled(parsed.images.len(), false)
+    for i in 0..parsed.parts.len() {
+        let p = parsed.parts[i]
+        if p.image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = true }
+        if p.emissive_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = true }
+    }
+    for i in 0..parsed.parts.len() {
+        let p = parsed.parts[i]
+        if p.normal_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = false }
+        if p.mr_image_index is .Some(idx) && idx < img_srgb.len() { img_srgb[idx] = false }
+    }
     let owned_textures: Vec<TextureId> = Vec.with_capacity(parsed.images.len())
     for i in 0..parsed.images.len() {
-        owned_textures.push(load_texture_from_image(parsed.images[i]))
+        if img_srgb[i] {
+            owned_textures.push(load_texture_srgb(parsed.images[i]))
+        } else {
+            owned_textures.push(load_texture_from_image(parsed.images[i]))
+        }
     }
     let parts: Vec<SkinnedPart> = Vec.with_capacity(parsed.parts.len())
     for i in 0..parsed.parts.len() {

@@ -778,3 +778,60 @@ test "M59 Windows D3D11 BC7/BC3 compressed texture support and KTX2 upload" {
         assert fletch.unload_texture(tid)
     }
 }
+
+@target(os: "windows")
+test "M60 Windows D3D11 PBR parity vs Headless.Software, sRGB, RenderState3D, anisotropy, CAS/SSR, and update_mesh_gpu" {
+    let clay_img = fletch.gen_image_color(8u32, 8u32, fletch.Rgba.rgb(214u8, 138u8, 102u8))
+    let floor_m = fletch.gen_mesh_plane(8.0f32, 8.0f32, fletch.WHITE)
+    let cube_m = fletch.gen_mesh_cube(1.6f32, 1.6f32, 1.6f32, fletch.WHITE)
+    let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 6.2f32), target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), fovy: 45.0f32 }
+    let rig = fletch.LightRig {
+        ambient_color: fletch.WHITE,
+        ambient_strength: 0.18f32,
+        lights: [fletch.Light3D.directional(math.Vec3.new(0.42f32, 0.78f32, 0.46f32).normalize_or_zero(), fletch.WHITE, 1.15f32), fletch.Light3D.off(), fletch.Light3D.off(), fletch.Light3D.off()],
+    }
+    let ext = fletch.Material3DExt.clearcoat(0.6f32, 0.18f32)
+    let sw = provide { fletch.Headless.Software(64u32, 48u32) } {
+        let t = fletch.load_texture_srgb(clay_img)
+        fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_material_ext_3d(ext)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, t, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), t, fletch.WHITE)
+        fletch.end_mode_3d()
+        assert fletch.unload_texture(t)
+        fletch.Headless.snapshot_image()
+    }
+    let d3d = provide { WinSys, fletch_win.Offscreen(64u32, 48u32) } {
+        let t = fletch.load_texture_srgb(clay_img)
+        fletch.set_texture_anisotropy(t, 16u32)
+        fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_material_ext_3d(ext)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, t, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), t, fletch.WHITE)
+        fletch.end_mode_3d()
+        assert fletch.unload_texture(t)
+        let img = fletch_win.OffscreenControl.snapshot_image()
+        assert !fletch_win.OffscreenControl.last_frame_failed()
+        let g = fletch.load_mesh_gpu(fletch.gen_mesh_cube(1.2f32, 1.2f32, 1.2f32, fletch.RED))
+        assert !g.is_none() && fletch.update_mesh_gpu(g, fletch.gen_mesh_cube(1.2f32, 1.2f32, 1.2f32, fletch.GREEN))
+        fletch.begin_mode_3d(cam)
+        fletch.begin_render_state_3d(fletch.RenderState3D.overlay_gizmo())
+        fletch.draw_mesh_gpu(g, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_render_state_3d()
+        fletch.end_mode_3d()
+        assert fletch.unload_mesh_gpu(g)
+        let rt = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, 64.0f32, 48.0f32)
+        fletch.draw_postfx_depth(fletch.PostFxPass.ssr(0.5f32, 24.0f32, 0.08f32, 2.0f32), fletch.render_texture_color(rt), fletch.render_texture_depth(rt), dst, 0.0f32)
+        fletch.draw_postfx(fletch.PostFxPass.cas_sharpen(0.6f32), fletch.render_texture_color(rt), dst, 0.0f32)
+        assert fletch.unload_render_texture(rt)
+        assert !fletch_win.OffscreenControl.last_frame_failed()
+        img
+    }
+    let diff = image.diff(sw, d3d, image.DiffOptions.within(6u8))?
+    assert diff.mismatched <= 180u64
+}

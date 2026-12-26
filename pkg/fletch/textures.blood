@@ -1,11 +1,60 @@
 namespace fletch
 
+/// IEC 61966-2-1 sRGB-to-linear transfer function clamped to `[0, 1]`.
+pub fn srgb_to_linear_f32(c: f32) -> f32 {
+    let x = std.f32.clamp(if std.f32.is_finite(c) { c } else { 0.0f32 }, 0.0f32, 1.0f32)
+    if x <= 0.04045f32 {
+        x / 12.92f32
+    } else {
+        std.f32.pow((x + 0.055f32) / 1.055f32, 2.4f32)
+    }
+}
+
+/// IEC 61966-2-1 linear-to-sRGB transfer function clamped to `[0, 1]`.
+pub fn linear_to_srgb_f32(c: f32) -> f32 {
+    let x = std.f32.clamp(if std.f32.is_finite(c) { c } else { 0.0f32 }, 0.0f32, 1.0f32)
+    if x <= 0.0031308f32 {
+        x * 12.92f32
+    } else {
+        1.055f32 * std.f32.pow(x, 1.0f32 / 2.4f32) - 0.055f32
+    }
+}
+
+/// Quantizes `max_anisotropy` to a hardware sampler bucket `0..4` (`1, 2, 4, 8, 16`).
+pub fn anisotropy_bucket(max_anisotropy: u32) -> u32 {
+    if max_anisotropy >= 16u32 { 4u32 }
+    else if max_anisotropy >= 8u32 { 3u32 }
+    else if max_anisotropy >= 4u32 { 2u32 }
+    else if max_anisotropy >= 2u32 { 1u32 }
+    else { 0u32 }
+}
+
+/// Proved zero-panic batch IEC 61966-2-1 sRGB `RGBA8` to linear `RGBA32F` conversion kernel.
+pub fn srgb_rgba8_to_linear_batch(
+    src_rgba8: [u8],
+    mut out_linear: [f32],
+    pixel_count: u64,
+) -> u64 {
+    let n = std.num.min(pixel_count, std.num.min(src_rgba8.len() / 4u64, out_linear.len() / 4u64))
+    let inv = 1.0f32 / 255.0f32
+    for i in 0..n {
+        let base = i * 4u64
+        out_linear[base] = srgb_to_linear_f32(src_rgba8[base].to_f32() * inv)
+        out_linear[base + 1u64] = srgb_to_linear_f32(src_rgba8[base + 1u64].to_f32() * inv)
+        out_linear[base + 2u64] = srgb_to_linear_f32(src_rgba8[base + 2u64].to_f32() * inv)
+        out_linear[base + 3u64] = src_rgba8[base + 3u64].to_f32() * inv
+    }
+    n
+}
+
 priv struct TextureSlot {
     gen: u32
     alive: bool
     placeholder: bool = false
     filter: TextureFilter = .Point
     wrap: TextureWrap = .Clamp
+    color_space: TextureColorSpace = .Linear
+    anisotropy: u32 = 1u32
     img: Option<image.Image>
     mipmaps: Vec<image.Image>
     hdr_pixels: Vec<f32> = []
@@ -44,6 +93,8 @@ pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> Te
         m.slots[slot_i].placeholder = false
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
+        m.slots[slot_i].color_space = .Linear
+        m.slots[slot_i].anisotropy = 1u32
         m.slots[slot_i].img = .Some(move img)
         m.slots[slot_i].mipmaps = []
         m.slots[slot_i].hdr_pixels = []
@@ -54,13 +105,25 @@ pub fn TextureSlotMap.insert(mut m: TextureSlotMap, move img: image.Image) -> Te
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     let mips: Vec<image.Image> = []
-    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Point, wrap: .Clamp, img: .Some(move img), mipmaps: move mips, hdr_pixels: [], depth_pixels: [] })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Point, wrap: .Clamp, color_space: .Linear, anisotropy: 1u32, img: .Some(move img), mipmaps: move mips, hdr_pixels: [], depth_pixels: [] })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
 
 pub fn TextureSlotMap.insert_clone(mut m: TextureSlotMap, img: image.Image) -> TextureId {
     m.insert(img.clone())
+}
+
+pub fn TextureSlotMap.insert_srgb(mut m: TextureSlotMap, move img: image.Image) -> TextureId {
+    let id = m.insert(move img)
+    if !id.is_none() {
+        m.slots[id.id.to_u64()].color_space = .Srgb
+    }
+    id
+}
+
+pub fn TextureSlotMap.insert_clone_srgb(mut m: TextureSlotMap, img: image.Image) -> TextureId {
+    m.insert_srgb(img.clone())
 }
 
 /// Inserts a linear HDR `RGBA32F` (CPU backing for `RGBA16F` GPU RTs) texture slot.
@@ -76,6 +139,8 @@ pub fn TextureSlotMap.insert_hdr(mut m: TextureSlotMap, width: u32, height: u32)
         m.slots[slot_i].placeholder = false
         m.slots[slot_i].filter = .Bilinear
         m.slots[slot_i].wrap = .Clamp
+        m.slots[slot_i].color_space = .Linear
+        m.slots[slot_i].anisotropy = 1u32
         m.slots[slot_i].img = .Some(move stub)
         m.slots[slot_i].mipmaps = []
         m.slots[slot_i].hdr_pixels = move hdr_px
@@ -85,7 +150,7 @@ pub fn TextureSlotMap.insert_hdr(mut m: TextureSlotMap, width: u32, height: u32)
     }
     let idx = m.slots.len().to_u32()
     let gen = 1u32
-    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Bilinear, wrap: .Clamp, img: .Some(move stub), mipmaps: [], hdr_pixels: move hdr_px, depth_pixels: [] })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Bilinear, wrap: .Clamp, color_space: .Linear, anisotropy: 1u32, img: .Some(move stub), mipmaps: [], hdr_pixels: move hdr_px, depth_pixels: [] })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -103,6 +168,8 @@ pub fn TextureSlotMap.insert_depth(mut m: TextureSlotMap, width: u32, height: u3
         m.slots[slot_i].placeholder = false
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
+        m.slots[slot_i].color_space = .Linear
+        m.slots[slot_i].anisotropy = 1u32
         m.slots[slot_i].img = .Some(move stub)
         m.slots[slot_i].mipmaps = []
         m.slots[slot_i].hdr_pixels = []
@@ -112,7 +179,7 @@ pub fn TextureSlotMap.insert_depth(mut m: TextureSlotMap, width: u32, height: u3
     }
     let idx = m.slots.len().to_u32()
     let gen = 1u32
-    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Point, wrap: .Clamp, img: .Some(move stub), mipmaps: [], hdr_pixels: [], depth_pixels: move d_px })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: false, filter: .Point, wrap: .Clamp, color_space: .Linear, anisotropy: 1u32, img: .Some(move stub), mipmaps: [], hdr_pixels: [], depth_pixels: move d_px })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -129,6 +196,8 @@ pub fn TextureSlotMap.insert_placeholder(mut m: TextureSlotMap, width: u32, heig
         m.slots[slot_i].placeholder = true
         m.slots[slot_i].filter = .Point
         m.slots[slot_i].wrap = .Clamp
+        m.slots[slot_i].color_space = .Linear
+        m.slots[slot_i].anisotropy = 1u32
         m.slots[slot_i].img = .Some(move stub)
         m.slots[slot_i].mipmaps = []
         m.slots[slot_i].hdr_pixels = []
@@ -139,7 +208,7 @@ pub fn TextureSlotMap.insert_placeholder(mut m: TextureSlotMap, width: u32, heig
     let idx = m.slots.len().to_u32()
     let gen = 1u32
     let mips: Vec<image.Image> = []
-    m.slots.push(TextureSlot { gen, alive: true, placeholder: true, filter: .Point, wrap: .Clamp, img: .Some(move stub), mipmaps: move mips, hdr_pixels: [], depth_pixels: [] })
+    m.slots.push(TextureSlot { gen, alive: true, placeholder: true, filter: .Point, wrap: .Clamp, color_space: .Linear, anisotropy: 1u32, img: .Some(move stub), mipmaps: move mips, hdr_pixels: [], depth_pixels: [] })
     m.live_count = m.live_count + 1u64
     TextureId { id: idx, gen, width, height }
 }
@@ -276,6 +345,38 @@ pub fn TextureSlotMap.sample_rgba_f32(m: TextureSlotMap, id: TextureId, u: f32, 
     if m.slots[idx].depth_pixels.len() >= w.to_u64() * h.to_u64() {
         let d = m.sample_depth_f32(id, u, v)
         return (d, d, d, 1.0f32)
+    }
+    if m.slots[idx].color_space == .Srgb {
+        let .Some(img) = m.slots[idx].img else { return (0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+        let inv = 1.0f32 / 255.0f32
+        let wrap = m.slots[idx].wrap
+        if m.slots[idx].filter == .Point {
+            let cu = if wrap == .Repeat { let f = u - std.f32.floor(u); if f < 0.0f32 { f + 1.0f32 } else { f } } else { std.f32.clamp(u, 0.0f32, 1.0f32) }
+            let cv = if wrap == .Repeat { let f = v - std.f32.floor(v); if f < 0.0f32 { f + 1.0f32 } else { f } } else { std.f32.clamp(v, 0.0f32, 1.0f32) }
+            let tx = std.num.clamp(std.f32.floor(cu * w.to_f32()).to_i64(), 0i64, w.to_i64() - 1i64)
+            let ty = std.num.clamp(std.f32.floor(cv * h.to_f32()).to_i64(), 0i64, h.to_i64() - 1i64)
+            let p = fetch_pixel(img, tx, ty, wrap)
+            return (srgb_to_linear_f32(p.r.to_f32() * inv), srgb_to_linear_f32(p.g.to_f32() * inv), srgb_to_linear_f32(p.b.to_f32() * inv), p.a.to_f32() * inv)
+        }
+        let fx = u * w.to_f32() - 0.5f32
+        let fy = v * h.to_f32() - 0.5f32
+        let x0 = std.f32.floor(fx).to_i64()
+        let y0 = std.f32.floor(fy).to_i64()
+        let tx_f = fx - x0.to_f32()
+        let ty_f = fy - y0.to_f32()
+        let c00 = fetch_pixel(img, x0, y0, wrap)
+        let c10 = fetch_pixel(img, x0 + 1i64, y0, wrap)
+        let c01 = fetch_pixel(img, x0, y0 + 1i64, wrap)
+        let c11 = fetch_pixel(img, x0 + 1i64, y0 + 1i64, wrap)
+        let w00 = (1.0f32 - tx_f) * (1.0f32 - ty_f)
+        let w10 = tx_f * (1.0f32 - ty_f)
+        let w01 = (1.0f32 - tx_f) * ty_f
+        let w11 = tx_f * ty_f
+        let r = srgb_to_linear_f32(c00.r.to_f32() * inv) * w00 + srgb_to_linear_f32(c10.r.to_f32() * inv) * w10 + srgb_to_linear_f32(c01.r.to_f32() * inv) * w01 + srgb_to_linear_f32(c11.r.to_f32() * inv) * w11
+        let g = srgb_to_linear_f32(c00.g.to_f32() * inv) * w00 + srgb_to_linear_f32(c10.g.to_f32() * inv) * w10 + srgb_to_linear_f32(c01.g.to_f32() * inv) * w01 + srgb_to_linear_f32(c11.g.to_f32() * inv) * w11
+        let bl = srgb_to_linear_f32(c00.b.to_f32() * inv) * w00 + srgb_to_linear_f32(c10.b.to_f32() * inv) * w10 + srgb_to_linear_f32(c01.b.to_f32() * inv) * w01 + srgb_to_linear_f32(c11.b.to_f32() * inv) * w11
+        let a = (c00.a.to_f32() * w00 + c10.a.to_f32() * w10 + c01.a.to_f32() * w01 + c11.a.to_f32() * w11) * inv
+        return (r, g, bl, a)
     }
     let c = m.sample(id, u, v)
     (c.r.to_f32() / 255.0f32, c.g.to_f32() / 255.0f32, c.b.to_f32() / 255.0f32, c.a.to_f32() / 255.0f32)
@@ -485,13 +586,36 @@ pub fn TextureSlotMap.set_wrap(mut m: TextureSlotMap, id: TextureId, wrap: Textu
     m.slots[id.id.to_u64()].wrap = wrap
 }
 
-/// Packed sampler flags for WebGPU/WebGL2 command streams (`bit 1 = bilinear`, `bit 2 = repeat`).
+pub fn TextureSlotMap.set_color_space(mut m: TextureSlotMap, id: TextureId, cs: TextureColorSpace) {
+    if !m.is_valid(id) { return }
+    m.slots[id.id.to_u64()].color_space = cs
+}
+
+pub fn TextureSlotMap.color_space(m: TextureSlotMap, id: TextureId) -> TextureColorSpace {
+    if !m.is_valid(id) { return .Linear }
+    m.slots[id.id.to_u64()].color_space
+}
+
+pub fn TextureSlotMap.set_anisotropy(mut m: TextureSlotMap, id: TextureId, max_anisotropy: u32) {
+    if !m.is_valid(id) { return }
+    m.slots[id.id.to_u64()].anisotropy = std.num.clamp(max_anisotropy, 1u32, 16u32)
+}
+
+pub fn TextureSlotMap.anisotropy(m: TextureSlotMap, id: TextureId) -> u32 {
+    if !m.is_valid(id) { return 1u32 }
+    m.slots[id.id.to_u64()].anisotropy
+}
+
+/// Packed sampler flags for WebGPU/WebGL2 command streams:
+/// `bit 1 = bilinear`, `bit 2 = repeat`, `bits 3..5 = anisotropy bucket (0..4)`, `bit 6 = srgb`.
 pub fn TextureSlotMap.get_sampler_flags(m: TextureSlotMap, id: TextureId) -> u32 {
     if !m.is_valid(id) { return 0u32 }
     let s = m.slots[id.id.to_u64()]
     let lin: u32 = match s.filter { .Point => 0u32, _ => 2u32 }
     let rep: u32 = match s.wrap { .Repeat => 4u32, _ => 0u32 }
-    lin | rep
+    let aniso: u32 = anisotropy_bucket(s.anisotropy) << 3u32
+    let srgb: u32 = match s.color_space { .Srgb => 64u32, .Linear => 0u32 }
+    lin | rep | aniso | srgb
 }
 
 priv fn fetch_pixel(img: view image.Image, x: i64, y: i64, wrap: TextureWrap) -> Rgba {
@@ -534,6 +658,15 @@ pub fn TextureSlotMap.sample(m: TextureSlotMap, id: TextureId, u: f32, v: f32) -
     let idx = id.id.to_u64()
     if idx >= m.slots.len() { return BLANK }
     if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return BLANK }
+    if m.slots[idx].color_space == .Srgb {
+        let c = m.sample_rgba_f32(id, u, v)
+        return Rgba {
+            r: std.f32.clamp(c.0 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            g: std.f32.clamp(c.1 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            b: std.f32.clamp(c.2 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            a: std.f32.clamp(c.3 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        }
+    }
     let filter = m.slots[idx].filter
     let wrap = m.slots[idx].wrap
     match m.slots[idx].img {
@@ -565,6 +698,15 @@ pub fn TextureSlotMap.sample_nearest(m: TextureSlotMap, id: TextureId, u: f32, v
     let idx = id.id.to_u64()
     if idx >= m.slots.len() { return BLANK }
     if !m.slots[idx].alive || m.slots[idx].gen != id.gen { return BLANK }
+    if m.slots[idx].color_space == .Srgb {
+        let c = m.sample_rgba_f32(id, u, v)
+        return Rgba {
+            r: std.f32.clamp(c.0 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            g: std.f32.clamp(c.1 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            b: std.f32.clamp(c.2 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+            a: std.f32.clamp(c.3 * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        }
+    }
     match m.slots[idx].img {
         .Some(ref_img) => {
             if ref_img.w == 0u32 || ref_img.h == 0u32 { return BLANK }
@@ -818,6 +960,17 @@ pub fn image_encode_png(img: image.Image) -> Vec<u8> fails { image.Error } {
 
 pub fn load_texture_from_image(img: image.Image) -> TextureId needs { Draw } {
     Draw.load_texture_from_image(img)
+}
+
+pub fn load_texture_srgb(img: image.Image) -> TextureId needs { Draw } {
+    Draw.load_texture_srgb(img)
+}
+
+pub fn load_texture_with_color_space(img: image.Image, cs: TextureColorSpace) -> TextureId needs { Draw } {
+    match cs {
+        .Linear => Draw.load_texture_from_image(img),
+        .Srgb => Draw.load_texture_srgb(img),
+    }
 }
 
 pub fn load_texture_bytes(bytes: [u8]) -> TextureId needs { Draw } fails { image.Error } {

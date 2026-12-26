@@ -9746,7 +9746,7 @@ test "M56 HDR RGBA16F render target, readable Depth32F, diorama PostFX stack, Du
         let sid = sm.load_wgsl("m56_pfx_${code}", postfx_wgsl_source(kind))?
         assert sm.is_valid(sid)
         assert sm.uses_texture(sid)
-        let need_depth = (kind == .TiltShiftDof) || (kind == .SsaoContactShadow) || (kind == .VolumetricMist)
+        let need_depth = (kind == .TiltShiftDof) || (kind == .SsaoContactShadow) || (kind == .VolumetricMist) || (kind == .Ssr)
         assert sm.uses_depth(sid) == need_depth
         let msl = sm.emit_msl_source(sid)?
         let glsl = sm.emit_glsl450_source(sid)?
@@ -10674,4 +10674,305 @@ test "property: M59 codec, meshopt & KTX2 invariants" (seed: u64, mut random: st
     let kp = parse_ktx2_bytes(kb)?
     let img = kp.decode_rgba()?
     assert img.w == 4u32 && img.h == 4u32 && img.pixels[3u64] == a0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn m60_srgb_batch_zero_alloc(src: [u8], mut out_lin: [f32], pixel_count: u64) -> u64 {
+    srgb_rgba8_to_linear_batch(src, mut out_lin, pixel_count)
+}
+
+priv fn build_m60_emissive_glb() -> Vec<u8> {
+    let alb_img = gen_image_color(4u32, 4u32, Rgba.rgb(188u8, 188u8, 188u8))
+    let nm_img = gen_image_color(4u32, 4u32, Rgba.rgb(128u8, 128u8, 255u8))
+    let mr_img = gen_image_color(4u32, 4u32, Rgba.rgb(0u8, 128u8, 255u8))
+    let png_alb: Vec<u8> = try { image_encode_png(alb_img)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
+    }
+    let png_nm: Vec<u8> = try { image_encode_png(nm_img)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
+    }
+    let png_mr: Vec<u8> = try { image_encode_png(mr_img)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => []
+    }
+    let bin: Vec<u8> = []
+    let p_off = 0u64
+    m7_f32_le(mut bin, -1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  1.0f32); m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 0.0f32)
+    m7_f32_le(mut bin,  0.0f32); m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 0.0f32)
+    let p_len = bin.len() - p_off
+    let t_off = bin.len()
+    m7_f32_le(mut bin, 0.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 1.0f32); m7_f32_le(mut bin, 1.0f32)
+    m7_f32_le(mut bin, 0.5f32); m7_f32_le(mut bin, 0.0f32)
+    let t_len = bin.len() - t_off
+    let i_off = bin.len()
+    m7_u16_le(mut bin, 0u16); m7_u16_le(mut bin, 1u16); m7_u16_le(mut bin, 2u16)
+    let i_len = bin.len() - i_off
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img0_off = bin.len()
+    let img0_len = png_alb.len()
+    for i in 0..img0_len { bin.push(png_alb[i]) }
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img1_off = bin.len()
+    let img1_len = png_nm.len()
+    for i in 0..img1_len { bin.push(png_nm[i]) }
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+    let img2_off = bin.len()
+    let img2_len = png_mr.len()
+    for i in 0..img2_len { bin.push(png_mr[i]) }
+    while (bin.len() & 3u64) != 0u64 { bin.push(0u8) }
+
+    let js = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${p_off},\"byteLength\":${p_len}},{\"buffer\":0,\"byteOffset\":${t_off},\"byteLength\":${t_len}},{\"buffer\":0,\"byteOffset\":${i_off},\"byteLength\":${i_len}},{\"buffer\":0,\"byteOffset\":${img0_off},\"byteLength\":${img0_len}},{\"buffer\":0,\"byteOffset\":${img1_off},\"byteLength\":${img1_len}},{\"buffer\":0,\"byteOffset\":${img2_off},\"byteLength\":${img2_len}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"images\":[{\"bufferView\":3,\"mimeType\":\"image/png\"},{\"bufferView\":4,\"mimeType\":\"image/png\"},{\"bufferView\":5,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.2,\"roughnessFactor\":0.4,\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":2}},\"normalTexture\":{\"index\":1},\"emissiveFactor\":[1,0.5,0.25],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":3.5}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},\"indices\":2,\"material\":0}]}]}"
+    let jb: Vec<u8> = []
+    for i in 0..js.len() { jb.push(js.byte(i)) }
+    while (jb.len() & 3u64) != 0u64 { jb.push(32u8) }
+    let total = 12u64 + 8u64 + jb.len() + 8u64 + bin.len()
+    let out: Vec<u8> = []
+    m7_u32_le(mut out, 0x46546C67u32); m7_u32_le(mut out, 2u32); m7_u32_le(mut out, total.to_u32())
+    m7_u32_le(mut out, jb.len().to_u32()); m7_u32_le(mut out, 0x4E4F534Au32)
+    for i in 0..jb.len() { out.push(jb[i]) }
+    m7_u32_le(mut out, bin.len().to_u32()); m7_u32_le(mut out, 0x004E4942u32)
+    for i in 0..bin.len() { out.push(bin[i]) }
+    out
+}
+
+test "M60 sRGB/linear pipeline, canonical GGX energy conservation, RenderState3D, anisotropy, CAS/SSR PostFX, emissive_strength, and update_mesh_gpu" {
+    // 1. IEC 61966-2-1 sRGB/linear round-trip, zero-alloc batch kernel, and anisotropy buckets.
+    let mid_lin = srgb_to_linear_f32(128.0f32 / 255.0f32)
+    assert (mid_lin - 0.21586f32).abs() < 0.002f32
+    assert (linear_to_srgb_f32(mid_lin) - (128.0f32 / 255.0f32)).abs() < 0.001f32
+    let src_px: [u8; 8] = [188u8, 128u8, 0u8, 128u8, 255u8, 10u8, 64u8, 200u8]
+    let out_lin: [f32; 8] = [0.0f32; 8]
+    let conv = m60_srgb_batch_zero_alloc(src_px, mut out_lin, 2u64)
+    assert conv == 2u64
+    assert (out_lin[0u64] - 0.50288f32).abs() < 0.003f32
+    assert (out_lin[3u64] - (128.0f32 / 255.0f32)).abs() < 0.001f32
+    assert (out_lin[4u64] - 1.0f32).abs() < 1e-4f32
+    assert anisotropy_bucket(0u32) == 0u32 && anisotropy_bucket(1u32) == 0u32
+    assert anisotropy_bucket(2u32) == 1u32 && anisotropy_bucket(3u32) == 1u32
+    assert anisotropy_bucket(4u32) == 2u32 && anisotropy_bucket(8u32) == 3u32
+    assert anisotropy_bucket(16u32) == 4u32 && anisotropy_bucket(64u32) == 4u32
+
+    let tmap = TextureSlotMap.new()
+    let grey = gen_image_color(2u32, 2u32, Rgba.rgb(188u8, 188u8, 188u8))
+    let t_srgb = tmap.insert_clone_srgb(grey)
+    let t_lin = tmap.insert_clone(grey)
+    assert tmap.sample(t_srgb, 0.5f32, 0.5f32).r < 140u8
+    assert tmap.sample(t_lin, 0.5f32, 0.5f32).r == 188u8
+    tmap.set_anisotropy(t_srgb, 64u32)
+    assert tmap.anisotropy(t_srgb) == 16u32
+    assert tmap.color_space(t_srgb) == .Srgb
+    assert tmap.color_space(t_lin) == .Linear
+    let flags_srgb = tmap.get_sampler_flags(t_srgb)
+    assert (flags_srgb & 64u32) != 0u32
+    assert ((flags_srgb >> 3u32) & 7u32) == 4u32
+    tmap.set_anisotropy(t_lin, 0u32)
+    assert tmap.anisotropy(t_lin) == 1u32
+    assert (tmap.get_sampler_flags(t_lin) & 64u32) == 0u32
+
+    // 2. Canonical GGX energy conservation: metal=1 has zero diffuse, dielectric scales by (1 - F).
+    let ggx_ext = Material3DExt.ggx()
+    let n = math.Vec3.Z
+    let white = math.Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    let dielectric = eval_pbr_ggx_light(n, n, n, white, white, 0.0f32, 1.0f32, ggx_ext)
+    assert dielectric.x > 0.95f32 && dielectric.x < 0.97f32
+    let conductor = eval_pbr_ggx_light(n, n, n, white, white, 1.0f32, 1.0f32, ggx_ext)
+    assert conductor.x > 0.078f32 && conductor.x < 0.081f32
+    let back = eval_pbr_ggx_light(n, n, math.Vec3.new(0.0f32, 0.0f32, -1.0f32), white, white, 0.0f32, 0.5f32, ggx_ext)
+    assert back.x == 0.0f32 && back.y == 0.0f32 && back.z == 0.0f32
+
+    // 3. RenderState3D & 3D BlendMode.Additive on Headless.Software + in-place update_mesh_gpu.
+    provide { fletch.Headless.Software(48u32, 36u32) } {
+        let ortho = Camera3D {
+            position: math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+            target: math.Vec3.ZERO,
+            fovy: 3.0f32,
+            projection: .Orthographic,
+        }
+        let flat_rig = LightRig { ambient_color: WHITE, ambient_strength: 1.0f32, lights: [Light3D.off(); 4] }
+        let cw_quad = Mesh3D {
+            vertices: [
+                Vertex3D.solid(math.Vec3.new(-1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, RED),
+                Vertex3D.solid(math.Vec3.new(-1.0f32,  1.0f32, 0.0f32), math.Vec3.Z, RED),
+                Vertex3D.solid(math.Vec3.new( 1.0f32,  1.0f32, 0.0f32), math.Vec3.Z, RED),
+                Vertex3D.solid(math.Vec3.new( 1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, RED),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let ccw_front = Mesh3D {
+            vertices: [
+                Vertex3D.solid(math.Vec3.new(-1.0f32, -1.0f32, 1.0f32), math.Vec3.Z, BLUE),
+                Vertex3D.solid(math.Vec3.new( 1.0f32, -1.0f32, 1.0f32), math.Vec3.Z, BLUE),
+                Vertex3D.solid(math.Vec3.new( 1.0f32,  1.0f32, 1.0f32), math.Vec3.Z, BLUE),
+                Vertex3D.solid(math.Vec3.new(-1.0f32,  1.0f32, 1.0f32), math.Vec3.Z, BLUE),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let ccw_back = Mesh3D {
+            vertices: [
+                Vertex3D.solid(math.Vec3.new(-0.5f32, -0.5f32, -1.0f32), math.Vec3.Z, GREEN),
+                Vertex3D.solid(math.Vec3.new( 0.5f32, -0.5f32, -1.0f32), math.Vec3.Z, GREEN),
+                Vertex3D.solid(math.Vec3.new( 0.5f32,  0.5f32, -1.0f32), math.Vec3.Z, GREEN),
+                Vertex3D.solid(math.Vec3.new(-0.5f32,  0.5f32, -1.0f32), math.Vec3.Z, GREEN),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        clear_background(BLACK)
+        begin_mode_3d(ortho)
+        set_light_rig_3d(flat_rig)
+        begin_render_state_3d(RenderState3D.opaque_backface())
+        draw_mesh_3d(cw_quad, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_render_state_3d()
+        end_mode_3d()
+        assert image_get_pixel(Headless.snapshot_image(), 24u32, 18u32).r == 0u8
+
+        clear_background(BLACK)
+        begin_mode_3d(ortho)
+        set_light_rig_3d(flat_rig)
+        draw_mesh_3d(ccw_front, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        begin_render_state_3d(RenderState3D.overlay_gizmo())
+        draw_mesh_3d(ccw_back, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_render_state_3d()
+        end_mode_3d()
+        let ov_p = image_get_pixel(Headless.snapshot_image(), 24u32, 18u32)
+        assert ov_p.g > 200u8 && ov_p.b < 60u8
+
+        clear_background(BLACK)
+        begin_mode_3d(ortho)
+        set_light_rig_3d(flat_rig)
+        begin_render_state_3d(RenderState3D.translucent())
+        draw_mesh_3d(ccw_front, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_render_state_3d()
+        draw_mesh_3d(ccw_back, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_mode_3d()
+        let dw_p = image_get_pixel(Headless.snapshot_image(), 24u32, 18u32)
+        assert dw_p.g > 200u8 && dw_p.b < 60u8
+
+        clear_background(BLACK)
+        begin_mode_3d(ortho)
+        set_light_rig_3d(flat_rig)
+        draw_mesh_3d(ccw_front, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        begin_render_state_3d(RenderState3D.overlay_gizmo())
+        begin_blend_mode(.Additive)
+        draw_mesh_3d(ccw_back, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_blend_mode()
+        end_render_state_3d()
+        end_mode_3d()
+        let add_p = image_get_pixel(Headless.snapshot_image(), 24u32, 18u32)
+        assert add_p.g > 200u8 && add_p.b > 200u8
+
+        // In-place update_mesh_gpu preserves handle identity (id, gen) and fails after unload.
+        let gm = load_mesh_gpu(gen_mesh_cube(1.8f32, 1.8f32, 1.8f32, RED))
+        assert !gm.is_none()
+        assert update_mesh_gpu(gm, gen_mesh_cube(1.8f32, 1.8f32, 1.8f32, GREEN))
+        clear_background(BLACK)
+        begin_mode_3d(ortho)
+        set_light_rig_3d(flat_rig)
+        draw_mesh_gpu(gm, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_mode_3d()
+        let upd_p = image_get_pixel(Headless.snapshot_image(), 24u32, 18u32)
+        assert upd_p.g > 200u8 && upd_p.r < 30u8
+        assert unload_mesh_gpu(gm)
+        assert !update_mesh_gpu(gm, gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, BLUE))
+
+        // KHR_materials_emissive_strength + .Srgb albedo vs .Linear normal/MR upload.
+        let glb = build_m60_emissive_glb()
+        let model = load_glb_bytes(glb)?
+        assert model.parts.len() == 1u64
+        assert (model.parts[0u64].material.emissive_strength - 3.5f32).abs() < 1e-4f32
+        clear_background(BLACK)
+        draw_texture(model.parts[0u64].texture, 0, 0, WHITE)
+        draw_texture(model.parts[0u64].pbr_maps.normal_map, 8, 0, WHITE)
+        draw_texture(model.parts[0u64].pbr_maps.metallic_roughness_map, 16, 0, WHITE)
+        let tex_snap = Headless.snapshot_image()
+        assert image_get_pixel(tex_snap, 1u32, 1u32).r < 140u8
+        assert image_get_pixel(tex_snap, 9u32, 1u32).r == 128u8
+        assert image_get_pixel(tex_snap, 17u32, 1u32).g == 128u8
+        unload_model(model)
+    }
+
+    // 4. PostFxKind.CasSharpen (13) & PostFxKind.Ssr (14) transpilation + CPU evaluation.
+    assert POSTFX_KIND_COUNT == 15u64
+    assert PostFxKind.CasSharpen.code() == 13u32 && PostFxKind.Ssr.code() == 14u32
+    let pfx_textures = TextureSlotMap.new()
+    let col_id = pfx_textures.insert_hdr(16u32, 16u32)
+    let dep_id = pfx_textures.insert_depth(16u32, 16u32)
+    let preview_px = gen_image_color(16u32, 16u32, BLACK)
+    let col_buf: Vec<f32> = Vec.filled(16u64 * 16u64 * 4u64, 0.0f32)
+    let dep_buf: Vec<f32> = Vec.filled(16u64 * 16u64, 0.8f32)
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            let off = (y * 16u64 + x) * 4u64
+            let bright = x >= 8u64
+            let upper = y < 6u64
+            col_buf[off] = if upper { 0.9f32 } else if bright { 0.6f32 } else { 0.25f32 }
+            col_buf[off + 1u64] = if upper { 0.85f32 } else if bright { 0.6f32 } else { 0.25f32 }
+            col_buf[off + 2u64] = if upper { 0.3f32 } else if bright { 0.6f32 } else { 0.25f32 }
+            col_buf[off + 3u64] = 1.0f32
+            dep_buf[y * 16u64 + x] = if upper { 0.76f32 } else { 0.8f32 }
+        }
+    }
+    assert pfx_textures.update_hdr(col_id, col_buf, preview_px)
+    assert pfx_textures.update_depth(dep_id, dep_buf)
+    let fb_cas = Framebuffer.new(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_cas, pfx_textures, col_id, dep_id, RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), PostFxPass.cas_sharpen(1.0f32), 0.0f32)
+    let cas_img = fb_cas.to_image()
+    assert image_get_pixel(cas_img, 8u32, 10u32).r > image_get_pixel(cas_img, 12u32, 10u32).r
+    assert image_get_pixel(cas_img, 7u32, 10u32).r < image_get_pixel(cas_img, 3u32, 10u32).r
+    let fb_ssr = Framebuffer.new(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_ssr, pfx_textures, col_id, dep_id, RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), PostFxPass.ssr(1.0f32, 24.0f32, 0.1f32, 1.0f32), 0.0f32)
+    let ssr_img = fb_ssr.to_image()
+    let refl_px = image_get_pixel(ssr_img, 4u32, 7u32)
+    let base_px = image_get_pixel(ssr_img, 4u32, 14u32)
+    assert refl_px.r > base_px.r
+}
+
+test "property: M60 sRGB monotonicity, anisotropy buckets, GGX bounds, and RenderState3D" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let a = random.pick(256u64).to_u8()
+    let b = random.pick(256u64).to_u8()
+    let lo = std.num.min(a, b)
+    let hi = std.num.max(a, b)
+    let l_lo = srgb_to_linear_f32(lo.to_f32() / 255.0f32)
+    let l_hi = srgb_to_linear_f32(hi.to_f32() / 255.0f32)
+    assert l_lo >= 0.0f32 && l_hi <= 1.0f32 && l_lo <= l_hi
+    let rt = linear_to_srgb_f32(l_hi)
+    assert (rt - (hi.to_f32() / 255.0f32)).abs() < 0.001f32
+
+    let src: [u8; 8] = [lo, hi, a, b, hi, lo, b, a]
+    let out_lin: [f32; 8] = [0.0f32; 8]
+    assert srgb_rgba8_to_linear_batch(src, mut out_lin, 2u64) == 2u64
+    assert (out_lin[0u64] - l_lo).abs() < 1e-6f32
+    assert (out_lin[1u64] - l_hi).abs() < 1e-6f32
+    assert (out_lin[3u64] - (b.to_f32() / 255.0f32)).abs() < 1e-6f32
+
+    let x = random.pick(32u64).to_u32()
+    let y = x + random.pick(32u64).to_u32()
+    let bx = anisotropy_bucket(x)
+    let by = anisotropy_bucket(y)
+    assert bx <= 4u32 && by <= 4u32 && bx <= by
+
+    let metal = random.pick(101u64).to_f32() / 100.0f32
+    let rough = 0.05f32 + random.pick(96u64).to_f32() / 100.0f32
+    let br = random.pick(101u64).to_f32() / 100.0f32
+    let bg = random.pick(101u64).to_f32() / 100.0f32
+    let bb = random.pick(101u64).to_f32() / 100.0f32
+    let cc = random.pick(101u64).to_f32() / 100.0f32
+    let ext = Material3DExt.clearcoat(cc, rough)
+    let lx = (random.pick(201u64).to_f32() - 100.0f32) / 100.0f32
+    let ly = (random.pick(201u64).to_f32() - 100.0f32) / 100.0f32
+    let lz = (random.pick(100u64).to_f32() + 1.0f32) / 100.0f32
+    let lvec = math.Vec3.new(lx, ly, lz).normalize_or_zero()
+    let c = eval_pbr_ggx_light(math.Vec3.Z, math.Vec3.Z, lvec, math.Vec3.new(br, bg, bb), math.Vec3.new(1.0f32, 1.0f32, 1.0f32), metal, rough, ext)
+    assert std.f32.is_finite(c.x) && std.f32.is_finite(c.y) && std.f32.is_finite(c.z)
+    assert c.x >= 0.0f32 && c.y >= 0.0f32 && c.z >= 0.0f32
+
+    let dt = random.pick(3u64).to_u32()
+    let cm = random.pick(3u64).to_u32()
+    let rs = RenderState3D {
+        depth_test: match dt { 1u32 => .LessEqual, 2u32 => .Always, _ => .Less },
+        depth_write: random.pick(2u64) == 1u64,
+        cull_mode: match cm { 1u32 => .Back, 2u32 => .Front, _ => .None },
+    }
+    assert rs.depth_test.code() == dt && rs.cull_mode.code() == cm
 }

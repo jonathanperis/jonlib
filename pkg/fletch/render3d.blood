@@ -993,8 +993,66 @@ priv fn smith_schlick_ggx(ndv: f32, ndl: f32, k: f32) -> f32 {
     gv * gl
 }
 
+/// Depth comparison mode for 3D pipeline rendering (`RenderState3D`).
+@derive(Copy, Eq, Show)
+pub enum DepthTest3D {
+    Less
+    LessEqual
+    Always
+}
+
+pub fn DepthTest3D.code(m: DepthTest3D) -> u32 {
+    match m {
+        .Less => 0u32,
+        .LessEqual => 1u32,
+        .Always => 2u32,
+    }
+}
+
+/// Triangle face culling mode for 3D pipeline rendering (`RenderState3D`).
+/// Standard meshes use CCW front-face winding across all 7 backends.
+@derive(Copy, Eq, Show)
+pub enum CullMode3D {
+    None
+    Back
+    Front
+}
+
+pub fn CullMode3D.code(m: CullMode3D) -> u32 {
+    match m {
+        .None => 0u32,
+        .Back => 1u32,
+        .Front => 2u32,
+    }
+}
+
+/// 3D rasterizer/pipeline state controlling depth comparison, depth writes, and face culling.
+@derive(Copy, Eq)
+pub struct RenderState3D {
+    pub depth_test: DepthTest3D = .Less
+    pub depth_write: bool = true
+    pub cull_mode: CullMode3D = .None
+}
+
+pub fn RenderState3D.default() -> RenderState3D {
+    RenderState3D { depth_test: .Less, depth_write: true, cull_mode: .None }
+}
+
+pub fn RenderState3D.opaque_backface() -> RenderState3D {
+    RenderState3D { depth_test: .Less, depth_write: true, cull_mode: .Back }
+}
+
+pub fn RenderState3D.translucent() -> RenderState3D {
+    RenderState3D { depth_test: .Less, depth_write: false, cull_mode: .None }
+}
+
+pub fn RenderState3D.overlay_gizmo() -> RenderState3D {
+    RenderState3D { depth_test: .Always, depth_write: false, cull_mode: .None }
+}
+
 /// Evaluates Cook-Torrance GGX + clearcoat + wrap-SSS clay shading for one light vector.
-/// Matches the GPU shader math across Metal, Vulkan, D3D11, WebGPU, and WebGL2.
+/// Matches the GPU shader math identically across Software, Metal, Vulkan, D3D11, WebGPU, and WebGL2.
+/// Expects linear `base_rgb` and `light_rgb`; decodes sRGB `ext.sss_color` internally.
 pub fn eval_pbr_ggx_light(
     nn: math.Vec3,
     vdir: math.Vec3,
@@ -1018,10 +1076,9 @@ pub fn eval_pbr_ggx_light(
     let f0_g = f0_d + (base_rgb.y - f0_d) * metal
     let f0_b = f0_d + (base_rgb.z - f0_d) * metal
 
-    let diff_r = base_rgb.x * (1.0f32 - metal) * ndl
-    let diff_g = base_rgb.y * (1.0f32 - metal) * ndl
-    let diff_b = base_rgb.z * (1.0f32 - metal) * ndl
-
+    let diff_r: f32 = 0.0f32
+    let diff_g: f32 = 0.0f32
+    let diff_b: f32 = 0.0f32
     let spec_r: f32 = 0.0f32
     let spec_g: f32 = 0.0f32
     let spec_b: f32 = 0.0f32
@@ -1037,6 +1094,12 @@ pub fn eval_pbr_ggx_light(
         let fr = f0_r + (1.0f32 - f0_r) * sch
         let fg = f0_g + (1.0f32 - f0_g) * sch
         let fb = f0_b + (1.0f32 - f0_b) * sch
+        let kd_r = (1.0f32 - fr) * (1.0f32 - metal)
+        let kd_g = (1.0f32 - fg) * (1.0f32 - metal)
+        let kd_b = (1.0f32 - fb) * (1.0f32 - metal)
+        diff_r = kd_r * base_rgb.x * ndl
+        diff_g = kd_g * base_rgb.y * ndl
+        diff_b = kd_b * base_rgb.z * ndl
         let denom = std.f32.max(4.0f32 * ndv * ndl, 1e-4f32)
         let scale = (d * g) / denom
         spec_r = fr * scale * ndl
@@ -1064,9 +1127,9 @@ pub fn eval_pbr_ggx_light(
         let wndl = std.f32.clamp((nn.dot(lvec) + wrap) / (1.0f32 + wrap), 0.0f32, 1.0f32)
         let back = std.f32.max(vdir.dot(lvec.neg()), 0.0f32)
         let sss_amt = (wndl * 0.5f32 + back * back * 0.5f32) * std.f32.clamp(ext.sss_strength, 0.0f32, 2.0f32) * (1.0f32 - metal)
-        sss_r = (ext.sss_color.r.to_f32() / 255.0f32) * base_rgb.x * sss_amt
-        sss_g = (ext.sss_color.g.to_f32() / 255.0f32) * base_rgb.y * sss_amt
-        sss_b = (ext.sss_color.b.to_f32() / 255.0f32) * base_rgb.z * sss_amt
+        sss_r = srgb_to_linear_f32(ext.sss_color.r.to_f32() / 255.0f32) * base_rgb.x * sss_amt
+        sss_g = srgb_to_linear_f32(ext.sss_color.g.to_f32() / 255.0f32) * base_rgb.y * sss_amt
+        sss_b = srgb_to_linear_f32(ext.sss_color.b.to_f32() / 255.0f32) * base_rgb.z * sss_amt
     }
 
     math.Vec3.new(
@@ -1138,42 +1201,45 @@ pub fn eval_pbr_ggx_fog_batch(
         let vdir = if dist > 1e-6f32 { vd.scale(1.0f32 / dist) } else { math.Vec3.Z }
         let ndl = std.f32.max(n.dot(ldir), 0.0f32)
         let ndv = std.f32.max(n.dot(vdir), 0.001f32)
-        let lr = br * (1.0f32 - metal) * ndl * light_rgb.x + em_r
-        let lg = bg * (1.0f32 - metal) * ndl * light_rgb.y + em_g
-        let lb = bb * (1.0f32 - metal) * ndl * light_rgb.z + em_b
-        if ndl > 0.0f32 {
-            let hv = ldir.add(vdir).normalize_or_zero()
-            let ndh = std.f32.max(n.dot(hv), 0.0f32)
-            let hdv = std.f32.max(hv.dot(vdir), 0.0f32)
-            let d = ggx_ndf(ndh, alpha2)
-            let g = smith_schlick_ggx(ndv, ndl, k)
-            let om = 1.0f32 - hdv
-            let om2 = om * om
-            let sch = om2 * om2 * om
-            let f0_r = f0_d + (br - f0_d) * metal
-            let f0_g = f0_d + (bg - f0_d) * metal
-            let f0_b = f0_d + (bb - f0_d) * metal
-            let fr = f0_r + (1.0f32 - f0_r) * sch
-            let fg = f0_g + (1.0f32 - f0_g) * sch
-            let fb = f0_b + (1.0f32 - f0_b) * sch
-            let denom = std.f32.max(4.0f32 * ndv * ndl, 1e-4f32)
-            let sc = (d * g) / denom
-            let sr = fr * sc * ndl
-            let sg = fg * sc * ndl
-            let sb = fb * sc * ndl
-            if cc_str > 0.0f32 {
-                let cc_d = ggx_ndf(ndh, cc_a2)
-                let cc_g = smith_schlick_ggx(ndv, ndl, cc_k)
-                let cc_f = (0.04f32 + 0.96f32 * sch) * cc_str
-                let cc_s = ((cc_d * cc_g) / denom) * cc_f * ndl
-                sr = sr * (1.0f32 - cc_f * 0.5f32) + cc_s
-                sg = sg * (1.0f32 - cc_f * 0.5f32) + cc_s
-                sb = sb * (1.0f32 - cc_f * 0.5f32) + cc_s
-            }
-            lr = lr + sr * light_rgb.x
-            lg = lg + sg * light_rgb.y
-            lb = lb + sb * light_rgb.z
+    let lr = em_r
+    let lg = em_g
+    let lb = em_b
+    if ndl > 0.0f32 {
+        let hv = ldir.add(vdir).normalize_or_zero()
+        let ndh = std.f32.max(n.dot(hv), 0.0f32)
+        let hdv = std.f32.max(hv.dot(vdir), 0.0f32)
+        let d = ggx_ndf(ndh, alpha2)
+        let g = smith_schlick_ggx(ndv, ndl, k)
+        let om = 1.0f32 - hdv
+        let om2 = om * om
+        let sch = om2 * om2 * om
+        let f0_r = f0_d + (br - f0_d) * metal
+        let f0_g = f0_d + (bg - f0_d) * metal
+        let f0_b = f0_d + (bb - f0_d) * metal
+        let fr = f0_r + (1.0f32 - f0_r) * sch
+        let fg = f0_g + (1.0f32 - f0_g) * sch
+        let fb = f0_b + (1.0f32 - f0_b) * sch
+        let dr = (1.0f32 - fr) * (1.0f32 - metal) * br * ndl
+        let dg = (1.0f32 - fg) * (1.0f32 - metal) * bg * ndl
+        let db = (1.0f32 - fb) * (1.0f32 - metal) * bb * ndl
+        let denom = std.f32.max(4.0f32 * ndv * ndl, 1e-4f32)
+        let sc = (d * g) / denom
+        let sr = fr * sc * ndl
+        let sg = fg * sc * ndl
+        let sb = fb * sc * ndl
+        if cc_str > 0.0f32 {
+            let cc_d = ggx_ndf(ndh, cc_a2)
+            let cc_g = smith_schlick_ggx(ndv, ndl, cc_k)
+            let cc_f = (0.04f32 + 0.96f32 * sch) * cc_str
+            let cc_s = ((cc_d * cc_g) / denom) * cc_f * ndl
+            sr = sr * (1.0f32 - cc_f * 0.5f32) + cc_s
+            sg = sg * (1.0f32 - cc_f * 0.5f32) + cc_s
+            sb = sb * (1.0f32 - cc_f * 0.5f32) + cc_s
         }
+        lr = lr + (dr + sr) * light_rgb.x
+        lg = lg + (dg + sg) * light_rgb.y
+        lb = lb + (db + sb) * light_rgb.z
+    }
         if sss_str > 0.0f32 {
             let wndl = std.f32.clamp((n.dot(ldir) + sss_wrap) / (1.0f32 + sss_wrap), 0.0f32, 1.0f32)
             let back = std.f32.max(vdir.dot(ldir.neg()), 0.0f32)
@@ -2005,6 +2071,23 @@ priv fn edge_2d(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 }
 
+priv fn depth_test_passes(mode: DepthTest3D, z: f32, cur: f32) -> bool {
+    match mode {
+        .Less => z < cur,
+        .LessEqual => z <= cur,
+        .Always => true,
+    }
+}
+
+priv fn should_cull_area(cull: CullMode3D, area: f32) -> bool {
+    // In +Y-down screen space, standard CCW 3D front faces have negative signed area.
+    match cull {
+        .None => false,
+        .Back => area > 0.0f32,
+        .Front => area < 0.0f32,
+    }
+}
+
 priv fn rasterize_screen_tri_3d(
     mut fb: Framebuffer,
     v0: ScreenVert3D,
@@ -2018,6 +2101,8 @@ priv fn rasterize_screen_tri_3d(
     let c = v2
     let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
     if std.f32.abs(area) < 0.000001f32 { return }
+    let rs = fb.render_state_3d
+    if should_cull_area(rs.cull_mode, area) { return }
     if area < 0.0f32 {
         let tmp = b
         b = c
@@ -2064,7 +2149,7 @@ priv fn rasterize_screen_tri_3d(
                 let b2 = w2 * inv_area
                 let z = a.sz * b0 + b.sz * b1 + c.sz * b2
                 let d_idx = row_base + x.to_u64()
-                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && depth_test_passes(rs.depth_test, z, fb.depth[d_idx]) {
                     let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
                     if denom > 0.000000001f32 {
                         let inv_d = 1.0f32 / denom
@@ -2083,7 +2168,7 @@ priv fn rasterize_screen_tri_3d(
                                 hr = hr * tc.0; hg = hg * tc.1; hb = hb * tc.2; ha = ha * tc.3
                             }
                             if ha > 0.0f32 {
-                                fb.depth[d_idx] = z
+                                if rs.depth_write { fb.depth[d_idx] = z }
                                 fb.set_pixel_hdr(x, y, hr, hg, hb, ha)
                             }
                         } else {
@@ -2100,7 +2185,7 @@ priv fn rasterize_screen_tri_3d(
                                 vert_col
                             }
                             if final_col.a > 0u8 {
-                                fb.depth[d_idx] = z
+                                if rs.depth_write { fb.depth[d_idx] = z }
                                 fb.set_pixel(x, y, final_col)
                             }
                         }
@@ -2329,6 +2414,26 @@ pub fn GpuMeshSlotMap.remove(mut map: GpuMeshSlotMap, id: GpuMeshId) -> bool {
     true
 }
 
+/// Replaces vertex and index buffers for an existing live `GpuMeshId` handle in place.
+pub fn GpuMeshSlotMap.update(mut map: GpuMeshSlotMap, id: GpuMeshId, mesh: Mesh3D) -> bool {
+    if !map.is_valid(id) || !validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return false
+    }
+    let v_len = mesh.vertices.len()
+    let i_len = mesh.indices.len()
+    let verts: Vec<Vertex3D> = Vec.with_capacity(v_len)
+    for i in 0..v_len {
+        verts.push(mesh.vertices[i])
+    }
+    let idxs: Vec<u32> = Vec.with_capacity(i_len)
+    for k in 0..i_len {
+        idxs.push(mesh.indices[k])
+    }
+    let idx = id.id.to_u64()
+    map.slots[idx].mesh = .Some(Mesh3D { vertices: move verts, indices: move idxs })
+    true
+}
+
 pub fn GpuMeshSlotMap.live_count(map: view GpuMeshSlotMap) -> u64 {
     map.live_count
 }
@@ -2418,10 +2523,13 @@ pub service Draw3D {
     fn draw_skybox_3d(sky: Skybox3D)
     fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: TextureId)
     fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId
+    fn update_mesh_gpu(id: GpuMeshId, mesh: Mesh3D) -> bool
     fn unload_mesh_gpu(id: GpuMeshId) -> bool
     fn is_mesh_gpu_valid(id: GpuMeshId) -> bool
     fn draw_mesh_gpu(id: GpuMeshId, transform: math.Mat4, texture: TextureId, tint: Rgba)
     fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId)
+    fn begin_render_state_3d(state: RenderState3D)
+    fn end_render_state_3d()
     fn load_shader_3d_wgsl(id: str, source: str) -> Shader3DId fails { ShaderError }
     fn unload_shader_3d(id: Shader3DId) -> bool
     fn is_shader_3d_valid(id: Shader3DId) -> bool
@@ -2460,6 +2568,9 @@ pub fn draw_mesh_instanced_3d(mesh: Mesh3D, instances: [Instance3D], texture: Te
 pub fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId needs { Draw3D } {
     Draw3D.load_mesh_gpu(mesh)
 }
+pub fn update_mesh_gpu(id: GpuMeshId, mesh: Mesh3D) -> bool needs { Draw3D } {
+    Draw3D.update_mesh_gpu(id, mesh)
+}
 pub fn unload_mesh_gpu(id: GpuMeshId) -> bool needs { Draw3D } {
     Draw3D.unload_mesh_gpu(id)
 }
@@ -2471,6 +2582,12 @@ pub fn draw_mesh_gpu(id: GpuMeshId, transform: math.Mat4, texture: TextureId, ti
 }
 pub fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId) needs { Draw3D } {
     Draw3D.draw_mesh_gpu_instanced(id, instances, texture)
+}
+pub fn begin_render_state_3d(state: RenderState3D) needs { Draw3D } {
+    Draw3D.begin_render_state_3d(state)
+}
+pub fn end_render_state_3d() needs { Draw3D } {
+    Draw3D.end_render_state_3d()
 }
 pub fn load_shader_3d_wgsl(id: str, source: str) -> Shader3DId needs { Draw3D } fails { ShaderError } {
     Draw3D.load_shader_3d_wgsl(id, source)?
@@ -3414,6 +3531,8 @@ priv fn rasterize_env_screen_tri_ext(
     let c = v2
     let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
     if !std.f32.is_finite(area) || std.f32.abs(area) < 0.000001f32 { return }
+    let rs = fb.render_state_3d
+    if should_cull_area(rs.cull_mode, area) { return }
     if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
     let fw = fb.width.to_f32()
     let fh = fb.height.to_f32()
@@ -3465,7 +3584,7 @@ priv fn rasterize_env_screen_tri_ext(
                 let b2 = w2 * inv_area
                 let z = a.sz * b0 + b.sz * b1 + c.sz * b2
                 let d_idx = row_base + x.to_u64()
-                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && depth_test_passes(rs.depth_test, z, fb.depth[d_idx]) {
                     let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
                     if denom > 0.000000001f32 {
                         let inv_d = 1.0f32 / denom
@@ -3487,11 +3606,18 @@ priv fn rasterize_env_screen_tri_ext(
                         let out_a: f32 = 0.0f32
                         if has_pbr {
                             let alb = if textured { textures.sample_rgba_f32(tex_id, u, v) } else { (1.0f32, 1.0f32, 1.0f32, 1.0f32) }
-                            let base_rgb = math.Vec3.new(
-                                (a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2) * alb.0,
-                                (a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2) * alb.1,
-                                (a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2) * alb.2,
-                            )
+                            let raw_br = a.base_rgb.x * pc0 + b.base_rgb.x * pc1 + c.base_rgb.x * pc2
+                            let raw_bg = a.base_rgb.y * pc0 + b.base_rgb.y * pc1 + c.base_rgb.y * pc2
+                            let raw_bb = a.base_rgb.z * pc0 + b.base_rgb.z * pc1 + c.base_rgb.z * pc2
+                            let base_rgb = if ext_on {
+                                math.Vec3.new(
+                                    srgb_to_linear_f32(raw_br) * alb.0,
+                                    srgb_to_linear_f32(raw_bg) * alb.1,
+                                    srgb_to_linear_f32(raw_bb) * alb.2,
+                                )
+                            } else {
+                                math.Vec3.new(raw_br * alb.0, raw_bg * alb.1, raw_bb * alb.2)
+                            }
                             let wn_interp = math.Vec3.new(
                                 a.wnrm.x * pc0 + b.wnrm.x * pc1 + c.wnrm.x * pc2,
                                 a.wnrm.y * pc0 + b.wnrm.y * pc1 + c.wnrm.y * pc2,
@@ -3560,9 +3686,9 @@ priv fn rasterize_env_screen_tri_ext(
                                 lit_g = lit_g + (base_rgb.y * hemi.1 * 0.5f32 * ao + env_s.1 * sw) * k
                                 lit_b = lit_b + (base_rgb.z * hemi.2 * 0.5f32 * ao + env_s.2 * sw) * k
                             }
-                            let em_r = (mat.emissive.r.to_f32() / 255.0f32) * mat.emissive_strength
-                            let em_g = (mat.emissive.g.to_f32() / 255.0f32) * mat.emissive_strength
-                            let em_b = (mat.emissive.b.to_f32() / 255.0f32) * mat.emissive_strength
+                            let em_r = (if ext_on { srgb_to_linear_f32(mat.emissive.r.to_f32() / 255.0f32) } else { mat.emissive.r.to_f32() / 255.0f32 }) * mat.emissive_strength
+                            let em_g = (if ext_on { srgb_to_linear_f32(mat.emissive.g.to_f32() / 255.0f32) } else { mat.emissive.g.to_f32() / 255.0f32 }) * mat.emissive_strength
+                            let em_b = (if ext_on { srgb_to_linear_f32(mat.emissive.b.to_f32() / 255.0f32) } else { mat.emissive.b.to_f32() / 255.0f32 }) * mat.emissive_strength
                             if has_em {
                                 let em_s = textures.sample_rgba_f32(pbr_maps.emissive_map, u, v)
                                 em_r = em_r * em_s.0; em_g = em_g * em_s.1; em_b = em_b * em_s.2
@@ -3625,13 +3751,13 @@ priv fn rasterize_env_screen_tri_ext(
                         if fb.hdr {
                             let ca = std.f32.clamp(out_a, 0.0f32, 1.0f32)
                             if ca > 0.0f32 {
-                                fb.depth[d_idx] = z
+                                if rs.depth_write { fb.depth[d_idx] = z }
                                 fb.set_pixel_hdr(x, y, out_r, out_g, out_b, ca)
                             }
                         } else {
                             let final_col = Rgba { r: unit_to_u8(out_r), g: unit_to_u8(out_g), b: unit_to_u8(out_b), a: unit_to_u8(out_a) }
                             if final_col.a > 0u8 {
-                                fb.depth[d_idx] = z
+                                if rs.depth_write { fb.depth[d_idx] = z }
                                 fb.set_pixel(x, y, final_col)
                             }
                         }
@@ -3809,6 +3935,8 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
                             let c = project_env_vert(buf2[k + 1u64], fw, fh)
                             let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
                             if !std.f32.is_finite(area) || std.f32.abs(area) < 0.000001f32 { continue }
+                            let rs = fb.render_state_3d
+                            if should_cull_area(rs.cull_mode, area) { continue }
                             if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
                             let x0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))), 0.0f32, fw).to_i32()
                             let x1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))), 0.0f32, fw).to_i32()
@@ -3833,7 +3961,7 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
                                         let b0 = w0 * inv_area; let b1 = w1 * inv_area; let b2 = w2 * inv_area
                                         let z = a.sz * b0 + b.sz * b1 + c.sz * b2
                                         let d_idx = row_base + x.to_u64()
-                                        if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                                        if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && depth_test_passes(rs.depth_test, z, fb.depth[d_idx]) {
                                             let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
                                             if denom > 0.000000001f32 {
                                                 let inv_d = 1.0f32 / denom
@@ -3845,7 +3973,7 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
                                                 let sh = sample_shadow_csm_pcss(shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, wpos, cam.position)
                                                 let rgba = shaders_3d.eval_fragment(shader_id, wpos, wn, uv, vc_col, scene, cmd.texture, textures, sh)
                                                 if rgba.3 > 0.0f32 {
-                                                    fb.depth[d_idx] = z
+                                                    if rs.depth_write { fb.depth[d_idx] = z }
                                                     if fb.hdr {
                                                         fb.set_pixel_hdr(x, y, rgba.0, rgba.1, rgba.2, rgba.3)
                                                     } else {

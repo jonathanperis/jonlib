@@ -11,7 +11,7 @@ pub struct IosContext {
     pub shaders_3d: fletch.Shader3DSlotMap
     pub active_shader_3d: fletch.Shader3DId = fletch.Shader3DId.NONE
     pub active_shader_3d_time: f32 = 0.0f32
-    pub postfx_cache: [fletch.ShaderId; 13]
+    pub postfx_cache: [fletch.ShaderId; 15]
     pub shadow_cfg: fletch.ShadowConfig
     pub csm_cfg: fletch.CsmShadowConfig
     pub shadow_active: bool = false
@@ -58,7 +58,7 @@ pub fn IosContext.new_offscreen(width: u32, height: u32) -> IosContext needs { I
         shaders_3d: fletch.Shader3DSlotMap.new(),
         active_shader_3d: fletch.Shader3DId.NONE,
         active_shader_3d_time: 0.0f32,
-        postfx_cache: [fletch.ShaderId.NONE; 13],
+        postfx_cache: [fletch.ShaderId.NONE; 15],
         shadow_cfg: fletch.ShadowConfig.default(),
         csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
@@ -97,7 +97,7 @@ pub fn IosContext.new_window(title: str, width: u32, height: u32) -> IosContext 
         shaders_3d: fletch.Shader3DSlotMap.new(),
         active_shader_3d: fletch.Shader3DId.NONE,
         active_shader_3d_time: 0.0f32,
-        postfx_cache: [fletch.ShaderId.NONE; 13],
+        postfx_cache: [fletch.ShaderId.NONE; 15],
         shadow_cfg: fletch.ShadowConfig.default(),
         csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
@@ -285,6 +285,13 @@ pub fn IosContext.set_texture_wrap(mut ctx: IosContext, id: fletch.TextureId, wr
     IosSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
 }
 
+pub fn IosContext.set_texture_anisotropy(mut ctx: IosContext, id: fletch.TextureId, max_anisotropy: u32) needs { IosSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
+    IosSys.tex_set_anisotropy(ctx.handle, id.id, id.gen, std.num.clamp(max_anisotropy, 1u32, 16u32))
+}
+
 pub fn IosContext.gen_texture_mipmaps(mut ctx: IosContext, id: fletch.TextureId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.is_none() { return false }
     if ctx.frame_failed {
@@ -302,6 +309,7 @@ pub fn IosContext.gen_texture_mipmaps(mut ctx: IosContext, id: fletch.TextureId)
 pub fn IosContext.begin_blend_mode(mut ctx: IosContext, mode: fletch.BlendMode) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    ctx.flush_3d()
     if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
 }
@@ -309,6 +317,7 @@ pub fn IosContext.begin_blend_mode(mut ctx: IosContext, mode: fletch.BlendMode) 
 pub fn IosContext.end_blend_mode(mut ctx: IosContext) needs { IosSys } {
     if ctx.handle == 0u64 { return }
     ctx.flush()
+    ctx.flush_3d()
     if ctx.frame_failed { IosSys.clear_2d(ctx.handle) }
     IosSys.set_blend_mode(ctx.handle, 0u32)
 }
@@ -578,6 +587,7 @@ pub fn IosContext.end_mode_3d(mut ctx: IosContext) needs { IosSys } {
     ctx.batch3d.set_material_ext(fletch.Material3DExt.default())
     ctx.batch3d.set_material(fletch.Material3D.default())
     IosSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+    IosSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
     ctx.sync_ext_3d()
     ctx.batch3d.end_camera()
 }
@@ -937,6 +947,26 @@ pub fn IosContext.load_mesh_gpu(mut ctx: IosContext, mesh: fletch.Mesh3D) -> fle
     }
 }
 
+pub fn IosContext.update_mesh_gpu(mut ctx: IosContext, id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || id.gen == 0u32 || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return false
+    }
+    ctx.flush_3d()
+    IosSys.mesh_update(ctx.handle, id.id, id.gen, mesh.vertices, mesh.indices) != 0
+}
+
+pub fn IosContext.begin_render_state_3d(mut ctx: IosContext, rs: fletch.RenderState3D) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush_3d()
+    IosSys.set_render_state_3d(ctx.handle, rs.depth_test.code(), if rs.depth_write { 1u32 } else { 0u32 }, rs.cull_mode.code())
+}
+
+pub fn IosContext.end_render_state_3d(mut ctx: IosContext) needs { IosSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush_3d()
+    IosSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
+}
+
 pub fn IosContext.unload_mesh_gpu(mut ctx: IosContext, id: fletch.GpuMeshId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || id.gen == 0u32 { return false }
     IosSys.mesh_destroy(ctx.handle, id.id, id.gen) != 0
@@ -1286,6 +1316,19 @@ pub fn IosContext.load_texture_from_image(mut ctx: IosContext, img: image.Image)
     fletch.TextureId { id: slot, gen, width: img.w, height: img.h }
 }
 
+pub fn IosContext.load_texture_srgb(mut ctx: IosContext, img: image.Image) -> fletch.TextureId needs { IosSys } {
+    if ctx.handle == 0u64 || img.w == 0u32 || img.h == 0u32 {
+        return fletch.TextureId.NONE
+    }
+    let packed = IosSys.tex_create_srgb(ctx.handle, img.w, img.h, img.pixels)
+    if packed == 0u64 {
+        return fletch.TextureId.NONE
+    }
+    let slot = (packed & 0xFFFFFFFFu64).to_u32()
+    let gen = (packed >> 32u64).to_u32()
+    fletch.TextureId { id: slot, gen, width: img.w, height: img.h }
+}
+
 pub fn IosContext.supports_compressed_texture(ctx: IosContext, format: fletch.CompressedTextureFormat) -> bool needs { IosSys } {
     if ctx.handle == 0u64 { return false }
     IosSys.supports_compressed_texture(ctx.handle, format.to_u32()) != 0
@@ -1534,6 +1577,9 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1545,6 +1591,12 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1594,6 +1646,9 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1611,6 +1666,9 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
@@ -1834,6 +1892,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1845,6 +1906,12 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1894,6 +1961,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture_from_image(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1911,6 +1981,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     }
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }

@@ -7,6 +7,7 @@ pub struct Framebuffer {
     pub pixels: Vec<u8>
     pub depth: Vec<f32>
     pub blend: BlendMode = .Alpha
+    pub render_state_3d: RenderState3D = RenderState3D.default()
     pub scissor: Option<Rect> = .None
     pub hdr: bool = false
     pub hdr_pixels: Vec<f32> = []
@@ -714,6 +715,7 @@ pub struct SoftwareRenderer {
     pub skybox: Skybox3D
     pub has_ibl: bool = false
     pub blend_mode: BlendMode = .Alpha
+    pub render_state_3d: RenderState3D = RenderState3D.default()
     pub scissor: Option<Rect> = .None
     pub draw_calls: u64
     pub total_vertices: u64
@@ -819,6 +821,7 @@ pub fn SoftwareRenderer.end_mode_3d(mut r: SoftwareRenderer) {
     r.batch3d.set_material_maps(PbrMaterialMaps.default())
     r.batch3d.set_material_ext(Material3DExt.default())
     r.batch3d.set_material(Material3D.default())
+    r.render_state_3d = RenderState3D.default()
     r.batch3d.end_camera()
 }
 
@@ -1024,6 +1027,24 @@ pub fn SoftwareRenderer.load_mesh_gpu(mut r: SoftwareRenderer, mesh: Mesh3D) -> 
     r.gpu_meshes.insert(mesh)
 }
 
+pub fn SoftwareRenderer.update_mesh_gpu(mut r: SoftwareRenderer, id: GpuMeshId, mesh: Mesh3D) -> bool {
+    r.flush_3d()
+    r.gpu_meshes.update(id, mesh)
+}
+
+pub fn SoftwareRenderer.begin_render_state_3d(mut r: SoftwareRenderer, state: RenderState3D) {
+    if r.render_state_3d == state { return }
+    r.flush_3d()
+    r.render_state_3d = state
+}
+
+pub fn SoftwareRenderer.end_render_state_3d(mut r: SoftwareRenderer) {
+    let def = RenderState3D.default()
+    if r.render_state_3d == def { return }
+    r.flush_3d()
+    r.render_state_3d = def
+}
+
 pub fn SoftwareRenderer.unload_mesh_gpu(mut r: SoftwareRenderer, id: GpuMeshId) -> bool {
     r.gpu_meshes.remove(id)
 }
@@ -1126,6 +1147,7 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
                 match prev {
                     .Some(mfb) => {
                         mfb.blend = r.blend_mode
+                        mfb.render_state_3d = r.render_state_3d
                         mfb.scissor = match r.scissor {
                             .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
                             .None => .None,
@@ -1146,6 +1168,7 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
                 match prev {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
                         if use_custom {
                             rfb.rasterize_batch_3d_custom(r.batch3d, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg)
@@ -1164,6 +1187,7 @@ pub fn SoftwareRenderer.flush_3d(mut r: SoftwareRenderer) {
         }
     }
     r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
     if use_custom {
         r.fb.rasterize_batch_3d_custom(r.batch3d, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg)
@@ -1220,6 +1244,7 @@ pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
                 match prev {
                     .Some(mfb) => {
                         mfb.blend = r.blend_mode
+                        mfb.render_state_3d = r.render_state_3d
                         mfb.scissor = match r.scissor {
                             .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
                             .None => .None,
@@ -1241,6 +1266,7 @@ pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
                 match prev {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
                         rfb.rasterize_batch(r.batch, r.textures)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
@@ -1253,6 +1279,7 @@ pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
         }
     }
     r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
     r.fb.rasterize_batch(r.batch, r.textures)
     r.batch.clear_geometry()
@@ -1260,6 +1287,10 @@ pub fn SoftwareRenderer.flush(mut r: SoftwareRenderer) {
 
 pub fn SoftwareRenderer.load_texture_from_image(mut r: SoftwareRenderer, img: image.Image) -> TextureId {
     r.textures.insert_clone(img)
+}
+
+pub fn SoftwareRenderer.load_texture_srgb(mut r: SoftwareRenderer, img: image.Image) -> TextureId {
+    r.textures.insert_clone_srgb(img)
 }
 
 pub fn SoftwareRenderer.update_texture(mut r: SoftwareRenderer, id: TextureId, img: image.Image) -> bool {
@@ -1282,6 +1313,11 @@ pub fn SoftwareRenderer.set_texture_wrap(mut r: SoftwareRenderer, id: TextureId,
     r.textures.set_wrap(id, wrap)
 }
 
+pub fn SoftwareRenderer.set_texture_anisotropy(mut r: SoftwareRenderer, id: TextureId, max_anisotropy: u32) {
+    r.flush()
+    r.textures.set_anisotropy(id, max_anisotropy)
+}
+
 pub fn SoftwareRenderer.gen_texture_mipmaps(mut r: SoftwareRenderer, id: TextureId) -> bool {
     r.flush()
     r.textures.gen_mipmaps(id)
@@ -1300,12 +1336,14 @@ pub fn SoftwareRenderer.is_texture_valid(r: SoftwareRenderer, id: TextureId) -> 
 pub fn SoftwareRenderer.begin_blend_mode(mut r: SoftwareRenderer, mode: BlendMode) {
     if r.blend_mode == mode { return }
     r.flush()
+    r.flush_3d()
     r.blend_mode = mode
 }
 
 pub fn SoftwareRenderer.end_blend_mode(mut r: SoftwareRenderer) {
     if r.blend_mode == .Alpha { return }
     r.flush()
+    r.flush_3d()
     r.blend_mode = .Alpha
 }
 
@@ -1563,6 +1601,7 @@ pub fn SoftwareRenderer.draw_shader_impl(
                 match prev {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
                         composite_shader_pixels(mut rfb, rgba, w, h, dst)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
@@ -1574,6 +1613,7 @@ pub fn SoftwareRenderer.draw_shader_impl(
         }
     }
     r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
     composite_shader_pixels(mut r.fb, rgba, w, h, dst)
 }
@@ -1608,6 +1648,7 @@ pub fn SoftwareRenderer.draw_postfx_depth_impl(
                 match prev {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
                         apply_postfx_cpu_depth(mut rfb, r.textures, color_tex, depth_tex, dst, pass, time)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
@@ -1619,6 +1660,7 @@ pub fn SoftwareRenderer.draw_postfx_depth_impl(
         }
     }
     r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
     apply_postfx_cpu_depth(mut r.fb, r.textures, color_tex, depth_tex, dst, pass, time)
 }
@@ -1678,6 +1720,7 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
                 match prev {
                     .Some(rfb) => {
                         rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
                         eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut rfb)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
@@ -1689,6 +1732,7 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
         }
     }
     r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
     eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut r.fb)
 }
@@ -1808,6 +1852,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     fn load_mesh_gpu(mesh: Mesh3D) -> GpuMeshId {
         Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: GpuMeshId, mesh: Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut r => r.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
     }
@@ -1819,6 +1866,12 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn draw_mesh_gpu_instanced(id: GpuMeshId, instances: [Instance3D], texture: TextureId) {
         Shared.with_mutex(state) { mut r => r.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: RenderState3D) {
+        Shared.with_mutex(state) { mut r => r.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut r => r.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> Shader3DId fails { ShaderError } {
         Shared.with_mutex(state) { mut r => r.shaders_3d.load_wgsl(id, source)? }
@@ -1871,6 +1924,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     fn load_texture_from_image(img: image.Image) -> TextureId {
         Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> TextureId {
+        Shared.with_mutex(state) { mut r => r.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: CompressedTextureFormat) -> bool {
         match format {
             .Rgba8Unorm | .Rgba8Srgb | .Bc3Unorm | .Bc3Srgb => true,
@@ -1905,8 +1961,14 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
             }
             .Bc7Unorm | .Bc7Srgb | .Astc4x4Unorm | .Astc4x4Srgb => .None,
         }
+        let is_srgb_fmt = match format {
+            .Rgba8Srgb | .Bc3Srgb | .Bc7Srgb | .Astc4x4Srgb => true,
+            _ => false,
+        }
         match img_opt {
-            .Some(img) => Shared.with_mutex(state) { mut r => r.load_texture_from_image(img) },
+            .Some(img) => Shared.with_mutex(state) { mut r =>
+                if is_srgb_fmt { r.load_texture_srgb(img) } else { r.load_texture_from_image(img) }
+            },
             .None => TextureId.NONE,
         }
     }
@@ -1921,6 +1983,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn set_texture_wrap(id: TextureId, wrap: TextureWrap) {
         Shared.with_mutex(state) { mut r => r.set_texture_wrap(id, wrap) }
+    }
+    fn set_texture_anisotropy(id: TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut r => r.set_texture_anisotropy(id, max_anisotropy) }
     }
     fn gen_texture_mipmaps(id: TextureId) -> bool {
         Shared.with_mutex(state) { mut r => r.gen_texture_mipmaps(id) }

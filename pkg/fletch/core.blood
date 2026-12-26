@@ -295,6 +295,20 @@ pub enum TextureWrap {
     Repeat
 }
 
+/// Texture color space controlling hardware sRGB-to-linear decode on sampling.
+@derive(Copy, Eq, Show)
+pub enum TextureColorSpace {
+    Linear
+    Srgb
+}
+
+pub fn TextureColorSpace.code(cs: TextureColorSpace) -> u32 {
+    match cs {
+        .Linear => 0u32,
+        .Srgb => 1u32,
+    }
+}
+
 /// GPU/container texture formats supported by `ktx2.blood` and backend compressed upload hooks.
 @derive(Copy, Eq, Show)
 pub enum CompressedTextureFormat {
@@ -1371,12 +1385,14 @@ pub service Draw {
     fn push_mesh(vertices: [Vertex2D], indices: [u32], texture: TextureId)
     fn flush()
     fn load_texture_from_image(img: image.Image) -> TextureId
+    fn load_texture_srgb(img: image.Image) -> TextureId
     fn supports_compressed_texture(format: CompressedTextureFormat) -> bool
     fn load_texture_compressed(width: u32, height: u32, format: CompressedTextureFormat, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> TextureId
     fn update_texture(id: TextureId, img: image.Image) -> bool
     fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool
     fn set_texture_filter(id: TextureId, filter: TextureFilter)
     fn set_texture_wrap(id: TextureId, wrap: TextureWrap)
+    fn set_texture_anisotropy(id: TextureId, max_anisotropy: u32)
     fn gen_texture_mipmaps(id: TextureId) -> bool
     fn unload_texture(id: TextureId) -> bool
     fn is_texture_valid(id: TextureId) -> bool
@@ -1420,6 +1436,7 @@ pub fn update_texture(id: TextureId, img: image.Image) -> bool needs { Draw } { 
 pub fn update_texture_rec(id: TextureId, rec: Rect, pixels: [u8]) -> bool needs { Draw } { Draw.update_texture_rec(id, rec, pixels) }
 pub fn set_texture_filter(id: TextureId, filter: TextureFilter) needs { Draw } { Draw.set_texture_filter(id, filter) }
 pub fn set_texture_wrap(id: TextureId, wrap: TextureWrap) needs { Draw } { Draw.set_texture_wrap(id, wrap) }
+pub fn set_texture_anisotropy(id: TextureId, max_anisotropy: u32) needs { Draw } { Draw.set_texture_anisotropy(id, max_anisotropy) }
 pub fn gen_texture_mipmaps(id: TextureId) -> bool needs { Draw } { Draw.gen_texture_mipmaps(id) }
 pub fn begin_blend_mode(mode: BlendMode) needs { Draw } { Draw.begin_blend_mode(mode) }
 pub fn end_blend_mode() needs { Draw } { Draw.end_blend_mode() }

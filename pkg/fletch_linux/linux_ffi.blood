@@ -226,6 +226,7 @@ extern service LinuxSys {
     fn poll_gamepads(handle: u64, mut out_pads: [LinuxGamepad]) -> u32 = "fletch_linux_poll_gamepads"
     fn vk_is_active(handle: u64) -> i32 = "fletch_linux_vk_is_active"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_linux_tex_create"
+    fn tex_create_srgb(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_linux_tex_create_srgb"
     fn supports_compressed_texture(handle: u64, fmt: u32) -> i32 = "fletch_linux_supports_compressed_texture"
     fn tex_create_compressed(handle: u64, w: u32, h: u32, fmt: u32, mip_count: u32, mip_bytes: [u8], mip_offsets: [u64], mip_sizes: [u64]) -> u64 = "fletch_linux_tex_create_compressed"
     fn tex_update(handle: u64, slot: u32, gen: u32, rgba: [u8]) -> i32 = "fletch_linux_tex_update"
@@ -241,6 +242,7 @@ extern service LinuxSys {
     ) -> i32 = "fletch_linux_tex_update_rec"
     fn tex_set_filter(handle: u64, slot: u32, gen: u32, filter: u32) = "fletch_linux_tex_set_filter"
     fn tex_set_wrap(handle: u64, slot: u32, gen: u32, wrap: u32) = "fletch_linux_tex_set_wrap"
+    fn tex_set_anisotropy(handle: u64, slot: u32, gen: u32, max_anisotropy: u32) = "fletch_linux_tex_set_anisotropy"
     fn tex_gen_mipmaps(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_gen_mipmaps"
     fn tex_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_destroy"
     fn tex_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_tex_valid"
@@ -255,6 +257,7 @@ extern service LinuxSys {
     fn rt_end(handle: u64) -> i32 = "fletch_linux_rt_end"
     fn rt_pop_discard(handle: u64) = "fletch_linux_rt_pop_discard"
     fn set_blend_mode(handle: u64, mode: u32) = "fletch_linux_set_blend_mode"
+    fn set_render_state_3d(handle: u64, depth_test: u32, depth_write: u32, cull_mode: u32) = "fletch_linux_set_render_state_3d"
     fn set_scissor(handle: u64, enabled: i32, x: i32, y: i32, w: i32, h: i32) = "fletch_linux_set_scissor"
     fn clear_active(handle: u64, r: u8, g: u8, b: u8, a: u8) -> i32 = "fletch_linux_clear_active"
     fn offscreen_readback(handle: u64, mut out_rgba: [u8]) -> i32 = "fletch_linux_offscreen_readback"
@@ -371,6 +374,13 @@ extern service LinuxSys {
         verts: [LinuxVertex3D],
         indices: [u32],
     ) -> u64 = "fletch_linux_mesh_create"
+    fn mesh_update(
+        handle: u64,
+        slot: u32,
+        gen: u32,
+        verts: [LinuxVertex3D],
+        indices: [u32],
+    ) -> i32 = "fletch_linux_mesh_update"
     fn mesh_destroy(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_mesh_destroy"
     fn mesh_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_linux_mesh_valid"
     fn submit_mesh_3d(

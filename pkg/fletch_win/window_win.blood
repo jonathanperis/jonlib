@@ -14,7 +14,7 @@ pub struct WinContext {
     pub shaders_3d: fletch.Shader3DSlotMap
     pub active_shader_3d: fletch.Shader3DId = fletch.Shader3DId.NONE
     pub active_shader_3d_time: f32 = 0.0f32
-    pub postfx_cache: [fletch.ShaderId; 13]
+    pub postfx_cache: [fletch.ShaderId; 15]
     pub v2_scratch: Vec<WinVertex2D>
     pub v3_scratch: Vec<WinVertex3D>
     pub cmd_scratch: Vec<WinDrawCmd>
@@ -57,7 +57,7 @@ priv fn build_win_context(handle: u64, offscreen: bool, width: u32, height: u32)
         shaders_3d: fletch.Shader3DSlotMap.new(),
         active_shader_3d: fletch.Shader3DId.NONE,
         active_shader_3d_time: 0.0f32,
-        postfx_cache: [fletch.ShaderId.NONE; 13],
+        postfx_cache: [fletch.ShaderId.NONE; 15],
         v2_scratch,
         v3_scratch,
         cmd_scratch,
@@ -512,6 +512,36 @@ pub fn WinContext.load_mesh_gpu(mut ctx: WinContext, mesh: fletch.Mesh3D) -> fle
     }
 }
 
+pub fn WinContext.update_mesh_gpu(mut ctx: WinContext, id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool needs { WinSys } {
+    if !is_d3d_live(ctx) || id.gen == 0u32 || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return false
+    }
+    ctx.flush_3d()
+    ctx.v3_scratch.clear()
+    for i in 0..mesh.vertices.len() {
+        let v = mesh.vertices[i]
+        ctx.v3_scratch.push(WinVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    WinSys.mesh_update(ctx.handle, id.id, id.gen, ctx.v3_scratch, mesh.indices) != 0
+}
+
+pub fn WinContext.begin_render_state_3d(mut ctx: WinContext, rs: fletch.RenderState3D) needs { WinSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush_3d()
+    WinSys.set_render_state_3d(ctx.handle, rs.depth_test.code(), if rs.depth_write { 1u32 } else { 0u32 }, rs.cull_mode.code())
+}
+
+pub fn WinContext.end_render_state_3d(mut ctx: WinContext) needs { WinSys } {
+    if ctx.handle == 0u64 { return }
+    ctx.flush_3d()
+    WinSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
+}
+
 pub fn WinContext.unload_mesh_gpu(mut ctx: WinContext, id: fletch.GpuMeshId) -> bool needs { WinSys } {
     if !is_d3d_live(ctx) || id.gen == 0u32 { return false }
     WinSys.mesh_destroy(ctx.handle, id.id, id.gen) != 0
@@ -767,6 +797,18 @@ pub fn WinContext.load_texture(ctx: WinContext, img: image.Image) -> fletch.Text
     }
 }
 
+pub fn WinContext.load_texture_srgb(ctx: WinContext, img: image.Image) -> fletch.TextureId needs { WinSys } {
+    if ctx.handle == 0u64 || img.w == 0u32 || img.h == 0u32 { return fletch.TextureId.NONE }
+    let packed = WinSys.tex_create_srgb(ctx.handle, img.w, img.h, img.pixels)
+    if packed == 0u64 { return fletch.TextureId.NONE }
+    fletch.TextureId {
+        id: (packed & 0xFFFFFFFFu64).to_u32(),
+        gen: (packed >> 32u64).to_u32(),
+        width: img.w,
+        height: img.h,
+    }
+}
+
 pub fn WinContext.supports_compressed_texture(ctx: WinContext, format: fletch.CompressedTextureFormat) -> bool needs { WinSys } {
     if ctx.handle == 0u64 { return false }
     WinSys.supports_compressed_texture(ctx.handle, format.to_u32()) != 0
@@ -821,6 +863,12 @@ pub fn WinContext.set_texture_wrap(mut ctx: WinContext, id: fletch.TextureId, wr
     if ctx.handle == 0u64 || id.is_none() { return }
     ctx.flush()
     WinSys.tex_set_wrap(ctx.handle, id.id, id.gen, wrap_code(wrap))
+}
+
+pub fn WinContext.set_texture_anisotropy(mut ctx: WinContext, id: fletch.TextureId, max_anisotropy: u32) needs { WinSys } {
+    if ctx.handle == 0u64 || id.is_none() { return }
+    ctx.flush()
+    WinSys.tex_set_anisotropy(ctx.handle, id.id, id.gen, std.num.clamp(max_anisotropy, 1u32, 16u32))
 }
 
 pub fn WinContext.gen_texture_mipmaps(mut ctx: WinContext, id: fletch.TextureId) -> bool needs { WinSys } {
@@ -1259,6 +1307,7 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
             if ctx.d3d_active {
                 WinSys.clear_custom_shader_3d(ctx.handle)
                 WinSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                WinSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
                 ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
@@ -1345,6 +1394,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1356,6 +1408,12 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1393,6 +1451,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { ctx => ctx.load_texture(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1411,6 +1472,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
     }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
+    }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
     }
@@ -1423,12 +1487,14 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn begin_blend_mode(mode: fletch.BlendMode) {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush()
+            ctx.flush_3d()
             WinSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
         }
     }
     fn end_blend_mode() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush()
+            ctx.flush_3d()
             WinSys.set_blend_mode(ctx.handle, 0u32)
         }
     }
@@ -1578,6 +1644,7 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
             if ctx.d3d_active {
                 WinSys.clear_custom_shader_3d(ctx.handle)
                 WinSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                WinSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
                 ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
@@ -1664,6 +1731,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1675,6 +1745,12 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1712,6 +1788,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { ctx => ctx.load_texture(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1730,6 +1809,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
     }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
+    }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
     }
@@ -1742,12 +1824,14 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     fn begin_blend_mode(mode: fletch.BlendMode) {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush()
+            ctx.flush_3d()
             WinSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
         }
     }
     fn end_blend_mode() {
         Shared.with_mutex(state) { mut ctx =>
             ctx.flush()
+            ctx.flush_3d()
             WinSys.set_blend_mode(ctx.handle, 0u32)
         }
     }

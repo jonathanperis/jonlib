@@ -403,7 +403,26 @@ priv fn WebGpuRecorder.pack_d3_tex_slot(r: WebGpuRecorder, slot: u32, tex: fletc
     let n_sf = (r.textures.get_sampler_flags(maps.normal_map) >> 1u32) & 3u32
     let m_sf = (r.textures.get_sampler_flags(maps.metallic_roughness_map) >> 1u32) & 3u32
     let e_sf = (r.textures.get_sampler_flags(maps.emissive_map) >> 1u32) & 3u32
-    slot | (a_sf << 16u32) | (n_sf << 18u32) | (m_sf << 20u32) | (e_sf << 22u32)
+    let dt = (r.render_state_3d.depth_test.code() & 3u32) << 27u32
+    let dnw = if r.render_state_3d.depth_write { 0u32 } else { 1u32 << 29u32 }
+    let cm = (r.render_state_3d.cull_mode.code() & 3u32) << 30u32
+    slot | (a_sf << 16u32) | (n_sf << 18u32) | (m_sf << 20u32) | (e_sf << 22u32) | dt | dnw | cm
+}
+
+priv fn WebGpuRecorder.pack_tex_upload_slot(r: WebGpuRecorder, raw_slot: u32) -> u32 {
+    let masked = raw_slot & 0xFFFFFFu32
+    if masked == 0u32 { return raw_slot }
+    for idx in 0..r.tex_id_to_slot.len() {
+        let entry = r.tex_id_to_slot[idx]
+        if entry.0 != 0u32 && entry.1 == masked {
+            let tid = fletch.TextureId { id: idx.to_u32(), gen: entry.0, width: 1u32, height: 1u32 }
+            let sf = r.textures.get_sampler_flags(tid)
+            let aniso_b = (sf >> 3u32) & 7u32
+            let srgb_b = (sf >> 6u32) & 1u32
+            return masked | (aniso_b << 24u32) | (srgb_b << 31u32)
+        }
+    }
+    masked
 }
 
 priv fn web_blend_code(mode: fletch.BlendMode) -> u32 {
@@ -506,6 +525,7 @@ pub struct WebGpuRecorder {
     pub sky_target_rt: u32
     pub has_ibl: bool
     pub blend_mode: fletch.BlendMode
+    pub render_state_3d: fletch.RenderState3D
     pub scissor: Option<fletch.Rect>
     pub batch: fletch.Batcher
     pub batch3d: fletch.Batcher3D
@@ -580,6 +600,7 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         sky_target_rt: 0u32,
         has_ibl: false,
         blend_mode: .Alpha,
+        render_state_3d: fletch.RenderState3D.default(),
         scissor: .None,
         batch: fletch.Batcher.with_capacity(2048u64, 3072u64, 64u64),
         batch3d: fletch.Batcher3D.with_capacity(2048u64, 4096u64, 32u64),
@@ -1902,7 +1923,7 @@ pub fn WebGpuRecorder.flush_2d(mut r: WebGpuRecorder) {
     for ci in 0..r.batch.commands.len() {
         let cmd = r.batch.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
-        let sflags = r.textures.get_sampler_flags(cmd.texture)
+        let sflags = r.textures.get_sampler_flags(cmd.texture) & 6u32
         if target_rt == 0u32 {
             r.d2.push(WebDraw2DItem {
                 first_index: i_base + cmd.first_index,
@@ -2089,7 +2110,7 @@ priv fn WebGpuRecorder.flush_2d_gpu(mut r: WebGpuRecorder) {
     for ci in 0..r.batch.commands.len() {
         let cmd = r.batch.commands[ci]
         let slot = r.map_tex_slot(cmd.texture)
-        let sflags = r.textures.get_sampler_flags(cmd.texture)
+        let sflags = r.textures.get_sampler_flags(cmd.texture) & 6u32
         if target_rt == 0u32 {
             r.d2.push(WebDraw2DItem {
                 first_index: i_base + cmd.first_index,
@@ -2578,6 +2599,15 @@ pub fn WebGpuRecorder.load_mesh_gpu(mut r: WebGpuRecorder, mesh: fletch.Mesh3D) 
     id
 }
 
+pub fn WebGpuRecorder.update_mesh_gpu(mut r: WebGpuRecorder, id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+    if !r.gpu_meshes.update(id, mesh) { return false }
+    let idx = id.id.to_u64()
+    if idx < r.mesh_uploaded_gen.len() {
+        r.mesh_uploaded_gen[idx] = 0u32
+    }
+    true
+}
+
 priv fn WebGpuRecorder.is_mesh_slot_referenced(r: WebGpuRecorder, gpu_slot: u32) -> bool {
     if gpu_slot == 0u32 { return false }
     for i in 0..r.d3_ex.len() {
@@ -2873,6 +2903,7 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             r.batch3d.material_ext = fletch.Material3DExt.default()
             r.active_shader_3d = fletch.Shader3DId.NONE
             r.active_shader_3d_time = 0.0f32
+            r.render_state_3d = fletch.RenderState3D.default()
             r.batch3d.end_camera()
         }
     }
@@ -2995,6 +3026,9 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut r => r.flush_3d_gpu(); r.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
     }
@@ -3030,10 +3064,30 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             }
         }
     }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d_gpu()
+            r.render_state_3d = rs
+        }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d_gpu()
+            r.render_state_3d = fletch.RenderState3D.default()
+        }
+    }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut r =>
             let gpu_slot = r.stage_texture(img)
             let id = r.textures.insert(img.clone())
+            r.record_tex_id(id, gpu_slot)
+            id
+        }
+    }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut r =>
+            let gpu_slot = r.stage_texture(img)
+            let id = r.textures.insert_clone_srgb(img)
             r.record_tex_id(id, gpu_slot)
             id
         }
@@ -3090,6 +3144,13 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             r.flush_3d_gpu()
             r.flush_2d_gpu()
             r.textures.set_wrap(id, wrap)
+        }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d_gpu()
+            r.flush_2d_gpu()
+            r.textures.set_anisotropy(id, max_anisotropy)
         }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
@@ -3455,7 +3516,10 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             for i in 0..r.v2.len() { out_v2[i] = r.v2[i] }
             for i in 0..r.i2.len() { out_i2[i] = r.i2[i] }
             for i in 0..r.d2.len() { out_d2[i] = r.d2[i] }
-            for i in 0..r.tex_uploads.len() { out_tex_desc[i] = r.tex_uploads[i] }
+            for i in 0..r.tex_uploads.len() {
+                let u = r.tex_uploads[i]
+                out_tex_desc[i] = WebTexUpload { slot: r.pack_tex_upload_slot(u.slot), width: u.width, height: u.height, byte_offset: u.byte_offset }
+            }
             for i in 0..r.tex_pixels.len() { out_tex_px[i] = r.tex_pixels[i] }
             out_hdr = WebSceneHeader {
                 v3_count: r.v3.len().to_u32(),
@@ -3709,6 +3773,7 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             r.batch3d.material_ext = fletch.Material3DExt.default()
             r.active_shader_3d = fletch.Shader3DId.NONE
             r.active_shader_3d_time = 0.0f32
+            r.render_state_3d = fletch.RenderState3D.default()
             r.batch3d.end_camera()
         }
     }
@@ -3916,6 +3981,9 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut r => r.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut r => r.flush_3d(); r.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut r => r.unload_mesh_gpu(id) }
     }
@@ -3965,10 +4033,30 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             }
         }
     }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.render_state_3d = rs
+        }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.render_state_3d = fletch.RenderState3D.default()
+        }
+    }
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut r =>
             let gpu_slot = r.stage_texture(img)
             let id = r.textures.insert(img.clone())
+            r.record_tex_id(id, gpu_slot)
+            id
+        }
+    }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut r =>
+            let gpu_slot = r.stage_texture(img)
+            let id = r.textures.insert_clone_srgb(img)
             r.record_tex_id(id, gpu_slot)
             id
         }
@@ -4025,6 +4113,13 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             r.flush_3d()
             r.flush_2d()
             r.textures.set_wrap(id, wrap)
+        }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d()
+            r.flush_2d()
+            r.textures.set_anisotropy(id, max_anisotropy)
         }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
@@ -4533,7 +4628,10 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             for i in 0..r.v2.len() { out_v2[i] = r.v2[i] }
             for i in 0..r.i2.len() { out_i2[i] = r.i2[i] }
             for i in 0..r.d2.len() { out_d2[i] = r.d2[i] }
-            for i in 0..r.tex_uploads.len() { out_tex_desc[i] = r.tex_uploads[i] }
+            for i in 0..r.tex_uploads.len() {
+                let u = r.tex_uploads[i]
+                out_tex_desc[i] = WebTexUpload { slot: r.pack_tex_upload_slot(u.slot), width: u.width, height: u.height, byte_offset: u.byte_offset }
+            }
             for i in 0..r.tex_pixels.len() { out_tex_px[i] = r.tex_pixels[i] }
             out_hdr = WebSceneHeader {
                 v3_count: r.v3.len().to_u32(),

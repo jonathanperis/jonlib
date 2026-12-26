@@ -1571,6 +1571,13 @@ fn smith_ggx(ndv: f32, ndl: f32, k: f32) -> f32 {
   return gv * gl;
 }
 
+fn srgb_to_linear3(c: vec3f) -> vec3f {
+  let x = clamp(c, vec3f(0.0), vec3f(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3f(0.055)) / 1.055, vec3f(2.4));
+  return select(hi, lo, x <= vec3f(0.04045));
+}
+
 fn eval_ggx_light(
   wpos: vec3f, nn: vec3f, vdir: vec3f, base_rgb: vec3f,
   metal: f32, rough: f32,
@@ -1610,7 +1617,7 @@ fn eval_ggx_light(
   let k = ((r + 1.0) * (r + 1.0)) * 0.125;
   let ior_s = clamp(ext.extra_meta.y, 0.0, 2.0);
   let f0 = mix(vec3f(0.04 * ior_s), base_rgb, metal);
-  let diff = base_rgb * ((1.0 - metal) * ndl);
+  var diff = vec3f(0.0);
   var spec = vec3f(0.0);
   if (ndl > 0.0) {
     let hv = lvec + vdir;
@@ -1622,6 +1629,8 @@ fn eval_ggx_light(
     let om2 = om * om;
     let sch = om2 * om2 * om;
     let fr = f0 + (vec3f(1.0) - f0) * sch;
+    let kd = (vec3f(1.0) - fr) * (1.0 - metal);
+    diff = kd * base_rgb * ndl;
     let denom = max(4.0 * ndv * ndl, 1e-4);
     spec = fr * (ggx_ndf(ndh, a2) * smith_ggx(ndv, ndl, k) / denom) * ndl;
     if (ext.pbr_ext.y > 0.0) {
@@ -1639,7 +1648,7 @@ fn eval_ggx_light(
     let wndl = clamp((dot(nn, lvec) + wrap) / (1.0 + wrap), 0.0, 1.0);
     let back = max(dot(vdir, -lvec), 0.0);
     let sa = (wndl * 0.5 + back * back * 0.5) * clamp(ext.pbr_ext.w, 0.0, 2.0) * (1.0 - metal);
-    sss = ext.sss_color_wrap.xyz * base_rgb * sa;
+    sss = srgb_to_linear3(ext.sss_color_wrap.xyz) * base_rgb * sa;
   }
   return (diff + spec + sss) * color_int.xyz * (color_int.w * atten);
 }
@@ -1854,7 +1863,7 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
   let ggx_on = ext.pbr_ext.x > 0.5 || ext.pbr_ext.y > 0.0 || ext.pbr_ext.w > 0.0;
   if (pbr_flags != 0 || ext_on) {
     let alb = textureSampleLevel(tex, samp, in.uv, 0.0);
-    let base_rgb = in.base_rgb * alb.xyz;
+    let base_rgb = select(in.base_rgb, srgb_to_linear3(in.base_rgb), ggx_on) * alb.xyz;
     let nlen = length(in.wnrm);
     var nn = select(vec3f(0.0, 1.0, 0.0), in.wnrm / nlen, nlen > 1e-8);
     if ((pbr_flags & 1) != 0) {
@@ -1934,10 +1943,11 @@ fn shade_3d_vert(wpos: vec3f, n: vec3f, uv: vec2f, vcol: vec4f) -> Vary3D {
       let hemi = eval_sky_rgb(nn, env, 1.0);
       let refl = nn * (2.0 * dot(nn, vdir)) - vdir;
       let env_s = eval_sky_rgb(refl, env, 1.0);
-      let sw = (0.25 + 0.75 * eff_metal) * sm;
+      let cc_boost = select(0.0, ext.pbr_ext.y * (1.0 - ext.pbr_ext.z) * 0.5, ext.pbr_ext.y > 0.0);
+      let sw = (0.25 + 0.75 * eff_metal) * sm + cc_boost;
       lit_pbr += (base_rgb * hemi * 0.5 * ao + env_s * sw) * env.sky_horizon.w;
     }
-    var em = u3.mat_emissive.xyz * u3.mat_pbr.w;
+    var em = select(u3.mat_emissive.xyz, srgb_to_linear3(u3.mat_emissive.xyz), ggx_on) * u3.mat_pbr.w;
     if ((pbr_flags & 4) != 0) {
       em *= textureSampleLevel(em_tex, samp_em, in.uv, 0.0).xyz;
     }
@@ -2268,6 +2278,63 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
       let shaft = (open_sum * 0.125) * scatter * pfx.p.z * (0.25 + 0.75 * d0);
       col = vec4f(mix(c0.rgb, tr, clamp(fog, 0.0, 1.0)) + tr * shaft, c0.a);
     }
+    case 13: {
+      let tx = 1.0 / fw;
+      let ty = 1.0 / fh;
+      let src = sample_clamped(in.uv);
+      let e = src.rgb;
+      let b = sample_clamped(in.uv + vec2f(0.0, -ty)).rgb;
+      let d = sample_clamped(in.uv + vec2f(-tx, 0.0)).rgb;
+      let f = sample_clamped(in.uv + vec2f(tx, 0.0)).rgb;
+      let h = sample_clamped(in.uv + vec2f(0.0, ty)).rgb;
+      let mn = min(min(b, d), min(e, min(f, h)));
+      let mx = max(max(b, d), max(e, max(f, h)));
+      let head = max(vec3f(1.0) - mx, vec3f(0.0));
+      let amp = sqrt(clamp(min(mn, head) / max(mx, vec3f(0.0001)), vec3f(0.0), vec3f(1.0)));
+      let peak = -1.0 / mix(8.0, 5.0, clamp(pfx.p.x, 0.0, 1.0));
+      let w = amp * peak;
+      let num = e + (b + d + f + h) * w;
+      let den = max(vec3f(1.0) + w * 4.0, vec3f(0.0001));
+      col = vec4f((num / den) * tr, src.a);
+    }
+    case 14: {
+      let c0 = sample_clamped(in.uv);
+      let d0 = sample_depth_clamped(in.uv);
+      if (d0 >= 0.9995 || pfx.p.x <= 0.0) {
+        col = c0;
+      } else {
+        let tx = 1.0 / fw;
+        let ty = 1.0 / fh;
+        let dr = sample_depth_clamped(in.uv + vec2f(tx, 0.0));
+        let dd = sample_depth_clamped(in.uv + vec2f(0.0, ty));
+        let sn = normalize(vec3f((d0 - dr) * 24.0, (d0 - dd) * 24.0, 1.0));
+        let rdir = normalize(vec2f(sn.x, sn.y - 0.35));
+        let step_px = max(pfx.p.y, 4.0) * 0.125;
+        let suv1 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let sd1 = sample_depth_clamped(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 < d0 && (d0 - sd1) < pfx.p.z;
+        let suv2 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let sd2 = sample_depth_clamped(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 < d0 && (d0 - sd2) < pfx.p.z;
+        let suv3 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 3.0); let sd3 = sample_depth_clamped(suv3); let ok3 = suv3.x > 0.01 && suv3.x < 0.99 && suv3.y > 0.01 && suv3.y < 0.99 && sd3 < 0.999 && sd3 < d0 && (d0 - sd3) < pfx.p.z;
+        let suv4 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 4.0); let sd4 = sample_depth_clamped(suv4); let ok4 = suv4.x > 0.01 && suv4.x < 0.99 && suv4.y > 0.01 && suv4.y < 0.99 && sd4 < 0.999 && sd4 < d0 && (d0 - sd4) < pfx.p.z;
+        let suv5 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 5.0); let sd5 = sample_depth_clamped(suv5); let ok5 = suv5.x > 0.01 && suv5.x < 0.99 && suv5.y > 0.01 && suv5.y < 0.99 && sd5 < 0.999 && sd5 < d0 && (d0 - sd5) < pfx.p.z;
+        let suv6 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 6.0); let sd6 = sample_depth_clamped(suv6); let ok6 = suv6.x > 0.01 && suv6.x < 0.99 && suv6.y > 0.01 && suv6.y < 0.99 && sd6 < 0.999 && sd6 < d0 && (d0 - sd6) < pfx.p.z;
+        let suv7 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 7.0); let sd7 = sample_depth_clamped(suv7); let ok7 = suv7.x > 0.01 && suv7.x < 0.99 && suv7.y > 0.01 && suv7.y < 0.99 && sd7 < 0.999 && sd7 < d0 && (d0 - sd7) < pfx.p.z;
+        let suv8 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 8.0); let sd8 = sample_depth_clamped(suv8); let ok8 = suv8.x > 0.01 && suv8.x < 0.99 && suv8.y > 0.01 && suv8.y < 0.99 && sd8 < 0.999 && sd8 < d0 && (d0 - sd8) < pfx.p.z;
+        var hit_uv = in.uv; var hit_f = 0.0;
+        if (ok1) { hit_uv = suv1; hit_f = 8.0 / 9.0; }
+        else if (ok2) { hit_uv = suv2; hit_f = 7.0 / 9.0; }
+        else if (ok3) { hit_uv = suv3; hit_f = 6.0 / 9.0; }
+        else if (ok4) { hit_uv = suv4; hit_f = 5.0 / 9.0; }
+        else if (ok5) { hit_uv = suv5; hit_f = 4.0 / 9.0; }
+        else if (ok6) { hit_uv = suv6; hit_f = 3.0 / 9.0; }
+        else if (ok7) { hit_uv = suv7; hit_f = 2.0 / 9.0; }
+        else if (ok8) { hit_uv = suv8; hit_f = 1.0 / 9.0; }
+        let ex = min(hit_uv.x, 1.0 - hit_uv.x);
+        let ey = min(hit_uv.y, 1.0 - hit_uv.y);
+        let ef = clamp(min(ex, ey) * pfx.p.w * 4.0, 0.0, 1.0);
+        let hw = clamp(hit_f * ef * pfx.p.x, 0.0, 1.0);
+        let hc = sample_clamped(hit_uv).rgb * tr;
+        col = vec4f(mix(c0.rgb, hc, hw), c0.a);
+      }
+    }
     default: {
       col = sample_clamped(in.uv);
     }
@@ -2531,6 +2598,10 @@ float ggxNdf(float ndh, float a2) {
 float smithGgx(float ndv, float ndl, float k) {
   return (ndv / max(ndv * (1.0 - k) + k, 1e-6)) * (ndl / max(ndl * (1.0 - k) + k, 1e-6));
 }
+vec3 srgbToLin3(vec3 c) {
+  vec3 cl = clamp(c, 0.0, 1.0);
+  return mix(cl / 12.92, pow((cl + vec3(0.055)) / 1.055, vec3(2.4)), step(vec3(0.04045), cl));
+}
 vec3 evalGgxLightFs(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float metal, float rough, vec4 pk, vec4 dr, vec4 ci, vec4 cp) {
   int kind = int(pk.w + 0.5);
   if (kind == 0) return vec3(0.0);
@@ -2566,7 +2637,7 @@ vec3 evalGgxLightFs(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float metal, fl
   float k = ((r + 1.0) * (r + 1.0)) * 0.125;
   float iorS = clamp(u_ext[10].y, 0.0, 2.0);
   vec3 f0 = mix(vec3(0.04 * iorS), baseRgb, metal);
-  vec3 diff = baseRgb * ((1.0 - metal) * ndl);
+  vec3 diff = vec3(0.0);
   vec3 spec = vec3(0.0);
   if (ndl > 0.0) {
     vec3 hv = lvec + vdir;
@@ -2576,6 +2647,8 @@ vec3 evalGgxLightFs(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float metal, fl
     float hdv = max(dot(hn, vdir), 0.0);
     float om = 1.0 - hdv; float om2 = om * om; float sch = om2 * om2 * om;
     vec3 fr = f0 + (1.0 - f0) * sch;
+    vec3 kd = (vec3(1.0) - fr) * (1.0 - metal);
+    diff = kd * baseRgb * ndl;
     float denom = max(4.0 * ndv * ndl, 1e-4);
     spec = fr * (ggxNdf(ndh, a2) * smithGgx(ndv, ndl, k) / denom) * ndl;
     if (u_ext[0].y > 0.0) {
@@ -2593,7 +2666,7 @@ vec3 evalGgxLightFs(vec3 wpos, vec3 nn, vec3 vdir, vec3 baseRgb, float metal, fl
     float wndl = clamp((dot(nn, lvec) + wrap) / (1.0 + wrap), 0.0, 1.0);
     float back = max(dot(vdir, -lvec), 0.0);
     float sa = (wndl * 0.5 + back * back * 0.5) * clamp(u_ext[0].w, 0.0, 2.0) * (1.0 - metal);
-    sss = u_ext[1].xyz * baseRgb * sa;
+    sss = srgbToLin3(u_ext[1].xyz) * baseRgb * sa;
   }
   return (diff + spec + sss) * ci.xyz * (ci.w * atten);
 }
@@ -2681,7 +2754,7 @@ void main() {
   bool ggxOn = u_ext[0].x > 0.5 || u_ext[0].y > 0.0 || u_ext[0].w > 0.0;
   if (pbrFlags != 0 || extOn) {
     vec4 alb = texture(u_tex, v_uv);
-    vec3 baseRgb = v_base_rgb * alb.xyz;
+    vec3 baseRgb = (ggxOn ? srgbToLin3(v_base_rgb) : v_base_rgb) * alb.xyz;
     float nl = length(v_wnrm);
     vec3 nn = (nl > 1e-8) ? (v_wnrm / nl) : vec3(0.0, 1.0, 0.0);
     if ((pbrFlags & 1) != 0) {
@@ -2763,10 +2836,11 @@ void main() {
       vec3 hemi = evalSkyRgb(nn, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
       vec3 refl = nn * (2.0 * dot(nn, vdir)) - vdir;
       vec3 envS = evalSkyRgb(refl, u_env[5], u_env[6], u_env[7], u_env[8], 1.0);
-      float sw = (0.25 + 0.75 * effMetal) * sm;
+      float ccBoost = (u_ext[0].y > 0.0) ? (u_ext[0].y * (1.0 - u_ext[0].z) * 0.5) : 0.0;
+      float sw = (0.25 + 0.75 * effMetal) * sm + ccBoost;
       litPbr += (baseRgb * hemi * 0.5 * ao + envS * sw) * u_env[6].w;
     }
-    vec3 em = u_data[8].xyz * u_data[7].w;
+    vec3 em = (ggxOn ? srgbToLin3(u_data[8].xyz) : u_data[8].xyz) * u_data[7].w;
     if ((pbrFlags & 4) != 0) {
       em *= texture(u_em_tex, v_uv).xyz;
     }
@@ -3052,6 +3126,52 @@ void main() {
     float scatter = exp(-length(v_uv - sun) * u_p.w);
     float shaft = (openSum * 0.125) * scatter * u_p.z * (0.25 + 0.75 * d0);
     col = vec4(mix(c0.rgb, tr, clamp(fog, 0.0, 1.0)) + tr * shaft, c0.a);
+  } else if (kind == 13) {
+    float tx = 1.0 / fw, ty = 1.0 / fh;
+    vec4 src = sampleClamped(v_uv);
+    vec3 e = src.rgb;
+    vec3 b = sampleClamped(v_uv + vec2(0.0, -ty)).rgb;
+    vec3 d = sampleClamped(v_uv + vec2(-tx, 0.0)).rgb;
+    vec3 f = sampleClamped(v_uv + vec2(tx, 0.0)).rgb;
+    vec3 h = sampleClamped(v_uv + vec2(0.0, ty)).rgb;
+    vec3 mn = min(min(b, d), min(e, min(f, h)));
+    vec3 mx = max(max(b, d), max(e, max(f, h)));
+    vec3 head = max(vec3(1.0) - mx, vec3(0.0));
+    vec3 amp = sqrt(clamp(min(mn, head) / max(mx, vec3(0.0001)), 0.0, 1.0));
+    float peak = -1.0 / mix(8.0, 5.0, clamp(u_p.x, 0.0, 1.0));
+    vec3 w = amp * peak;
+    vec3 num = e + (b + d + f + h) * w;
+    vec3 den = max(vec3(1.0) + w * 4.0, vec3(0.0001));
+    col = vec4((num / den) * tr, src.a);
+  } else if (kind == 14) {
+    vec4 c0 = sampleClamped(v_uv);
+    float d0 = sampleDepthClamped(v_uv);
+    if (d0 >= 0.9995 || u_p.x <= 0.0) {
+      col = c0;
+    } else {
+      float tx = 1.0 / fw, ty = 1.0 / fh;
+      float dr = sampleDepthClamped(v_uv + vec2(tx, 0.0));
+      float dd = sampleDepthClamped(v_uv + vec2(0.0, ty));
+      vec3 sn = normalize(vec3((d0 - dr) * 24.0, (d0 - dd) * 24.0, 1.0));
+      vec2 rdir = normalize(vec2(sn.x, sn.y - 0.35));
+      float stepPx = max(u_p.y, 4.0) * 0.125;
+      vec2 hitUv = v_uv; float hitF = 0.0;
+      for (int si = 1; si <= 8; si++) {
+        vec2 suv = v_uv + vec2(rdir.x * tx, rdir.y * ty) * (stepPx * float(si));
+        float sd = sampleDepthClamped(suv);
+        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sd < 0.999 && sd < d0 && (d0 - sd) < u_p.z) {
+          hitUv = suv;
+          hitF = float(9 - si) / 9.0;
+          break;
+        }
+      }
+      float ex = min(hitUv.x, 1.0 - hitUv.x);
+      float ey = min(hitUv.y, 1.0 - hitUv.y);
+      float ef = clamp(min(ex, ey) * u_p.w * 4.0, 0.0, 1.0);
+      float hw = clamp(hitF * ef * u_p.x, 0.0, 1.0);
+      vec3 hc = sampleClamped(hitUv).rgb * tr;
+      col = vec4(mix(c0.rgb, hc, hw), c0.a);
+    }
   } else {
     col = sampleClamped(v_uv);
   }
@@ -3425,9 +3545,29 @@ async function createM15WebGpuBackend(canvas, width, height) {
     layout: device.createPipelineLayout({ bindGroupLayouts: [bglU3, bglTex3, bglEnv] }),
     vertex: { module: mod3, entryPoint: entry, buffers: bufs },
     fragment: { module: mod3, entryPoint: "fs_3d", targets: [{ format: fmt, blend }] },
-    primitive: { topology: "triangle-list", cullMode: "none" },
+    primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "none" },
     depthStencil: { format: depthFmt, depthWriteEnabled: true, depthCompare: "less" },
   }));
+  const dynPipe3Layout = device.createPipelineLayout({ bindGroupLayouts: [bglU3, bglTex3, bglEnv] });
+  const dynPipe3Cache = new Map();
+  const c3dDynPipeCache = new Map();
+  const gpuDepthCmps = ["less", "less-equal", "always"];
+  const gpuCullModes = ["none", "back", "front"];
+  const getDynPipe3 = (fmt, depthFmt, hasInst, blendIdx, dt, dnw, cm) => {
+    const key = `${fmt}:${depthFmt}:${hasInst ? 1 : 0}:${blendIdx}:${dt}:${dnw}:${cm}`;
+    let p = dynPipe3Cache.get(key);
+    if (!p) {
+      p = device.createRenderPipeline({
+        layout: dynPipe3Layout,
+        vertex: { module: mod3, entryPoint: hasInst ? "vs_3d_inst" : "vs_3d", buffers: hasInst ? [v3Layout, instLayout] : [v3Layout] },
+        fragment: { module: mod3, entryPoint: "fs_3d", targets: [{ format: fmt, blend: M15_WEBGPU_BLENDS[blendIdx] }] },
+        primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: gpuCullModes[cm] || "none" },
+        depthStencil: { format: depthFmt, depthWriteEnabled: !dnw, depthCompare: gpuDepthCmps[dt] || "less" },
+      });
+      dynPipe3Cache.set(key, p);
+    }
+    return p;
+  };
   const mkPipeSky = (fmt, depthFmt) => device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bglSky] }),
     vertex: { module: modSky, entryPoint: "vs_sky" },
@@ -3521,6 +3661,22 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const sampNearRep = device.createSampler({ magFilter: "nearest", minFilter: "nearest", addressModeU: "repeat", addressModeV: "repeat" });
   const sampLinRep = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
   const samplersByFlag = [sampNear, sampLin, sampNearRep, sampLinRep];
+  const gpuAnisoLevels = [1, 2, 4, 8, 16];
+  const gpuAnisoSamplers = new Map();
+  const getGpuSampler = (sflags, anisoBucket) => {
+    const sf = sflags & 3;
+    const ab = anisoBucket & 7;
+    if (ab === 0) return samplersByFlag[sf];
+    const key = `${sf}:${ab}`;
+    let s = gpuAnisoSamplers.get(key);
+    if (!s) {
+      const am = (sf & 2) !== 0 ? "repeat" : "clamp-to-edge";
+      const ma = gpuAnisoLevels[Math.min(ab, 4)];
+      s = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: am, addressModeV: am, maxAnisotropy: ma });
+      gpuAnisoSamplers.set(key, s);
+    }
+    return s;
+  };
 
   const whiteTex = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
   device.queue.writeTexture({ texture: whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
@@ -3597,19 +3753,37 @@ async function createM15WebGpuBackend(canvas, width, height) {
         layout: c3dPipeLayout,
         vertex: { module: entry.mod, entryPoint: "vs_c3d", buffers: [v3Layout] },
         fragment: { module: entry.mod, entryPoint: "fs_c3d", targets: [{ format: fmt, blend }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
+        primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "none" },
         depthStencil: { format: depthFmt, depthWriteEnabled: true, depthCompare: "less" },
       }));
       const pInst = M15_WEBGPU_BLENDS.map((blend) => device.createRenderPipeline({
         layout: c3dPipeLayout,
         vertex: { module: entry.mod, entryPoint: "vs_c3d_inst", buffers: [v3Layout, instLayout] },
         fragment: { module: entry.mod, entryPoint: "fs_c3d", targets: [{ format: fmt, blend }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
+        primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: "none" },
         depthStencil: { format: depthFmt, depthWriteEnabled: true, depthCompare: "less" },
       }));
       entry.pipes.set(pkey, { p, pInst });
     }
     return entry.pipes.get(pkey);
+  };
+  const getC3dDynPipe = (slot, gen, fmt, depthFmt, hasInst, blendIdx, dt, dnw, cm) => {
+    const skey = `${slot}:${gen}`;
+    const entry = c3dShaderCache.get(skey);
+    if (!entry) return null;
+    const key = `${skey}:${fmt}:${depthFmt}:${hasInst ? 1 : 0}:${blendIdx}:${dt}:${dnw}:${cm}`;
+    let p = c3dDynPipeCache.get(key);
+    if (!p) {
+      p = device.createRenderPipeline({
+        layout: c3dPipeLayout,
+        vertex: { module: entry.mod, entryPoint: hasInst ? "vs_c3d_inst" : "vs_c3d", buffers: hasInst ? [v3Layout, instLayout] : [v3Layout] },
+        fragment: { module: entry.mod, entryPoint: "fs_c3d", targets: [{ format: fmt, blend: M15_WEBGPU_BLENDS[blendIdx] }] },
+        primitive: { topology: "triangle-list", frontFace: "ccw", cullMode: gpuCullModes[cm] || "none" },
+        depthStencil: { format: depthFmt, depthWriteEnabled: !dnw, depthCompare: gpuDepthCmps[dt] || "less" },
+      });
+      c3dDynPipeCache.set(key, p);
+    }
+    return p;
   };
 
   const syncShaders3D = (descs, srcBytes, drawsBytes) => {
@@ -3630,7 +3804,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
       }
     }
     for (const skey of c3dShaderCache.keys()) {
-      if (!alive.has(skey)) c3dShaderCache.delete(skey);
+      if (!alive.has(skey)) {
+        c3dShaderCache.delete(skey);
+        const pref = `${skey}:`;
+        for (const ck of c3dDynPipeCache.keys()) {
+          if (ck.startsWith(pref)) c3dDynPipeCache.delete(ck);
+        }
+      }
     }
     c3dDrawsStaging = drawsBytes ? (drawsBytes instanceof Uint8Array ? drawsBytes : new Uint8Array(drawsBytes)) : new Uint8Array(0);
   };
@@ -3663,6 +3843,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
           }
           continue;
         }
+        if (entry && entry.gen === m.gen && vBytes <= entry.vCap && iBytes <= entry.iCap) {
+          device.queue.writeBuffer(entry.vbuf, 0, vertsBytes, vOff, vBytes);
+          device.queue.writeBuffer(entry.ibuf, 0, indicesBytes, iOff, iBytes);
+          entry.vertCount = m.vertCount >>> 0;
+          entry.indexCount = m.idxCount >>> 0;
+          continue;
+        }
         let vbuf = null;
         let ibuf = null;
         try {
@@ -3679,7 +3866,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
           entry.vbuf.destroy();
           entry.ibuf.destroy();
         }
-        meshCache.set(m.meshSlot, { vbuf, ibuf, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
+        meshCache.set(m.meshSlot, { vbuf, ibuf, vCap: vBytes, iCap: iBytes, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
       }
     }
     for (const [slot, entry] of meshCache.entries()) {
@@ -3747,25 +3934,32 @@ async function createM15WebGpuBackend(canvas, width, height) {
       let invalidatePbr = false;
       const seenTexSlots = new Set();
       const texMap = new Map();
+      const texAnisoMap = new Map();
       const tdBase = s.td.p >>> 2;
       for (let i = 0; i < d.texCount; i++) {
-        const slot = mv.u32[tdBase + i * 4];
+        const rawSlot = mv.u32[tdBase + i * 4];
+        const slot = rawSlot & 0xFFFFFF;
+        const aniso = (rawSlot >>> 24) & 7;
+        const srgb = (rawSlot >>> 31) !== 0;
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
         if (!slot || !validTexDims(tw, th, off, d.texBytes)) continue;
         seenTexSlots.add(slot);
         let cached = texCache.get(slot);
-        if (!cached || cached.w !== tw || cached.h !== th) {
+        if (!cached || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb) {
           if (cached) cached.tex.destroy();
-          const t = device.createTexture({ size: [tw, th], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+          const t = device.createTexture({ size: [tw, th], format: srgb ? "rgba8unorm-srgb" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
           const tv = t.createView();
-          cached = { tex: t, view: tv, w: tw, h: th, ent: makeTexEntries(tv) };
+          cached = { tex: t, view: tv, w: tw, h: th, srgb, aniso, ent: makeTexEntries(tv) };
           texCache.set(slot, cached);
           invalidatePbr = true;
+        } else {
+          cached.aniso = aniso;
         }
         device.queue.writeTexture({ texture: cached.tex }, mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4), { bytesPerRow: tw * 4 }, [tw, th]);
         texMap.set(slot, cached.ent);
+        texAnisoMap.set(slot, aniso);
       }
       for (const [slot, cached] of texCache.entries()) {
         if (cached.isCompressed) {
@@ -3971,8 +4165,12 @@ async function createM15WebGpuBackend(canvas, width, height) {
           else { pass.setVertexBuffer(0, vb3); pass.setIndexBuffer(ib3, "uint32"); }
           const rawSlot = item.texSlot & 65535;
           const texSflags = (item.texSlot >>> 16) & 3;
+          const rsDt = (item.texSlot >>> 27) & 3;
+          const rsDnw = (item.texSlot >>> 29) & 1;
+          const rsCm = (item.texSlot >>> 30) & 3;
           const safeSlot = (selfTex !== 0 && rawSlot === selfTex) ? 0 : rawSlot;
           const ent = texMap.get(safeSlot) || whiteEnt;
+          const texAniso = safeSlot !== 0 ? (texAnisoMap.get(safeSlot) || 0) : 0;
           const pbrMask = item.flags & 0x3FFFFFFF;
           const blendIdx = (item.flags >>> 30) & 3;
           const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
@@ -3984,25 +4182,27 @@ async function createM15WebGpuBackend(canvas, width, height) {
               const auxRaw = cU[2];
               const auxSafe = (selfTex !== 0 && auxRaw === selfTex) ? 0 : auxRaw;
               const auxEnt = auxSafe !== 0 ? (texMap.get(auxSafe) || whiteEnt) : whiteEnt;
-              const tkey = `${ent.viewId}:${texSflags}:${auxEnt.viewId}`;
+              const auxAniso = auxSafe !== 0 ? (texAnisoMap.get(auxSafe) || 0) : 0;
+              const tkey = `${ent.viewId}:${texSflags}:${texAniso}:${auxEnt.viewId}:${auxAniso}`;
               let cTexBg = c3dTexBgCache.get(tkey);
               if (!cTexBg) {
                 cTexBg = device.createBindGroup({
                   layout: bglC3dTex,
                   entries: [
-                    { binding: 0, resource: samplersByFlag[texSflags] },
+                    { binding: 0, resource: getGpuSampler(texSflags, texAniso) },
                     { binding: 1, resource: ent.view },
                     { binding: 2, resource: auxEnt.view },
-                    { binding: 3, resource: sampLin },
+                    { binding: 3, resource: getGpuSampler(1, auxAniso) },
                   ],
                 });
                 c3dTexBgCache.set(tkey, cTexBg);
               }
+              const useDynC3 = rsDt !== 0 || rsDnw !== 0 || rsCm !== 0;
               if (item.instanceCount > 0) {
-                pass.setPipeline(cPipes.pInst[blendIdx]);
+                pass.setPipeline(useDynC3 ? (getC3dDynPipe(cU[0], cU[1], pipes.fmt, pipes.depthFmt, true, blendIdx, rsDt, rsDnw, rsCm) || cPipes.pInst[blendIdx]) : cPipes.pInst[blendIdx]);
                 pass.setVertexBuffer(1, instBuf);
               } else {
-                pass.setPipeline(cPipes.p[blendIdx]);
+                pass.setPipeline(useDynC3 ? (getC3dDynPipe(cU[0], cU[1], pipes.fmt, pipes.depthFmt, false, blendIdx, rsDt, rsDnw, rsCm) || cPipes.p[blendIdx]) : cPipes.p[blendIdx]);
               }
               pass.setBindGroup(0, c3dUBg, [(c3dIdx1 - 1) * M15_C3D_SCENE_STRIDE, (c3dIdx1 - 1) * M15_C3D_PARAMS_BYTES]);
               pass.setBindGroup(1, cTexBg);
@@ -4012,45 +4212,49 @@ async function createM15WebGpuBackend(canvas, width, height) {
               continue;
             }
           }
+          const rawNs = pbrMask & 1023;
+          const rawMs = (pbrMask >>> 10) & 1023;
+          const rawEs = (pbrMask >>> 20) & 1023;
+          const ns = (selfTex !== 0 && rawNs === selfTex) ? 0 : rawNs;
+          const ms = (selfTex !== 0 && rawMs === selfTex) ? 0 : rawMs;
+          const es = (selfTex !== 0 && rawEs === selfTex) ? 0 : rawEs;
+          const nAniso = ns !== 0 ? (texAnisoMap.get(ns) || 0) : 0;
+          const mAniso = ms !== 0 ? (texAnisoMap.get(ms) || 0) : 0;
+          const eAniso = es !== 0 ? (texAnisoMap.get(es) || 0) : 0;
           let bg3 = ent.bg3;
-          if (pbrMask !== 0 || texSflags !== 0) {
-            const rawNs = pbrMask & 1023;
-            const rawMs = (pbrMask >>> 10) & 1023;
-            const rawEs = (pbrMask >>> 20) & 1023;
-            const ns = (selfTex !== 0 && rawNs === selfTex) ? 0 : rawNs;
-            const ms = (selfTex !== 0 && rawMs === selfTex) ? 0 : rawMs;
-            const es = (selfTex !== 0 && rawEs === selfTex) ? 0 : rawEs;
+          if (pbrMask !== 0 || texSflags !== 0 || texAniso !== 0 || nAniso !== 0 || mAniso !== 0 || eAniso !== 0) {
             const nSf = ns !== 0 ? ((item.texSlot >>> 18) & 3) : 0;
             const mSf = ms !== 0 ? ((item.texSlot >>> 20) & 3) : 0;
             const eSf = es !== 0 ? ((item.texSlot >>> 22) & 3) : 0;
             const nEnt = ns !== 0 ? (texMap.get(ns) || whiteEnt) : whiteEnt;
             const mEnt = ms !== 0 ? (texMap.get(ms) || whiteEnt) : whiteEnt;
             const eEnt = es !== 0 ? (texMap.get(es) || whiteEnt) : whiteEnt;
-            const key = `${ent.viewId}:${texSflags}:${nEnt.viewId}:${nSf}:${mEnt.viewId}:${mSf}:${eEnt.viewId}:${eSf}`;
+            const key = `${ent.viewId}:${texSflags}:${texAniso}:${nEnt.viewId}:${nSf}:${nAniso}:${mEnt.viewId}:${mSf}:${mAniso}:${eEnt.viewId}:${eSf}:${eAniso}`;
             let cached = pbrBgCache.get(key);
             if (!cached) {
               cached = device.createBindGroup({
                 layout: bglTex3,
                 entries: [
-                  { binding: 0, resource: samplersByFlag[texSflags] },
+                  { binding: 0, resource: getGpuSampler(texSflags, texAniso) },
                   { binding: 1, resource: ent.view },
                   { binding: 2, resource: nEnt.view },
                   { binding: 3, resource: mEnt.view },
                   { binding: 4, resource: eEnt.view },
-                  { binding: 5, resource: samplersByFlag[nSf] },
-                  { binding: 6, resource: samplersByFlag[mSf] },
-                  { binding: 7, resource: samplersByFlag[eSf] },
+                  { binding: 5, resource: getGpuSampler(nSf, nAniso) },
+                  { binding: 6, resource: getGpuSampler(mSf, mAniso) },
+                  { binding: 7, resource: getGpuSampler(eSf, eAniso) },
                 ],
               });
               pbrBgCache.set(key, cached);
             }
             bg3 = cached;
           }
+          const useDyn3 = rsDt !== 0 || rsDnw !== 0 || rsCm !== 0;
           if (item.instanceCount > 0) {
-            pass.setPipeline(pipes.p3Inst[blendIdx]);
+            pass.setPipeline(useDyn3 ? getDynPipe3(pipes.fmt, pipes.depthFmt, true, blendIdx, rsDt, rsDnw, rsCm) : pipes.p3Inst[blendIdx]);
             pass.setVertexBuffer(1, instBuf);
           } else {
-            pass.setPipeline(pipes.p3[blendIdx]);
+            pass.setPipeline(useDyn3 ? getDynPipe3(pipes.fmt, pipes.depthFmt, false, blendIdx, rsDt, rsDnw, rsCm) : pipes.p3[blendIdx]);
           }
           pass.setBindGroup(0, u3Bg, [item.uniformIdx * M15_U3_STRIDE]);
           pass.setBindGroup(1, bg3);
@@ -4374,7 +4578,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     else if (idx === 3) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   };
-  const mkTex = (tw, th, bytes, lin, hdr = false) => {
+  const mkTex = (tw, th, bytes, lin, hdr = false, srgb = false) => {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     const f = lin ? gl.LINEAR : gl.NEAREST;
@@ -4383,7 +4587,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     if (hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, tw, th, 0, gl.RGBA, gl.HALF_FLOAT, null);
-    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
     return t;
   };
   const mkDepthTex = (tw, th) => {
@@ -4410,22 +4614,41 @@ function createM15WebGl2Backend(canvas, width, height) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(df);
   }
-  const mkGlSampler = (lin, rep) => {
+  const extAniso = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") || gl.getExtension("MOZ_EXT_texture_filter_anisotropic");
+  const maxGlAniso = extAniso ? Number(gl.getParameter(extAniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
+  const glAnisoLevels = [1, 2, 4, 8, 16];
+  const mkGlSampler = (lin, rep, anisoBucket = 0) => {
     const smp = gl.createSampler();
-    const f = lin ? gl.LINEAR : gl.NEAREST;
+    const f = (lin || anisoBucket > 0) ? gl.LINEAR : gl.NEAREST;
     const wm = rep ? gl.REPEAT : gl.CLAMP_TO_EDGE;
     gl.samplerParameteri(smp, gl.TEXTURE_MIN_FILTER, f);
     gl.samplerParameteri(smp, gl.TEXTURE_MAG_FILTER, f);
     gl.samplerParameteri(smp, gl.TEXTURE_WRAP_S, wm);
     gl.samplerParameteri(smp, gl.TEXTURE_WRAP_T, wm);
+    if (extAniso && anisoBucket > 0 && maxGlAniso > 1) {
+      gl.samplerParameterf(smp, extAniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(glAnisoLevels[Math.min(anisoBucket, 4)], maxGlAniso));
+    }
     return smp;
   };
   const glSamplers = [
-    mkGlSampler(false, false),
-    mkGlSampler(true, false),
-    mkGlSampler(false, true),
-    mkGlSampler(true, true),
+    mkGlSampler(false, false, 0),
+    mkGlSampler(true, false, 0),
+    mkGlSampler(false, true, 0),
+    mkGlSampler(true, true, 0),
   ];
+  const glAnisoSamplers = new Map();
+  const getGlSampler = (sflags, anisoBucket) => {
+    const sf = sflags & 3;
+    const ab = anisoBucket & 7;
+    if (ab === 0) return glSamplers[sf];
+    const key = `${sf}:${ab}`;
+    let s = glAnisoSamplers.get(key);
+    if (!s) {
+      s = mkGlSampler((sf & 1) !== 0, (sf & 2) !== 0, ab);
+      glAnisoSamplers.set(key, s);
+    }
+    return s;
+  };
   let vb3Cap = M15_MAX_V3 * 36;
   let ib3Cap = M15_MAX_I3 * 4;
   let instCap = M15_MAX_INST * 80;
@@ -4468,6 +4691,15 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.deleteBuffer(entry.ibuf);
             meshCache.delete(m.meshSlot);
           }
+          continue;
+        }
+        if (entry && entry.gen === m.gen && vBytes <= entry.vCap && iBytes <= entry.iCap) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertsBytes.subarray(vOff, vOff + vBytes));
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.ibuf);
+          gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, indicesBytes.subarray(iOff, iOff + iBytes));
+          entry.vertCount = m.vertCount >>> 0;
+          entry.indexCount = m.idxCount >>> 0;
           continue;
         }
         let mvbuf = null;
@@ -4517,7 +4749,7 @@ function createM15WebGl2Backend(canvas, width, height) {
           gl.deleteBuffer(entry.vbuf);
           gl.deleteBuffer(entry.ibuf);
         }
-        meshCache.set(m.meshSlot, { vbuf: mvbuf, ibuf: mibuf, vao3: mvao3, vao3Inst: mvao3Inst, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
+        meshCache.set(m.meshSlot, { vbuf: mvbuf, ibuf: mibuf, vCap: vBytes, iCap: iBytes, vao3: mvao3, vao3Inst: mvao3Inst, vertCount: m.vertCount >>> 0, indexCount: m.idxCount >>> 0, gen: m.gen >>> 0 });
       }
     }
     for (const [slot, entry] of meshCache.entries()) {
@@ -4657,9 +4889,13 @@ function createM15WebGl2Backend(canvas, width, height) {
 
       const seenTexSlots = new Set();
       const texMap = new Map();
+      const texAnisoMap = new Map();
       const tdBase = s.td.p >>> 2;
       for (let i = 0; i < d.texCount; i++) {
-        const slot = mv.u32[tdBase + i * 4];
+        const rawSlot = mv.u32[tdBase + i * 4];
+        const slot = rawSlot & 0xFFFFFF;
+        const aniso = (rawSlot >>> 24) & 7;
+        const srgb = (rawSlot >>> 31) !== 0;
         const tw = mv.u32[tdBase + i * 4 + 1];
         const th = mv.u32[tdBase + i * 4 + 2];
         const off = mv.u32[tdBase + i * 4 + 3];
@@ -4667,15 +4903,17 @@ function createM15WebGl2Backend(canvas, width, height) {
         seenTexSlots.add(slot);
         const px = mv.u8.subarray(s.tp.p + off, s.tp.p + off + tw * th * 4);
         let cached = texCache.get(slot);
-        if (!cached || cached.w !== tw || cached.h !== th) {
+        if (!cached || cached.w !== tw || cached.h !== th || Boolean(cached.srgb) !== srgb) {
           if (cached) gl.deleteTexture(cached.tex);
-          cached = { tex: mkTex(tw, th, px, false), w: tw, h: th };
+          cached = { tex: mkTex(tw, th, px, false, false, srgb), w: tw, h: th, srgb, aniso };
           texCache.set(slot, cached);
         } else {
+          cached.aniso = aniso;
           gl.bindTexture(gl.TEXTURE_2D, cached.tex);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, px);
         }
         texMap.set(slot, cached.tex);
+        texAnisoMap.set(slot, aniso);
       }
       for (const [slot, cached] of texCache.entries()) {
         if (cached.isCompressed) {
@@ -4781,8 +5019,21 @@ function createM15WebGl2Backend(canvas, width, height) {
           const uArr = mv.f32.subarray(uOff, uOff + 100);
           const rawSlot = item.texSlot & 65535;
           const texSflags = (item.texSlot >>> 16) & 3;
+          const rsDt = (item.texSlot >>> 27) & 3;
+          const rsDnw = (item.texSlot >>> 29) & 1;
+          const rsCm = (item.texSlot >>> 30) & 3;
+          gl.depthFunc(rsDt === 2 ? gl.ALWAYS : rsDt === 1 ? gl.LEQUAL : gl.LESS);
+          gl.depthMask(rsDnw === 0);
+          if (rsCm === 0) {
+            gl.disable(gl.CULL_FACE);
+          } else {
+            gl.enable(gl.CULL_FACE);
+            gl.frontFace(flipY < 0 ? gl.CW : gl.CCW);
+            gl.cullFace(rsCm === 2 ? gl.FRONT : gl.BACK);
+          }
           const safeSlot = (selfTex !== 0 && rawSlot === selfTex) ? 0 : rawSlot;
           const t = texMap.get(safeSlot) || whiteTex;
+          const texAniso = safeSlot !== 0 ? (texAnisoMap.get(safeSlot) || 0) : 0;
           const pbrMask = item.flags & 0x3FFFFFFF;
           setGlBlend((item.flags >>> 30) & 3);
           const rawNs = pbrMask & 1023;
@@ -4796,16 +5047,16 @@ function createM15WebGl2Backend(canvas, width, height) {
           const eSf = es !== 0 ? ((item.texSlot >>> 22) & 3) : 0;
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D, ns !== 0 ? (texMap.get(ns) || whiteTex) : whiteTex);
-          gl.bindSampler(2, glSamplers[nSf]);
+          gl.bindSampler(2, getGlSampler(nSf, ns !== 0 ? (texAnisoMap.get(ns) || 0) : 0));
           gl.activeTexture(gl.TEXTURE3);
           gl.bindTexture(gl.TEXTURE_2D, ms !== 0 ? (texMap.get(ms) || whiteTex) : whiteTex);
-          gl.bindSampler(3, glSamplers[mSf]);
+          gl.bindSampler(3, getGlSampler(mSf, ms !== 0 ? (texAnisoMap.get(ms) || 0) : 0));
           gl.activeTexture(gl.TEXTURE4);
           gl.bindTexture(gl.TEXTURE_2D, es !== 0 ? (texMap.get(es) || whiteTex) : whiteTex);
-          gl.bindSampler(4, glSamplers[eSf]);
+          gl.bindSampler(4, getGlSampler(eSf, es !== 0 ? (texAnisoMap.get(es) || 0) : 0));
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, t);
-          gl.bindSampler(0, glSamplers[texSflags]);
+          gl.bindSampler(0, getGlSampler(texSflags, texAniso));
           const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
           if (c3dIdx1 > 0 && c3dIdx1 <= c3dCount) {
             const cBase = (c3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
@@ -4816,7 +5067,7 @@ function createM15WebGl2Backend(canvas, width, height) {
               const auxSafe = (selfTex !== 0 && auxRaw === selfTex) ? 0 : auxRaw;
               gl.activeTexture(gl.TEXTURE2);
               gl.bindTexture(gl.TEXTURE_2D, auxSafe !== 0 ? (texMap.get(auxSafe) || whiteTex) : whiteTex);
-              gl.bindSampler(2, glSamplers[1]);
+              gl.bindSampler(2, getGlSampler(1, auxSafe !== 0 ? (texAnisoMap.get(auxSafe) || 0) : 0));
               gl.activeTexture(gl.TEXTURE0);
               const sf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 16, 72);
               const pf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 16 + M15_C3D_SCENE_BYTES, 64);
@@ -4878,6 +5129,7 @@ function createM15WebGl2Backend(canvas, width, height) {
           }
         }
         if (drawSky) {
+          gl.disable(gl.CULL_FACE);
           gl.depthFunc(gl.LEQUAL);
           gl.depthMask(false);
           gl.disable(gl.BLEND);
@@ -4887,9 +5139,10 @@ function createM15WebGl2Backend(canvas, width, height) {
           gl.uniform1f(locs.skyFlip, flipY);
           gl.bindVertexArray(vaoSky);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
-          gl.depthMask(true);
-          gl.depthFunc(gl.LESS);
         }
+        gl.disable(gl.CULL_FACE);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
         gl.bindSampler(0, null);
         gl.bindSampler(2, null);
         gl.bindSampler(3, null);

@@ -149,12 +149,14 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
 uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pads, size_t cap);
 int32_t fletch_linux_vk_is_active(uint64_t handle);
 uint64_t fletch_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
+uint64_t fletch_linux_tex_create_srgb(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 int32_t fletch_linux_supports_compressed_texture(uint64_t handle, uint32_t fmt);
 uint64_t fletch_linux_tex_create_compressed(uint64_t handle, uint32_t w, uint32_t h, uint32_t fmt, uint32_t mip_count, const uint8_t *mip_bytes, size_t total_len, const uint64_t *mip_offsets, size_t offsets_len, const uint64_t *mip_sizes, size_t sizes_len);
 int32_t fletch_linux_tex_update(uint64_t handle, uint32_t slot, uint32_t gen, const uint8_t *rgba, size_t len);
 int32_t fletch_linux_tex_update_rec(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 void fletch_linux_tex_set_filter(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t filter);
 void fletch_linux_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t wrap);
+void fletch_linux_tex_set_anisotropy(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t aniso);
 int32_t fletch_linux_tex_gen_mipmaps(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t fletch_linux_tex_destroy(uint64_t handle, uint32_t slot, uint32_t gen);
 int32_t fletch_linux_tex_valid(uint64_t handle, uint32_t slot, uint32_t gen);
@@ -169,6 +171,7 @@ int32_t fletch_linux_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
 int32_t fletch_linux_rt_end(uint64_t handle);
 void fletch_linux_rt_pop_discard(uint64_t handle);
 void fletch_linux_set_blend_mode(uint64_t handle, uint32_t mode);
+void fletch_linux_set_render_state_3d(uint64_t handle, uint32_t depth_test, uint32_t depth_write, uint32_t cull_mode);
 void fletch_linux_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h);
 int32_t fletch_linux_clear_active(uint64_t handle, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 int32_t fletch_linux_offscreen_readback(uint64_t handle, uint8_t *out_rgba, size_t out_len);
@@ -307,6 +310,15 @@ int32_t fletch_linux_submit_batch_3d_inst(
 );
 uint64_t fletch_linux_mesh_create(
     uint64_t handle,
+    const FletchLinuxVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+);
+int32_t fletch_linux_mesh_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
     const FletchLinuxVertex3D *verts,
     size_t vert_count,
     const uint32_t *indices,

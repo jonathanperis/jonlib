@@ -126,6 +126,13 @@ static const char *const kFletchMetalShaderSource =
     "    return (ndv / max(ndv * (1.0f - k) + k, 1e-6f)) * (ndl / max(ndl * (1.0f - k) + k, 1e-6f));\n"
     "}\n"
     "\n"
+    "static inline float3 fletch_srgb_to_linear3(float3 c) {\n"
+    "    float3 x = clamp(c, float3(0.0f), float3(1.0f));\n"
+    "    float3 lo = x / 12.92f;\n"
+    "    float3 hi = pow((x + float3(0.055f)) / 1.055f, float3(2.4f));\n"
+    "    return select(hi, lo, x <= float3(0.04045f));\n"
+    "}\n"
+    "\n"
     "static inline float3 fletch_eval_ggx_light(\n"
     "    float3 wpos, float3 nn, float3 vdir, float3 base_rgb, float metal, float rough,\n"
     "    constant FletchExt3DUniforms &ext,\n"
@@ -164,7 +171,7 @@ static const char *const kFletchMetalShaderSource =
     "    float k = ((r + 1.0f) * (r + 1.0f)) * 0.125f;\n"
     "    float f0_d = 0.04f * clamp(ext.extra_meta.y, 0.0f, 2.0f);\n"
     "    float3 f0 = mix(float3(f0_d), base_rgb, metal);\n"
-    "    float3 diff = base_rgb * (1.0f - metal) * ndl;\n"
+    "    float3 diff = float3(0.0f);\n"
     "    float3 spec = float3(0.0f);\n"
     "    if (ndl > 0.0f) {\n"
     "        float3 hv = lvec + vdir;\n"
@@ -174,6 +181,8 @@ static const char *const kFletchMetalShaderSource =
     "        float hdv = max(dot(hn, vdir), 0.0f);\n"
     "        float om = 1.0f - hdv; float om2 = om * om; float sch = om2 * om2 * om;\n"
     "        float3 fr = f0 + (1.0f - f0) * sch;\n"
+    "        float3 kd = (float3(1.0f) - fr) * (1.0f - metal);\n"
+    "        diff = kd * base_rgb * ndl;\n"
     "        float denom = max(4.0f * ndv * ndl, 1e-4f);\n"
     "        spec = fr * (fletch_ggx_ndf(ndh, a2) * fletch_smith_ggx(ndv, ndl, k) / denom) * ndl;\n"
     "        if (ext.pbr_ext.y > 0.0f) {\n"
@@ -191,7 +200,7 @@ static const char *const kFletchMetalShaderSource =
     "        float wndl = clamp((dot(nn, lvec) + wrap) / (1.0f + wrap), 0.0f, 1.0f);\n"
     "        float back = max(dot(vdir, -lvec), 0.0f);\n"
     "        float sa = (wndl * 0.5f + back * back * 0.5f) * clamp(ext.pbr_ext.w, 0.0f, 2.0f) * (1.0f - metal);\n"
-    "        sss = ext.sss_color_wrap.xyz * base_rgb * sa;\n"
+    "        sss = fletch_srgb_to_linear3(ext.sss_color_wrap.xyz) * base_rgb * sa;\n"
     "    }\n"
     "    return (diff + spec + sss) * color_int.xyz * (color_int.w * atten);\n"
     "}\n"
@@ -577,7 +586,7 @@ static const char *const kFletchMetalShaderSource =
     "    bool ggx_on = ext.pbr_ext.x > 0.5f || ext.pbr_ext.y > 0.0f || ext.pbr_ext.w > 0.0f;\n"
     "    if (pbr_flags != 0 || ext_on) {\n"
     "        float4 alb = tex.sample(s, in.uv);\n"
-    "        float3 base_rgb = in.base_rgb * alb.xyz;\n"
+    "        float3 base_rgb = (ggx_on ? fletch_srgb_to_linear3(in.base_rgb) : in.base_rgb) * alb.xyz;\n"
     "        float nlen = length(in.wnrm);\n"
     "        float3 nn = (nlen > 1e-8f) ? (in.wnrm / nlen) : float3(0.0f, 1.0f, 0.0f);\n"
     "        if ((pbr_flags & 1) != 0) {\n"
@@ -657,7 +666,7 @@ static const char *const kFletchMetalShaderSource =
     "            float sw = (0.25f + 0.75f * eff_metal) * sm + cc_boost;\n"
     "            lit += (base_rgb * hemi * 0.5f * ao + env_s * sw) * env.sky_horizon.w;\n"
     "        }\n"
-    "        float3 em = u.mat_emissive.xyz * u.mat_pbr.w;\n"
+    "        float3 em = (ggx_on ? fletch_srgb_to_linear3(u.mat_emissive.xyz) : u.mat_emissive.xyz) * u.mat_pbr.w;\n"
     "        if ((pbr_flags & 4) != 0) {\n"
     "            em *= em_tex.sample(s_em, in.uv).xyz;\n"
     "        }\n"
@@ -834,8 +843,9 @@ typedef struct FletchTexSlot {
     uint32_t alive;
     uint32_t width;
     uint32_t height;
-    uint8_t filter; // 0=Point, 1=Bilinear
+    uint8_t filter; // 0=Point, 1=Bilinear, 2=Trilinear
     uint8_t wrap;   // 0=Clamp, 1=Repeat
+    uint8_t aniso;  // 0..4 => 1,2,4,8,16x
     uint8_t rt_owned;
     uint8_t is_depth;
     uint8_t is_compressed;
@@ -913,9 +923,10 @@ typedef struct FletchShader3DSlot {
     id<MTLRenderPipelineState> pipelineSkybox[3];
     id<MTLRenderPipelineState> pipelineSkyboxMsaa;
     id<MTLRenderPipelineState> pipelineSkyboxMsaaHdr;
-    id<MTLSamplerState> samplers[6];
+    id<MTLSamplerState> samplers[30];
     id<MTLDepthStencilState> depthState2d;
     id<MTLDepthStencilState> depthState3d;
+    id<MTLDepthStencilState> depthStates3d[3][2];
     id<MTLDepthStencilState> depthStateSkybox;
     id<MTLTexture> whiteTex;
     id<MTLTexture> dummyShadowTex;
@@ -970,6 +981,9 @@ typedef struct FletchShader3DSlot {
     uint32_t height;
     float scale;
     uint32_t blendMode;
+    uint32_t depthTest3d;
+    uint32_t depthWrite3d;
+    uint32_t cullMode3d;
     BOOL scissorEnabled;
     int32_t scissorX;
     int32_t scissorY;
@@ -1594,18 +1608,23 @@ static BOOL init_metal_common(FletchIosCtx *ctx, MTLPixelFormat colorFormat) {
     ctx->pipelineShadowInst = [dev newRenderPipelineStateWithDescriptor:shdi error:&err];
     if (ctx->pipelineShadowInst == nil) return NO;
 
+    const NSUInteger anisoVals[5] = { 1u, 2u, 4u, 8u, 16u };
     for (uint32_t fi = 0u; fi < 3u; fi++) {
         for (uint32_t wi = 0u; wi < 2u; wi++) {
-            MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
-            sd.minFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-            sd.magFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-            sd.mipFilter = (fi == 2u) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
-            sd.sAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
-            sd.tAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
-            sd.normalizedCoordinates = YES;
-            ctx->samplers[fi * 2u + wi] = [dev newSamplerStateWithDescriptor:sd];
-            if (ctx->samplers[fi * 2u + wi] == nil) {
-                return NO;
+            for (uint32_t ai = 0u; ai < 5u; ai++) {
+                MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+                sd.minFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+                sd.magFilter = (fi >= 1u) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+                sd.mipFilter = (fi == 2u || (fi > 0u && ai > 0u)) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
+                sd.sAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+                sd.tAddressMode = (wi == 1u) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+                sd.maxAnisotropy = (fi > 0u) ? anisoVals[ai] : 1u;
+                sd.normalizedCoordinates = YES;
+                uint32_t si = fi * 10u + wi * 5u + ai;
+                ctx->samplers[si] = [dev newSamplerStateWithDescriptor:sd];
+                if (ctx->samplers[si] == nil) {
+                    return NO;
+                }
             }
         }
     }
@@ -1615,10 +1634,21 @@ static BOOL init_metal_common(FletchIosCtx *ctx, MTLPixelFormat colorFormat) {
     ds2.depthWriteEnabled = NO;
     id<MTLDepthStencilState> dss2 = [dev newDepthStencilStateWithDescriptor:ds2];
 
-    MTLDepthStencilDescriptor *ds3 = [[MTLDepthStencilDescriptor alloc] init];
-    ds3.depthCompareFunction = MTLCompareFunctionLess;
-    ds3.depthWriteEnabled = YES;
-    id<MTLDepthStencilState> dss3 = [dev newDepthStencilStateWithDescriptor:ds3];
+    const MTLCompareFunction cmpFns[3] = {
+        MTLCompareFunctionLess,
+        MTLCompareFunctionLessEqual,
+        MTLCompareFunctionAlways,
+    };
+    for (uint32_t dt = 0u; dt < 3u; dt++) {
+        for (uint32_t dw = 0u; dw < 2u; dw++) {
+            MTLDepthStencilDescriptor *ds = [[MTLDepthStencilDescriptor alloc] init];
+            ds.depthCompareFunction = cmpFns[dt];
+            ds.depthWriteEnabled = (dw != 0u) ? YES : NO;
+            ctx->depthStates3d[dt][dw] = [dev newDepthStencilStateWithDescriptor:ds];
+            if (ctx->depthStates3d[dt][dw] == nil) return NO;
+        }
+    }
+    id<MTLDepthStencilState> dss3 = ctx->depthStates3d[0][1];
 
     MTLDepthStencilDescriptor *dsskyd = [[MTLDepthStencilDescriptor alloc] init];
     dsskyd.depthCompareFunction = MTLCompareFunctionLessEqual;
@@ -1673,6 +1703,9 @@ static BOOL init_metal_common(FletchIosCtx *ctx, MTLPixelFormat colorFormat) {
     ctx->ringIndex = 0u;
     ctx->clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
     ctx->blendMode = 0u;
+    ctx->depthTest3d = 0u;
+    ctx->depthWrite3d = 1u;
+    ctx->cullMode3d = 0u;
     ctx->scissorEnabled = NO;
     ctx->rtDepth = 0;
     ctx->texCap = FLETCH_TEX_INIT_CAP;
@@ -1723,7 +1756,8 @@ static id<MTLTexture> lookup_texture_and_sampler(
     }
     if (outSampler != NULL) {
         uint32_t fi = (s->filter <= 2u) ? (uint32_t)s->filter : 1u;
-        uint32_t si = fi * 2u + (uint32_t)(s->wrap & 1u);
+        uint32_t ai = (s->aniso <= 4u) ? (uint32_t)s->aniso : 0u;
+        uint32_t si = fi * 10u + (uint32_t)(s->wrap & 1u) * 5u + ai;
         *outSampler = ctx->samplers[si];
     }
     return s->tex;
@@ -2150,6 +2184,12 @@ void fletch_ios_destroy(uint64_t handle) {
         }
         ctx->depthState2d = nil;
         ctx->depthState3d = nil;
+        for (int dt = 0; dt < 3; dt++) {
+            for (int dw = 0; dw < 2; dw++) {
+                ctx->depthStates3d[dt][dw] = nil;
+            }
+        }
+        ctx->depthStateSkybox = nil;
         for (int f = 0; f < 3; f++) {
             for (int b = 0; b < 4; b++) {
                 ctx->pipeline2d[f][b] = nil;
@@ -2168,7 +2208,7 @@ void fletch_ios_destroy(uint64_t handle) {
         }
         ctx->pipelineSkyboxMsaa = nil;
         ctx->pipelineSkyboxMsaaHdr = nil;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 30; i++) {
             ctx->samplers[i] = nil;
         }
 #if !TARGET_OS_IPHONE
@@ -2355,6 +2395,7 @@ static uint64_t alloc_tex_slot(FletchIosCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].height = h;
         ctx->texSlots[slot].filter = 0u;
         ctx->texSlots[slot].wrap = 0u;
+        ctx->texSlots[slot].aniso = 0u;
         ctx->texSlots[slot].rt_owned = 0u;
         ctx->texSlots[slot].is_depth = 0u;
         ctx->texSlots[slot].is_compressed = 0u;
@@ -2373,8 +2414,10 @@ static uint64_t alloc_tex_slot(FletchIosCtx *ctx, id<MTLTexture> tex, uint32_t w
                 next[i].height = ctx->texSlots[i].height;
                 next[i].filter = ctx->texSlots[i].filter;
                 next[i].wrap = ctx->texSlots[i].wrap;
+                next[i].aniso = ctx->texSlots[i].aniso;
                 next[i].rt_owned = ctx->texSlots[i].rt_owned;
                 next[i].is_depth = ctx->texSlots[i].is_depth;
+                next[i].is_compressed = ctx->texSlots[i].is_compressed;
                 ctx->texSlots[i].tex = nil;
             }
             free(ctx->texSlots);
@@ -2390,6 +2433,7 @@ static uint64_t alloc_tex_slot(FletchIosCtx *ctx, id<MTLTexture> tex, uint32_t w
         ctx->texSlots[slot].height = h;
         ctx->texSlots[slot].filter = 0u;
         ctx->texSlots[slot].wrap = 0u;
+        ctx->texSlots[slot].aniso = 0u;
         ctx->texSlots[slot].rt_owned = 0u;
         ctx->texSlots[slot].is_depth = 0u;
         ctx->texSlots[slot].is_compressed = 0u;
@@ -2409,12 +2453,13 @@ static void sync_gpu_before_tex_mutate(FletchIosCtx *ctx) {
     }
 }
 
-uint64_t fletch_ios_tex_create(
+static uint64_t ios_tex_create_impl(
     uint64_t handle,
     uint32_t w,
     uint32_t h,
     const uint8_t *rgba,
-    size_t len
+    size_t len,
+    int32_t is_srgb
 ) {
     if (handle == 0u || w == 0u || h == 0u || rgba == NULL) {
         return 0u;
@@ -2428,8 +2473,9 @@ uint64_t fletch_ios_tex_create(
     }
     @autoreleasepool {
         FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+        MTLPixelFormat fmt = is_srgb ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
         MTLTextureDescriptor *td =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
                                                              width:w
                                                             height:h
                                                          mipmapped:NO];
@@ -2444,6 +2490,26 @@ uint64_t fletch_ios_tex_create(
                bytesPerRow:(size_t)w * 4u];
         return alloc_tex_slot(ctx, tex, w, h);
     }
+}
+
+uint64_t fletch_ios_tex_create(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    return ios_tex_create_impl(handle, w, h, rgba, len, 0);
+}
+
+uint64_t fletch_ios_tex_create_srgb(
+    uint64_t handle,
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    size_t len
+) {
+    return ios_tex_create_impl(handle, w, h, rgba, len, 1);
 }
 
 static MTLPixelFormat ios_compressed_fmt(uint32_t fmt) {
@@ -2705,6 +2771,24 @@ void fletch_ios_tex_set_wrap(uint64_t handle, uint32_t slot, uint32_t gen, uint3
     FletchTexSlot *s = &ctx->texSlots[slot];
     if (!s->alive || s->gen != gen) return;
     s->wrap = (uint8_t)(wrap & 1u);
+}
+
+static uint8_t ios_aniso_bucket(uint32_t max_aniso) {
+    if (max_aniso >= 16u) return 4u;
+    if (max_aniso >= 8u) return 3u;
+    if (max_aniso >= 4u) return 2u;
+    if (max_aniso >= 2u) return 1u;
+    return 0u;
+}
+
+void fletch_ios_tex_set_anisotropy(uint64_t handle, uint32_t slot, uint32_t gen, uint32_t max_anisotropy) {
+    if (handle == 0u || gen == 0u) return;
+    (void)fletch_ios_flush_2d(handle);
+    FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+    if ((size_t)slot >= ctx->texLen) return;
+    FletchTexSlot *s = &ctx->texSlots[slot];
+    if (!s->alive || s->gen != gen || s->is_depth) return;
+    s->aniso = ios_aniso_bucket(max_anisotropy);
 }
 
 static int32_t tex_destroy_internal(uint64_t handle, uint32_t slot, uint32_t gen, int32_t allow_rt_owned);
@@ -3353,6 +3437,14 @@ void fletch_ios_set_blend_mode(uint64_t handle, uint32_t mode) {
     (void)fletch_ios_flush_2d(handle);
     FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
     ctx->blendMode = mode & 3u;
+}
+
+void fletch_ios_set_render_state_3d(uint64_t handle, uint32_t depth_test, uint32_t depth_write, uint32_t cull_mode) {
+    if (handle == 0u) return;
+    FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+    ctx->depthTest3d = (depth_test <= 2u) ? depth_test : 0u;
+    ctx->depthWrite3d = (depth_write != 0u) ? 1u : 0u;
+    ctx->cullMode3d = (cull_mode <= 2u) ? cull_mode : 0u;
 }
 
 void fletch_ios_set_scissor(uint64_t handle, int32_t enabled, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -4573,8 +4665,9 @@ static int32_t submit_batch_3d_impl(
                 cpso = (msaa > 1u && pm != nil) ? pm : cs->pso[fi][bi];
             }
             [enc setRenderPipelineState:cpso];
-            [enc setDepthStencilState:ctx->depthState3d];
-            [enc setCullMode:MTLCullModeNone];
+            [enc setDepthStencilState:ctx->depthStates3d[ctx->depthTest3d <= 2u ? ctx->depthTest3d : 0u][ctx->depthWrite3d ? 1u : 0u]];
+            [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+            [enc setCullMode:(ctx->cullMode3d == 1u ? MTLCullModeBack : (ctx->cullMode3d == 2u ? MTLCullModeFront : MTLCullModeNone))];
             if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
                 FletchShader3DScene sc = ctx->customScene3d;
                 sc.env_params[0] = useHdr ? 65504.0f : 1.0f;
@@ -4621,8 +4714,9 @@ static int32_t submit_batch_3d_impl(
             pso = (msaa > 1u && pm != nil) ? pm : ctx->pipeline3d[fi][bi];
         }
         [enc setRenderPipelineState:pso];
-        [enc setDepthStencilState:ctx->depthState3d];
-        [enc setCullMode:MTLCullModeNone];
+        [enc setDepthStencilState:ctx->depthStates3d[ctx->depthTest3d <= 2u ? ctx->depthTest3d : 0u][ctx->depthWrite3d ? 1u : 0u]];
+        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+        [enc setCullMode:(ctx->cullMode3d == 1u ? MTLCullModeBack : (ctx->cullMode3d == 2u ? MTLCullModeFront : MTLCullModeNone))];
         if (apply_scissor_rect(ctx, enc, target, NO, 0, 0, 0, 0)) {
             FletchUniforms3D uCopy = *uniforms;
             uCopy.l3_cone[3] = useHdr ? 1.0f : 0.0f;
@@ -4777,6 +4871,49 @@ uint64_t fletch_ios_mesh_create(
         s->indexCount = (uint32_t)index_count;
         s->alive = 1u;
         return (uint64_t)slot | ((uint64_t)s->gen << 32u);
+    }
+}
+
+int32_t fletch_ios_mesh_update(
+    uint64_t handle,
+    uint32_t slot,
+    uint32_t gen,
+    const FletchVertex3D *verts,
+    size_t vert_count,
+    const uint32_t *indices,
+    size_t index_count
+) {
+    if (handle == 0u || gen == 0u || verts == NULL || indices == NULL) return 0;
+    if (vert_count == 0u || vert_count > UINT32_MAX || index_count < 3u || index_count > UINT32_MAX || (index_count % 3u) != 0u) return 0;
+    if (vert_count > SIZE_MAX / sizeof(FletchVertex3D) || index_count > SIZE_MAX / sizeof(uint32_t)) return 0;
+    for (size_t i = 0u; i < index_count; i++) {
+        if ((size_t)indices[i] >= vert_count) return 0;
+    }
+    @autoreleasepool {
+        FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+        if (ctx->device == nil || (size_t)slot >= ctx->meshLen) return 0;
+        FletchMeshSlot *s = &ctx->meshSlots[slot];
+        if (!s->alive || s->gen != gen) return 0;
+        sync_gpu_before_tex_mutate(ctx);
+        size_t vb_bytes = vert_count * sizeof(FletchVertex3D);
+        size_t ib_bytes = index_count * sizeof(uint32_t);
+        if (s->vbuf != nil && s->vbuf.length >= vb_bytes) {
+            memcpy(s->vbuf.contents, verts, vb_bytes);
+        } else {
+            id<MTLBuffer> vb = [ctx->device newBufferWithBytes:verts length:vb_bytes options:MTLResourceStorageModeShared];
+            if (vb == nil) return 0;
+            s->vbuf = vb;
+        }
+        if (s->ibuf != nil && s->ibuf.length >= ib_bytes) {
+            memcpy(s->ibuf.contents, indices, ib_bytes);
+        } else {
+            id<MTLBuffer> ib = [ctx->device newBufferWithBytes:indices length:ib_bytes options:MTLResourceStorageModeShared];
+            if (ib == nil) return 0;
+            s->ibuf = ib;
+        }
+        s->vertCount = (uint32_t)vert_count;
+        s->indexCount = (uint32_t)index_count;
+        return 1;
     }
 }
 

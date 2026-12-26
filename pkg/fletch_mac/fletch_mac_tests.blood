@@ -1958,3 +1958,178 @@ test "M59 macOS Metal BC7, BC3 and Zstd KTX2 compressed texture upload and sampl
         assert fletch.unload_texture(t_bc3)
     }
 }
+
+@target(os: "macos")
+test "M60 macOS Metal PBR parity vs Headless.Software, sRGB albedo, RenderState3D, anisotropy, CAS/SSR PostFX, and update_mesh_gpu" {
+    let mid_gray = fletch.gen_image_color(8u32, 8u32, fletch.Rgba.rgb(188u8, 188u8, 188u8))
+    let clay_img = fletch.gen_image_color(8u32, 8u32, fletch.Rgba.rgb(214u8, 138u8, 102u8))
+    let floor_m = fletch.gen_mesh_plane(8.0f32, 8.0f32, fletch.WHITE)
+    let cube_m = fletch.gen_mesh_cube(1.6f32, 1.6f32, 1.6f32, fletch.WHITE)
+    let ld = math.Vec3.new(0.42f32, 0.78f32, 0.46f32).normalize_or_zero()
+    let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 6.2f32), target: math.Vec3.new(0.0f32, 0.5f32, 0.0f32), fovy: 45.0f32 }
+    let rig = fletch.LightRig {
+        ambient_color: fletch.WHITE,
+        ambient_strength: 0.18f32,
+        lights: [
+            fletch.Light3D.directional(ld, fletch.WHITE, 1.15f32),
+            fletch.Light3D.point(math.Vec3.new(-2.4f32, 2.2f32, 2.4f32), fletch.Rgba.rgb(255u8, 210u8, 160u8), 10.0f32, 1.0f32),
+            fletch.Light3D.off(),
+            fletch.Light3D.off(),
+        ],
+    }
+    let ext = fletch.Material3DExt {
+        shading_model: .PbrGgx,
+        clearcoat: 0.65f32,
+        clearcoat_roughness: 0.16f32,
+        sss_color: fletch.Rgba.rgb(255u8, 150u8, 110u8),
+        sss_strength: 0.35f32,
+        sss_wrap: 0.45f32,
+        specular_ior: 1.0f32,
+    }
+
+    // 1. Cross-backend Headless.Software vs Metal GGX PBR parity with sRGB clay texture.
+    let sw_pbr = provide { fletch.Headless.Software(96u32, 72u32) } {
+        let t_clay = fletch.load_texture_srgb(clay_img)
+        fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.05f32, roughness: 0.42f32, specular: 0.5f32 })
+        fletch.set_material_ext_3d(ext)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, t_clay, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), t_clay, fletch.WHITE)
+        fletch.end_mode_3d()
+        assert fletch.unload_texture(t_clay)
+        fletch.Headless.snapshot_image()
+    }
+    let mtl_pbr = provide { MacSys, fletch_mac.Offscreen(96u32, 72u32) } {
+        let t_clay = fletch.load_texture_srgb(clay_img)
+        fletch.set_texture_anisotropy(t_clay, 16u32)
+        fletch.clear_background(fletch.Rgba.rgb(18u8, 22u8, 34u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_material_3d(fletch.Material3D { albedo: fletch.WHITE, metallic: 0.05f32, roughness: 0.42f32, specular: 0.5f32 })
+        fletch.set_material_ext_3d(ext)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, t_clay, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), t_clay, fletch.WHITE)
+        fletch.end_mode_3d()
+        assert fletch.unload_texture(t_clay)
+        let img = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        img
+    }
+    let pbr_diff = image.diff(sw_pbr, mtl_pbr, image.DiffOptions.within(6u8))?
+    assert pbr_diff.mismatched <= 180u64
+
+    // 2. sRGB vs linear mid-gray, RenderState3D (cull/overlay_gizmo/additive), CAS/SSR PostFX, and in-place update_mesh_gpu.
+    provide { MacSys, fletch_mac.Offscreen(96u32, 72u32) } {
+        let t_lin = fletch.load_texture_from_image(mid_gray)
+        let t_srgb = fletch.load_texture_srgb(mid_gray)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_texture_pro(t_lin, fletch.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, fletch.WHITE)
+        fletch.draw_texture_pro(t_srgb, fletch.RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), fletch.RectF.new(32.0f32, 0.0f32, 32.0f32, 32.0f32), math.Vec2.ZERO, 0.0f32, fletch.WHITE)
+        let sg_img = fletch_mac.Offscreen.snapshot_image()
+        let p_lin = fletch.image_get_pixel(sg_img, 16u32, 16u32)
+        let p_srgb = fletch.image_get_pixel(sg_img, 48u32, 16u32)
+        assert p_lin.r > p_srgb.r + 30u8
+        assert fletch.unload_texture(t_lin) && fletch.unload_texture(t_srgb)
+
+        // Backface cull check + overlay_gizmo + 3D Additive + in-place update_mesh_gpu.
+        let ortho = fletch.Camera3D { position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32), target: math.Vec3.ZERO, fovy: 4.0f32, projection: .Orthographic, z_near: 0.1f32, z_far: 20.0f32 }
+        let cw_quad = fletch.Mesh3D {
+            vertices: [
+                fletch.Vertex3D.solid(math.Vec3.new(-1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+                fletch.Vertex3D.solid(math.Vec3.new(-1.0f32, 1.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+                fletch.Vertex3D.solid(math.Vec3.new(1.0f32, 1.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+                fletch.Vertex3D.solid(math.Vec3.new(1.0f32, -1.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let ccw_front = fletch.Mesh3D {
+            vertices: [
+                fletch.Vertex3D.solid(math.Vec3.new(-1.0f32, -1.0f32, 1.0f32), math.Vec3.Z, fletch.BLUE),
+                fletch.Vertex3D.solid(math.Vec3.new(1.0f32, -1.0f32, 1.0f32), math.Vec3.Z, fletch.BLUE),
+                fletch.Vertex3D.solid(math.Vec3.new(1.0f32, 1.0f32, 1.0f32), math.Vec3.Z, fletch.BLUE),
+                fletch.Vertex3D.solid(math.Vec3.new(-1.0f32, 1.0f32, 1.0f32), math.Vec3.Z, fletch.BLUE),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let ccw_back = fletch.Mesh3D {
+            vertices: [
+                fletch.Vertex3D.solid(math.Vec3.new(-0.5f32, -0.5f32, -1.0f32), math.Vec3.Z, fletch.GREEN),
+                fletch.Vertex3D.solid(math.Vec3.new(0.5f32, -0.5f32, -1.0f32), math.Vec3.Z, fletch.GREEN),
+                fletch.Vertex3D.solid(math.Vec3.new(0.5f32, 0.5f32, -1.0f32), math.Vec3.Z, fletch.GREEN),
+                fletch.Vertex3D.solid(math.Vec3.new(-0.5f32, 0.5f32, -1.0f32), math.Vec3.Z, fletch.GREEN),
+            ],
+            indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+        }
+        let flat_rig = fletch.LightRig { ambient_color: fletch.WHITE, ambient_strength: 1.0f32, lights: [fletch.Light3D.off(); 4] }
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(ortho)
+        fletch.set_light_rig_3d(flat_rig)
+        fletch.begin_render_state_3d(fletch.RenderState3D.opaque_backface())
+        fletch.draw_mesh_3d(cw_quad, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_render_state_3d()
+        fletch.end_mode_3d()
+        let cull_img = fletch_mac.Offscreen.snapshot_image()
+        assert fletch.image_get_pixel(cull_img, 48u32, 36u32).r == 0u8
+
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(ortho)
+        fletch.set_light_rig_3d(flat_rig)
+        fletch.draw_mesh_3d(ccw_front, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.begin_render_state_3d(fletch.RenderState3D.overlay_gizmo())
+        fletch.draw_mesh_3d(ccw_back, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_render_state_3d()
+        fletch.end_mode_3d()
+        let ov_img = fletch_mac.Offscreen.snapshot_image()
+        let ov_p = fletch.image_get_pixel(ov_img, 48u32, 36u32)
+        assert ov_p.g > 200u8 && ov_p.b < 60u8
+
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(ortho)
+        fletch.set_light_rig_3d(flat_rig)
+        fletch.draw_mesh_3d(ccw_front, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.begin_render_state_3d(fletch.RenderState3D.overlay_gizmo())
+        fletch.begin_blend_mode(.Additive)
+        fletch.draw_mesh_3d(ccw_back, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_blend_mode()
+        fletch.end_render_state_3d()
+        fletch.end_mode_3d()
+        let add_img = fletch_mac.Offscreen.snapshot_image()
+        let add_p = fletch.image_get_pixel(add_img, 48u32, 36u32)
+        assert add_p.g > 200u8 && add_p.b > 200u8
+
+        let g_dyn = fletch.load_mesh_gpu(fletch.gen_mesh_cube(1.8f32, 1.8f32, 1.8f32, fletch.RED))
+        assert !g_dyn.is_none()
+        assert fletch.update_mesh_gpu(g_dyn, fletch.gen_mesh_cube(1.8f32, 1.8f32, 1.8f32, fletch.GREEN))
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(ortho)
+        fletch.set_light_rig_3d(flat_rig)
+        fletch.draw_mesh_gpu(g_dyn, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        let upd_img = fletch_mac.Offscreen.snapshot_image()
+        let upd_p = fletch.image_get_pixel(upd_img, 48u32, 36u32)
+        assert upd_p.g > 200u8 && upd_p.r < 30u8
+        assert fletch.unload_mesh_gpu(g_dyn)
+
+        // HDR RT + Depth32F + CAS Sharpen & SSR PostFX passes.
+        let rt_hdr = fletch.load_render_texture_hdr(96u32, 72u32, 1u32)
+        assert !rt_hdr.is_none()
+        fletch.begin_texture_mode(rt_hdr)
+        fletch.clear_background(fletch.Rgba.rgb(20u8, 28u8, 46u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.draw_mesh_3d(floor_m, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.draw_mesh_3d(cube_m, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), fletch.TextureId.NONE, fletch.GOLD)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        let dst = fletch.RectF.new(0.0f32, 0.0f32, 96.0f32, 72.0f32)
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_postfx_depth(fletch.PostFxPass.ssr(0.8f32, 32.0f32, 0.08f32, 2.0f32), fletch.render_texture_color(rt_hdr), fletch.render_texture_depth(rt_hdr), dst, 0.0f32)
+        fletch.draw_postfx(fletch.PostFxPass.cas_sharpen(0.75f32), fletch.render_texture_color(rt_hdr), dst, 0.0f32)
+        let fx_img = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        assert fletch.image_get_pixel(fx_img, 48u32, 36u32).r > 30u8
+        assert fletch.unload_render_texture(rt_hdr)
+    }
+}

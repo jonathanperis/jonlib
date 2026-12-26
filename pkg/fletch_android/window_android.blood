@@ -17,7 +17,7 @@ pub struct AndroidContext {
     pub shaders_3d: fletch.Shader3DSlotMap
     pub active_shader_3d: fletch.Shader3DId = fletch.Shader3DId.NONE
     pub active_shader_3d_time: f32 = 0.0f32
-    pub postfx_cache: [fletch.ShaderId; 13]
+    pub postfx_cache: [fletch.ShaderId; 15]
     pub shadow_cfg: fletch.ShadowConfig
     pub csm_cfg: fletch.CsmShadowConfig
     pub shadow_active: bool = false
@@ -63,7 +63,7 @@ priv fn build_linux_context(handle: u64, offscreen: bool, width: u32, height: u3
         shaders_3d: fletch.Shader3DSlotMap.new(),
         active_shader_3d: fletch.Shader3DId.NONE,
         active_shader_3d_time: 0.0f32,
-        postfx_cache: [fletch.ShaderId.NONE; 13],
+        postfx_cache: [fletch.ShaderId.NONE; 15],
         shadow_cfg: fletch.ShadowConfig.default(),
         csm_cfg: fletch.CsmShadowConfig.default(),
         shadow_active: false,
@@ -536,6 +536,42 @@ pub fn AndroidContext.load_mesh_gpu(mut ctx: AndroidContext, mesh: fletch.Mesh3D
     }
 }
 
+pub fn AndroidContext.update_mesh_gpu(mut ctx: AndroidContext, id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool needs { AndroidSys } {
+    if !ctx.vk_active {
+        ctx.flush_3d()
+        return ctx.gpu_meshes.update(id, mesh)
+    }
+    if !is_vk_live(ctx) || id.gen == 0u32 || !fletch.validate_gpu_mesh_indices(mesh.indices, mesh.vertices.len()) {
+        return false
+    }
+    ctx.flush_3d()
+    ctx.v3_scratch.clear()
+    for i in 0..mesh.vertices.len() {
+        let v = mesh.vertices[i]
+        ctx.v3_scratch.push(AndroidVertex3D {
+            px: v.pos.x, py: v.pos.y, pz: v.pos.z,
+            nx: v.normal.x, ny: v.normal.y, nz: v.normal.z,
+            u: v.uv.x, v: v.uv.y,
+            rgba: pack_rgba_u32(v.color),
+        })
+    }
+    AndroidSys.mesh_update(ctx.handle, id.id, id.gen, ctx.v3_scratch, mesh.indices) != 0
+}
+
+pub fn AndroidContext.begin_render_state_3d(mut ctx: AndroidContext, rs: fletch.RenderState3D) needs { AndroidSys } {
+    ctx.flush_3d()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_render_state_3d(ctx.handle, rs.depth_test.code(), if rs.depth_write { 1u32 } else { 0u32 }, rs.cull_mode.code())
+    }
+}
+
+pub fn AndroidContext.end_render_state_3d(mut ctx: AndroidContext) needs { AndroidSys } {
+    ctx.flush_3d()
+    if ctx.handle != 0u64 {
+        AndroidSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
+    }
+}
+
 pub fn AndroidContext.unload_mesh_gpu(mut ctx: AndroidContext, id: fletch.GpuMeshId) -> bool needs { AndroidSys } {
     if !ctx.vk_active {
         return ctx.gpu_meshes.remove(id)
@@ -809,6 +845,22 @@ pub fn AndroidContext.load_texture(mut ctx: AndroidContext, img: image.Image) ->
     }
 }
 
+pub fn AndroidContext.load_texture_srgb(mut ctx: AndroidContext, img: image.Image) -> fletch.TextureId needs { AndroidSys } {
+    if ctx.vk_active {
+        if img.w == 0u32 || img.h == 0u32 { return fletch.TextureId.NONE }
+        let packed = AndroidSys.tex_create_srgb(ctx.handle, img.w, img.h, img.pixels)
+        if packed == 0u64 { return fletch.TextureId.NONE }
+        fletch.TextureId {
+            id: (packed & 0xFFFFFFFFu64).to_u32(),
+            gen: (packed >> 32u64).to_u32(),
+            width: img.w,
+            height: img.h,
+        }
+    } else {
+        ctx.textures.insert_clone_srgb(img)
+    }
+}
+
 pub fn AndroidContext.supports_compressed_texture(ctx: AndroidContext, format: fletch.CompressedTextureFormat) -> bool needs { AndroidSys } {
     if ctx.vk_active {
         AndroidSys.supports_compressed_texture(ctx.handle, format.to_u32()) != 0
@@ -912,6 +964,16 @@ pub fn AndroidContext.set_texture_wrap(mut ctx: AndroidContext, id: fletch.Textu
     }
 }
 
+pub fn AndroidContext.set_texture_anisotropy(mut ctx: AndroidContext, id: fletch.TextureId, max_anisotropy: u32) needs { AndroidSys } {
+    if ctx.vk_active {
+        if id.is_none() { return }
+        ctx.flush()
+        AndroidSys.tex_set_anisotropy(ctx.handle, id.id, id.gen, std.num.clamp(max_anisotropy, 1u32, 16u32))
+    } else {
+        ctx.textures.set_anisotropy(id, max_anisotropy)
+    }
+}
+
 pub fn AndroidContext.gen_texture_mipmaps(mut ctx: AndroidContext, id: fletch.TextureId) -> bool needs { AndroidSys } {
     if ctx.vk_active {
         if id.is_none() { return false }
@@ -943,6 +1005,7 @@ pub fn AndroidContext.is_texture_valid(ctx: AndroidContext, id: fletch.TextureId
 
 pub fn AndroidContext.begin_blend_mode(mut ctx: AndroidContext, mode: fletch.BlendMode) needs { AndroidSys } {
     ctx.flush()
+    ctx.flush_3d()
     if ctx.handle != 0u64 {
         AndroidSys.set_blend_mode(ctx.handle, blend_mode_code(mode))
     }
@@ -950,6 +1013,7 @@ pub fn AndroidContext.begin_blend_mode(mut ctx: AndroidContext, mode: fletch.Ble
 
 pub fn AndroidContext.end_blend_mode(mut ctx: AndroidContext) needs { AndroidSys } {
     ctx.flush()
+    ctx.flush_3d()
     if ctx.handle != 0u64 {
         AndroidSys.set_blend_mode(ctx.handle, 0u32)
     }
@@ -1425,6 +1489,7 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
             if ctx.vk_active {
                 AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                AndroidSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
                 ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
@@ -1511,6 +1576,9 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1522,6 +1590,12 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1571,6 +1645,9 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1588,6 +1665,9 @@ pub layer fletch_android.Offscreen(width: u32, height: u32): fletch.Draw, fletch
     }
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
@@ -1767,6 +1847,7 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
             if ctx.vk_active {
                 AndroidSys.clear_custom_shader_3d(ctx.handle)
                 AndroidSys.set_material_maps(ctx.handle, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32)
+                AndroidSys.set_render_state_3d(ctx.handle, 0u32, 1u32, 0u32)
                 ctx.sync_ext_3d()
             }
             ctx.batch3d.end_camera()
@@ -1853,6 +1934,9 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn load_mesh_gpu(mesh: fletch.Mesh3D) -> fletch.GpuMeshId {
         Shared.with_mutex(state) { mut ctx => ctx.load_mesh_gpu(mesh) }
     }
+    fn update_mesh_gpu(id: fletch.GpuMeshId, mesh: fletch.Mesh3D) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.update_mesh_gpu(id, mesh) }
+    }
     fn unload_mesh_gpu(id: fletch.GpuMeshId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_mesh_gpu(id) }
     }
@@ -1864,6 +1948,12 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     }
     fn draw_mesh_gpu_instanced(id: fletch.GpuMeshId, instances: [fletch.Instance3D], texture: fletch.TextureId) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_mesh_gpu_instanced(id, instances, texture) }
+    }
+    fn begin_render_state_3d(rs: fletch.RenderState3D) {
+        Shared.with_mutex(state) { mut ctx => ctx.begin_render_state_3d(rs) }
+    }
+    fn end_render_state_3d() {
+        Shared.with_mutex(state) { mut ctx => ctx.end_render_state_3d() }
     }
     fn load_shader_3d_wgsl(id: str, source: str) -> fletch.Shader3DId fails { fletch.ShaderError } {
         Shared.with_mutex(state) { mut ctx => ctx.load_shader_3d_wgsl(id, source)? }
@@ -1913,6 +2003,9 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     fn load_texture_from_image(img: image.Image) -> fletch.TextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_texture(img) }
     }
+    fn load_texture_srgb(img: image.Image) -> fletch.TextureId {
+        Shared.with_mutex(state) { mut ctx => ctx.load_texture_srgb(img) }
+    }
     fn supports_compressed_texture(format: fletch.CompressedTextureFormat) -> bool {
         Shared.with_mutex(state) { ctx => ctx.supports_compressed_texture(format) }
     }
@@ -1930,6 +2023,9 @@ pub layer fletch_android.App(title: str, width: u32, height: u32): fletch.Draw, 
     }
     fn set_texture_wrap(id: fletch.TextureId, wrap: fletch.TextureWrap) {
         Shared.with_mutex(state) { mut ctx => ctx.set_texture_wrap(id, wrap) }
+    }
+    fn set_texture_anisotropy(id: fletch.TextureId, max_anisotropy: u32) {
+        Shared.with_mutex(state) { mut ctx => ctx.set_texture_anisotropy(id, max_anisotropy) }
     }
     fn gen_texture_mipmaps(id: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.gen_texture_mipmaps(id) }
