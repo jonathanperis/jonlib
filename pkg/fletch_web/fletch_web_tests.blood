@@ -1573,3 +1573,29 @@ test "M72 R4-01/R4-02 Web 4-gamepad, 10-touch packet, and queued rumble" {
         assert !r1_again.pending
     }
 }
+
+test "M73 Review #21: Web disconnect clears pending_rumble, modifiers fold, and draw_shader_texture_depth safe" {
+    provide { fletch_web.Input } {
+        let pkt = WebInputPacketEx.zero()
+        pkt.gp_connected_mask = 1u32
+        pkt.modifiers = 1u32 | 2u32 // Shift | Ctrl
+        InputControl.apply_packet_ex(pkt)
+        assert fletch.is_key_down(.LeftShift) && fletch.is_key_down(.LeftControl)
+        assert !fletch.is_key_down(.LeftAlt)
+        assert fletch.set_gamepad_vibration(0u32, 0.9f32, 0.4f32, 1.0f32)
+        // Disconnect pad 0 without calling take_gamepad_vibration -> pending rumble must clear.
+        let pkt_disc = WebInputPacketEx.zero()
+        pkt_disc.gp_connected_mask = 0u32
+        InputControl.apply_packet_ex(pkt_disc)
+        assert !fletch.is_gamepad_available(0u32)
+        let r0 = InputControl.take_gamepad_vibration(0u32)
+        assert !r0.pending && r0.left == 0.0f32 && r0.right == 0.0f32 && r0.duration == 0.0f32
+        assert !fletch.is_key_down(.LeftShift) && !fletch.is_key_down(.LeftControl)
+    }
+
+    provide { fletch_web.GpuCanvas(64u32, 64u32) } {
+        let sh = fletch.load_shader_wgsl("m73_web_sh", "fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; return vec4f(uv.x, uv.y, 0.5 + k, 1.0); }")?
+        fletch.draw_shader_texture_depth(sh, fletch.TextureId.NONE, fletch.TextureId.NONE, fletch.RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), 0.0f32, 0.0f32)
+        assert fletch.unload_shader(sh)
+    }
+}

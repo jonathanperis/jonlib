@@ -1,7 +1,7 @@
 // Zero-dependency Node verifier for freestanding zero-import fletch_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers, createAudioStreamer, attachWebInputListeners, WEB_INPUT_PACKET_EX_BYTES } from "./bridge.mjs";
+import { allocM15Scratch, freeM15Scratch, readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers, createAudioStreamer, attachWebInputListeners, WEB_INPUT_PACKET_EX_BYTES } from "./bridge.mjs";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
@@ -606,24 +606,52 @@ if (terraPath) {
     assert.equal(h.replaceUrl("https://evil.example/x"), false);
     assert.equal(h.replaceUrl("/bad\nurl"), false);
     assert.deepEqual(replaced, ["/fletch/?ok=1"]);
+    // A4-09: duplicate keys preserved and hash routes ignored.
+    mockLoc.search = "?tag=a&tag=b";
+    mockLoc.hash = "#/route/k=v";
+    const dupSearch = h.urlParams();
+    assert.deepEqual(dupSearch.getAll("tag"), ["a", "b"]);
+    assert.equal(dupSearch.has("/route/k"), false);
+    mockLoc.search = "";
+    mockLoc.hash = "#tag=h1&tag=h2";
+    assert.deepEqual(h.urlParams().getAll("tag"), ["h1", "h2"]);
+    // A4-01: null/missing origin must still reject cross-origin, protocol-relative, and javascript: URLs.
+    mockLoc.href = "file:///app/index.html";
+    mockLoc.origin = "null";
+    assert.equal(h.replaceUrl("https://evil.example/x"), false);
+    assert.equal(h.replaceUrl("//evil.example/x"), false);
+    assert.equal(h.replaceUrl("/\\evil.example/x"), false);
+    assert.equal(h.replaceUrl("javascript:alert(1)"), false);
+    assert.equal(h.replaceUrl("relative/page.html"), true);
+    mockLoc.href = "https://example.com/";
+    delete mockLoc.origin;
+    assert.equal(h.replaceUrl("https://evil.example/x"), false);
+    assert.equal(h.replaceUrl("javascript:alert(1)"), false);
 
     const pads = [
       { connected: true, buttons: [{ pressed: true }], axes: [0.5, -0.25], vibrationActuator: { playEffect(kind, opts) { rumbleCalls.push({ kind, opts }); return Promise.resolve(); }, reset() { rumbleCalls.push({ reset: true }); return Promise.resolve(); } } },
       { connected: true, buttons: [{ pressed: false }, { pressed: true }], axes: [-0.5, 0.75] },
-      null,
-      { connected: true, buttons: [{ pressed: false }, { pressed: false }, { pressed: true }], axes: [0.0, 0.0, 0.9] },
+      { connected: false, buttons: [], axes: [], vibrationActuator: { playEffect(kind, opts) { rumbleCalls.push({ kind, opts }); return Promise.resolve(); }, reset() { rumbleCalls.push({ reset: true }); return Promise.resolve(); } } },
+      { connected: true, buttons: [{ pressed: false }, { pressed: false }, { pressed: true }], axes: [0.0, 0.0, 0.9], vibrationActuator: { playEffect() { return Promise.resolve(); } } },
     ];
     Object.defineProperty(globalThis, "navigator", { value: { getGamepads: () => pads }, configurable: true, writable: true });
     assert.equal(h.playGamepadRumble(0, 1.5, -0.2, 0.4), true);
     assert.equal(h.playGamepadRumble(0, 0, 0, 0), true);
+    assert.equal(h.playGamepadRumble(0, 0.5, 0.5, 0.0004), true);
     assert.equal(h.playGamepadRumble(1, 0.5, 0.5, 0.2), false);
+    assert.equal(h.playGamepadRumble(2, 0.5, 0.5, 0.2), false, "disconnected pad must reject");
+    assert.equal(h.playGamepadRumble(3, 0, 0, 0), false, "stop without reset() must return false");
+    assert.equal(h.playGamepadRumble(NaN, 1, 1, 0.5), false);
+    assert.equal(h.playGamepadRumble(Infinity, 1, 1, 0.5), false);
+    assert.equal(h.playGamepadRumble(0.9, 1, 1, 0.5), false);
     assert.equal(h.playGamepadRumble(4, 0.5, 0.5, 0.2), false);
-    assert.equal(rumbleCalls.length, 2);
+    assert.equal(rumbleCalls.length, 3);
     assert.equal(rumbleCalls[0].kind, "dual-rumble");
     assert.equal(rumbleCalls[0].opts.strongMagnitude, 1);
     assert.equal(rumbleCalls[0].opts.weakMagnitude, 0);
     assert.equal(rumbleCalls[0].opts.duration, 400);
     assert.equal(rumbleCalls[1].reset, true);
+    assert.equal(rumbleCalls[2].opts.duration, 1, "sub-ms positive duration clamps to 1ms");
 
     const mockWin = makeTarget();
     const mockCanvas = makeTarget();
@@ -631,6 +659,7 @@ if (terraPath) {
     const listener = attachWebInputListeners(mockCanvas);
     mockWin.dispatch("keydown", { code: "Home", shiftKey: true, ctrlKey: false, altKey: true, metaKey: false, repeat: false });
     mockWin.dispatch("keydown", { code: "Home", shiftKey: true, ctrlKey: false, altKey: true, metaKey: false, repeat: true });
+    mockCanvas.dispatch("mousedown", { buttons: 0b00110, button: 1 });
     const touches = [];
     for (let i = 0; i < 10; i++) touches.push({ identifier: 100 + i, clientX: 10 + i * 5, clientY: 20 + i * 3 });
     mockCanvas.dispatch("touchstart", { cancelable: true, preventDefault() {}, changedTouches: touches });
@@ -643,6 +672,7 @@ if (terraPath) {
     assert.equal((u32[2] >>> 2) & 1, 1, "keys_down Home");
     assert.equal((u32[5] >>> 2) & 1, 1, "keys_pressed Home");
     assert.equal((u32[8] >>> 2) & 1, 1, "keys_repeat Home");
+    assert.equal(u32[9], 0b00111, "mouse buttons preserved with touch bit 0");
     assert.equal(u32[14], 1 | 4, "modifiers Shift|Alt");
     assert.equal(f32[15], 2.0, "backingScale");
     assert.equal(u32[16], 1 | 8, "flags resized|gp0");
@@ -659,13 +689,23 @@ if (terraPath) {
     assert.equal(f32[58], 40, "touch0 moved y");
     assert.equal(i32[56], 109, "touch9 id");
     mockCanvas.dispatch("touchend", { changedTouches: [{ identifier: 109, clientX: 0, clientY: 0 }] });
+    mockWin.dispatch("keydown", { code: "End", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, repeat: true });
+    mockWin.dispatch("keyup", { code: "End", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
     mockWin.dispatch("keyup", { code: "Home", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
     listener.writePacketEx(mem, 0, 0, 1.0);
     assert.equal(u32[2], 0, "keys_down cleared");
-    assert.equal(u32[5], 0, "keys_pressed cleared");
-    assert.equal(u32[8], 0, "keys_repeat cleared");
+    assert.equal(u32[5], 8, "keys_pressed has End (same-frame press)");
+    assert.equal((u32[8] >>> 3) & 1, 1, "A4-10 same-frame repeat preserved across keyup");
+    assert.equal(u32[9], 0b00111, "A4-04 mouse buttons intact after touchend");
     assert.equal(u32[46], 9, "touch_count decremented");
     listener.dispose();
+    // A4-08: Verify raised M15_DEFAULT_LIMITS allocate and free cleanly on Wasm32.
+    const bigScratch = allocM15Scratch(e);
+    assert.equal(bigScratch.tp.bytes, 4194304, "M15_DEFAULT_LIMITS maxTp=4MB");
+    assert.equal(bigScratch.inst.bytes, 512 * 80, "M15_DEFAULT_LIMITS maxInst=512");
+    assert.equal(bigScratch.d3x.bytes, 256 * 32, "M15_DEFAULT_LIMITS maxD3x=256");
+    assert.equal(bigScratch.u3.bytes, 256 * 400, "M15_DEFAULT_LIMITS maxU3=256");
+    freeM15Scratch(e, bigScratch);
   } finally {
     if (prevLoc) Object.defineProperty(globalThis, "location", prevLoc); else delete globalThis.location;
     if (prevHist) Object.defineProperty(globalThis, "history", prevHist); else delete globalThis.history;

@@ -363,7 +363,10 @@ pub fn meshopt_decode_vertex_buffer(
         voff = voff + block_count
     }
 
-    if pos > data.len() || data.len() - pos != tail_size_pad {
+    if pos > data.len() || data.len() - pos < tail_size_pad {
+        fail MeshoptError.Truncated
+    }
+    if data.len() - pos > tail_size_pad {
         fail MeshoptError.TrailingData
     }
     out
@@ -731,7 +734,10 @@ pub fn meshopt_decode_index_buffer(
         i += 3u64
     }
 
-    if dpos != data_safe_end {
+    if dpos > data_safe_end {
+        fail MeshoptError.Truncated
+    }
+    if dpos < data_safe_end {
         fail MeshoptError.TrailingData
     }
     out
@@ -921,13 +927,16 @@ pub fn meshopt_decode_index_sequence(
         }
         write_index_le(mut out, i, index_size, val)
     }
-    if pos != data_safe_end {
+    if pos > data_safe_end {
+        fail MeshoptError.Truncated
+    }
+    if pos < data_safe_end {
         fail MeshoptError.TrailingData
     }
     out
 }
 
-/// Encodes a general index sequence in `EXT_meshopt_compression` v1 format.
+/// Encodes a general index sequence in `EXT_meshopt_compression` v1 format (signed 30-bit delta range `[-0x40000000, 0x3FFFFFFF]`).
 @overflow(wrap)
 pub fn meshopt_encode_index_sequence(indices: [u32]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity_u8(1u64 + indices.len() * 2u64 + 4u64)
@@ -947,6 +956,38 @@ pub fn meshopt_encode_index_sequence(indices: [u32]) -> Vec<u8> {
         let d = idx - use_base
         let sign = if (d & 0x80000000u32) != 0u32 { 0xFFFFFFFFu32 } else { 0u32 }
         let v = (d << 1u32) ^ sign
+        encode_vbyte(mut out, (v << 1u32) | cur)
+        if cur == 0u32 { last0 = idx } else { last1 = idx }
+    }
+    for _t in 0..4u64 {
+        out.push(0u8)
+    }
+    out
+}
+
+/// Checked variant of `meshopt_encode_index_sequence` that rejects deltas outside signed 30-bit wire range.
+@overflow(wrap)
+pub fn meshopt_encode_index_sequence_checked(indices: [u32]) -> Vec<u8> fails { MeshoptError } {
+    let out: Vec<u8> = Vec.with_capacity_u8(1u64 + indices.len() * 2u64 + 4u64)
+    out.push(MESHOPT_SEQUENCE_HEADER | 1u8)
+    let last0: u32 = 0u32
+    let last1: u32 = 0u32
+    let cur: u32 = 0u32
+    for i in 0..indices.len() {
+        let idx = indices[i]
+        let base = if cur == 0u32 { last0 } else { last1 }
+        let cd = (idx - base).to_i32()
+        let abs_cd = if cd < 0 { 0 - cd } else { cd }
+        if abs_cd >= 30 {
+            cur = cur ^ 1u32
+        }
+        let use_base = if cur == 0u32 { last0 } else { last1 }
+        let d = idx - use_base
+        let sign = if (d & 0x80000000u32) != 0u32 { 0xFFFFFFFFu32 } else { 0u32 }
+        let v = (d << 1u32) ^ sign
+        if (v & 0x80000000u32) != 0u32 {
+            fail MeshoptError.InvalidParams
+        }
         encode_vbyte(mut out, (v << 1u32) | cur)
         if cur == 0u32 { last0 = idx } else { last1 = idx }
     }
@@ -1091,6 +1132,9 @@ pub fn meshopt_decode_buffer_view(
     stride: u64,
     encoded: [u8],
 ) -> Vec<u8> fails { MeshoptError } {
+    if mode != .Attributes && filter != .None {
+        fail MeshoptError.InvalidParams
+    }
     let out = match mode {
         .Attributes => meshopt_decode_vertex_buffer(count, stride, encoded)?,
         .Triangles => meshopt_decode_index_buffer(count, stride, encoded)?,

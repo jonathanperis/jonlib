@@ -152,9 +152,22 @@ priv fn apply_web_pkt_to_state(mut s: fletch.InputState, pkt: WebInputPacketEx) 
         let ty = pkt.touch_xy[ti * 2u64 + 1u64]
         let px = if std.f32.is_finite(tx) { tx } else { 0.0f32 }
         let py = if std.f32.is_finite(ty) { ty } else { 0.0f32 }
-        s.set_touch_point(pkt.touch_ids[ti], math.Vec2.new(px, py))
+    s.set_touch_point(pkt.touch_ids[ti], math.Vec2.new(px, py))
     }
-    let _ = pkt.modifiers
+    // Fold DOM modifier flags when neither explicit Left/Right key is reported down.
+    let m = pkt.modifiers
+    if (m & 1u32) != 0u32 && !s.curr_keys[fletch.Key.LeftShift.to_index()] && !s.curr_keys[fletch.Key.RightShift.to_index()] {
+        s.curr_keys[fletch.Key.LeftShift.to_index()] = true
+    }
+    if (m & 2u32) != 0u32 && !s.curr_keys[fletch.Key.LeftControl.to_index()] && !s.curr_keys[fletch.Key.RightControl.to_index()] {
+        s.curr_keys[fletch.Key.LeftControl.to_index()] = true
+    }
+    if (m & 4u32) != 0u32 && !s.curr_keys[fletch.Key.LeftAlt.to_index()] && !s.curr_keys[fletch.Key.RightAlt.to_index()] {
+        s.curr_keys[fletch.Key.LeftAlt.to_index()] = true
+    }
+    if (m & 8u32) != 0u32 && !s.curr_keys[fletch.Key.LeftSuper.to_index()] && !s.curr_keys[fletch.Key.RightSuper.to_index()] {
+        s.curr_keys[fletch.Key.LeftSuper.to_index()] = true
+    }
 }
 
 /// Pure freestanding Wasm32 `fletch.Input` layer driven by `WebInputPacketEx` (zero FFI, `caps: []`).
@@ -211,7 +224,14 @@ pub layer fletch_web.Input: fletch.Input, fletch_web.InputControl {
     fn text_input() -> str { Shared.with_mutex(state) { s => s.inp.text_input() } }
     fn ime_composition() -> fletch.ImeComposition { Shared.with_mutex(state) { s => s.inp.ime_composition() } }
     fn apply_packet_ex(pkt: WebInputPacketEx) {
-        Shared.with_mutex(state) { mut s => apply_web_pkt_to_state(mut s.inp, pkt) }
+        Shared.with_mutex(state) { mut s =>
+            apply_web_pkt_to_state(mut s.inp, pkt)
+            for pi in 0..4u64 {
+                if !s.inp.gamepads[pi].connected {
+                    s.pending_rumble[pi] = GamepadRumble { left: 0.0f32, right: 0.0f32, duration: 0.0f32, pending: false }
+                }
+            }
+        }
     }
     fn push_text_input(text: str) {
         Shared.with_mutex(state) { mut s => s.inp.push_text_utf8(text) }

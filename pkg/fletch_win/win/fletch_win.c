@@ -3292,7 +3292,7 @@ static int win_submit_common(
         if (instanced) {
             ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 1u, &inst_srv);
         }
-        ID3D11ShaderResourceView *sh_srv = (c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
+        ID3D11ShaderResourceView *sh_srv = (!c->shadow_active && c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
         ID3D11DeviceContext_PSSetShaderResources(c->ic, 1u, 1u, &sh_srv);
         if (!use_c3d && pbr_flags != 0) {
             ID3D11ShaderResourceView *pbr_srvs[3] = { c->white_srv, c->white_srv, c->white_srv };
@@ -4283,7 +4283,7 @@ int32_t fletch_win_shader_draw_tex_depth(
     ID3D11DeviceContext_PSSetShader(c->ic, ss->ps, NULL, 0u);
     ID3D11Buffer *cbs[2] = { c->cb_sh_frame, c->cb_sh_params };
     ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 2u, cbs);
-    ID3D11ShaderResourceView *sh_srv = (c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
+    ID3D11ShaderResourceView *sh_srv = (!c->shadow_active && c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
     ID3D11ShaderResourceView *srvs[3] = { src_srv, d_srv, sh_srv };
     ID3D11SamplerState *smps[3] = { src_samp, c->shadow_sampler, c->shadow_sampler };
     ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 3u, srvs);

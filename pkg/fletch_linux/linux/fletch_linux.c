@@ -9091,7 +9091,7 @@ int32_t fletch_linux_set_gamepad_vibration(uint64_t handle, uint32_t pad, float 
     if ((dur <= 0.0f || (lm == 0.0f && rm == 0.0f)) && win->js_ev_fds[i] < 0) {
         win->js_ff_active[i] = 0u;
         win->js_ff_end_ns[i] = 0u;
-        return 0;
+        return 1;
     }
     if (win->js_ev_fds[i] < 0) {
         win->js_ev_fds[i] = linux_open_evdev_for_js(i);
@@ -9117,7 +9117,10 @@ int32_t fletch_linux_set_gamepad_vibration(uint64_t handle, uint32_t pad, float 
     eff.id = (int16_t)win->js_ff_id[i];
     eff.u.rumble.strong_magnitude = (uint16_t)(lm * 65535.0f + 0.5f);
     eff.u.rumble.weak_magnitude = (uint16_t)(rm * 65535.0f + 0.5f);
-    eff.replay.length = (uint16_t)(dur * 1000.0f + 0.5f);
+    uint32_t dur_ms = (uint32_t)(dur * 1000.0f + 0.5f);
+    if (dur_ms == 0u) dur_ms = 1u;
+    if (dur_ms > 60000u) dur_ms = 60000u;
+    eff.replay.length = (uint16_t)dur_ms;
     eff.replay.delay = 0u;
     if (ioctl(win->js_ev_fds[i], EVIOCSFF, &eff) < 0) {
         return 0;
@@ -9129,6 +9132,15 @@ int32_t fletch_linux_set_gamepad_vibration(uint64_t handle, uint32_t pad, float 
     play_ev.code = (uint16_t)eff.id;
     play_ev.value = 1;
     if (write(win->js_ev_fds[i], &play_ev, sizeof(play_ev)) != (ssize_t)sizeof(play_ev)) {
+        struct input_event stop_ev;
+        memset(&stop_ev, 0, sizeof(stop_ev));
+        stop_ev.type = EV_FF;
+        stop_ev.code = (uint16_t)eff.id;
+        stop_ev.value = 0;
+        ssize_t wr = write(win->js_ev_fds[i], &stop_ev, sizeof(stop_ev));
+        (void)wr;
+        win->js_ff_active[i] = 0u;
+        win->js_ff_end_ns[i] = 0u;
         return 0;
     }
     win->js_ff_active[i] = 1u;

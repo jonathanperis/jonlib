@@ -435,7 +435,7 @@ priv fn parse_meshopt_mode(s: str) -> Option<MeshoptMode> {
 }
 
 priv fn parse_meshopt_filter(s: str) -> Option<MeshoptFilter> {
-    if s == "NONE" || s == "" { .Some(.None) }
+    if s == "NONE" { .Some(.None) }
     else if s == "OCTAHEDRAL" { .Some(.Octahedral) }
     else if s == "QUATERNION" { .Some(.Quaternion) }
     else if s == "EXPONENTIAL" { .Some(.Exponential) }
@@ -469,7 +469,13 @@ priv fn parse_glb_buffer_views(
             match meshopt_ext {
                 .Some(ext) => {
                     if !ext.is_object() { fail ModelError.InvalidGlb }
-                    let buf_idx = json_u64_or(ext, "buffer", 0u64)
+                    let buf_idx = match ext.get_view("buffer") {
+                        .Some(bv) => match bv.as_i64() {
+                            .Some(n) => if n < 0i64 { fail ModelError.InvalidGlb } else { n.to_u64() },
+                            .None => fail ModelError.InvalidGlb,
+                        },
+                        .None => 0u64,
+                    }
                     if buf_idx != 0u64 { fail ModelError.UnsupportedFormat }
                     let eoff = json_u64_or(ext, "byteOffset", 0u64)
                     let elen = json_u64_or(ext, "byteLength", 0u64)
@@ -478,9 +484,18 @@ priv fn parse_glb_buffer_views(
                     let ecount = json_u64_or(ext, "count", 0u64)
                     let mode_s = match ext.get_view("mode") { .Some(mv) => mv.as_str() ?? "", .None => "" }
                     let .Some(mode) = parse_meshopt_mode(mode_s) else { fail ModelError.UnsupportedFormat }
-                    let filt_s = match ext.get_view("filter") { .Some(fv) => fv.as_str() ?? "NONE", .None => "NONE" }
+                    let filt_s = match ext.get_view("filter") {
+                        .Some(fv) => match fv.as_str() {
+                            .Some(fs) => fs,
+                            .None => fail ModelError.InvalidGlb,
+                        },
+                        .None => "NONE",
+                    }
                     let .Some(filter) = parse_meshopt_filter(filt_s) else { fail ModelError.UnsupportedFormat }
-                    if estride == 0u64 || ecount > MESHOPT_MAX_DECODED_BYTES / estride {
+                    if estride == 0u64 {
+                        fail ModelError.InvalidGlb
+                    }
+                    if ecount > MESHOPT_MAX_DECODED_BYTES / estride {
                         fail ModelError.OutOfBounds
                     }
                     let expected = ecount * estride
@@ -498,13 +513,13 @@ priv fn parse_glb_buffer_views(
                     let di = decoded_bufs.len().to_i64()
                     let dlen = dec.len()
                     let raw_bv_stride = json_u64_or(bv_v, "byteStride", 0u64)
-                    let bv_stride = if raw_bv_stride > 0u64 {
-                        raw_bv_stride
-                    } else if mode == .Attributes {
-                        estride
-                    } else {
-                        0u64
+                    if mode != .Attributes && raw_bv_stride != 0u64 {
+                        fail ModelError.InvalidGlb
                     }
+                    if mode == .Attributes && raw_bv_stride != 0u64 && raw_bv_stride != estride {
+                        fail ModelError.InvalidGlb
+                    }
+                    let bv_stride = if mode == .Attributes { estride } else { 0u64 }
                     decoded_bufs.push(move dec)
                     bvs.push(GlbBufferView { offset: 0u64, length: dlen, stride: bv_stride, decoded_idx: di })
                 }

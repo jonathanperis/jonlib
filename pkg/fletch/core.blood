@@ -935,6 +935,9 @@ pub fn InputState.set_gamepad_connected(mut s: InputState, pad: u32, connected: 
         for ai in 0..GAMEPAD_AXIS_COUNT {
             s.gamepads[idx].axes[ai] = 0.0f32
         }
+        s.gamepads[idx].rumble_left = 0.0f32
+        s.gamepads[idx].rumble_right = 0.0f32
+        s.gamepads[idx].rumble_duration = 0.0f32
     }
 }
 

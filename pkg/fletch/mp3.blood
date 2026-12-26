@@ -1303,8 +1303,8 @@ priv fn mp3_stream_decode_raw_frame(mut s: Mp3Stream, fi: u64, synth_pcm: bool) 
 
 /// Opens a streaming MP3 decoder keeping only compressed bytes, a compact frame index,
 /// and reusable DSP scratch buffers. Matches `SoundClip.from_mp3_bytes` framing and LAME trim.
-pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
-    let bounds = mp3_trim_end_bounds(bytes)
+priv fn mp3_stream_open_impl(bytes: [u8], trim_bounds: bool) -> Mp3Stream fails { AudioError } {
+    let bounds = if trim_bounds { mp3_trim_end_bounds(bytes) } else { (0u64, bytes.len()) }
     let start = bounds.0
     let end = bounds.1
     if end <= start + 4u64 { fail AudioError.InvalidMp3 }
@@ -1429,9 +1429,9 @@ pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
         frame_pcm,
     }
 
-    // Reconcile any leading frames skipped due to empty initial bit reservoir (`mdb > 0`)
+    // Reconcile any frames skipped due to bit reservoir (`mdb > 0`) or invalid `side_info`
     // so `frame_raw_starts` and `total_frames` match `SoundClip.from_mp3_bytes` exactly.
-    let probe_count = std.num.min(s.frame_offsets.len(), 8u64)
+    let probe_count = s.frame_offsets.len()
     let saw_skipped = false
     let adj_total: u64 = 0u64
     for pi in 0..probe_count {
@@ -1444,10 +1444,6 @@ pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
         adj_total = adj_total + res.0
     }
     if saw_skipped {
-        for fi in probe_count..s.frame_offsets.len() {
-            s.frame_raw_starts[fi] = adj_total
-            adj_total = adj_total + s.frame_raw_lens[fi]
-        }
         s.raw_total = adj_total
     }
     mp3_stream_reset_dsp(mut s)
@@ -1466,6 +1462,32 @@ pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
         s.total_frames = eff_raw
     }
     s
+}
+
+/// Opens a streaming MP3 decoder keeping only compressed bytes, a compact frame index,
+/// and reusable DSP scratch buffers. Matches `SoundClip.from_mp3_bytes` framing and LAME trim.
+pub fn Mp3Stream.open(bytes: [u8]) -> Mp3Stream fails { AudioError } {
+    mp3_stream_open_impl(bytes, true)?
+}
+
+/// Opens a streaming MP3 decoder from bytes already trimmed of ID3v2/ID3v1 tags.
+pub fn Mp3Stream.open_pretrimmed(bytes: [u8]) -> Mp3Stream fails { AudioError } {
+    mp3_stream_open_impl(bytes, false)?
+}
+
+priv fn mp3_frame_main_len(data: [u8], off: u64, fsize: u64) -> u64 {
+    if off + 4u64 > data.len() { return 0u64 }
+    let h1 = data[off + 1u64]
+    let h3 = data[off + 3u64]
+    let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
+    let nch: u64 = if mp3_hdr_mono(h3) { 1u64 } else { 2u64 }
+    let side_sz: u64 = if mp3_hdr_mpeg1(h1) {
+        if nch == 1u64 { 17u64 } else { 32u64 }
+    } else {
+        if nch == 1u64 { 9u64 } else { 17u64 }
+    }
+    let used = hdr_sz + side_sz
+    if fsize > used { fsize - used } else { 0u64 }
 }
 
 /// Resets the streaming MP3 decoder to sample frame 0.
@@ -1496,7 +1518,14 @@ pub fn Mp3Stream.seek_frame(mut s: Mp3Stream, target_frame: u64) -> bool {
         }
     }
     let fi = if lo < nf { lo } else { nf - 1u64 }
-    let pre = if fi >= 4u64 { fi - 4u64 } else { 0u64 }
+    let t_off = s.frame_offsets[fi]
+    let min_reserv: u64 = if t_off + 1u64 < s.data.len() && mp3_hdr_mpeg1(s.data[t_off + 1u64]) { 511u64 } else { 255u64 }
+    let pre = fi
+    let main_accum: u64 = 0u64
+    while pre > 0u64 && (fi - pre < 4u64 || main_accum < min_reserv) {
+        pre = pre - 1u64
+        main_accum = main_accum + mp3_frame_main_len(s.data, s.frame_offsets[pre], s.frame_sizes[pre])
+    }
     mp3_stream_reset_dsp(mut s)
     for pi in pre..fi {
         let _ = mp3_stream_decode_raw_frame(mut s, pi, true)
@@ -1509,10 +1538,11 @@ pub fn Mp3Stream.seek_frame(mut s: Mp3Stream, target_frame: u64) -> bool {
 }
 
 /// Decodes the next trimmed stereo MP3 frame into interleaved `out_stereo` (L, R, ...).
-/// Returns stereo frame count written (`0` at EOF). Performs zero heap allocations.
+/// Requires `out_stereo.len() >= MP3_MAX_FRAME_LEN * 2` (2304 floats); returns `0` if undersized or at EOF.
+/// Performs zero heap allocations.
 pub fn Mp3Stream.decode_next_frame(mut s: Mp3Stream, mut out_stereo: [f32]) -> u64 {
+    if out_stereo.len() < MP3_MAX_FRAME_LEN * 2u64 || s.total_frames == 0u64 { return 0u64 }
     let max_out = out_stereo.len() / 2u64
-    if max_out == 0u64 || s.total_frames == 0u64 { return 0u64 }
     let trim_end_raw = s.trim_start + s.total_frames
     let dec_delay: u64 = 529u64
     let need_flush = s.has_lame_trim && s.lame_padding.to_u64() < dec_delay

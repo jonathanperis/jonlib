@@ -1886,7 +1886,6 @@ pub fn SoftwareRenderer.draw_shader_texture_depth_impl(
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
-            let eff_dtex = if depth_tex.is_none() { r.render_targets.slots[rt_i].depth_texture } else { depth_tex }
             let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
             if use_msaa {
                 let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
@@ -1894,7 +1893,7 @@ pub fn SoftwareRenderer.draw_shader_texture_depth_impl(
                     .Some(mfb) => {
                         mfb.blend = r.blend_mode
                         mfb.scissor = scale_scissor_2x(r.scissor)
-                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, eff_dtex, r.shadow_map, sh_w, sh_h, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
+                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, depth_tex, r.shadow_map, sh_w, sh_h, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
                         r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
                     }
                     .None => {}
@@ -1906,7 +1905,7 @@ pub fn SoftwareRenderer.draw_shader_texture_depth_impl(
                         rfb.blend = r.blend_mode
                         rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
-                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, eff_dtex, r.shadow_map, sh_w, sh_h, dst, time, 1.0f32, ptr, seed, mut rfb)
+                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, depth_tex, r.shadow_map, sh_w, sh_h, dst, time, 1.0f32, ptr, seed, mut rfb)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
                     }
                     .None => {}

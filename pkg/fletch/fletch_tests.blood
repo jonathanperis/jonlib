@@ -13190,3 +13190,253 @@ test "M72 R4-03 sample_shadow transpilation and CPU evaluation" {
         assert unload_shader(csh)
     }
 }
+
+priv fn expect_meshopt_err(res_tag: i32, expected: i32) -> bool {
+    res_tag == expected
+}
+
+priv fn meshopt_err_tag_idx(count: u64, stride: u64, data: [u8]) -> i32 {
+    try {
+        let _ = meshopt_decode_index_buffer(count, stride, data)?
+        0
+    } catch {
+        MeshoptError.InvalidHeader => 1,
+        MeshoptError.UnsupportedVersion => 2,
+        MeshoptError.Truncated => 3,
+        MeshoptError.TrailingData => 4,
+        MeshoptError.InvalidParams => 5,
+        MeshoptError.OutputLimitExceeded => 6,
+    }
+}
+
+priv fn meshopt_err_tag_seq(count: u64, stride: u64, data: [u8]) -> i32 {
+    try {
+        let _ = meshopt_decode_index_sequence(count, stride, data)?
+        0
+    } catch {
+        MeshoptError.InvalidHeader => 1,
+        MeshoptError.UnsupportedVersion => 2,
+        MeshoptError.Truncated => 3,
+        MeshoptError.TrailingData => 4,
+        MeshoptError.InvalidParams => 5,
+        MeshoptError.OutputLimitExceeded => 6,
+    }
+}
+
+priv fn meshopt_err_tag_bv(mode: MeshoptMode, filter: MeshoptFilter, count: u64, stride: u64, data: [u8]) -> i32 {
+    try {
+        let _ = meshopt_decode_buffer_view(mode, filter, count, stride, data)?
+        0
+    } catch {
+        MeshoptError.InvalidHeader => 1,
+        MeshoptError.UnsupportedVersion => 2,
+        MeshoptError.Truncated => 3,
+        MeshoptError.TrailingData => 4,
+        MeshoptError.InvalidParams => 5,
+        MeshoptError.OutputLimitExceeded => 6,
+    }
+}
+
+priv fn glb_parse_err_tag(bytes: [u8]) -> i32 {
+    try {
+        let _ = parse_glb_bytes(bytes)?
+        0
+    } catch {
+        ModelError.InvalidObj => 1,
+        ModelError.InvalidGlb => 2,
+        ModelError.InvalidJson => 3,
+        ModelError.UnsupportedFormat => 4,
+        ModelError.OutOfBounds => 5,
+        ModelError.ImageDecodeFailed => 6,
+    }
+}
+
+priv fn glb_anim_err_tag(bytes: [u8]) -> i32 {
+    try {
+        let _ = parse_glb_animated_bytes(bytes)?
+        0
+    } catch {
+        ModelError.InvalidObj => 1,
+        ModelError.InvalidGlb => 2,
+        ModelError.InvalidJson => 3,
+        ModelError.UnsupportedFormat => 4,
+        ModelError.OutOfBounds => 5,
+        ModelError.ImageDecodeFailed => 6,
+    }
+}
+
+test "M73 Review #21: meshopt strictness (A1), streaming MP3 seeks/sync (A2), rumble & sentinel (A3)" {
+    // A1-06: Verify all high bytes on 0xFE 0x00 and full indices[0..2].
+    let enc_fe: Vec<u8> = [0xE1u8, 0xFEu8, 0xFEu8, 0x00u8, 0x00u8]
+    for _t in 0..16u64 { enc_fe.push(0u8) }
+    let dec_fe = meshopt_decode_buffer_view(.Triangles, .None, 6u64, 2u64, enc_fe)?
+    assert dec_fe.len() == 12u64
+    for bi in 0..6u64 { assert dec_fe[bi * 2u64 + 1u64] == 0u8 }
+    let parsed_fe = parse_glb_bytes(build_meshopt_test_glb(enc_fe, 6u64, 3u64))?
+    let idxs = parsed_fe.parts[0u64].mesh.indices
+    assert idxs[0u64] == 0u32 && idxs[1u64] == 1u32 && idxs[2u64] == 2u32
+    assert idxs[3u64] == 0u32 && idxs[4u64] == 1u32 && idxs[5u64] == 2u32
+
+    // A1-06: 0xFE with non-zero codeaux must NOT reset next; 0xFF 0x00 MUST reset next; 0xFF non-zero must NOT reset.
+    let enc_fe_nz: Vec<u8> = [0xE1u8, 0xFEu8, 0xFEu8, 0x00u8, 0x0Fu8, 0x00u8]
+    for _t in 0..16u64 { enc_fe_nz.push(0u8) }
+    let dec_fe_nz = meshopt_decode_index_buffer(6u64, 2u64, enc_fe_nz)?
+    assert dec_fe_nz[6u64] == 3u8 && dec_fe_nz[7u64] == 0u8
+
+    let enc_ff_z: Vec<u8> = [0xE1u8, 0xFEu8, 0xFFu8, 0x00u8, 0x00u8, 0x00u8]
+    for _t in 0..16u64 { enc_ff_z.push(0u8) }
+    let dec_ff_z = meshopt_decode_index_buffer(6u64, 2u64, enc_ff_z)?
+    assert dec_ff_z[6u64] == 0u8 && dec_ff_z[8u64] == 0u8 && dec_ff_z[10u64] == 1u8
+
+    let enc_ff_nz: Vec<u8> = [0xE1u8, 0xFEu8, 0xFFu8, 0x00u8, 0x01u8, 0x00u8]
+    for _t in 0..16u64 { enc_ff_nz.push(0u8) }
+    let dec_ff_nz = meshopt_decode_index_buffer(6u64, 2u64, enc_ff_nz)?
+    assert dec_ff_nz[8u64] == 3u8 && dec_ff_nz[9u64] == 0u8
+
+    // v0 header (0xE0) with 0xFE 0x00.
+    let enc_v0: Vec<u8> = [0xE0u8, 0xFEu8, 0xFEu8, 0x00u8, 0x00u8]
+    for _t in 0..16u64 { enc_v0.push(0u8) }
+    let dec_v0 = meshopt_decode_index_buffer(6u64, 2u64, enc_v0)?
+    assert dec_v0[0u64] == 0u8 && dec_v0[2u64] == 1u8 && dec_v0[4u64] == 2u8
+    assert dec_v0[6u64] == 0u8 && dec_v0[8u64] == 1u8 && dec_v0[10u64] == 2u8
+
+    // A1-01: Truncated vs TrailingData distinction in index and sequence decoders.
+    let trunc_idx: Vec<u8> = [0xE1u8, 0xFEu8]
+    for _t in 0..16u64 { trunc_idx.push(0u8) }
+    assert expect_meshopt_err(meshopt_err_tag_idx(3u64, 2u64, trunc_idx), 3)
+    assert glb_parse_err_tag(build_meshopt_test_glb(trunc_idx, 3u64, 3u64)) == 5
+    assert glb_anim_err_tag(build_meshopt_test_glb(trunc_idx, 3u64, 3u64)) == 5
+
+    let trunc_seq: Vec<u8> = [0xD1u8, 0x80u8, 0u8, 0u8, 0u8, 0u8]
+    assert expect_meshopt_err(meshopt_err_tag_seq(1u64, 4u64, trunc_seq), 3)
+
+    let trail_idx: Vec<u8> = [0xE1u8, 0xFEu8, 0x00u8, 0x99u8]
+    for _t in 0..16u64 { trail_idx.push(0u8) }
+    assert expect_meshopt_err(meshopt_err_tag_idx(3u64, 2u64, trail_idx), 4)
+    assert glb_parse_err_tag(build_meshopt_test_glb(trail_idx, 3u64, 3u64)) == 2
+
+    // A1-02: Non-None filters forbidden on Triangles/Indices.
+    let valid_idx = meshopt_encode_index_buffer([0u32, 1u32, 2u32])?
+    assert expect_meshopt_err(meshopt_err_tag_bv(.Triangles, .Octahedral, 3u64, 4u64, valid_idx), 5)
+    assert expect_meshopt_err(meshopt_err_tag_bv(.Indices, .Exponential, 3u64, 4u64, valid_idx), 5)
+
+    // A1-04: Checked index sequence encoder rejects 31-bit delta overflow; valid sequence round-trips.
+    let seq_ok = meshopt_encode_index_sequence_checked([0u32, 1u32, 2u32, 10u32])?
+    let seq_dec = meshopt_decode_index_sequence(4u64, 4u64, seq_ok)?
+    assert seq_dec.len() == 16u64 && seq_dec[12u64] == 10u8
+    let seq_ovf = try {
+        let _ = meshopt_encode_index_sequence_checked([0x40000000u32])?
+        false
+    } catch {
+        MeshoptError.InvalidParams => true,
+        MeshoptError.InvalidHeader | MeshoptError.UnsupportedVersion | MeshoptError.Truncated | MeshoptError.TrailingData | MeshoptError.OutputLimitExceeded => false,
+    }
+    assert seq_ovf
+
+    // A1-06: InvalidParams and OutputLimitExceeded via parse_glb_bytes.
+    assert glb_parse_err_tag(build_meshopt_test_glb(valid_idx.clone(), 4u64, 4u64)) == 2
+    let huge_json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":64}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":33554436,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":0,\"byteLength\":19,\"byteStride\":2,\"count\":16777218,\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    assert glb_parse_err_tag(make_test_glb(huge_json, Vec.filled(64u64, 0u8))) == 5
+
+    // A1-03 & A1-05: Strict bufferView.byteStride, buffer, filter, and byteStride=0 validation.
+    let bin_s = Vec.filled(64u64, 0u8)
+    for bi in 0..valid_idx.len() { bin_s[36u64 + bi] = valid_idx[bi] }
+    let bad_stride_json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":64}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":6,\"byteStride\":4,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":36,\"byteLength\":${valid_idx.len()},\"byteStride\":2,\"count\":3,\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    assert glb_parse_err_tag(make_test_glb(bad_stride_json, bin_s.clone())) == 2
+    let bad_buf_json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":64}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":6,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":-1,\"byteOffset\":36,\"byteLength\":${valid_idx.len()},\"byteStride\":2,\"count\":3,\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    assert glb_parse_err_tag(make_test_glb(bad_buf_json, bin_s.clone())) == 2
+    let bad_flt_json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":64}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":6,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":36,\"byteLength\":${valid_idx.len()},\"byteStride\":2,\"count\":3,\"mode\":\"TRIANGLES\",\"filter\":\"\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    assert glb_parse_err_tag(make_test_glb(bad_flt_json, bin_s.clone())) == 4
+    let zero_stride_json = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"EXT_meshopt_compression\"],\"buffers\":[{\"byteLength\":64}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":0,\"byteLength\":6,\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":36,\"byteLength\":${valid_idx.len()},\"byteStride\":0,\"count\":3,\"mode\":\"TRIANGLES\"}}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}"
+    assert glb_parse_err_tag(make_test_glb(zero_stride_json, bin_s)) == 2
+
+    // A2-01, A2-03, A2-04, A2-05, A2-06, A2-08, A2-09: Streaming MP3 refills, tail seeks, undersized buf, loop crossfade, sync reset.
+    let raw_mp3 = decode_hex_fixture(R3_14_LAME_INFO_4410_MP3_HEX)
+    let lavc_pos: u64 = 0u64
+    let found_lavc = false
+    for bi in 0..(raw_mp3.len() - 24u64) {
+        if !found_lavc && raw_mp3[bi] == 0x4Cu8 && raw_mp3[bi + 1u64] == 0x61u8 && raw_mp3[bi + 2u64] == 0x76u8 && raw_mp3[bi + 3u64] == 0x63u8 {
+            lavc_pos = bi
+            found_lavc = true
+        }
+    }
+    assert found_lavc
+    let short_mp3 = raw_mp3.clone()
+    short_mp3[lavc_pos + 21u64] = 0x24u8; short_mp3[lavc_pos + 22u64] = 0x01u8; short_mp3[lavc_pos + 23u64] = 0x00u8
+
+    // A2-04: undersized buffer must return 0 without advancing pos_frames.
+    let st_small = Mp3Stream.open(raw_mp3.clone())?
+    let tiny_buf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    assert st_small.decode_next_frame(mut tiny_buf) == 0u64
+    assert st_small.pos_frames == 0u64
+    let full_buf: Vec<f32> = Vec.filled(MP3_MAX_FRAME_LEN * 2u64, 0.0f32)
+    assert st_small.decode_next_frame(mut full_buf) > 0u64
+
+    // A2-01 & A2-03: seek into flushed tail of short_mp3 stops cleanly at EOF without DC hold.
+    let mt = Mixer.new(44100u32)
+    let st_pre = Mp3Stream.open(short_mp3.clone())?
+    let sh_id = mt.insert_music_mp3(move st_pre)?
+    mt.set_music_looping(sh_id, false)
+    assert mt.seek_music(sh_id, 0.108f32)
+    mt.play_music(sh_id)
+    let tail_out: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let _ = mt.render_interleaved(mut tail_out)
+    assert !mt.is_music_playing(sh_id)
+
+    // A2-01 & A2-05: crossfade_music and set_music_loop_points (>1152 frames refill + loop wrap).
+    let ml = Mixer.new(44100u32)
+    let la = ml.load_music_mp3(raw_mp3.clone())?
+    let lb = ml.load_music_mp3(short_mp3)?
+    ml.set_music_looping(la, true)
+    assert ml.set_music_loop_points(la, 0.02f32, 0.08f32, 0.005f32)
+    assert ml.play_music_sync([la, lb]) == 2u32
+    let chunk: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    for _ci in 0..25u64 {
+        assert ml.render_interleaved(mut chunk) == 256u64
+        for s in chunk { assert std.f32.is_finite(s) }
+    }
+    assert ml.crossfade_music(la, lb, 0.01f32)
+    for _ci in 0..10u64 { assert ml.render_interleaved(mut chunk) == 256u64 }
+
+    // A2-06: play_music_sync resets already-playing stem to 0 so stems stay sample-locked; empty/stale return 0.
+    let ms = Mixer.new(44100u32)
+    let sa = ms.load_music_mp3(raw_mp3.clone())?
+    let sb = ms.load_music_mp3(raw_mp3)?
+    assert ms.play_music_sync([]) == 0u32
+    assert ms.play_music_sync([MusicId.NONE]) == 0u32
+    ms.set_music_volume(sa, 0.5f32)
+    ms.set_music_volume(sb, 0.5f32)
+    ms.play_music(sa)
+    let warm: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let _ = ms.render_interleaved(mut warm)
+    assert ms.play_music_sync([sa, sb]) == 2u32
+    let ref_m = Mixer.new(44100u32)
+    let ra = ref_m.load_music_mp3(decode_hex_fixture(R3_14_LAME_INFO_4410_MP3_HEX))?
+    ref_m.set_music_volume(ra, 1.0f32)
+    ref_m.play_music(ra)
+    let synced_out: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let ref_out: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let _ = ms.render_interleaved(mut synced_out)
+    let _ = ref_m.render_interleaved(mut ref_out)
+    for i in 0..512u64 {
+        assert std.f32.abs(synced_out[i] - ref_out[i]) < 1e-5f32
+    }
+
+    // A3-04: Disconnect zeroes rumble state.
+    let ist = InputState.new()
+    ist.set_gamepad_connected(1u32, true, "Pad1")
+    assert ist.set_gamepad_vibration(1u32, 0.8f32, 0.4f32, 2.0f32)
+    ist.set_gamepad_connected(1u32, false, "")
+    ist.set_gamepad_connected(1u32, true, "Pad1")
+    let (dlm, drm, ddur) = ist.get_gamepad_vibration(1u32)
+    assert dlm == 0.0f32 && drm == 0.0f32 && ddur == 0.0f32
+
+    // A3-08: Module-level const equal to shadow sentinel must not abort transpilation rewrite.
+    let col_src = "const STEP: f32 = 0.00048828125; fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; let s = sample_shadow(uv) + STEP + k; return vec4f(s, s, s, 1.0); }"
+    let csm = ShaderSlotMap.new()
+    let csid = csm.load_wgsl("m73_shadow_collision", col_src)?
+    assert csm.uses_shadow(csid)
+    assert (csm.emit_msl_source(csid)?).contains("texture(2)")
+    assert (csm.emit_glsl450_source(csid)?).contains("layout(set=0, binding=4) uniform sampler2D _shadow_tex;")
+    assert (csm.emit_hlsl50_source(csid)?).contains("register(t2)")
+}

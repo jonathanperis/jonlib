@@ -967,7 +967,10 @@ typedef struct FletchShader3DSlot {
     id<MTLCommandBuffer> lastSubmittedCmdBuf;
     id hapticEnginesL[4];
     id hapticEnginesR[4];
+    id hapticPlayersL[4];
+    id hapticPlayersR[4];
     id hapticControllers[4];
+    BOOL hapticUsingDefault[4];
     id<CAMetalDrawable> currentDrawable;
     dispatch_semaphore_t frameSem;
     uint32_t ringIndex;
@@ -2410,6 +2413,20 @@ void fletch_mac_destroy(uint64_t handle) {
         ctx->whiteTex = nil;
         if (@available(macOS 11.0, *)) {
             for (int hi = 0; hi < 4; hi++) {
+                id<CHHapticPatternPlayer> pl = (id<CHHapticPatternPlayer>)ctx->hapticPlayersL[hi];
+                id<CHHapticPatternPlayer> pr = (id<CHHapticPatternPlayer>)ctx->hapticPlayersR[hi];
+                if (pl != nil) {
+                    NSError *stopErr = nil;
+                    @try { [pl stopAtTime:CHHapticTimeImmediate error:&stopErr]; } @catch (NSException *ignored) { (void)ignored; }
+                    (void)stopErr;
+                    ctx->hapticPlayersL[hi] = nil;
+                }
+                if (pr != nil) {
+                    NSError *stopErr = nil;
+                    @try { [pr stopAtTime:CHHapticTimeImmediate error:&stopErr]; } @catch (NSException *ignored) { (void)ignored; }
+                    (void)stopErr;
+                    ctx->hapticPlayersR[hi] = nil;
+                }
                 CHHapticEngine *el = (CHHapticEngine *)ctx->hapticEnginesL[hi];
                 CHHapticEngine *er = (CHHapticEngine *)ctx->hapticEnginesR[hi];
                 if (el != nil) {
@@ -2421,6 +2438,7 @@ void fletch_mac_destroy(uint64_t handle) {
                     ctx->hapticEnginesR[hi] = nil;
                 }
                 ctx->hapticControllers[hi] = nil;
+                ctx->hapticUsingDefault[hi] = NO;
             }
         }
         for (int i = 0; i < FLETCH_RING_SLOTS; i++) {
@@ -3709,7 +3727,7 @@ int32_t fletch_mac_shader_draw_tex_depth(
             [enc setFragmentSamplerState:srcSamp atIndex:0];
             [enc setFragmentTexture:dTex atIndex:1];
             [enc setFragmentSamplerState:ctx->samplers[0] atIndex:1];
-            id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+            id<MTLTexture> shTex = (!ctx->shadowActive && ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
             [enc setFragmentTexture:shTex atIndex:2];
             [enc setFragmentSamplerState:ctx->samplers[0] atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -5079,7 +5097,7 @@ static int32_t submit_batch_3d_impl(
                 extCopy.extra_meta[2] = (float)target.width;
                 extCopy.extra_meta[3] = (float)target.height;
                 [enc setFragmentBytes:&extCopy length:sizeof(FletchExt3DUniforms) atIndex:3];
-                id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+                id<MTLTexture> shTex = (!ctx->shadowActive && ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
                 [enc setFragmentTexture:shTex atIndex:1];
                 for (uint32_t ai = 0u; ai < 8u; ai++) {
                     id<MTLSamplerState> auxSmp = ctx->samplers[0];
@@ -5142,7 +5160,7 @@ static int32_t submit_batch_3d_impl(
             }
             [enc setVertexBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:3];
             [enc setVertexBytes:&ctx->ext3d length:sizeof(FletchExt3DUniforms) atIndex:4];
-            id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
+            id<MTLTexture> shTex = (!ctx->shadowActive && ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
             int pbrFlags = (int)(uniforms->camera_pos[3] + 0.5f);
             id<MTLTexture> nmTex = ctx->whiteTex;
             id<MTLTexture> mrTex = ctx->whiteTex;
@@ -5810,12 +5828,81 @@ uint32_t fletch_mac_audio_queued_frames(uint64_t handle) {
     return q;
 }
 
+static void fletch_mac_stop_haptic_player(id __strong *slot) {
+    if (@available(macOS 11.0, *)) {
+        id<CHHapticPatternPlayer> pl = (id<CHHapticPatternPlayer>)(*slot);
+        if (pl != nil) {
+            NSError *stopErr = nil;
+            @try { [pl stopAtTime:CHHapticTimeImmediate error:&stopErr]; } @catch (NSException *ignored) { (void)ignored; }
+            (void)stopErr;
+            *slot = nil;
+        }
+    }
+}
+
+static void fletch_mac_clear_haptic_slot(FletchMacCtx *ctx, int hi) {
+    if (@available(macOS 11.0, *)) {
+        fletch_mac_stop_haptic_player(&ctx->hapticPlayersL[hi]);
+        fletch_mac_stop_haptic_player(&ctx->hapticPlayersR[hi]);
+        CHHapticEngine *el = (CHHapticEngine *)ctx->hapticEnginesL[hi];
+        CHHapticEngine *er = (CHHapticEngine *)ctx->hapticEnginesR[hi];
+        if (el != nil) {
+            @try { [el stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; }
+            ctx->hapticEnginesL[hi] = nil;
+        }
+        if (er != nil) {
+            @try { [er stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; }
+            ctx->hapticEnginesR[hi] = nil;
+        }
+        ctx->hapticControllers[hi] = nil;
+        ctx->hapticUsingDefault[hi] = NO;
+    }
+}
+
+static int32_t fletch_mac_play_haptic_on(FletchMacCtx *ctx, uint32_t pad, int side, float mag, float sharpness, float dur) {
+    if (@available(macOS 11.0, *)) {
+        CHHapticEngine *eng = (CHHapticEngine *)(side == 0 ? ctx->hapticEnginesL[pad] : ctx->hapticEnginesR[pad]);
+        if (eng == nil) return 0;
+        id __strong *playerSlot = side == 0 ? &ctx->hapticPlayersL[pad] : &ctx->hapticPlayersR[pad];
+        fletch_mac_stop_haptic_player(playerSlot);
+        @try {
+            NSError *err = nil;
+            [eng startAndReturnError:&err];
+            if (err != nil) return 0;
+            CHHapticEventParameter *ip = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:mag];
+            CHHapticEventParameter *sp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:sharpness];
+            CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[ip, sp] relativeTime:0.0 duration:(NSTimeInterval)dur];
+            CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
+            if (err != nil || pat == nil) return 0;
+            id<CHHapticPatternPlayer> player = [eng createPlayerWithPattern:pat error:&err];
+            if (err != nil || player == nil) return 0;
+            [player startAtTime:CHHapticTimeImmediate error:&err];
+            if (err == nil) {
+                *playerSlot = player;
+                return 1;
+            }
+        } @catch (NSException *ignored) {
+            (void)ignored;
+        }
+    }
+    return 0;
+}
+
 int32_t fletch_mac_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec) {
     if (handle == 0u || pad >= 4u) return 0;
     @autoreleasepool {
         if (@available(macOS 11.0, *)) {
             FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
             NSArray<GCController *> *controllers = [GCController controllers];
+            for (int hi = 0; hi < 4; hi++) {
+                id cached = ctx->hapticControllers[hi];
+                if (cached == nil) continue;
+                BOOL alive = NO;
+                for (GCController *c in controllers) {
+                    if (c.extendedGamepad != nil && c == cached) { alive = YES; break; }
+                }
+                if (!alive) fletch_mac_clear_haptic_slot(ctx, hi);
+            }
             uint32_t idx = 0u;
             GCController *target = nil;
             for (GCController *ctrl in controllers) {
@@ -5825,15 +5912,23 @@ int32_t fletch_mac_set_gamepad_vibration(uint64_t handle, uint32_t pad, float le
             }
             if (target == nil || target.haptics == nil) return 0;
             if (ctx->hapticControllers[pad] != target) {
-                CHHapticEngine *oldL = (CHHapticEngine *)ctx->hapticEnginesL[pad];
-                CHHapticEngine *oldR = (CHHapticEngine *)ctx->hapticEnginesR[pad];
-                if (oldL != nil) {
-                    @try { [oldL stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; }
-                    ctx->hapticEnginesL[pad] = nil;
+                fletch_mac_clear_haptic_slot(ctx, (int)pad);
+                int oldSlot = -1;
+                for (int hi = 0; hi < 4; hi++) {
+                    if (hi != (int)pad && ctx->hapticControllers[hi] == target) { oldSlot = hi; break; }
                 }
-                if (oldR != nil) {
-                    @try { [oldR stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; }
-                    ctx->hapticEnginesR[pad] = nil;
+                if (oldSlot >= 0) {
+                    ctx->hapticEnginesL[pad] = ctx->hapticEnginesL[oldSlot];
+                    ctx->hapticEnginesR[pad] = ctx->hapticEnginesR[oldSlot];
+                    ctx->hapticPlayersL[pad] = ctx->hapticPlayersL[oldSlot];
+                    ctx->hapticPlayersR[pad] = ctx->hapticPlayersR[oldSlot];
+                    ctx->hapticUsingDefault[pad] = ctx->hapticUsingDefault[oldSlot];
+                    ctx->hapticEnginesL[oldSlot] = nil;
+                    ctx->hapticEnginesR[oldSlot] = nil;
+                    ctx->hapticPlayersL[oldSlot] = nil;
+                    ctx->hapticPlayersR[oldSlot] = nil;
+                    ctx->hapticControllers[oldSlot] = nil;
+                    ctx->hapticUsingDefault[oldSlot] = NO;
                 }
                 ctx->hapticControllers[pad] = target;
             }
@@ -5841,42 +5936,46 @@ int32_t fletch_mac_set_gamepad_vibration(uint64_t handle, uint32_t pad, float le
             float rm = isfinite(right_motor) ? (right_motor < 0.0f ? 0.0f : (right_motor > 1.0f ? 1.0f : right_motor)) : 0.0f;
             float dur = isfinite(duration_sec) ? (duration_sec < 0.0f ? 0.0f : (duration_sec > 60.0f ? 60.0f : duration_sec)) : 0.0f;
             if (dur <= 0.0f || (lm == 0.0f && rm == 0.0f)) {
-                CHHapticEngine *el = (CHHapticEngine *)ctx->hapticEnginesL[pad];
-                CHHapticEngine *er = (CHHapticEngine *)ctx->hapticEnginesR[pad];
-                if (el != nil) { @try { [el stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; } }
-                if (er != nil) { @try { [er stopWithCompletionHandler:nil]; } @catch (NSException *ignored) { (void)ignored; } }
+                fletch_mac_stop_haptic_player(&ctx->hapticPlayersL[pad]);
+                fletch_mac_stop_haptic_player(&ctx->hapticPlayersR[pad]);
                 return 1;
+            }
+            if (ctx->hapticUsingDefault[pad]) {
+                float mag = lm > rm ? lm : rm;
+                float sharp = rm > lm ? 0.65f : 0.30f;
+                return fletch_mac_play_haptic_on(ctx, pad, 0, mag, sharp, dur);
             }
             int32_t played = 0;
             for (int side = 0; side < 2; side++) {
                 float mag = side == 0 ? lm : rm;
-                if (mag <= 0.0f) continue;
+                if (mag <= 0.0f) {
+                    fletch_mac_stop_haptic_player(side == 0 ? &ctx->hapticPlayersL[pad] : &ctx->hapticPlayersR[pad]);
+                    continue;
+                }
                 CHHapticEngine *eng = (CHHapticEngine *)(side == 0 ? ctx->hapticEnginesL[pad] : ctx->hapticEnginesR[pad]);
                 if (eng == nil) {
                     GCHapticsLocality loc = side == 0 ? GCHapticsLocalityLeftHandle : GCHapticsLocalityRightHandle;
                     eng = [target.haptics createEngineWithLocality:loc];
-                    if (eng == nil && side == 0) {
-                        eng = [target.haptics createEngineWithLocality:GCHapticsLocalityDefault];
-                    }
                     if (eng == nil) continue;
+                    eng.resetHandler = ^{};
+                    eng.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; };
                     if (side == 0) ctx->hapticEnginesL[pad] = eng;
                     else ctx->hapticEnginesR[pad] = eng;
                 }
-                @try {
-                    NSError *err = nil;
-                    [eng startAndReturnError:&err];
-                    if (err != nil) continue;
-                    CHHapticEventParameter *ip = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:mag];
-                    CHHapticEventParameter *sp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:(side == 0 ? 0.25f : 0.75f)];
-                    CHHapticEvent *ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[ip, sp] relativeTime:0.0 duration:(NSTimeInterval)dur];
-                    CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
-                    if (err != nil || pat == nil) continue;
-                    id<CHHapticPatternPlayer> player = [eng createPlayerWithPattern:pat error:&err];
-                    if (err != nil || player == nil) continue;
-                    [player startAtTime:CHHapticTimeImmediate error:&err];
-                    if (err == nil) played = 1;
-                } @catch (NSException *ignored) {
-                    (void)ignored;
+                if (fletch_mac_play_haptic_on(ctx, pad, side, mag, (side == 0 ? 0.25f : 0.75f), dur)) {
+                    played = 1;
+                }
+            }
+            if (played == 0 && ctx->hapticEnginesL[pad] == nil && ctx->hapticEnginesR[pad] == nil) {
+                CHHapticEngine *defEng = [target.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+                if (defEng != nil) {
+                    defEng.resetHandler = ^{};
+                    defEng.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; };
+                    ctx->hapticEnginesL[pad] = defEng;
+                    ctx->hapticUsingDefault[pad] = YES;
+                    float mag = lm > rm ? lm : rm;
+                    float sharp = rm > lm ? 0.65f : 0.30f;
+                    played = fletch_mac_play_haptic_on(ctx, pad, 0, mag, sharp, dur);
                 }
             }
             return played;

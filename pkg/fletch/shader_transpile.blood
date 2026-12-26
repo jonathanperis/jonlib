@@ -722,61 +722,73 @@ priv fn emit_hlsl_params(params: ParsedParams) -> str {
 }
 
 priv fn find_sample_tex_fn(body: str) -> Option<str> {
-    let marker = find_substr(body, "0.0001220703125", 0u64) ?? return .None
-    let back = marker
-    while back > 0u64 {
-        let p = back - 1u64
-        if body[p..body.len()].starts_with("static float4 _sf_") {
-            let name_start = p + 14u64
-            let ne = name_start
-            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
-            let slice_end = std.num.min(marker + 64u64, body.len())
-            if find_substr(body[p..slice_end], "0.31415927", 0u64) is .Some(_) {
-                return .Some(body[name_start..ne].clone())
+    let search_pos: u64 = 0u64
+    while search_pos < body.len() {
+        let marker = find_substr(body, "0.0001220703125", search_pos) ?? return .None
+        let back = marker
+        while back > 0u64 {
+            let p = back - 1u64
+            if body[p..body.len()].starts_with("static float4 _sf_") {
+                let name_start = p + 14u64
+                let ne = name_start
+                while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+                let slice_end = std.num.min(marker + 64u64, body.len())
+                if find_substr(body[p..slice_end], "0.31415927", 0u64) is .Some(_) {
+                    return .Some(body[name_start..ne].clone())
+                }
+                break
             }
-            return .None
+            back = p
         }
-        back = p
+        search_pos = marker + 1u64
     }
     .None
 }
 
 priv fn find_sample_depth_fn(body: str) -> Option<str> {
-    let marker = find_substr(body, "0.000244140625", 0u64) ?? return .None
-    let back = marker
-    while back > 0u64 {
-        let p = back - 1u64
-        if body[p..body.len()].starts_with("static float _sf_") {
-            let name_start = p + 13u64
-            let ne = name_start
-            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
-            let slice_end = std.num.min(marker + 64u64, body.len())
-            if find_substr(body[p..slice_end], "0.628318", 0u64) is .Some(_) {
-                return .Some(body[name_start..ne].clone())
+    let search_pos: u64 = 0u64
+    while search_pos < body.len() {
+        let marker = find_substr(body, "0.000244140625", search_pos) ?? return .None
+        let back = marker
+        while back > 0u64 {
+            let p = back - 1u64
+            if body[p..body.len()].starts_with("static float _sf_") {
+                let name_start = p + 13u64
+                let ne = name_start
+                while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+                let slice_end = std.num.min(marker + 64u64, body.len())
+                if find_substr(body[p..slice_end], "0.628318", 0u64) is .Some(_) {
+                    return .Some(body[name_start..ne].clone())
+                }
+                break
             }
-            return .None
+            back = p
         }
-        back = p
+        search_pos = marker + 1u64
     }
     .None
 }
 
 priv fn find_sample_shadow_fn(body: str) -> Option<str> {
-    let marker = find_substr(body, "0.00048828125", 0u64) ?? return .None
-    let back = marker
-    while back > 0u64 {
-        let p = back - 1u64
-        if body[p..body.len()].starts_with("static float _sf_") {
-            let name_start = p + 13u64
-            let ne = name_start
-            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
-            let slice_end = std.num.min(marker + 64u64, body.len())
-            if find_substr(body[p..slice_end], "0.942477", 0u64) is .Some(_) {
-                return .Some(body[name_start..ne].clone())
+    let search_pos: u64 = 0u64
+    while search_pos < body.len() {
+        let marker = find_substr(body, "0.00048828125", search_pos) ?? return .None
+        let back = marker
+        while back > 0u64 {
+            let p = back - 1u64
+            if body[p..body.len()].starts_with("static float _sf_") {
+                let name_start = p + 13u64
+                let ne = name_start
+                while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+                let slice_end = std.num.min(marker + 64u64, body.len())
+                if find_substr(body[p..slice_end], "0.942477", 0u64) is .Some(_) {
+                    return .Some(body[name_start..ne].clone())
+                }
+                break
             }
-            return .None
+            back = p
         }
-        back = p
+        search_pos = marker + 1u64
     }
     .None
 }

@@ -2185,11 +2185,11 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
     fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool {
         Shared.with_mutex(state) { mut ctx =>
-            if !ctx.input.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) {
+            if !ctx.input.is_gamepad_available(pad) { return false }
+            if IosSys.set_gamepad_vibration(ctx.handle, pad, left_motor, right_motor, duration_sec) == 0 {
                 return false
             }
-            let (lm, rm, dur) = ctx.input.get_gamepad_vibration(pad)
-            IosSys.set_gamepad_vibration(ctx.handle, pad, lm, rm, dur) != 0
+            ctx.input.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec)
         }
     }
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }

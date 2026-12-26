@@ -88,7 +88,10 @@ pub layer fletch_win.WasapiAudio(sample_rate: u32, headless: bool): fletch.Audio
     fn load_music_qoa(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_qoa(bytes)? } }
     fn load_music_wav(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_wav(bytes)? } }
     fn load_music_ogg(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_ogg(bytes)? } }
-    fn load_music_mp3(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } { Shared.with_mutex(state) { mut s => s.mixer.load_music_mp3(bytes)? } }
+    fn load_music_mp3(bytes: [u8]) -> fletch.MusicId fails { fletch.AudioError } {
+        let stream = fletch.Mp3Stream.open(bytes)?
+        Shared.with_mutex(state) { mut s => s.mixer.insert_music_mp3(move stream)? }
+    }
     fn unload_music(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { mut s => s.mixer.unload_music(id) } }
     fn is_music_valid(id: fletch.MusicId) -> bool { Shared.with_mutex(state) { s => s.mixer.is_music_valid(id) } }
     fn play_music(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.play_music(id) } }

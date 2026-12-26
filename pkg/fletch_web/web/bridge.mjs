@@ -849,10 +849,10 @@ export async function mountFletchWeb({
     throw err;
   }
 
-  const inputState = { keys: new Set(), mouseX: 0, mouseY: 0, mouseDown: false, gamepads: [], touches: new Map() };
+  const inputState = { keys: new Set(), mouseX: 0, mouseY: 0, mouseDown: false, touchDown: false, gamepads: [], touches: new Map() };
   const onKeyDown = (ev) => inputState.keys.add(ev.code);
   const onKeyUp = (ev) => inputState.keys.delete(ev.code);
-  const onBlur = () => { inputState.keys.clear(); inputState.mouseDown = false; inputState.touches.clear(); };
+  const onBlur = () => { inputState.keys.clear(); inputState.mouseDown = false; inputState.touchDown = false; inputState.touches.clear(); };
   const onMouseMove = (ev) => {
     const r = canvas.getBoundingClientRect();
     inputState.mouseX = ev.clientX - r.left;
@@ -868,7 +868,9 @@ export async function mountFletchWeb({
       if (!active) {
         inputState.touches.delete(t.identifier);
       } else if (inputState.touches.has(t.identifier) || inputState.touches.size < 10) {
-        inputState.touches.set(t.identifier, { id: t.identifier | 0, x: t.clientX - r.left, y: t.clientY - r.top });
+        const tx = t.clientX - r.left;
+        const ty = t.clientY - r.top;
+        inputState.touches.set(t.identifier, { id: t.identifier | 0, x: Number.isFinite(tx) ? tx : 0, y: Number.isFinite(ty) ? ty : 0 });
       }
     }
     const first = inputState.touches.values().next().value;
@@ -876,7 +878,7 @@ export async function mountFletchWeb({
       inputState.mouseX = first.x;
       inputState.mouseY = first.y;
     }
-    inputState.mouseDown = inputState.touches.size > 0;
+    inputState.touchDown = inputState.touches.size > 0;
   };
   const onTouchStart = (ev) => { if (ev.cancelable) ev.preventDefault(); updateTouches(ev, true); };
   const onTouchMove = (ev) => { if (ev.cancelable) ev.preventDefault(); updateTouches(ev, true); };
@@ -998,6 +1000,14 @@ export async function mountFletchWeb({
 
 const NEB_INPUT_BYTES = 32;
 
+const COMPACT_DEMO_LIMITS = {
+  maxV3: 16384, maxI3: 49152, maxD3: 64, maxU3: 64,
+  maxV2: 8192, maxI2: 24576, maxD2: 128,
+  maxTd: 32, maxTp: 262144,
+  maxSd3: 32, maxD3x: 64, maxInst: 64,
+  maxD2x: 128, maxRtd: 8, maxPfx: 16,
+};
+
 function allocNebulaScratch(e) {
   const allocated = [];
   const must = (bytes) => {
@@ -1010,7 +1020,7 @@ function allocNebulaScratch(e) {
     const stateBytes = e.nebula_web_state_bytes() >>> 0;
     const state = must(stateBytes);
     const input = must(NEB_INPUT_BYTES);
-    const m15 = allocM15Scratch(e);
+    const m15 = allocM15Scratch(e, COMPACT_DEMO_LIMITS);
     return { state, input, ...m15 };
   } catch (err) {
     for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
@@ -1036,13 +1046,14 @@ function readSceneHdr(memory, ptr) {
 }
 
 function callNebulaFrame(e, s, dt, width, height) {
+  const lim = s.lim || M15_DEFAULT_LIMITS;
   return e.nebula_web_frame(
     s.state.p, s.input.p, dt, width >>> 0, height >>> 0,
-    s.v3.p, M15_MAX_V3, s.i3.p, M15_MAX_I3, s.d3.p, M15_MAX_D3, s.u3.p, M15_MAX_U3,
-    s.v2.p, M15_MAX_V2, s.i2.p, M15_MAX_I2, s.d2.p, M15_MAX_D2,
-    s.td.p, M15_MAX_TD, s.tp.p, M15_MAX_TP, s.hdr.p,
-    s.sd3.p, M15_MAX_SD3, s.d3x.p, M15_MAX_D3X, s.inst.p, M15_MAX_INST,
-    s.d2x.p, M15_MAX_D2X, s.rtd.p, M15_MAX_RTD, s.pfx.p, M15_MAX_PFX,
+    s.v3.p, lim.maxV3, s.i3.p, lim.maxI3, s.d3.p, lim.maxD3, s.u3.p, lim.maxU3,
+    s.v2.p, lim.maxV2, s.i2.p, lim.maxI2, s.d2.p, lim.maxD2,
+    s.td.p, lim.maxTd, s.tp.p, lim.maxTp, s.hdr.p,
+    s.sd3.p, lim.maxSd3, s.d3x.p, lim.maxD3x, s.inst.p, lim.maxInst,
+    s.d2x.p, lim.maxD2x, s.rtd.p, lim.maxRtd, s.pfx.p, lim.maxPfx,
     s.env.p, s.sky.p, s.ehdr.p,
   ) >>> 0;
 }
@@ -1114,25 +1125,30 @@ export async function mountNebulaWeb({
   const onBlur = () => {
     keyMask = 0;
     pressedMask = 0;
+    touchDown = false;
+    touchSteerMask = 0;
   };
   let touchDown = false;
+  let touchSteerMask = 0;
   let touchX = 0;
   let touchY = 0;
   const onNebTouch = (ev, active) => {
     if (ev.cancelable) ev.preventDefault();
     const r = canvas.getBoundingClientRect();
     const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
-    if (active && t) {
+    if (t && (active || ev.touches.length > 0)) {
       touchDown = true;
-      touchX = t.clientX - r.left;
-      touchY = t.clientY - r.top;
+      const tx = t.clientX - r.left;
+      const ty = t.clientY - r.top;
+      touchX = Number.isFinite(tx) ? tx : 0;
+      touchY = Number.isFinite(ty) ? ty : 0;
       const steer = Math.max(-1, Math.min(1, ((touchX / Math.max(r.width, 1)) * 2 - 1)));
-      if (steer < -0.25) { keyMask |= 1; keyMask &= ~2; }
-      else if (steer > 0.25) { keyMask |= 2; keyMask &= ~1; }
-      else { keyMask &= ~3; }
-    } else if (!t) {
+      if (steer < -0.25) touchSteerMask = 1;
+      else if (steer > 0.25) touchSteerMask = 2;
+      else touchSteerMask = 0;
+    } else {
       touchDown = false;
-      keyMask &= ~3;
+      touchSteerMask = 0;
     }
   };
   const onTouchStart = (ev) => onNebTouch(ev, true);
@@ -1170,7 +1186,7 @@ export async function mountNebulaWeb({
     if (!getInputViews) getInputViews = makeMemViews(e.memory);
     const mv = getInputViews();
     const io = s.input.p >>> 2;
-    mv.u32[io + 0] = keyMask;
+    mv.u32[io + 0] = (keyMask | touchSteerMask) >>> 0;
     mv.u32[io + 1] = pressedMask;
     mv.f32[io + 2] = touchX; mv.f32[io + 3] = touchY;
     mv.u32[io + 4] = touchDown ? 1 : 0;
@@ -1268,7 +1284,7 @@ function allocTerraScratch(e) {
     const stateBytes = e.terra_web_state_bytes() >>> 0;
     const state = must(stateBytes);
     const input = must(NEB_INPUT_BYTES);
-    const m15 = allocM15Scratch(e);
+    const m15 = allocM15Scratch(e, COMPACT_DEMO_LIMITS);
     return { state, input, ...m15 };
   } catch (err) {
     for (const blk of allocated) e.blood_free(blk.p, blk.bytes);
@@ -1277,13 +1293,14 @@ function allocTerraScratch(e) {
 }
 
 function callTerraFrame(e, s, dt, width, height) {
+  const lim = s.lim || M15_DEFAULT_LIMITS;
   return e.terra_web_frame(
     s.state.p, s.input.p, dt, width >>> 0, height >>> 0,
-    s.v3.p, M15_MAX_V3, s.i3.p, M15_MAX_I3, s.d3.p, M15_MAX_D3, s.u3.p, M15_MAX_U3,
-    s.v2.p, M15_MAX_V2, s.i2.p, M15_MAX_I2, s.d2.p, M15_MAX_D2,
-    s.td.p, M15_MAX_TD, s.tp.p, M15_MAX_TP, s.hdr.p,
-    s.sd3.p, M15_MAX_SD3, s.d3x.p, M15_MAX_D3X, s.inst.p, M15_MAX_INST,
-    s.d2x.p, M15_MAX_D2X, s.rtd.p, M15_MAX_RTD, s.pfx.p, M15_MAX_PFX,
+    s.v3.p, lim.maxV3, s.i3.p, lim.maxI3, s.d3.p, lim.maxD3, s.u3.p, lim.maxU3,
+    s.v2.p, lim.maxV2, s.i2.p, lim.maxI2, s.d2.p, lim.maxD2,
+    s.td.p, lim.maxTd, s.tp.p, lim.maxTp, s.hdr.p,
+    s.sd3.p, lim.maxSd3, s.d3x.p, lim.maxD3x, s.inst.p, lim.maxInst,
+    s.d2x.p, lim.maxD2x, s.rtd.p, lim.maxRtd, s.pfx.p, lim.maxPfx,
     s.env.p, s.sky.p, s.ehdr.p,
   ) >>> 0;
 }
@@ -1358,6 +1375,7 @@ export async function mountTerraWeb({
   const onBlur = () => {
     keyMask = 0;
     pressedMask = 0;
+    tTouchDown = false;
   };
   let tTouchDown = false;
   let tTouchX = 0;
@@ -1366,11 +1384,13 @@ export async function mountTerraWeb({
     if (ev.cancelable) ev.preventDefault();
     const r = canvas.getBoundingClientRect();
     const t = ev.touches && ev.touches.length > 0 ? ev.touches[0] : null;
-    if (active && t) {
+    if (t && (active || ev.touches.length > 0)) {
       tTouchDown = true;
-      tTouchX = t.clientX - r.left;
-      tTouchY = t.clientY - r.top;
-    } else if (!t) {
+      const tx = t.clientX - r.left;
+      const ty = t.clientY - r.top;
+      tTouchX = Number.isFinite(tx) ? tx : 0;
+      tTouchY = Number.isFinite(ty) ? ty : 0;
+    } else {
       tTouchDown = false;
     }
   };
@@ -2118,7 +2138,6 @@ struct PfxVary {
 @group(1) @binding(0) var samp: sampler;
 @group(1) @binding(1) var src_tex: texture_2d<f32>;
 @group(1) @binding(2) var depth_tex: texture_depth_2d;
-@group(1) @binding(3) var shadow_tex: texture_depth_2d;
 
 fn luma_rgb(c: vec3f) -> f32 {
   return c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
@@ -2133,13 +2152,6 @@ fn sample_depth_clamped(uv: vec2f) -> f32 {
   let cuv = clamp(uv, vec2f(0.0), vec2f(1.0));
   let sc = clamp(vec2i(floor(cuv * vec2f(dims))), vec2i(0), max(dims - vec2i(1), vec2i(0)));
   return textureLoad(depth_tex, sc, 0);
-}
-
-fn sample_shadow_clamped(uv: vec2f) -> f32 {
-  let dims = vec2i(textureDimensions(shadow_tex));
-  let cuv = clamp(uv, vec2f(0.0), vec2f(1.0));
-  let sc = clamp(vec2i(floor(cuv * vec2f(dims))), vec2i(0), max(dims - vec2i(1), vec2i(0)));
-  return textureLoad(shadow_tex, sc, 0);
 }
 
 fn agx_poly(x: vec3f) -> vec3f {
@@ -3048,12 +3060,10 @@ uniform vec4 u_p;
 uniform vec4 u_tint;
 uniform sampler2D u_src;
 uniform sampler2D u_depth;
-uniform sampler2D u_shadow;
 out vec4 o_col;
 float lumaRgb(vec3 c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114; }
 vec4 sampleClamped(vec2 uv) { return texture(u_src, clamp(uv, 0.0, 1.0)); }
 float sampleDepthClamped(vec2 uv) { return texture(u_depth, clamp(uv, 0.0, 1.0)).r; }
-float sampleShadowClamped(vec2 uv) { return texture(u_shadow, clamp(uv, 0.0, 1.0)).r; }
 vec3 agxPoly(vec3 x) {
   vec3 x2 = x * x;
   vec3 x4 = x2 * x2;
@@ -3592,7 +3602,6 @@ async function createM15WebGpuBackend(canvas, width, height) {
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
     ],
   });
   const bglTex3 = device.createBindGroupLayout({
@@ -3776,6 +3785,20 @@ async function createM15WebGpuBackend(canvas, width, height) {
   const depthView = depthTex.createView();
   const dummyShadow = device.createTexture({ size: [1, 1], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   const dummyShadowView = dummyShadow.createView();
+  {
+    const initEnc = device.createCommandEncoder();
+    const initPass = initEnc.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: dummyShadowView,
+        depthClearValue: 1.0,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+      },
+    });
+    initPass.end();
+    device.queue.submit([initEnc.finish()]);
+  }
   let shadowTex = null;
   let shadowView = null;
   let shadowNeedsClear = false;
@@ -3863,7 +3886,6 @@ async function createM15WebGpuBackend(canvas, width, height) {
         { binding: 0, resource: sampLin },
         { binding: 1, resource: view },
         { binding: 2, resource: dummyShadowView },
-        { binding: 3, resource: dummyShadowView },
       ],
     }),
     bg2Near: device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: ub2, offset: 0, size: 16 } }, { binding: 1, resource: sampNear }, { binding: 2, resource: view }] }),
@@ -4666,13 +4688,9 @@ async function createM15WebGpuBackend(canvas, width, height) {
             const safeSrc = (selfTex !== 0 && pf.srcTexSlot === selfTex) ? 0 : pf.srcTexSlot;
             const ent = texMap.get(safeSrc) || whiteEnt;
             const dEnt = pf.depthTexSlot !== 0 ? depthMap.get(pf.depthTexSlot) : null;
-            const curShV = activeShadowView === shadowView ? shadowView : dummyShadowView;
-            const curShId = activeShadowView === shadowView ? curShadowViewId : 0;
             let pfxBg = ent.bgPfx;
-            if (dEnt || curShId !== 0) {
-              const dView = dEnt ? dEnt.view : dummyShadowView;
-              const dId = dEnt ? dEnt.viewId : 0;
-              const key = `${ent.viewId}:${dId}:${curShId}`;
+            if (dEnt) {
+              const key = `${ent.viewId}:${dEnt.viewId}`;
               pfxBg = pfxTexBgCache.get(key);
               if (!pfxBg) {
                 pfxBg = device.createBindGroup({
@@ -4680,8 +4698,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
                   entries: [
                     { binding: 0, resource: sampLin },
                     { binding: 1, resource: ent.view },
-                    { binding: 2, resource: dView },
-                    { binding: 3, resource: curShV },
+                    { binding: 2, resource: dEnt.view },
                   ],
                 });
                 pfxTexBgCache.set(key, pfxBg);
@@ -4908,7 +4925,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     p3IData: gl.getUniformLocation(prog3Inst, "u_data"), p3IEnv: gl.getUniformLocation(prog3Inst, "u_env"), p3IExt: gl.getUniformLocation(prog3Inst, "u_ext"), p3IFlip: gl.getUniformLocation(prog3Inst, "u_flip_y"), p3ITex: gl.getUniformLocation(prog3Inst, "u_tex"), p3ISh: gl.getUniformLocation(prog3Inst, "u_shadow_tex"), p3INorm: gl.getUniformLocation(prog3Inst, "u_normal_tex"), p3IMr: gl.getUniformLocation(prog3Inst, "u_mr_tex"), p3IEm: gl.getUniformLocation(prog3Inst, "u_em_tex"),
     skyData: gl.getUniformLocation(progSky, "u_sky"), skyEnv: gl.getUniformLocation(progSky, "u_env"), skyFlip: gl.getUniformLocation(progSky, "u_flip_y"),
     p2Vp: gl.getUniformLocation(prog2, "u_viewport"), p2Flip: gl.getUniformLocation(prog2, "u_flip_y"), p2Tex: gl.getUniformLocation(prog2, "u_tex"),
-    pfxVp: gl.getUniformLocation(progPfx, "u_vp"), pfxFlip: gl.getUniformLocation(progPfx, "u_flip_y"), pfxMeta: gl.getUniformLocation(progPfx, "u_meta"), pfxP: gl.getUniformLocation(progPfx, "u_p"), pfxTint: gl.getUniformLocation(progPfx, "u_tint"), pfxSrc: gl.getUniformLocation(progPfx, "u_src"), pfxDepth: gl.getUniformLocation(progPfx, "u_depth"), pfxShadow: gl.getUniformLocation(progPfx, "u_shadow"),
+    pfxVp: gl.getUniformLocation(progPfx, "u_vp"), pfxFlip: gl.getUniformLocation(progPfx, "u_flip_y"), pfxMeta: gl.getUniformLocation(progPfx, "u_meta"), pfxP: gl.getUniformLocation(progPfx, "u_p"), pfxTint: gl.getUniformLocation(progPfx, "u_tint"), pfxSrc: gl.getUniformLocation(progPfx, "u_src"), pfxDepth: gl.getUniformLocation(progPfx, "u_depth"),
   };
 
   const vb3 = gl.createBuffer();
@@ -5495,7 +5512,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.depthFunc(gl.LESS);
         gl.enable(gl.BLEND);
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+        gl.bindTexture(gl.TEXTURE_2D, (ex.hasShadow && ex.shadowMapSize > 0 && shadowTex) || dummyDepthTex);
         gl.activeTexture(gl.TEXTURE0);
         for (const item of d3x) {
           if ((item.targetRt & 0xFF) !== rtSlot) continue;
@@ -5717,11 +5734,6 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.uniform1f(locs.pfxFlip, flipY);
             gl.uniform1i(locs.pfxSrc, 0);
             gl.uniform1i(locs.pfxDepth, 1);
-            gl.uniform1i(locs.pfxShadow, 2);
-            gl.activeTexture(gl.TEXTURE2);
-            gl.bindSampler(2, null);
-            const shT = (ex.hasShadow && shadowTex) || dummyDepthTex;
-            gl.bindTexture(gl.TEXTURE_2D, shT);
             gl.activeTexture(gl.TEXTURE1);
             gl.bindSampler(1, null);
             const dt = (pf.depthTexSlot !== 0 && depthMapGl.get(pf.depthTexSlot)) || dummyDepthTex;
@@ -6034,6 +6046,7 @@ export function attachWebInputListeners(canvas, state = null) {
   if (typeof inp.modifiers !== "number") inp.modifiers = 0;
   if (!inp.touches) inp.touches = new Map();
   if (!inp.gamepads) inp.gamepads = [];
+  if (typeof inp.mouseButtons !== "number") inp.mouseButtons = inp.mouseDown ? 1 : 0;
   const win = typeof window !== "undefined" ? window : null;
   const syncMods = (ev) => {
     inp.modifiers = (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
@@ -6047,13 +6060,13 @@ export function attachWebInputListeners(canvas, state = null) {
   const onKeyUp = (ev) => {
     syncMods(ev);
     inp.keys.delete(ev.code);
-    inp.repeat.delete(ev.code);
   };
   const onBlur = () => {
     inp.keys.clear();
     inp.pressed.clear();
     inp.repeat.clear();
     inp.modifiers = 0;
+    inp.mouseButtons = 0;
     inp.mouseDown = false;
     inp.touches.clear();
   };
@@ -6061,9 +6074,29 @@ export function attachWebInputListeners(canvas, state = null) {
     const r = canvas?.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
     inp.mouseX = ev.clientX - r.left;
     inp.mouseY = ev.clientY - r.top;
+    if (typeof ev.buttons === "number" && Number.isFinite(ev.buttons)) {
+      inp.mouseButtons = ev.buttons & 31;
+      inp.mouseDown = inp.mouseButtons !== 0;
+    }
   };
-  const onMouseDown = () => { inp.mouseDown = true; };
-  const onMouseUp = () => { inp.mouseDown = false; };
+  const onMouseDown = (ev) => {
+    if (typeof ev?.buttons === "number" && Number.isFinite(ev.buttons)) {
+      inp.mouseButtons = ev.buttons & 31;
+    } else {
+      const b = Number.isInteger(ev?.button) && ev.button >= 0 && ev.button < 5 ? ev.button : 0;
+      inp.mouseButtons |= 1 << b;
+    }
+    inp.mouseDown = inp.mouseButtons !== 0;
+  };
+  const onMouseUp = (ev) => {
+    if (typeof ev?.buttons === "number" && Number.isFinite(ev.buttons)) {
+      inp.mouseButtons = ev.buttons & 31;
+    } else {
+      const b = Number.isInteger(ev?.button) && ev.button >= 0 && ev.button < 5 ? ev.button : 0;
+      inp.mouseButtons &= ~(1 << b);
+    }
+    inp.mouseDown = inp.mouseButtons !== 0;
+  };
   const onWheel = (ev) => {
     inp.wheelX = (inp.wheelX || 0) + (ev.deltaX || 0);
     inp.wheelY = (inp.wheelY || 0) + (ev.deltaY || 0);
@@ -6076,7 +6109,9 @@ export function attachWebInputListeners(canvas, state = null) {
       if (!active) {
         inp.touches.delete(t.identifier);
       } else if (inp.touches.has(t.identifier) || inp.touches.size < 10) {
-        inp.touches.set(t.identifier, { id: t.identifier | 0, x: t.clientX - r.left, y: t.clientY - r.top });
+        const tx = t.clientX - r.left;
+        const ty = t.clientY - r.top;
+        inp.touches.set(t.identifier, { id: t.identifier | 0, x: Number.isFinite(tx) ? tx : 0, y: Number.isFinite(ty) ? ty : 0 });
       }
     }
     const first = inp.touches.values().next().value;
@@ -6084,7 +6119,6 @@ export function attachWebInputListeners(canvas, state = null) {
       inp.mouseX = first.x;
       inp.mouseY = first.y;
     }
-    inp.mouseDown = inp.touches.size > 0;
   };
   const onTouchStart = (ev) => { if (ev.cancelable) ev.preventDefault(); updateTouches(ev, true); };
   const onTouchMove = (ev) => { if (ev.cancelable) ev.preventDefault(); updateTouches(ev, true); };
@@ -6133,7 +6167,7 @@ export function attachWebInputListeners(canvas, state = null) {
       }
       inp.pressed.clear();
       inp.repeat.clear();
-      u32[9] = inp.mouseDown ? 1 : 0;
+      u32[9] = ((inp.mouseButtons & 31) | (inp.touches.size > 0 ? 1 : 0)) >>> 0;
       f32[10] = Number.isFinite(inp.mouseX) ? inp.mouseX : 0;
       f32[11] = Number.isFinite(inp.mouseY) ? inp.mouseY : 0;
       f32[12] = Number.isFinite(inp.wheelX) ? inp.wheelX : 0;
@@ -6231,15 +6265,23 @@ export function createWebHostHelpers() {
     },
     urlParams() {
       const merged = new URLSearchParams();
+      const searchKeys = new Set();
+      const sp = new URLSearchParams(globalThis.location?.search || "");
+      for (const [k, v] of sp.entries()) {
+        merged.append(k, v);
+        searchKeys.add(k);
+      }
       const hash = globalThis.location?.hash || "";
       const qIdx = hash.indexOf("?");
-      const hashQuery = qIdx >= 0 ? hash.slice(qIdx + 1) : (hash.includes("=") ? hash.slice(1) : "");
+      const hashQuery = qIdx >= 0
+        ? hash.slice(qIdx + 1)
+        : (!hash.startsWith("#/") && hash.includes("=") ? hash.slice(1) : "");
       if (hashQuery) {
         const hp = new URLSearchParams(hashQuery);
-        for (const [k, v] of hp.entries()) merged.set(k, v);
+        for (const [k, v] of hp.entries()) {
+          if (!searchKeys.has(k)) merged.append(k, v);
+        }
       }
-      const sp = new URLSearchParams(globalThis.location?.search || "");
-      for (const [k, v] of sp.entries()) merged.set(k, v);
       return merged;
     },
     urlHash() {
@@ -6265,10 +6307,19 @@ export function createWebHostHelpers() {
       }
       if (!globalThis.history || typeof globalThis.history.replaceState !== "function") return false;
       try {
-        const base = globalThis.location?.href || "http://localhost/";
-        const parsed = new URL(url, base);
-        if (globalThis.location?.origin && globalThis.location.origin !== "null" && parsed.origin !== globalThis.location.origin) {
-          return false;
+        const loc = globalThis.location;
+        const base = loc?.href || "http://localhost/";
+        const baseUrl = new URL(base);
+        const baseOrigin = (loc?.origin && loc.origin !== "null") ? loc.origin : baseUrl.origin;
+        if (baseOrigin === "null") {
+          if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url) || url.startsWith("//") || url.startsWith("/\\") || url.startsWith("\\\\")) {
+            return false;
+          }
+        } else {
+          const parsed = new URL(url, base);
+          if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== baseOrigin) {
+            return false;
+          }
         }
         globalThis.history.replaceState(null, "", url);
         return true;
@@ -6277,24 +6328,26 @@ export function createWebHostHelpers() {
       }
     },
     playGamepadRumble(pad, leftMotor, rightMotor, durationSec) {
-      const pi = Number(pad) | 0;
-      if (pi < 0 || pi >= 4) return false;
+      if (!Number.isInteger(pad) || pad < 0 || pad >= 4) return false;
       if (typeof globalThis.navigator?.getGamepads !== "function") return false;
       const lm = Number.isFinite(leftMotor) ? Math.max(0, Math.min(1, leftMotor)) : 0;
       const rm = Number.isFinite(rightMotor) ? Math.max(0, Math.min(1, rightMotor)) : 0;
       const dur = Number.isFinite(durationSec) ? Math.max(0, Math.min(60, durationSec)) : 0;
       try {
         const pads = globalThis.navigator.getGamepads();
-        const gp = pads ? pads[pi] : null;
-        const act = gp && gp.vibrationActuator;
+        const gp = pads ? pads[pad] : null;
+        if (!gp || gp.connected === false) return false;
+        const act = gp.vibrationActuator;
         if (!act || typeof act.playEffect !== "function") return false;
-        if (dur <= 0 || (lm === 0 && rm === 0)) {
-          if (typeof act.reset === "function") Promise.resolve(act.reset()).catch(() => {});
+        const durMs = dur <= 0 ? 0 : Math.max(1, Math.round(dur * 1000));
+        if (durMs <= 0 || (lm === 0 && rm === 0)) {
+          if (typeof act.reset !== "function") return false;
+          Promise.resolve(act.reset()).catch(() => {});
           return true;
         }
         Promise.resolve(act.playEffect("dual-rumble", {
           startDelay: 0,
-          duration: Math.round(dur * 1000),
+          duration: durMs,
           strongMagnitude: lm,
           weakMagnitude: rm,
         })).catch(() => {});
