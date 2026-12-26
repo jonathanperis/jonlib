@@ -1214,6 +1214,7 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
     }
 }
 
+@target(os: "linux")
 test "M72 R4-01/R4-03 Linux rumble fallback and sample_shadow shader binding" {
     let sh_src = "fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; let s = sample_shadow(uv) + k; return vec4f(s, s * 0.5, 0.2, 1.0); }"
     let (vk_on, img) = provide { LinuxSys, fletch_linux.Offscreen(32u32, 32u32) } {
