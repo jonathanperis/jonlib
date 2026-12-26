@@ -2321,14 +2321,14 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
         let rdir = select(vec2f(0.0, -1.0), raw_rd / safe_len, rd_len > 0.0001);
         let step_px = max(pfx.p.y, 4.0) * 0.125;
         let ray_dz = max((gx * rdir.x + gy * rdir.y) * step_px * 0.55, 0.0);
-        let suv1 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let rd1 = d0 + ray_dz * 1.0; let sd1 = sample_depth_clamped(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 <= rd1 && (rd1 - sd1) < pfx.p.z && (d0 - sd1) < pfx.p.z;
-        let suv2 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let rd2 = d0 + ray_dz * 2.0; let sd2 = sample_depth_clamped(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 <= rd2 && (rd2 - sd2) < pfx.p.z && (d0 - sd2) < pfx.p.z;
-        let suv3 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 3.0); let rd3 = d0 + ray_dz * 3.0; let sd3 = sample_depth_clamped(suv3); let ok3 = suv3.x > 0.01 && suv3.x < 0.99 && suv3.y > 0.01 && suv3.y < 0.99 && sd3 < 0.999 && sd3 <= rd3 && (rd3 - sd3) < pfx.p.z && (d0 - sd3) < pfx.p.z;
-        let suv4 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 4.0); let rd4 = d0 + ray_dz * 4.0; let sd4 = sample_depth_clamped(suv4); let ok4 = suv4.x > 0.01 && suv4.x < 0.99 && suv4.y > 0.01 && suv4.y < 0.99 && sd4 < 0.999 && sd4 <= rd4 && (rd4 - sd4) < pfx.p.z && (d0 - sd4) < pfx.p.z;
-        let suv5 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 5.0); let rd5 = d0 + ray_dz * 5.0; let sd5 = sample_depth_clamped(suv5); let ok5 = suv5.x > 0.01 && suv5.x < 0.99 && suv5.y > 0.01 && suv5.y < 0.99 && sd5 < 0.999 && sd5 <= rd5 && (rd5 - sd5) < pfx.p.z && (d0 - sd5) < pfx.p.z;
-        let suv6 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 6.0); let rd6 = d0 + ray_dz * 6.0; let sd6 = sample_depth_clamped(suv6); let ok6 = suv6.x > 0.01 && suv6.x < 0.99 && suv6.y > 0.01 && suv6.y < 0.99 && sd6 < 0.999 && sd6 <= rd6 && (rd6 - sd6) < pfx.p.z && (d0 - sd6) < pfx.p.z;
-        let suv7 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 7.0); let rd7 = d0 + ray_dz * 7.0; let sd7 = sample_depth_clamped(suv7); let ok7 = suv7.x > 0.01 && suv7.x < 0.99 && suv7.y > 0.01 && suv7.y < 0.99 && sd7 < 0.999 && sd7 <= rd7 && (rd7 - sd7) < pfx.p.z && (d0 - sd7) < pfx.p.z;
-        let suv8 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 8.0); let rd8 = d0 + ray_dz * 8.0; let sd8 = sample_depth_clamped(suv8); let ok8 = suv8.x > 0.01 && suv8.x < 0.99 && suv8.y > 0.01 && suv8.y < 0.99 && sd8 < 0.999 && sd8 <= rd8 && (rd8 - sd8) < pfx.p.z && (d0 - sd8) < pfx.p.z;
+        let suv1 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let rd1 = d0 + ray_dz * 1.0; let sd1 = sample_depth_clamped(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 < (rd1 - 0.0005) && (rd1 - sd1) < pfx.p.z && (d0 - sd1) < pfx.p.z;
+        let suv2 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let rd2 = d0 + ray_dz * 2.0; let sd2 = sample_depth_clamped(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 < (rd2 - 0.0005) && (rd2 - sd2) < pfx.p.z && (d0 - sd2) < pfx.p.z;
+        let suv3 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 3.0); let rd3 = d0 + ray_dz * 3.0; let sd3 = sample_depth_clamped(suv3); let ok3 = suv3.x > 0.01 && suv3.x < 0.99 && suv3.y > 0.01 && suv3.y < 0.99 && sd3 < 0.999 && sd3 < (rd3 - 0.0005) && (rd3 - sd3) < pfx.p.z && (d0 - sd3) < pfx.p.z;
+        let suv4 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 4.0); let rd4 = d0 + ray_dz * 4.0; let sd4 = sample_depth_clamped(suv4); let ok4 = suv4.x > 0.01 && suv4.x < 0.99 && suv4.y > 0.01 && suv4.y < 0.99 && sd4 < 0.999 && sd4 < (rd4 - 0.0005) && (rd4 - sd4) < pfx.p.z && (d0 - sd4) < pfx.p.z;
+        let suv5 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 5.0); let rd5 = d0 + ray_dz * 5.0; let sd5 = sample_depth_clamped(suv5); let ok5 = suv5.x > 0.01 && suv5.x < 0.99 && suv5.y > 0.01 && suv5.y < 0.99 && sd5 < 0.999 && sd5 < (rd5 - 0.0005) && (rd5 - sd5) < pfx.p.z && (d0 - sd5) < pfx.p.z;
+        let suv6 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 6.0); let rd6 = d0 + ray_dz * 6.0; let sd6 = sample_depth_clamped(suv6); let ok6 = suv6.x > 0.01 && suv6.x < 0.99 && suv6.y > 0.01 && suv6.y < 0.99 && sd6 < 0.999 && sd6 < (rd6 - 0.0005) && (rd6 - sd6) < pfx.p.z && (d0 - sd6) < pfx.p.z;
+        let suv7 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 7.0); let rd7 = d0 + ray_dz * 7.0; let sd7 = sample_depth_clamped(suv7); let ok7 = suv7.x > 0.01 && suv7.x < 0.99 && suv7.y > 0.01 && suv7.y < 0.99 && sd7 < 0.999 && sd7 < (rd7 - 0.0005) && (rd7 - sd7) < pfx.p.z && (d0 - sd7) < pfx.p.z;
+        let suv8 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 8.0); let rd8 = d0 + ray_dz * 8.0; let sd8 = sample_depth_clamped(suv8); let ok8 = suv8.x > 0.01 && suv8.x < 0.99 && suv8.y > 0.01 && suv8.y < 0.99 && sd8 < 0.999 && sd8 < (rd8 - 0.0005) && (rd8 - sd8) < pfx.p.z && (d0 - sd8) < pfx.p.z;
         var hit_uv = in.uv; var hit_f = 0.0;
         if (ok1) { hit_uv = suv1; hit_f = 8.0 / 9.0; }
         else if (ok2) { hit_uv = suv2; hit_f = 7.0 / 9.0; }
@@ -3180,7 +3180,7 @@ void main() {
         vec2 suv = v_uv + vec2(rdir.x * tx, rdir.y * ty) * (stepPx * sf);
         float rayD = d0 + rayDz * sf;
         float sd = sampleDepthClamped(suv);
-        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sd < 0.999 && sd <= rayD && (rayD - sd) < u_p.z && (d0 - sd) < u_p.z) {
+        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sd < 0.999 && sd < (rayD - 0.0005) && (rayD - sd) < u_p.z && (d0 - sd) < u_p.z) {
           hitUv = suv;
           hitF = float(9 - si) / 9.0;
           break;
@@ -4196,7 +4196,13 @@ async function createM15WebGpuBackend(canvas, width, height) {
       device.queue.writeBuffer(ub2, 0, vpStaging);
       envStaging.set(mv.u8.subarray(s.env.p, s.env.p + M15_ENV_BYTES), 0);
       device.queue.writeBuffer(ubEnv, 0, envStaging);
-      if (!ex.hasExt3d && !hasExt3dPending) ext3dStaging.fill(0);
+      if (!ex.hasExt3d && !hasExt3dPending) {
+        ext3dStaging.fill(0);
+        const ef = new Float32Array(ext3dStaging.buffer, 0, 44);
+        ef[2] = 0.2;
+        ef[18] = 1.0;
+        ef[41] = 1.0;
+      }
       const needExtBytes = (1 + maxRtd) * M15_EXT3D_STRIDE;
       const ge = ensureGpuBuf(ubExt3d, needExtBytes, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
       ubExt3d = ge.buf;
@@ -4587,8 +4593,23 @@ async function createM15WebGpuBackend(canvas, width, height) {
         }
       };
 
-      // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` so producers always populate texMap/depthMap before consumers (W02).
-      const orderedRts = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` + topological depth-copy order so producers populate texMap/depthMap before consumers (W02/W03).
+      const byPass = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      const rtBySlot = new Map(byPass.map((rt) => [rt.rtSlot, rt]));
+      const orderedRts = [];
+      const rtVisited = new Set();
+      const rtVisiting = new Set();
+      const visitRt = (rt) => {
+        if (!rt || rtVisited.has(rt.rtSlot) || rtVisiting.has(rt.rtSlot)) return;
+        rtVisiting.add(rt.rtSlot);
+        if (rt.copyDepthFromRt > 0 && rt.copyDepthFromRt !== rt.rtSlot) {
+          visitRt(rtBySlot.get(rt.copyDepthFromRt));
+        }
+        rtVisiting.delete(rt.rtSlot);
+        rtVisited.add(rt.rtSlot);
+        orderedRts.push(rt);
+      };
+      for (const rt of byPass) visitRt(rt);
       const copiedDepthRts = new Set();
       for (const rt of orderedRts) {
         const entry = rtMap.get(rt.rtSlot);
@@ -5179,7 +5200,12 @@ function createM15WebGl2Backend(canvas, width, height) {
       const pfxs = readM15PostFx(e.memory, s.pfx.p, ex.postfxCount);
       const envArr = mv.f32.subarray(s.env.p >>> 2, (s.env.p >>> 2) + 36);
       const skyArr = mv.f32.subarray(s.sky.p >>> 2, (s.sky.p >>> 2) + 20);
-      if (!ex.hasExt3d && !hasExt3dPending) ext3dF32.fill(0);
+      if (!ex.hasExt3d && !hasExt3dPending) {
+        ext3dF32.fill(0);
+        ext3dF32[2] = 0.2;
+        ext3dF32[18] = 1.0;
+        ext3dF32[41] = 1.0;
+      }
       envArrC1.set(envArr, 0);
       if (ex.csmEnabled) envArrC1.set(ext3dF32.subarray(20, 36), 0);
       const c3dCount = Math.floor(c3dDrawsStaging.byteLength / M15_C3D_DRAW_BYTES);
@@ -5652,8 +5678,23 @@ function createM15WebGl2Backend(canvas, width, height) {
         }
       }
 
-      // 2b. Offscreen GPU RenderTexture2D FBO passes ordered by `passOrder` (flipped Y so row 0 = screen y=0).
-      const orderedRtsGl = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      // 2b. Offscreen GPU RenderTexture2D FBO passes ordered by `passOrder` + topological depth-copy order (flipped Y so row 0 = screen y=0).
+      const byPassGl = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      const rtBySlotGl = new Map(byPassGl.map((rt) => [rt.rtSlot, rt]));
+      const orderedRtsGl = [];
+      const rtVisitedGl = new Set();
+      const rtVisitingGl = new Set();
+      const visitRtGl = (rt) => {
+        if (!rt || rtVisitedGl.has(rt.rtSlot) || rtVisitingGl.has(rt.rtSlot)) return;
+        rtVisitingGl.add(rt.rtSlot);
+        if (rt.copyDepthFromRt > 0 && rt.copyDepthFromRt !== rt.rtSlot) {
+          visitRtGl(rtBySlotGl.get(rt.copyDepthFromRt));
+        }
+        rtVisitingGl.delete(rt.rtSlot);
+        rtVisitedGl.add(rt.rtSlot);
+        orderedRtsGl.push(rt);
+      };
+      for (const rt of byPassGl) visitRtGl(rt);
       const copiedDepthRtsGl = new Set();
       for (const rt of orderedRtsGl) {
         if (!seenRtSlots.has(rt.rtSlot)) continue;

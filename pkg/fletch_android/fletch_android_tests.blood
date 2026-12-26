@@ -717,7 +717,37 @@ test "R3-07 Android Vulkan copy_render_texture_depth snapshot parity" {
         fletch.clear_background(fletch.BLACK)
         fletch.end_texture_mode()
         if fletch_android.OffscreenControl.vulkan_is_active() {
+            let rt_ms = fletch.load_render_texture_hdr(32u32, 24u32, 4u32)
+            if !rt_ms.is_none() {
+                assert !fletch.copy_render_texture_depth(rt_a, rt_ms)
+                assert fletch.unload_render_texture(rt_ms)
+            }
+            let cam = fletch.Camera3D {
+                position: math.Vec3.new(0.0f32, 0.0f32, 3.0f32),
+                target: math.Vec3.ZERO,
+                up: math.Vec3.Y,
+                fovy: 60.0f32,
+                projection: .Perspective,
+                z_near: 0.1f32,
+                z_far: 20.0f32,
+            }
+            fletch.begin_texture_mode(rt_a)
+            fletch.clear_background(fletch.BLACK)
+            fletch.begin_mode_3d(cam)
+            fletch.draw_cube(math.Vec3.new(0.0f32, 0.0f32, 0.0f32), 2.5f32, 2.5f32, 0.5f32, fletch.BLUE)
+            fletch.end_mode_3d()
+            fletch.end_texture_mode()
             assert fletch.copy_render_texture_depth(rt_a, rt_b)
+            fletch.begin_texture_mode(rt_b)
+            fletch.begin_mode_3d(cam)
+            fletch.draw_cube(math.Vec3.new(0.0f32, 0.0f32, -2.0f32), 2.5f32, 2.5f32, 0.5f32, fletch.RED)
+            fletch.end_mode_3d()
+            fletch.end_texture_mode()
+            fletch.clear_background(fletch.BLACK)
+            fletch.draw_texture(fletch.render_texture_color(rt_b), 0, 0, fletch.WHITE)
+            let snap_b = fletch_android.OffscreenControl.snapshot_image()
+            let p_mid = fletch.image_get_pixel(snap_b, 16u32, 12u32)
+            assert p_mid.r < 30u8
         }
         assert fletch.unload_render_texture(rt_b)
         assert fletch.unload_render_texture(rt_a)

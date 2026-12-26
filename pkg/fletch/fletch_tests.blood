@@ -856,7 +856,7 @@ test "Audio Mixer handles generational sounds, pan, pitch, looping, and zero-all
     let loop_buf: Vec<f32> = Vec.filled(2400u64, 0.0f32)
     let _ = m.render_interleaved(mut loop_buf)
     assert m.active_voice_count() == 1u32
-    assert std.f32.abs(loop_buf[20u64]) < 0.001f32
+    assert std.f32.abs(loop_buf[160u64]) < 0.001f32
 
     // Zero heap allocations on render callback path.
     let zbuf: Vec<f32> = Vec.filled(512u64, 0.0f32)
@@ -10253,6 +10253,15 @@ test "M58 Studio UI widgets, font binding, clipboard multiline, modal trap & gam
         let _ = ui_context_menu(mut ui, 4u32, ["Duplicate", "Delete"], mut cm, Rect { x: 0, y: 0, w: 320, h: 240 })
         ui.set_tooltip(Rect { x: 20, y: 20, w: 40, h: 16 }, "Hint")
         ui_draw_pending_tooltip(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+        // Dismiss context menu before testing unfocused-popup-free multiline clipboard paste (A02).
+        ui_draw_overlays(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+        cm.open = false
+        let idle_after_cm = UiRawInput {
+            mouse: math.Vec2.new(150.0f32, 90.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(idle_after_cm, no_chars)
+        ui.end_frame()
 
         let col = Rgba.new(255u8, 64u8, 32u8, 255u8)
         let cps = UiColorPickerState.new()
@@ -11082,6 +11091,14 @@ test "M61 82-key enum, physical shortcuts, deferred UI popups, MouseCursor, port
         let _ = ui_dropdown_ex(mut ui, 10u32, Rect { x: 10, y: 10, w: 120, h: 20 }, items, mut sel, mut dd_open, 40)
         assert ui.popup_active && ui.popup_scroll_y > 0.0f32 && ui.wheel_y == 0.0f32
         ui_draw_overlays(mut ui, Rect { x: 0, y: 0, w: 320, h: 240 })
+        // Close dropdown before testing textbox clipboard shortcuts (A02 blocks inputs behind open popups).
+        dd_open = false
+        let idle_after_dd = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(idle_after_dd, no_chars)
+        ui.end_frame()
 
         // 4. Pro single-line & multiline editing (caret click, Shift selection, range copy/cut/paste, Up/Down).
         let line_txt = "hello world"
@@ -12388,17 +12405,37 @@ test "R3-11 UI nested modals, popup z-order/dead-zone, popup nav, focus nav, and
         ui2.end_frame()
         assert ui2.focus_id == 0u32 && ui2.nav_focus_id == 20u32
 
-        // 5. IME preedit suppresses backspace/enter/escape and draws pixels in ui_textbox, ui_textbox_ex, ui_multiline_textbox.
-        fletch.Input.Test.begin_frame()
-        fletch.Input.Test.set_ime_composition("ka", 2u64)
+        // 5. IME preedit suppresses backspace/enter/escape/tab and draws pixels above baseline in ui_textbox, ui_textbox_ex, ui_multiline_textbox.
         let t_simple = "hi"
         let t_ex = "ok"
         let t_ml = "ln"
         let tbs2 = UiTextboxState.new()
         let mls2 = UiMultilineState.new()
+        let no_ime_keys = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        clear_background(BLACK)
+        ui2.begin_frame_raw(no_ime_keys, no_chars)
+        ui2.focus_id = 30u32
+        let _ = ui_textbox(mut ui2, 30u32, Rect { x: 10, y: 10, w: 120, h: 22 }, mut t_simple, 32u64)
+        ui2.focus_id = 31u32
+        let _ = ui_textbox_ex(mut ui2, 31u32, Rect { x: 10, y: 40, w: 120, h: 22 }, mut t_ex, mut tbs2, 32u64)
+        ui2.focus_id = 32u32
+        let _ = ui_multiline_textbox(mut ui2, 32u32, Rect { x: 10, y: 70, w: 140, h: 40 }, mut t_ml, mut mls2, 64u64)
+        let img_base = fletch.Headless.snapshot_image()
+        let lit_base = 0u64
+        for y in 12u32..105u32 {
+            for x in 12u32..120u32 {
+                let p = image_get_pixel(img_base, x, y)
+                if p.r > 200u8 || p.g > 200u8 || p.b > 200u8 { lit_base = lit_base + 1u64 }
+            }
+        }
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_ime_composition("ka", 2u64)
         let ime_keys = UiRawInput {
             mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
-            key_backspace: true, key_enter: true, key_escape: true,
+            key_backspace: true, key_enter: true, key_escape: true, key_tab: true,
         }
         clear_background(BLACK)
         ui2.begin_frame_raw(ime_keys, no_chars)
@@ -12412,6 +12449,9 @@ test "R3-11 UI nested modals, popup z-order/dead-zone, popup nav, focus nav, and
         ui2.focus_id = 32u32
         assert !ui_multiline_textbox(mut ui2, 32u32, Rect { x: 10, y: 70, w: 140, h: 40 }, mut t_ml, mut mls2, 64u64)
         assert t_ml == "ln" && ui2.focus_id == 32u32
+        // A03: end_frame must NOT clear focus_id on Tab during active IME composition.
+        ui2.end_frame()
+        assert ui2.focus_id == 32u32
         let img = fletch.Headless.snapshot_image()
         let lit = 0u64
         for y in 12u32..105u32 {
@@ -12420,7 +12460,7 @@ test "R3-11 UI nested modals, popup z-order/dead-zone, popup nav, focus nav, and
                 if p.r > 200u8 || p.g > 200u8 || p.b > 200u8 { lit = lit + 1u64 }
             }
         }
-        assert lit > 10u64
+        assert lit > lit_base
         fletch.Input.Test.clear_ime_composition()
         ui2.begin_frame()
         assert !ui2.ime.active
@@ -12580,12 +12620,27 @@ test "R3-16 UI multiline auto-scroll/PageUp/PageDown/wrap-end/Tab/Undo-repeat an
         assert ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
         assert pcol == Rgba.new(0x12u8, 0x34u8, 0x56u8, 0x78u8) && !cps.hex_editing
 
-        // Clipboard cut/paste in ui_color_picker_clipboard + modal drag/blur block.
+        // Clipboard copy/cut/paste in ui_color_picker_clipboard + modal drag/blur block.
         assert clipboard_set_text("#AABBCCDD")
         ui.begin_frame_raw(click_hex, no_chars)
         let _ = ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
         ui.end_frame()
         assert cps.hex_editing
+        let copy_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, shortcut_select_all: true, shortcut_copy: true,
+        }
+        ui.begin_frame_raw(copy_raw, no_chars)
+        let _ = ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert clipboard_get_text() == "#12345678"
+        let cut_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, shortcut_select_all: true, shortcut_cut: true,
+        }
+        ui.begin_frame_raw(cut_raw, no_chars)
+        let _ = ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert clipboard_get_text() == "#12345678" && cps.hex_len == 0u8
+        assert clipboard_set_text("#AABBCCDD")
         let paste_raw = UiRawInput {
             mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
             key_backspace: false, key_enter: true, key_escape: false, shortcut_select_all: true, shortcut_paste: true,
@@ -12594,12 +12649,20 @@ test "R3-16 UI multiline auto-scroll/PageUp/PageDown/wrap-end/Tab/Undo-repeat an
         assert ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
         assert pcol == Rgba.new(0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8)
 
-        // Modal-blocked click neither drags SV square nor blur-commits.
+        // Modal-blocked click neither drags SV square nor blur-commits an active hex edit.
+        ui.begin_frame_raw(click_hex, no_chars)
+        let _ = ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        ui.end_frame()
+        assert cps.hex_editing
+        let edit_hex = "#11223344"
+        for i in 0..edit_hex.len() { cps.hex_buf[i] = edit_hex.byte(i) }
+        cps.hex_len = 9u8
         let vp = Rect { x: 0, y: 0, w: 320, h: 240 }
         ui.begin_frame_raw(idle, no_chars)
         ui_begin_modal(mut ui, Rect { x: 10, y: 10, w: 100, h: 80 }, "M", vp)
         ui_end_modal(mut ui)
         ui.end_frame()
+        assert ui.top_modal_rect == Rect { x: 10, y: 10, w: 100, h: 80 }
         let saved_col = pcol
         ui.active_id = 50u32
         ui.active_sub = 1u8
@@ -12608,7 +12671,292 @@ test "R3-16 UI multiline auto-scroll/PageUp/PageDown/wrap-end/Tab/Undo-repeat an
             key_backspace: false, key_enter: false, key_escape: false,
         }
         ui.begin_frame_raw(drag_sv, no_chars)
+        assert ui.prev_modal_rect == Rect { x: 10, y: 10, w: 100, h: 80 }
         assert !ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
-        assert pcol == saved_col
+        assert pcol == saved_col && !cps.hex_editing
+    }
+}
+
+test "M69 Review #20 regressions: Shader3D HLSL/WGSL/CPU/normal/tint, SSR bias, glTF Material3DExt/KTX2" {
+    // S02, S03, S04, S06: HLSL50 matrix column index + brace zero array + cofactor normal; WGSL FS varying noop.
+    let s_src = "
+fn pack_v(u: vec2f) {
+    set_varying_0(vec4f(u, 0.0, 1.0));
+}
+
+fn displace(pos: vec3f, nrm: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+    pack_v(uv);
+    let t = instance_model()[3].xyz;
+    return pos + t * 0.0;
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    var acc: array<f32, 4>;
+    acc[0] = 0.25;
+    let p = uv * 4.0;
+    let fw = fwidth(p);
+    let ds = dFdx(screen_uv());
+    var v = vec3f(0.0, 0.0, 0.0);
+    v.x = fw.x;
+    v.y = ds.x;
+    let mv = u3d.model[3].xyz;
+    v.z = mv.x;
+    return vec4f(v.x, v.y, v.z + acc[0], 1.0);
+}
+"
+    let prog = parse_shader_3d_wgsl(s_src)?
+    let hlsl = emit_hlsl50_3d(prog)
+    assert hlsl.contains("transpose(f3d_instance_model())[3]")
+    assert hlsl.contains("{ 0.0, 0.0, 0.0, 0.0 }")
+    assert hlsl.contains("f3d_transform_normal(")
+    assert !hlsl.contains("(float[4])0")
+    let wgsl = emit_wgsl_3d(prog)
+    assert wgsl.contains("_ = (vec4f(u, 0.0, 1.0));")
+    assert !wgsl.contains("\n  0.0;\n")
+
+    // S06: Non-uniform scale normal transform matches inverse-transpose on CPU.
+    let sm = Shader3DSlotMap.new()
+    let sid = sm.load_wgsl("m69_s06_s08_s11", s_src)?
+    let texs = TextureSlotMap.new()
+    let non_unif = math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0f32, 0.1f32, 1.0f32), math.Quat.IDENTITY, math.Vec3.new(2.0f32, 0.0f32, 0.0f32))
+    let sc = Shader3DSceneUniforms.pack(math.Mat4.IDENTITY, non_unif, math.Vec3.ZERO, 0.0f32, LightRig.default(), ShadowConfig.default(), Fog3D.off(), true)
+    let (_, wn, _, _) = sm.eval_vertex_ex(sid, math.Vec3.ZERO, math.Vec3.new(0.70710677f32, 0.70710677f32, 0.0f32), math.Vec2.ZERO, WHITE, non_unif, 0u32, sc, texs)
+    assert wn.y > 0.98f32 && wn.x < 0.15f32
+
+    // S08 + S11: fwidth(local_var), dFdx(screen_uv()), u3d.model[3], and v.x = ... swizzle write.
+    let dd = S3dDerivDeltas {
+        active: true,
+        dx_wpos: math.Vec3.ZERO, dy_wpos: math.Vec3.ZERO,
+        dx_wnrm: math.Vec3.ZERO, dy_wnrm: math.Vec3.ZERO,
+        dx_uv: math.Vec2.new(0.1f32, 0.0f32), dy_uv: math.Vec2.ZERO,
+        dx_col: math.Vec4.ZERO, dy_col: math.Vec4.ZERO,
+        dx_v0: math.Vec4.ZERO, dy_v0: math.Vec4.ZERO,
+        dx_v1: math.Vec4.ZERO, dy_v1: math.Vec4.ZERO,
+        dx_suv: math.Vec2.new(0.05f32, 0.0f32), dy_suv: math.Vec2.ZERO,
+    }
+    let fr = sm.eval_fragment_ex_full(sid, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.new(0.5f32, 0.5f32), (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.new(0.5f32, 0.5f32), Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), ExtraLights3D.empty(), math.Vec4.ZERO, math.Vec4.ZERO, dd)
+    assert std.f32.abs(fr.0 - 0.4f32) < 0.01f32
+    assert std.f32.abs(fr.1 - 0.05f32) < 0.005f32
+    assert fr.2 > 2.0f32
+
+    // S05 + S09: Software copy_render_texture_depth rejects MSAA dst; flat-depth wall has zero SSR self-intersection.
+    provide { Headless.Software(32u32, 32u32) } {
+        let rt_1x = load_render_texture(16u32, 16u32)
+        let rt_ms = load_render_texture_msaa(16u32, 16u32, 4u32)
+        assert !copy_render_texture_depth(rt_1x, rt_ms)
+        let _ = unload_render_texture(rt_ms)
+        let _ = unload_render_texture(rt_1x)
+
+        let pfx_textures = TextureSlotMap.new()
+        let col_id = pfx_textures.insert_hdr(32u32, 32u32)
+        let dep_id = pfx_textures.insert_depth(32u32, 32u32)
+        let preview = gen_image_color(32u32, 32u32, BLACK)
+        let col_buf: Vec<f32> = Vec.filled(32u64 * 32u64 * 4u64, 0.0f32)
+        let dep_buf: Vec<f32> = Vec.filled(32u64 * 32u64, 0.5f32)
+        let gray_f: f32 = 40.0f32 / 255.0f32
+        for y in 0..32u64 {
+            for x in 0..32u64 {
+                let off = (y * 32u64 + x) * 4u64
+                if y == 10u64 {
+                    col_buf[off] = 1.0f32
+                    col_buf[off + 1u64] = 0.0f32
+                    col_buf[off + 2u64] = 0.0f32
+                } else {
+                    col_buf[off] = gray_f
+                    col_buf[off + 1u64] = gray_f
+                    col_buf[off + 2u64] = gray_f
+                }
+                col_buf[off + 3u64] = 1.0f32
+            }
+        }
+        assert pfx_textures.update_hdr(col_id, col_buf, preview)
+        assert pfx_textures.update_depth(dep_id, dep_buf)
+        let fb_wall = Framebuffer.new(32u32, 32u32)
+        let pass = PostFxPass.ssr(1.0f32, 8.0f32, 0.05f32, 0.1f32)
+        apply_postfx_cpu_depth(mut fb_wall, pfx_textures, col_id, dep_id, RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), pass, 0.0f32)
+        let out_wall = fb_wall.to_image()
+        // A row below the red stripe at constant depth must stay pure gray (no self-hit smear).
+        let p_below = image_get_pixel(out_wall, 16u32, 11u32)
+        assert p_below.r <= p_below.g + 2u8 && p_below.r >= 38u8 && p_below.r <= 42u8
+    }
+
+    // W06: Multi-mip KTX2 stores mips smallest (N-1) -> largest (0), with zero pad for Zstd and 4B for RGBA8.
+    let m0: Vec<u8> = Vec.filled(8u64 * 8u64 * 4u64, 10u8)
+    let m1: Vec<u8> = Vec.filled(4u64 * 4u64 * 4u64, 20u8)
+    let ktx_mm = Ktx2Texture {
+        width: 8u32,
+        height: 8u32,
+        format: .Rgba8Unorm,
+        levels: [
+            Ktx2MipLevel { width: 8u32, height: 8u32, data: move m0 },
+            Ktx2MipLevel { width: 4u32, height: 4u32, data: move m1 },
+        ],
+    }
+    let kb_raw = ktx_mm.to_ktx2_bytes(false)?
+    let off0 = read_test_u64_le(kb_raw, 80u64)
+    let off1 = read_test_u64_le(kb_raw, 104u64)
+    assert off0 > off1 && off1 % 4u64 == 0u64
+    let rt_mm = parse_ktx2_bytes(kb_raw)?
+    assert rt_mm.levels.len() == 2u64 && rt_mm.levels[0u64].data[0u64] == 10u8 && rt_mm.levels[1u64].data[0u64] == 20u8
+
+    // W04: draw_model preserves caller Material3DExt (.ClaySss).
+    let bin: Vec<u8> = []
+    push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32)
+    push_test_f32_le(mut bin, 1.0f32); push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 0.0f32)
+    push_test_f32_le(mut bin, 0.0f32); push_test_f32_le(mut bin, 1.0f32); push_test_f32_le(mut bin, 0.0f32)
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1]}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}]}"
+    let glb = make_test_glb(json, bin)
+    provide { Headless.Software(16u32, 16u32) } {
+        let mdl = load_glb_bytes(glb)?
+        let clay = Material3DExt.clay_sss(Rgba.rgb(220u8, 120u8, 90u8), 0.8f32, 0.5f32)
+        set_material_ext_3d(clay)
+        draw_model(mdl, math.Vec3.ZERO, 1.0f32, WHITE)
+        let (_, _, after_ext) = get_material_state_3d()
+        assert after_ext.shading_model == .ClaySss
+        unload_model(mdl)
+    }
+
+    // W05: KHR_texture_basisu falls back to PNG when KTX2 is unsupported BasisLZ (vkFormat=0, scheme=1).
+    let png_bytes = image_encode_png(gen_image_color(2u32, 2u32, GREEN))?
+    let fake_basisu: Vec<u8> = Vec.filled(104u64, 0u8)
+    let kmag: [u8; 12] = [0xABu8, 0x4Bu8, 0x54u8, 0x58u8, 0x20u8, 0x32u8, 0x30u8, 0xBBu8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8]
+    for i in 0..12u64 { fake_basisu[i] = kmag[i] }
+    fake_basisu[40u64] = 1u8 // supercompressionScheme = 1 (BasisLZ)
+    let fbin: Vec<u8> = []
+    push_test_f32_le(mut fbin, 0.0f32); push_test_f32_le(mut fbin, 0.0f32); push_test_f32_le(mut fbin, 0.0f32)
+    push_test_f32_le(mut fbin, 1.0f32); push_test_f32_le(mut fbin, 0.0f32); push_test_f32_le(mut fbin, 0.0f32)
+    push_test_f32_le(mut fbin, 0.0f32); push_test_f32_le(mut fbin, 1.0f32); push_test_f32_le(mut fbin, 0.0f32)
+    let png_off = fbin.len()
+    for bi in 0..png_bytes.len() { fbin.push(png_bytes[bi]) }
+    let bas_off = fbin.len()
+    for bi in 0..fake_basisu.len() { fbin.push(fake_basisu[bi]) }
+    let fjson = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":${fbin.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":${png_off},\"byteLength\":${png_bytes.len()}},{\"buffer\":0,\"byteOffset\":${bas_off},\"byteLength\":${fake_basisu.len()}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"},{\"bufferView\":2,\"mimeType\":\"image/ktx2\"}],\"textures\":[{\"source\":0,\"extensions\":{\"KHR_texture_basisu\":{\"source\":1}}}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}]}"
+    let fparsed = parse_glb_bytes(make_test_glb(fjson, fbin))?
+    assert fparsed.images.len() == 1u64 && fparsed.parts[0u64].image_index == .Some(0u64)
+}
+
+priv fn read_test_u64_le(bytes: [u8], pos: u64) -> u64 {
+    bytes[pos].to_u64()
+        | (bytes[pos + 1u64].to_u64() << 8u64)
+        | (bytes[pos + 2u64].to_u64() << 16u64)
+        | (bytes[pos + 3u64].to_u64() << 24u64)
+        | (bytes[pos + 4u64].to_u64() << 32u64)
+        | (bytes[pos + 5u64].to_u64() << 40u64)
+        | (bytes[pos + 6u64].to_u64() << 48u64)
+        | (bytes[pos + 7u64].to_u64() << 56u64)
+}
+
+test "M69 Review #20 regressions: audio volumes_init/declick, popup stationary mouse & gamepad nav, hex & wrap delete" {
+    // A04: LAME delay=0/padding=0 disables trim; padding < 529 flushes 1 silent granule cleanly.
+    let raw_mp3 = decode_hex_fixture(R3_14_LAME_INFO_4410_MP3_HEX)
+    let lavc_pos: u64 = 0u64
+    let found_lavc = false
+    for bi in 0..(raw_mp3.len() - 24u64) {
+        if !found_lavc && raw_mp3[bi] == 0x4Cu8 && raw_mp3[bi + 1u64] == 0x61u8 && raw_mp3[bi + 2u64] == 0x76u8 && raw_mp3[bi + 3u64] == 0x63u8 {
+            lavc_pos = bi
+            found_lavc = true
+        }
+    }
+    assert found_lavc
+    let zero_mp3 = raw_mp3.clone()
+    zero_mp3[lavc_pos + 21u64] = 0u8
+    zero_mp3[lavc_pos + 22u64] = 0u8
+    zero_mp3[lavc_pos + 23u64] = 0u8
+    let zero_clip = SoundClip.from_mp3_bytes(zero_mp3)?
+    assert zero_clip.frames() == 5760u64
+    let short_pad_mp3 = raw_mp3.clone()
+    short_pad_mp3[lavc_pos + 21u64] = 0x24u8
+    short_pad_mp3[lavc_pos + 22u64] = 0x01u8
+    short_pad_mp3[lavc_pos + 23u64] = 0x00u8
+    let short_pad_clip = SoundClip.from_mp3_bytes(short_pad_mp3)?
+    assert short_pad_clip.frames() == 4928u64
+
+    // A06: Muted mixer at frame 0 produces exact silence (zero pop).
+    let mx = Mixer.new(48000u32)
+    mx.set_master_volume(0.0f32)
+    let sid = mx.load_sound(SoundClip.sine(48000u32, 440.0f32, 0.5f32, 0.8f32))
+    let v0 = mx.play(sid, 1.0f32, 0.0f32, 1.0f32, false)
+    assert v0 == 0
+    let buf: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    let _ = mx.render_interleaved(mut buf)
+    for i in 0..buf.len() { assert buf[i] == 0.0f32 }
+
+    // A05: Stopping voice 0 leaves declick_rem > 0; next play picks voice 1 instead of stealing voice 0.
+    mx.set_master_volume(1.0f32)
+    let _ = mx.render_interleaved(mut buf)
+    mx.stop_voice(v0)
+    let v1 = mx.play(sid, 1.0f32, 0.0f32, 1.0f32, false)
+    assert v1 == 1
+
+    // A01 + A02 + A07 + A08 + A09: UI popup stationary mouse, gamepad dropdown confirm, hex '#' & no-op blur, wrap delete.
+    provide { Headless.Software(320u32, 240u32), Headless.Platform } {
+        let ui = UiContext.new(UiStyle.dark())
+        let no_chars: [u32; 0] = []
+        let items: [str; 3] = ["One", "Two", "Three"]
+        let sel = 0
+        let open = true
+        let dd_r = Rect { x: 10, y: 10, w: 100, h: 22 }
+        // A01: Park mouse over row 0 (y=36) and stay stationary across frames; Down + Enter must pick row 1.
+        let down_stat = UiRawInput {
+            mouse: math.Vec2.new(40.0f32, 36.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_down: true,
+        }
+        ui.begin_frame_raw(down_stat, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, dd_r, items, mut sel, mut open, 120)
+        assert ui.popup_nav_idx == 1 && ui.popup_hovered_idx == 1
+        // A02: Gamepad nav_confirm on open dropdown selects row 1 instead of toggling closed without selection.
+        ui.gamepad_mode = true
+        ui.nav_focus_id = 11u32
+        let gp_confirm = UiRawInput {
+            mouse: math.Vec2.new(40.0f32, 36.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_confirm: true,
+        }
+        ui.begin_frame_raw(gp_confirm, no_chars)
+        assert ui_dropdown_ex(mut ui, 11u32, dd_r, items, mut sel, mut open, 120)
+        assert sel == 1 && !open
+
+        // A07: Inserting 'F' at cursor 0 before '#' keeps '#' only at index 0 (never shifts to index 1).
+        let cps = UiColorPickerState.new()
+        let h_init = "#11223344"
+        for i in 0..h_init.len() { cps.hex_buf[i] = h_init.byte(i) }
+        cps.hex_len = 9u8
+        let f_ins: [u8; 1] = ['F']
+        assert cp_hex_replace_bytes(mut cps, 0u8, 0u8, f_ins)
+        assert cps.hex_buf[1u64] != '#'
+
+        // A08: No-op hex blur on black preserves hue/sat and returns changed == false.
+        let black = Rgba.new(0u8, 0u8, 0u8, 255u8)
+        let cps2 = UiColorPickerState.new()
+        cps2.initialized = true
+        cps2.hue = 210.0f32; cps2.sat = 0.8f32; cps2.val = 0.0f32; cps2.alpha = 1.0f32
+        cps2.last_synced = black
+        cps2.hex_editing = true
+        let bh = "#000000FF"
+        for i in 0..bh.len() { cps2.hex_buf[i] = bh.byte(i) }
+        cps2.hex_len = 9u8
+        ui.focus_id = 0u32
+        let idle = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(idle, no_chars)
+        assert !ui_color_picker(mut ui, 55u32, Rect { x: 10, y: 10, w: 120, h: 120 }, mut black, mut cps2)
+        assert std.f32.abs(cps2.hue - 210.0f32) < 0.01f32
+
+        // A09: Forward-Delete at soft wrap boundary preserves wrap_end_affinity.
+        let mls = UiMultilineState.new()
+        mls.word_wrap = true
+        let txt = "abcdefghij klmnopqrst"
+        mls.cursor_byte = 11u64
+        mls.anchor_byte = 11u64
+        mls.wrap_end_affinity = true
+        let del_in = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_delete: true,
+        }
+        ui.begin_frame_raw(del_in, no_chars)
+        ui.focus_id = 77u32
+        assert ui_multiline_textbox(mut ui, 77u32, Rect { x: 10, y: 10, w: 100, h: 60 }, mut txt, mut mls, 64u64)
+        assert mls.wrap_end_affinity
     }
 }

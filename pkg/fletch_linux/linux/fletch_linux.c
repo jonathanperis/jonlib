@@ -340,6 +340,7 @@ typedef struct FletchLinuxWindow {
     struct wl_data_device *wl_dnd_dev;
     struct wl_data_offer *wl_dnd_offer;
     int32_t wl_dnd_has_uri;
+    struct FletchWlOfferState *wl_offers;
     struct zwp_text_input_manager_v3 *wl_ti_mgr;
     struct zwp_text_input_v3 *wl_ti;
     char wl_ti_preedit_pend[512];
@@ -722,6 +723,7 @@ static uint32_t linux_decode_utf8_one(const uint8_t *s, size_t n, size_t *pos) {
     return 0u;
 }
 
+#if FLETCH_HAVE_X11
 static size_t linux_utf8_byte_to_char(const char *s, size_t byte_len, size_t byte_off) {
     size_t lim = byte_off < byte_len ? byte_off : byte_len;
     size_t chars = 0u;
@@ -745,6 +747,7 @@ static size_t linux_utf8_char_to_byte(const char *s, size_t byte_len, size_t cha
     }
     return byte_len;
 }
+#endif
 
 static void linux_push_utf8_chars(FletchLinuxWindow *win, const char *utf8, size_t len) {
     size_t pos = 0u;
@@ -854,9 +857,11 @@ static void wl_apply_cursor(FletchLinuxWindow *win) {
     u_get.p = dlsym(win->wl_cursor_lib, "wl_cursor_theme_get_cursor");
     u_buf.p = dlsym(win->wl_cursor_lib, "wl_cursor_image_get_buffer");
     if (u_load.fn == NULL || u_get.fn == NULL || u_buf.fn == NULL) return;
+    int32_t sc = (int32_t)(win->backing_scale >= 1.0f ? win->backing_scale : 1.0f);
+    if (sc < 1) sc = 1;
+    int32_t c_sc = (win->wl_compositor_ver >= 3u && sc > 1) ? sc : 1;
     if (win->wl_cursor_theme == NULL) {
-        int csz = (int)(24.0f * (win->backing_scale >= 1.0f ? win->backing_scale : 1.0f));
-        win->wl_cursor_theme = u_load.fn(NULL, csz > 0 ? csz : 24, win->wl_shm);
+        win->wl_cursor_theme = u_load.fn(NULL, 24 * c_sc, win->wl_shm);
     }
     if (win->wl_cursor_surf == NULL) {
         win->wl_cursor_surf = wl_compositor_create_surface(win->wl_compositor);
@@ -868,11 +873,14 @@ static void wl_apply_cursor(FletchLinuxWindow *win) {
     struct fletch_wl_cursor_image *img = cur->images[0];
     struct wl_buffer *buf = u_buf.fn(img);
     if (buf == NULL) return;
+    if (win->wl_compositor_ver >= 3u) {
+        wl_surface_set_buffer_scale(win->wl_cursor_surf, c_sc);
+    }
     wl_surface_attach(win->wl_cursor_surf, buf, 0, 0);
     wl_surface_damage(win->wl_cursor_surf, 0, 0, (int32_t)img->width, (int32_t)img->height);
     wl_surface_commit(win->wl_cursor_surf);
     wl_pointer_set_cursor(win->wl_pointer, win->wl_ptr_enter_serial, win->wl_cursor_surf,
-        (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+        (int32_t)(img->hotspot_x / (uint32_t)c_sc), (int32_t)(img->hotspot_y / (uint32_t)c_sc));
 }
 
 static void wl_kb_keymap(
@@ -1048,7 +1056,9 @@ static void wl_ptr_leave(
     uint32_t serial,
     struct wl_surface *surface
 ) {
-    (void)data; (void)ptr; (void)serial; (void)surface;
+    (void)ptr; (void)serial; (void)surface;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)data;
+    if (win != NULL) win->wl_ptr_entered = 0;
 }
 
 static void wl_ptr_motion(
@@ -1294,11 +1304,42 @@ static const struct wl_surface_listener k_wl_surf_listener = {
     .leave = wl_surf_leave,
 };
 
+typedef struct FletchWlOfferState {
+    FletchLinuxWindow *win;
+    struct wl_data_offer *offer;
+    int32_t has_uri;
+    struct FletchWlOfferState *next;
+} FletchWlOfferState;
+
+static FletchWlOfferState *wl_find_offer_state(FletchLinuxWindow *win, struct wl_data_offer *offer, FletchWlOfferState ***out_prev) {
+    FletchWlOfferState **pp = &win->wl_offers;
+    while (*pp != NULL) {
+        if ((*pp)->offer == offer) {
+            if (out_prev != NULL) *out_prev = pp;
+            return *pp;
+        }
+        pp = &(*pp)->next;
+    }
+    if (out_prev != NULL) *out_prev = NULL;
+    return NULL;
+}
+
+static void wl_destroy_tracked_offer(FletchLinuxWindow *win, struct wl_data_offer *offer) {
+    if (win == NULL || offer == NULL) return;
+    FletchWlOfferState **pp = NULL;
+    FletchWlOfferState *st = wl_find_offer_state(win, offer, &pp);
+    if (st != NULL && pp != NULL) {
+        *pp = st->next;
+        free(st);
+    }
+    wl_data_offer_destroy(offer);
+}
+
 static void wl_offer_offer(void *data, struct wl_data_offer *offer, const char *mime) {
     (void)offer;
-    FletchLinuxWindow *win = (FletchLinuxWindow *)data;
-    if (mime != NULL && strcmp(mime, "text/uri-list") == 0) {
-        win->wl_dnd_has_uri = 1;
+    FletchWlOfferState *st = (FletchWlOfferState *)data;
+    if (st != NULL && mime != NULL && strcmp(mime, "text/uri-list") == 0) {
+        st->has_uri = 1;
     }
 }
 static void wl_offer_source_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
@@ -1312,14 +1353,29 @@ static const struct wl_data_offer_listener k_wl_offer_listener = {
 static void wl_dnd_data_offer(void *data, struct wl_data_device *dev, struct wl_data_offer *offer) {
     (void)dev;
     FletchLinuxWindow *win = (FletchLinuxWindow *)data;
-    if (win->wl_dnd_offer != NULL) { wl_data_offer_destroy(win->wl_dnd_offer); }
-    win->wl_dnd_offer = offer;
-    win->wl_dnd_has_uri = 0;
-    if (offer != NULL) wl_data_offer_add_listener(offer, &k_wl_offer_listener, win);
+    if (win == NULL || offer == NULL) return;
+    FletchWlOfferState *st = (FletchWlOfferState *)calloc(1u, sizeof(FletchWlOfferState));
+    if (st == NULL) {
+        wl_data_offer_destroy(offer);
+        return;
+    }
+    st->win = win;
+    st->offer = offer;
+    st->has_uri = 0;
+    st->next = win->wl_offers;
+    win->wl_offers = st;
+    wl_data_offer_add_listener(offer, &k_wl_offer_listener, st);
 }
 static void wl_dnd_enter(void *data, struct wl_data_device *dev, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer) {
     (void)dev; (void)s; (void)x; (void)y;
     FletchLinuxWindow *win = (FletchLinuxWindow *)data;
+    if (win == NULL) return;
+    if (win->wl_dnd_offer != NULL && win->wl_dnd_offer != offer) {
+        wl_destroy_tracked_offer(win, win->wl_dnd_offer);
+    }
+    win->wl_dnd_offer = offer;
+    FletchWlOfferState *st = (offer != NULL) ? wl_find_offer_state(win, offer, NULL) : NULL;
+    win->wl_dnd_has_uri = (st != NULL) ? st->has_uri : 0;
     if (offer != NULL && win->wl_dnd_has_uri) {
         wl_data_offer_accept(offer, serial, "text/uri-list");
         if (wl_data_offer_get_version(offer) >= 3u) {
@@ -1333,7 +1389,7 @@ static void wl_dnd_leave(void *data, struct wl_data_device *dev) {
     (void)dev;
     FletchLinuxWindow *win = (FletchLinuxWindow *)data;
     if (win->wl_dnd_offer != NULL) {
-        wl_data_offer_destroy(win->wl_dnd_offer);
+        wl_destroy_tracked_offer(win, win->wl_dnd_offer);
         win->wl_dnd_offer = NULL;
     }
     win->wl_dnd_has_uri = 0;
@@ -1368,12 +1424,18 @@ static void wl_dnd_drop(void *data, struct wl_data_device *dev) {
         }
     }
     if (win->wl_dnd_offer != NULL) {
-        wl_data_offer_destroy(win->wl_dnd_offer);
+        wl_destroy_tracked_offer(win, win->wl_dnd_offer);
         win->wl_dnd_offer = NULL;
     }
     win->wl_dnd_has_uri = 0;
 }
-static void wl_dnd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *o) { (void)d; (void)dev; (void)o; }
+static void wl_dnd_selection(void *data, struct wl_data_device *dev, struct wl_data_offer *offer) {
+    (void)dev;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)data;
+    if (win != NULL && offer != NULL && offer != win->wl_dnd_offer) {
+        wl_destroy_tracked_offer(win, offer);
+    }
+}
 static const struct wl_data_device_listener k_wl_dnd_listener = {
     .data_offer = wl_dnd_data_offer,
     .enter = wl_dnd_enter,
@@ -1611,7 +1673,13 @@ static void wl_cleanup(FletchLinuxWindow *win) {
 #endif
     if (win->wl_ti != NULL) { fletch_zwp_ti_destroy(win->wl_ti); win->wl_ti = NULL; }
     if (win->wl_ti_mgr != NULL) { fletch_zwp_ti_mgr_destroy(win->wl_ti_mgr); win->wl_ti_mgr = NULL; }
-    if (win->wl_dnd_offer != NULL) { wl_data_offer_destroy(win->wl_dnd_offer); win->wl_dnd_offer = NULL; }
+    if (win->wl_dnd_offer != NULL) { wl_destroy_tracked_offer(win, win->wl_dnd_offer); win->wl_dnd_offer = NULL; }
+    while (win->wl_offers != NULL) {
+        FletchWlOfferState *st = win->wl_offers;
+        win->wl_offers = st->next;
+        if (st->offer != NULL) wl_data_offer_destroy(st->offer);
+        free(st);
+    }
     if (win->wl_dnd_dev != NULL) { wl_data_device_destroy(win->wl_dnd_dev); win->wl_dnd_dev = NULL; }
     if (win->wl_dnd_mgr != NULL) { wl_data_device_manager_destroy(win->wl_dnd_mgr); win->wl_dnd_mgr = NULL; }
     if (win->wl_cursor_shape_dev != NULL) { fletch_wp_cursor_shape_dev_destroy(win->wl_cursor_shape_dev); win->wl_cursor_shape_dev = NULL; }
@@ -1733,6 +1801,13 @@ static void x11_xim_preedit_draw(XIM xim, XPointer client_data, XPointer call_da
     size_t b0 = linux_utf8_char_to_byte(win->ime_preedit, old_len, c0);
     size_t b1 = linux_utf8_char_to_byte(win->ime_preedit, old_len, c0 + clen);
 
+    if (pd->text != NULL &&
+        ((!pd->text->encoding_is_wchar && pd->text->string.multi_byte == NULL) ||
+         (pd->text->encoding_is_wchar && pd->text->string.wide_char == NULL))) {
+        size_t caret_chars = pd->caret >= 0 ? (size_t)pd->caret : 0u;
+        win->ime_cursor = (uint32_t)linux_utf8_char_to_byte(win->ime_preedit, old_len, caret_chars);
+        return;
+    }
     char ins[512];
     size_t ins_len = 0u;
     if (pd->text != NULL && pd->text->length > 0) {
@@ -5538,20 +5613,30 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
 
 #if FLETCH_HAVE_WAYLAND
     if (win->backend == FLETCH_BACKEND_WAYLAND && win->wl_display != NULL) {
-        while (wl_display_prepare_read(win->wl_display) != 0) {
-            (void)wl_display_dispatch_pending(win->wl_display);
+        int wl_err = (wl_display_get_error(win->wl_display) != 0);
+        while (!wl_err && wl_display_prepare_read(win->wl_display) != 0) {
+            if (wl_display_dispatch_pending(win->wl_display) < 0 || wl_display_get_error(win->wl_display) != 0) {
+                wl_err = 1;
+                break;
+            }
         }
-        while (wl_display_flush(win->wl_display) < 0 && errno == EAGAIN) {
-            struct pollfd wfd = { .fd = wl_display_get_fd(win->wl_display), .events = POLLOUT, .revents = 0 };
-            if (poll(&wfd, 1, 0) <= 0) break;
-        }
-        struct pollfd pfd = { .fd = wl_display_get_fd(win->wl_display), .events = POLLIN, .revents = 0 };
-        if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
-            (void)wl_display_read_events(win->wl_display);
+        if (wl_err) {
+            linux_push_event(win, FLETCH_EV_CLOSE, 0u, 0.0f, 0.0f);
         } else {
-            wl_display_cancel_read(win->wl_display);
+            while (wl_display_flush(win->wl_display) < 0 && errno == EAGAIN) {
+                struct pollfd wfd = { .fd = wl_display_get_fd(win->wl_display), .events = POLLOUT, .revents = 0 };
+                if (poll(&wfd, 1, 0) <= 0) break;
+            }
+            struct pollfd pfd = { .fd = wl_display_get_fd(win->wl_display), .events = POLLIN, .revents = 0 };
+            if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
+                (void)wl_display_read_events(win->wl_display);
+            } else {
+                wl_display_cancel_read(win->wl_display);
+            }
+            if (wl_display_dispatch_pending(win->wl_display) < 0 || wl_display_get_error(win->wl_display) != 0) {
+                linux_push_event(win, FLETCH_EV_CLOSE, 0u, 0.0f, 0.0f);
+            }
         }
-        (void)wl_display_dispatch_pending(win->wl_display);
         if (win->wl_rep_active) {
             int32_t rate = win->wl_repeat_rate > 0 ? win->wl_repeat_rate : (win->wl_repeat_rate == 0 ? 25 : 0);
             if (rate > 0) {
@@ -5587,6 +5672,12 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
                     if (win->x11_xic != NULL) XUnsetICFocus(win->x11_xic);
                     win->ime_preedit[0] = '\0';
                     win->ime_cursor = 0u;
+                    for (uint32_t kc = 1u; kc < 256u; kc++) {
+                        if (win->x11_key_down[kc] != 0u) {
+                            uint32_t evdev_kc = kc >= 8u ? kc - 8u : kc;
+                            linux_push_event(win, FLETCH_EV_KEY_UP, evdev_kc, 0.0f, 0.0f);
+                        }
+                    }
                     memset(win->x11_key_down, 0, sizeof(win->x11_key_down));
                     break;
                 case KeyPress: {
@@ -6653,32 +6744,81 @@ int32_t fletch_linux_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t 
         if (win->vk_rt_stack[si] == (int32_t)src_slot || win->vk_rt_stack[si] == (int32_t)dst_slot) return 0;
     }
     if (src->depth_img == VK_NULL_HANDLE || dst->depth_img == VK_NULL_HANDLE) return 0;
+    if (dst->msaa_samples > 1u) return 0;
+    if (src->msaa_samples > 1u && src->depth_res_fb == VK_NULL_HANDLE) return 0;
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
+    int clear_dst_color = (dst->pending_clear != 0 && dst->tex_slot < win->vk_tex_len && win->vk_tex[dst->tex_slot].image != VK_NULL_HANDLE);
+    if (clear_dst_color) {
+        FletchVkTexSlot *dts = &win->vk_tex[dst->tex_slot];
+        vk_transition_image(cb, dts->image, dts->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearColorValue cv;
+        memset(&cv, 0, sizeof(cv));
+        cv.float32[0] = (float)dst->clear_rgba[0] / 255.0f;
+        cv.float32[1] = (float)dst->clear_rgba[1] / 255.0f;
+        cv.float32[2] = (float)dst->clear_rgba[2] / 255.0f;
+        cv.float32[3] = (float)dst->clear_rgba[3] / 255.0f;
+        VkImageSubresourceRange cr = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0u,
+            .levelCount = 1u,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        };
+        vkCmdClearColorImage(cb, dts->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1u, &cr);
+        vk_transition_image(cb, dts->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     VkImageAspectFlags aspect = vk_depth_barrier_aspect(win);
     VkImageLayout end_layout = win->vk_depth_sampled_ok
         ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    VkImageLayout src_old = src->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : src->depth_layout;
-    VkImageLayout dst_old = dst->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : dst->depth_layout;
-    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, src_old, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, dst_old, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageCopy region;
-    memset(&region, 0, sizeof(region));
-    region.srcSubresource.aspectMask = aspect;
-    region.srcSubresource.layerCount = 1u;
-    region.dstSubresource.aspectMask = aspect;
-    region.dstSubresource.layerCount = 1u;
-    region.extent.width = src->width;
-    region.extent.height = src->height;
-    region.extent.depth = 1u;
-    vkCmdCopyImage(cb, src->depth_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
-    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, end_layout);
-    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
-    if (vk_end_once(win, cb) <= 0) return 0;
-    src->depth_layout = end_layout;
-    dst->depth_layout = end_layout;
-    return 1;
+    int copied_src = (src->pending_clear == 0 && src->depth_layout != VK_IMAGE_LAYOUT_UNDEFINED);
+    if (copied_src) {
+        vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, src->depth_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy region;
+        memset(&region, 0, sizeof(region));
+        region.srcSubresource.aspectMask = aspect;
+        region.srcSubresource.layerCount = 1u;
+        region.dstSubresource.aspectMask = aspect;
+        region.dstSubresource.layerCount = 1u;
+        region.extent.width = src->width;
+        region.extent.height = src->height;
+        region.extent.depth = 1u;
+        vkCmdCopyImage(cb, src->depth_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+        vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, end_layout);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
+    } else {
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearDepthStencilValue dsv = { .depth = 1.0f, .stencil = 0u };
+        VkImageSubresourceRange dr = {
+            .aspectMask = aspect,
+            .baseMipLevel = 0u,
+            .levelCount = 1u,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        };
+        vkCmdClearDepthStencilImage(cb, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1u, &dr);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
+    }
+    int ok = vk_end_once(win, cb);
+    if (ok != 0) {
+        if (copied_src) {
+            src->depth_layout = end_layout;
+            if (src->depth_tex_gen != 0u && src->depth_tex_slot < win->vk_tex_len) {
+                win->vk_tex[src->depth_tex_slot].layout = end_layout;
+            }
+        }
+        dst->depth_layout = end_layout;
+        if (dst->depth_tex_gen != 0u && dst->depth_tex_slot < win->vk_tex_len) {
+            win->vk_tex[dst->depth_tex_slot].layout = end_layout;
+        }
+        if (clear_dst_color) {
+            dst->pending_clear = 0;
+            win->vk_tex[dst->tex_slot].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+    }
+    return ok > 0 ? 1 : 0;
 #else
     (void)handle; (void)src_slot; (void)src_gen; (void)dst_slot; (void)dst_gen;
     return 0;
@@ -7619,8 +7759,12 @@ int32_t fletch_linux_draw_skybox_3d(
     VkViewport vp = { .x = 0.0f, .y = 0.0f, .width = (float)aw, .height = (float)ah, .minDepth = 0.0f, .maxDepth = 1.0f };
     int64_t sx0 = 0, sy0 = 0, sx1 = (int64_t)aw, sy1 = (int64_t)ah;
     if (win->scissor_enabled) {
-        int64_t rx0 = (int64_t)win->scissor_x, ry0 = (int64_t)win->scissor_y;
-        int64_t rx1 = rx0 + (int64_t)win->scissor_w, ry1 = ry0 + (int64_t)win->scissor_h;
+        double scx = (win->vk_rt_depth == 0 && win->width > 0u) ? ((double)aw / (double)win->width) : 1.0;
+        double scy = (win->vk_rt_depth == 0 && win->height > 0u) ? ((double)ah / (double)win->height) : 1.0;
+        int64_t rx0 = (int64_t)floor((double)win->scissor_x * scx);
+        int64_t ry0 = (int64_t)floor((double)win->scissor_y * scy);
+        int64_t rx1 = (int64_t)ceil(((double)win->scissor_x + (double)win->scissor_w) * scx);
+        int64_t ry1 = (int64_t)ceil(((double)win->scissor_y + (double)win->scissor_h) * scy);
         if (rx0 > sx0) sx0 = rx0;
         if (ry0 > sy0) sy0 = ry0;
         if (rx1 < sx1) sx1 = rx1;
@@ -8101,10 +8245,14 @@ int32_t fletch_linux_shader_draw_tex_depth(
     vk_active_target(win, &img, &layout, &fb, &aw, &ah, &pend_clear, &clr);
     if (fb == VK_NULL_HANDLE || aw == 0u || ah == 0u) return 0;
 
+    double scx = (win->vk_rt_depth == 0 && win->width > 0u) ? ((double)aw / (double)win->width) : 1.0;
+    double scy = (win->vk_rt_depth == 0 && win->height > 0u) ? ((double)ah / (double)win->height) : 1.0;
     int64_t x0 = 0, y0 = 0, x1 = (int64_t)aw, y1 = (int64_t)ah;
     if (win->scissor_enabled) {
-        int64_t sx0 = (int64_t)win->scissor_x, sy0 = (int64_t)win->scissor_y;
-        int64_t sx1 = sx0 + (int64_t)win->scissor_w, sy1 = sy0 + (int64_t)win->scissor_h;
+        int64_t sx0 = (int64_t)floor((double)win->scissor_x * scx);
+        int64_t sy0 = (int64_t)floor((double)win->scissor_y * scy);
+        int64_t sx1 = (int64_t)ceil(((double)win->scissor_x + (double)win->scissor_w) * scx);
+        int64_t sy1 = (int64_t)ceil(((double)win->scissor_y + (double)win->scissor_h) * scy);
         if (sx0 > x0) x0 = sx0;
         if (sy0 > y0) y0 = sy0;
         if (sx1 < x1) x1 = sx1;
@@ -8112,10 +8260,10 @@ int32_t fletch_linux_shader_draw_tex_depth(
     }
     if (has_dst) {
         if (!isfinite(dst_x) || !isfinite(dst_y) || !isfinite(dst_w) || !isfinite(dst_h) || dst_w <= 0.0f || dst_h <= 0.0f) return 1;
-        double clx = fmax(-1000000.0, fmin(1000000.0, (double)dst_x));
-        double cly = fmax(-1000000.0, fmin(1000000.0, (double)dst_y));
-        double clw = fmin(1000000.0, (double)dst_w);
-        double clh = fmin(1000000.0, (double)dst_h);
+        double clx = fmax(-1000000.0, fmin(1000000.0, (double)dst_x)) * scx;
+        double cly = fmax(-1000000.0, fmin(1000000.0, (double)dst_y)) * scy;
+        double clw = fmin(1000000.0, (double)dst_w) * scx;
+        double clh = fmin(1000000.0, (double)dst_h) * scy;
         int64_t dx0 = (int64_t)clx;
         int64_t dy0 = (int64_t)cly;
         int64_t dx1 = (int64_t)(clx + clw + 0.5);
@@ -8185,7 +8333,13 @@ int32_t fletch_linux_shader_draw_tex_depth(
     }
     if (sh_upd_n > 0u) vkUpdateDescriptorSets(win->vk_dev, sh_upd_n, sh_upd, 0u, NULL);
 
-    memcpy(win->vk_sh_frame_ptr, frame_bytes, 32u);
+    uint8_t frame_copy[32];
+    memcpy(frame_copy, frame_bytes, 32u);
+    if (win->vk_rt_depth == 0) {
+        float res_wh[2] = { (float)aw, (float)ah };
+        memcpy(frame_copy, res_wh, sizeof(res_wh));
+    }
+    memcpy(win->vk_sh_frame_ptr, frame_copy, 32u);
     size_t copy_n = (params_bytes != NULL && params_len > 0u) ? (params_len < 4096u ? params_len : 4096u) : 0u;
     size_t clear_n = (copy_n + 255u) & ~(size_t)255u;
     if (clear_n == 0u) clear_n = 256u;
@@ -9074,13 +9228,15 @@ static int32_t fletch_linux_run_stdin(char *const argv[], const uint8_t *data, s
     }
     if (pid == 0) {
         (void)close(pfd[1]);
-        (void)dup2(pfd[0], STDIN_FILENO);
-        (void)close(pfd[0]);
+        if (pfd[0] != STDIN_FILENO) {
+            (void)dup2(pfd[0], STDIN_FILENO);
+            (void)close(pfd[0]);
+        }
         int dn = open("/dev/null", O_WRONLY);
         if (dn >= 0) {
-            (void)dup2(dn, STDOUT_FILENO);
-            (void)dup2(dn, STDERR_FILENO);
-            (void)close(dn);
+            if (dn != STDOUT_FILENO) (void)dup2(dn, STDOUT_FILENO);
+            if (dn != STDERR_FILENO) (void)dup2(dn, STDERR_FILENO);
+            if (dn != STDOUT_FILENO && dn != STDERR_FILENO) (void)close(dn);
         }
         execvp(argv[0], argv);
         _exit(127);
@@ -9244,7 +9400,7 @@ int32_t fletch_linux_format_dialog_filter(int32_t kind, const char *filter_spec,
     return (int32_t)wpos;
 }
 
-static int fletch_linux_exe_in_path(const char *name) {
+static int fletch_linux_exe_in_path(const char *name, char *out_path, size_t out_cap) {
     if (name == NULL || name[0] == '\0') return 0;
     const char *path_env = getenv("PATH");
     if (path_env == NULL || path_env[0] == '\0') return 0;
@@ -9257,7 +9413,14 @@ static int fletch_linux_exe_in_path(const char *name) {
             memcpy(cand, p, len);
             cand[len] = '/';
             strcpy(cand + len + 1u, name);
-            if (access(cand, X_OK) == 0) return 1;
+            if (access(cand, X_OK) == 0) {
+                if (out_path != NULL && out_cap > 0u) {
+                    size_t cl = strnlen(cand, sizeof(cand) - 1u);
+                    if (cl >= out_cap) return 0;
+                    memcpy(out_path, cand, cl + 1u);
+                }
+                return 1;
+            }
         }
         if (!colon) break;
         p = colon + 1;
@@ -9422,58 +9585,111 @@ static int32_t fletch_linux_try_portal_dialog(
         g_dbus.iter_close_container(&arr, &ent);
     }
     if (filter_spec != NULL && filter_spec[0] != '\0') {
-        FletchDBusIter ent, val, farr;
-        const char *k = "filters";
-        g_dbus.iter_open_container(&arr, FDBUS_TYPE_DICT_ENTRY, NULL, &ent);
-        g_dbus.iter_append_basic(&ent, FDBUS_TYPE_STRING, &k);
-        g_dbus.iter_open_container(&ent, FDBUS_TYPE_VARIANT, "a(sa(us))", &val);
-        g_dbus.iter_open_container(&val, FDBUS_TYPE_ARRAY, "(sa(us))", &farr);
-        const char *fp = filter_spec;
-        while (*fp != '\0') {
-            const char *semi = strchr(fp, ';');
-            size_t gl = semi != NULL ? (size_t)(semi - fp) : strlen(fp);
-            const char *bar = (const char *)memchr(fp, '|', gl);
-            if (bar != NULL && bar > fp) {
-                char lbl[128];
-                size_t ll = (size_t)(bar - fp);
-                if (ll > 127u) ll = 127u;
-                memcpy(lbl, fp, ll);
-                lbl[ll] = '\0';
-                const char *lbl_p = lbl;
-                FletchDBusIter fstruct, parr;
-                g_dbus.iter_open_container(&farr, FDBUS_TYPE_STRUCT, NULL, &fstruct);
-                g_dbus.iter_append_basic(&fstruct, FDBUS_TYPE_STRING, &lbl_p);
-                g_dbus.iter_open_container(&fstruct, FDBUS_TYPE_ARRAY, "(us)", &parr);
+        int any_filter = 0;
+        const char *fp_scan = filter_spec;
+        while (*fp_scan != '\0') {
+            const char *semi = strchr(fp_scan, ';');
+            size_t gl = semi != NULL ? (size_t)(semi - fp_scan) : strlen(fp_scan);
+            const char *bar = (const char *)memchr(fp_scan, '|', gl);
+            if (bar != NULL && bar > fp_scan) {
                 const char *ep = bar + 1;
-                const char *eend = fp + gl;
+                const char *eend = fp_scan + gl;
                 while (ep < eend) {
                     const char *comma = (const char *)memchr(ep, ',', (size_t)(eend - ep));
-                    size_t el = comma != NULL ? (size_t)(comma - ep) : (size_t)(eend - ep);
-                    if (el > 0u && el < 60u) {
-                        char pat[64];
-                        pat[0] = '*'; pat[1] = '.';
-                        memcpy(pat + 2, ep, el);
-                        pat[2u + el] = '\0';
-                        const char *pat_p = pat;
-                        uint32_t kind_glob = 0u;
-                        FletchDBusIter pstruct;
-                        g_dbus.iter_open_container(&parr, FDBUS_TYPE_STRUCT, NULL, &pstruct);
-                        g_dbus.iter_append_basic(&pstruct, FDBUS_TYPE_UINT32, &kind_glob);
-                        g_dbus.iter_append_basic(&pstruct, FDBUS_TYPE_STRING, &pat_p);
-                        g_dbus.iter_close_container(&parr, &pstruct);
-                    }
+                    const char *ts = ep;
+                    const char *te = comma != NULL ? comma : eend;
+                    while (ts < te && (*ts == ' ' || *ts == '\t')) ts++;
+                    while (te > ts && (te[-1] == ' ' || te[-1] == '\t')) te--;
+                    if (te > ts && (size_t)(te - ts) < 60u) { any_filter = 1; break; }
                     if (comma == NULL) break;
                     ep = comma + 1;
                 }
-                g_dbus.iter_close_container(&fstruct, &parr);
-                g_dbus.iter_close_container(&farr, &fstruct);
+                if (any_filter) break;
             }
             if (semi == NULL) break;
-            fp = semi + 1;
+            fp_scan = semi + 1;
         }
-        g_dbus.iter_close_container(&val, &farr);
-        g_dbus.iter_close_container(&ent, &val);
-        g_dbus.iter_close_container(&arr, &ent);
+        if (any_filter) {
+            FletchDBusIter ent, val, farr;
+            const char *k = "filters";
+            g_dbus.iter_open_container(&arr, FDBUS_TYPE_DICT_ENTRY, NULL, &ent);
+            g_dbus.iter_append_basic(&ent, FDBUS_TYPE_STRING, &k);
+            g_dbus.iter_open_container(&ent, FDBUS_TYPE_VARIANT, "a(sa(us))", &val);
+            g_dbus.iter_open_container(&val, FDBUS_TYPE_ARRAY, "(sa(us))", &farr);
+            const char *fp = filter_spec;
+            while (*fp != '\0') {
+                const char *semi = strchr(fp, ';');
+                size_t gl = semi != NULL ? (size_t)(semi - fp) : strlen(fp);
+                const char *bar = (const char *)memchr(fp, '|', gl);
+                if (bar != NULL && bar > fp) {
+                    const char *ep = bar + 1;
+                    const char *eend = fp + gl;
+                    int has_pat = 0;
+                    while (ep < eend) {
+                        const char *comma = (const char *)memchr(ep, ',', (size_t)(eend - ep));
+                        const char *ts = ep;
+                        const char *te = comma != NULL ? comma : eend;
+                        while (ts < te && (*ts == ' ' || *ts == '\t')) ts++;
+                        while (te > ts && (te[-1] == ' ' || te[-1] == '\t')) te--;
+                        if (te > ts && (size_t)(te - ts) < 60u) { has_pat = 1; break; }
+                        if (comma == NULL) break;
+                        ep = comma + 1;
+                    }
+                    if (has_pat) {
+                        char lbl[128];
+                        size_t ll = (size_t)(bar - fp);
+                        if (ll > 127u) ll = 127u;
+                        memcpy(lbl, fp, ll);
+                        lbl[ll] = '\0';
+                        const char *lbl_p = lbl;
+                        FletchDBusIter fstruct, parr;
+                        g_dbus.iter_open_container(&farr, FDBUS_TYPE_STRUCT, NULL, &fstruct);
+                        g_dbus.iter_append_basic(&fstruct, FDBUS_TYPE_STRING, &lbl_p);
+                        g_dbus.iter_open_container(&fstruct, FDBUS_TYPE_ARRAY, "(us)", &parr);
+                        ep = bar + 1;
+                        while (ep < eend) {
+                            const char *comma = (const char *)memchr(ep, ',', (size_t)(eend - ep));
+                            const char *ts = ep;
+                            const char *te = comma != NULL ? comma : eend;
+                            while (ts < te && (*ts == ' ' || *ts == '\t')) ts++;
+                            while (te > ts && (te[-1] == ' ' || te[-1] == '\t')) te--;
+                            size_t el = (size_t)(te - ts);
+                            if (el > 0u && el < 60u) {
+                                char pat[64];
+                                if (ts[0] == '*') {
+                                    memcpy(pat, ts, el);
+                                    pat[el] = '\0';
+                                } else if (ts[0] == '.') {
+                                    pat[0] = '*';
+                                    memcpy(pat + 1, ts, el);
+                                    pat[1u + el] = '\0';
+                                } else {
+                                    pat[0] = '*'; pat[1] = '.';
+                                    memcpy(pat + 2, ts, el);
+                                    pat[2u + el] = '\0';
+                                }
+                                const char *pat_p = pat;
+                                uint32_t kind_glob = 0u;
+                                FletchDBusIter pstruct;
+                                g_dbus.iter_open_container(&parr, FDBUS_TYPE_STRUCT, NULL, &pstruct);
+                                g_dbus.iter_append_basic(&pstruct, FDBUS_TYPE_UINT32, &kind_glob);
+                                g_dbus.iter_append_basic(&pstruct, FDBUS_TYPE_STRING, &pat_p);
+                                g_dbus.iter_close_container(&parr, &pstruct);
+                            }
+                            if (comma == NULL) break;
+                            ep = comma + 1;
+                        }
+                        g_dbus.iter_close_container(&fstruct, &parr);
+                        g_dbus.iter_close_container(&farr, &fstruct);
+                    }
+                }
+                if (semi == NULL) break;
+                fp = semi + 1;
+            }
+            g_dbus.iter_close_container(&val, &farr);
+            g_dbus.iter_close_container(&ent, &val);
+            g_dbus.iter_close_container(&arr, &ent);
+        }
     }
     g_dbus.iter_close_container(&it, &arr);
     g_dbus.bus_add_match(conn, match_rule, &err);
@@ -9578,9 +9794,15 @@ static int fletch_linux_spawn_cli_dialog(
 ) {
     const char *desktop = getenv("XDG_CURRENT_DESKTOP");
     const int is_kde = (desktop != NULL && (strstr(desktop, "KDE") != NULL || strstr(desktop, "kde") != NULL));
-    const int has_kdialog = fletch_linux_exe_in_path("kdialog");
-    const int has_zenity = fletch_linux_exe_in_path("zenity");
-    const int has_yad = fletch_linux_exe_in_path("yad");
+    char kpath[2048];
+    char zpath[2048];
+    char ypath[2048];
+    kpath[0] = '\0';
+    zpath[0] = '\0';
+    ypath[0] = '\0';
+    const int has_kdialog = fletch_linux_exe_in_path("kdialog", kpath, sizeof(kpath));
+    const int has_zenity = fletch_linux_exe_in_path("zenity", zpath, sizeof(zpath));
+    const int has_yad = fletch_linux_exe_in_path("yad", ypath, sizeof(ypath));
     if (!has_kdialog && !has_zenity && !has_yad) return 0;
 
     /* Format all argv strings strictly in parent before fork() for async-signal-safety. */
@@ -9662,12 +9884,19 @@ static int fletch_linux_spawn_cli_dialog(
     }
     if (pid == 0) {
         (void)close(pfd[0]);
-        (void)dup2(pfd[1], STDOUT_FILENO);
-        (void)close(pfd[1]);
+        if (pfd[1] != STDOUT_FILENO) {
+            (void)dup2(pfd[1], STDOUT_FILENO);
+            (void)close(pfd[1]);
+        }
         int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { (void)dup2(dn, STDERR_FILENO); (void)close(dn); }
-        if (use_kdialog) execvp(kargv[0], kargv);
-        if (use_zenity) execvp(zargv[0], zargv);
+        if (dn >= 0) {
+            if (dn != STDERR_FILENO) {
+                (void)dup2(dn, STDERR_FILENO);
+                (void)close(dn);
+            }
+        }
+        if (use_kdialog) execv(kpath, kargv);
+        if (use_zenity) execv(has_zenity ? zpath : ypath, zargv);
         _exit(127);
     }
     (void)close(pfd[1]);
@@ -9745,9 +9974,9 @@ int32_t fletch_linux_file_dialog_begin(
     const char *filter_spec
 ) {
     if (!fletch_linux_has_display()) return 0;
-    const int has_kdialog = fletch_linux_exe_in_path("kdialog");
-    const int has_zenity = fletch_linux_exe_in_path("zenity");
-    const int has_yad = fletch_linux_exe_in_path("yad");
+    const int has_kdialog = fletch_linux_exe_in_path("kdialog", NULL, 0u);
+    const int has_zenity = fletch_linux_exe_in_path("zenity", NULL, 0u);
+    const int has_yad = fletch_linux_exe_in_path("yad", NULL, 0u);
     (void)pthread_mutex_lock(&g_fletch_dlg_mu);
     if (g_fletch_dlg_status == 1) {
         (void)pthread_mutex_unlock(&g_fletch_dlg_mu);
@@ -9756,8 +9985,9 @@ int32_t fletch_linux_file_dialog_begin(
     if (getenv("FLATPAK_ID") != NULL || (!has_kdialog && !has_zenity && !has_yad)) {
         FletchLinuxPortalJob *job = (FletchLinuxPortalJob *)calloc(1u, sizeof(FletchLinuxPortalJob));
         if (job != NULL) {
+            uint64_t next_gen = g_fletch_dlg_gen + 1u;
             job->is_save = is_save;
-            job->gen = g_fletch_dlg_gen + 1u;
+            job->gen = next_gen;
             if (title != NULL) (void)snprintf(job->title, sizeof(job->title), "%s", title);
             if (default_dir != NULL) (void)snprintf(job->default_dir, sizeof(job->default_dir), "%s", default_dir);
             if (default_name != NULL) (void)snprintf(job->default_name, sizeof(job->default_name), "%s", default_name);
@@ -9768,7 +9998,7 @@ int32_t fletch_linux_file_dialog_begin(
             (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
             if (pthread_create(&th, &attr, fletch_linux_portal_thread, job) == 0) {
                 (void)pthread_attr_destroy(&attr);
-                g_fletch_dlg_gen = job->gen;
+                g_fletch_dlg_gen = next_gen;
                 g_fletch_dlg_pid = -1;
                 g_fletch_dlg_fd = -1;
                 g_fletch_dlg_len = 0u;

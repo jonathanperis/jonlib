@@ -1104,6 +1104,7 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
     let has_lame_trim = false
     let lame_delay: u32 = 0u32
     let lame_padding: u32 = 0u32
+    let last_nch: u64 = 1u64
 
     let pos = start
     while pos + 4u64 <= end && frame_count < MP3_MAX_FRAMES {
@@ -1172,7 +1173,7 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
                         let b23 = bytes[cur + 23u64].to_u32()
                         lame_delay = (b21 << 4u32) | (b22 >> 4u32)
                         lame_padding = ((b22 & 0x0Fu32) << 8u32) | b23
-                        has_lame_trim = true
+                        has_lame_trim = lame_delay > 0u32 || lame_padding > 0u32
                     }
                 }
                 saw_vbr_tag = true
@@ -1270,6 +1271,7 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
                 }
             }
             frame_count += 1u64
+            last_nch = nch
         }
 
         // Save trailing bytes into the bit reservoir.
@@ -1293,7 +1295,29 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
     if has_lame_trim {
         let dec_delay: u64 = 529u64
         let trim_start = lame_delay.to_u64() + dec_delay
-        let trim_end = if lame_padding.to_u64() > dec_delay { lame_padding.to_u64() - dec_delay } else { 0u64 }
+        let trim_end: u64 = if lame_padding.to_u64() < dec_delay {
+            for k in 0..(2u64 * 576u64) { grbuf[k] = 0.0f32 }
+            for ch in 0..last_nch {
+                mp3_imdct36(mut grbuf, ch * 576u64, mut mdct_ovl, ch * 288u64, false, 32u64)
+                mp3_change_sign(mut grbuf, ch * 576u64)
+            }
+            let flush_pcm: Vec<f32> = Vec.filled(576u64 * last_nch, 0.0f32)
+            mp3_synth_granule(mut qmf, mut grbuf, 18u64, last_nch, mut flush_pcm, 0u64, mut lins)
+            if last_nch == 1u64 {
+                for si in 0..576u64 {
+                    let s = flush_pcm[si]
+                    out_samples.push(s)
+                    out_samples.push(s)
+                }
+            } else {
+                for si in 0..(576u64 * 2u64) {
+                    out_samples.push(flush_pcm[si])
+                }
+            }
+            lame_padding.to_u64() + 576u64 - dec_delay
+        } else {
+            lame_padding.to_u64() - dec_delay
+        }
         let total_f = out_samples.len() / 2u64
         if trim_start + trim_end >= total_f {
             fail AudioError.InvalidMp3

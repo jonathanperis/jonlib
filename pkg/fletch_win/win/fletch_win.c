@@ -1403,6 +1403,19 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 if (c->cursor_locked) ClipCursor(NULL);
             }
             return 0;
+        case WM_SETFOCUS:
+            if (c != NULL && c->cursor_locked && !c->offscreen) {
+                RECT cr;
+                if (GetClientRect(hwnd, &cr)) {
+                    POINT p0 = { cr.left, cr.top };
+                    POINT p1 = { cr.right, cr.bottom };
+                    ClientToScreen(hwnd, &p0);
+                    ClientToScreen(hwnd, &p1);
+                    RECT sr = { p0.x, p0.y, p1.x, p1.y };
+                    ClipCursor(&sr);
+                }
+            }
+            return 0;
         case WM_CAPTURECHANGED:
             if (c != NULL && (HWND)lp != hwnd) {
                 win_release_all_mouse_btns(c);
@@ -2088,6 +2101,7 @@ void fletch_win_destroy(uint64_t handle) {
     if (c->vs2d != NULL) ID3D11VertexShader_Release(c->vs2d);
     if (c->hwnd != NULL) {
         if (c->cursor_locked) { ClipCursor(NULL); c->cursor_locked = 0; }
+        if (c->cursor_hidden) { ShowCursor(TRUE); c->cursor_hidden = 0; }
         (void)InterlockedCompareExchangePointer((PVOID volatile *)&g_win_main_hwnd, NULL, (PVOID)c->hwnd);
         (void)SetWindowLongPtrW(c->hwnd, GWLP_USERDATA, 0);
         c->d3d_ready = 0;
@@ -2677,6 +2691,7 @@ int32_t fletch_win_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t sr
         if (c->rt_stack[si] == (int32_t)src_slot || c->rt_stack[si] == (int32_t)dst_slot) return 0;
     }
     if (src->depth_tex == NULL || dst->depth_tex == NULL) return 0;
+    if (dst->msaa_samples > 1u) return 0;
     ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
     win_unbind_ps_srvs(c);
     ID3D11DeviceContext_CopyResource(c->ic, (ID3D11Resource *)dst->depth_tex, (ID3D11Resource *)src->depth_tex);
@@ -4580,12 +4595,13 @@ int32_t fletch_win_clipboard_get(uint8_t *out_utf8, size_t cap) {
     if (h != NULL) {
         const wchar_t *ws = (const wchar_t *)GlobalLock(h);
         if (ws != NULL) {
-            int needed = WideCharToMultiByte(CP_UTF8, 0u, ws, -1, NULL, 0, NULL, NULL);
-            if (needed > 1) {
-                size_t ulen = (size_t)(needed - 1);
-                if (ulen <= cap) {
-                    WideCharToMultiByte(CP_UTF8, 0u, ws, -1, (char *)out_utf8, (int)cap, NULL, NULL);
-                    out_n = (int32_t)ulen;
+            size_t wlen_sz = wcslen(ws);
+            if (wlen_sz > 0u && wlen_sz <= (size_t)INT_MAX && cap <= (size_t)INT_MAX) {
+                int wlen = (int)wlen_sz;
+                int needed = WideCharToMultiByte(CP_UTF8, 0u, ws, wlen, NULL, 0, NULL, NULL);
+                if (needed > 0 && (size_t)needed <= cap) {
+                    int wrote = WideCharToMultiByte(CP_UTF8, 0u, ws, wlen, (char *)out_utf8, needed, NULL, NULL);
+                    if (wrote > 0) out_n = (int32_t)wrote;
                 }
             }
             GlobalUnlock(h);
@@ -4702,7 +4718,7 @@ static int32_t fletch_win_file_dialog_impl(
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = (owner != NULL && IsWindow(owner)) ? owner : NULL;
+    ofn.hwndOwner = (owner != NULL && IsWindow(owner) && GetWindowThreadProcessId(owner, NULL) == GetCurrentThreadId()) ? owner : NULL;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = 1024u;
     ofn.Flags = OFN_NOCHANGEDIR | (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
@@ -4722,10 +4738,13 @@ static int32_t fletch_win_file_dialog_impl(
     }
     BOOL ok = is_save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
     if (!ok) return 0;
-    int needed = WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, NULL, 0, NULL, NULL);
-    if (needed <= 1 || (size_t)(needed - 1) > cap) return 0;
-    WideCharToMultiByte(CP_UTF8, 0u, file_buf, -1, (char *)out_utf8, (int)cap, NULL, NULL);
-    return (int32_t)(needed - 1);
+    size_t wlen_sz = wcslen(file_buf);
+    if (wlen_sz == 0u || wlen_sz > (size_t)INT_MAX || cap > (size_t)INT_MAX) return 0;
+    int wlen = (int)wlen_sz;
+    int needed = WideCharToMultiByte(CP_UTF8, 0u, file_buf, wlen, NULL, 0, NULL, NULL);
+    if (needed <= 0 || (size_t)needed > cap) return 0;
+    int wrote = WideCharToMultiByte(CP_UTF8, 0u, file_buf, wlen, (char *)out_utf8, needed, NULL, NULL);
+    return wrote > 0 ? (int32_t)wrote : 0;
 }
 
 typedef struct FletchWinSyncDlgJob {
@@ -4773,12 +4792,19 @@ int32_t fletch_win_file_dialog(
         FletchWinSyncDlgJob job = { owner, is_save, title, default_dir, default_name, filter_spec, out_utf8, cap, 0 };
         HANDLE th = CreateThread(NULL, 0u, fletch_win_sync_sta_thread, &job, 0u, NULL);
         if (th == NULL) return 0;
+        int saw_quit = 0;
+        int quit_code = 0;
         for (;;) {
             DWORD w = MsgWaitForMultipleObjects(1u, &th, FALSE, INFINITE, QS_ALLINPUT);
             if (w == WAIT_OBJECT_0) break;
             if (w == WAIT_OBJECT_0 + 1u) {
                 MSG msg;
                 while (PeekMessageW(&msg, NULL, 0u, 0u, PM_REMOVE)) {
+                    if (msg.message == WM_QUIT) {
+                        saw_quit = 1;
+                        quit_code = (int)msg.wParam;
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -4788,6 +4814,7 @@ int32_t fletch_win_file_dialog(
             }
         }
         CloseHandle(th);
+        if (saw_quit) PostQuitMessage(quit_code);
         return job.result;
     }
     return 0;

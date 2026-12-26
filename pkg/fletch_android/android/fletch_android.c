@@ -5577,32 +5577,81 @@ int32_t fletch_android_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_
         if (win->vk_rt_stack[si] == (int32_t)src_slot || win->vk_rt_stack[si] == (int32_t)dst_slot) return 0;
     }
     if (src->depth_img == VK_NULL_HANDLE || dst->depth_img == VK_NULL_HANDLE) return 0;
+    if (dst->msaa_samples > 1u) return 0;
+    if (src->msaa_samples > 1u && src->depth_res_fb == VK_NULL_HANDLE) return 0;
     VkCommandBuffer cb = vk_begin_once(win);
     if (cb == VK_NULL_HANDLE) return 0;
+    int clear_dst_color = (dst->pending_clear != 0 && dst->tex_slot < win->vk_tex_len && win->vk_tex[dst->tex_slot].image != VK_NULL_HANDLE);
+    if (clear_dst_color) {
+        FletchVkTexSlot *dts = &win->vk_tex[dst->tex_slot];
+        vk_transition_image(cb, dts->image, dts->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearColorValue cv;
+        memset(&cv, 0, sizeof(cv));
+        cv.float32[0] = (float)dst->clear_rgba[0] / 255.0f;
+        cv.float32[1] = (float)dst->clear_rgba[1] / 255.0f;
+        cv.float32[2] = (float)dst->clear_rgba[2] / 255.0f;
+        cv.float32[3] = (float)dst->clear_rgba[3] / 255.0f;
+        VkImageSubresourceRange cr = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0u,
+            .levelCount = 1u,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        };
+        vkCmdClearColorImage(cb, dts->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1u, &cr);
+        vk_transition_image(cb, dts->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     VkImageAspectFlags aspect = vk_depth_barrier_aspect(win);
     VkImageLayout end_layout = win->vk_depth_sampled_ok
         ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    VkImageLayout src_old = src->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : src->depth_layout;
-    VkImageLayout dst_old = dst->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : dst->depth_layout;
-    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, src_old, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, dst_old, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageCopy region;
-    memset(&region, 0, sizeof(region));
-    region.srcSubresource.aspectMask = aspect;
-    region.srcSubresource.layerCount = 1u;
-    region.dstSubresource.aspectMask = aspect;
-    region.dstSubresource.layerCount = 1u;
-    region.extent.width = src->width;
-    region.extent.height = src->height;
-    region.extent.depth = 1u;
-    vkCmdCopyImage(cb, src->depth_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
-    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, end_layout);
-    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
-    if (vk_end_once(win, cb) <= 0) return 0;
-    src->depth_layout = end_layout;
-    dst->depth_layout = end_layout;
-    return 1;
+    int copied_src = (src->pending_clear == 0 && src->depth_layout != VK_IMAGE_LAYOUT_UNDEFINED);
+    if (copied_src) {
+        vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, src->depth_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy region;
+        memset(&region, 0, sizeof(region));
+        region.srcSubresource.aspectMask = aspect;
+        region.srcSubresource.layerCount = 1u;
+        region.dstSubresource.aspectMask = aspect;
+        region.dstSubresource.layerCount = 1u;
+        region.extent.width = src->width;
+        region.extent.height = src->height;
+        region.extent.depth = 1u;
+        vkCmdCopyImage(cb, src->depth_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+        vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, end_layout);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
+    } else {
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkClearDepthStencilValue dsv = { .depth = 1.0f, .stencil = 0u };
+        VkImageSubresourceRange dr = {
+            .aspectMask = aspect,
+            .baseMipLevel = 0u,
+            .levelCount = 1u,
+            .baseArrayLayer = 0u,
+            .layerCount = 1u,
+        };
+        vkCmdClearDepthStencilImage(cb, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1u, &dr);
+        vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
+    }
+    int ok = vk_end_once(win, cb);
+    if (ok != 0) {
+        if (copied_src) {
+            src->depth_layout = end_layout;
+            if (src->depth_tex_gen != 0u && src->depth_tex_slot < win->vk_tex_len) {
+                win->vk_tex[src->depth_tex_slot].layout = end_layout;
+            }
+        }
+        dst->depth_layout = end_layout;
+        if (dst->depth_tex_gen != 0u && dst->depth_tex_slot < win->vk_tex_len) {
+            win->vk_tex[dst->depth_tex_slot].layout = end_layout;
+        }
+        if (clear_dst_color) {
+            dst->pending_clear = 0;
+            win->vk_tex[dst->tex_slot].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+    }
+    return ok > 0 ? 1 : 0;
 #else
     (void)handle; (void)src_slot; (void)src_gen; (void)dst_slot; (void)dst_gen;
     return 0;

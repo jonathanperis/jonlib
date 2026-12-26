@@ -1073,7 +1073,12 @@ pub fn IosContext.push_mesh_3d(
     transform: math.Mat4,
     texture: fletch.TextureId,
     tint: fletch.Rgba,
-) {
+) needs { IosSys } {
+    if !ctx.active_shader_3d.is_none() {
+        ctx.flush_3d()
+        ctx.draw_mesh_instanced_3d(mesh, [fletch.Instance3D.from_transform(transform, tint)], texture)
+        return
+    }
     ctx.batch3d.push_mesh(mesh, transform, texture, tint)
 }
 
@@ -1572,6 +1577,9 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn set_material_ext_3d(ext: fletch.Material3DExt) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_ext_3d(ext) }
     }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { ctx => (ctx.batch3d.material, ctx.batch3d.pbr_maps, ctx.batch3d.material_ext) }
+    }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut ctx => ctx.set_fog_3d(fog) }
     }
@@ -1881,6 +1889,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     }
     fn set_material_ext_3d(ext: fletch.Material3DExt) {
         Shared.with_mutex(state) { mut ctx => ctx.set_material_ext_3d(ext) }
+    }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { ctx => (ctx.batch3d.material, ctx.batch3d.pbr_maps, ctx.batch3d.material_ext) }
     }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut ctx => ctx.set_fog_3d(fog) }

@@ -932,6 +932,7 @@ priv fn parse_glb_images_and_textures(
 ) -> (Vec<image.Image>, Vec<Option<u64>>) fails { ModelError } {
     let images: Vec<image.Image> = []
     let img_remap: Vec<Option<u64>> = []
+    let img_ktx2_unsupported: Vec<bool> = []
     let bv_cache_idx: Vec<u64> = []
     let bv_cache_img: Vec<u64> = []
     if root.get_view("images") is .Some(imgs_v) && imgs_v.is_array() {
@@ -964,26 +965,35 @@ priv fn parse_glb_images_and_textures(
                                     .Some(mt) => (mt.as_str() ?? "") == "image/ktx2",
                                     .None => false,
                                 })
-                            let decoded_img = if is_ktx2 {
+                            let decoded_img_opt: Option<image.Image> = if is_ktx2 {
                                 try {
-                                    parse_ktx2_bytes(img_slice)?.decode_rgba()?
+                                    .Some(parse_ktx2_bytes(img_slice)?.decode_rgba()?)
                                 } catch {
+                                    Ktx2Error.UnsupportedFormat | Ktx2Error.UnsupportedSupercompression => .None,
                                     _ => fail ModelError.ImageDecodeFailed,
                                 }
                             } else {
                                 try {
-                                    image.decode(img_slice, image.Caps.default())?
+                                    .Some(image.decode(img_slice, image.Caps.default())?)
                                 } catch {
                                     image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
                                         fail ModelError.ImageDecodeFailed
                                     }
                                 }
                             }
-                            let slot = images.len()
-                            images.push(move decoded_img)
-                            bv_cache_idx.push(bvi)
-                            bv_cache_img.push(slot)
-                            img_remap.push(.Some(slot))
+                            match decoded_img_opt {
+                                .Some(decoded_img) => {
+                                    let slot = images.len()
+                                    images.push(move decoded_img)
+                                    bv_cache_idx.push(bvi)
+                                    bv_cache_img.push(slot)
+                                    img_remap.push(.Some(slot))
+                                }
+                                .None => {
+                                    img_remap.push(.None)
+                                    img_ktx2_unsupported.push(true)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -992,37 +1002,61 @@ priv fn parse_glb_images_and_textures(
             } else {
                 img_remap.push(.None)
             }
+            while img_ktx2_unsupported.len() < img_remap.len() {
+                img_ktx2_unsupported.push(false)
+            }
         }
     }
     let tex_sources: Vec<Option<u64>> = []
     if root.get_view("textures") is .Some(tex_v) && tex_v.is_array() {
         for i in 0..tex_v.len() {
             if tex_v.at_view(i) is .Some(tv) && tv.is_object() {
-                let src: Option<u64> = match tv.get_view("source") {
-                    .Some(sv) => match sv.as_u64() {
-                        .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
-                        .None => .None,
-                    },
-                    .None => match tv.get_view("extensions") {
-                        .Some(exts) => {
-                            if exts.is_object() {
-                                match exts.get_view("KHR_texture_basisu") {
-                                    .Some(kb) => {
-                                        if kb.is_object() {
-                                            match kb.get_view("source") {
-                                                .Some(sv) => match sv.as_u64() {
-                                                    .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
-                                                    .None => .None,
-                                                },
-                                                .None => .None,
-                                            }
-                                        } else { .None }
-                                    }
-                                    .None => .None,
+                let basisu_idx: Option<u64> = match tv.get_view("extensions") {
+                    .Some(exts) => {
+                        if exts.is_object() {
+                            match exts.get_view("KHR_texture_basisu") {
+                                .Some(kb) => {
+                                    if kb.is_object() {
+                                        match kb.get_view("source") {
+                                            .Some(sv) => sv.as_u64(),
+                                            .None => .None,
+                                        }
+                                    } else { .None }
                                 }
-                            } else { .None }
+                                .None => .None,
+                            }
+                        } else { .None }
+                    }
+                    .None => .None,
+                }
+                let basisu_src: Option<u64> = match basisu_idx {
+                    .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
+                    .None => .None,
+                }
+                let basisu_unsup = match basisu_idx {
+                    .Some(si) => si < img_ktx2_unsupported.len() && img_ktx2_unsupported[si],
+                    .None => false,
+                }
+                let fb_idx: Option<u64> = match tv.get_view("source") {
+                    .Some(sv) => sv.as_u64(),
+                    .None => .None,
+                }
+                let fb_src: Option<u64> = match fb_idx {
+                    .Some(si) => if si < img_remap.len() { img_remap[si] } else { .None },
+                    .None => .None,
+                }
+                let fb_unsup = match fb_idx {
+                    .Some(si) => si < img_ktx2_unsupported.len() && img_ktx2_unsupported[si],
+                    .None => false,
+                }
+                let src: Option<u64> = match basisu_src {
+                    .Some(slot) => .Some(slot),
+                    .None => match fb_src {
+                        .Some(slot) => .Some(slot),
+                        .None => {
+                            if basisu_unsup || fb_unsup { fail ModelError.ImageDecodeFailed }
+                            .None
                         }
-                        .None => .None,
                     },
                 }
                 tex_sources.push(src)
@@ -1431,12 +1465,10 @@ priv fn build_model_world(position: math.Vec3, rotation_axis: math.Vec3, rotatio
 
 priv fn draw_model_world(model: view Model3D, world: math.Mat4, tint: Rgba) needs { Draw3D } {
     if model.parts.len() == 0u64 { return }
-    let def_mat = Material3D.default()
-    let def_maps = PbrMaterialMaps.default()
-    let def_ext = Material3DExt.default()
-    let cur_mat = def_mat
-    let cur_maps = def_maps
-    let cur_ext = def_ext
+    let (orig_mat, orig_maps, orig_ext) = get_material_state_3d()
+    let cur_mat = orig_mat
+    let cur_maps = orig_maps
+    let cur_ext = orig_ext
     let touched = false
     for i in 0..model.parts.len() {
         let part: view ModelPart = model.parts[i]
@@ -1458,9 +1490,9 @@ priv fn draw_model_world(model: view Model3D, world: math.Mat4, tint: Rgba) need
         draw_mesh_3d(part.mesh, world.mul(part.transform), part.texture, tint)
     }
     if touched {
-        if cur_ext != def_ext { set_material_ext_3d(def_ext) }
-        if cur_maps != def_maps { set_material_maps_3d(def_maps) }
-        if cur_mat != def_mat { set_material_3d(def_mat) }
+        if cur_ext != orig_ext { set_material_ext_3d(orig_ext) }
+        if cur_maps != orig_maps { set_material_maps_3d(orig_maps) }
+        if cur_mat != orig_mat { set_material_3d(orig_mat) }
     }
 }
 

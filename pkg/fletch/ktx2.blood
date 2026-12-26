@@ -297,13 +297,27 @@ pub fn Ktx2Texture.to_ktx2_bytes(k: view Ktx2Texture, use_zstd: bool) -> Vec<u8>
     let dfd = build_ktx2_dfd(k.format)
     let dfd_off = 80u64 + k.levels.len() * 24u64
     let after_dfd = dfd_off + dfd.len()
-    let data_start = (after_dfd + 15u64) & 0xFFFFFFFFFFFFFFF0u64
-    let pad_bytes = data_start - after_dfd
-    let total_payload = 0u64
-    for i in 0..payloads.len() {
-        total_payload = total_payload + payloads[i].len()
+    // KTX 2.0 §3.7–§3.8: zero mipPadding for Zstd, 4B for RGBA8, 16B for BCn; store mips smallest (N-1) -> largest (0).
+    let align: u64 = if use_zstd {
+        1u64
+    } else if k.format == .Rgba8Unorm || k.format == .Rgba8Srgb {
+        4u64
+    } else {
+        16u64
     }
-    let out: Vec<u8> = Vec.with_capacity_u8(data_start + total_payload)
+    let align_up = align - 1u64
+    let offsets: Vec<u64> = Vec.filled(payloads.len(), 0u64)
+    let pads: Vec<u64> = Vec.filled(payloads.len(), 0u64)
+    let cursor = after_dfd
+    let rev_i = payloads.len()
+    while rev_i > 0u64 {
+        rev_i = rev_i - 1u64
+        let aligned = if align > 1u64 { (cursor + align_up) & (0xFFFFFFFFFFFFFFFFu64 - align_up) } else { cursor }
+        pads[rev_i] = aligned - cursor
+        offsets[rev_i] = aligned
+        cursor = aligned + payloads[rev_i].len()
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(cursor)
     for i in 0..12u64 {
         out.push(ktx2_magic_byte(i))
     }
@@ -321,24 +335,23 @@ pub fn Ktx2Texture.to_ktx2_bytes(k: view Ktx2Texture, use_zstd: bool) -> Vec<u8>
     push_ktx_u32(mut out, 0u32); push_ktx_u32(mut out, 0u32)
     push_ktx_u64(mut out, 0u64); push_ktx_u64(mut out, 0u64)
 
-    let cursor = data_start
     for i in 0..payloads.len() {
-        let plen = payloads[i].len()
-        push_ktx_u64(mut out, cursor)
-        push_ktx_u64(mut out, plen)
+        push_ktx_u64(mut out, offsets[i])
+        push_ktx_u64(mut out, payloads[i].len())
         push_ktx_u64(mut out, uncomp_sizes[i])
-        cursor = cursor + plen
     }
     for bi in 0..dfd.len() {
         out.push(dfd[bi])
     }
-    for _p in 0..pad_bytes {
-        out.push(0u8)
-    }
-    for i in 0..payloads.len() {
-        let plen = payloads[i].len()
+    let emit_i = payloads.len()
+    while emit_i > 0u64 {
+        emit_i = emit_i - 1u64
+        for _p in 0..pads[emit_i] {
+            out.push(0u8)
+        }
+        let plen = payloads[emit_i].len()
         for bi in 0..plen {
-            out.push(payloads[i][bi])
+            out.push(payloads[emit_i][bi])
         }
     }
     out

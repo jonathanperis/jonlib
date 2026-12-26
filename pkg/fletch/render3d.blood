@@ -2513,6 +2513,7 @@ pub service Draw3D {
     fn set_material_3d(mat: Material3D)
     fn set_material_maps_3d(maps: PbrMaterialMaps)
     fn set_material_ext_3d(ext: Material3DExt)
+    fn get_material_state_3d() -> (Material3D, PbrMaterialMaps, Material3DExt)
     fn set_fog_3d(fog: Fog3D)
     fn set_extra_lights_3d(extra: ExtraLights3D)
     fn begin_shadow_pass_3d(config: ShadowConfig)
@@ -2557,6 +2558,7 @@ pub fn set_light_rig_3d(rig: LightRig) needs { Draw3D } { Draw3D.set_light_rig_3
 pub fn set_material_3d(mat: Material3D) needs { Draw3D } { Draw3D.set_material_3d(mat) }
 pub fn set_material_maps_3d(maps: PbrMaterialMaps) needs { Draw3D } { Draw3D.set_material_maps_3d(maps) }
 pub fn set_material_ext_3d(ext: Material3DExt) needs { Draw3D } { Draw3D.set_material_ext_3d(ext) }
+pub fn get_material_state_3d() -> (Material3D, PbrMaterialMaps, Material3DExt) needs { Draw3D } { Draw3D.get_material_state_3d() }
 pub fn set_fog_3d(fog: Fog3D) needs { Draw3D } { Draw3D.set_fog_3d(fog) }
 pub fn set_extra_lights_3d(extra: ExtraLights3D) needs { Draw3D } { Draw3D.set_extra_lights_3d(extra) }
 pub fn begin_shadow_pass_3d(config: ShadowConfig) needs { Draw3D } { Draw3D.begin_shadow_pass_3d(config) }
@@ -3469,6 +3471,7 @@ priv fn rasterize_shadow_tris_3d_custom_atlas(
     index_count: u64,
     model: math.Mat4,
     instance_id: u32,
+    tint: Rgba,
     light_vp: math.Mat4,
     scene: view Shader3DSceneUniforms,
     shaders_3d: view Shader3DSlotMap,
@@ -3487,18 +3490,21 @@ priv fn rasterize_shadow_tris_3d_custom_atlas(
             let va = verts[i0]
             let vb = verts[i1]
             let vc = verts[i2]
-            let (pa, na, _a0, _a1) = shaders_3d.eval_vertex_ex(shader_id, va.pos, va.normal, va.uv, va.color, model, instance_id, scene, textures)
-            let (pb, nb, _b0, _b1) = shaders_3d.eval_vertex_ex(shader_id, vb.pos, vb.normal, vb.uv, vb.color, model, instance_id, scene, textures)
-            let (pc, nc, _c0, _c1) = shaders_3d.eval_vertex_ex(shader_id, vc.pos, vc.normal, vc.uv, vc.color, model, instance_id, scene, textures)
+            let ca = va.color.tint(tint)
+            let cb = vb.color.tint(tint)
+            let cc = vc.color.tint(tint)
+            let (pa, na, _a0, _a1) = shaders_3d.eval_vertex_ex(shader_id, va.pos, va.normal, va.uv, ca, model, instance_id, scene, textures)
+            let (pb, nb, _b0, _b1) = shaders_3d.eval_vertex_ex(shader_id, vb.pos, vb.normal, vb.uv, cb, model, instance_id, scene, textures)
+            let (pc, nc, _c0, _c1) = shaders_3d.eval_vertex_ex(shader_id, vc.pos, vc.normal, vc.uv, cc, model, instance_id, scene, textures)
             rasterize_shadow_tri_atlas(
                 mut shadow_map,
                 atlas_w,
                 atlas_h,
                 x_offset,
                 tile_size,
-                Vertex3D.new(pa, na, va.uv, va.color),
-                Vertex3D.new(pb, nb, vb.uv, vb.color),
-                Vertex3D.new(pc, nc, vc.uv, vc.color),
+                Vertex3D.new(pa, na, va.uv, ca),
+                Vertex3D.new(pb, nb, vb.uv, cb),
+                Vertex3D.new(pc, nc, vc.uv, cc),
                 light_vp,
             )
         }
@@ -3517,6 +3523,7 @@ pub fn rasterize_shadow_mesh_3d_custom_atlas(
     indices: [u32],
     model: math.Mat4,
     instance_id: u32,
+    tint: Rgba,
     light_vp: math.Mat4,
     light_rig: view LightRig,
     fog: Fog3D,
@@ -3530,7 +3537,7 @@ pub fn rasterize_shadow_mesh_3d_custom_atlas(
     let scene = Shader3DSceneUniforms.pack(light_vp, model, math.Vec3.ZERO, time_sec, light_rig, shadow_cfg, fog, false)
     rasterize_shadow_tris_3d_custom_atlas(
         mut shadow_map, atlas_w, atlas_h, x_offset, tile_size,
-        verts, indices, 0u64, indices.len(), model, instance_id,
+        verts, indices, 0u64, indices.len(), model, instance_id, tint,
         light_vp, scene, shaders_3d, shader_id, textures,
     )
 }
@@ -3557,7 +3564,7 @@ pub fn rasterize_shadow_batch_3d_custom_atlas(
         rasterize_shadow_tris_3d_custom_atlas(
             mut shadow_map, atlas_w, atlas_h, x_offset, tile_size,
             batch.vertices, batch.indices, cmd.first_index.to_u64(), cmd.index_count.to_u64(),
-            math.Mat4.IDENTITY, 0u32, light_vp, scene, shaders_3d, shader_id, textures,
+            math.Mat4.IDENTITY, 0u32, WHITE, light_vp, scene, shaders_3d, shader_id, textures,
         )
     }
 }
@@ -4236,6 +4243,8 @@ priv fn Framebuffer.rasterize_tris_3d_custom(
                                                     dy_v0: math.Vec4.new(a.v_aux0.x * dpc0_y + b.v_aux0.x * dpc1_y + c.v_aux0.x * dpc2_y, a.v_aux0.y * dpc0_y + b.v_aux0.y * dpc1_y + c.v_aux0.y * dpc2_y, a.v_aux0.z * dpc0_y + b.v_aux0.z * dpc1_y + c.v_aux0.z * dpc2_y, a.v_aux0.w * dpc0_y + b.v_aux0.w * dpc1_y + c.v_aux0.w * dpc2_y),
                                                     dx_v1: math.Vec4.new(a.v_aux1.x * dpc0_x + b.v_aux1.x * dpc1_x + c.v_aux1.x * dpc2_x, a.v_aux1.y * dpc0_x + b.v_aux1.y * dpc1_x + c.v_aux1.y * dpc2_x, a.v_aux1.z * dpc0_x + b.v_aux1.z * dpc1_x + c.v_aux1.z * dpc2_x, a.v_aux1.w * dpc0_x + b.v_aux1.w * dpc1_x + c.v_aux1.w * dpc2_x),
                                                     dy_v1: math.Vec4.new(a.v_aux1.x * dpc0_y + b.v_aux1.x * dpc1_y + c.v_aux1.x * dpc2_y, a.v_aux1.y * dpc0_y + b.v_aux1.y * dpc1_y + c.v_aux1.y * dpc2_y, a.v_aux1.z * dpc0_y + b.v_aux1.z * dpc1_y + c.v_aux1.z * dpc2_y, a.v_aux1.w * dpc0_y + b.v_aux1.w * dpc1_y + c.v_aux1.w * dpc2_y),
+                                                    dx_suv: math.Vec2.new(1.0f32 / fw, 0.0f32),
+                                                    dy_suv: math.Vec2.new(0.0f32, 1.0f32 / fh),
                                                 }
                                             }
                                             let sh = sample_shadow_csm_pcss(shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, wpos, cam_pos)

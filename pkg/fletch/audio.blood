@@ -879,6 +879,7 @@ pub struct Mixer {
     master_cur_volume: f32
     pub bus_volumes: [f32; 3]
     bus_cur_volumes: [f32; 3]
+    volumes_init: bool = false
     pub duck_bus: AudioBus
     pub duck_enabled: bool
     pub duck_manual_active: bool
@@ -920,6 +921,7 @@ pub fn Mixer.new(raw_sr: u32) -> Mixer {
         master_cur_volume: 1.0f32,
         bus_volumes: [1.0f32; 3],
         bus_cur_volumes: [1.0f32; 3],
+        volumes_init: false,
         duck_bus: .Music,
         duck_enabled: false,
         duck_manual_active: false,
@@ -1009,21 +1011,24 @@ pub fn Mixer.play_on_bus(
 ) -> i32 {
     if !m.sounds.is_valid(id) || id.frames == 0u32 { return -1 }
     let clamped_pitch = safe_clamp(pitch, 0.05f32, 8.0f32, 1.0f32)
-    for i in 0..MAX_VOICES {
-        if !m.voices[i].active {
-            m.voices[i] = Voice {
-                active: true,
-                sound: id,
-                bus,
-                pos_frames: 0.0,
-                volume: safe_clamp(volume, 0.0f32, 2.0f32, 1.0f32),
-                pan: safe_clamp(pan, -1.0f32, 1.0f32, 0.0f32),
-                pitch: clamped_pitch,
-                looping,
-                paused: false,
+    for pass in 0..2u64 {
+        for i in 0..MAX_VOICES {
+            let can_use = !m.voices[i].active && (pass == 1u64 || m.voice_ramp[i].declick_rem == 0u64)
+            if can_use {
+                m.voices[i] = Voice {
+                    active: true,
+                    sound: id,
+                    bus,
+                    pos_frames: 0.0,
+                    volume: safe_clamp(volume, 0.0f32, 2.0f32, 1.0f32),
+                    pan: safe_clamp(pan, -1.0f32, 1.0f32, 0.0f32),
+                    pitch: clamped_pitch,
+                    looping,
+                    paused: false,
+                }
+                m.voice_ramp[i] = VoiceRamp {}
+                return i.to_i32()
             }
-            m.voice_ramp[i] = VoiceRamp {}
-            return i.to_i32()
         }
     }
     -1
@@ -1089,6 +1094,8 @@ pub fn Mixer.resume_voice(mut m: Mixer, voice_idx: i32) {
         m.voice_ramp[u].cur_gain_r = 0.0f32
         m.voice_ramp[u].gain_init = true
         m.voice_ramp[u].declick_rem = 0u64
+        m.voice_ramp[u].declick_l = 0.0f32
+        m.voice_ramp[u].declick_r = 0.0f32
     }
 }
 
@@ -1349,6 +1356,8 @@ pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
     m.music[idx].loop_xf_rem = 0u64
     m.music[idx].gain_init = false
     m.music[idx].declick_rem = 0u64
+    m.music[idx].declick_l = 0.0f32
+    m.music[idx].declick_r = 0.0f32
     if m.music[idx].kind == .Qoa && m.music[idx].buf_frames == 0u64 {
         let _ = refill_music_qoa(mut m.music[idx])
     }
@@ -1374,6 +1383,8 @@ pub fn Mixer.resume_music(mut m: Mixer, id: MusicId) {
         m.music[idx].cur_gain_r = 0.0f32
         m.music[idx].gain_init = true
         m.music[idx].declick_rem = 0u64
+        m.music[idx].declick_l = 0.0f32
+        m.music[idx].declick_r = 0.0f32
     }
 }
 
@@ -1729,6 +1740,13 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
         out[i] = 0.0f32
     }
     if out_frames == 0u64 { return 0u64 }
+    if !m.volumes_init {
+        m.master_cur_volume = safe_clamp(m.master_volume, 0.0f32, 2.0f32, 1.0f32)
+        for bi in 0..3u64 {
+            m.bus_cur_volumes[bi] = safe_clamp(m.bus_volumes[bi], 0.0f32, 2.0f32, 1.0f32)
+        }
+        m.volumes_init = true
+    }
 
     let dst_sr = m.sample_rate.to_f64()
     if dst_sr <= 0.0 { return out_frames }

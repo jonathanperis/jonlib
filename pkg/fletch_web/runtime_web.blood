@@ -455,7 +455,26 @@ priv fn WebGpuRecorder.pack_comp_tex_pad(r: WebGpuRecorder, slot: u32) -> u32 {
             return tex_sf | (aniso_b << 2u32)
         }
     }
+    for i in 0..r.comp_tex_descs.len() {
+        let d = r.comp_tex_descs[i]
+        if d.slot == slot && d.pad != 0u32 {
+            return d.pad
+        }
+    }
     1u32
+}
+
+priv fn WebGpuRecorder.stamp_comp_tex_pad(mut r: WebGpuRecorder, id: fletch.TextureId, slot: u32) {
+    if slot == 0u32 { return }
+    let sf = r.textures.get_sampler_flags(id)
+    let tex_sf = (sf >> 1u32) & 3u32
+    let aniso_b = (sf >> 3u32) & 7u32
+    let pad = tex_sf | (aniso_b << 2u32)
+    for i in 0..r.comp_tex_descs.len() {
+        if r.comp_tex_descs[i].slot == slot {
+            r.comp_tex_descs[i].pad = pad
+        }
+    }
 }
 
 priv fn WebGpuRecorder.has_pending_tex_upload(r: WebGpuRecorder, raw_slot: u32) -> bool {
@@ -476,6 +495,15 @@ priv fn WebGpuRecorder.stamp_tex_upload_flags(mut r: WebGpuRecorder, id: fletch.
         if (u.slot & 0xFFFFFFu32) == masked {
             r.tex_uploads[ui] = WebTexUpload { slot: packed, width: u.width, height: u.height, byte_offset: u.byte_offset }
         }
+    }
+}
+
+priv fn unpack_c3d_idx1(target_rt: u32, flags: u32) -> u32 {
+    let tag = (target_rt >> 8u32) & 0xFFu32
+    if tag == 0u32 { 0u32 }
+    else {
+        let full = flags & 0xFFFFu32
+        if full != 0u32 { full } else { tag }
     }
 }
 
@@ -747,7 +775,7 @@ priv fn WebGpuRecorder.remove_compressed_tex_slot(mut r: WebGpuRecorder, slot: u
                 }
                 keep.push(WebCompressedTexDesc {
                     slot: d.slot, width: d.width, height: d.height, fmt: d.fmt,
-                    mip_count: d.mip_count, byte_offset: noff, byte_len: d.byte_len, pad: 0u32,
+                    mip_count: d.mip_count, byte_offset: noff, byte_len: d.byte_len, pad: d.pad,
                 })
             }
         }
@@ -897,6 +925,9 @@ pub fn WebGpuRecorder.stamp_rt_pass(mut r: WebGpuRecorder, rt: fletch.RenderText
     r.rt_pass_seq = r.rt_pass_seq + 1u32
     for i in 0..r.rt_descs.len() {
         if r.rt_descs[i].rt_slot == rt_slot {
+            if rt_slot < 32u32 && (r.post_depth_copy_mask & (1u32 << rt_slot)) != 0u32 && r.rt_descs[i].pad0 != 0u32 {
+                break
+            }
             r.rt_descs[i].pad0 = r.rt_pass_seq
             break
         }
@@ -1048,10 +1079,12 @@ priv fn WebGpuRecorder.is_tex_slot_referenced(r: WebGpuRecorder, slot: u32) -> b
     for i in 0..r.d3_ex.len() {
         let item = r.d3_ex[i]
         if (item.tex_slot & 65535u32) == slot { return true }
-        let pbr = item.flags & 0x3FFFFFFFu32
-        if (pbr & 1023u32) == slot { return true }
-        if ((pbr >> 10u32) & 1023u32) == slot { return true }
-        if ((pbr >> 20u32) & 1023u32) == slot { return true }
+        if ((item.target_rt >> 8u32) & 0xFFu32) == 0u32 {
+            let pbr = item.flags & 0x3FFFFFFFu32
+            if (pbr & 1023u32) == slot { return true }
+            if ((pbr >> 10u32) & 1023u32) == slot { return true }
+            if ((pbr >> 20u32) & 1023u32) == slot { return true }
+        }
     }
     for i in 0..r.shadow_d3.len() {
         if r.shadow_d3[i].tex_slot == slot { return true }
@@ -1102,10 +1135,10 @@ priv fn WebGpuRecorder.prune_dead_c3d_tex_refs(mut r: WebGpuRecorder) {
         let entry = r.c3d_tex_refs[i]
         let cidx = entry.0
         let live = for d in r.d3_ex {
-            if ((d.target_rt >> 8u32) & 0xFFu32) == cidx { break true }
+            if unpack_c3d_idx1(d.target_rt, d.flags) == cidx { break true }
         } else {
             for sd in r.shadow_d3 {
-                if ((sd.target_rt >> 8u32) & 0xFFu32) == cidx { break true }
+                if unpack_c3d_idx1(sd.target_rt, sd.flags) == cidx { break true }
             } else {
                 false
             }
@@ -1574,6 +1607,9 @@ pub fn WebGpuRecorder.retire_rt_slot(mut r: WebGpuRecorder, rt_slot: u32) {
     }
     let sampled = (retired_tex_slot != 0u32 && r.is_tex_slot_referenced(retired_tex_slot))
         || (retired_depth_slot != 0u32 && r.is_tex_slot_referenced(retired_depth_slot))
+        || (for j in 0..r.rt_descs.len() {
+            if r.rt_descs[j].rt_slot != rt_slot && ((r.rt_descs[j].pad1 >> 17u32) & 0xFFu32) == rt_slot { break true }
+        } else { false })
     if sampled {
         // Keep WebRtDesc and its offscreen draws alive until reset_frame() when current-frame draws sample it (W07).
         if found {
@@ -2520,8 +2556,13 @@ priv fn WebGpuRecorder.clear_gpu(mut r: WebGpuRecorder, c: fletch.Rgba) {
             for i in 0..r.rt_descs.len() {
                 if r.rt_descs[i].rt_slot == rt_slot {
                     r.rt_descs[i].clear_rgba = pack_web_rgba(c)
-                    break
+                    r.rt_descs[i].pad1 = r.rt_descs[i].pad1 & 0x0001FFFFu32
+                } else if ((r.rt_descs[i].pad1 >> 17u32) & 0xFFu32) == rt_slot {
+                    r.rt_descs[i].pad1 = r.rt_descs[i].pad1 & 0x0001FFFFu32
                 }
+            }
+            if rt_slot < 32u32 {
+                r.post_depth_copy_mask = r.post_depth_copy_mask & (0xFFFFFFFFu32 ^ (1u32 << rt_slot))
             }
             r.batch.clear_geometry()
             r.batch3d.clear_geometry()
@@ -2647,6 +2688,7 @@ pub fn WebGpuRecorder.copy_render_texture_depth(mut r: WebGpuRecorder, src: flet
         if src_slot == 0u32 || dst_slot == 0u32 || src_slot >= 32u32 { return false }
         let updated = for i in 0..r.rt_descs.len() {
             if r.rt_descs[i].rt_slot == dst_slot {
+                if r.rt_descs[i].samples > 1u32 { break false }
                 r.rt_descs[i].pad1 = (r.rt_descs[i].pad1 & 0x0001FFFFu32) | ((src_slot & 0xFFu32) << 17u32)
                 break true
             }
@@ -2657,6 +2699,7 @@ pub fn WebGpuRecorder.copy_render_texture_depth(mut r: WebGpuRecorder, src: flet
     }
     let si = src.id.to_u64()
     let di = dst.id.to_u64()
+    if r.render_targets.slots[di].msaa_samples > 1u32 { return false }
     let src_dtex = r.render_targets.slots[si].depth_texture
     let dst_dtex = r.render_targets.slots[di].depth_texture
     if src_dtex.is_none() || dst_dtex.is_none() { return false }
@@ -3358,6 +3401,9 @@ pub layer fletch_web.GpuPassCanvasLite(width: u32, height: u32): fletch.Draw, fl
             r.record_ext3d()
         }
     }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { r => (r.batch3d.material, r.batch3d.pbr_maps, r.batch3d.material_ext) }
+    }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut r =>
             r.flush_3d_gpu()
@@ -3618,7 +3664,10 @@ pub layer fletch_web.GpuPassCanvasLite(width: u32, height: u32): fletch.Draw, fl
             let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
             let is_comp = old_slot != 0u32 && r.is_compressed_tex_slot(old_slot)
             if r.textures.is_placeholder(id) && !is_comp { return false }
-            if old_slot != 0u32 { r.stamp_tex_upload_flags(id, old_slot) }
+            if old_slot != 0u32 {
+                r.stamp_tex_upload_flags(id, old_slot)
+                if is_comp { r.stamp_comp_tex_pad(id, old_slot) }
+            }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
@@ -4113,6 +4162,9 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             r.record_ext3d()
         }
     }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { r => (r.batch3d.material, r.batch3d.pbr_maps, r.batch3d.material_ext) }
+    }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut r =>
             Shared.with_mutex(s3d_state) { mut s3d => flush_3d_gpu_with_s3d(mut r, mut s3d) }
@@ -4134,7 +4186,20 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
         Shared.with_mutex(state) { mut r => r.batch3d.push_quad(v0, v1, v2, v3, texture) }
     }
     fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
-        Shared.with_mutex(state) { mut r => r.batch3d.push_mesh(mesh, transform, texture, tint) }
+        Shared.with_mutex(state) { mut r =>
+            Shared.with_mutex(s3d_state) { mut s3d =>
+                if !s3d.active_shader_3d.is_none() && mesh.indices.len() > 0u64 {
+                    if !r.shadow_active {
+                        let .Some(_check_cam) = r.batch3d.camera else { return }
+                    }
+                    flush_3d_gpu_with_s3d(mut r, mut s3d)
+                    let c3d_idx1 = prepare_c3d_draw(mut r, mut s3d)
+                    r.draw_mesh_instanced_gpu_c3d(mesh, [fletch.Instance3D.from_transform(transform, tint)], texture, c3d_idx1)
+                } else {
+                    r.batch3d.push_mesh(mesh, transform, texture, tint)
+                }
+            }
+        }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut r => Shared.with_mutex(s3d_state) { mut s3d => flush_3d_gpu_with_s3d(mut r, mut s3d) } } }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
@@ -4398,7 +4463,10 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
             let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
             let is_comp = old_slot != 0u32 && r.is_compressed_tex_slot(old_slot)
             if r.textures.is_placeholder(id) && !is_comp { return false }
-            if old_slot != 0u32 { r.stamp_tex_upload_flags(id, old_slot) }
+            if old_slot != 0u32 {
+                r.stamp_tex_upload_flags(id, old_slot)
+                if is_comp { r.stamp_comp_tex_pad(id, old_slot) }
+            }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)
@@ -4456,7 +4524,7 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
-            r.flush_3d_gpu()
+            Shared.with_mutex(s3d_state) { mut s3d => flush_3d_gpu_with_s3d(mut r, mut s3d) }
             r.flush_2d_gpu()
             r.copy_render_texture_depth(src, dst)
         }
@@ -4906,8 +4974,13 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
                         for i in 0..r.rt_descs.len() {
                             if r.rt_descs[i].rt_slot == rt_slot {
                                 r.rt_descs[i].clear_rgba = pack_web_rgba(c)
-                                break
+                                r.rt_descs[i].pad1 = r.rt_descs[i].pad1 & 0x0001FFFFu32
+                            } else if ((r.rt_descs[i].pad1 >> 17u32) & 0xFFu32) == rt_slot {
+                                r.rt_descs[i].pad1 = r.rt_descs[i].pad1 & 0x0001FFFFu32
                             }
+                        }
+                        if rt_slot < 32u32 {
+                            r.post_depth_copy_mask = r.post_depth_copy_mask & (0xFFFFFFFFu32 ^ (1u32 << rt_slot))
                         }
                         r.batch.clear_geometry()
                         r.batch3d.clear_geometry()
@@ -5042,6 +5115,9 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             r.record_ext3d()
         }
     }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { r => (r.batch3d.material, r.batch3d.pbr_maps, r.batch3d.material_ext) }
+    }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut r =>
             Shared.with_mutex(s3d_state) { mut s3d => flush_3d_with_s3d(mut r, mut s3d) }
@@ -5063,7 +5139,20 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
         Shared.with_mutex(state) { mut r => r.batch3d.push_quad(v0, v1, v2, v3, texture) }
     }
     fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
-        Shared.with_mutex(state) { mut r => r.batch3d.push_mesh(mesh, transform, texture, tint) }
+        Shared.with_mutex(state) { mut r =>
+            Shared.with_mutex(s3d_state) { mut s3d =>
+                if r.gpu_rt_mode && !s3d.active_shader_3d.is_none() && mesh.indices.len() > 0u64 {
+                    if !r.shadow_active {
+                        let .Some(_check_cam) = r.batch3d.camera else { return }
+                    }
+                    flush_3d_with_s3d(mut r, mut s3d)
+                    let c3d_idx1 = prepare_c3d_draw(mut r, mut s3d)
+                    r.draw_mesh_instanced_gpu_c3d(mesh, [fletch.Instance3D.from_transform(transform, tint)], texture, c3d_idx1)
+                } else {
+                    r.batch3d.push_mesh(mesh, transform, texture, tint)
+                }
+            }
+        }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut r => Shared.with_mutex(s3d_state) { mut s3d => flush_3d_with_s3d(mut r, mut s3d) } } }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) {
@@ -5418,7 +5507,10 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             let old_slot: u32 = if idx < r.tex_id_to_slot.len() && r.tex_id_to_slot[idx].0 == id.gen { r.tex_id_to_slot[idx].1 } else { 0u32 }
             let is_comp = old_slot != 0u32 && r.is_compressed_tex_slot(old_slot)
             if r.textures.is_placeholder(id) && !is_comp { return false }
-            if old_slot != 0u32 { r.stamp_tex_upload_flags(id, old_slot) }
+            if old_slot != 0u32 {
+                r.stamp_tex_upload_flags(id, old_slot)
+                if is_comp { r.stamp_comp_tex_pad(id, old_slot) }
+            }
             let ok = r.textures.remove(id)
             if ok && idx < r.tex_id_to_slot.len() {
                 r.tex_id_to_slot[idx] = (0u32, 0u32)

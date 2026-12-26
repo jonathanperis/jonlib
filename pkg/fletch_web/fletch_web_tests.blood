@@ -1446,3 +1446,91 @@ test "R3-10 Web mipmap/aniso/sflags packing, >255 Shader3D draws, aux wrap flags
         }
     }
 }
+
+test "M69 Review #20 Web regressions: W01-W03, W07, S05-Web" {
+    // S05 + W02 + W03: MSAA dst rejected; reopened src preserves passOrder; clear clears copyDepthFromRt.
+    provide { fletch_web.GpuPassCanvas(64u32, 48u32) } {
+        let rt_a = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        let rt_b = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        let rt_ms = fletch.load_render_texture_msaa(64u32, 48u32, 4u32)
+        assert !fletch.copy_render_texture_depth(rt_a, rt_ms)
+        let cam = fletch.Camera3D {
+            position: math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+            target: math.Vec3.ZERO,
+            up: math.Vec3.Y,
+            fovy: 60.0f32,
+            projection: .Perspective,
+            z_near: 0.5f32,
+            z_far: 20.0f32,
+        }
+        let tri = fletch.gen_mesh_cube(1.0f32, 1.0f32, 1.0f32, fletch.RED)
+        fletch.begin_texture_mode(rt_a)
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_3d(tri, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        assert fletch.copy_render_texture_depth(rt_a, rt_b)
+        // Draw into rt_b (passOrder=2), then reopen rt_a (must keep passOrder=1!).
+        fletch.begin_texture_mode(rt_b)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_3d(tri, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.GREEN)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        fletch.begin_texture_mode(rt_a)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_3d(tri, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.BLUE)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        let sd3: Vec<WebDraw3DExItem> = []
+        let d3x: Vec<WebDraw3DExItem> = []
+        let inst: Vec<WebInstance3D> = []
+        let d2x: Vec<WebDraw2DExItem> = []
+        let rtd: Vec<WebRtDesc> = []
+        let pfx: Vec<WebPostFxCmd> = []
+        for _k in 0..8u64 {
+            sd3.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            d3x.push(WebDraw3DExItem { first_index: 0u32, index_count: 0u32, uniform_idx: 0u32, tex_slot: 0u32, first_instance: 0u32, instance_count: 0u32, target_rt: 0u32, flags: 0u32 })
+            inst.push(WebInstance3D { model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], tint: [0.0f32; 4] })
+            d2x.push(WebDraw2DExItem { first_index: 0u32, index_count: 0u32, tex_slot: 0u32, flags: 0u32, sc_x: 0, sc_y: 0, sc_w: 0, sc_h: 0 })
+            rtd.push(WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
+            pfx.push(WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
+        }
+        let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
+        let skyu = WebSkyboxUniforms { inv_vp_x: [0.0f32; 4], inv_vp_y: [0.0f32; 4], inv_vp_z: [0.0f32; 4], inv_vp_w: [0.0f32; 4], cam_pos: [0.0f32; 4] }
+        let ehdr = WebM15ExtHeader { shadow_d3_count: 0u32, d3_ex_count: 0u32, inst_count: 0u32, d2_ex_count: 0u32, rt_count: 0u32, postfx_count: 0u32, has_skybox: 0u32, has_shadow: 0u32, shadow_map_size: 0u32, pad0: 0u32, pad1: 0u32, pad2: 0u32, pad3: 0u32, pad4: 0u32, pad5: 0u32, pad6: 0u32 }
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert ehdr.rt_count >= 2u32
+        assert rtd[0u64].pad0 < rtd[1u64].pad0
+        // W03: clearing dst clears copyDepthFromRt bits.
+        fletch.begin_texture_mode(rt_b)
+        fletch.clear_background(fletch.RED)
+        fletch.end_texture_mode()
+        assert FrameControl.export_m15_ext(mut sd3, mut d3x, mut inst, mut d2x, mut rtd, mut pfx, mut env, mut skyu, mut ehdr) == 1u32
+        assert ((rtd[1u64].pad1 >> 17u32) & 0xFFu32) == 0u32
+        let _ = fletch.unload_render_texture(rt_ms)
+        let _ = fletch.unload_render_texture(rt_b)
+        let _ = fletch.unload_render_texture(rt_a)
+    }
+
+    // W07: Same-frame unload of compressed texture preserves anisotropy/wrap flags in pad.
+    provide { fletch_web.GpuPassCanvas(32u32, 32u32) } {
+        let bc_data: Vec<u8> = Vec.filled(16u64, 0u8)
+        let offs: [u64; 1] = [0u64]
+        let sizes: [u64; 1] = [16u64]
+        FrameControl.set_compressed_texture_caps(3u32 | (1u32 << 2u32))
+        let ctex = fletch.load_texture_compressed(4u32, 4u32, .Bc3Unorm, bc_data, offs, sizes)
+        assert !ctex.is_none()
+        fletch.set_texture_wrap(ctex, .Repeat)
+        fletch.set_texture_anisotropy(ctex, 16u32)
+        fletch.draw_texture(ctex, 0, 0, fletch.WHITE)
+        assert fletch.unload_texture(ctex)
+        let cd: Vec<WebCompressedTexDesc> = [WebCompressedTexDesc { slot: 0u32, width: 0u32, height: 0u32, fmt: 0u32, mip_count: 0u32, byte_offset: 0u32, byte_len: 0u32, pad: 0u32 }]
+        let cb: Vec<u8> = Vec.filled(64u64, 0u8)
+        assert FrameControl.export_compressed_textures(mut cd, mut cb) == 1u32
+        assert (cd[0u64].pad & 2u32) == 2u32 && ((cd[0u64].pad >> 2u32) & 7u32) == 4u32
+    }
+
+    // W01: unpack_c3d_idx1 round-trips draw index > 255.
+    assert unpack_c3d_idx1(pack_c3d_target_rt(0u32, 300u32), pack_c3d_color_flags(300u32, 0u32, .Alpha)) == 300u32
+}

@@ -1460,7 +1460,7 @@ static uint32_t fletch_mac_utf8_snap_cursor(const char *s, size_t len, size_t cu
         }
     }
     NSUInteger len = selRange.length;
-    if (loc + len > text.length) len = text.length - loc;
+    if (len > text.length - loc) len = text.length - loc;
     selectedRange = NSMakeRange(loc, len);
     if (c != nil) {
         const char *utf8 = text.UTF8String;
@@ -2514,12 +2514,14 @@ static NSCursor *fletch_mac_resolve_cursor(uint32_t cursor_id) {
         case 5u: return [NSCursor resizeUpDownCursor];
         case 6u:
         case 7u: {
+#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
             if (@available(macOS 15.0, *)) {
                 NSCursorFrameResizePosition pos = (cursor_id == 6u)
                     ? NSCursorFrameResizePositionTopRight
                     : NSCursorFrameResizePositionTopLeft;
                 return [NSCursor frameResizeCursorFromPosition:pos inDirections:NSCursorFrameResizeDirectionsAll];
             }
+#endif
             return [NSCursor crosshairCursor];
         }
         case 8u: return [NSCursor openHandCursor];
@@ -3241,6 +3243,7 @@ int32_t fletch_mac_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t sr
             if (ctx->rtStack[si] == (int32_t)src_slot || ctx->rtStack[si] == (int32_t)dst_slot) return 0;
         }
         if (src->depthTex == nil || dst->depthTex == nil) return 0;
+        if (dst->msaaSamples > 1u) return 0;
         BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
@@ -3262,7 +3265,7 @@ int32_t fletch_mac_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t sr
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
-        dst->pendingDepthClear = NO;
+        if (dst->msaaSamples <= 1u) dst->pendingDepthClear = NO;
         return 1;
     }
 }

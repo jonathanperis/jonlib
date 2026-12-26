@@ -137,6 +137,8 @@ pub struct UiContext {
     pub hot_sub: u8
     pub active_sub: u8
     pub mouse: math.Vec2
+    pub prev_mouse: math.Vec2 = math.Vec2.ZERO
+    has_prev_mouse: bool = false
     pub mouse_down: bool
     pub mouse_pressed: bool
     pub mouse_released: bool
@@ -182,6 +184,7 @@ pub struct UiContext {
     pub prev_modal_max_depth: u32
     pub modal_rect: Rect
     pub prev_modal_rect: Rect
+    top_modal_rect: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
     modal_rect_stack: [Rect; 8]
     pub pending_tooltip: str
     pub pending_tooltip_anchor: Rect
@@ -236,6 +239,8 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         hot_sub: 0u8,
         active_sub: 0u8,
         mouse: math.Vec2.ZERO,
+        prev_mouse: math.Vec2.ZERO,
+        has_prev_mouse: false,
         mouse_down: false,
         mouse_pressed: false,
         mouse_released: false,
@@ -281,6 +286,7 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         prev_modal_max_depth: 0u32,
         modal_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
         prev_modal_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        top_modal_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
         modal_rect_stack: mrects,
         pending_tooltip: "",
         pending_tooltip_anchor: Rect { x: 0, y: 0, w: 0, h: 0 },
@@ -443,7 +449,8 @@ priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n
     ui.clip_depth = 0u64
     ui.prev_modal_max_depth = ui.modal_max_depth
     ui.prev_modal_active = ui.prev_modal_max_depth > 0u32
-    ui.prev_modal_rect = ui.modal_rect
+    ui.prev_modal_rect = ui.top_modal_rect
+    ui.top_modal_rect = Rect { x: 0, y: 0, w: 0, h: 0 }
     ui.modal_max_depth = 0u32
     ui.modal_depth = 0u32
     ui.modal_active = false
@@ -466,7 +473,14 @@ priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n
     ui.ime = ImeComposition.empty()
     ui.focus_order.clear()
     ui.focus_bounds.clear()
-    ui.mouse = if inp.mouse.x.is_finite() && inp.mouse.y.is_finite() { inp.mouse } else { math.Vec2.ZERO }
+    let next_mouse = if inp.mouse.x.is_finite() && inp.mouse.y.is_finite() { inp.mouse } else { math.Vec2.ZERO }
+    if ui.has_prev_mouse {
+        ui.prev_mouse = ui.mouse
+    } else {
+        ui.prev_mouse = next_mouse
+        ui.has_prev_mouse = true
+    }
+    ui.mouse = next_mouse
     ui.mouse_down = inp.mouse_down
     ui.mouse_pressed = inp.mouse_pressed
     ui.mouse_released = inp.mouse_released
@@ -647,12 +661,16 @@ pub fn UiContext.end_frame(mut ui: UiContext) {
         ui.active_id = 0u32
         ui.active_sub = 0u8
     }
-    if !ui.popup_active && (ui.key_tab || ui.nav_up || ui.nav_down || ui.nav_left || ui.nav_right) {
-        if ui.key_tab && ui.focus_id != 0u32 {
+    let step_tab = ui.key_tab && !ui_ime_active(ui)
+    if !ui.popup_active && (step_tab || ui.nav_up || ui.nav_down || ui.nav_left || ui.nav_right) {
+        if step_tab && ui.focus_id != 0u32 {
             ui.nav_focus_id = ui.focus_id
             ui.focus_id = 0u32
         }
+        let saved_tab = ui.key_tab
+        ui.key_tab = step_tab
         ui_step_focus_spatial(mut ui)
+        ui.key_tab = saved_tab
     } else if ui.gamepad_mode && ui.focus_order.len() > 0u64 {
         let found = for i in 0..ui.focus_order.len() {
             if ui.focus_order[i] == ui.nav_focus_id { break true }
@@ -668,6 +686,11 @@ pub fn UiContext.end_frame(mut ui: UiContext) {
 pub fn ui_is_blocked_by_modal(ui: view UiContext) -> bool {
     let top_depth = std.num.max(ui.prev_modal_max_depth, ui.modal_max_depth)
     top_depth > 0u32 && ui.modal_depth < top_depth
+}
+
+pub fn ui_is_blocked_by_popup(ui: view UiContext) -> bool {
+    (ui.prev_popup_active && ui.modal_depth <= ui.prev_popup_modal_depth)
+        || (ui.popup_active && ui.modal_depth <= ui.popup_modal_depth)
 }
 
 pub fn ui_register_focusable(mut ui: UiContext, id: u32, bounds: Rect) {
@@ -702,6 +725,9 @@ pub fn ui_begin_modal(mut ui: UiContext, bounds: Rect, title: str, viewport: Rec
     ui.modal_depth = ui.modal_depth + 1u32
     if ui.modal_depth > ui.modal_max_depth {
         ui.modal_max_depth = ui.modal_depth
+    }
+    if ui.modal_depth >= ui.modal_max_depth {
+        ui.top_modal_rect = bounds
     }
     ui.modal_active = true
     ui.in_modal = true
@@ -869,7 +895,7 @@ priv fn ui_button_sub(mut ui: UiContext, id: u32, sub: u8, bounds: Rect, label: 
         ui.active_sub = sub
     }
     let is_active = is_valid_id && ui.active_id == id && ui.active_sub == sub
-    let nav_click = is_valid_id && sub == 0u8 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui)
+    let nav_click = is_valid_id && sub == 0u8 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) && !ui_is_blocked_by_popup(ui)
     let clicked = (is_active && ui.mouse_released && hovered) || nav_click
     let s = ui.style
     let fh = ui.line_height()
@@ -916,7 +942,7 @@ pub fn ui_checkbox(mut ui: UiContext, id: u32, bounds: Rect, label: str, mut che
         ui.active_id = id
         ui.active_sub = 0u8
     }
-    let nav_toggle = is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui)
+    let nav_toggle = is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) && !ui_is_blocked_by_popup(ui)
     let changed = (is_valid_id && ui.active_id == id && ui.active_sub == 0u8 && ui.mouse_released && hovered) || nav_toggle
     if changed {
         checked = !checked
@@ -976,7 +1002,7 @@ pub fn ui_slider_f32(
     if is_active && (ui.mouse_down || ui.mouse_pressed || ui.mouse_released) && span64 > 0.0 && !ui_is_blocked_by_modal(ui) {
         let t64 = std.f64.clamp((ui.mouse.x.to_f64() - bounds.x.to_f64()) / bounds.w.to_f64(), 0.0, 1.0)
         val = std.f32.clamp((lo64 * (1.0 - t64) + hi64 * t64).to_f32(), lo, hi)
-    } else if is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && span64 > 0.0 && !ui_is_blocked_by_modal(ui) {
+    } else if is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && span64 > 0.0 && !ui_is_blocked_by_modal(ui) && !ui_is_blocked_by_popup(ui) {
         let step64 = span64 * 0.05
         if ui.nav_left {
             val = std.f32.clamp((val.to_f64() - step64).to_f32(), lo, hi)
@@ -1035,7 +1061,7 @@ pub fn ui_stepper_i32(
     if ui_button_sub(mut ui, id, 2u8, plus_r, "+") && v < hi {
         v = v + 1
     }
-    if id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && !ui_is_blocked_by_modal(ui) {
+    if id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && !ui_is_blocked_by_modal(ui) && !ui_is_blocked_by_popup(ui) {
         if ui.nav_left && v > lo { v = v - 1 }
         if ui.nav_right && v < hi { v = v + 1 }
     }
@@ -1276,8 +1302,9 @@ priv fn textbox_ex_core(
     let want_copy = false
     let did_cut = false
     let cut_slice = ""
-    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
-    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+    let popup_blk = ui_is_blocked_by_popup(ui)
+    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui) && !popup_blk
+    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) && !popup_blk {
         ui.focus_id = id
         focused = true
     }
@@ -1516,8 +1543,9 @@ pub fn ui_textbox(
         }
     }
     let committed = false
-    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
-    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+    let popup_blk = ui_is_blocked_by_popup(ui)
+    let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui) && !popup_blk
+    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) && !popup_blk {
         ui.focus_id = id
         focused = true
     }

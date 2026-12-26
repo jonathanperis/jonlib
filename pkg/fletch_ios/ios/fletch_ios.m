@@ -2992,6 +2992,7 @@ int32_t fletch_ios_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t sr
             if (ctx->rtStack[si] == (int32_t)src_slot || ctx->rtStack[si] == (int32_t)dst_slot) return 0;
         }
         if (src->depthTex == nil || dst->depthTex == nil) return 0;
+        if (dst->msaaSamples > 1u) return 0;
         BOOL createdBuf = NO;
         if (ctx->currentCmdBuf == nil) {
             ctx->currentCmdBuf = [ctx->queue commandBuffer];
@@ -3013,7 +3014,7 @@ int32_t fletch_ios_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t sr
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
-        dst->pendingDepthClear = NO;
+        if (dst->msaaSamples <= 1u) dst->pendingDepthClear = NO;
         return 1;
     }
 }

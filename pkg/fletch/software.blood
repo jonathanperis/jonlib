@@ -1019,9 +1019,9 @@ priv fn SoftwareRenderer.render_custom_mesh_3d(
         if r.csm_cfg.enabled {
             let lvp = if r.shadow_cascade == 0u32 { r.csm_cfg.cascade0.light_vp } else { r.csm_cfg.cascade1.light_vp }
             let x_off = if r.shadow_cascade == 0u32 { 0u32 } else { r.shadow_h }
-            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_w, r.shadow_h, x_off, r.shadow_h, verts, indices, model, instance_id, lvp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
+            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_w, r.shadow_h, x_off, r.shadow_h, verts, indices, model, instance_id, tint, lvp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
         } else {
-            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_size, r.shadow_size, 0u32, r.shadow_size, verts, indices, model, instance_id, r.shadow_cfg.light_vp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
+            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_size, r.shadow_size, 0u32, r.shadow_size, verts, indices, model, instance_id, tint, r.shadow_cfg.light_vp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
         }
         return
     }
@@ -1523,6 +1523,7 @@ pub fn SoftwareRenderer.copy_render_texture_depth(
     }
     let si = src.id.to_u64()
     let di = dst.id.to_u64()
+    if r.render_targets.slots[di].msaa_samples > 1u32 { return false }
     let src_dtex = r.render_targets.slots[si].depth_texture
     let dst_dtex = r.render_targets.slots[di].depth_texture
     if src_dtex.is_none() || dst_dtex.is_none() { return false }
@@ -1999,6 +2000,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn set_material_ext_3d(ext: Material3DExt) {
         Shared.with_mutex(state) { mut r => r.set_material_ext_3d(ext) }
+    }
+    fn get_material_state_3d() -> (Material3D, PbrMaterialMaps, Material3DExt) {
+        Shared.with_mutex(state) { r => (r.batch3d.material, r.batch3d.pbr_maps, r.batch3d.material_ext) }
     }
     fn set_fog_3d(fog: Fog3D) {
         Shared.with_mutex(state) { mut r => r.set_fog_3d(fog) }

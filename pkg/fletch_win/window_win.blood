@@ -1375,7 +1375,14 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_quad(v0, v1, v2, v3, texture) }
     }
     fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
+        Shared.with_mutex(state) { mut ctx =>
+            if !ctx.active_shader_3d.is_none() {
+                ctx.flush_3d()
+                ctx.draw_mesh_instanced_3d(mesh, [fletch.Instance3D.from_transform(transform, tint)], texture)
+            } else {
+                ctx.batch3d.push_mesh(mesh, transform, texture, tint)
+            }
+        }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.flush_3d() } }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) { Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) } }
@@ -1385,6 +1392,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
             ctx.batch3d.set_material_ext(ext)
             ctx.sync_ext_3d()
         }
+    }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { ctx => (ctx.batch3d.material, ctx.batch3d.pbr_maps, ctx.batch3d.material_ext) }
     }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut ctx =>
@@ -1724,7 +1734,14 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
         Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_quad(v0, v1, v2, v3, texture) }
     }
     fn push_mesh_3d(mesh: fletch.Mesh3D, transform: math.Mat4, texture: fletch.TextureId, tint: fletch.Rgba) {
-        Shared.with_mutex(state) { mut ctx => ctx.batch3d.push_mesh(mesh, transform, texture, tint) }
+        Shared.with_mutex(state) { mut ctx =>
+            if !ctx.active_shader_3d.is_none() {
+                ctx.flush_3d()
+                ctx.draw_mesh_instanced_3d(mesh, [fletch.Instance3D.from_transform(transform, tint)], texture)
+            } else {
+                ctx.batch3d.push_mesh(mesh, transform, texture, tint)
+            }
+        }
     }
     fn flush_3d() { Shared.with_mutex(state) { mut ctx => ctx.flush_3d() } }
     fn begin_shadow_pass_3d(config: fletch.ShadowConfig) { Shared.with_mutex(state) { mut ctx => ctx.begin_shadow_pass_3d(config) } }
@@ -1734,6 +1751,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
             ctx.batch3d.set_material_ext(ext)
             ctx.sync_ext_3d()
         }
+    }
+    fn get_material_state_3d() -> (fletch.Material3D, fletch.PbrMaterialMaps, fletch.Material3DExt) {
+        Shared.with_mutex(state) { ctx => (ctx.batch3d.material, ctx.batch3d.pbr_maps, ctx.batch3d.material_ext) }
     }
     fn set_fog_3d(fog: fletch.Fog3D) {
         Shared.with_mutex(state) { mut ctx =>

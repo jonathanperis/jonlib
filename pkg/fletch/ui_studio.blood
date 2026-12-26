@@ -219,7 +219,11 @@ pub fn ui_dropdown_ex(
     let changed = false
     let just_toggled = false
     let label = items[selected.to_u64()]
-    if ui_button_sub(mut ui, id, 0u8, bounds, "${label} v") {
+    let saved_nav_confirm = ui.nav_confirm
+    if open { ui.nav_confirm = false }
+    let btn_hit = ui_button_sub(mut ui, id, 0u8, bounds, "${label} v")
+    if open { ui.nav_confirm = saved_nav_confirm }
+    if btn_hit {
         open = !open
         just_toggled = true
         if open {
@@ -256,6 +260,7 @@ pub fn ui_dropdown_ex(
         }
         let max_scroll = std.f32.max(0.0f32, (content_h - list_r.h).to_f32())
         ui.popup_scroll_y = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
+        let nav_moved = false
         if ui.key_escape || ui.nav_cancel {
             open = false
             ui.popup_nav_owner = 0u32
@@ -268,19 +273,23 @@ pub fn ui_dropdown_ex(
                 ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, list_r.h, max_scroll, ui.popup_scroll_y)
                 ui.key_up = false
                 ui.nav_up = false
+                nav_moved = true
             } else if ui.key_down || ui.nav_down {
                 ui.popup_nav_idx = if ui.popup_nav_idx + 1 >= count { 0 } else { ui.popup_nav_idx + 1 }
                 ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, list_r.h, max_scroll, ui.popup_scroll_y)
                 ui.key_down = false
                 ui.nav_down = false
+                nav_moved = true
             } else if ui.key_home {
                 ui.popup_nav_idx = 0
                 ui.popup_scroll_y = 0.0f32
                 ui.key_home = false
+                nav_moved = true
             } else if ui.key_end {
                 ui.popup_nav_idx = count - 1
                 ui.popup_scroll_y = max_scroll
                 ui.key_end = false
+                nav_moved = true
             }
             if ui.key_enter || (!just_toggled && ui.nav_confirm) {
                 if ui.popup_nav_idx >= 0 && ui.popup_nav_idx < count && ui.popup_nav_idx != selected {
@@ -302,12 +311,15 @@ pub fn ui_dropdown_ex(
                 ui.wheel_y = 0.0f32
             }
             if in_list {
+                let mouse_moved = ui.mouse.x != ui.prev_mouse.x || ui.mouse.y != ui.prev_mouse.y
                 let rel_y = ui.mouse.y - list_r.y.to_f32() + ui.popup_scroll_y
                 if rel_y >= 0.0f32 {
                     let hi = (rel_y / row_h.to_f32()).to_i32()
                     if hi >= 0 && hi < count {
                         hovered_idx = hi
-                        ui.popup_nav_idx = hi
+                        if mouse_moved && !nav_moved {
+                            ui.popup_nav_idx = hi
+                        }
                     }
                 }
                 if ui.mouse_pressed {
@@ -348,7 +360,7 @@ pub fn ui_dropdown_ex(
             ui.popup_anchor_h = bounds.h
             ui.popup_selected = selected
             ui.popup_row_h = row_h
-            ui.popup_hovered_idx = if hovered_idx >= 0 { hovered_idx } else { ui.popup_nav_idx }
+            ui.popup_hovered_idx = if ui.popup_nav_idx >= 0 { ui.popup_nav_idx } else { hovered_idx }
             ui.popup_max_h = max_height_px
             queue_popup_items(mut ui, items)
         }
@@ -381,7 +393,7 @@ pub fn ui_tabs(
     if active_tab < 0 { active_tab = 0 }
     if active_tab >= count { active_tab = count - 1 }
     let changed = false
-    if id != 0u32 && !ui_is_blocked_by_modal(ui) {
+    if id != 0u32 && !ui_is_blocked_by_modal(ui) && !ui_is_blocked_by_popup(ui) {
         if ui.nav_prev_tab && active_tab > 0 {
             active_tab = active_tab - 1
             changed = true
@@ -555,6 +567,7 @@ pub fn ui_context_menu(
     ui.popup_scroll_y = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
     let picked = -1
     let hovered_idx = -1
+    let nav_moved = false
     if ui.key_escape || ui.nav_cancel {
         state.open = false
         ui.popup_nav_owner = 0u32
@@ -567,19 +580,23 @@ pub fn ui_context_menu(
             ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, vis_h, max_scroll, ui.popup_scroll_y)
             ui.key_up = false
             ui.nav_up = false
+            nav_moved = true
         } else if ui.key_down || ui.nav_down {
             ui.popup_nav_idx = if ui.popup_nav_idx + 1 >= count { 0 } else { ui.popup_nav_idx + 1 }
             ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, vis_h, max_scroll, ui.popup_scroll_y)
             ui.key_down = false
             ui.nav_down = false
+            nav_moved = true
         } else if ui.key_home {
             ui.popup_nav_idx = 0
             ui.popup_scroll_y = 0.0f32
             ui.key_home = false
+            nav_moved = true
         } else if ui.key_end {
             ui.popup_nav_idx = count - 1
             ui.popup_scroll_y = max_scroll
             ui.key_end = false
+            nav_moved = true
         }
         if ui.key_enter || ui.nav_confirm {
             picked = ui.popup_nav_idx
@@ -597,12 +614,15 @@ pub fn ui_context_menu(
             ui.wheel_y = 0.0f32
         }
         if in_menu {
+            let mouse_moved = ui.mouse.x != ui.prev_mouse.x || ui.mouse.y != ui.prev_mouse.y
             let rel_y = ui.mouse.y - menu_r.y.to_f32() + ui.popup_scroll_y
             if rel_y >= 0.0f32 {
                 let hi = (rel_y / row_h.to_f32()).to_i32()
                 if hi >= 0 && hi < count {
                     hovered_idx = hi
-                    ui.popup_nav_idx = hi
+                    if mouse_moved && !nav_moved {
+                        ui.popup_nav_idx = hi
+                    }
                 }
             }
             if hovered_idx >= 0 {
@@ -785,7 +805,8 @@ priv fn cp_hex_replace_bytes(mut s: UiColorPickerState, lo_raw: u8, hi_raw: u8, 
     }
     let new_cur = k
     for i in hi..n {
-        if k < 9u64 { out[k] = s.hex_buf[i]; k = k + 1u64 }
+        let sb = s.hex_buf[i]
+        if k < 9u64 && (cp_is_hex_digit(sb) || (sb == '#' && k == 0u64)) { out[k] = sb; k = k + 1u64 }
     }
     let changed = inserted > 0u64 || hi > lo
     s.hex_buf = out
@@ -880,11 +901,13 @@ priv fn color_picker_core(
     } else if state.hex_editing && id != 0u32 && (ui.focus_id != id || (ui.mouse_pressed && !ui_point_in_ctx(ui, hex_r, ui.mouse))) {
         let cur_s = cp_hex_string(state)
         if parse_rgba_hex(cur_s) is .Some(parsed) {
-            color = parsed
-            let hsv = rgb_to_hsv(color)
-            state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
-            state.last_synced = color
-            changed = true
+            if parsed != color {
+                color = parsed
+                let hsv = rgb_to_hsv(color)
+                state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
+                state.last_synced = color
+                changed = true
+            }
         }
         state.hex_editing = false
         state.hex_dragging = false
@@ -894,7 +917,7 @@ priv fn color_picker_core(
         }
         if ui.focus_id == id { ui.focus_id = 0u32 }
     }
-    if id != 0u32 && !state.hex_editing && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !blocked {
+    if id != 0u32 && !state.hex_editing && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !blocked && !ui_is_blocked_by_popup(ui) {
         ui.focus_id = id
         state.hex_editing = true
         let hstr = format_rgba_hex(color)
@@ -963,7 +986,7 @@ priv fn color_picker_core(
         color = Rgba.new(base.r, base.g, base.b, std.f32.round(state.alpha * 255.0f32).to_u8())
         state.last_synced = color
     }
-    if state.hex_editing && id != 0u32 && ui.focus_id == id && !blocked {
+    if state.hex_editing && id != 0u32 && ui.focus_id == id && !blocked && !ui_is_blocked_by_popup(ui) {
         if ui.key_escape || ui.nav_cancel {
             state.hex_editing = false
             state.hex_dragging = false
@@ -1049,11 +1072,13 @@ priv fn color_picker_core(
             if ui.key_enter || ui.key_tab {
                 let cur_s = cp_hex_string(state)
                 if parse_rgba_hex(cur_s) is .Some(parsed) {
-                    color = parsed
-                    let hsv = rgb_to_hsv(color)
-                    state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
-                    state.last_synced = color
-                    changed = true
+                    if parsed != color {
+                        color = parsed
+                        let hsv = rgb_to_hsv(color)
+                        state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
+                        state.last_synced = color
+                        changed = true
+                    }
                 }
                 let was_tab = ui.key_tab
                 state.hex_editing = false
@@ -1358,8 +1383,9 @@ priv fn multiline_edit_core(
     let want_copy = false
     let did_cut = false
     let cut_slice = ""
-    let focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
-    if !focused && id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+    let popup_blk = ui_is_blocked_by_popup(ui)
+    let focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui) && !popup_blk
+    if !focused && id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) && !popup_blk {
         ui.focus_id = id
         focused = true
     }
@@ -1511,12 +1537,12 @@ priv fn multiline_edit_core(
                     if rng.1 > rng.0 {
                         let res = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
                         if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                        state.wrap_end_affinity = false
                     } else if state.cursor_byte < text.len() {
                         let next_p = next_utf8_boundary(text, state.cursor_byte)
                         let res = multiline_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
                         if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
                     }
-                    state.wrap_end_affinity = false
                     state.preferred_col_x = -1
                     caret_moved = true
                 }
