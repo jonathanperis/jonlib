@@ -305,8 +305,10 @@ pub fn SoundSlotMap.is_valid(m: SoundSlotMap, id: SoundId) -> bool {
 }
 
 pub const MAX_VOICES: u64 = 32u64
-pub const MAX_MUSIC_STREAMS: u64 = 4u64
+pub const MAX_MUSIC_STREAMS: u64 = 16u64
 pub const MAX_EFFECT_SLOTS: u64 = 4u64
+priv const MIX_CHUNK_FRAMES: u64 = 256u64
+priv const DECLICK_FRAMES: u64 = 64u64
 pub const DELAY_BUF_FLOATS: u64 = 96000u64 // 1.0s stereo at 48 kHz
 pub const CHORUS_BUF_FRAMES: u64 = 4096u64
 pub const CHORUS_BUF_FLOATS: u64 = 8192u64
@@ -473,14 +475,23 @@ priv struct MusicSlot {
     stop_on_fade_end: bool = false
     buf_pos: f64 = 0.0
     buf_frames: u64 = 0u64
+    cur_gain_l: f32 = 0.0f32
+    cur_gain_r: f32 = 0.0f32
+    gain_init: bool = false
+    declick_l: f32 = 0.0f32
+    declick_r: f32 = 0.0f32
+    declick_rem: u64 = 0u64
     pcm_buf: Vec<f32>
+    qoa_loop_head: Vec<f32>
+    qoa_loop_head_frames: u64 = 0u64
     qoa: Option<QoaStream> = .None
     wav: Option<SoundClip> = .None
 }
 
 priv fn new_music_slot() -> MusicSlot {
     let empty_buf: Vec<f32> = []
-    MusicSlot { pcm_buf: empty_buf }
+    let empty_head: Vec<f32> = []
+    MusicSlot { pcm_buf: empty_buf, qoa_loop_head: empty_head }
 }
 
 priv fn refill_music_qoa(mut slot: MusicSlot) -> bool {
@@ -490,9 +501,24 @@ priv fn refill_music_qoa(mut slot: MusicSlot) -> bool {
         .Some(stream) => {
             let got = stream.decode_next_frame(mut slot.pcm_buf)
             if got == 0u64 && slot.looping {
-                stream.rewind()
-                slot.played_frames = 0.0
-                got = stream.decode_next_frame(mut slot.pcm_buf)
+                let ls = slot.loop_start_frame
+                if ls > 0u64 && stream.seek_frame(ls) {
+                    got = stream.decode_next_frame(mut slot.pcm_buf)
+                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
+                    let in_f = if ls >= start_f { ls - start_f } else { 0u64 }
+                    let max_in = if got > 0u64 { got - 1u64 } else { 0u64 }
+                    slot.buf_frames = got
+                    slot.buf_pos = std.num.min(in_f, max_in).to_f64()
+                    slot.played_frames = ls.to_f64()
+                } else {
+                    stream.rewind()
+                    got = stream.decode_next_frame(mut slot.pcm_buf)
+                    slot.buf_frames = got
+                    slot.buf_pos = 0.0
+                    slot.played_frames = 0.0
+                }
+                slot.qoa = .Some(move stream)
+                return got > 0u64
             }
             slot.buf_frames = got
             slot.buf_pos = 0.0
@@ -501,6 +527,331 @@ priv fn refill_music_qoa(mut slot: MusicSlot) -> bool {
         }
         .None => false,
     }
+}
+
+priv struct DspChain {
+    effects: [EffectSlot; 4]
+    has_active: bool
+    delay_bufs: Vec<Vec<f32>>
+    delay_writes: [u64; 4]
+    reverb_bufs: Vec<Vec<f32>>
+    reverb_pos: [[u64; 12]; 4]
+    reverb_lp: [[f32; 8]; 4]
+    chorus_bufs: Vec<Vec<f32>>
+    chorus_writes: [u64; 4]
+    chorus_phases: [f32; 4]
+}
+
+priv fn DspChain.new() -> DspChain {
+    let delay_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
+    let reverb_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
+    let chorus_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
+    for _i in 0..MAX_EFFECT_SLOTS {
+        let d_empty: Vec<f32> = []
+        let r_empty: Vec<f32> = []
+        let c_empty: Vec<f32> = []
+        delay_bufs.push(move d_empty)
+        reverb_bufs.push(move r_empty)
+        chorus_bufs.push(move c_empty)
+    }
+    DspChain {
+        effects: [EffectSlot {}; 4],
+        has_active: false,
+        delay_bufs,
+        delay_writes: [0u64; 4],
+        reverb_bufs,
+        reverb_pos: [[0u64; 12]; 4],
+        reverb_lp: [[0.0f32; 8]; 4],
+        chorus_bufs,
+        chorus_writes: [0u64; 4],
+        chorus_phases: [0.0f32; 4],
+    }
+}
+
+priv fn DspChain.set_effect(mut c: DspChain, slot: u32, effect: AudioEffect, reverb_total: u64) {
+    let idx = slot.to_u64()
+    if idx >= MAX_EFFECT_SLOTS { return }
+    let same = effect_tag(c.effects[idx].effect) == effect_tag(effect)
+    match effect {
+        .Delay { .. } => {
+            if c.delay_bufs[idx].len() < DELAY_BUF_FLOATS {
+                c.delay_bufs[idx] = Vec.filled(DELAY_BUF_FLOATS, 0.0f32)
+                c.delay_writes[idx] = 0u64
+            } else if !same {
+                for elem in mut c.delay_bufs[idx] { elem = 0.0f32 }
+                c.delay_writes[idx] = 0u64
+            }
+        }
+        .Reverb { .. } => {
+            if c.reverb_bufs[idx].len() < reverb_total {
+                c.reverb_bufs[idx] = Vec.filled(reverb_total, 0.0f32)
+                c.reverb_pos[idx] = [0u64; 12]
+                c.reverb_lp[idx] = [0.0f32; 8]
+            } else if !same {
+                for elem in mut c.reverb_bufs[idx] { elem = 0.0f32 }
+                c.reverb_pos[idx] = [0u64; 12]
+                c.reverb_lp[idx] = [0.0f32; 8]
+            }
+        }
+        .Chorus { .. } => {
+            if c.chorus_bufs[idx].len() < CHORUS_BUF_FLOATS {
+                c.chorus_bufs[idx] = Vec.filled(CHORUS_BUF_FLOATS, 0.0f32)
+                c.chorus_writes[idx] = 0u64
+                c.chorus_phases[idx] = 0.0f32
+            } else if !same {
+                for elem in mut c.chorus_bufs[idx] { elem = 0.0f32 }
+                c.chorus_writes[idx] = 0u64
+                c.chorus_phases[idx] = 0.0f32
+            }
+        }
+        .None | .Gain { .. } | .LowPass { .. } | .HighPass { .. } | .SoftClip { .. } => {}
+    }
+    if same {
+        c.effects[idx].effect = effect
+    } else {
+        c.effects[idx] = EffectSlot { effect }
+    }
+    let active = false
+    for i in 0..MAX_EFFECT_SLOTS {
+        if effect_tag(c.effects[i].effect) != 0u8 { active = true }
+    }
+    c.has_active = active
+}
+
+priv fn DspChain.clear(mut c: DspChain) {
+    for i in 0..MAX_EFFECT_SLOTS {
+        c.effects[i] = EffectSlot {}
+        for elem in mut c.delay_bufs[i] { elem = 0.0f32 }
+        c.delay_writes[i] = 0u64
+        for elem in mut c.reverb_bufs[i] { elem = 0.0f32 }
+        c.reverb_pos[i] = [0u64; 12]
+        c.reverb_lp[i] = [0.0f32; 8]
+        for elem in mut c.chorus_bufs[i] { elem = 0.0f32 }
+        c.chorus_writes[i] = 0u64
+        c.chorus_phases[i] = 0.0f32
+    }
+    c.has_active = false
+}
+
+priv fn DspChain.process(
+    mut c: DspChain,
+    mut buf: [f32],
+    frames: u64,
+    sr_f: f32,
+    reverb_lens: [u64; 12],
+    reverb_offs: [u64; 12],
+    reverb_total: u64,
+) {
+    if !c.has_active || frames == 0u64 { return }
+    let sample_count = frames * 2u64
+    let dt = 1.0f32 / sr_f
+    for ei in 0..MAX_EFFECT_SLOTS {
+        match c.effects[ei].effect {
+            .None => {}
+            .Gain { gain } => {
+                let g = safe_clamp(gain, 0.0f32, 4.0f32, 1.0f32)
+                for i in 0..sample_count {
+                    buf[i] = dsp_flush(buf[i]) * g
+                }
+            }
+            .LowPass { cutoff_hz } => {
+                let fc = safe_clamp(cutoff_hz, 20.0f32, sr_f * 0.45f32, 1200.0f32)
+                let rc = 1.0f32 / (std.f32.TAU * fc)
+                let alpha = dt / (rc + dt)
+                let yl = dsp_flush(c.effects[ei].lp_l)
+                let yr = dsp_flush(c.effects[ei].lp_r)
+                for fi in 0..frames {
+                    let b = fi * 2u64
+                    let xl = dsp_flush(buf[b])
+                    let xr = dsp_flush(buf[b + 1u64])
+                    yl = dsp_flush(yl + alpha * (xl - yl))
+                    yr = dsp_flush(yr + alpha * (xr - yr))
+                    buf[b] = yl
+                    buf[b + 1u64] = yr
+                }
+                c.effects[ei].lp_l = yl
+                c.effects[ei].lp_r = yr
+            }
+            .HighPass { cutoff_hz } => {
+                let fc = safe_clamp(cutoff_hz, 20.0f32, sr_f * 0.45f32, 200.0f32)
+                let rc = 1.0f32 / (std.f32.TAU * fc)
+                let alpha = rc / (rc + dt)
+                let xl_prev = dsp_flush(c.effects[ei].hp_in_l)
+                let xr_prev = dsp_flush(c.effects[ei].hp_in_r)
+                let yl_prev = dsp_flush(c.effects[ei].hp_out_l)
+                let yr_prev = dsp_flush(c.effects[ei].hp_out_r)
+                for fi in 0..frames {
+                    let b = fi * 2u64
+                    let xl = dsp_flush(buf[b])
+                    let xr = dsp_flush(buf[b + 1u64])
+                    let yl = dsp_flush(alpha * (yl_prev + xl - xl_prev))
+                    let yr = dsp_flush(alpha * (yr_prev + xr - xr_prev))
+                    buf[b] = yl
+                    buf[b + 1u64] = yr
+                    xl_prev = xl; xr_prev = xr; yl_prev = yl; yr_prev = yr
+                }
+                c.effects[ei].hp_in_l = xl_prev
+                c.effects[ei].hp_in_r = xr_prev
+                c.effects[ei].hp_out_l = yl_prev
+                c.effects[ei].hp_out_r = yr_prev
+            }
+            .Delay { delay_ms, feedback, mix } => {
+                let delay_cap_frames = c.delay_bufs[ei].len() / 2u64
+                if delay_cap_frames > 1u64 {
+                    let max_d = (delay_cap_frames - 1u64).to_f32()
+                    let d_ms = safe_clamp(delay_ms, 1.0f32, 2000.0f32, 120.0f32)
+                    let d_frames = std.f32.clamp(d_ms * 0.001f32 * sr_f, 1.0f32, max_d).to_u64()
+                    let fb = safe_clamp(feedback, 0.0f32, 0.95f32, 0.35f32)
+                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.3f32)
+                    let dry = 1.0f32 - mx
+                    let wp = c.delay_writes[ei]
+                    if wp >= delay_cap_frames { wp = 0u64 }
+                    for fi in 0..frames {
+                        let rp = if wp >= d_frames { wp - d_frames } else { wp + delay_cap_frames - d_frames }
+                        let rb = rp * 2u64
+                        let wb = wp * 2u64
+                        let dl = dsp_flush(c.delay_bufs[ei][rb])
+                        let dr = dsp_flush(c.delay_bufs[ei][rb + 1u64])
+                        let b = fi * 2u64
+                        let il = dsp_flush(buf[b])
+                        let ir = dsp_flush(buf[b + 1u64])
+                        c.delay_bufs[ei][wb] = dsp_flush(std.f32.clamp(il + dl * fb, -2.0f32, 2.0f32))
+                        c.delay_bufs[ei][wb + 1u64] = dsp_flush(std.f32.clamp(ir + dr * fb, -2.0f32, 2.0f32))
+                        buf[b] = il * dry + dl * mx
+                        buf[b + 1u64] = ir * dry + dr * mx
+                        wp = wp + 1u64
+                        if wp >= delay_cap_frames { wp = 0u64 }
+                    }
+                    c.delay_writes[ei] = wp
+                }
+            }
+            .Reverb { room_size, damping, mix } => {
+                if c.reverb_bufs[ei].len() >= reverb_total {
+                    let room = safe_clamp(room_size, 0.0f32, 1.0f32, 0.5f32)
+                    let raw_damp = safe_clamp(damping, 0.0f32, 0.95f32, 0.5f32)
+                    let damp = std.f32.clamp(1.0f32 - std.f32.pow(1.0f32 - raw_damp, 44100.0f32 / sr_f), 0.0f32, 0.99f32)
+                    let damp2 = 1.0f32 - damp
+                    let fb = std.f32.clamp(0.70f32 + 0.28f32 * room, 0.70f32, 0.98f32)
+                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.3f32)
+                    let dry = 1.0f32 - mx
+                    let wet_gain = 1.6f32 * mx
+                    for fi in 0..frames {
+                        let b = fi * 2u64
+                        let in_l = dsp_flush(buf[b])
+                        let in_r = dsp_flush(buf[b + 1u64])
+                        let mono_in = (in_l + in_r) * 0.035f32
+                        let acc_l = 0.0f32
+                        let acc_r = 0.0f32
+                        for ci in 0..4u64 {
+                            let pl = c.reverb_pos[ei][ci]
+                            let il = reverb_offs[ci] + pl
+                            let yl = dsp_flush(c.reverb_bufs[ei][il])
+                            let lp_l = dsp_flush(yl * damp2 + c.reverb_lp[ei][ci] * damp)
+                            c.reverb_lp[ei][ci] = lp_l
+                            c.reverb_bufs[ei][il] = dsp_flush(std.f32.clamp(mono_in + lp_l * fb, -4.0f32, 4.0f32))
+                            c.reverb_pos[ei][ci] = if pl + 1u64 >= reverb_lens[ci] { 0u64 } else { pl + 1u64 }
+                            acc_l = acc_l + yl
+
+                            let rci = ci + 4u64
+                            let pr = c.reverb_pos[ei][rci]
+                            let ir = reverb_offs[rci] + pr
+                            let yr = dsp_flush(c.reverb_bufs[ei][ir])
+                            let lp_r = dsp_flush(yr * damp2 + c.reverb_lp[ei][rci] * damp)
+                            c.reverb_lp[ei][rci] = lp_r
+                            c.reverb_bufs[ei][ir] = dsp_flush(std.f32.clamp(mono_in + lp_r * fb, -4.0f32, 4.0f32))
+                            c.reverb_pos[ei][rci] = if pr + 1u64 >= reverb_lens[rci] { 0u64 } else { pr + 1u64 }
+                            acc_r = acc_r + yr
+                        }
+                        for ai in 0..2u64 {
+                            let lci = 8u64 + ai
+                            let pl = c.reverb_pos[ei][lci]
+                            let il = reverb_offs[lci] + pl
+                            let bl = dsp_flush(c.reverb_bufs[ei][il])
+                            let wl = dsp_flush(std.f32.clamp(acc_l + bl * 0.5f32, -4.0f32, 4.0f32))
+                            c.reverb_bufs[ei][il] = wl
+                            c.reverb_pos[ei][lci] = if pl + 1u64 >= reverb_lens[lci] { 0u64 } else { pl + 1u64 }
+                            acc_l = bl - 0.5f32 * wl
+
+                            let rci = 10u64 + ai
+                            let pr = c.reverb_pos[ei][rci]
+                            let ir = reverb_offs[rci] + pr
+                            let br = dsp_flush(c.reverb_bufs[ei][ir])
+                            let wr = dsp_flush(std.f32.clamp(acc_r + br * 0.5f32, -4.0f32, 4.0f32))
+                            c.reverb_bufs[ei][ir] = wr
+                            c.reverb_pos[ei][rci] = if pr + 1u64 >= reverb_lens[rci] { 0u64 } else { pr + 1u64 }
+                            acc_r = br - 0.5f32 * wr
+                        }
+                        buf[b] = in_l * dry + acc_l * wet_gain
+                        buf[b + 1u64] = in_r * dry + acc_r * wet_gain
+                    }
+                }
+            }
+            .Chorus { rate_hz, depth_ms, mix } => {
+                let c_frames = c.chorus_bufs[ei].len() / 2u64
+                if c_frames > 4u64 {
+                    let rate = safe_clamp(rate_hz, 0.05f32, 10.0f32, 1.2f32)
+                    let depth = safe_clamp(depth_ms, 0.5f32, 25.0f32, 6.0f32)
+                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.4f32)
+                    let dry = 1.0f32 - mx * 0.5f32
+                    let wet = mx * 0.5f32
+                    let max_base = (c_frames - 3u64).to_f32() * 0.5f32
+                    let base_d = std.f32.clamp(std.num.max(12.0f32, depth + 2.0f32) * 0.001f32 * sr_f, 2.0f32, max_base)
+                    let depth_f = std.f32.clamp(depth * 0.001f32 * sr_f, 0.5f32, base_d - 1.0f32)
+                    let phase_step = std.f32.TAU * rate / sr_f
+                    let ph = dsp_flush(c.chorus_phases[ei])
+                    let wp = c.chorus_writes[ei]
+                    if wp >= c_frames { wp = 0u64 }
+                    let c_f = c_frames.to_f32()
+                    for fi in 0..frames {
+                        let b = fi * 2u64
+                        let il = dsp_flush(buf[b])
+                        let ir = dsp_flush(buf[b + 1u64])
+                        let wb = wp * 2u64
+                        c.chorus_bufs[ei][wb] = il
+                        c.chorus_bufs[ei][wb + 1u64] = ir
+                        let sc = std.f32.sin_cos(ph)
+                        let dl_f = std.f32.clamp(base_d + sc.0 * depth_f, 1.0f32, c_f - 2.0f32)
+                        let dr_f = std.f32.clamp(base_d + sc.1 * depth_f, 1.0f32, c_f - 2.0f32)
+                        let rp_l = wp.to_f32() - dl_f
+                        if rp_l < 0.0f32 { rp_l = rp_l + c_f }
+                        let rp_r = wp.to_f32() - dr_f
+                        if rp_r < 0.0f32 { rp_r = rp_r + c_f }
+                        let i0_l = std.f32.floor(rp_l).to_u64() % c_frames
+                        let i1_l = if i0_l + 1u64 >= c_frames { 0u64 } else { i0_l + 1u64 }
+                        let fr_l = rp_l - std.f32.floor(rp_l)
+                        let wl = c.chorus_bufs[ei][i0_l * 2u64] + (c.chorus_bufs[ei][i1_l * 2u64] - c.chorus_bufs[ei][i0_l * 2u64]) * fr_l
+                        let i0_r = std.f32.floor(rp_r).to_u64() % c_frames
+                        let i1_r = if i0_r + 1u64 >= c_frames { 0u64 } else { i0_r + 1u64 }
+                        let fr_r = rp_r - std.f32.floor(rp_r)
+                        let wr = c.chorus_bufs[ei][i0_r * 2u64 + 1u64] + (c.chorus_bufs[ei][i1_r * 2u64 + 1u64] - c.chorus_bufs[ei][i0_r * 2u64 + 1u64]) * fr_r
+                        buf[b] = il * dry + wl * wet
+                        buf[b + 1u64] = ir * dry + wr * wet
+                        wp = if wp + 1u64 >= c_frames { 0u64 } else { wp + 1u64 }
+                        ph = ph + phase_step
+                        if ph >= std.f32.TAU { ph = ph - std.f32.floor(ph / std.f32.TAU) * std.f32.TAU }
+                    }
+                    c.chorus_writes[ei] = wp
+                    c.chorus_phases[ei] = ph
+                }
+            }
+            .SoftClip { drive } => {
+                let d = safe_clamp(drive, 0.1f32, 10.0f32, 1.0f32)
+                for i in 0..sample_count {
+                    buf[i] = pade_tanh(buf[i] * d)
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct VoiceRamp {
+    cur_gain_l: f32 = 0.0f32
+    cur_gain_r: f32 = 0.0f32
+    gain_init: bool = false
+    declick_l: f32 = 0.0f32
+    declick_r: f32 = 0.0f32
+    declick_rem: u64 = 0u64
 }
 
 @derive(Copy)
@@ -521,11 +872,13 @@ pub struct Voice {
     pub lpf_r: f32 = 0.0f32
 }
 
-/// Pure-Blood multi-voice stereo audio mixer with streaming music and zero-alloc master DSP.
+/// Pure-Blood multi-voice stereo audio mixer with streaming music, per-bus DSP, and zero-alloc rendering.
 pub struct Mixer {
     pub sample_rate: u32
     pub master_volume: f32
+    master_cur_volume: f32
     pub bus_volumes: [f32; 3]
+    bus_cur_volumes: [f32; 3]
     pub duck_bus: AudioBus
     pub duck_enabled: bool
     pub duck_manual_active: bool
@@ -537,19 +890,14 @@ pub struct Mixer {
     pub listener: AudioListener3D
     pub sounds: SoundSlotMap
     pub voices: [Voice; 32]
+    voice_ramp: [VoiceRamp; 32]
     music: Vec<MusicSlot>
-    effects: [EffectSlot; 4]
-    delay_bufs: Vec<Vec<f32>>
-    delay_writes: [u64; 4]
-    reverb_bufs: Vec<Vec<f32>>
+    master_dsp: DspChain
+    bus_dsp: Vec<DspChain>
+    bus_bufs: Vec<Vec<f32>>
     reverb_lens: [u64; 12]
     reverb_offs: [u64; 12]
     reverb_total: u64
-    reverb_pos: [[u64; 12]; 4]
-    reverb_lp: [[f32; 8]; 4]
-    chorus_bufs: Vec<Vec<f32>>
-    chorus_writes: [u64; 4]
-    chorus_phases: [f32; 4]
 }
 
 pub fn Mixer.new(raw_sr: u32) -> Mixer {
@@ -558,22 +906,20 @@ pub fn Mixer.new(raw_sr: u32) -> Mixer {
     for _i in 0..MAX_MUSIC_STREAMS {
         music.push(new_music_slot())
     }
-    let delay_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
-    let reverb_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
-    let chorus_bufs: Vec<Vec<f32>> = Vec.with_capacity(MAX_EFFECT_SLOTS)
-    for _i in 0..MAX_EFFECT_SLOTS {
-        let d_empty: Vec<f32> = []
-        let r_empty: Vec<f32> = []
-        let c_empty: Vec<f32> = []
-        delay_bufs.push(move d_empty)
-        reverb_bufs.push(move r_empty)
-        chorus_bufs.push(move c_empty)
+    let bus_dsp: Vec<DspChain> = Vec.with_capacity(3u64)
+    let bus_bufs: Vec<Vec<f32>> = Vec.with_capacity(3u64)
+    for _i in 0..3u64 {
+        bus_dsp.push(DspChain.new())
+        let bbuf: Vec<f32> = Vec.filled(MIX_CHUNK_FRAMES * 2u64, 0.0f32)
+        bus_bufs.push(move bbuf)
     }
     let rspec = scale_reverb_lengths(sample_rate)
     Mixer {
         sample_rate,
         master_volume: 1.0f32,
+        master_cur_volume: 1.0f32,
         bus_volumes: [1.0f32; 3],
+        bus_cur_volumes: [1.0f32; 3],
         duck_bus: .Music,
         duck_enabled: false,
         duck_manual_active: false,
@@ -585,19 +931,14 @@ pub fn Mixer.new(raw_sr: u32) -> Mixer {
         listener: AudioListener3D.default(),
         sounds: SoundSlotMap.new(),
         voices: [Voice {}; 32],
+        voice_ramp: [VoiceRamp {}; 32],
         music,
-        effects: [EffectSlot {}; 4],
-        delay_bufs,
-        delay_writes: [0u64; 4],
-        reverb_bufs,
+        master_dsp: DspChain.new(),
+        bus_dsp,
+        bus_bufs,
         reverb_lens: rspec.0,
         reverb_offs: rspec.1,
         reverb_total: rspec.2,
-        reverb_pos: [[0u64; 12]; 4],
-        reverb_lp: [[0.0f32; 8]; 4],
-        chorus_bufs,
-        chorus_writes: [0u64; 4],
-        chorus_phases: [0.0f32; 4],
     }
 }
 
@@ -681,6 +1022,7 @@ pub fn Mixer.play_on_bus(
                 looping,
                 paused: false,
             }
+            m.voice_ramp[i] = VoiceRamp {}
             return i.to_i32()
         }
     }
@@ -700,12 +1042,19 @@ pub fn Mixer.play(
 
 pub fn Mixer.stop_voice(mut m: Mixer, voice_idx: i32) {
     if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
-    m.voices[voice_idx.to_u64()].active = false
+    let u = voice_idx.to_u64()
+    if m.voices[u].active && !m.voices[u].paused && m.voice_ramp[u].declick_rem == 0u64 {
+        m.voice_ramp[u].declick_rem = DECLICK_FRAMES
+    }
+    m.voices[u].active = false
 }
 
 pub fn Mixer.stop_sound(mut m: Mixer, id: SoundId) {
     for i in 0..MAX_VOICES {
         if m.voices[i].active && m.voices[i].sound == id {
+            if !m.voices[i].paused && m.voice_ramp[i].declick_rem == 0u64 {
+                m.voice_ramp[i].declick_rem = DECLICK_FRAMES
+            }
             m.voices[i].active = false
         }
     }
@@ -713,21 +1062,33 @@ pub fn Mixer.stop_sound(mut m: Mixer, id: SoundId) {
 
 pub fn Mixer.stop_all(mut m: Mixer) {
     for i in 0..MAX_VOICES {
+        if m.voices[i].active && !m.voices[i].paused && m.voice_ramp[i].declick_rem == 0u64 {
+            m.voice_ramp[i].declick_rem = DECLICK_FRAMES
+        }
         m.voices[i].active = false
     }
 }
 
 pub fn Mixer.pause_voice(mut m: Mixer, voice_idx: i32) {
     if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
-    if m.voices[voice_idx.to_u64()].active {
-        m.voices[voice_idx.to_u64()].paused = true
+    let u = voice_idx.to_u64()
+    if m.voices[u].active && !m.voices[u].paused {
+        if m.voice_ramp[u].declick_rem == 0u64 {
+            m.voice_ramp[u].declick_rem = DECLICK_FRAMES
+        }
+        m.voices[u].paused = true
     }
 }
 
 pub fn Mixer.resume_voice(mut m: Mixer, voice_idx: i32) {
     if voice_idx < 0 || voice_idx.to_u64() >= MAX_VOICES { return }
-    if m.voices[voice_idx.to_u64()].active {
-        m.voices[voice_idx.to_u64()].paused = false
+    let u = voice_idx.to_u64()
+    if m.voices[u].active && m.voices[u].paused {
+        m.voices[u].paused = false
+        m.voice_ramp[u].cur_gain_l = 0.0f32
+        m.voice_ramp[u].cur_gain_r = 0.0f32
+        m.voice_ramp[u].gain_init = true
+        m.voice_ramp[u].declick_rem = 0u64
     }
 }
 
@@ -817,66 +1178,30 @@ pub fn Mixer.update_voice_3d(mut m: Mixer, voice_idx: i32, source: AudioSource3D
 }
 
 pub fn Mixer.set_master_effect(mut m: Mixer, slot: u32, effect: AudioEffect) {
-    let idx = slot.to_u64()
-    if idx >= MAX_EFFECT_SLOTS { return }
-    let same = effect_tag(m.effects[idx].effect) == effect_tag(effect)
-    match effect {
-        .Delay { .. } => {
-            if m.delay_bufs[idx].len() < DELAY_BUF_FLOATS {
-                m.delay_bufs[idx] = Vec.filled(DELAY_BUF_FLOATS, 0.0f32)
-                m.delay_writes[idx] = 0u64
-            } else if !same {
-                for elem in mut m.delay_bufs[idx] { elem = 0.0f32 }
-                m.delay_writes[idx] = 0u64
-            }
-        }
-        .Reverb { .. } => {
-            if m.reverb_bufs[idx].len() < m.reverb_total {
-                m.reverb_bufs[idx] = Vec.filled(m.reverb_total, 0.0f32)
-                m.reverb_pos[idx] = [0u64; 12]
-                m.reverb_lp[idx] = [0.0f32; 8]
-            } else if !same {
-                for elem in mut m.reverb_bufs[idx] { elem = 0.0f32 }
-                m.reverb_pos[idx] = [0u64; 12]
-                m.reverb_lp[idx] = [0.0f32; 8]
-            }
-        }
-        .Chorus { .. } => {
-            if m.chorus_bufs[idx].len() < CHORUS_BUF_FLOATS {
-                m.chorus_bufs[idx] = Vec.filled(CHORUS_BUF_FLOATS, 0.0f32)
-                m.chorus_writes[idx] = 0u64
-                m.chorus_phases[idx] = 0.0f32
-            } else if !same {
-                for elem in mut m.chorus_bufs[idx] { elem = 0.0f32 }
-                m.chorus_writes[idx] = 0u64
-                m.chorus_phases[idx] = 0.0f32
-            }
-        }
-        .None | .Gain { .. } | .LowPass { .. } | .HighPass { .. } | .SoftClip { .. } => {}
-    }
-    if same {
-        m.effects[idx].effect = effect
-    } else {
-        m.effects[idx] = EffectSlot { effect }
-    }
+    let rt = m.reverb_total
+    m.master_dsp.set_effect(slot, effect, rt)
 }
 
 pub fn Mixer.clear_master_effects(mut m: Mixer) {
-    for i in 0..MAX_EFFECT_SLOTS {
-        m.effects[i] = EffectSlot {}
-        for elem in mut m.delay_bufs[i] { elem = 0.0f32 }
-        m.delay_writes[i] = 0u64
-        for elem in mut m.reverb_bufs[i] { elem = 0.0f32 }
-        m.reverb_pos[i] = [0u64; 12]
-        m.reverb_lp[i] = [0.0f32; 8]
-        for elem in mut m.chorus_bufs[i] { elem = 0.0f32 }
-        m.chorus_writes[i] = 0u64
-        m.chorus_phases[i] = 0.0f32
-    }
+    m.master_dsp.clear()
+}
+
+pub fn Mixer.set_bus_effect(mut m: Mixer, bus: AudioBus, slot: u32, effect: AudioEffect) {
+    let bi = audio_bus_index(bus)
+    if bi >= m.bus_dsp.len() { return }
+    let rt = m.reverb_total
+    m.bus_dsp[bi].set_effect(slot, effect, rt)
+}
+
+pub fn Mixer.clear_bus_effects(mut m: Mixer, bus: AudioBus) {
+    let bi = audio_bus_index(bus)
+    if bi >= m.bus_dsp.len() { return }
+    m.bus_dsp[bi].clear()
 }
 
 priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u64) {
-    let buf: Vec<f32> = if kind == .Qoa { Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32) } else { [] }
+    let buf: Vec<f32> = if kind == .Qoa { Vec.filled((QOA_FRAME_LEN + 1u64) * 2u64, 0.0f32) } else { [] }
+    let head: Vec<f32> = []
     slot.alive = true
     slot.kind = kind
     slot.bus = .Music
@@ -892,6 +1217,7 @@ priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u
     slot.loop_start_frame = 0u64
     slot.loop_end_frame = 0u64
     slot.loop_xfade_frames = 0u64
+    slot.loop_xf_rem = 0u64
     slot.fade_active = false
     slot.fade_start_gain = 1.0f32
     slot.fade_target_gain = 1.0f32
@@ -902,7 +1228,15 @@ priv fn reset_music_slot(mut slot: MusicSlot, kind: MusicKind, sr: u32, total: u
     slot.stop_on_fade_end = false
     slot.buf_pos = 0.0
     slot.buf_frames = 0u64
+    slot.cur_gain_l = 0.0f32
+    slot.cur_gain_r = 0.0f32
+    slot.gain_init = false
+    slot.declick_l = 0.0f32
+    slot.declick_r = 0.0f32
+    slot.declick_rem = 0u64
     slot.pcm_buf = move buf
+    slot.qoa_loop_head = move head
+    slot.qoa_loop_head_frames = 0u64
     slot.qoa = .None
     slot.wav = .None
 }
@@ -990,6 +1324,11 @@ pub fn Mixer.unload_music(mut m: Mixer, id: MusicId) -> bool {
     m.music[idx].wav = .None
     let empty_buf: Vec<f32> = []
     m.music[idx].pcm_buf = move empty_buf
+    let empty_head: Vec<f32> = []
+    m.music[idx].qoa_loop_head = move empty_head
+    m.music[idx].qoa_loop_head_frames = 0u64
+    m.music[idx].loop_xf_rem = 0u64
+    m.music[idx].declick_rem = 0u64
     m.music[idx].gen = next_sound_gen(m.music[idx].gen)
     true
 }
@@ -1008,6 +1347,8 @@ pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
     m.music[idx].fade_equal_power = false
     m.music[idx].stop_on_fade_end = false
     m.music[idx].loop_xf_rem = 0u64
+    m.music[idx].gain_init = false
+    m.music[idx].declick_rem = 0u64
     if m.music[idx].kind == .Qoa && m.music[idx].buf_frames == 0u64 {
         let _ = refill_music_qoa(mut m.music[idx])
     }
@@ -1015,18 +1356,33 @@ pub fn Mixer.play_music(mut m: Mixer, id: MusicId) {
 
 pub fn Mixer.pause_music(mut m: Mixer, id: MusicId) {
     if !m.is_music_valid(id) { return }
-    m.music[id.id.to_u64()].paused = true
+    let idx = id.id.to_u64()
+    if m.music[idx].playing && !m.music[idx].paused {
+        if m.music[idx].declick_rem == 0u64 {
+            m.music[idx].declick_rem = DECLICK_FRAMES
+        }
+        m.music[idx].paused = true
+    }
 }
 
 pub fn Mixer.resume_music(mut m: Mixer, id: MusicId) {
     if !m.is_music_valid(id) { return }
     let idx = id.id.to_u64()
-    if m.music[idx].playing { m.music[idx].paused = false }
+    if m.music[idx].playing && m.music[idx].paused {
+        m.music[idx].paused = false
+        m.music[idx].cur_gain_l = 0.0f32
+        m.music[idx].cur_gain_r = 0.0f32
+        m.music[idx].gain_init = true
+        m.music[idx].declick_rem = 0u64
+    }
 }
 
 pub fn Mixer.stop_music(mut m: Mixer, id: MusicId) {
     if !m.is_music_valid(id) { return }
     let idx = id.id.to_u64()
+    if m.music[idx].playing && !m.music[idx].paused && m.music[idx].declick_rem == 0u64 {
+        m.music[idx].declick_rem = DECLICK_FRAMES
+    }
     m.music[idx].playing = false
     m.music[idx].paused = false
     m.music[idx].fade_active = false
@@ -1038,6 +1394,7 @@ pub fn Mixer.stop_music(mut m: Mixer, id: MusicId) {
     m.music[idx].played_frames = 0.0
     m.music[idx].buf_pos = 0.0
     m.music[idx].buf_frames = 0u64
+    m.music[idx].gain_init = false
     let prev = std.mem.replace(mut m.music[idx].qoa, .None)
     match prev {
         .Some(stream) => {
@@ -1076,6 +1433,56 @@ pub fn Mixer.set_music_loop_points(
     m.music[idx].loop_start_frame = ls
     m.music[idx].loop_end_frame = le
     m.music[idx].loop_xfade_frames = xf
+    m.music[idx].loop_xf_rem = 0u64
+    if m.music[idx].kind == .Qoa {
+        let head: Vec<f32> = []
+        let head_frames: u64 = 0u64
+        if xf > 0u64 {
+            let prev = std.mem.replace(mut m.music[idx].qoa, .None)
+            match prev {
+                .Some(stream) => {
+                    let opened: Option<QoaStream> = try {
+                        .Some(QoaStream.open(stream.data)?)
+                    } catch {
+                        QoaError.InvalidHeader | QoaError.InvalidFrame | QoaError.Truncated | QoaError.UnsupportedChannels => .None,
+                    }
+                    match opened {
+                        .Some(tmp_s) => {
+                            if tmp_s.seek_frame(ls) {
+                                let want = xf + 1u64
+                                head = Vec.with_capacity(want * 2u64)
+                                let scratch: Vec<f32> = Vec.filled(QOA_FRAME_LEN * 2u64, 0.0f32)
+                                let skip_rem = if ls >= tmp_s.pos_frames { ls - tmp_s.pos_frames } else { 0u64 }
+                                while head_frames < want {
+                                    let got = tmp_s.decode_next_frame(mut scratch)
+                                    if got == 0u64 { break }
+                                    let start_i = if skip_rem >= got {
+                                        skip_rem = skip_rem - got
+                                        got
+                                    } else {
+                                        let si = skip_rem
+                                        skip_rem = 0u64
+                                        si
+                                    }
+                                    for fi in start_i..got {
+                                        if head_frames >= want { break }
+                                        head.push(dsp_flush(scratch[fi * 2u64]))
+                                        head.push(dsp_flush(scratch[fi * 2u64 + 1u64]))
+                                        head_frames += 1u64
+                                    }
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                    m.music[idx].qoa = .Some(move stream)
+                }
+                .None => {}
+            }
+        }
+        m.music[idx].qoa_loop_head = move head
+        m.music[idx].qoa_loop_head_frames = head_frames
+    }
     true
 }
 
@@ -1190,6 +1597,7 @@ pub fn Mixer.crossfade_music(
 pub fn Mixer.seek_music(mut m: Mixer, id: MusicId, seconds: f32) -> bool {
     if !m.is_music_valid(id) { return false }
     let idx = id.id.to_u64()
+    m.music[idx].loop_xf_rem = 0u64
     let sr = m.music[idx].sample_rate.to_f32()
     if sr <= 0.0f32 { return false }
     let target_f = std.f32.clamp(seconds, 0.0f32, 1000000.0f32) * sr
@@ -1311,6 +1719,8 @@ priv fn eval_fade_gain(start: f32, target: f32, elapsed: u64, total: u64, eq_pow
 }
 
 /// Renders interleaved stereo `f32` frames into `out` with zero heap allocations.
+/// Processes in fixed 256-frame blocks using per-bus staging buffers, proved linear gain ramps,
+/// per-bus DSP, smooth pause/stop de-clicking, and gapless linear-interpolated QOA looping.
 /// Returns the number of stereo frames written (`out.len() / 2`).
 pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
     let out_frames = out.len() / 2u64
@@ -1320,130 +1730,218 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
     }
     if out_frames == 0u64 { return 0u64 }
 
-    let master = m.master_volume
     let dst_sr = m.sample_rate.to_f64()
     if dst_sr <= 0.0 { return out_frames }
     let sr_f = m.sample_rate.to_f32()
+    let half_pi = 1.5707963267948966f32
+    let rlens = m.reverb_lens
+    let roffs = m.reverb_offs
+    let rtotal = m.reverb_total
+    let duck_bi = audio_bus_index(m.duck_bus)
 
-    let any_sfx_active = for vi in 0..MAX_VOICES {
-        if m.voices[vi].active && !m.voices[vi].paused && m.voices[vi].bus == .Sfx {
-            break true
+    let chunk_off: u64 = 0u64
+    while chunk_off < out_frames {
+        let chunk_frames = std.num.min(MIX_CHUNK_FRAMES, out_frames - chunk_off)
+        let chunk_samples = chunk_frames * 2u64
+        let out_base = chunk_off * 2u64
+        let inv_chunk_m1 = if chunk_frames > 1u64 { 1.0f32 / (chunk_frames - 1u64).to_f32() } else { 0.0f32 }
+
+        for bi in 0..3u64 {
+            for si in 0..chunk_samples {
+                m.bus_bufs[bi][si] = 0.0f32
+            }
         }
-    } else {
-        false
-    }
-    let duck_start = safe_clamp(m.duck_cur_gain, 0.0f32, 1.0f32, 1.0f32)
-    let duck_engaged = m.duck_enabled && (m.duck_manual_active || (m.duck_auto_sfx && any_sfx_active))
-    let duck_goal = if duck_engaged { safe_clamp(m.duck_target_gain, 0.0f32, 1.0f32, 0.35f32) } else { 1.0f32 }
-    let duck_rate = if duck_goal < duck_start {
-        1.0f32 / (std.f32.max(m.duck_attack_sec, 0.001f32) * sr_f)
-    } else {
-        1.0f32 / (std.f32.max(m.duck_release_sec, 0.001f32) * sr_f)
-    }
-    let duck_going_down = duck_goal < duck_start
 
-    for vi in 0..MAX_VOICES {
-        if m.voices[vi].active && !m.voices[vi].paused {
-            let sid = m.voices[vi].sound
-            let idx = sid.id.to_u64()
-            if sid.gen == 0u32 || idx >= m.sounds.slots.len() ||
-               !m.sounds.slots[idx].alive || m.sounds.slots[idx].gen != sid.gen {
-                m.voices[vi].active = false
+        let any_sfx_voice = for vi in 0..MAX_VOICES {
+            if m.voices[vi].active && !m.voices[vi].paused && m.voices[vi].bus == .Sfx {
+                break true
+            }
+        } else {
+            false
+        }
+        let any_sfx_music = if any_sfx_voice {
+            true
+        } else {
+            for mi in 0..m.music.len() {
+                if m.music[mi].alive && m.music[mi].playing && !m.music[mi].paused && m.music[mi].bus == .Sfx {
+                    break true
+                }
             } else {
-                match m.sounds.slots[idx].clip {
-                    .Some(clip) => {
-                        let total_frames = clip.samples.len() / 2u64
-                        if total_frames == 0u64 {
-                            m.voices[vi].active = false
-                        } else {
-                            let gains = equal_power_gains(m.voices[vi].pan)
-                            let bus_g = m.bus_volumes[audio_bus_index(m.voices[vi].bus)]
-                            let is_ducked = m.voices[vi].bus == m.duck_bus
-                            let gain_l = gains.0 * m.voices[vi].volume * bus_g * master
-                            let gain_r = gains.1 * m.voices[vi].volume * bus_g * master
-                            let step = (clip.sample_rate.to_f64() / dst_sr) * m.voices[vi].pitch.to_f64()
-                            let pos = m.voices[vi].pos_frames
-                            let looping = m.voices[vi].looping
-                            let is_sp = m.voices[vi].spatial
-                            let lpf_a = m.voices[vi].lpf_alpha
-                            let lpf_l = m.voices[vi].lpf_l
-                            let lpf_r = m.voices[vi].lpf_r
-                            let total_f = total_frames.to_f64()
-                            let still_active = true
-                            let dg = duck_start
-                            for fi in 0..out_frames {
-                                if !still_active { break }
-                                if pos >= total_f {
-                                    if looping {
-                                        pos = pos - std.f64.floor(pos / total_f) * total_f
-                                    } else {
-                                        still_active = false
-                                        break
-                                    }
-                                }
-                                let i0 = std.f64.floor(pos).to_u64()
-                                if i0 >= total_frames {
-                                    if looping {
-                                        i0 = 0u64
-                                    } else {
-                                        still_active = false
-                                        break
-                                    }
-                                }
-                                let frac = (pos - i0.to_f64()).to_f32()
-                                let i1 = if i0 + 1u64 < total_frames {
-                                    i0 + 1u64
-                                } else if looping {
-                                    0u64
-                                } else {
-                                    i0
-                                }
-                                let l0 = dsp_flush(clip.samples[i0 * 2u64])
-                                let r0 = dsp_flush(clip.samples[i0 * 2u64 + 1u64])
-                                let l1 = dsp_flush(clip.samples[i1 * 2u64])
-                                let r1 = dsp_flush(clip.samples[i1 * 2u64 + 1u64])
-                                let sl = dsp_flush(l0 + (l1 - l0) * frac)
-                                let sr = dsp_flush(r0 + (r1 - r0) * frac)
-                                if is_sp && lpf_a < 0.999f32 {
-                                    lpf_l = dsp_flush(lpf_l + lpf_a * (sl - lpf_l))
-                                    lpf_r = dsp_flush(lpf_r + lpf_a * (sr - lpf_r))
-                                    sl = lpf_l
-                                    sr = lpf_r
-                                }
-                                let dm = if is_ducked { dg } else { 1.0f32 }
-                                let base = fi * 2u64
-                                out[base] = dsp_flush(out[base] + sl * gain_l * dm)
-                                out[base + 1u64] = dsp_flush(out[base + 1u64] + sr * gain_r * dm)
-                                if duck_going_down {
-                                    dg = std.f32.max(duck_goal, dg - duck_rate)
-                                } else {
-                                    dg = std.f32.min(duck_goal, dg + duck_rate)
-                                }
-                                pos = pos + step
-                            }
-                            m.voices[vi].lpf_l = lpf_l
-                            m.voices[vi].lpf_r = lpf_r
-                            m.voices[vi].pos_frames = pos
-                            m.voices[vi].active = still_active
-                        }
+                false
+            }
+        }
+
+        let duck_start = safe_clamp(m.duck_cur_gain, 0.0f32, 1.0f32, 1.0f32)
+        let duck_engaged = m.duck_enabled && (m.duck_manual_active || (m.duck_auto_sfx && any_sfx_music))
+        let duck_goal = if duck_engaged { safe_clamp(m.duck_target_gain, 0.0f32, 1.0f32, 0.35f32) } else { 1.0f32 }
+        let duck_rate = if duck_goal < duck_start {
+            1.0f32 / (std.f32.max(m.duck_attack_sec, 0.001f32) * sr_f)
+        } else {
+            1.0f32 / (std.f32.max(m.duck_release_sec, 0.001f32) * sr_f)
+        }
+        let duck_going_down = duck_goal < duck_start
+        let duck_end = if duck_going_down {
+            std.f32.max(duck_goal, duck_start - duck_rate * chunk_frames.to_f32())
+        } else {
+            std.f32.min(duck_goal, duck_start + duck_rate * chunk_frames.to_f32())
+        }
+
+        // 1. Mix active voices (and pause/stop de-click tails) into per-bus buffers.
+        for vi in 0..MAX_VOICES {
+            let bi = audio_bus_index(m.voices[vi].bus)
+            if !m.voices[vi].active || m.voices[vi].paused {
+                if m.voice_ramp[vi].declick_rem > 0u64 {
+                    let dn = std.num.min(m.voice_ramp[vi].declick_rem, chunk_frames)
+                    let rem = m.voice_ramp[vi].declick_rem
+                    let dl0 = m.voice_ramp[vi].declick_l
+                    let dr0 = m.voice_ramp[vi].declick_r
+                    let inv_dc = 1.0f32 / DECLICK_FRAMES.to_f32()
+                    for fi in 0..dn {
+                        let k = rem - fi
+                        let env = k.to_f32() * inv_dc
+                        let base = fi * 2u64
+                        m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + dl0 * env)
+                        m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + dr0 * env)
                     }
-                    .None => {
-                        m.voices[vi].active = false
+                    m.voice_ramp[vi].declick_rem = rem - dn
+                    if m.voice_ramp[vi].declick_rem == 0u64 {
+                        m.voice_ramp[vi].declick_l = 0.0f32
+                        m.voice_ramp[vi].declick_r = 0.0f32
+                    }
+                }
+            } else {
+                let sid = m.voices[vi].sound
+                let idx = sid.id.to_u64()
+                if sid.gen == 0u32 || idx >= m.sounds.slots.len() ||
+                   !m.sounds.slots[idx].alive || m.sounds.slots[idx].gen != sid.gen {
+                    m.voices[vi].active = false
+                } else {
+                    match m.sounds.slots[idx].clip {
+                        .Some(clip) => {
+                            let total_frames = clip.samples.len() / 2u64
+                            if total_frames == 0u64 {
+                                m.voices[vi].active = false
+                            } else {
+                                let gains = equal_power_gains(m.voices[vi].pan)
+                                let tgt_gl = gains.0 * m.voices[vi].volume
+                                let tgt_gr = gains.1 * m.voices[vi].volume
+                                let start_gl = if m.voice_ramp[vi].gain_init { m.voice_ramp[vi].cur_gain_l } else { tgt_gl }
+                                let start_gr = if m.voice_ramp[vi].gain_init { m.voice_ramp[vi].cur_gain_r } else { tgt_gr }
+                                let dgl = tgt_gl - start_gl
+                                let dgr = tgt_gr - start_gr
+                                let step = (clip.sample_rate.to_f64() / dst_sr) * m.voices[vi].pitch.to_f64()
+                                let pos = m.voices[vi].pos_frames
+                                let looping = m.voices[vi].looping
+                                let is_sp = m.voices[vi].spatial
+                                let lpf_a = m.voices[vi].lpf_alpha
+                                let lpf_l = m.voices[vi].lpf_l
+                                let lpf_r = m.voices[vi].lpf_r
+                                let total_f = total_frames.to_f64()
+                                let still_active = true
+                                let last_l = 0.0f32
+                                let last_r = 0.0f32
+                                for fi in 0..chunk_frames {
+                                    if !still_active { break }
+                                    if pos >= total_f {
+                                        if looping {
+                                            pos = pos - std.f64.floor(pos / total_f) * total_f
+                                        } else {
+                                            still_active = false
+                                            break
+                                        }
+                                    }
+                                    let i0 = std.f64.floor(pos).to_u64()
+                                    if i0 >= total_frames {
+                                        if looping {
+                                            i0 = 0u64
+                                        } else {
+                                            still_active = false
+                                            break
+                                        }
+                                    }
+                                    let frac = (pos - i0.to_f64()).to_f32()
+                                    let i1 = if i0 + 1u64 < total_frames {
+                                        i0 + 1u64
+                                    } else if looping {
+                                        0u64
+                                    } else {
+                                        i0
+                                    }
+                                    let l0 = dsp_flush(clip.samples[i0 * 2u64])
+                                    let r0 = dsp_flush(clip.samples[i0 * 2u64 + 1u64])
+                                    let l1 = dsp_flush(clip.samples[i1 * 2u64])
+                                    let r1 = dsp_flush(clip.samples[i1 * 2u64 + 1u64])
+                                    let sl = dsp_flush(l0 + (l1 - l0) * frac)
+                                    let sr = dsp_flush(r0 + (r1 - r0) * frac)
+                                    if is_sp && lpf_a < 0.999f32 {
+                                        lpf_l = dsp_flush(lpf_l + lpf_a * (sl - lpf_l))
+                                        lpf_r = dsp_flush(lpf_r + lpf_a * (sr - lpf_r))
+                                        sl = lpf_l
+                                        sr = lpf_r
+                                    }
+                                    let t_ramp = fi.to_f32() * inv_chunk_m1
+                                    let out_l = sl * (start_gl + dgl * t_ramp)
+                                    let out_r = sr * (start_gr + dgr * t_ramp)
+                                    last_l = out_l
+                                    last_r = out_r
+                                    let base = fi * 2u64
+                                    m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + out_l)
+                                    m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + out_r)
+                                    pos = pos + step
+                                }
+                                m.voices[vi].lpf_l = lpf_l
+                                m.voices[vi].lpf_r = lpf_r
+                                m.voices[vi].pos_frames = pos
+                                m.voices[vi].active = still_active
+                                m.voice_ramp[vi].cur_gain_l = tgt_gl
+                                m.voice_ramp[vi].cur_gain_r = tgt_gr
+                                m.voice_ramp[vi].gain_init = true
+                                m.voice_ramp[vi].declick_l = last_l
+                                m.voice_ramp[vi].declick_r = last_r
+                            }
+                        }
+                        .None => {
+                            m.voices[vi].active = false
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Mix active streaming MusicStreams with zero heap allocations.
-    let half_pi = 1.5707963267948966f32
-    for mi in 0..m.music.len() {
-        if m.music[mi].alive && m.music[mi].playing && !m.music[mi].paused {
+        // 2. Mix active streaming MusicStreams (and pause/stop de-click tails) into per-bus buffers.
+        for mi in 0..m.music.len() {
+            if !m.music[mi].alive { continue }
+            let bi = audio_bus_index(m.music[mi].bus)
+            if !m.music[mi].playing || m.music[mi].paused {
+                if m.music[mi].declick_rem > 0u64 {
+                    let dn = std.num.min(m.music[mi].declick_rem, chunk_frames)
+                    let rem = m.music[mi].declick_rem
+                    let dl0 = m.music[mi].declick_l
+                    let dr0 = m.music[mi].declick_r
+                    let inv_dc = 1.0f32 / DECLICK_FRAMES.to_f32()
+                    for fi in 0..dn {
+                        let k = rem - fi
+                        let env = k.to_f32() * inv_dc
+                        let base = fi * 2u64
+                        m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + dl0 * env)
+                        m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + dr0 * env)
+                    }
+                    m.music[mi].declick_rem = rem - dn
+                    if m.music[mi].declick_rem == 0u64 {
+                        m.music[mi].declick_l = 0.0f32
+                        m.music[mi].declick_r = 0.0f32
+                    }
+                }
+                continue
+            }
+
             let gains = equal_power_gains(m.music[mi].pan)
-            let bus_g = m.bus_volumes[audio_bus_index(m.music[mi].bus)]
-            let is_ducked = m.music[mi].bus == m.duck_bus
-            let gain_l = gains.0 * m.music[mi].volume * bus_g * master
-            let gain_r = gains.1 * m.music[mi].volume * bus_g * master
+            let tgt_gl = gains.0 * m.music[mi].volume
+            let tgt_gr = gains.1 * m.music[mi].volume
+            let start_gl = if m.music[mi].gain_init { m.music[mi].cur_gain_l } else { tgt_gl }
+            let start_gr = if m.music[mi].gain_init { m.music[mi].cur_gain_r } else { tgt_gr }
+            let dgl = tgt_gl - start_gl
+            let dgr = tgt_gr - start_gr
             let step = (m.music[mi].sample_rate.to_f64() / dst_sr) * m.music[mi].pitch.to_f64()
             let f_active = m.music[mi].fade_active
             let f_start = m.music[mi].fade_start_gain
@@ -1456,7 +1954,8 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
             let loop_s = m.music[mi].loop_start_frame
             let loop_e = m.music[mi].loop_end_frame
             let loop_xf = m.music[mi].loop_xfade_frames
-            let dg = duck_start
+            let last_l = 0.0f32
+            let last_r = 0.0f32
             match m.music[mi].kind {
                 .Wav => {
                     let prev = std.mem.replace(mut m.music[mi].wav, .None)
@@ -1475,7 +1974,7 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 let ls_f = ls.to_f64()
                                 let pos = m.music[mi].played_frames
                                 let still = true
-                                for fi in 0..out_frames {
+                                for fi in 0..chunk_frames {
                                     if !still { break }
                                     if pos >= le_f {
                                         if looping {
@@ -1530,15 +2029,14 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                             }
                                         }
                                     }
-                                    let dm = (if is_ducked { dg } else { 1.0f32 }) * f_cur
+                                    let t_ramp = fi.to_f32() * inv_chunk_m1
+                                    let out_l = sl * (start_gl + dgl * t_ramp) * f_cur
+                                    let out_r = sr * (start_gr + dgr * t_ramp) * f_cur
+                                    last_l = out_l
+                                    last_r = out_r
                                     let base = fi * 2u64
-                                    out[base] = dsp_flush(out[base] + sl * gain_l * dm)
-                                    out[base + 1u64] = dsp_flush(out[base + 1u64] + sr * gain_r * dm)
-                                    if duck_going_down {
-                                        dg = std.f32.max(duck_goal, dg - duck_rate)
-                                    } else {
-                                        dg = std.f32.min(duck_goal, dg + duck_rate)
-                                    }
+                                    m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + out_l)
+                                    m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + out_r)
                                     pos = pos + step
                                 }
                                 m.music[mi].played_frames = pos
@@ -1547,6 +2045,11 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                 m.music[mi].fade_cur_gain = f_cur
                                 m.music[mi].fade_elapsed_frames = f_elapsed
                                 m.music[mi].stop_on_fade_end = f_stop
+                                m.music[mi].cur_gain_l = tgt_gl
+                                m.music[mi].cur_gain_r = tgt_gr
+                                m.music[mi].gain_init = true
+                                m.music[mi].declick_l = last_l
+                                m.music[mi].declick_r = last_r
                             } else {
                                 m.music[mi].playing = false
                             }
@@ -1565,70 +2068,158 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                             let bframes = m.music[mi].buf_frames
                             let played = m.music[mi].played_frames
                             let looping = m.music[mi].looping
-                            let le_q = if loop_e > loop_s { loop_e } else { 0u64 }
+                            let total_q = m.music[mi].total_frames
+                            let ls = if total_q > 0u64 { std.num.min(loop_s, total_q - 1u64) } else { 0u64 }
+                            let le_q = if loop_e > ls && (total_q == 0u64 || loop_e <= total_q) { loop_e } else { total_q }
+                            let span = if le_q > ls { le_q - ls } else { 0u64 }
+                            let head_frames = m.music[mi].qoa_loop_head_frames
+                            let xfade = if looping && loop_xf > 0u64 && span >= loop_xf * 2u64 && head_frames >= loop_xf { loop_xf } else { 0u64 }
+                            let xf_start = if xfade > 0u64 { (le_q - xfade).to_f64() } else { 0.0 }
+                            let xf_len = xfade.to_f64()
+                            let le_f = le_q.to_f64()
+                            let ls_f = ls.to_f64()
                             let q_xf_rem = m.music[mi].loop_xf_rem
+                            let eof_reached = false
                             let still = true
                             let did_fade_stop = false
-                            for fi in 0..out_frames {
+                            for fi in 0..chunk_frames {
                                 if !still { break }
-                                if le_q > 0u64 && played >= le_q.to_f64() {
+                                if le_q > 0u64 && played >= le_f {
                                     if looping {
-                                        let _ = stream.seek_frame(loop_s)
-                                        played = loop_s.to_f64()
-                                        bframes = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                        let start_f = if stream.pos_frames >= bframes { stream.pos_frames - bframes } else { 0u64 }
-                                        let in_f = if loop_s >= start_f { loop_s - start_f } else { 0u64 }
-                                        let max_in = if bframes > 0u64 { bframes - 1u64 } else { 0u64 }
-                                        bpos = std.num.min(in_f, max_in).to_f64()
-                                        q_xf_rem = loop_xf
+                                        let ov = played - le_f
+                                        let target = if xfade > 0u64 {
+                                            let post_span = std.f64.max((span - xfade).to_f64(), 1.0)
+                                            (ls + xfade).to_f64() + (ov - std.f64.floor(ov / post_span) * post_span)
+                                        } else {
+                                            let sp_f = std.f64.max(span.to_f64(), 1.0)
+                                            ls_f + (ov - std.f64.floor(ov / sp_f) * sp_f)
+                                        }
+                                        let tf = std.f64.floor(target).to_u64()
+                                        if stream.seek_frame(tf) {
+                                            let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                            let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
+                                            bframes = got
+                                            bpos = std.f64.max(0.0, target - start_f.to_f64())
+                                            played = target
+                                            eof_reached = false
+                                            q_xf_rem = 0u64
+                                        } else {
+                                            still = false
+                                            break
+                                        }
                                     } else {
                                         still = false
                                         break
                                     }
                                 }
-                                while bpos >= bframes.to_f64() {
-                                    let overflow = if bframes > 0u64 { bpos - bframes.to_f64() } else { 0.0 }
-                                    let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                    let wrapped_seek = false
-                                    if got == 0u64 {
-                                        if looping {
-                                            if loop_s > 0u64 {
-                                                let _ = stream.seek_frame(loop_s)
-                                                played = loop_s.to_f64()
-                                                wrapped_seek = true
-                                            } else {
-                                                stream.rewind()
-                                                played = 0.0
-                                            }
-                                            got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
-                                            q_xf_rem = loop_xf
-                                        }
+                                let rguard: u32 = 0u32
+                                while still && rguard < 16u32 && (bframes == 0u64 || (bpos >= (bframes - 1u64).to_f64() && !eof_reached)) {
+                                    rguard += 1u32
+                                    if bframes == 0u64 {
+                                        let got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
                                         if got == 0u64 {
-                                            still = false
-                                            break
+                                            if looping {
+                                                let target = ls_f
+                                                if ls > 0u64 && stream.seek_frame(ls) {
+                                                    got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                                    let start_f = if stream.pos_frames >= got { stream.pos_frames - got } else { 0u64 }
+                                                    bframes = got
+                                                    bpos = std.f64.max(0.0, target - start_f.to_f64())
+                                                } else {
+                                                    stream.rewind()
+                                                    got = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                                    bframes = got
+                                                    bpos = 0.0
+                                                }
+                                                played = target
+                                                eof_reached = false
+                                                q_xf_rem = 0u64
+                                            }
+                                            if got == 0u64 {
+                                                still = false
+                                                break
+                                            }
+                                        } else {
+                                            bframes = got
+                                            eof_reached = false
                                         }
-                                    }
-                                    bframes = got
-                                    if wrapped_seek {
-                                        let start_f = if stream.pos_frames >= bframes { stream.pos_frames - bframes } else { 0u64 }
-                                        let in_f = if loop_s >= start_f { loop_s - start_f } else { 0u64 }
-                                        let max_in = if bframes > 0u64 { bframes - 1u64 } else { 0u64 }
-                                        bpos = std.num.min(in_f, max_in).to_f64()
                                     } else {
-                                        bpos = overflow
+                                        let carry_l = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64]
+                                        let carry_r = m.music[mi].pcm_buf[(bframes - 1u64) * 2u64 + 1u64]
+                                        let got = stream.decode_next_frame(mut m.music[mi].pcm_buf[2u64..])
+                                        if got > 0u64 {
+                                            m.music[mi].pcm_buf[0u64] = carry_l
+                                            m.music[mi].pcm_buf[1u64] = carry_r
+                                            bpos = bpos - (bframes - 1u64).to_f64()
+                                            bframes = got + 1u64
+                                        } else {
+                                            if bpos < bframes.to_f64() {
+                                                eof_reached = true
+                                                break
+                                            } else if looping {
+                                                let ov = bpos - bframes.to_f64()
+                                                let target = if xfade > 0u64 {
+                                                    let post_span = std.f64.max((span - xfade).to_f64(), 1.0)
+                                                    (ls + xfade).to_f64() + (ov - std.f64.floor(ov / post_span) * post_span)
+                                                } else {
+                                                    let sp_f = std.f64.max(span.to_f64(), 1.0)
+                                                    ls_f + (ov - std.f64.floor(ov / sp_f) * sp_f)
+                                                }
+                                                let tf = std.f64.floor(target).to_u64()
+                                                if tf > 0u64 && stream.seek_frame(tf) {
+                                                    let ng = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                                    let start_f = if stream.pos_frames >= ng { stream.pos_frames - ng } else { 0u64 }
+                                                    bframes = ng
+                                                    bpos = std.f64.max(0.0, target - start_f.to_f64())
+                                                } else {
+                                                    stream.rewind()
+                                                    let ng = stream.decode_next_frame(mut m.music[mi].pcm_buf)
+                                                    bframes = ng
+                                                    bpos = target
+                                                }
+                                                played = target
+                                                eof_reached = false
+                                                q_xf_rem = 0u64
+                                                if bframes == 0u64 {
+                                                    still = false
+                                                    break
+                                                }
+                                            } else {
+                                                still = false
+                                                break
+                                            }
+                                        }
                                     }
                                 }
-                                if !still { break }
-                                let i0 = std.f64.floor(bpos).to_u64()
-                                if i0 >= bframes { i0 = 0u64 }
+                                if !still || bframes == 0u64 { break }
+                                let i0 = std.num.min(std.f64.floor(std.f64.max(0.0, bpos)).to_u64(), bframes - 1u64)
+                                let frac = std.f32.clamp((bpos - i0.to_f64()).to_f32(), 0.0f32, 1.0f32)
+                                let i1 = if i0 + 1u64 < bframes { i0 + 1u64 } else { i0 }
                                 let l0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64])
                                 let r0 = dsp_flush(m.music[mi].pcm_buf[i0 * 2u64 + 1u64])
-                                let loop_env = if q_xf_rem > 0u64 && loop_xf > 0u64 {
-                                    let done = loop_xf - q_xf_rem
-                                    q_xf_rem -= 1u64
-                                    std.f32.clamp(done.to_f32() / loop_xf.to_f32(), 0.0f32, 1.0f32)
+                                let l1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64])
+                                let r1 = dsp_flush(m.music[mi].pcm_buf[i1 * 2u64 + 1u64])
+                                let sl = dsp_flush(l0 + (l1 - l0) * frac)
+                                let sr = dsp_flush(r0 + (r1 - r0) * frac)
+                                if xfade > 0u64 && played >= xf_start && played < le_f {
+                                    let t = std.f32.clamp(((played - xf_start) / xf_len).to_f32(), 0.0f32, 1.0f32)
+                                    let wa = std.f32.cos(t * half_pi)
+                                    let wb = std.f32.sin(t * half_pi)
+                                    let hpos = std.f64.max(0.0, played - xf_start)
+                                    let hi0 = std.num.min(std.f64.floor(hpos).to_u64(), head_frames - 1u64)
+                                    let hfrac = std.f32.clamp((hpos - hi0.to_f64()).to_f32(), 0.0f32, 1.0f32)
+                                    let hi1 = if hi0 + 1u64 < head_frames { hi0 + 1u64 } else { hi0 }
+                                    let bl0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64])
+                                    let br0 = dsp_flush(m.music[mi].qoa_loop_head[hi0 * 2u64 + 1u64])
+                                    let bl1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64])
+                                    let br1 = dsp_flush(m.music[mi].qoa_loop_head[hi1 * 2u64 + 1u64])
+                                    let bsl = dsp_flush(bl0 + (bl1 - bl0) * hfrac)
+                                    let bsr = dsp_flush(br0 + (br1 - br0) * hfrac)
+                                    sl = dsp_flush(sl * wa + bsl * wb)
+                                    sr = dsp_flush(sr * wa + bsr * wb)
+                                    q_xf_rem = std.num.max(1u64, std.f64.ceil(le_f - played).to_u64())
                                 } else {
-                                    1.0f32
+                                    q_xf_rem = 0u64
                                 }
                                 if f_active {
                                     f_cur = eval_fade_gain(f_start, f_target, f_elapsed, f_total, f_eq)
@@ -1643,15 +2234,14 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                                         }
                                     }
                                 }
-                                let dm = (if is_ducked { dg } else { 1.0f32 }) * f_cur * loop_env
+                                let t_ramp = fi.to_f32() * inv_chunk_m1
+                                let out_l = sl * (start_gl + dgl * t_ramp) * f_cur
+                                let out_r = sr * (start_gr + dgr * t_ramp) * f_cur
+                                last_l = out_l
+                                last_r = out_r
                                 let base = fi * 2u64
-                                out[base] = dsp_flush(out[base] + l0 * gain_l * dm)
-                                out[base + 1u64] = dsp_flush(out[base + 1u64] + r0 * gain_r * dm)
-                                if duck_going_down {
-                                    dg = std.f32.max(duck_goal, dg - duck_rate)
-                                } else {
-                                    dg = std.f32.min(duck_goal, dg + duck_rate)
-                                }
+                                m.bus_bufs[bi][base] = dsp_flush(m.bus_bufs[bi][base] + out_l)
+                                m.bus_bufs[bi][base + 1u64] = dsp_flush(m.bus_bufs[bi][base + 1u64] + out_r)
                                 bpos = bpos + step
                                 played = played + step
                             }
@@ -1671,6 +2261,11 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                             m.music[mi].fade_cur_gain = f_cur
                             m.music[mi].fade_elapsed_frames = f_elapsed
                             m.music[mi].stop_on_fade_end = f_stop
+                            m.music[mi].cur_gain_l = tgt_gl
+                            m.music[mi].cur_gain_r = tgt_gr
+                            m.music[mi].gain_init = true
+                            m.music[mi].declick_l = last_l
+                            m.music[mi].declick_r = last_r
                             m.music[mi].qoa = .Some(move stream)
                         }
                         .None => {
@@ -1681,215 +2276,58 @@ pub fn Mixer.render_interleaved(mut m: Mixer, mut out: [f32]) -> u64 {
                 .None => {}
             }
         }
-    }
 
-    m.duck_cur_gain = if duck_going_down {
-        std.f32.max(duck_goal, duck_start - duck_rate * out_frames.to_f32())
-    } else {
-        std.f32.min(duck_goal, duck_start + duck_rate * out_frames.to_f32())
-    }
-
-    // Apply zero-allocation per-slot master DSP effect slots in order.
-    let dt = 1.0f32 / sr_f
-    for ei in 0..MAX_EFFECT_SLOTS {
-        match m.effects[ei].effect {
-            .None => {}
-            .Gain { gain } => {
-                let g = safe_clamp(gain, 0.0f32, 4.0f32, 1.0f32)
-                for i in 0..sample_count {
-                    out[i] = dsp_flush(out[i]) * g
-                }
+        // 3. Apply per-bus DSP, proved linear bus/duck gain ramping, and sum into output chunk.
+        for bi in 0..3u64 {
+            if m.bus_dsp[bi].has_active {
+                m.bus_dsp[bi].process(mut m.bus_bufs[bi][0..chunk_samples], chunk_frames, sr_f, rlens, roffs, rtotal)
             }
-            .LowPass { cutoff_hz } => {
-                let fc = safe_clamp(cutoff_hz, 20.0f32, sr_f * 0.45f32, 1200.0f32)
-                let rc = 1.0f32 / (std.f32.TAU * fc)
-                let alpha = dt / (rc + dt)
-                let yl = dsp_flush(m.effects[ei].lp_l)
-                let yr = dsp_flush(m.effects[ei].lp_r)
-                for fi in 0..out_frames {
-                    let b = fi * 2u64
-                    let xl = dsp_flush(out[b])
-                    let xr = dsp_flush(out[b + 1u64])
-                    yl = dsp_flush(yl + alpha * (xl - yl))
-                    yr = dsp_flush(yr + alpha * (xr - yr))
-                    out[b] = yl
-                    out[b + 1u64] = yr
+            let bv_start = safe_clamp(m.bus_cur_volumes[bi], 0.0f32, 2.0f32, 1.0f32)
+            let bv_end = safe_clamp(m.bus_volumes[bi], 0.0f32, 2.0f32, 1.0f32)
+            if bi == duck_bi {
+                let diff = std.f32.abs(duck_goal - duck_start)
+                let k_hit: u64 = if diff > 0.0f32 && duck_rate > 0.0f32 {
+                    std.f32.ceil(diff / duck_rate).to_u64()
+                } else {
+                    0u64
                 }
-                m.effects[ei].lp_l = yl
-                m.effects[ei].lp_r = yr
-            }
-            .HighPass { cutoff_hz } => {
-                let fc = safe_clamp(cutoff_hz, 20.0f32, sr_f * 0.45f32, 200.0f32)
-                let rc = 1.0f32 / (std.f32.TAU * fc)
-                let alpha = rc / (rc + dt)
-                let xl_prev = dsp_flush(m.effects[ei].hp_in_l)
-                let xr_prev = dsp_flush(m.effects[ei].hp_in_r)
-                let yl_prev = dsp_flush(m.effects[ei].hp_out_l)
-                let yr_prev = dsp_flush(m.effects[ei].hp_out_r)
-                for fi in 0..out_frames {
-                    let b = fi * 2u64
-                    let xl = dsp_flush(out[b])
-                    let xr = dsp_flush(out[b + 1u64])
-                    let yl = dsp_flush(alpha * (yl_prev + xl - xl_prev))
-                    let yr = dsp_flush(alpha * (yr_prev + xr - xr_prev))
-                    out[b] = yl
-                    out[b + 1u64] = yr
-                    xl_prev = xl; xr_prev = xr; yl_prev = yl; yr_prev = yr
-                }
-                m.effects[ei].hp_in_l = xl_prev
-                m.effects[ei].hp_in_r = xr_prev
-                m.effects[ei].hp_out_l = yl_prev
-                m.effects[ei].hp_out_r = yr_prev
-            }
-            .Delay { delay_ms, feedback, mix } => {
-                let delay_cap_frames = m.delay_bufs[ei].len() / 2u64
-                if delay_cap_frames > 1u64 {
-                    let max_d = (delay_cap_frames - 1u64).to_f32()
-                    let d_ms = safe_clamp(delay_ms, 1.0f32, 2000.0f32, 120.0f32)
-                    let d_frames = std.f32.clamp(d_ms * 0.001f32 * sr_f, 1.0f32, max_d).to_u64()
-                    let fb = safe_clamp(feedback, 0.0f32, 0.95f32, 0.35f32)
-                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.3f32)
-                    let dry = 1.0f32 - mx
-                    let wp = m.delay_writes[ei]
-                    if wp >= delay_cap_frames { wp = 0u64 }
-                    for fi in 0..out_frames {
-                        let rp = if wp >= d_frames { wp - d_frames } else { wp + delay_cap_frames - d_frames }
-                        let rb = rp * 2u64
-                        let wb = wp * 2u64
-                        let dl = dsp_flush(m.delay_bufs[ei][rb])
-                        let dr = dsp_flush(m.delay_bufs[ei][rb + 1u64])
-                        let b = fi * 2u64
-                        let il = dsp_flush(out[b])
-                        let ir = dsp_flush(out[b + 1u64])
-                        m.delay_bufs[ei][wb] = dsp_flush(std.f32.clamp(il + dl * fb, -2.0f32, 2.0f32))
-                        m.delay_bufs[ei][wb + 1u64] = dsp_flush(std.f32.clamp(ir + dr * fb, -2.0f32, 2.0f32))
-                        out[b] = il * dry + dl * mx
-                        out[b + 1u64] = ir * dry + dr * mx
-                        wp = wp + 1u64
-                        if wp >= delay_cap_frames { wp = 0u64 }
-                    }
-                    m.delay_writes[ei] = wp
-                }
-            }
-            .Reverb { room_size, damping, mix } => {
-                if m.reverb_bufs[ei].len() >= m.reverb_total {
-                    let room = safe_clamp(room_size, 0.0f32, 1.0f32, 0.5f32)
-                    let raw_damp = safe_clamp(damping, 0.0f32, 0.95f32, 0.5f32)
-                    // Rate-scale damping pole (comb lengths are already scaled by scale_reverb_lengths, keeping RT60 invariant).
-                    let damp = std.f32.clamp(1.0f32 - std.f32.pow(1.0f32 - raw_damp, 44100.0f32 / sr_f), 0.0f32, 0.99f32)
-                    let damp2 = 1.0f32 - damp
-                    let fb = std.f32.clamp(0.70f32 + 0.28f32 * room, 0.70f32, 0.98f32)
-                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.3f32)
-                    let dry = 1.0f32 - mx
-                    let wet_gain = 1.6f32 * mx
-                    for fi in 0..out_frames {
-                        let b = fi * 2u64
-                        let in_l = dsp_flush(out[b])
-                        let in_r = dsp_flush(out[b + 1u64])
-                        // Calibrated Freeverb-style input drive avoids sustained comb tank clipping.
-                        let mono_in = (in_l + in_r) * 0.035f32
-                        let acc_l = 0.0f32
-                        let acc_r = 0.0f32
-                        for ci in 0..4u64 {
-                            let pl = m.reverb_pos[ei][ci]
-                            let il = m.reverb_offs[ci] + pl
-                            let yl = dsp_flush(m.reverb_bufs[ei][il])
-                            let lp_l = dsp_flush(yl * damp2 + m.reverb_lp[ei][ci] * damp)
-                            m.reverb_lp[ei][ci] = lp_l
-                            m.reverb_bufs[ei][il] = dsp_flush(std.f32.clamp(mono_in + lp_l * fb, -4.0f32, 4.0f32))
-                            m.reverb_pos[ei][ci] = if pl + 1u64 >= m.reverb_lens[ci] { 0u64 } else { pl + 1u64 }
-                            acc_l = acc_l + yl
-
-                            let rci = ci + 4u64
-                            let pr = m.reverb_pos[ei][rci]
-                            let ir = m.reverb_offs[rci] + pr
-                            let yr = dsp_flush(m.reverb_bufs[ei][ir])
-                            let lp_r = dsp_flush(yr * damp2 + m.reverb_lp[ei][rci] * damp)
-                            m.reverb_lp[ei][rci] = lp_r
-                            m.reverb_bufs[ei][ir] = dsp_flush(std.f32.clamp(mono_in + lp_r * fb, -4.0f32, 4.0f32))
-                            m.reverb_pos[ei][rci] = if pr + 1u64 >= m.reverb_lens[rci] { 0u64 } else { pr + 1u64 }
-                            acc_r = acc_r + yr
+                if k_hit > 0u64 && k_hit < chunk_frames {
+                    let bv_mid = bv_start + (bv_end - bv_start) * (k_hit.to_f32() / chunk_frames.to_f32())
+                    let mid_s = k_hit * 2u64
+                    let _ = audio_apply_bus_gain_ramp_stereo(mut m.bus_bufs[bi][0..mid_s], k_hit, bv_start * duck_start, bv_mid * duck_goal)
+                    let _ = audio_apply_bus_gain_ramp_stereo(mut m.bus_bufs[bi][mid_s..chunk_samples], chunk_frames - k_hit, bv_mid * duck_goal, bv_end * duck_goal)
+                } else {
+                    let duck_last = if chunk_frames > 1u64 {
+                        if duck_going_down {
+                            std.f32.max(duck_goal, duck_start - duck_rate * (chunk_frames - 1u64).to_f32())
+                        } else {
+                            std.f32.min(duck_goal, duck_start + duck_rate * (chunk_frames - 1u64).to_f32())
                         }
-                        // True unity-gain Schroeder allpass: w = x + g*b, y = b - g*w (g = 0.5).
-                        for ai in 0..2u64 {
-                            let lci = 8u64 + ai
-                            let pl = m.reverb_pos[ei][lci]
-                            let il = m.reverb_offs[lci] + pl
-                            let bl = dsp_flush(m.reverb_bufs[ei][il])
-                            let wl = dsp_flush(std.f32.clamp(acc_l + bl * 0.5f32, -4.0f32, 4.0f32))
-                            m.reverb_bufs[ei][il] = wl
-                            m.reverb_pos[ei][lci] = if pl + 1u64 >= m.reverb_lens[lci] { 0u64 } else { pl + 1u64 }
-                            acc_l = bl - 0.5f32 * wl
-
-                            let rci = 10u64 + ai
-                            let pr = m.reverb_pos[ei][rci]
-                            let ir = m.reverb_offs[rci] + pr
-                            let br = dsp_flush(m.reverb_bufs[ei][ir])
-                            let wr = dsp_flush(std.f32.clamp(acc_r + br * 0.5f32, -4.0f32, 4.0f32))
-                            m.reverb_bufs[ei][ir] = wr
-                            m.reverb_pos[ei][rci] = if pr + 1u64 >= m.reverb_lens[rci] { 0u64 } else { pr + 1u64 }
-                            acc_r = br - 0.5f32 * wr
-                        }
-                        out[b] = in_l * dry + acc_l * wet_gain
-                        out[b + 1u64] = in_r * dry + acc_r * wet_gain
+                    } else {
+                        duck_start
                     }
+                    let _ = audio_apply_bus_gain_ramp_stereo(mut m.bus_bufs[bi][0..chunk_samples], chunk_frames, bv_start * duck_start, bv_end * duck_last)
                 }
+            } else {
+                let _ = audio_apply_bus_gain_ramp_stereo(mut m.bus_bufs[bi][0..chunk_samples], chunk_frames, bv_start, bv_end)
             }
-            .Chorus { rate_hz, depth_ms, mix } => {
-                let c_frames = m.chorus_bufs[ei].len() / 2u64
-                if c_frames > 4u64 {
-                    let rate = safe_clamp(rate_hz, 0.05f32, 10.0f32, 1.2f32)
-                    let depth = safe_clamp(depth_ms, 0.5f32, 25.0f32, 6.0f32)
-                    let mx = safe_clamp(mix, 0.0f32, 1.0f32, 0.4f32)
-                    let dry = 1.0f32 - mx * 0.5f32
-                    let wet = mx * 0.5f32
-                    let max_base = (c_frames - 3u64).to_f32() * 0.5f32
-                    let base_d = std.f32.clamp(std.num.max(12.0f32, depth + 2.0f32) * 0.001f32 * sr_f, 2.0f32, max_base)
-                    let depth_f = std.f32.clamp(depth * 0.001f32 * sr_f, 0.5f32, base_d - 1.0f32)
-                    let phase_step = std.f32.TAU * rate / sr_f
-                    let ph = dsp_flush(m.chorus_phases[ei])
-                    let wp = m.chorus_writes[ei]
-                    if wp >= c_frames { wp = 0u64 }
-                    let c_f = c_frames.to_f32()
-                    for fi in 0..out_frames {
-                        let b = fi * 2u64
-                        let il = dsp_flush(out[b])
-                        let ir = dsp_flush(out[b + 1u64])
-                        let wb = wp * 2u64
-                        m.chorus_bufs[ei][wb] = il
-                        m.chorus_bufs[ei][wb + 1u64] = ir
-                        let sc = std.f32.sin_cos(ph)
-                        let dl_f = std.f32.clamp(base_d + sc.0 * depth_f, 1.0f32, c_f - 2.0f32)
-                        let dr_f = std.f32.clamp(base_d + sc.1 * depth_f, 1.0f32, c_f - 2.0f32)
-                        let rp_l = wp.to_f32() - dl_f
-                        if rp_l < 0.0f32 { rp_l = rp_l + c_f }
-                        let rp_r = wp.to_f32() - dr_f
-                        if rp_r < 0.0f32 { rp_r = rp_r + c_f }
-                        let i0_l = std.f32.floor(rp_l).to_u64() % c_frames
-                        let i1_l = if i0_l + 1u64 >= c_frames { 0u64 } else { i0_l + 1u64 }
-                        let fr_l = rp_l - std.f32.floor(rp_l)
-                        let wl = m.chorus_bufs[ei][i0_l * 2u64] + (m.chorus_bufs[ei][i1_l * 2u64] - m.chorus_bufs[ei][i0_l * 2u64]) * fr_l
-                        let i0_r = std.f32.floor(rp_r).to_u64() % c_frames
-                        let i1_r = if i0_r + 1u64 >= c_frames { 0u64 } else { i0_r + 1u64 }
-                        let fr_r = rp_r - std.f32.floor(rp_r)
-                        let wr = m.chorus_bufs[ei][i0_r * 2u64 + 1u64] + (m.chorus_bufs[ei][i1_r * 2u64 + 1u64] - m.chorus_bufs[ei][i0_r * 2u64 + 1u64]) * fr_r
-                        out[b] = il * dry + wl * wet
-                        out[b + 1u64] = ir * dry + wr * wet
-                        wp = if wp + 1u64 >= c_frames { 0u64 } else { wp + 1u64 }
-                        ph = ph + phase_step
-                        if ph >= std.f32.TAU { ph = ph - std.f32.floor(ph / std.f32.TAU) * std.f32.TAU }
-                    }
-                    m.chorus_writes[ei] = wp
-                    m.chorus_phases[ei] = ph
-                }
-            }
-            .SoftClip { drive } => {
-                let d = safe_clamp(drive, 0.1f32, 10.0f32, 1.0f32)
-                for i in 0..sample_count {
-                    out[i] = pade_tanh(out[i] * d)
-                }
+            m.bus_cur_volumes[bi] = bv_end
+            for si in 0..chunk_samples {
+                out[out_base + si] = dsp_flush(out[out_base + si] + m.bus_bufs[bi][si])
             }
         }
+        m.duck_cur_gain = duck_end
+
+        // 4. Ramp master volume via proved kernel #59 and apply master DSP chain.
+        let mv_start = safe_clamp(m.master_cur_volume, 0.0f32, 2.0f32, 1.0f32)
+        let mv_end = safe_clamp(m.master_volume, 0.0f32, 2.0f32, 1.0f32)
+        let _ = audio_apply_bus_gain_ramp_stereo(mut out[out_base..(out_base + chunk_samples)], chunk_frames, mv_start, mv_end)
+        m.master_cur_volume = mv_end
+        if m.master_dsp.has_active {
+            m.master_dsp.process(mut out[out_base..(out_base + chunk_samples)], chunk_frames, sr_f, rlens, roffs, rtotal)
+        }
+
+        chunk_off = chunk_off + chunk_frames
     }
 
     for i in 0..sample_count {
@@ -1944,6 +2382,9 @@ pub service Audio {
     fn update_music_stream(id: MusicId)
     fn set_master_effect(slot: u32, effect: AudioEffect)
     fn clear_master_effects()
+    fn set_bus_effect(bus: AudioBus, slot: u32, effect: AudioEffect)
+    fn clear_bus_effects(bus: AudioBus)
+    fn get_bus_duck_gain() -> f32
     fn set_master_volume(volume: f32)
     fn set_bus_volume(bus: AudioBus, volume: f32)
     fn get_bus_volume(bus: AudioBus) -> f32
@@ -2001,6 +2442,9 @@ pub fn get_music_time_played(id: MusicId) -> f32 needs { Audio } { Audio.get_mus
 pub fn update_music_stream(id: MusicId) needs { Audio } { Audio.update_music_stream(id) }
 pub fn set_master_effect(slot: u32, effect: AudioEffect) needs { Audio } { Audio.set_master_effect(slot, effect) }
 pub fn clear_master_effects() needs { Audio } { Audio.clear_master_effects() }
+pub fn set_bus_effect(bus: AudioBus, slot: u32, effect: AudioEffect) needs { Audio } { Audio.set_bus_effect(bus, slot, effect) }
+pub fn clear_bus_effects(bus: AudioBus) needs { Audio } { Audio.clear_bus_effects(bus) }
+pub fn get_bus_duck_gain() -> f32 needs { Audio } { Audio.get_bus_duck_gain() }
 pub fn set_master_volume(volume: f32) needs { Audio } { Audio.set_master_volume(volume) }
 pub fn set_bus_volume(bus: AudioBus, volume: f32) needs { Audio } { Audio.set_bus_volume(bus, volume) }
 pub fn get_bus_volume(bus: AudioBus) -> f32 needs { Audio } { Audio.get_bus_volume(bus) }
@@ -2115,6 +2559,9 @@ pub layer fletch.Headless.Audio(sample_rate: u32): Audio, fletch.Headless.AudioC
     fn update_music_stream(id: MusicId) { Shared.with_mutex(state) { mut m => m.update_music_stream(id) } }
     fn set_master_effect(slot: u32, effect: AudioEffect) { Shared.with_mutex(state) { mut m => m.set_master_effect(slot, effect) } }
     fn clear_master_effects() { Shared.with_mutex(state) { mut m => m.clear_master_effects() } }
+    fn set_bus_effect(bus: AudioBus, slot: u32, effect: AudioEffect) { Shared.with_mutex(state) { mut m => m.set_bus_effect(bus, slot, effect) } }
+    fn clear_bus_effects(bus: AudioBus) { Shared.with_mutex(state) { mut m => m.clear_bus_effects(bus) } }
+    fn get_bus_duck_gain() -> f32 { Shared.with_mutex(state) { m => m.get_bus_duck_gain() } }
     fn set_master_volume(volume: f32) {
         Shared.with_mutex(state) { mut m => m.set_master_volume(volume) }
     }

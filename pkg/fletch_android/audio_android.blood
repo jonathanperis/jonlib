@@ -4,13 +4,17 @@ pub struct AndroidAudioState {
     pub handle: u64
     pub mixer: fletch.Mixer
     pub scratch: Vec<f32>
+    pub pending_off: u64
+    pub pending_len: u64
+    pub was_live: bool
 }
 
 pub fn AndroidAudioState.new(sample_rate: u32, headless: bool) -> AndroidAudioState needs { AndroidSys } {
     let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
     let handle = AndroidSys.audio_create(sr, if headless { 1 } else { 0 })
     let scratch: Vec<f32> = Vec.filled(2048u64, 0.0f32)
-    AndroidAudioState { handle, mixer: fletch.Mixer.new(sr), scratch }
+    let live = handle != 0u64 && AndroidSys.audio_is_live(handle) != 0
+    AndroidAudioState { handle, mixer: fletch.Mixer.new(sr), scratch, pending_off: 0u64, pending_len: 0u64, was_live: live }
 }
 
 pub fn AndroidAudioState.destroy(move s: AndroidAudioState) needs { AndroidSys } {
@@ -143,6 +147,9 @@ pub layer fletch_android.AudioOutput(sample_rate: u32, headless: bool): fletch.A
     fn update_music_stream(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.update_music_stream(id) } }
     fn set_master_effect(slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_master_effect(slot, effect) } }
     fn clear_master_effects() { Shared.with_mutex(state) { mut s => s.mixer.clear_master_effects() } }
+    fn set_bus_effect(bus: fletch.AudioBus, slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_bus_effect(bus, slot, effect) } }
+    fn clear_bus_effects(bus: fletch.AudioBus) { Shared.with_mutex(state) { mut s => s.mixer.clear_bus_effects(bus) } }
+    fn get_bus_duck_gain() -> f32 { Shared.with_mutex(state) { s => s.mixer.get_bus_duck_gain() } }
     fn set_master_volume(volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) } }
     fn set_bus_volume(bus: fletch.AudioBus, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_bus_volume(bus, volume) } }
     fn get_bus_volume(bus: fletch.AudioBus) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_bus_volume(bus) } }
@@ -169,16 +176,46 @@ pub layer fletch_android.AudioOutput(sample_rate: u32, headless: bool): fletch.A
     fn active_voices() -> u32 { Shared.with_mutex(state) { s => s.mixer.active_voice_count() } }
     fn pump_audio(frames: u64) -> u64 {
         Shared.with_mutex(state) { mut s =>
+            if s.handle == 0u64 { return 0u64 }
+            if AndroidSys.audio_is_live(s.handle) != 0 {
+                s.was_live = true
+            } else if s.was_live {
+                s.pending_off = 0u64
+                s.pending_len = 0u64
+                return 0u64
+            }
             let max_chunk = s.scratch.len() / 2u64
             let remaining = frames
             let total: u64 = 0u64
+            if s.pending_len > s.pending_off {
+                if remaining == 0u64 { return 0u64 }
+                let pend_frames = (s.pending_len - s.pending_off) / 2u64
+                let send_frames = std.num.min(pend_frames, remaining)
+                let end_off = s.pending_off + send_frames * 2u64
+                let pushed = AndroidSys.audio_push(s.handle, s.scratch[s.pending_off..end_off]).to_u64()
+                total = total + pushed
+                s.pending_off = s.pending_off + pushed * 2u64
+                if s.pending_off >= s.pending_len {
+                    s.pending_off = 0u64
+                    s.pending_len = 0u64
+                }
+                if pushed < send_frames {
+                    return total
+                }
+                remaining = remaining - send_frames
+                if remaining == 0u64 { return total }
+            }
             while remaining > 0u64 && max_chunk > 0u64 {
                 let chunk = std.num.min(remaining, max_chunk)
                 let n = chunk * 2u64
                 let _ = s.mixer.render_interleaved(mut s.scratch[0..n])
                 let pushed = AndroidSys.audio_push(s.handle, s.scratch[0..n]).to_u64()
                 total = total + pushed
-                if pushed < chunk { break }
+                if pushed < chunk {
+                    s.pending_off = pushed * 2u64
+                    s.pending_len = n
+                    break
+                }
                 remaining = remaining - chunk
             }
             total

@@ -12088,3 +12088,116 @@ test "R3-18 KTX2 spec-compliant DFD and CPU BC7 decoder (modes 0..7, reserved, o
         assert unload_texture(tid)
     }
 }
+
+priv const R3_14_LAME_INFO_4410_MP3_HEX: str = "49443304000000000022545353450000000e0000034c61766636332e382e3130300000000000000000000000fffb50640000000000000000000000000000000000000000000000000000000000000000496e666f0000000f00000005000004e400555555555555555555555555555555555555557f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5ffffffffffffffffffffffffffffffffffffffff000000004c61766336332e313800000000000000000000000024030600000000000004e4c066faf700000000000000000000000000000000fffb50640000018f0753d530200c00000d20a000010b6cad47b9b5000000003483000000000058b95b48012c4b338ce0400401a131fbb6fdc1f3e08020086b07f5020081c9707c3f88010838eefe8f3fca79fe53dfd0000079e0100a070301c0c050000150606cd44002e9386063468012fb04625d12f8a133f1c31b1c73baeb6c034013e0051040ddf80b08106d06dff1040560290aa0dbff889221f0ac423dfff154887c3e211e8f7fa81a128481affa150000008045006400862862602803a2802c0102833075eb325c15b30a8063fffb52640f08f1cc06c96f78000800000d20e0000106dc21140dfb624000003480000004304402b301301e3019016301d01041e36751fefdbd618fffdb5ffeb487310123333d3749231271ed37fcf4b37cb1ef312c0a43836733d453343c33575319155a92fc01c01fcf748d7757bf17fef4a55ff67d0a680aa5e00db5a00021022ed294a8718e4104da1d05194061e6b2ae678cda8ff8abb6957ec462ded72f8ade00000433a98489821c54e6001dfe60b012865a2a40657c12860b604a7a8188c01180309892fc03daaeaa9e8ebfffdbfffb52642d00f1570752699bc01c00000d2000000106d01f25ac7b026000003480000004bffeaffb36ab6d75000010020a40ed81b0186a991734034301e079316d4673b11dcc360e489674a6a5aa60d3a6bb096dfbba9df916fafff623676b12fe9000002198760650129557301c0330082a30b8763adb91396d1b32345b30fc0f30041b305411304c11533b60431d9b3eee4ffb3fdc9ffdff4200003699bd66cc79ec16f903000a6101c4bc0a3c7657d145ad113f5d05caaa1c8ed1f2d0720b2fd7463d02365ceec3aa6416e00c0e03a5fffb52645280f1ac074afb1ee08800000d2000000107041d29b5d00020000034828000044c697f8d0b0041d9dfaba0bd61fffea11eb38c420238dcae57417bfffaee087abd9d40ac7b6b5bffffffc4677f1e25296cbd7b09f3ed2e4cb940c094240d5bfa046237d0e6c0e328696455085c46b525ca3716693aa36c3562b8b44a854008659a44d6c20a7f067ff415b057423a10df05e82d4c414d45342e312028616c7068612030295555555555555555555555555555555555555555555555555555555555555555555555555555555555fffb5264720003ba31d46e69e00400000d20c00000064c36fe1d848008000034838000045555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555"
+
+test "R3-14 adaptive 16-stream BGM, bus gain ramp, per-bus DSP, gapless linear-interp QOA & MP3 LAME trim" {
+    assert MAX_MUSIC_STREAMS == 16u64
+    let sr: u32 = 48000u32
+    let n_frames: u64 = 12000u64
+    let src_440: Vec<f32> = Vec.with_capacity(n_frames * 2u64)
+    for i in 0..n_frames {
+        let t = i.to_f32() / sr.to_f32()
+        let s = 0.5f32 * std.f32.sin(std.f32.TAU * 440.0f32 * t)
+        src_440.push(s); src_440.push(s)
+    }
+    let qoa = qoa_encode_stereo_f32(sr, src_440)
+    let m = Mixer.new(sr)
+
+    // 1. Load 10 simultaneous music streams (>4 old limit).
+    let ids: Vec<MusicId> = []
+    for _k in 0..10u64 {
+        let id = m.load_music_qoa(qoa)?
+        assert m.is_music_valid(id)
+        ids.push(id)
+    }
+    for id in ids {
+        assert m.unload_music(id)
+    }
+
+    // 2. Per-bus DSP isolates Music 6 kHz LPF from Sfx 6 kHz tone.
+    let tone6k = SoundClip.sine(sr, 6000.0f32, 0.1f32, 0.5f32)
+    let s_mus = m.load_sound_clone(tone6k)
+    let s_sfx = m.load_sound_clone(tone6k)
+    let _ = m.play_on_bus(s_mus, .Music, 1.0f32, 0.0f32, 1.0f32, true)
+    let pcm_a: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm_a) == 512u64
+    let rms_dry = 0.0f32
+    for i in 0..512u64 { rms_dry = rms_dry + pcm_a[i * 2u64] * pcm_a[i * 2u64] }
+    rms_dry = std.f32.sqrt(rms_dry / 512.0f32)
+
+    m.set_bus_effect(.Music, 0u32, .LowPass { cutoff_hz: 600.0f32 })
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm_a) == 512u64
+    let rms_lpf = 0.0f32
+    for i in 0..512u64 { rms_lpf = rms_lpf + pcm_a[i * 2u64] * pcm_a[i * 2u64] }
+    rms_lpf = std.f32.sqrt(rms_lpf / 512.0f32)
+    assert rms_lpf < rms_dry * 0.45f32
+
+    // Play 6 kHz on .Sfx while .Music still has 600 Hz LPF: Sfx stays bright.
+    m.stop_all()
+    let _ = m.play_on_bus(s_sfx, .Sfx, 1.0f32, 0.0f32, 1.0f32, true)
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm_a) == 512u64
+    let rms_sfx = 0.0f32
+    for i in 0..512u64 { rms_sfx = rms_sfx + pcm_a[i * 2u64] * pcm_a[i * 2u64] }
+    rms_sfx = std.f32.sqrt(rms_sfx / 512.0f32)
+    assert rms_sfx > rms_dry * 0.85f32
+    m.clear_bus_effects(.Music)
+    m.stop_all()
+
+    // 3. Smooth bus volume ramp (zero step pop at frame 0).
+    let dc_clip: Vec<f32> = Vec.filled(2048u64, 0.5f32)
+    let s_dc = m.load_sound_clone(SoundClip.from_stereo_f32(sr, dc_clip))
+    let _ = m.play_on_bus(s_dc, .Music, 1.0f32, 0.0f32, 1.0f32, true)
+    m.set_bus_volume(.Music, 1.0f32)
+    let pcm_ramp: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm_ramp) == 256u64
+    let prev_end = pcm_ramp[510u64]
+    m.set_bus_volume(.Music, 0.1f32)
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm_ramp) == 256u64
+    assert std.f32.abs(pcm_ramp[0u64] - prev_end) < 0.02f32
+    assert pcm_ramp[510u64] < pcm_ramp[0u64] * 0.25f32
+    m.set_bus_volume(.Music, 1.0f32)
+    m.stop_all()
+
+    // 4. Gapless QOA loop wrap at pitch 1.12x (no silence trough across wrap seam).
+    let mq = m.load_music_qoa(qoa)?
+    assert m.set_music_loop_points(mq, 0.02f32, 0.14f32, 0.04f32)
+    m.set_music_pitch(mq, 1.12f32)
+    m.play_music(mq)
+    let min_blk_rms = 1.0f32
+    let pcm_q: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    for _k in 0..45u64 {
+        assert mixer_render_m62_zero_alloc(mut m, mut pcm_q) == 256u64
+        let sq = 0.0f32
+        for i in 0..256u64 {
+            let s = pcm_q[i * 2u64]
+            assert std.f32.is_finite(s)
+            sq = sq + s * s
+        }
+        let br = std.f32.sqrt(sq / 256.0f32)
+        if br < min_blk_rms { min_blk_rms = br }
+    }
+    assert min_blk_rms > 0.08f32
+    assert m.unload_music(mq)
+
+    // 5. Real ffmpeg libmp3lame Info+Lavc priming/padding trim (exact 4410 frames = 0.10s @ 44100 Hz).
+    let lame_mp3 = decode_hex_fixture(R3_14_LAME_INFO_4410_MP3_HEX)
+    let lame_clip = SoundClip.from_mp3_bytes(lame_mp3)?
+    assert lame_clip.sample_rate == 44100u32
+    assert lame_clip.frames() == 4410u64
+    let p220 = goertzel_power(lame_clip.samples, 44100.0f32, 220.0f32)
+    let p440 = goertzel_power(lame_clip.samples, 44100.0f32, 440.0f32)
+    let p880 = goertzel_power(lame_clip.samples, 44100.0f32, 880.0f32)
+    assert p440 > 10.0f32 * p220 && p440 > 10.0f32 * p880
+
+    // 6. service Audio exposes set_bus_effect, clear_bus_effects, and get_bus_duck_gain.
+    provide { Headless.Audio(sr) } {
+        set_bus_ducking(.Music, .Manual, 0.3f32, 0.01f32, 0.02f32)
+        trigger_bus_duck(true)
+        set_bus_effect(.Music, 0u32, .LowPass { cutoff_hz: 950.0f32 })
+        let buf: [f32; 512] = [0.0f32; 512]
+        let _ = Headless.audio_render_frames(mut buf)
+        assert get_bus_duck_gain() < 0.8f32
+        clear_bus_effects(.Music)
+    }
+}

@@ -596,3 +596,33 @@ test "R3-07 iOS Metal copy_render_texture_depth snapshot parity" {
         assert !fletch_ios.Offscreen.last_frame_failed()
     }
 }
+
+@target(os: "macos")
+test "R3-09 iOS audio partial-push carry respects frames cap and bus DSP" {
+    provide { fletch_ios.IosSys, fletch_ios.AudioOutput(4800u32, true) } {
+        let sid = fletch.load_sound_clip(fletch.SoundClip.sine(4800u32, 220.0f32, 2.0f32, 0.35f32))
+        assert fletch.play_sound_ex(sid, 1.0f32, 0.0f32, 1.0f32, true) >= 0
+        fletch.set_bus_effect(.Sfx, 0u32, .Gain { gain: 0.9f32 })
+        assert fletch_ios.AudioControl.pump_audio(4600u64) == 4600u64
+        assert fletch_ios.AudioControl.queued_frames() == 4600u32
+        assert fletch_ios.AudioControl.pump_audio(1000u64) == 200u64
+        assert fletch_ios.AudioControl.queued_frames() == 4800u32
+        let _ = fletch_ios.AudioControl.pull_test_frames(150u64)
+        assert fletch_ios.AudioControl.pump_audio(100u64) == 100u64
+        assert fletch_ios.AudioControl.queued_frames() == 4750u32
+        let _ = fletch_ios.AudioControl.pull_test_frames(1000u64)
+        assert fletch_ios.AudioControl.pump_audio(700u64) == 700u64
+        assert fletch_ios.AudioControl.queued_frames() == 4450u32
+        let pcm = fletch_ios.AudioControl.pull_test_frames(4450u64)
+        let peak: f32 = 0.0f32
+        for i in 0..pcm.len() {
+            assert std.f32.is_finite(pcm[i])
+            peak = std.f32.max(peak, std.f32.abs(pcm[i]))
+        }
+        assert peak > 0.05f32
+        assert fletch_ios.AudioControl.queued_frames() == 0u32
+        assert fletch.get_bus_duck_gain() >= 0.0f32
+        fletch.clear_bus_effects(.Sfx)
+        assert fletch.unload_sound(sid)
+    }
+}

@@ -1100,6 +1100,10 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
     let out_samples: Vec<f32> = []
     let out_sr: u32 = 0u32
     let frame_count: u64 = 0u64
+    let saw_vbr_tag = false
+    let has_lame_trim = false
+    let lame_delay: u32 = 0u32
+    let lame_padding: u32 = 0u32
 
     let pos = start
     while pos + 4u64 <= end && frame_count < MP3_MAX_FRAMES {
@@ -1126,6 +1130,64 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
         let ngr: u64 = if mp3_hdr_mpeg1(h1) { 2u64 } else { 1u64 }
         let hdr_sz: u64 = if mp3_hdr_crc(h1) { 6u64 } else { 4u64 }
         if hdr_sz >= fsize { pos += fsize; continue }
+
+        if frame_count == 0u64 && !saw_vbr_tag {
+            let side_sz: u64 = if mp3_hdr_mpeg1(h1) {
+                if nch == 1u64 { 17u64 } else { 32u64 }
+            } else {
+                if nch == 1u64 { 9u64 } else { 17u64 }
+            }
+            let xing_off = pos + hdr_sz + side_sz
+            let matched_xing = xing_off + 8u64 <= pos + fsize && (
+                (bytes[xing_off] == 'X' && bytes[xing_off + 1u64] == 'i' && bytes[xing_off + 2u64] == 'n' && bytes[xing_off + 3u64] == 'g') ||
+                (bytes[xing_off] == 'I' && bytes[xing_off + 1u64] == 'n' && bytes[xing_off + 2u64] == 'f' && bytes[xing_off + 3u64] == 'o')
+            )
+            if !matched_xing && hdr_sz == 6u64 {
+                let alt_off = pos + 4u64 + side_sz
+                if alt_off + 8u64 <= pos + fsize && (
+                    (bytes[alt_off] == 'X' && bytes[alt_off + 1u64] == 'i' && bytes[alt_off + 2u64] == 'n' && bytes[alt_off + 3u64] == 'g') ||
+                    (bytes[alt_off] == 'I' && bytes[alt_off + 1u64] == 'n' && bytes[alt_off + 2u64] == 'f' && bytes[alt_off + 3u64] == 'o')
+                ) {
+                    xing_off = alt_off
+                    matched_xing = true
+                }
+            }
+            if matched_xing {
+                let f_end = pos + fsize
+                let flags = (bytes[xing_off + 4u64].to_u32() << 24u32) |
+                    (bytes[xing_off + 5u64].to_u32() << 16u32) |
+                    (bytes[xing_off + 6u64].to_u32() << 8u32) |
+                    bytes[xing_off + 7u64].to_u32()
+                let cur = xing_off + 8u64
+                if (flags & 1u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+                if (flags & 2u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+                if (flags & 4u32) != 0u32 && cur <= f_end && f_end - cur >= 100u64 { cur += 100u64 }
+                if (flags & 8u32) != 0u32 && cur <= f_end && f_end - cur >= 4u64 { cur += 4u64 }
+                if cur <= f_end && f_end - cur >= 24u64 {
+                    let is_lame = bytes[cur] == 'L' && bytes[cur + 1u64] == 'A' && bytes[cur + 2u64] == 'M' && bytes[cur + 3u64] == 'E'
+                    let is_lavc = bytes[cur] == 'L' && bytes[cur + 1u64] == 'a' && bytes[cur + 2u64] == 'v' && (bytes[cur + 3u64] == 'c' || bytes[cur + 3u64] == 'f')
+                    if is_lame || is_lavc {
+                        let b21 = bytes[cur + 21u64].to_u32()
+                        let b22 = bytes[cur + 22u64].to_u32()
+                        let b23 = bytes[cur + 23u64].to_u32()
+                        lame_delay = (b21 << 4u32) | (b22 >> 4u32)
+                        lame_padding = ((b22 & 0x0Fu32) << 8u32) | b23
+                        has_lame_trim = true
+                    }
+                }
+                saw_vbr_tag = true
+                pos += fsize
+                continue
+            }
+            let vbri_off = pos + 36u64
+            if vbri_off + 26u64 <= pos + fsize &&
+               bytes[vbri_off] == 'V' && bytes[vbri_off + 1u64] == 'B' &&
+               bytes[vbri_off + 2u64] == 'R' && bytes[vbri_off + 3u64] == 'I' {
+                saw_vbr_tag = true
+                pos += fsize
+                continue
+            }
+        }
 
         let side_vec: Vec<u8> = Vec.with_capacity(fsize - hdr_sz)
         for bi in hdr_sz..fsize { side_vec.push(bytes[pos + bi]) }
@@ -1227,6 +1289,23 @@ pub fn SoundClip.from_mp3_bytes(bytes: [u8]) -> SoundClip fails { AudioError } {
 
     if out_sr == 0u32 || out_samples.len() == 0u64 {
         fail AudioError.InvalidMp3
+    }
+    if has_lame_trim {
+        let dec_delay: u64 = 529u64
+        let trim_start = lame_delay.to_u64() + dec_delay
+        let trim_end = if lame_padding.to_u64() > dec_delay { lame_padding.to_u64() - dec_delay } else { 0u64 }
+        let total_f = out_samples.len() / 2u64
+        if trim_start + trim_end >= total_f {
+            fail AudioError.InvalidMp3
+        }
+        let keep_f = total_f - trim_start - trim_end
+        let trimmed: Vec<f32> = Vec.with_capacity(keep_f * 2u64)
+        let s0 = trim_start * 2u64
+        let s1 = (total_f - trim_end) * 2u64
+        for si in s0..s1 {
+            trimmed.push(out_samples[si])
+        }
+        return SoundClip { sample_rate: out_sr, channels: 2u32, samples: trimmed }
     }
     SoundClip { sample_rate: out_sr, channels: 2u32, samples: out_samples }
 }

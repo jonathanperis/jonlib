@@ -114,6 +114,9 @@ pub layer fletch_linux.AudioOutput(sample_rate: u32, headless: bool): fletch.Aud
     fn update_music_stream(id: fletch.MusicId) { Shared.with_mutex(state) { mut s => s.mixer.update_music_stream(id) } }
     fn set_master_effect(slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_master_effect(slot, effect) } }
     fn clear_master_effects() { Shared.with_mutex(state) { mut s => s.mixer.clear_master_effects() } }
+    fn set_bus_effect(bus: fletch.AudioBus, slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_bus_effect(bus, slot, effect) } }
+    fn clear_bus_effects(bus: fletch.AudioBus) { Shared.with_mutex(state) { mut s => s.mixer.clear_bus_effects(bus) } }
+    fn get_bus_duck_gain() -> f32 { Shared.with_mutex(state) { s => s.mixer.get_bus_duck_gain() } }
     fn set_master_volume(volume: f32) {
         Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) }
     }
