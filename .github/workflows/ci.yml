@@ -403,7 +403,7 @@ jobs:
             'fletch.collision2d_sap_pair_candidates',
             'fletch.world3d_count_body_contacts',
             'fletch.validate_gpu_mesh_indices',
-            'fletch.agx_tonemap_buffer' \
+            'fletch.agx_tonemap_buffer',
             'fletch.eval_pbr_ggx_fog_batch'
           )
           foreach ($fn in $kernels) {
