@@ -619,7 +619,7 @@ async function runM57DioramaCase(label, backendName, outName) {
     const must = (n) => ({ p: e.blood_alloc(n, 16) >>> 0, n });
     const ext3 = must(944);
     const cdesc = must(8 * 40);
-    const cdraw = must(8 * 560);
+    const cdraw = must(8 * 576);
     const csrc = must(65536);
     const renderer = await createM15WebRenderer({ canvas, width: 320, height: 240, preferredBackend: "${backendName}" });
     const cleanup = () => {

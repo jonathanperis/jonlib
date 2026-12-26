@@ -11191,3 +11191,215 @@ test "property: M61 82-key replay, parse_rgba_hex round-trip, UTF-8 caret/select
     let got_sc = inp.get_backing_scale()
     assert std.f32.is_finite(got_sc) && got_sc >= 0.25f32 && got_sc <= 8.0f32
 }
+
+// -----------------------------------------------------------------------------
+// M62: Audio sub-buses/ducking/crossfade (R2-14) & Shader3D expressiveness (R2-08)
+// -----------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn mixer_render_m62_zero_alloc(mut m: Mixer, mut out: [f32]) -> u64 {
+    m.render_interleaved(mut out)
+}
+
+test "M62 audio sub-buses, ducking, loop points, equal-power crossfade, and zero-alloc ramp" {
+    // Direct proved kernel check.
+    let rbuf: [f32; 8] = [1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    assert audio_apply_bus_gain_ramp_stereo(mut rbuf, 4u64, 0.2f32, 1.0f32) == 4u64
+    assert std.f32.abs(rbuf[0u64] - 0.2f32) < 1e-4f32
+    assert std.f32.abs(rbuf[6u64] - 1.0f32) < 1e-4f32
+    assert std.f32.abs(rbuf[1u64] - rbuf[0u64]) < 1e-5f32
+    assert rbuf[2u64] > rbuf[0u64] && rbuf[4u64] > rbuf[2u64] && rbuf[6u64] > rbuf[4u64]
+
+    let sr: u32 = 48000u32
+    let n_frames: u64 = 12000u64
+    let src_a: Vec<f32> = Vec.with_capacity(n_frames * 2u64)
+    let src_b: Vec<f32> = Vec.with_capacity(n_frames * 2u64)
+    for i in 0..n_frames {
+        let t = i.to_f32() / sr.to_f32()
+        let a = 0.5f32 * std.f32.sin(std.f32.TAU * 330.0f32 * t)
+        let b = 0.5f32 * std.f32.sin(std.f32.TAU * 660.0f32 * t)
+        src_a.push(a); src_a.push(a)
+        src_b.push(b); src_b.push(b)
+    }
+    let qoa_a = qoa_encode_stereo_f32(sr, src_a)
+    let qoa_b = qoa_encode_stereo_f32(sr, src_b)
+    let m = Mixer.new(sr)
+    let ma = m.load_music_qoa(qoa_a)?
+    let mb = m.load_music_qoa(qoa_b)?
+    m.set_music_bus(ma, .Music)
+    m.set_music_bus(mb, .Music)
+    assert m.set_music_loop_points(ma, 0.02f32, 0.18f32, 0.02f32)
+    assert !m.set_music_loop_points(ma, 0.2f32, 0.05f32, 0.01f32)
+
+    m.set_bus_volume(.Music, 0.8f32)
+    m.set_bus_volume(.Sfx, 0.5f32)
+    m.set_bus_volume(.Ambience, 0.4f32)
+    assert std.f32.abs(m.get_bus_volume(.Music) - 0.8f32) < 1e-4f32
+    assert std.f32.abs(m.get_bus_volume(.Sfx) - 0.5f32) < 1e-4f32
+    assert std.f32.abs(m.get_bus_volume(.Ambience) - 0.4f32) < 1e-4f32
+
+    // Manual & auto-SFX ducking attack/release.
+    m.set_bus_ducking(.Music, .AutoOnSfx, 0.25f32, 0.01f32, 0.02f32)
+    m.play_music(ma)
+    m.trigger_bus_duck(true)
+    let pcm: Vec<f32> = Vec.filled(2048u64, 0.0f32)
+    assert mixer_render_m62_zero_alloc(mut m, mut pcm) == 1024u64
+    let ducked = m.get_bus_duck_gain()
+    assert ducked < 0.7f32 && ducked >= 0.25f32 - 1e-4f32
+    m.trigger_bus_duck(false)
+    for _k in 0..4u64 { assert mixer_render_m62_zero_alloc(mut m, mut pcm) == 1024u64 }
+    assert m.get_bus_duck_gain() > ducked
+
+    // Equal-power BGM crossfade keeps both tracks active during transition, then stops source.
+    assert m.crossfade_music(ma, mb, 0.04f32)
+    assert m.is_music_playing(ma) && m.is_music_playing(mb)
+    let peak_mid: f32 = 0.0f32
+    for _k in 0..3u64 {
+        assert mixer_render_m62_zero_alloc(mut m, mut pcm) == 1024u64
+        for s in pcm {
+            assert std.f32.is_finite(s)
+            peak_mid = std.f32.max(peak_mid, std.f32.abs(s))
+        }
+    }
+    assert peak_mid > 0.05f32 && !m.is_music_playing(ma) && m.is_music_playing(mb)
+    let _ = m.unload_music(ma)
+    let _ = m.unload_music(mb)
+}
+
+test "M62 Shader3D 5-target expressiveness emitters and Headless.Software parity" {
+    let expr_wgsl = "struct Params {
+  tint: vec4f,
+  disp_scale: f32,
+  rough: f32,
+  _p0: f32,
+  _p1: f32,
+};
+
+fn displace(pos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+  let h = sample_aux_lod(0, uv, 0.0).r * params.disp_scale;
+  return vec3f(pos.x, pos.y + h, pos.z);
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+  let a0 = sample_aux(0, uv).rgb;
+  let a1 = sample_aux(1, uv).rgb;
+  let a2 = sample_aux(2, uv).rgb;
+  let a3 = sample_aux(3, uv).rgb;
+  let suv = screen_uv();
+  let sd = sample_scene_depth(suv);
+  let df = length(fwidth(wpos.xz));
+  let ex = eval_extra_lights(wpos, normal);
+  let ibl = sample_sky_ibl(normal, params.rough);
+  let sh = sample_shadow(wpos);
+  let base = (a0 + a1 + a2 + a3) * 0.25 * params.tint.rgb;
+  let col = base * (0.2 + 0.8 * sh) + ex + ibl * 0.3 + vec3f(sd * 0.1 + df * 0.01);
+  return vec4f(col, 1.0);
+}
+"
+    let sm = Shader3DSlotMap.new()
+    let sid = sm.load_wgsl("m62_expr", expr_wgsl)?
+    let msl = sm.emit_msl(sid) ?? ""
+    let g4 = sm.emit_glsl450(sid) ?? ("", "", "")
+    let hlsl = sm.emit_hlsl50(sid) ?? ""
+    let wgsl = sm.emit_wgsl(sid) ?? ""
+    let g3 = sm.emit_glsl300(sid) ?? ("", "", "")
+
+    assert msl.contains("f3d_sample_aux_lod") && msl.contains("f3d_sample_scene_depth") && msl.contains("f3d_eval_extra_lights") && msl.contains("f3d_sample_sky_ibl") && msl.contains("fwidth") && msl.contains("csm_params") && msl.contains("u3d.vp")
+    assert g4.0.contains("u3d.vp") && g4.2.contains("f3d_sample_aux_lod") && g4.2.contains("f3d_sample_scene_depth") && g4.2.contains("f3d_eval_extra_lights") && g4.2.contains("f3d_sample_sky_ibl") && g4.2.contains("fwidth") && g4.2.contains("csm_params")
+    assert hlsl.contains("f3d_sample_aux_lod") && hlsl.contains("f3d_sample_scene_depth") && hlsl.contains("f3d_eval_extra_lights") && hlsl.contains("f3d_sample_sky_ibl") && hlsl.contains("fwidth") && hlsl.contains("csm_params")
+    assert wgsl.contains("f3d_sample_aux_lod") && wgsl.contains("f3d_sample_scene_depth") && wgsl.contains("f3d_eval_extra_lights") && wgsl.contains("f3d_sample_sky_ibl") && wgsl.contains("fwidth") && wgsl.contains("csm_params")
+    assert g3.2.contains("f3d_sample_aux_lod") && g3.2.contains("f3d_sample_scene_depth") && g3.2.contains("f3d_eval_extra_lights") && g3.2.contains("f3d_sample_sky_ibl") && g3.2.contains("fwidth") && g3.2.contains("u_ext[9]")
+
+    let img_a = provide { Headless.Software(64u32, 48u32) } {
+        let rt = load_render_texture(64u32, 48u32)
+        let t0 = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(255u8, 40u8, 40u8)))
+        let t1 = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(40u8, 255u8, 40u8)))
+        let t2 = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(40u8, 40u8, 255u8)))
+        let t3 = load_texture_from_image(gen_image_color(4u32, 4u32, Rgba.rgb(255u8, 255u8, 40u8)))
+        let sh = load_shader_3d_wgsl("sw_m62", expr_wgsl)?
+        assert set_shader_3d_vec4(sh, "tint", math.Vec4.new(1.0f32, 1.0f32, 1.0f32, 1.0f32))
+        assert set_shader_3d_f32(sh, "disp_scale", 0.6f32)
+        assert set_shader_3d_f32(sh, "rough", 0.25f32)
+        assert set_shader_3d_texture_slot(sh, 0u32, t0)
+        assert set_shader_3d_texture_slot(sh, 1u32, t1)
+        assert set_shader_3d_texture_slot(sh, 2u32, t2)
+        assert set_shader_3d_texture_slot(sh, 3u32, t3)
+        assert !set_shader_3d_texture_slot(sh, 4u32, t0)
+        assert set_shader_3d_scene_depth(sh, render_texture_depth(rt))
+
+        let cam = Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 6.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 30.0f32 }
+        let plane = gen_mesh_plane(5.0f32, 5.0f32, WHITE)
+        let extra = ExtraLights3D.empty()
+        let _ = extra.push(Light3D.point(math.Vec3.new(0.0f32, 1.5f32, 0.0f32), GOLD, 6.0f32, 1.2f32))
+        let sky = Skybox3D { zenith: SKYBLUE, horizon: WHITE, ground: DARKGRAY, sun_dir: math.Vec3.new(0.3f32, 0.9f32, 0.2f32).normalize_or_zero(), ibl_strength: 0.8f32, sun_glow: 0.5f32 }
+        let shcfg = ShadowConfig.ortho_for_light(math.Vec3.new(0.3f32, 0.9f32, 0.2f32).normalize_or_zero(), math.Vec3.ZERO, 6.0f32, 0.1f32, 10.0f32, 64u32, 0.01f32, 0.7f32)
+
+        begin_texture_mode(rt)
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        draw_mesh_3d(gen_mesh_cube(1.5f32, 1.5f32, 1.5f32, WHITE), math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_mode_3d()
+        end_texture_mode()
+
+        begin_shadow_pass_3d(shcfg)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_3d(plane, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_shader_mode_3d()
+        end_shadow_pass_3d()
+
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        set_ibl_3d(sky)
+        set_extra_lights_3d(extra)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_3d(plane, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        let out = Headless.snapshot_image()
+        assert unload_shader_3d(sh)
+        assert unload_render_texture(rt)
+        out
+    }
+    let lit_px: u64 = 0u64
+    for y in 0..48u32 {
+        for x in 0..64u32 {
+            let p = image_get_pixel(img_a, x, y)
+            if p.r > 20u8 || p.g > 20u8 || p.b > 20u8 { lit_px = lit_px + 1u64 }
+        }
+    }
+    assert lit_px > 200u64
+}
+
+test "property: M62 audio sub-bus gain, ducking, and crossfade invariants" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let frames = 1u64 + random.pick(32u64)
+    let g0 = random.pick(201u64).to_f32() / 100.0f32
+    let g1 = random.pick(201u64).to_f32() / 100.0f32
+    let buf: Vec<f32> = Vec.filled(frames * 2u64, 0.5f32)
+    let done = audio_apply_bus_gain_ramp_stereo(mut buf, frames, g0, g1)
+    assert done == frames
+    let hi = std.f32.max(g0, g1) * 0.5f32 + 1e-4f32
+    let lo = std.f32.min(g0, g1) * 0.5f32 - 1e-4f32
+    for i in 0..frames {
+        let l = buf[i * 2u64]
+        let r = buf[i * 2u64 + 1u64]
+        assert std.f32.is_finite(l) && std.f32.is_finite(r)
+        assert l >= lo && l <= hi && r >= lo && r <= hi
+        if i > 0u64 {
+            let prev = buf[(i - 1u64) * 2u64]
+            if g1 >= g0 { assert l + 1e-4f32 >= prev } else { assert l <= prev + 1e-4f32 }
+        }
+    }
+    let m = Mixer.new(48000u32)
+    let v_raw = (random.pick(400u64).to_f32() - 50.0f32) / 100.0f32
+    m.set_bus_volume(.Music, v_raw)
+    let vg = m.get_bus_volume(.Music)
+    assert std.f32.is_finite(vg) && vg >= 0.0f32 && vg <= 2.0f32
+    let d_tgt = (random.pick(200u64).to_f32() - 25.0f32) / 100.0f32
+    m.set_bus_ducking(.Music, .Manual, d_tgt, 0.01f32, 0.02f32)
+    m.trigger_bus_duck(random.pick(2u64) == 1u64)
+    let out: [f32; 256] = [0.0f32; 256]
+    assert m.render_interleaved(mut out) == 128u64
+    let dg = m.get_bus_duck_gain()
+    assert std.f32.is_finite(dg) && dg >= 0.0f32 && dg <= 1.0f32
+}

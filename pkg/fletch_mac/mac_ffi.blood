@@ -372,6 +372,7 @@ extern service MacSys {
         scene: MetalShader3DScene,
         params: [u8],
     ) -> i32 = "fletch_mac_set_custom_shader_3d"
+    fn set_custom_shader_3d_slot(handle: u64, slot_idx: u32, tex_slot: u32, tex_gen: u32) = "fletch_mac_set_custom_shader_3d_slot"
     fn clear_custom_shader_3d(handle: u64) = "fletch_mac_clear_custom_shader_3d"
     fn tex_is_valid(handle: u64, slot: u32, gen: u32) -> i32 = "fletch_mac_tex_is_valid"
     fn set_material_maps(

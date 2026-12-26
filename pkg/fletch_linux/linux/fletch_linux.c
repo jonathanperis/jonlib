@@ -232,6 +232,8 @@ typedef struct FletchVkShader3DSlot {
     VkPipeline pipes_inst_hdr[4];
     VkPipeline pipes_msaa_hdr[4];
     VkPipeline pipes_inst_msaa_hdr[4];
+    VkPipeline pipe_shadow;
+    VkPipeline pipe_shadow_inst;
     VkShaderModule vs_mod;
     VkShaderModule vsi_mod;
     VkShaderModule fs_mod;
@@ -370,8 +372,10 @@ typedef struct FletchLinuxWindow {
     int32_t vk_c3d_active;
     uint32_t vk_c3d_slot;
     uint32_t vk_c3d_gen;
-    uint32_t vk_c3d_aux_slot;
-    uint32_t vk_c3d_aux_gen;
+    uint32_t vk_c3d_aux_slot[4];
+    uint32_t vk_c3d_aux_gen[4];
+    uint32_t vk_c3d_depth_slot;
+    uint32_t vk_c3d_depth_gen;
     FletchLinuxShader3DScene vk_c3d_scene;
     uint8_t vk_c3d_params[256];
     VkSwapchainKHR vk_swapchain;
@@ -496,6 +500,9 @@ typedef struct FletchLinuxWindow {
     VkSampler bound_pbr_normal_samp;
     VkSampler bound_pbr_mr_samp;
     VkSampler bound_pbr_em_samp;
+    VkImageView bound_c3d_aux3_view;
+    VkSampler bound_c3d_aux3_samp;
+    VkImageView bound_c3d_sdepth_view;
     VkImageView bound_sh_view;
     VkSampler bound_sh_samp;
     VkImageView bound_sh_depth_view;
@@ -3248,6 +3255,8 @@ static void vk_destroy_renderer(FletchLinuxWindow *win) {
                 if (win->vk_shaders_3d[i].pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_msaa_hdr[b], NULL);
                 if (win->vk_shaders_3d[i].pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipes_inst_msaa_hdr[b], NULL);
             }
+            if (win->vk_shaders_3d[i].pipe_shadow != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipe_shadow, NULL);
+            if (win->vk_shaders_3d[i].pipe_shadow_inst != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, win->vk_shaders_3d[i].pipe_shadow_inst, NULL);
             if (win->vk_shaders_3d[i].vs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, win->vk_shaders_3d[i].vs_mod, NULL);
             if (win->vk_shaders_3d[i].vsi_mod != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, win->vk_shaders_3d[i].vsi_mod, NULL);
             if (win->vk_shaders_3d[i].fs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(win->vk_dev, win->vk_shaders_3d[i].fs_mod, NULL);
@@ -3517,26 +3526,28 @@ static int vk_init_renderer(FletchLinuxWindow *win, VkPhysicalDevice phys, uint3
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &dslci, NULL, &win->vk_dsl) != VK_SUCCESS) goto fail;
 
-    VkDescriptorSetLayoutBinding env_bindings[8] = {
+    VkDescriptorSetLayoutBinding env_bindings[10] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT },
         { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
-        { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
-        { .binding = 5u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
-        { .binding = 6u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 5u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 6u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 7u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 8u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 9u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo env_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 8u,
+        .bindingCount = 10u,
         .pBindings = env_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &env_dslci, NULL, &win->vk_env_dsl) != VK_SUCCESS) goto fail;
 
     VkDescriptorPoolSize pools[3] = {
         { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 640u },
-        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 680u },
+        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 696u },
         { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 16u },
     };
     VkDescriptorPoolCreateInfo dpci = {
@@ -3953,18 +3964,23 @@ static int vk_init_renderer(FletchLinuxWindow *win, VkPhysicalDevice phys, uint3
         .imageView = win->vk_white.view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet pbr_init_w[3] = {
+    VkWriteDescriptorSet pbr_init_w[5] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 5u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 8u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &pbr_init_ii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 9u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
     };
-    vkUpdateDescriptorSets(win->vk_dev, 3u, pbr_init_w, 0u, NULL);
+    vkUpdateDescriptorSets(win->vk_dev, 5u, pbr_init_w, 0u, NULL);
     win->bound_pbr_normal_view = win->vk_white.view;
     win->bound_pbr_mr_view = win->vk_white.view;
     win->bound_pbr_em_view = win->vk_white.view;
     win->bound_pbr_normal_samp = win->vk_samplers[0];
     win->bound_pbr_mr_samp = win->vk_samplers[0];
     win->bound_pbr_em_samp = win->vk_samplers[0];
+    win->bound_c3d_aux3_view = win->vk_white.view;
+    win->bound_c3d_aux3_samp = win->vk_samplers[0];
+    win->bound_c3d_sdepth_view = win->vk_dummy_shadow_view;
     win->bound_sh_view = win->vk_white.view;
     win->bound_sh_samp = win->vk_samplers[0];
     win->bound_sh_depth_view = win->vk_dummy_shadow_view;
@@ -4044,6 +4060,43 @@ static int vk_submit_common(
         }
         const FletchLinuxEnvShadowUniforms *senv = (win->vk_shadow_csm && win->vk_shadow_cascade) ? &win->vk_shadow_vp1 : &win->vk_env3d;
         memcpy(win->vk_env_ptr, senv, sizeof(*senv));
+        int use_c3d_sh = (win->vk_c3d_active && (size_t)win->vk_c3d_slot < win->vk_sh3d_len &&
+            win->vk_shaders_3d[win->vk_c3d_slot].alive && win->vk_shaders_3d[win->vk_c3d_slot].gen == win->vk_c3d_gen &&
+            win->vk_shaders_3d[win->vk_c3d_slot].pipe_shadow != VK_NULL_HANDLE);
+        if (use_c3d_sh) {
+            FletchLinuxShader3DScene sc_sh = win->vk_c3d_scene;
+            memcpy(sc_sh.vp, senv->light_vp, sizeof(sc_sh.vp));
+            memcpy(win->vk_ubo3d_ptr, &sc_sh, sizeof(FletchLinuxShader3DScene));
+            memcpy(win->vk_sky_ptr, win->vk_c3d_params, 256u);
+            VkImageView av[4] = { win->vk_white.view, win->vk_white.view, win->vk_white.view, win->vk_white.view };
+            VkSampler as[4] = { win->vk_samplers[0], win->vk_samplers[0], win->vk_samplers[0], win->vk_samplers[0] };
+            for (uint32_t ai = 0u; ai < 4u; ai++) {
+                if (win->vk_c3d_aux_gen[ai] != 0u && win->vk_c3d_aux_slot[ai] < win->vk_tex_len) {
+                    FletchVkTexSlot *ts = &win->vk_tex[win->vk_c3d_aux_slot[ai]];
+                    if (ts->alive && ts->gen == win->vk_c3d_aux_gen[ai] && ts->view != VK_NULL_HANDLE &&
+                        ts->image != win->vk_shadow_img && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                        av[ai] = ts->view;
+                        as[ai] = vk_tex_sampler(win, ts);
+                    }
+                }
+            }
+            VkDescriptorImageInfo aii[4];
+            VkWriteDescriptorSet aw[4];
+            uint32_t awn = 0u;
+            uint32_t abind[4] = { 4u, 5u, 6u, 8u };
+            VkImageView *bvs[4] = { &win->bound_pbr_normal_view, &win->bound_pbr_mr_view, &win->bound_pbr_em_view, &win->bound_c3d_aux3_view };
+            VkSampler *bss[4] = { &win->bound_pbr_normal_samp, &win->bound_pbr_mr_samp, &win->bound_pbr_em_samp, &win->bound_c3d_aux3_samp };
+            for (uint32_t ai = 0u; ai < 4u; ai++) {
+                if (av[ai] != *bvs[ai] || as[ai] != *bss[ai]) {
+                    aii[awn] = (VkDescriptorImageInfo){ .sampler = as[ai], .imageView = av[ai], .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                    aw[awn] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = abind[ai], .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &aii[awn] };
+                    *bvs[ai] = av[ai];
+                    *bss[ai] = as[ai];
+                    awn++;
+                }
+            }
+            if (awn > 0u) vkUpdateDescriptorSets(win->vk_dev, awn, aw, 0u, NULL);
+        }
         VkCommandBuffer cb = vk_begin_once(win);
         if (cb != VK_NULL_HANDLE) {
             uint32_t sw = win->vk_shadow_w ? win->vk_shadow_w : win->vk_shadow_size;
@@ -4065,7 +4118,12 @@ static int vk_submit_common(
                 .pClearValues = do_clear ? &cv : NULL,
             };
             vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, has_inst ? win->vk_pipe_shadow_inst : win->vk_pipe_shadow);
+            VkPipeline sh_pipe = use_c3d_sh
+                ? (has_inst && win->vk_shaders_3d[win->vk_c3d_slot].pipe_shadow_inst != VK_NULL_HANDLE
+                    ? win->vk_shaders_3d[win->vk_c3d_slot].pipe_shadow_inst
+                    : win->vk_shaders_3d[win->vk_c3d_slot].pipe_shadow)
+                : (has_inst ? win->vk_pipe_shadow_inst : win->vk_pipe_shadow);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sh_pipe);
             int32_t vx = (win->vk_shadow_csm && win->vk_shadow_cascade) ? (int32_t)win->vk_shadow_size : 0;
             VkViewport vp = { .x = (float)vx, .y = 0.0f, .width = (float)win->vk_shadow_size, .height = (float)win->vk_shadow_size, .minDepth = 0.0f, .maxDepth = 1.0f };
             VkRect2D sc = { .offset = { vx, 0 }, .extent = { win->vk_shadow_size, win->vk_shadow_size } };
@@ -4223,15 +4281,28 @@ static int vk_submit_common(
         VkImageView nm_v = win->vk_white.view;
         VkImageView mr_v = win->vk_white.view;
         VkImageView em_v = win->vk_white.view;
+        VkImageView a3_v = win->vk_white.view;
+        VkImageView sd_v = win->vk_dummy_shadow_view;
         VkSampler nm_s = win->vk_samplers[0];
         VkSampler mr_s = win->vk_samplers[0];
         VkSampler em_s = win->vk_samplers[0];
+        VkSampler a3_s = win->vk_samplers[0];
         if (use_c3d) {
-            if (win->vk_c3d_aux_gen != 0u && win->vk_c3d_aux_slot < win->vk_tex_len) {
-                FletchVkTexSlot *ts = &win->vk_tex[win->vk_c3d_aux_slot];
-                if (ts->alive && ts->gen == win->vk_c3d_aux_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->vk_c3d_aux_slot, win->vk_c3d_aux_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-                    nm_v = ts->view;
-                    nm_s = vk_tex_sampler(win, ts);
+            VkImageView *avs[4] = { &nm_v, &mr_v, &em_v, &a3_v };
+            VkSampler *ass[4] = { &nm_s, &mr_s, &em_s, &a3_s };
+            for (uint32_t ai = 0u; ai < 4u; ai++) {
+                if (win->vk_c3d_aux_gen[ai] != 0u && win->vk_c3d_aux_slot[ai] < win->vk_tex_len) {
+                    FletchVkTexSlot *ts = &win->vk_tex[win->vk_c3d_aux_slot[ai]];
+                    if (ts->alive && ts->gen == win->vk_c3d_aux_gen[ai] && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->vk_c3d_aux_slot[ai], win->vk_c3d_aux_gen[ai]) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                        *avs[ai] = ts->view;
+                        *ass[ai] = vk_tex_sampler(win, ts);
+                    }
+                }
+            }
+            if (win->vk_c3d_depth_gen != 0u && win->vk_c3d_depth_slot < win->vk_tex_len) {
+                FletchVkTexSlot *ts = &win->vk_tex[win->vk_c3d_depth_slot];
+                if (ts->alive && ts->gen == win->vk_c3d_depth_gen && ts->is_depth && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->vk_c3d_depth_slot, win->vk_c3d_depth_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                    sd_v = ts->view;
                 }
             }
         } else if ((pbr_flags & 1) != 0 && win->pbr_normal_gen != 0u && win->pbr_normal_slot < win->vk_tex_len) {
@@ -4241,14 +4312,14 @@ static int vk_submit_common(
                 nm_s = vk_tex_sampler(win, ts);
             }
         }
-        if ((pbr_flags & 2) != 0 && win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
+        if (!use_c3d && (pbr_flags & 2) != 0 && win->pbr_mr_gen != 0u && win->pbr_mr_slot < win->vk_tex_len) {
             FletchVkTexSlot *ts = &win->vk_tex[win->pbr_mr_slot];
             if (ts->alive && ts->gen == win->pbr_mr_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_mr_slot, win->pbr_mr_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 mr_v = ts->view;
                 mr_s = vk_tex_sampler(win, ts);
             }
         }
-        if ((pbr_flags & 4) != 0 && win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
+        if (!use_c3d && (pbr_flags & 4) != 0 && win->pbr_em_gen != 0u && win->pbr_em_slot < win->vk_tex_len) {
             FletchVkTexSlot *ts = &win->vk_tex[win->pbr_em_slot];
             if (ts->alive && ts->gen == win->pbr_em_gen && ts->view != VK_NULL_HANDLE && ts->image != img && !vk_is_active_rt_tex(win, win->pbr_em_slot, win->pbr_em_gen) && ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 em_v = ts->view;
@@ -4258,7 +4329,9 @@ static int vk_submit_common(
         VkDescriptorImageInfo ii_n = { .sampler = nm_s, .imageView = nm_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkDescriptorImageInfo ii_m = { .sampler = mr_s, .imageView = mr_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkDescriptorImageInfo ii_e = { .sampler = em_s, .imageView = em_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkWriteDescriptorSet pw[3];
+        VkDescriptorImageInfo ii_a3 = { .sampler = a3_s, .imageView = a3_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo ii_sd = { .sampler = win->vk_shadow_sampler, .imageView = sd_v, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet pw[5];
         uint32_t pw_n = 0u;
         if (nm_v != win->bound_pbr_normal_view || nm_s != win->bound_pbr_normal_samp) {
             pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_n };
@@ -4274,6 +4347,15 @@ static int vk_submit_common(
             pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_e };
             win->bound_pbr_em_view = em_v;
             win->bound_pbr_em_samp = em_s;
+        }
+        if (use_c3d && (a3_v != win->bound_c3d_aux3_view || a3_s != win->bound_c3d_aux3_samp)) {
+            pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 8u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_a3 };
+            win->bound_c3d_aux3_view = a3_v;
+            win->bound_c3d_aux3_samp = a3_s;
+        }
+        if (use_c3d && sd_v != win->bound_c3d_sdepth_view) {
+            pw[pw_n++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 9u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_sd };
+            win->bound_c3d_sdepth_view = sd_v;
         }
         if (pw_n > 0u) vkUpdateDescriptorSets(win->vk_dev, pw_n, pw, 0u, NULL);
     }
@@ -4977,7 +5059,7 @@ static void vk_unbind_view_from_shared_descs(FletchLinuxWindow *win, VkImageView
         .imageView = win->vk_white.view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet ws[5];
+    VkWriteDescriptorSet ws[7];
     uint32_t wn = 0u;
     VkDescriptorImageInfo di = {
         .sampler = win->vk_shadow_sampler,
@@ -4999,6 +5081,15 @@ static void vk_unbind_view_from_shared_descs(FletchLinuxWindow *win, VkImageView
             ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 6u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
             win->bound_pbr_em_view = win->vk_white.view;
             win->bound_pbr_em_samp = win->vk_samplers[0];
+        }
+        if (win->bound_c3d_aux3_view == old_view) {
+            ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 8u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &wi };
+            win->bound_c3d_aux3_view = win->vk_white.view;
+            win->bound_c3d_aux3_samp = win->vk_samplers[0];
+        }
+        if (win->bound_c3d_sdepth_view == old_view && win->vk_dummy_shadow_view != VK_NULL_HANDLE) {
+            ws[wn++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_env_desc, .dstBinding = 9u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &di };
+            win->bound_c3d_sdepth_view = win->vk_dummy_shadow_view;
         }
     }
     if (win->vk_sh_desc != VK_NULL_HANDLE && win->bound_sh_view == old_view) {
@@ -6236,6 +6327,9 @@ uint64_t fletch_linux_shader3d_create(
     FletchVkShader3DSlot ns;
     memset(&ns, 0, sizeof(ns));
     int ok = 1;
+    ns.pipe_shadow = vk_create_pipeline_ex(win, m_vs, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE);
+    ns.pipe_shadow_inst = vk_create_pipeline_ex(win, m_vsi, VK_NULL_HANDLE, 1, 0, 0, 0u, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_shadow_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE);
+    if (ns.pipe_shadow == VK_NULL_HANDLE || ns.pipe_shadow_inst == VK_NULL_HANDLE) ok = 0;
     for (uint32_t b = 0u; b < 4u && ok; b++) {
         ns.pipes[b] = vk_create_pipeline_ex(win, m_vs, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE);
         ns.pipes_inst[b] = vk_create_pipeline_ex(win, m_vsi, m_fs, 1, 0, 1, b, VK_SAMPLE_COUNT_1_BIT, win->vk_pipe_layout_3d, win->vk_rp_load, VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE);
@@ -6268,6 +6362,8 @@ uint64_t fletch_linux_shader3d_create(
             if (ns.pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa_hdr[b], NULL);
             if (ns.pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa_hdr[b], NULL);
         }
+        if (ns.pipe_shadow != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipe_shadow, NULL);
+        if (ns.pipe_shadow_inst != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipe_shadow_inst, NULL);
         return 0u;
     }
     uint32_t slot = 0u, gen = 1u;
@@ -6292,6 +6388,8 @@ uint64_t fletch_linux_shader3d_create(
                     if (ns.pipes_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_msaa_hdr[b], NULL);
                     if (ns.pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipes_inst_msaa_hdr[b], NULL);
                 }
+                if (ns.pipe_shadow != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipe_shadow, NULL);
+                if (ns.pipe_shadow_inst != VK_NULL_HANDLE) vkDestroyPipeline(win->vk_dev, ns.pipe_shadow_inst, NULL);
                 return 0u;
             }
             win->vk_shaders_3d = next;
@@ -6331,6 +6429,8 @@ int32_t fletch_linux_shader3d_destroy(uint64_t handle, uint32_t slot, uint32_t g
         if (cs->pipes_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_msaa_hdr[b], NULL); cs->pipes_msaa_hdr[b] = VK_NULL_HANDLE; }
         if (cs->pipes_inst_msaa_hdr[b] != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipes_inst_msaa_hdr[b], NULL); cs->pipes_inst_msaa_hdr[b] = VK_NULL_HANDLE; }
     }
+    if (cs->pipe_shadow != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipe_shadow, NULL); cs->pipe_shadow = VK_NULL_HANDLE; }
+    if (cs->pipe_shadow_inst != VK_NULL_HANDLE) { vkDestroyPipeline(win->vk_dev, cs->pipe_shadow_inst, NULL); cs->pipe_shadow_inst = VK_NULL_HANDLE; }
     for (size_t di = win->vk_dyn_pipes_len; di > 0u; di--) {
         size_t idx = di - 1u;
         if (win->vk_dyn_pipes[idx].key.sh_slot == slot && win->vk_dyn_pipes[idx].key.sh_gen == gen) {
@@ -6376,8 +6476,8 @@ int32_t fletch_linux_set_custom_shader_3d(
     win->vk_c3d_active = 1;
     win->vk_c3d_slot = slot;
     win->vk_c3d_gen = gen;
-    win->vk_c3d_aux_slot = aux_tex_slot;
-    win->vk_c3d_aux_gen = aux_tex_gen;
+    win->vk_c3d_aux_slot[0] = aux_tex_slot;
+    win->vk_c3d_aux_gen[0] = aux_tex_gen;
     win->vk_c3d_scene = *scene;
     memset(win->vk_c3d_params, 0, sizeof(win->vk_c3d_params));
     if (params_ptr != NULL && params_len > 0u) {
@@ -6388,6 +6488,22 @@ int32_t fletch_linux_set_custom_shader_3d(
 #else
     (void)handle; (void)slot; (void)gen; (void)aux_tex_slot; (void)aux_tex_gen; (void)scene; (void)params_ptr; (void)params_len;
     return 0;
+#endif
+}
+
+void fletch_linux_set_custom_shader_3d_slot(uint64_t handle, uint32_t slot_idx, uint32_t tex_slot, uint32_t tex_gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u) return;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (slot_idx < 4u) {
+        win->vk_c3d_aux_slot[slot_idx] = tex_slot;
+        win->vk_c3d_aux_gen[slot_idx] = tex_gen;
+    } else if (slot_idx == 4u) {
+        win->vk_c3d_depth_slot = tex_slot;
+        win->vk_c3d_depth_gen = tex_gen;
+    }
+#else
+    (void)handle; (void)slot_idx; (void)tex_slot; (void)tex_gen;
 #endif
 }
 

@@ -640,7 +640,7 @@ priv fn MacContext.sync_ext_3d(ctx: view MacContext) needs { MacSys } {
 }
 
 priv fn MacContext.push_active_custom_shader_3d(mut ctx: MacContext, cam: fletch.Camera3D, model: math.Mat4, w: u32, h: u32) needs { MacSys } {
-    if ctx.active_shader_3d.is_none() || ctx.shadow_active {
+    if ctx.active_shader_3d.is_none() {
         MacSys.clear_custom_shader_3d(ctx.handle)
         return
     }
@@ -649,8 +649,20 @@ priv fn MacContext.push_active_custom_shader_3d(mut ctx: MacContext, cam: fletch
         return
     }
     let aspect = if h > 0u32 { w.to_f32() / h.to_f32() } else { 1.0f32 }
-    let vp = cam.view_projection(aspect)
-    let sc = fletch.Shader3DSceneUniforms.pack(vp, model, cam.position, ctx.active_shader_3d_time, ctx.batch3d.light_rig, ctx.shadow_cfg, ctx.batch3d.fog, false)
+    let vp = if ctx.shadow_active {
+        if ctx.csm_cfg.enabled { ctx.csm_cfg.cascade0.light_vp }
+        else { ctx.shadow_cfg.light_vp }
+    } else {
+        cam.view_projection(aspect)
+    }
+    let cpos = if ctx.shadow_active { math.Vec3.ZERO } else { cam.position }
+    let sc = fletch.Shader3DSceneUniforms.pack(vp, model, cpos, ctx.active_shader_3d_time, ctx.batch3d.light_rig, ctx.shadow_cfg, ctx.batch3d.fog, false)
+    for si in 0..4u32 {
+        let tex = ctx.shaders_3d.aux_texture_slot(ctx.active_shader_3d, si)
+        MacSys.set_custom_shader_3d_slot(ctx.handle, si, tex.id, tex.gen)
+    }
+    let dtex = ctx.shaders_3d.scene_depth_texture(ctx.active_shader_3d)
+    MacSys.set_custom_shader_3d_slot(ctx.handle, 4u32, dtex.id, dtex.gen)
     let aux = ctx.shaders_3d.aux_texture(ctx.active_shader_3d)
     let params = ctx.shaders_3d.pack_params_256(ctx.active_shader_3d)
     let _ = MacSys.set_custom_shader_3d(ctx.handle, bslot, bgen, aux.id, aux.gen, pack_metal_scene3d(sc), params)
@@ -1640,6 +1652,12 @@ pub layer fletch_mac.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
     }
+    fn set_shader_3d_texture_slot(id: fletch.Shader3DId, slot: u32, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture_slot(id, slot, tex) }
+    }
+    fn set_shader_3d_scene_depth(id: fletch.Shader3DId, depth_tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_scene_depth_texture(id, depth_tex) }
+    }
     fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }
     }
@@ -1954,6 +1972,12 @@ pub layer fletch_mac.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn set_shader_3d_texture(id: fletch.Shader3DId, tex: fletch.TextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture(id, tex) }
+    }
+    fn set_shader_3d_texture_slot(id: fletch.Shader3DId, slot: u32, tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_aux_texture_slot(id, slot, tex) }
+    }
+    fn set_shader_3d_scene_depth(id: fletch.Shader3DId, depth_tex: fletch.TextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_scene_depth_texture(id, depth_tex) }
     }
     fn begin_shader_mode_3d(id: fletch.Shader3DId, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.begin_shader_mode_3d(id, time) }

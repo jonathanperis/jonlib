@@ -397,6 +397,12 @@ int32_t fletch_ios_set_custom_shader_3d(
     const uint8_t *params_ptr,
     size_t params_len
 );
+void fletch_ios_set_custom_shader_3d_slot(
+    uint64_t handle,
+    uint32_t slot_idx,
+    uint32_t tex_slot,
+    uint32_t tex_gen
+);
 void fletch_ios_clear_custom_shader_3d(uint64_t handle);
 int32_t fletch_ios_tex_is_valid(uint64_t handle, uint32_t slot, uint32_t gen);
 void fletch_ios_set_material_maps(

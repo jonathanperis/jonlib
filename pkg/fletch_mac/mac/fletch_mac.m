@@ -904,6 +904,8 @@ typedef struct FletchShader3DSlot {
     __strong id<MTLRenderPipelineState> psoInstMsaa[4];
     __strong id<MTLRenderPipelineState> psoMsaaHdr[4];
     __strong id<MTLRenderPipelineState> psoInstMsaaHdr[4];
+    __strong id<MTLRenderPipelineState> psoShadow;
+    __strong id<MTLRenderPipelineState> psoShadowInst;
     uint32_t gen;
     uint32_t alive;
 } FletchShader3DSlot;
@@ -945,8 +947,10 @@ typedef struct FletchShader3DSlot {
     BOOL customShader3dActive;
     uint32_t customShader3dSlot;
     uint32_t customShader3dGen;
-    uint32_t customAuxSlot;
-    uint32_t customAuxGen;
+    uint32_t customAuxSlot[4];
+    uint32_t customAuxGen[4];
+    uint32_t customSceneDepthSlot;
+    uint32_t customSceneDepthGen;
     FletchShader3DScene customScene3d;
     uint8_t customParams3d[256];
     uint32_t pbrNormalSlot;
@@ -1202,6 +1206,8 @@ typedef struct FletchShader3DSlot {
                 shader3dSlots[i].psoMsaaHdr[b] = nil;
                 shader3dSlots[i].psoInstMsaaHdr[b] = nil;
             }
+            shader3dSlots[i].psoShadow = nil;
+            shader3dSlots[i].psoShadowInst = nil;
         }
         free(shader3dSlots);
         shader3dSlots = NULL;
@@ -4220,8 +4226,23 @@ uint64_t fletch_mac_shader3d_create(uint64_t handle, const uint8_t *msl_src, siz
         if (lib == nil) return 0u;
         id<MTLFunction> vs = [lib newFunctionWithName:@"fletch_vs_c3d"];
         id<MTLFunction> vsi = [lib newFunctionWithName:@"fletch_vs_c3d_inst"];
+        id<MTLFunction> vsSh = [lib newFunctionWithName:@"fletch_vs_c3d_shadow"];
+        id<MTLFunction> vsShI = [lib newFunctionWithName:@"fletch_vs_c3d_shadow_inst"];
         id<MTLFunction> fs = [lib newFunctionWithName:@"fletch_fs_c3d"];
         if (vs == nil || vsi == nil || fs == nil) return 0u;
+        id<MTLRenderPipelineState> psoSh = nil;
+        id<MTLRenderPipelineState> psoShI = nil;
+        if (vsSh != nil) {
+            MTLRenderPipelineDescriptor *sd = [[MTLRenderPipelineDescriptor alloc] init];
+            sd.vertexFunction = vsSh;
+            sd.fragmentFunction = nil;
+            sd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            psoSh = [ctx->device newRenderPipelineStateWithDescriptor:sd error:&err];
+            if (vsShI != nil) {
+                sd.vertexFunction = vsShI;
+                psoShI = [ctx->device newRenderPipelineStateWithDescriptor:sd error:&err];
+            }
+        }
         MTLPixelFormat mainFmt = ctx->offscreen ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm;
         MTLPixelFormat fmts[3] = { mainFmt, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float };
         id<MTLRenderPipelineState> psos[3][4];
@@ -4282,6 +4303,8 @@ uint64_t fletch_mac_shader3d_create(uint64_t handle, const uint8_t *msl_src, siz
                         ctx->shader3dSlots[i].psoMsaaHdr[b] = nil;
                         ctx->shader3dSlots[i].psoInstMsaaHdr[b] = nil;
                     }
+                    ctx->shader3dSlots[i].psoShadow = nil;
+                    ctx->shader3dSlots[i].psoShadowInst = nil;
                 }
                 free(ctx->shader3dSlots);
                 ctx->shader3dSlots = next;
@@ -4300,6 +4323,8 @@ uint64_t fletch_mac_shader3d_create(uint64_t handle, const uint8_t *msl_src, siz
             ctx->shader3dSlots[slot].psoMsaaHdr[b] = pmh[b];
             ctx->shader3dSlots[slot].psoInstMsaaHdr[b] = pimh[b];
         }
+        ctx->shader3dSlots[slot].psoShadow = psoSh;
+        ctx->shader3dSlots[slot].psoShadowInst = psoShI;
         ctx->shader3dSlots[slot].gen = gen;
         ctx->shader3dSlots[slot].alive = 1u;
         return ((uint64_t)gen << 32) | (uint64_t)slot;
@@ -4316,6 +4341,8 @@ int32_t fletch_mac_shader3d_destroy(uint64_t handle, uint32_t slot, uint32_t gen
         sync_gpu_before_tex_mutate(ctx);
         for (int f = 0; f < 3; f++) for (int b = 0; b < 4; b++) { cs->pso[f][b] = nil; cs->psoInst[f][b] = nil; }
         for (int b = 0; b < 4; b++) { cs->psoMsaa[b] = nil; cs->psoInstMsaa[b] = nil; cs->psoMsaaHdr[b] = nil; cs->psoInstMsaaHdr[b] = nil; }
+        cs->psoShadow = nil;
+        cs->psoShadowInst = nil;
         cs->alive = 0u;
         cs->gen = (cs->gen == UINT32_MAX) ? 1u : (cs->gen + 1u);
         if (ctx->customShader3dActive && ctx->customShader3dSlot == slot && ctx->customShader3dGen == gen) {
@@ -4348,8 +4375,8 @@ int32_t fletch_mac_set_custom_shader_3d(
     ctx->customShader3dActive = YES;
     ctx->customShader3dSlot = slot;
     ctx->customShader3dGen = gen;
-    ctx->customAuxSlot = aux_tex_slot;
-    ctx->customAuxGen = aux_tex_gen;
+    ctx->customAuxSlot[0] = aux_tex_slot;
+    ctx->customAuxGen[0] = aux_tex_gen;
     ctx->customScene3d = *scene;
     memset(ctx->customParams3d, 0, sizeof(ctx->customParams3d));
     if (params_ptr != NULL && params_len > 0u) {
@@ -4357,6 +4384,18 @@ int32_t fletch_mac_set_custom_shader_3d(
         memcpy(ctx->customParams3d, params_ptr, cp);
     }
     return 1;
+}
+
+void fletch_mac_set_custom_shader_3d_slot(uint64_t handle, uint32_t slot_idx, uint32_t tex_slot, uint32_t tex_gen) {
+    if (handle == 0u) return;
+    FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
+    if (slot_idx < 4u) {
+        ctx->customAuxSlot[slot_idx] = tex_slot;
+        ctx->customAuxGen[slot_idx] = tex_gen;
+    } else if (slot_idx == 4u) {
+        ctx->customSceneDepthSlot = tex_slot;
+        ctx->customSceneDepthGen = tex_gen;
+    }
 }
 
 void fletch_mac_clear_custom_shader_3d(uint64_t handle) {
@@ -4573,18 +4612,51 @@ static int32_t submit_batch_3d_impl(
                 if (createdBuf) ctx->currentCmdBuf = nil;
                 return 0;
             }
-            [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
-            [enc setDepthStencilState:ctx->depthState3d];
-            [enc setCullMode:MTLCullModeNone];
-            if (ctx->shadowCsm) {
-                MTLViewport cvp = { (double)(ctx->shadowCascade ? ctx->shadowSize : 0u), 0.0, (double)ctx->shadowSize, (double)ctx->shadowSize, 0.0, 1.0 };
-                [enc setViewport:cvp];
-            }
-            [enc setVertexBuffer:vbuf offset:voff atIndex:0];
+            BOOL useC3dSh = (ctx->customShader3dActive && (size_t)ctx->customShader3dSlot < ctx->shader3dLen &&
+                ctx->shader3dSlots[ctx->customShader3dSlot].alive &&
+                ctx->shader3dSlots[ctx->customShader3dSlot].gen == ctx->customShader3dGen &&
+                ctx->shader3dSlots[ctx->customShader3dSlot].psoShadow != nil);
             const FletchEnvShadowUniforms *senv = (ctx->shadowCsm && ctx->shadowCascade) ? &ctx->shadowVp1 : &ctx->env3d;
-            [enc setVertexBytes:senv length:sizeof(FletchEnvShadowUniforms) atIndex:1];
-            if (instBuf != nil) {
-                [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
+            if (useC3dSh) {
+                FletchShader3DSlot *cs = &ctx->shader3dSlots[ctx->customShader3dSlot];
+                id<MTLRenderPipelineState> shPso = (instances != NULL && cs->psoShadowInst != nil) ? cs->psoShadowInst : cs->psoShadow;
+                [enc setRenderPipelineState:shPso];
+                [enc setDepthStencilState:ctx->depthState3d];
+                [enc setCullMode:MTLCullModeNone];
+                if (ctx->shadowCsm) {
+                    MTLViewport cvp = { (double)(ctx->shadowCascade ? ctx->shadowSize : 0u), 0.0, (double)ctx->shadowSize, (double)ctx->shadowSize, 0.0, 1.0 };
+                    [enc setViewport:cvp];
+                }
+                FletchShader3DScene scSh = ctx->customScene3d;
+                memcpy(scSh.vp, senv->light_vp, sizeof(scSh.vp));
+                [enc setVertexBuffer:vbuf offset:voff atIndex:0];
+                [enc setVertexBytes:&scSh length:sizeof(FletchShader3DScene) atIndex:1];
+                if (instBuf != nil) {
+                    [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
+                }
+                [enc setVertexBytes:ctx->customParams3d length:256 atIndex:3];
+                for (uint32_t ai = 0u; ai < 4u; ai++) {
+                    id<MTLSamplerState> as = ctx->samplers[0];
+                    id<MTLTexture> at = lookup_texture_and_sampler(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai], &as);
+                    if (is_active_rt_tex_slot(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai]) || at == ctx->shadowTex) {
+                        at = ctx->whiteTex; as = ctx->samplers[0];
+                    }
+                    [enc setVertexTexture:at atIndex:ai];
+                    [enc setVertexSamplerState:as atIndex:ai];
+                }
+            } else {
+                [enc setRenderPipelineState:(instances != NULL ? ctx->pipelineShadowInst : ctx->pipelineShadow)];
+                [enc setDepthStencilState:ctx->depthState3d];
+                [enc setCullMode:MTLCullModeNone];
+                if (ctx->shadowCsm) {
+                    MTLViewport cvp = { (double)(ctx->shadowCascade ? ctx->shadowSize : 0u), 0.0, (double)ctx->shadowSize, (double)ctx->shadowSize, 0.0, 1.0 };
+                    [enc setViewport:cvp];
+                }
+                [enc setVertexBuffer:vbuf offset:voff atIndex:0];
+                [enc setVertexBytes:senv length:sizeof(FletchEnvShadowUniforms) atIndex:1];
+                if (instBuf != nil) {
+                    [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
+                }
             }
             for (size_t i = 0; i < cmd_count; i++) {
                 FletchDrawCmd cmd = cmds[i];
@@ -4655,13 +4727,28 @@ static int32_t submit_batch_3d_impl(
                 [enc setVertexBytes:ctx->customParams3d length:256 atIndex:3];
                 [enc setFragmentBytes:&sc length:sizeof(FletchShader3DScene) atIndex:0];
                 [enc setFragmentBytes:ctx->customParams3d length:256 atIndex:1];
+                [enc setFragmentBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:2];
+                [enc setFragmentBytes:&ctx->ext3d length:sizeof(FletchExt3DUniforms) atIndex:3];
                 id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
-                id<MTLSamplerState> auxSmp = ctx->samplers[0];
-                id<MTLTexture> auxTex = lookup_texture_and_sampler(ctx, ctx->customAuxSlot, ctx->customAuxGen, &auxSmp);
-                if (is_active_rt_tex_slot(ctx, ctx->customAuxSlot, ctx->customAuxGen)) { auxTex = ctx->whiteTex; auxSmp = ctx->samplers[0]; }
                 [enc setFragmentTexture:shTex atIndex:1];
-                [enc setFragmentTexture:auxTex atIndex:2];
-                [enc setFragmentSamplerState:auxSmp atIndex:1];
+                for (uint32_t ai = 0u; ai < 4u; ai++) {
+                    id<MTLSamplerState> auxSmp = ctx->samplers[0];
+                    id<MTLTexture> auxTex = lookup_texture_and_sampler(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai], &auxSmp);
+                    if (is_active_rt_tex_slot(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai])) { auxTex = ctx->whiteTex; auxSmp = ctx->samplers[0]; }
+                    [enc setVertexTexture:auxTex atIndex:ai];
+                    [enc setVertexSamplerState:auxSmp atIndex:ai];
+                    [enc setFragmentTexture:auxTex atIndex:(2u + ai)];
+                    [enc setFragmentSamplerState:auxSmp atIndex:(1u + ai)];
+                }
+                id<MTLTexture> sdepthTex = ctx->dummyShadowTex;
+                if (ctx->customSceneDepthGen != 0u && (size_t)ctx->customSceneDepthSlot < ctx->texLen &&
+                    !is_active_rt_tex_slot(ctx, ctx->customSceneDepthSlot, ctx->customSceneDepthGen)) {
+                    FletchTexSlot *ds = &ctx->texSlots[ctx->customSceneDepthSlot];
+                    if (ds->alive && ds->gen == ctx->customSceneDepthGen && ds->tex != nil && ds->tex.pixelFormat == MTLPixelFormatDepth32Float) {
+                        sdepthTex = ds->tex;
+                    }
+                }
+                [enc setFragmentTexture:sdepthTex atIndex:6];
                 for (size_t i = 0; i < cmd_count; i++) {
                     FletchDrawCmd cmd = cmds[i];
                     if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||

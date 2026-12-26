@@ -2539,6 +2539,8 @@ pub service Draw3D {
     fn set_shader_3d_vec4(id: Shader3DId, name: str, v: math.Vec4) -> bool
     fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool
     fn set_shader_3d_texture(id: Shader3DId, tex: TextureId) -> bool
+    fn set_shader_3d_texture_slot(id: Shader3DId, slot: u32, tex: TextureId) -> bool
+    fn set_shader_3d_scene_depth(id: Shader3DId, depth_tex: TextureId) -> bool
     fn begin_shader_mode_3d(id: Shader3DId, time: f32)
     fn end_shader_mode_3d()
     fn push_triangle_3d(v0: Vertex3D, v1: Vertex3D, v2: Vertex3D, texture: TextureId)
@@ -2615,6 +2617,12 @@ pub fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool needs { D
 }
 pub fn set_shader_3d_texture(id: Shader3DId, tex: TextureId) -> bool needs { Draw3D } {
     Draw3D.set_shader_3d_texture(id, tex)
+}
+pub fn set_shader_3d_texture_slot(id: Shader3DId, slot: u32, tex: TextureId) -> bool needs { Draw3D } {
+    Draw3D.set_shader_3d_texture_slot(id, slot, tex)
+}
+pub fn set_shader_3d_scene_depth(id: Shader3DId, depth_tex: TextureId) -> bool needs { Draw3D } {
+    Draw3D.set_shader_3d_scene_depth(id, depth_tex)
 }
 pub fn begin_shader_mode_3d(id: Shader3DId, time: f32) needs { Draw3D } {
     Draw3D.begin_shader_mode_3d(id, time)
@@ -3342,6 +3350,57 @@ pub fn rasterize_shadow_batch_3d_atlas(
     }
 }
 
+/// Depth-only software shadow-map rasterization executing custom `Shader3DId` vertex displacement.
+pub fn rasterize_shadow_batch_3d_custom_atlas(
+    mut shadow_map: [f32],
+    atlas_w: u32,
+    atlas_h: u32,
+    x_offset: u32,
+    tile_size: u32,
+    batch: Batcher3D,
+    light_vp: math.Mat4,
+    shaders_3d: view Shader3DSlotMap,
+    shader_id: Shader3DId,
+    time_sec: f32,
+    textures: TextureSlotMap,
+    shadow_cfg: view ShadowConfig,
+) {
+    if atlas_w == 0u32 || atlas_h == 0u32 || shadow_map.len() < atlas_w.to_u64() * atlas_h.to_u64() { return }
+    let scene = Shader3DSceneUniforms.pack(light_vp, math.Mat4.IDENTITY, math.Vec3.ZERO, time_sec, batch.light_rig, shadow_cfg, batch.fog, false)
+    let v_len = batch.vertices.len()
+    let i_len = batch.indices.len()
+    for ci in 0..batch.commands.len() {
+        let cmd = batch.commands[ci]
+        let idx = cmd.first_index.to_u64()
+        let end = idx + cmd.index_count.to_u64()
+        while idx + 2u64 < end && idx + 2u64 < i_len {
+            let i0 = batch.indices[idx].to_u64()
+            let i1 = batch.indices[idx + 1u64].to_u64()
+            let i2 = batch.indices[idx + 2u64].to_u64()
+            if i0 < v_len && i1 < v_len && i2 < v_len {
+                let va = batch.vertices[i0]
+                let vb = batch.vertices[i1]
+                let vc = batch.vertices[i2]
+                let (pa, na) = shaders_3d.eval_vertex(shader_id, va.pos, va.normal, va.uv, va.color, scene, textures)
+                let (pb, nb) = shaders_3d.eval_vertex(shader_id, vb.pos, vb.normal, vb.uv, vb.color, scene, textures)
+                let (pc, nc) = shaders_3d.eval_vertex(shader_id, vc.pos, vc.normal, vc.uv, vc.color, scene, textures)
+                rasterize_shadow_tri_atlas(
+                    mut shadow_map,
+                    atlas_w,
+                    atlas_h,
+                    x_offset,
+                    tile_size,
+                    Vertex3D.new(pa, na, va.uv, va.color),
+                    Vertex3D.new(pb, nb, vb.uv, vb.color),
+                    Vertex3D.new(pc, nc, vc.uv, vc.color),
+                    light_vp,
+                )
+            }
+            idx += 3u64
+        }
+    }
+}
+
 /// Depth-only software shadow-map rasterization for every triangle in `batch`.
 pub fn rasterize_shadow_batch_3d(mut shadow_map: [f32], map_size: u32, batch: Batcher3D, light_vp: math.Mat4) {
     rasterize_shadow_batch_3d_atlas(mut shadow_map, map_size, map_size, 0u32, map_size, batch, light_vp)
@@ -3891,6 +3950,8 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
     atlas_h: u32,
     shadow_cfg: view ShadowConfig,
     csm_cfg: view CsmShadowConfig,
+    sky: Skybox3D,
+    has_ibl: bool,
 ) {
     let .Some(cam) = batch.camera else { return }
     if fb.width == 0u32 || fb.height == 0u32 || !shaders_3d.is_valid(shader_id) { return }
@@ -3971,7 +4032,8 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
                                                 let uv = math.Vec2.new(a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2, a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2)
                                                 let vc_col = (a.other.x * pc0 + b.other.x * pc1 + c.other.x * pc2, a.other.y * pc0 + b.other.y * pc1 + c.other.y * pc2, a.other.z * pc0 + b.other.z * pc1 + c.other.z * pc2, a.a * pc0 + b.a * pc1 + c.a * pc2)
                                                 let sh = sample_shadow_csm_pcss(shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, wpos, cam.position)
-                                                let rgba = shaders_3d.eval_fragment(shader_id, wpos, wn, uv, vc_col, scene, cmd.texture, textures, sh)
+                                                let suv = math.Vec2.new(px / fw, py / fh)
+                                                let rgba = shaders_3d.eval_fragment_ex(shader_id, wpos, wn, uv, vc_col, scene, cmd.texture, textures, sh, suv, sky, has_ibl, batch.extra_lights)
                                                 if rgba.3 > 0.0f32 {
                                                     if rs.depth_write { fb.depth[d_idx] = z }
                                                     if fb.hdr {

@@ -824,11 +824,13 @@ priv fn infer_expr_ty(mut prog: Shader3DProg, vars: [S3dTypeVar], eid: u32, dept
             let nm = prog.names[e.a.to_u64()].clone()
             let ct = s3d_type_from_name(nm)
             if ct != S3D_T_UNKNOWN { ty = ct }
-            else if nm == "sample_albedo" || nm == "sample_aux" { ty = S3D_T_VEC4F }
-            else if nm == "sample_shadow" { ty = S3D_T_FLOAT }
-            else if nm == "apply_fog" { ty = S3D_T_VEC3F }
+            else if nm == "sample_albedo" || nm == "sample_aux" || nm == "sample_aux_lod" { ty = S3D_T_VEC4F }
+            else if nm == "sample_shadow" || nm == "sample_scene_depth" { ty = S3D_T_FLOAT }
+            else if nm == "screen_uv" { ty = S3D_T_VEC2F }
+            else if nm == "apply_fog" || nm == "eval_extra_lights" || nm == "sample_sky_ibl" { ty = S3D_T_VEC3F }
             else if nm == "dot" || nm == "length" || nm == "distance" { ty = S3D_T_FLOAT }
             else if nm == "cross" { ty = S3D_T_VEC3F }
+            else if (nm == "dFdx" || nm == "dFdy" || nm == "dpdx" || nm == "dpdy" || nm == "fwidth") && arg_tys.len() >= 1u64 { ty = arg_tys[0u64] }
             else if nm == "select" && arg_tys.len() >= 1u64 { ty = arg_tys[0u64] }
             else {
                 let found_ret = S3D_T_UNKNOWN
@@ -1208,29 +1210,75 @@ priv fn s3d_emit_expr(prog: view Shader3DProg, eid: u32, tgt: u8, is_fs: bool, d
             if nm == "atan2" && (tgt == S3D_TGT_GLSL450 || tgt == S3D_TGT_GLSL300) {
                 return "atan(${join})"
             }
-            if nm == "sample_albedo" || nm == "sample_aux" || nm == "sample_shadow" || nm == "apply_fog" {
-                if !is_fs {
-                    if nm == "sample_shadow" { return "1.0" }
-                    if nm == "apply_fog" && argv.len() >= 1u64 { return argv[0u64].clone() }
-                    return "${s3d_type_str(S3D_T_VEC4F, tgt)}(1.0)"
+            if nm == "dFdx" || nm == "dpdx" || nm == "dFdy" || nm == "dpdy" || nm == "fwidth" {
+                if !is_fs { return "${s3d_type_str(e.ty, tgt)}(0.0)" }
+                let fnm = if nm == "fwidth" {
+                    "fwidth"
+                } else if nm == "dFdx" || nm == "dpdx" {
+                    if tgt == S3D_TGT_WGSL { "dpdx" }
+                    else if tgt == S3D_TGT_MSL { "dfdx" }
+                    else if tgt == S3D_TGT_HLSL50 { "ddx" }
+                    else { "dFdx" }
+                } else {
+                    if tgt == S3D_TGT_WGSL { "dpdy" }
+                    else if tgt == S3D_TGT_MSL { "dfdy" }
+                    else if tgt == S3D_TGT_HLSL50 { "ddy" }
+                    else { "dFdy" }
                 }
-                if tgt == S3D_TGT_WGSL {
-                    return "f3d_${nm}(${join})"
+                return "${fnm}(${join})"
+            }
+            if nm == "screen_uv" {
+                if !is_fs { return "${s3d_type_str(S3D_T_VEC2F, tgt)}(0.0)" }
+                if tgt == S3D_TGT_MSL { return "_screen_uv" }
+                return "f3d_screen_uv()"
+            }
+            if nm == "sample_aux_lod" && argv.len() >= 3u64 {
+                let s_cast = if tgt == S3D_TGT_WGSL { "i32(${argv[0u64]})" } else { "int(${argv[0u64]})" }
+                if tgt == S3D_TGT_MSL {
+                    return "f3d_sample_aux_lod(${s_cast}, ${argv[1u64]}, ${argv[2u64]}, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s)"
+                }
+                return "f3d_sample_aux_lod(${s_cast}, ${argv[1u64]}, ${argv[2u64]})"
+            }
+            if nm == "sample_aux" {
+                if argv.len() >= 2u64 {
+                    let s_cast = if tgt == S3D_TGT_WGSL { "i32(${argv[0u64]})" } else { "int(${argv[0u64]})" }
+                    if tgt == S3D_TGT_MSL {
+                        return "f3d_sample_aux_lod(${s_cast}, ${argv[1u64]}, 0.0f, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s)"
+                    }
+                    return "f3d_sample_aux_lod(${s_cast}, ${argv[1u64]}, 0.0)"
+                }
+                if tgt == S3D_TGT_MSL {
+                    return "f3d_sample_aux_lod(0, ${join}, 0.0f, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s)"
+                }
+                return "f3d_sample_aux_lod(0, ${join}, 0.0)"
+            }
+            if nm == "sample_albedo" || nm == "sample_shadow" || nm == "sample_scene_depth" || nm == "apply_fog" || nm == "eval_extra_lights" || nm == "sample_sky_ibl" {
+                if !is_fs {
+                    if nm == "sample_shadow" || nm == "sample_scene_depth" { return "1.0" }
+                    if nm == "apply_fog" && argv.len() >= 1u64 { return argv[0u64].clone() }
+                    if nm == "eval_extra_lights" || nm == "sample_sky_ibl" { return "${s3d_type_str(S3D_T_VEC3F, tgt)}(0.0)" }
+                    return "${s3d_type_str(S3D_T_VEC4F, tgt)}(1.0)"
                 }
                 if tgt == S3D_TGT_MSL {
                     if nm == "sample_albedo" { return "_alb_tex.sample(_alb_samp, ${join})" }
-                    if nm == "sample_aux" { return "_aux_tex.sample(_aux_samp, ${join})" }
-                    if nm == "sample_shadow" { return "f3d_sample_shadow(${join}, u3d, _shadow_tex)" }
+                    if nm == "sample_shadow" { return "f3d_sample_shadow(${join}, u3d, env3d, ext3d, _shadow_tex)" }
+                    if nm == "sample_scene_depth" { return "f3d_sample_scene_depth(${join}, _sdepth_tex)" }
+                    if nm == "eval_extra_lights" { return "f3d_eval_extra_lights(${join}, ext3d)" }
+                    if nm == "sample_sky_ibl" { return "f3d_sample_sky_ibl(${join}, env3d)" }
                     return "f3d_apply_fog(${join}, u3d)"
                 }
                 return "f3d_${nm}(${join})"
             }
-            // User-defined helper function call — forward implicit bindings in MSL/WGSL.
+            // User-defined helper function call — forward implicit bindings in MSL.
             let is_user = for fi in 0..prog.funcs.len() {
                 if prog.funcs[fi].name_idx == e.a { break true }
             } else { false }
             if is_user && tgt == S3D_TGT_MSL {
-                let extra = if is_fs { "u3d, params, _alb_tex, _alb_samp, _aux_tex, _aux_samp, _shadow_tex" } else { "u3d, params" }
+                let extra = if is_fs {
+                    "u3d, params, env3d, ext3d, _alb_tex, _alb_samp, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s, _shadow_tex, _sdepth_tex, _screen_uv"
+                } else {
+                    "u3d, params, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s"
+                }
                 if join.len() > 0u64 { return "${nm}(${join}, ${extra})" }
                 return "${nm}(${extra})"
             }
@@ -1401,9 +1449,9 @@ priv fn s3d_emit_func(prog: view Shader3DProg, fi: u64, tgt: u8, is_fs: bool) ->
         "fn ${nm}(${ps}) -> ${ret} {\n${body}}\n\n"
     } else if tgt == S3D_TGT_MSL {
         let extra = if is_fs {
-            "constant C3dScene &u3d, constant C3dParams &params, texture2d<float> _alb_tex, sampler _alb_samp, texture2d<float> _aux_tex, sampler _aux_samp, depth2d<float> _shadow_tex"
+            "constant C3dScene &u3d, constant C3dParams &params, constant C3dEnv &env3d, constant C3dExt &ext3d, texture2d<float> _alb_tex, sampler _alb_samp, texture2d<float> _aux0, sampler _aux0_s, texture2d<float> _aux1, sampler _aux1_s, texture2d<float> _aux2, sampler _aux2_s, texture2d<float> _aux3, sampler _aux3_s, depth2d<float> _shadow_tex, depth2d<float> _sdepth_tex, float2 _screen_uv"
         } else {
-            "constant C3dScene &u3d, constant C3dParams &params"
+            "constant C3dScene &u3d, constant C3dParams &params, texture2d<float> _aux0, sampler _aux0_s, texture2d<float> _aux1, sampler _aux1_s, texture2d<float> _aux2, sampler _aux2_s, texture2d<float> _aux3, sampler _aux3_s"
         }
         let full_p = if ps.len() > 0u64 { "${ps}, ${extra}" } else { extra }
         "static inline ${ret} ${nm}(${full_p}) {\n${body}}\n\n"
@@ -1425,13 +1473,14 @@ priv fn s3d_emit_funcs_for_stage(prog: view Shader3DProg, tgt: u8, is_fs: bool) 
 
 /// Emits complete MSL 3.x source for custom 3D vertex/fragment pipelines on macOS & iOS Metal.
 pub fn emit_msl_3d(prog: view Shader3DProg) -> str {
+    let aux_args = "_aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s"
     let disp_call = if prog.displace_idx != S3D_NONE {
-        "displace(lp, ln, uv, vcol, u3d, params)"
+        "displace(lp, ln, uv, vcol, u3d, params, ${aux_args})"
     } else {
         "lp"
     }
     let disp_n_call = if prog.displace_nrm_idx != S3D_NONE {
-        "displace_normal(lp, ln, uv, vcol, u3d, params)"
+        "displace_normal(lp, ln, uv, vcol, u3d, params, ${aux_args})"
     } else {
         "ln"
     }
@@ -1439,26 +1488,70 @@ pub fn emit_msl_3d(prog: view Shader3DProg) -> str {
     out.push("struct C3dVert { float px, py, pz; float nx, ny, nz; float u, v; uchar r, g, b, a; };\n")
     out.push("struct C3dInst { float model[16]; float4 tint; };\n")
     out.push("struct C3dScene {\n  float4x4 vp;\n  float4x4 model;\n  float4x4 light_vp;\n  float4 camera_pos, light_dir, light_color, fog_color, fog_params, env_params;\n};\n")
+    out.push("struct C3dEnv {\n  float4x4 light_vp;\n  float4 shadow_params, sky_zenith, sky_horizon, sky_ground, sun_dir_ibl;\n};\n")
+    out.push("struct C3dExt {\n  float4 pbr_ext, sss_color_wrap, fog_color_mode, fog_params, fog_height;\n  float4x4 light_vp1;\n  float4 csm_params, extra_meta;\n  float4 extra_lights[48];\n};\n")
     out.push("struct C3dParams {\n${s3d_emit_params_struct(prog, S3D_TGT_MSL)}};\n")
     out.push("struct C3dVary { float4 position [[position]]; float3 wpos; float3 wnrm; float2 uv; float4 color; };\n")
-    out.push("static inline float f3d_sample_shadow(float3 wpos, constant C3dScene &u3d, depth2d<float> stex) {\n")
+    out.push("static inline float4 f3d_sample_aux_lod(int slot, float2 uv, float lod, texture2d<float> a0, sampler s0, texture2d<float> a1, sampler s1, texture2d<float> a2, sampler s2, texture2d<float> a3, sampler s3) {\n")
+    out.push("  if (slot == 1) return a1.sample(s1, uv, level(lod));\n  if (slot == 2) return a2.sample(s2, uv, level(lod));\n  if (slot == 3) return a3.sample(s3, uv, level(lod));\n  return a0.sample(s0, uv, level(lod));\n}\n")
+    out.push("static inline float f3d_sample_scene_depth(float2 uv, depth2d<float> sdtex) {\n")
+    out.push("  constexpr sampler ds(coord::normalized, address::clamp_to_edge, filter::nearest);\n")
+    out.push("  return sdtex.sample(ds, clamp(uv, float2(0.0f), float2(1.0f)));\n}\n")
+    out.push("static inline float2 f3d_vogel(int i, int total, float rot) {\n  float r = sqrt((float(i) + 0.5f) / float(total)); float th = float(i) * 2.39996323f + rot; return float2(cos(th) * r, sin(th) * r);\n}\n")
+    out.push("static inline float f3d_sample_shadow(float3 wpos, constant C3dScene &u3d, constant C3dEnv &env3d, constant C3dExt &ext3d, depth2d<float> stex) {\n")
     out.push("  if (u3d.light_dir.w <= 0.0f) return 1.0f;\n")
-    out.push("  float4 lc = u3d.light_vp * float4(wpos, 1.0f);\n")
-    out.push("  if (lc.w <= 1e-6f) return 1.0f;\n")
-    out.push("  float3 ndc = lc.xyz / lc.w;\n")
-    out.push("  float ux = ndc.x * 0.5f + 0.5f; float uy = 0.5f - ndc.y * 0.5f;\n")
-    out.push("  if (ndc.z < 0.0f || ndc.z > 1.0f || ux < 0.0f || ux > 1.0f || uy < 0.0f || uy > 1.0f) return 1.0f;\n")
+    out.push("  bool use_csm = (ext3d.csm_params.x > 0.5f) && (stex.get_width() > stex.get_height());\n")
+    out.push("  float cam_dist = length(wpos - u3d.camera_pos.xyz);\n")
+    out.push("  bool use_c1 = use_csm && (cam_dist > ext3d.csm_params.y);\n")
+    out.push("  float4x4 lvp = use_c1 ? ext3d.light_vp1 : u3d.light_vp;\n")
+    out.push("  float4 lc = lvp * float4(wpos, 1.0f);\n  if (lc.w <= 1e-6f) return 1.0f;\n")
+    out.push("  float3 ndc = lc.xyz / lc.w;\n  float ux_loc = ndc.x * 0.5f + 0.5f; float uy = 0.5f - ndc.y * 0.5f;\n")
+    out.push("  if (ndc.z < 0.0f || ndc.z > 1.0f || ux_loc < 0.0f || ux_loc > 1.0f || uy < 0.0f || uy > 1.0f) return 1.0f;\n")
     out.push("  constexpr sampler ss(coord::normalized, address::clamp_to_edge, filter::nearest);\n")
-    out.push("  bool csm = (stex.get_width() > stex.get_height());\n")
-    out.push("  float inv_w = 1.0f / float(max(stex.get_width(), 1u));\n")
-    out.push("  float ux_a = csm ? (ux * 0.5f) : ux;\n")
-    out.push("  float u_min = 0.5f * inv_w; float u_max = csm ? (0.5f - 0.5f * inv_w) : (1.0f - 0.5f * inv_w);\n")
-    out.push("  float u_step = csm ? (u3d.env_params.z * 0.5f) : u3d.env_params.z;\n")
+    out.push("  float inv_sz = (env3d.shadow_params.w > 0.0f) ? env3d.shadow_params.w : u3d.env_params.z;\n")
+    out.push("  float bias = use_c1 ? ext3d.csm_params.w : u3d.env_params.y;\n")
+    out.push("  float half_tx = use_csm ? (0.25f * inv_sz) : (0.5f * inv_sz);\n")
+    out.push("  float u_min = use_csm ? (use_c1 ? (0.5f + half_tx) : half_tx) : half_tx;\n")
+    out.push("  float u_max = use_csm ? (use_c1 ? (1.0f - half_tx) : (0.5f - half_tx)) : (1.0f - half_tx);\n")
+    out.push("  float ux_a = use_csm ? ((use_c1 ? 0.5f : 0.0f) + ux_loc * 0.5f) : ux_loc;\n")
+    out.push("  float u_scale = use_csm ? 0.5f : 1.0f;\n")
+    out.push("  if (ext3d.csm_params.z > 0.0f) {\n")
+    out.push("    float rot = fract(sin(wpos.x * 12.9898f + wpos.z * 78.233f) * 43758.5453f) * 6.2831853f;\n")
+    out.push("    float sr = ext3d.csm_params.z * inv_sz; float bsum = 0.0f; float bcnt = 0.0f;\n")
+    out.push("    for (int bi = 0; bi < 8; bi++) {\n      float2 off = f3d_vogel(bi, 8, rot);\n")
+    out.push("      float md = stex.sample(ss, float2(clamp(ux_a + off.x * sr * u_scale, u_min, u_max), clamp(uy + off.y * sr, 0.0f, 1.0f)));\n")
+    out.push("      if (ndc.z - bias > md) { bsum += md; bcnt += 1.0f; }\n    }\n")
+    out.push("    if (bcnt > 0.0f) {\n      float avgb = bsum / bcnt;\n")
+    out.push("      float pen = clamp((ndc.z - avgb) / max(avgb, 0.02f), 0.15f, 1.5f) * ext3d.csm_params.z * inv_sz; float occ = 0.0f;\n")
+    out.push("      for (int pi = 0; pi < 16; pi++) {\n        float2 off = f3d_vogel(pi, 16, rot);\n")
+    out.push("        float md = stex.sample(ss, float2(clamp(ux_a + off.x * pen * u_scale, u_min, u_max), clamp(uy + off.y * pen, 0.0f, 1.0f)));\n")
+    out.push("        if (ndc.z - bias > md) occ += 1.0f;\n      }\n")
+    out.push("      return 1.0f - (occ / 16.0f) * u3d.light_dir.w;\n    }\n    return 1.0f;\n  }\n")
     out.push("  float occ = 0.0f;\n")
     out.push("  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n")
-    out.push("    float md = stex.sample(ss, float2(clamp(ux_a + float(dx) * u_step, u_min, u_max), clamp(uy + float(dy) * u3d.env_params.z, 0.0f, 1.0f)));\n")
-    out.push("    if (ndc.z - u3d.env_params.y > md) occ += 1.0f;\n  }\n")
+    out.push("    float md = stex.sample(ss, float2(clamp(ux_a + float(dx) * inv_sz * u_scale, u_min, u_max), clamp(uy + float(dy) * inv_sz, 0.0f, 1.0f)));\n")
+    out.push("    if (ndc.z - bias > md) occ += 1.0f;\n  }\n")
     out.push("  return 1.0f - (occ / 9.0f) * u3d.light_dir.w;\n}\n")
+    out.push("static inline float3 f3d_eval_extra_lights(float3 wpos, float3 normal, constant C3dExt &ext3d) {\n")
+    out.push("  float nl = length(normal); float3 n = (nl > 1e-8f) ? (normal / nl) : float3(0.0f, 1.0f, 0.0f);\n")
+    out.push("  int cnt = min(int(ext3d.extra_meta.x + 0.5f), 12); float3 acc = float3(0.0f);\n")
+    out.push("  for (int i = 0; i < cnt; i++) {\n")
+    out.push("    float4 pk = ext3d.extra_lights[i * 4]; float4 dr = ext3d.extra_lights[i * 4 + 1]; float4 ci = ext3d.extra_lights[i * 4 + 2]; float4 cp = ext3d.extra_lights[i * 4 + 3];\n")
+    out.push("    int kind = int(pk.w + 0.5f); if (kind == 0) continue;\n")
+    out.push("    float3 lv = float3(0.0f); float att = 0.0f;\n")
+    out.push("    if (kind == 1) { float dl = length(dr.xyz); lv = (dl > 1e-8f) ? (dr.xyz / dl) : float3(0.0f, 1.0f, 0.0f); att = 1.0f; }\n")
+    out.push("    else { float3 dv = pk.xyz - wpos; float dist = length(dv); lv = (dist > 1e-8f) ? (dv / dist) : float3(0.0f, 1.0f, 0.0f);\n")
+    out.push("      float rf = (dr.w > 0.0f) ? max(1.0f - dist / dr.w, 0.0f) : 1.0f; att = (rf * rf) / (1.0f + 0.25f * dist * dist);\n")
+    out.push("      if (kind == 3) { float sl = length(dr.xyz); float3 sd = (sl > 1e-8f) ? (dr.xyz / sl) : float3(0.0f, -1.0f, 0.0f);\n")
+    out.push("        float cd = dot(-lv, sd); att *= clamp((cd - cp.y) / max(cp.x - cp.y, 0.0001f), 0.0f, 1.0f); } }\n")
+    out.push("    acc += ci.xyz * (max(ci.w, 0.0f) * att * max(dot(n, lv), 0.0f));\n  }\n  return acc;\n}\n")
+    out.push("static inline float3 f3d_sample_sky_ibl(float3 dir, float roughness, constant C3dEnv &env3d) {\n")
+    out.push("  float dl = length(dir); float3 d = (dl > 1e-8f) ? (dir / dl) : float3(0.0f, 1.0f, 0.0f);\n")
+    out.push("  float r = clamp(roughness, 0.0f, 1.0f); float up = clamp(d.y, 0.0f, 1.0f) * (1.0f - r * 0.65f); float dn = clamp(-d.y, 0.0f, 1.0f) * (1.0f - r * 0.65f); float mid = 1.0f - up - dn;\n")
+    out.push("  float3 col = env3d.sky_horizon.xyz * mid + env3d.sky_zenith.xyz * up + env3d.sky_ground.xyz * dn;\n")
+    out.push("  if (env3d.sun_dir_ibl.w > 0.0f) { float sl = length(env3d.sun_dir_ibl.xyz); float3 sd = (sl > 1e-8f) ? (env3d.sun_dir_ibl.xyz / sl) : float3(0.0f, 1.0f, 0.0f);\n")
+    out.push("    col += float3(1.0f, 0.96f, 0.85f) * (pow(max(dot(d, sd), 0.0f), 32.0f + (4.0f - 32.0f) * r) * env3d.sun_dir_ibl.w); }\n")
+    out.push("  return col * max(env3d.sky_horizon.w, 1.0f);\n}\n")
     out.push("static inline float3 f3d_apply_fog(float3 col, float3 wpos, constant C3dScene &u3d) {\n")
     out.push("  float m = u3d.fog_color.w; if (m < 0.5f) return col;\n")
     out.push("  float dist = length(wpos - u3d.camera_pos.xyz);\n")
@@ -1468,14 +1561,15 @@ pub fn emit_msl_3d(prog: view Shader3DProg) -> str {
     out.push("  return mix(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
     out.push(s3d_emit_consts(prog, S3D_TGT_MSL))
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_MSL, false))
-    out.push("vertex C3dVary fletch_vs_c3d(uint vid [[vertex_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], constant C3dParams &params [[buffer(3)]]) {\n")
+    let vs_aux = "texture2d<float> _aux0 [[texture(0)]], texture2d<float> _aux1 [[texture(1)]], texture2d<float> _aux2 [[texture(2)]], texture2d<float> _aux3 [[texture(3)]], sampler _aux0_s [[sampler(0)]], sampler _aux1_s [[sampler(1)]], sampler _aux2_s [[sampler(2)]], sampler _aux3_s [[sampler(3)]]"
+    out.push("vertex C3dVary fletch_vs_c3d(uint vid [[vertex_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], constant C3dParams &params [[buffer(3)]], ${vs_aux}) {\n")
     out.push("  C3dVert v = verts[vid]; float3 lp = float3(v.px, v.py, v.pz); float3 ln = float3(v.nx, v.ny, v.nz);\n")
     out.push("  float2 uv = float2(v.u, v.v); float4 vcol = float4(v.r, v.g, v.b, v.a) * (1.0f / 255.0f);\n")
     out.push("  float3 dp = ${disp_call}; float3 dn = ${disp_n_call};\n")
     out.push("  float4 wp = u3d.model * float4(dp, 1.0f);\n")
     out.push("  float3 rn = (u3d.model * float4(dn, 0.0f)).xyz; float rnl = length(rn);\n")
     out.push("  C3dVary o; o.position = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = (rnl > 1e-8f) ? (rn / rnl) : float3(0.0f, 1.0f, 0.0f); o.uv = uv; o.color = vcol; return o;\n}\n")
-    out.push("vertex C3dVary fletch_vs_c3d_inst(uint vid [[vertex_id]], uint iid [[instance_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], device const C3dInst *insts [[buffer(2)]], constant C3dParams &params [[buffer(3)]]) {\n")
+    out.push("vertex C3dVary fletch_vs_c3d_inst(uint vid [[vertex_id]], uint iid [[instance_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], device const C3dInst *insts [[buffer(2)]], constant C3dParams &params [[buffer(3)]], ${vs_aux}) {\n")
     out.push("  C3dVert v = verts[vid]; C3dInst ins = insts[iid]; float3 lp = float3(v.px, v.py, v.pz); float3 ln = float3(v.nx, v.ny, v.nz);\n")
     out.push("  float2 uv = float2(v.u, v.v); float4 vcol = float4(v.r, v.g, v.b, v.a) * (1.0f / 255.0f) * ins.tint;\n")
     out.push("  float3 dp = ${disp_call}; float3 dn = ${disp_n_call};\n")
@@ -1483,9 +1577,20 @@ pub fn emit_msl_3d(prog: view Shader3DProg) -> str {
     out.push("  float4 wp = mod * float4(dp, 1.0f);\n")
     out.push("  float3 rn = (mod * float4(dn, 0.0f)).xyz; float rnl = length(rn);\n")
     out.push("  C3dVary o; o.position = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = (rnl > 1e-8f) ? (rn / rnl) : float3(0.0f, 1.0f, 0.0f); o.uv = uv; o.color = vcol; return o;\n}\n")
+    out.push("vertex float4 fletch_vs_c3d_shadow(uint vid [[vertex_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], constant C3dParams &params [[buffer(3)]], ${vs_aux}) {\n")
+    out.push("  C3dVert v = verts[vid]; float3 lp = float3(v.px, v.py, v.pz); float3 ln = float3(v.nx, v.ny, v.nz);\n")
+    out.push("  float2 uv = float2(v.u, v.v); float4 vcol = float4(v.r, v.g, v.b, v.a) * (1.0f / 255.0f);\n")
+    out.push("  float3 dp = ${disp_call}; return u3d.vp * (u3d.model * float4(dp, 1.0f));\n}\n")
+    out.push("vertex float4 fletch_vs_c3d_shadow_inst(uint vid [[vertex_id]], uint iid [[instance_id]], device const C3dVert *verts [[buffer(0)]], constant C3dScene &u3d [[buffer(1)]], device const C3dInst *insts [[buffer(2)]], constant C3dParams &params [[buffer(3)]], ${vs_aux}) {\n")
+    out.push("  C3dVert v = verts[vid]; C3dInst ins = insts[iid]; float3 lp = float3(v.px, v.py, v.pz); float3 ln = float3(v.nx, v.ny, v.nz);\n")
+    out.push("  float2 uv = float2(v.u, v.v); float4 vcol = float4(v.r, v.g, v.b, v.a) * (1.0f / 255.0f) * ins.tint;\n")
+    out.push("  float3 dp = ${disp_call};\n")
+    out.push("  float4x4 mod = float4x4(float4(ins.model[0], ins.model[1], ins.model[2], ins.model[3]), float4(ins.model[4], ins.model[5], ins.model[6], ins.model[7]), float4(ins.model[8], ins.model[9], ins.model[10], ins.model[11]), float4(ins.model[12], ins.model[13], ins.model[14], ins.model[15]));\n")
+    out.push("  return u3d.vp * (mod * float4(dp, 1.0f));\n}\n")
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_MSL, true))
-    out.push("fragment float4 fletch_fs_c3d(C3dVary in [[stage_in]], constant C3dScene &u3d [[buffer(0)]], constant C3dParams &params [[buffer(1)]], texture2d<float> _alb_tex [[texture(0)]], depth2d<float> _shadow_tex [[texture(1)]], texture2d<float> _aux_tex [[texture(2)]], sampler _alb_samp [[sampler(0)]], sampler _aux_samp [[sampler(1)]]) {\n")
-    out.push("  float4 c = shade_3d(in.wpos, in.wnrm, in.uv, in.color, u3d, params, _alb_tex, _alb_samp, _aux_tex, _aux_samp, _shadow_tex);\n")
+    out.push("fragment float4 fletch_fs_c3d(C3dVary in [[stage_in]], constant C3dScene &u3d [[buffer(0)]], constant C3dParams &params [[buffer(1)]], constant C3dEnv &env3d [[buffer(2)]], constant C3dExt &ext3d [[buffer(3)]], texture2d<float> _alb_tex [[texture(0)]], depth2d<float> _shadow_tex [[texture(1)]], texture2d<float> _aux0 [[texture(2)]], texture2d<float> _aux1 [[texture(3)]], texture2d<float> _aux2 [[texture(4)]], texture2d<float> _aux3 [[texture(5)]], depth2d<float> _sdepth_tex [[texture(6)]], sampler _alb_samp [[sampler(0)]], sampler _aux0_s [[sampler(1)]], sampler _aux1_s [[sampler(2)]], sampler _aux2_s [[sampler(3)]], sampler _aux3_s [[sampler(4)]]) {\n")
+    out.push("  float2 _screen_uv = in.position.xy / float2(float(max(_sdepth_tex.get_width(), 1u)), float(max(_sdepth_tex.get_height(), 1u)));\n")
+    out.push("  float4 c = shade_3d(in.wpos, in.wnrm, in.uv, in.color, u3d, params, env3d, ext3d, _alb_tex, _alb_samp, _aux0, _aux0_s, _aux1, _aux1_s, _aux2, _aux2_s, _aux3, _aux3_s, _shadow_tex, _sdepth_tex, _screen_uv);\n")
     out.push("  float mx = u3d.env_params.x;\n")
     out.push("  c = float4(clamp(c.xyz, 0.0f, mx), clamp(c.w, 0.0f, 1.0f));\n")
     out.push("  if (c.w <= 0.0f) discard_fragment();\n  return c;\n}\n")
@@ -1497,9 +1602,18 @@ pub fn emit_glsl450_3d(prog: view Shader3DProg) -> (str, str, str) {
     let disp_call = if prog.displace_idx != S3D_NONE { "displace(lp, ln, uv, vcol)" } else { "lp" }
     let disp_n_call = if prog.displace_nrm_idx != S3D_NONE { "displace_normal(lp, ln, uv, vcol)" } else { "ln" }
     let common_hdr = "#version 450\nstruct C3dScene {\n  mat4 vp;\n  mat4 model;\n  mat4 light_vp;\n  vec4 camera_pos;\n  vec4 light_dir;\n  vec4 light_color;\n  vec4 fog_color;\n  vec4 fog_params;\n  vec4 env_params;\n};\n"
+    common_hdr.push("struct C3dEnv {\n  mat4 light_vp;\n  vec4 shadow_params;\n  vec4 sky_zenith;\n  vec4 sky_horizon;\n  vec4 sky_ground;\n  vec4 sun_dir_ibl;\n};\n")
+    common_hdr.push("struct C3dExt {\n  vec4 pbr_ext;\n  vec4 sss_color_wrap;\n  vec4 fog_color_mode;\n  vec4 fog_params;\n  vec4 fog_height;\n  mat4 light_vp1;\n  vec4 csm_params;\n  vec4 extra_meta;\n  vec4 extra_lights[48];\n};\n")
     common_hdr.push("struct C3dParams {\n${s3d_emit_params_struct(prog, S3D_TGT_GLSL450)}};\n")
     common_hdr.push("layout(set=0, binding=0, std140) uniform UScene { C3dScene u3d; };\n")
+    common_hdr.push("layout(set=1, binding=0, std140) uniform UEnv { C3dEnv env3d; };\n")
     common_hdr.push("layout(set=1, binding=3, std140) uniform UParams { C3dParams params; };\n")
+    common_hdr.push("layout(set=1, binding=7, std140) uniform UExt { C3dExt ext3d; };\n")
+    common_hdr.push("layout(set=1, binding=4) uniform sampler2D _aux0;\n")
+    common_hdr.push("layout(set=1, binding=5) uniform sampler2D _aux1;\n")
+    common_hdr.push("layout(set=1, binding=6) uniform sampler2D _aux2;\n")
+    common_hdr.push("layout(set=1, binding=8) uniform sampler2D _aux3;\n")
+    common_hdr.push("vec4 f3d_sample_aux_lod(int slot, vec2 uv, float lod) {\n  if (slot == 1) return textureLod(_aux1, uv, lod);\n  if (slot == 2) return textureLod(_aux2, uv, lod);\n  if (slot == 3) return textureLod(_aux3, uv, lod);\n  return textureLod(_aux0, uv, lod);\n}\n")
     common_hdr.push(s3d_emit_consts(prog, S3D_TGT_GLSL450))
     let vs_fns = s3d_emit_funcs_for_stage(prog, S3D_TGT_GLSL450, false)
     let vs = "${common_hdr}${vs_fns}"
@@ -1523,34 +1637,162 @@ pub fn emit_glsl450_3d(prog: view Shader3DProg) -> (str, str, str) {
     let fs = "${common_hdr}"
     fs.push("layout(set=0, binding=1) uniform sampler2D _alb_tex;\n")
     fs.push("layout(set=1, binding=1) uniform sampler2D _shadow_tex;\n")
-    fs.push("layout(set=1, binding=4) uniform sampler2D _aux_tex;\n")
+    fs.push("layout(set=1, binding=9) uniform sampler2D _sdepth_tex;\n")
     fs.push("vec4 f3d_sample_albedo(vec2 uv) { return texture(_alb_tex, uv); }\n")
-    fs.push("vec4 f3d_sample_aux(vec2 uv) { return texture(_aux_tex, uv); }\n")
-    fs.push("float f3d_sample_shadow(vec3 wpos) {\n  if (u3d.light_dir.w <= 0.0) return 1.0;\n  vec4 lc = u3d.light_vp * vec4(wpos, 1.0); if (lc.w <= 1e-6) return 1.0;\n  vec3 ndc = lc.xyz / lc.w; float ux = ndc.x * 0.5 + 0.5; float uy = 0.5 - ndc.y * 0.5;\n  if (ndc.z < 0.0 || ndc.z > 1.0 || ux < 0.0 || ux > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n  ivec2 dims = textureSize(_shadow_tex, 0); bool csm = (dims.x > dims.y);\n  float inv_w = 1.0 / float(max(dims.x, 1)); float ux_a = csm ? (ux * 0.5) : ux;\n  float u_min = 0.5 * inv_w; float u_max = csm ? (0.5 - 0.5 * inv_w) : (1.0 - 0.5 * inv_w);\n  float u_step = csm ? (u3d.env_params.z * 0.5) : u3d.env_params.z;\n  float occ = 0.0;\n  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n    float md = texture(_shadow_tex, vec2(clamp(ux_a + float(dx) * u_step, u_min, u_max), clamp(uy + float(dy) * u3d.env_params.z, 0.0, 1.0))).r;\n    if (ndc.z - u3d.env_params.y > md) occ += 1.0;\n  }\n  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
-    fs.push("vec3 f3d_apply_fog(vec3 col, vec3 wpos) {\n  float m = u3d.fog_color.w; if (m < 0.5) return col;\n  float dist = length(wpos - u3d.camera_pos.xyz);\n  float fd = (m < 1.5) ? clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0)\n    : ((m < 2.5) ? clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d.fog_params.z * dist) * (u3d.fog_params.z * dist)), 0.0, 1.0));\n  float fh = (u3d.env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n  return mix(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
+    fs.push("float f3d_sample_scene_depth(vec2 uv) { return texture(_sdepth_tex, clamp(uv, vec2(0.0), vec2(1.0))).r; }\n")
+    fs.push("vec2 f3d_screen_uv() { return gl_FragCoord.xy / vec2(max(textureSize(_sdepth_tex, 0), ivec2(1))); }\n")
+    fs.push("vec2 f3d_vogel(int i, int total, float rot) {\n  float r = sqrt((float(i) + 0.5) / float(total)); float th = float(i) * 2.39996323 + rot; return vec2(cos(th) * r, sin(th) * r);\n}\n")
+    fs.push("float f3d_sample_shadow(vec3 wpos) {\n  if (u3d.light_dir.w <= 0.0) return 1.0;\n")
+    fs.push("  ivec2 dims = textureSize(_shadow_tex, 0); bool use_csm = (ext3d.csm_params.x > 0.5) && (dims.x > dims.y);\n")
+    fs.push("  float cam_dist = length(wpos - u3d.camera_pos.xyz); bool use_c1 = use_csm && (cam_dist > ext3d.csm_params.y);\n")
+    fs.push("  mat4 lvp = use_c1 ? ext3d.light_vp1 : u3d.light_vp;\n")
+    fs.push("  vec4 lc = lvp * vec4(wpos, 1.0); if (lc.w <= 1e-6) return 1.0;\n")
+    fs.push("  vec3 ndc = lc.xyz / lc.w; float ux_loc = ndc.x * 0.5 + 0.5; float uy = 0.5 - ndc.y * 0.5;\n")
+    fs.push("  if (ndc.z < 0.0 || ndc.z > 1.0 || ux_loc < 0.0 || ux_loc > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n")
+    fs.push("  float inv_sz = (env3d.shadow_params.w > 0.0) ? env3d.shadow_params.w : u3d.env_params.z;\n")
+    fs.push("  float bias = use_c1 ? ext3d.csm_params.w : u3d.env_params.y;\n")
+    fs.push("  float half_tx = use_csm ? (0.25 * inv_sz) : (0.5 * inv_sz);\n")
+    fs.push("  float u_min = use_csm ? (use_c1 ? (0.5 + half_tx) : half_tx) : half_tx;\n")
+    fs.push("  float u_max = use_csm ? (use_c1 ? (1.0 - half_tx) : (0.5 - half_tx)) : (1.0 - half_tx);\n")
+    fs.push("  float ux_a = use_csm ? ((use_c1 ? 0.5 : 0.0) + ux_loc * 0.5) : ux_loc;\n")
+    fs.push("  float u_scale = use_csm ? 0.5 : 1.0;\n")
+    fs.push("  if (ext3d.csm_params.z > 0.0) {\n")
+    fs.push("    float rot = fract(sin(wpos.x * 12.9898 + wpos.z * 78.233) * 43758.5453) * 6.2831853;\n")
+    fs.push("    float sr = ext3d.csm_params.z * inv_sz; float bsum = 0.0; float bcnt = 0.0;\n")
+    fs.push("    for (int bi = 0; bi < 8; bi++) {\n      vec2 off = f3d_vogel(bi, 8, rot);\n")
+    fs.push("      float md = texture(_shadow_tex, vec2(clamp(ux_a + off.x * sr * u_scale, u_min, u_max), clamp(uy + off.y * sr, 0.0, 1.0))).r;\n")
+    fs.push("      if (ndc.z - bias > md) { bsum += md; bcnt += 1.0; }\n    }\n")
+    fs.push("    if (bcnt > 0.0) {\n      float avgb = bsum / bcnt;\n")
+    fs.push("      float pen = clamp((ndc.z - avgb) / max(avgb, 0.02), 0.15, 1.5) * ext3d.csm_params.z * inv_sz; float occ = 0.0;\n")
+    fs.push("      for (int pi = 0; pi < 16; pi++) {\n        vec2 off = f3d_vogel(pi, 16, rot);\n")
+    fs.push("        float md = texture(_shadow_tex, vec2(clamp(ux_a + off.x * pen * u_scale, u_min, u_max), clamp(uy + off.y * pen, 0.0, 1.0))).r;\n")
+    fs.push("        if (ndc.z - bias > md) occ += 1.0;\n      }\n")
+    fs.push("      return 1.0 - (occ / 16.0) * u3d.light_dir.w;\n    }\n    return 1.0;\n  }\n")
+    fs.push("  float occ = 0.0;\n")
+    fs.push("  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n")
+    fs.push("    float md = texture(_shadow_tex, vec2(clamp(ux_a + float(dx) * inv_sz * u_scale, u_min, u_max), clamp(uy + float(dy) * inv_sz, 0.0, 1.0))).r;\n")
+    fs.push("    if (ndc.z - bias > md) occ += 1.0;\n  }\n")
+    fs.push("  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
+    fs.push("vec3 f3d_eval_extra_lights(vec3 wpos, vec3 normal) {\n")
+    fs.push("  float nl = length(normal); vec3 n = (nl > 1e-8) ? (normal / nl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("  int cnt = min(int(ext3d.extra_meta.x + 0.5), 12); vec3 acc = vec3(0.0);\n")
+    fs.push("  for (int i = 0; i < cnt; i++) {\n")
+    fs.push("    vec4 pk = ext3d.extra_lights[i * 4]; vec4 dr = ext3d.extra_lights[i * 4 + 1]; vec4 ci = ext3d.extra_lights[i * 4 + 2]; vec4 cp = ext3d.extra_lights[i * 4 + 3];\n")
+    fs.push("    int kind = int(pk.w + 0.5); if (kind == 0) continue;\n")
+    fs.push("    vec3 lv = vec3(0.0); float att = 0.0;\n")
+    fs.push("    if (kind == 1) { float dl = length(dr.xyz); lv = (dl > 1e-8) ? (dr.xyz / dl) : vec3(0.0, 1.0, 0.0); att = 1.0; }\n")
+    fs.push("    else { vec3 dv = pk.xyz - wpos; float dist = length(dv); lv = (dist > 1e-8) ? (dv / dist) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("      float rf = (dr.w > 0.0) ? max(1.0 - dist / dr.w, 0.0) : 1.0; att = (rf * rf) / (1.0 + 0.25 * dist * dist);\n")
+    fs.push("      if (kind == 3) { float sl = length(dr.xyz); vec3 sd = (sl > 1e-8) ? (dr.xyz / sl) : vec3(0.0, -1.0, 0.0);\n")
+    fs.push("        float cd = dot(-lv, sd); att *= clamp((cd - cp.y) / max(cp.x - cp.y, 0.0001), 0.0, 1.0); } }\n")
+    fs.push("    acc += ci.xyz * (max(ci.w, 0.0) * att * max(dot(n, lv), 0.0));\n  }\n  return acc;\n}\n")
+    fs.push("vec3 f3d_sample_sky_ibl(vec3 dir, float roughness) {\n")
+    fs.push("  float dl = length(dir); vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("  float r = clamp(roughness, 0.0, 1.0); float up = clamp(d.y, 0.0, 1.0) * (1.0 - r * 0.65); float dn = clamp(-d.y, 0.0, 1.0) * (1.0 - r * 0.65); float mid = 1.0 - up - dn;\n")
+    fs.push("  vec3 col = env3d.sky_horizon.xyz * mid + env3d.sky_zenith.xyz * up + env3d.sky_ground.xyz * dn;\n")
+    fs.push("  if (env3d.sun_dir_ibl.w > 0.0) { float sl = length(env3d.sun_dir_ibl.xyz); vec3 sd = (sl > 1e-8) ? (env3d.sun_dir_ibl.xyz / sl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("    col += vec3(1.0, 0.96, 0.85) * (pow(max(dot(d, sd), 0.0), 32.0 + (4.0 - 32.0) * r) * env3d.sun_dir_ibl.w); }\n")
+    fs.push("  return col * max(env3d.sky_horizon.w, 1.0);\n}\n")
+    fs.push("vec3 f3d_apply_fog(vec3 col, vec3 wpos) {\n")
+    fs.push("  float m = u3d.fog_color.w; if (m < 0.5) return col;\n")
+    fs.push("  float dist = length(wpos - u3d.camera_pos.xyz);\n")
+    fs.push("  float fd = (m < 1.5) ? clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0)\n")
+    fs.push("    : ((m < 2.5) ? clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d.fog_params.z * dist) * (u3d.fog_params.z * dist)), 0.0, 1.0));\n")
+    fs.push("  float fh = (u3d.env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n")
+    fs.push("  return mix(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
     fs.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_GLSL450, true))
     fs.push("layout(location=0) in vec3 v_wpos;\nlayout(location=1) in vec3 v_wnrm;\nlayout(location=2) in vec2 v_uv;\nlayout(location=3) in vec4 v_col;\n")
-    fs.push("layout(location=0) out vec4 o_col;\nvoid main() {\n  vec4 c = shade_3d(v_wpos, v_wnrm, v_uv, v_col);\n  float mx = u3d.env_params.x;\n  c = vec4(clamp(c.xyz, vec3(0.0), vec3(mx)), clamp(c.w, 0.0, 1.0));\n  if (c.w <= 0.0) discard;\n  o_col = c;\n}\n")
+    fs.push("layout(location=0) out vec4 o_col;\nvoid main() {\n  vec4 c = shade_3d(v_wpos, v_wnrm, v_uv, v_col);\n  float mx = u3d.env_params.x;\n")
+    fs.push("  c = vec4(clamp(c.xyz, vec3(0.0), vec3(mx)), clamp(c.w, 0.0, 1.0));\n")
+    fs.push("  if (c.w <= 0.0) discard;\n  o_col = c;\n}\n")
     (vs, vsi, fs)
 }
 
-/// Emits D3D11 HLSL 5.0 source (`vs_main`, `vs_inst_main`, `ps_main`).
+/// Emits D3D11 HLSL 5.0 source (`vs_main`, `vs_inst_main`, `vs_shadow_main`, `vs_shadow_inst_main`, `ps_main`).
 pub fn emit_hlsl50_3d(prog: view Shader3DProg) -> str {
     let disp_call = if prog.displace_idx != S3D_NONE { "displace(lp, ln, uv, vcol)" } else { "lp" }
     let disp_n_call = if prog.displace_nrm_idx != S3D_NONE { "displace_normal(lp, ln, uv, vcol)" } else { "ln" }
     let out = "struct C3dScene {\n  column_major float4x4 vp;\n  column_major float4x4 model;\n  column_major float4x4 light_vp;\n  float4 camera_pos, light_dir, light_color, fog_color, fog_params, env_params;\n};\n"
+    out.push("struct C3dEnv {\n  column_major float4x4 light_vp;\n  float4 shadow_params, sky_zenith, sky_horizon, sky_ground, sun_dir_ibl;\n};\n")
+    out.push("struct C3dExt {\n  float4 pbr_ext, sss_color_wrap, fog_color_mode, fog_params, fog_height;\n  column_major float4x4 light_vp1;\n  float4 csm_params, extra_meta;\n  float4 extra_lights[48];\n};\n")
     out.push("struct C3dParams {\n${s3d_emit_params_struct(prog, S3D_TGT_HLSL50)}};\n")
     out.push("cbuffer CBScene : register(b0) { C3dScene u3d; };\n")
     out.push("cbuffer CBParams : register(b1) { C3dParams params; };\n")
+    out.push("cbuffer CBEnv : register(b2) { C3dEnv env3d; };\n")
+    out.push("cbuffer CBExt : register(b3) { C3dExt ext3d; };\n")
     out.push("struct Inst { float4 m0, m1, m2, m3, tint; };\n")
     out.push("StructuredBuffer<Inst> g_insts : register(t2);\n")
     out.push("Texture2D u_tex : register(t0); SamplerState u_smp : register(s0);\n")
     out.push("Texture2D<float> g_shadow : register(t1); SamplerState g_sh_smp : register(s1);\n")
-    out.push("Texture2D u_aux : register(t3); SamplerState u_aux_smp : register(s2);\n")
+    out.push("Texture2D u_aux0 : register(t3); SamplerState u_aux0_s : register(s2);\n")
+    out.push("Texture2D u_aux1 : register(t4); SamplerState u_aux1_s : register(s3);\n")
+    out.push("Texture2D u_aux2 : register(t5); SamplerState u_aux2_s : register(s4);\n")
+    out.push("Texture2D u_aux3 : register(t6); SamplerState u_aux3_s : register(s5);\n")
+    out.push("Texture2D<float> u_sdepth : register(t7);\n")
     out.push("float4 f3d_sample_albedo(float2 uv) { return u_tex.Sample(u_smp, uv); }\n")
-    out.push("float4 f3d_sample_aux(float2 uv) { return u_aux.Sample(u_aux_smp, uv); }\n")
-    out.push("float f3d_sample_shadow(float3 wpos) {\n  if (u3d.light_dir.w <= 0.0) return 1.0;\n  float4 lc = mul(u3d.light_vp, float4(wpos, 1.0)); if (lc.w <= 1e-6) return 1.0;\n  float3 ndc = lc.xyz / lc.w; float ux = ndc.x * 0.5 + 0.5; float uy = 0.5 - ndc.y * 0.5;\n  if (ndc.z < 0.0 || ndc.z > 1.0 || ux < 0.0 || ux > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n  uint sw = 1, sh = 1; g_shadow.GetDimensions(sw, sh); bool csm = (sw > sh);\n  float inv_w = 1.0 / (float)max(sw, 1u); float ux_a = csm ? (ux * 0.5) : ux;\n  float u_min = 0.5 * inv_w; float u_max = csm ? (0.5 - 0.5 * inv_w) : (1.0 - 0.5 * inv_w);\n  float u_step = csm ? (u3d.env_params.z * 0.5) : u3d.env_params.z;\n  float occ = 0.0;\n  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n    float md = g_shadow.SampleLevel(g_sh_smp, float2(clamp(ux_a + (float)dx * u_step, u_min, u_max), clamp(uy + (float)dy * u3d.env_params.z, 0.0, 1.0)), 0).r;\n    if (ndc.z - u3d.env_params.y > md) occ += 1.0;\n  }\n  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
-    out.push("float3 f3d_apply_fog(float3 col, float3 wpos) {\n  float m = u3d.fog_color.w; if (m < 0.5) return col;\n  float dist = length(wpos - u3d.camera_pos.xyz);\n  float fd = (m < 1.5) ? clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0)\n    : ((m < 2.5) ? clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d.fog_params.z * dist) * (u3d.fog_params.z * dist)), 0.0, 1.0));\n  float fh = (u3d.env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n  return lerp(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
+    out.push("float4 f3d_sample_aux_lod(int slot, float2 uv, float lod) {\n  if (slot == 1) return u_aux1.SampleLevel(u_aux1_s, uv, lod);\n  if (slot == 2) return u_aux2.SampleLevel(u_aux2_s, uv, lod);\n  if (slot == 3) return u_aux3.SampleLevel(u_aux3_s, uv, lod);\n  return u_aux0.SampleLevel(u_aux0_s, uv, lod);\n}\n")
+    out.push("float f3d_sample_scene_depth(float2 uv) { return u_sdepth.SampleLevel(g_sh_smp, clamp(uv, ((float2)(0.0)), ((float2)(1.0))), 0).r; }\n")
+    out.push("float2 f3d_vogel(int i, int total, float rot) {\n  float r = sqrt(((float)i + 0.5) / (float)total); float th = (float)i * 2.39996323 + rot; return float2(cos(th) * r, sin(th) * r);\n}\n")
+    out.push("float f3d_sample_shadow(float3 wpos) {\n  if (u3d.light_dir.w <= 0.0) return 1.0;\n")
+    out.push("  uint sw = 1, sh = 1; g_shadow.GetDimensions(sw, sh); bool use_csm = (ext3d.csm_params.x > 0.5) && (sw > sh);\n")
+    out.push("  float cam_dist = length(wpos - u3d.camera_pos.xyz); bool use_c1 = use_csm && (cam_dist > ext3d.csm_params.y);\n")
+    out.push("  float4x4 lvp = use_c1 ? ext3d.light_vp1 : u3d.light_vp;\n")
+    out.push("  float4 lc = mul(lvp, float4(wpos, 1.0)); if (lc.w <= 1e-6) return 1.0;\n")
+    out.push("  float3 ndc = lc.xyz / lc.w; float ux_loc = ndc.x * 0.5 + 0.5; float uy = 0.5 - ndc.y * 0.5;\n")
+    out.push("  if (ndc.z < 0.0 || ndc.z > 1.0 || ux_loc < 0.0 || ux_loc > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n")
+    out.push("  float inv_sz = (env3d.shadow_params.w > 0.0) ? env3d.shadow_params.w : u3d.env_params.z;\n")
+    out.push("  float bias = use_c1 ? ext3d.csm_params.w : u3d.env_params.y;\n")
+    out.push("  float half_tx = use_csm ? (0.25 * inv_sz) : (0.5 * inv_sz);\n")
+    out.push("  float u_min = use_csm ? (use_c1 ? (0.5 + half_tx) : half_tx) : half_tx;\n")
+    out.push("  float u_max = use_csm ? (use_c1 ? (1.0 - half_tx) : (0.5 - half_tx)) : (1.0 - half_tx);\n")
+    out.push("  float ux_a = use_csm ? ((use_c1 ? 0.5 : 0.0) + ux_loc * 0.5) : ux_loc;\n")
+    out.push("  float u_scale = use_csm ? 0.5 : 1.0;\n")
+    out.push("  if (ext3d.csm_params.z > 0.0) {\n")
+    out.push("    float rot = frac(sin(wpos.x * 12.9898 + wpos.z * 78.233) * 43758.5453) * 6.2831853;\n")
+    out.push("    float sr = ext3d.csm_params.z * inv_sz; float bsum = 0.0; float bcnt = 0.0;\n")
+    out.push("    for (int bi = 0; bi < 8; bi++) {\n      float2 off = f3d_vogel(bi, 8, rot);\n")
+    out.push("      float md = g_shadow.SampleLevel(g_sh_smp, float2(clamp(ux_a + off.x * sr * u_scale, u_min, u_max), clamp(uy + off.y * sr, 0.0, 1.0)), 0).r;\n")
+    out.push("      if (ndc.z - bias > md) { bsum += md; bcnt += 1.0; }\n    }\n")
+    out.push("    if (bcnt > 0.0) {\n      float avgb = bsum / bcnt;\n")
+    out.push("      float pen = clamp((ndc.z - avgb) / max(avgb, 0.02), 0.15, 1.5) * ext3d.csm_params.z * inv_sz; float occ = 0.0;\n")
+    out.push("      for (int pi = 0; pi < 16; pi++) {\n        float2 off = f3d_vogel(pi, 16, rot);\n")
+    out.push("        float md = g_shadow.SampleLevel(g_sh_smp, float2(clamp(ux_a + off.x * pen * u_scale, u_min, u_max), clamp(uy + off.y * pen, 0.0, 1.0)), 0).r;\n")
+    out.push("        if (ndc.z - bias > md) occ += 1.0;\n      }\n")
+    out.push("      return 1.0 - (occ / 16.0) * u3d.light_dir.w;\n    }\n    return 1.0;\n  }\n")
+    out.push("  float occ = 0.0;\n")
+    out.push("  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n")
+    out.push("    float md = g_shadow.SampleLevel(g_sh_smp, float2(clamp(ux_a + (float)dx * inv_sz * u_scale, u_min, u_max), clamp(uy + (float)dy * inv_sz, 0.0, 1.0)), 0).r;\n")
+    out.push("    if (ndc.z - bias > md) occ += 1.0;\n  }\n")
+    out.push("  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
+    out.push("float3 f3d_eval_extra_lights(float3 wpos, float3 normal) {\n")
+    out.push("  float nl = length(normal); float3 n = (nl > 1e-8) ? (normal / nl) : float3(0.0, 1.0, 0.0);\n")
+    out.push("  int cnt = min((int)(ext3d.extra_meta.x + 0.5), 12); float3 acc = ((float3)(0.0));\n")
+    out.push("  for (int i = 0; i < cnt; i++) {\n")
+    out.push("    float4 pk = ext3d.extra_lights[i * 4]; float4 dr = ext3d.extra_lights[i * 4 + 1]; float4 ci = ext3d.extra_lights[i * 4 + 2]; float4 cp = ext3d.extra_lights[i * 4 + 3];\n")
+    out.push("    int kind = (int)(pk.w + 0.5); if (kind == 0) continue;\n")
+    out.push("    float3 lv = ((float3)(0.0)); float att = 0.0;\n")
+    out.push("    if (kind == 1) { float dl = length(dr.xyz); lv = (dl > 1e-8) ? (dr.xyz / dl) : float3(0.0, 1.0, 0.0); att = 1.0; }\n")
+    out.push("    else { float3 dv = pk.xyz - wpos; float dist = length(dv); lv = (dist > 1e-8) ? (dv / dist) : float3(0.0, 1.0, 0.0);\n")
+    out.push("      float rf = (dr.w > 0.0) ? max(1.0 - dist / dr.w, 0.0) : 1.0; att = (rf * rf) / (1.0 + 0.25 * dist * dist);\n")
+    out.push("      if (kind == 3) { float sl = length(dr.xyz); float3 sd = (sl > 1e-8) ? (dr.xyz / sl) : float3(0.0, -1.0, 0.0);\n")
+    out.push("        float cd = dot(-lv, sd); att *= clamp((cd - cp.y) / max(cp.x - cp.y, 0.0001), 0.0, 1.0); } }\n")
+    out.push("    acc += ci.xyz * (max(ci.w, 0.0) * att * max(dot(n, lv), 0.0));\n  }\n  return acc;\n}\n")
+    out.push("float3 f3d_sample_sky_ibl(float3 dir, float roughness) {\n")
+    out.push("  float dl = length(dir); float3 d = (dl > 1e-8) ? (dir / dl) : float3(0.0, 1.0, 0.0);\n")
+    out.push("  float r = clamp(roughness, 0.0, 1.0); float up = clamp(d.y, 0.0, 1.0) * (1.0 - r * 0.65); float dn = clamp(-d.y, 0.0, 1.0) * (1.0 - r * 0.65); float mid = 1.0 - up - dn;\n")
+    out.push("  float3 col = env3d.sky_horizon.xyz * mid + env3d.sky_zenith.xyz * up + env3d.sky_ground.xyz * dn;\n")
+    out.push("  if (env3d.sun_dir_ibl.w > 0.0) { float sl = length(env3d.sun_dir_ibl.xyz); float3 sd = (sl > 1e-8) ? (env3d.sun_dir_ibl.xyz / sl) : float3(0.0, 1.0, 0.0);\n")
+    out.push("    col += float3(1.0, 0.96, 0.85) * (pow(max(dot(d, sd), 0.0), 32.0 + (4.0 - 32.0) * r) * env3d.sun_dir_ibl.w); }\n")
+    out.push("  return col * max(env3d.sky_horizon.w, 1.0);\n}\n")
+    out.push("float3 f3d_apply_fog(float3 col, float3 wpos) {\n")
+    out.push("  float m = u3d.fog_color.w; if (m < 0.5) return col;\n")
+    out.push("  float dist = length(wpos - u3d.camera_pos.xyz);\n")
+    out.push("  float fd = (m < 1.5) ? clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0)\n")
+    out.push("    : ((m < 2.5) ? clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d.fog_params.z * dist) * (u3d.fog_params.z * dist)), 0.0, 1.0));\n")
+    out.push("  float fh = (u3d.env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n")
+    out.push("  return lerp(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
+    out.push("static float2 g_f3d_screen_uv = float2(0.0, 0.0);\n")
+    out.push("float2 f3d_screen_uv() { return g_f3d_screen_uv; }\n")
     out.push(s3d_emit_consts(prog, S3D_TGT_HLSL50))
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_HLSL50, false))
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_HLSL50, true))
@@ -1567,48 +1809,154 @@ pub fn emit_hlsl50_3d(prog: view Shader3DProg) -> str {
     out.push("  float4 wp = mul(mod, float4(dp, 1.0));\n")
     out.push("  float3 rn = mul(mod, float4(dn, 0.0)).xyz; float rnl = length(rn);\n")
     out.push("  PSIn o; o.pos = mul(u3d.vp, wp); o.wpos = wp.xyz; o.wnrm = (rnl > 1e-8) ? (rn / rnl) : float3(0.0, 1.0, 0.0); o.uv = uv; o.col = vcol; return o;\n}\n")
-    out.push("float4 ps_main(PSIn pin) : SV_TARGET {\n  float4 c = shade_3d(pin.wpos, pin.wnrm, pin.uv, pin.col);\n  float mx = u3d.env_params.x;\n  c = float4(clamp(c.xyz, ((float3)(0.0)), ((float3)(mx))), clamp(c.w, 0.0, 1.0));\n  if (c.w <= 0.0) discard;\n  return c;\n}\n")
+    out.push("float4 vs_shadow_main(VSIn vin) : SV_Position {\n  float3 lp = vin.pos; float3 ln = vin.nrm; float2 uv = vin.uv; float4 vcol = vin.col;\n")
+    out.push("  float3 dp = ${disp_call}; return mul(u3d.vp, mul(u3d.model, float4(dp, 1.0)));\n}\n")
+    out.push("float4 vs_shadow_inst_main(VSIn vin, uint iid : SV_InstanceID) : SV_Position {\n  Inst ins = g_insts[iid]; float3 lp = vin.pos; float3 ln = vin.nrm; float2 uv = vin.uv; float4 vcol = vin.col * ins.tint;\n")
+    out.push("  float3 dp = ${disp_call}; float4x4 mod = transpose(float4x4(ins.m0, ins.m1, ins.m2, ins.m3)); return mul(u3d.vp, mul(mod, float4(dp, 1.0)));\n}\n")
+    out.push("float4 ps_main(PSIn pin) : SV_TARGET {\n")
+    out.push("  uint dw = 1, dh = 1; u_sdepth.GetDimensions(dw, dh); g_f3d_screen_uv = pin.pos.xy / float2((float)max(dw, 1u), (float)max(dh, 1u));\n")
+    out.push("  float4 c = shade_3d(pin.wpos, pin.wnrm, pin.uv, pin.col);\n")
+    out.push("  float mx = u3d.env_params.x;\n")
+    out.push("  c = float4(clamp(c.xyz, ((float3)(0.0)), ((float3)(mx))), clamp(c.w, 0.0, 1.0));\n")
+    out.push("  if (c.w <= 0.0) discard;\n  return c;\n}\n")
     out
 }
 
-/// Emits complete WebGPU WGSL source (`vs_c3d`, `vs_c3d_inst`, `fs_c3d`).
+/// Emits complete WebGPU WGSL source (`vs_c3d`, `vs_c3d_inst`, `vs_c3d_shadow`, `vs_c3d_shadow_inst`, `fs_c3d`).
 pub fn emit_wgsl_3d(prog: view Shader3DProg) -> str {
     let disp_call = if prog.displace_idx != S3D_NONE { "displace(lp, ln, uv, vcol)" } else { "lp" }
     let disp_n_call = if prog.displace_nrm_idx != S3D_NONE { "displace_normal(lp, ln, uv, vcol)" } else { "ln" }
     let out = "struct C3dScene {\n  vp: mat4x4f,\n  model: mat4x4f,\n  light_vp: mat4x4f,\n  camera_pos: vec4f,\n  light_dir: vec4f,\n  light_color: vec4f,\n  fog_color: vec4f,\n  fog_params: vec4f,\n  env_params: vec4f,\n};\n"
+    out.push("struct C3dEnv {\n  light_vp: mat4x4f,\n  shadow_params: vec4f,\n  sky_zenith: vec4f,\n  sky_horizon: vec4f,\n  sky_ground: vec4f,\n  sun_dir_ibl: vec4f,\n};\n")
+    out.push("struct C3dExt {\n  pbr_ext: vec4f,\n  sss_color_wrap: vec4f,\n  fog_color_mode: vec4f,\n  fog_params: vec4f,\n  fog_height: vec4f,\n  light_vp1: mat4x4f,\n  csm_params: vec4f,\n  extra_meta: vec4f,\n  extra_lights: array<vec4f, 48>,\n};\n")
     out.push("struct C3dParams {\n${s3d_emit_params_struct(prog, S3D_TGT_WGSL)}};\n")
     out.push("struct C3dVary {\n  @builtin(position) pos: vec4f,\n  @location(0) wpos: vec3f,\n  @location(1) wnrm: vec3f,\n  @location(2) uv: vec2f,\n  @location(3) color: vec4f,\n};\n")
     out.push("@group(0) @binding(0) var<uniform> u3d: C3dScene;\n")
     out.push("@group(0) @binding(1) var<uniform> params: C3dParams;\n")
+    out.push("@group(0) @binding(2) var<uniform> env3d: C3dEnv;\n")
+    out.push("@group(0) @binding(3) var<uniform> ext3d: C3dExt;\n")
     out.push("@group(1) @binding(0) var samp_alb: sampler;\n")
     out.push("@group(1) @binding(1) var tex_alb: texture_2d<f32>;\n")
-    out.push("@group(1) @binding(2) var tex_aux: texture_2d<f32>;\n")
-    out.push("@group(1) @binding(3) var samp_aux: sampler;\n")
+    out.push("@group(1) @binding(2) var tex_aux0: texture_2d<f32>;\n")
+    out.push("@group(1) @binding(3) var samp_aux0: sampler;\n")
+    out.push("@group(1) @binding(4) var tex_aux1: texture_2d<f32>;\n")
+    out.push("@group(1) @binding(5) var samp_aux1: sampler;\n")
+    out.push("@group(1) @binding(6) var tex_aux2: texture_2d<f32>;\n")
+    out.push("@group(1) @binding(7) var samp_aux2: sampler;\n")
+    out.push("@group(1) @binding(8) var tex_aux3: texture_2d<f32>;\n")
+    out.push("@group(1) @binding(9) var samp_aux3: sampler;\n")
     out.push("@group(2) @binding(0) var shadow_tex: texture_depth_2d;\n")
+    out.push("@group(2) @binding(1) var sdepth_tex: texture_depth_2d;\n")
+    out.push("var<private> g_f3d_screen_uv: vec2f = vec2f(0.0, 0.0);\n")
+    out.push("fn f3d_screen_uv() -> vec2f { return g_f3d_screen_uv; }\n")
     out.push("fn unpack_rgba_c3d(c: u32) -> vec4f { return vec4f(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u), f32((c >> 24u) & 255u)) / 255.0; }\n")
     out.push("fn f3d_sample_albedo(uv: vec2f) -> vec4f { return textureSampleLevel(tex_alb, samp_alb, uv, 0.0); }\n")
-    out.push("fn f3d_sample_aux(uv: vec2f) -> vec4f { return textureSampleLevel(tex_aux, samp_aux, uv, 0.0); }\n")
-    out.push("fn f3d_sample_shadow(wpos: vec3f) -> f32 {\n  if (u3d.light_dir.w <= 0.0) { return 1.0; }\n  let lc = u3d.light_vp * vec4f(wpos, 1.0);\n  if (lc.w <= 1e-6) { return 1.0; }\n  let ndc = lc.xyz / lc.w;\n  let ux = ndc.x * 0.5 + 0.5; let uy = 0.5 - ndc.y * 0.5;\n  if (ndc.z < 0.0 || ndc.z > 1.0 || ux < 0.0 || ux > 1.0 || uy < 0.0 || uy > 1.0) { return 1.0; }\n  let dims = vec2i(textureDimensions(shadow_tex));\n  let csm = dims.x > dims.y;\n  let base_w = select(dims.x, dims.x / 2, csm);\n  let max_x = max(base_w - 1, 0);\n  let base = vec2i(floor(vec2f(ux * f32(base_w), uy * f32(dims.y))));\n  var occ = 0.0;\n  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {\n    let sc = vec2i(clamp(base.x + dx, 0, max_x), clamp(base.y + dy, 0, dims.y - 1));\n    let md = textureLoad(shadow_tex, sc, 0);\n    if (ndc.z - u3d.env_params.y > md) { occ += 1.0; }\n  } }\n  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
-    out.push("fn f3d_apply_fog(col: vec3f, wpos: vec3f) -> vec3f {\n  let m = u3d.fog_color.w; if (m < 0.5) { return col; }\n  let dist = length(wpos - u3d.camera_pos.xyz);\n  var fd = 0.0;\n  if (m < 1.5) { fd = clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0); }\n  else if (m < 2.5) { fd = clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0); }\n  else { let d = u3d.fog_params.z * dist; fd = clamp(1.0 - exp(-(d * d)), 0.0, 1.0); }\n  var fh = 0.0;\n  if (u3d.env_params.w > 0.0) { fh = clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0); }\n  return mix(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
+    out.push("fn f3d_sample_aux_lod(slot: i32, uv: vec2f, lod: f32) -> vec4f {\n  if (slot == 1) { return textureSampleLevel(tex_aux1, samp_aux1, uv, lod); }\n  if (slot == 2) { return textureSampleLevel(tex_aux2, samp_aux2, uv, lod); }\n  if (slot == 3) { return textureSampleLevel(tex_aux3, samp_aux3, uv, lod); }\n  return textureSampleLevel(tex_aux0, samp_aux0, uv, lod);\n}\n")
+    out.push("fn f3d_sample_scene_depth(uv: vec2f) -> f32 {\n  let dims = vec2i(textureDimensions(sdepth_tex));\n  let c = clamp(uv, vec2f(0.0), vec2f(1.0));\n")
+    out.push("  let px = vec2i(clamp(i32(floor(c.x * f32(dims.x))), 0, max(dims.x - 1, 0)), clamp(i32(floor(c.y * f32(dims.y))), 0, max(dims.y - 1, 0)));\n")
+    out.push("  return textureLoad(sdepth_tex, px, 0);\n}\n")
+    out.push("fn f3d_vogel(i: i32, total: i32, rot: f32) -> vec2f {\n  let r = sqrt((f32(i) + 0.5) / f32(total)); let th = f32(i) * 2.39996323 + rot; return vec2f(cos(th) * r, sin(th) * r);\n}\n")
+    out.push("fn f3d_sample_shadow(wpos: vec3f) -> f32 {\n  if (u3d.light_dir.w <= 0.0) { return 1.0; }\n")
+    out.push("  let dims = vec2i(textureDimensions(shadow_tex));\n")
+    out.push("  let use_csm = (ext3d.csm_params.x > 0.5) && (dims.x > dims.y);\n")
+    out.push("  let cam_dist = length(wpos - u3d.camera_pos.xyz);\n")
+    out.push("  let use_c1 = use_csm && (cam_dist > ext3d.csm_params.y);\n")
+    out.push("  var lvp = u3d.light_vp; if (use_c1) { lvp = ext3d.light_vp1; }\n")
+    out.push("  let lc = lvp * vec4f(wpos, 1.0);\n")
+    out.push("  if (lc.w <= 1e-6) { return 1.0; }\n")
+    out.push("  let ndc = lc.xyz / lc.w;\n")
+    out.push("  let ux_loc = ndc.x * 0.5 + 0.5; let uy = 0.5 - ndc.y * 0.5;\n")
+    out.push("  if (ndc.z < 0.0 || ndc.z > 1.0 || ux_loc < 0.0 || ux_loc > 1.0 || uy < 0.0 || uy > 1.0) { return 1.0; }\n")
+    out.push("  let base_w = select(dims.x, dims.x / 2, use_csm);\n")
+    out.push("  let x_off = select(0, base_w, use_c1);\n")
+    out.push("  let x_min = x_off; let x_max = max(x_off + base_w - 1, x_off);\n")
+    out.push("  let bias = select(u3d.env_params.y, ext3d.csm_params.w, use_c1);\n")
+    out.push("  let ux_f = f32(x_off) + ux_loc * f32(base_w); let uy_f = uy * f32(dims.y);\n")
+    out.push("  if (ext3d.csm_params.z > 0.0) {\n")
+    out.push("    let rot = fract(sin(wpos.x * 12.9898 + wpos.z * 78.233) * 43758.5453) * 6.2831853;\n")
+    out.push("    let sr = ext3d.csm_params.z; var bsum = 0.0; var bcnt = 0.0;\n")
+    out.push("    for (var bi = 0; bi < 8; bi++) {\n      let off = f3d_vogel(bi, 8, rot);\n")
+    out.push("      let sc = vec2i(clamp(i32(floor(ux_f + off.x * sr)), x_min, x_max), clamp(i32(floor(uy_f + off.y * sr)), 0, max(dims.y - 1, 0)));\n")
+    out.push("      let md = textureLoad(shadow_tex, sc, 0);\n")
+    out.push("      if (ndc.z - bias > md) { bsum += md; bcnt += 1.0; }\n    }\n")
+    out.push("    if (bcnt > 0.0) {\n")
+    out.push("      let avgb = bsum / bcnt;\n")
+    out.push("      let pen = clamp((ndc.z - avgb) / max(avgb, 0.02), 0.15, 1.5) * sr; var occ = 0.0;\n")
+    out.push("      for (var pi = 0; pi < 16; pi++) {\n        let off = f3d_vogel(pi, 16, rot);\n")
+    out.push("        let sc = vec2i(clamp(i32(floor(ux_f + off.x * pen)), x_min, x_max), clamp(i32(floor(uy_f + off.y * pen)), 0, max(dims.y - 1, 0)));\n")
+    out.push("        let md = textureLoad(shadow_tex, sc, 0);\n")
+    out.push("        if (ndc.z - bias > md) { occ += 1.0; }\n      }\n")
+    out.push("      return 1.0 - (occ / 16.0) * u3d.light_dir.w;\n    }\n    return 1.0;\n  }\n")
+    out.push("  let base = vec2i(i32(floor(ux_f)), i32(floor(uy_f))); var occ = 0.0;\n")
+    out.push("  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {\n")
+    out.push("    let sc = vec2i(clamp(base.x + dx, x_min, x_max), clamp(base.y + dy, 0, max(dims.y - 1, 0)));\n")
+    out.push("    let md = textureLoad(shadow_tex, sc, 0);\n    if (ndc.z - bias > md) { occ += 1.0; }\n  } }\n")
+    out.push("  return 1.0 - (occ / 9.0) * u3d.light_dir.w;\n}\n")
+    out.push("fn f3d_eval_extra_lights(wpos: vec3f, normal: vec3f) -> vec3f {\n")
+    out.push("  let nl = length(normal); let n = select(vec3f(0.0, 1.0, 0.0), normal / nl, nl > 1e-8);\n")
+    out.push("  let cnt = min(i32(ext3d.extra_meta.x + 0.5), 12); var acc = vec3f(0.0);\n")
+    out.push("  for (var i = 0; i < cnt; i++) {\n")
+    out.push("    let pk = ext3d.extra_lights[i * 4]; let dr = ext3d.extra_lights[i * 4 + 1]; let ci = ext3d.extra_lights[i * 4 + 2]; let cp = ext3d.extra_lights[i * 4 + 3];\n")
+    out.push("    let kind = i32(pk.w + 0.5); if (kind == 0) { continue; }\n")
+    out.push("    var lv = vec3f(0.0); var att = 0.0;\n")
+    out.push("    if (kind == 1) { let dl = length(dr.xyz); lv = select(vec3f(0.0, 1.0, 0.0), dr.xyz / dl, dl > 1e-8); att = 1.0; }\n")
+    out.push("    else { let dv = pk.xyz - wpos; let dist = length(dv); lv = select(vec3f(0.0, 1.0, 0.0), dv / dist, dist > 1e-8);\n")
+    out.push("      let rf = select(1.0, max(1.0 - dist / dr.w, 0.0), dr.w > 0.0); att = (rf * rf) / (1.0 + 0.25 * dist * dist);\n")
+    out.push("      if (kind == 3) { let sl = length(dr.xyz); let sd = select(vec3f(0.0, -1.0, 0.0), dr.xyz / sl, sl > 1e-8);\n")
+    out.push("        let cd = dot(-lv, sd); att *= clamp((cd - cp.y) / max(cp.x - cp.y, 0.0001), 0.0, 1.0); } }\n")
+    out.push("    acc += ci.xyz * (max(ci.w, 0.0) * att * max(dot(n, lv), 0.0));\n  }\n  return acc;\n}\n")
+    out.push("fn f3d_sample_sky_ibl(dir: vec3f, roughness: f32) -> vec3f {\n")
+    out.push("  let dl = length(dir); let d = select(vec3f(0.0, 1.0, 0.0), dir / dl, dl > 1e-8);\n")
+    out.push("  let r = clamp(roughness, 0.0, 1.0); let up = clamp(d.y, 0.0, 1.0) * (1.0 - r * 0.65); let dn = clamp(-d.y, 0.0, 1.0) * (1.0 - r * 0.65); let mid = 1.0 - up - dn;\n")
+    out.push("  var col = env3d.sky_horizon.xyz * mid + env3d.sky_zenith.xyz * up + env3d.sky_ground.xyz * dn;\n")
+    out.push("  if (env3d.sun_dir_ibl.w > 0.0) { let sl = length(env3d.sun_dir_ibl.xyz); let sd = select(vec3f(0.0, 1.0, 0.0), env3d.sun_dir_ibl.xyz / sl, sl > 1e-8);\n")
+    out.push("    col += vec3f(1.0, 0.96, 0.85) * (pow(max(dot(d, sd), 0.0), 32.0 + (4.0 - 32.0) * r) * env3d.sun_dir_ibl.w); }\n")
+    out.push("  return col * max(env3d.sky_horizon.w, 1.0);\n}\n")
+    out.push("fn f3d_apply_fog(col: vec3f, wpos: vec3f) -> vec3f {\n")
+    out.push("  let m = u3d.fog_color.w; if (m < 0.5) { return col; }\n")
+    out.push("  let dist = length(wpos - u3d.camera_pos.xyz);\n")
+    out.push("  var fd = 0.0;\n")
+    out.push("  if (m < 1.5) { fd = clamp((dist - u3d.fog_params.x) / max(u3d.fog_params.y - u3d.fog_params.x, 0.0001), 0.0, 1.0); }\n")
+    out.push("  else if (m < 2.5) { fd = clamp(1.0 - exp(-u3d.fog_params.z * dist), 0.0, 1.0); }\n")
+    out.push("  else { let d = u3d.fog_params.z * dist; fd = clamp(1.0 - exp(-(d * d)), 0.0, 1.0); }\n")
+    out.push("  var fh = 0.0;\n")
+    out.push("  if (u3d.env_params.w > 0.0) { fh = clamp(exp(-max(wpos.y - u3d.fog_params.w, 0.0) * u3d.env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0); }\n")
+    out.push("  return mix(col, u3d.fog_color.xyz, max(fd, fh));\n}\n")
     out.push(s3d_emit_consts(prog, S3D_TGT_WGSL))
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_WGSL, false))
     out.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_WGSL, true))
     out.push("@vertex fn vs_c3d(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) rgba: u32) -> C3dVary {\n")
-    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba);\n  let dp = ${disp_call}; let dn = ${disp_n_call};\n  let wp = u3d.model * vec4f(dp, 1.0);\n  let rn = (u3d.model * vec4f(dn, 0.0)).xyz; let rnl = length(rn);\n  var o: C3dVary; o.pos = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = select(vec3f(0.0, 1.0, 0.0), rn / rnl, rnl > 1e-8); o.uv = uv; o.color = vcol; return o;\n}\n")
+    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba);\n  let dp = ${disp_call}; let dn = ${disp_n_call};\n")
+    out.push("  let wp = u3d.model * vec4f(dp, 1.0);\n")
+    out.push("  let rn = (u3d.model * vec4f(dn, 0.0)).xyz; let rnl = length(rn);\n")
+    out.push("  var o: C3dVary; o.pos = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = select(vec3f(0.0, 1.0, 0.0), rn / rnl, rnl > 1e-8); o.uv = uv; o.color = vcol; return o;\n}\n")
     out.push("@vertex fn vs_c3d_inst(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) rgba: u32, @location(4) mx: vec4f, @location(5) my: vec4f, @location(6) mz: vec4f, @location(7) mw: vec4f, @location(8) tint: vec4f) -> C3dVary {\n")
-    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba) * tint;\n  let dp = ${disp_call}; let dn = ${disp_n_call};\n  let modm = mat4x4f(mx, my, mz, mw); let wp = modm * vec4f(dp, 1.0);\n  let rn = (modm * vec4f(dn, 0.0)).xyz; let rnl = length(rn);\n  var o: C3dVary; o.pos = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = select(vec3f(0.0, 1.0, 0.0), rn / rnl, rnl > 1e-8); o.uv = uv; o.color = vcol; return o;\n}\n")
-    out.push("@fragment fn fs_c3d(in: C3dVary) -> @location(0) vec4f {\n  var c = shade_3d(in.wpos, in.wnrm, in.uv, in.color);\n  let mx = u3d.env_params.x;\n  c = vec4f(clamp(c.xyz, vec3f(0.0), vec3f(mx)), clamp(c.w, 0.0, 1.0));\n  if (c.w <= 0.0) { discard; }\n  return c;\n}\n")
+    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba) * tint;\n  let dp = ${disp_call}; let dn = ${disp_n_call};\n")
+    out.push("  let modm = mat4x4f(mx, my, mz, mw); let wp = modm * vec4f(dp, 1.0);\n")
+    out.push("  let rn = (modm * vec4f(dn, 0.0)).xyz; let rnl = length(rn);\n")
+    out.push("  var o: C3dVary; o.pos = u3d.vp * wp; o.wpos = wp.xyz; o.wnrm = select(vec3f(0.0, 1.0, 0.0), rn / rnl, rnl > 1e-8); o.uv = uv; o.color = vcol; return o;\n}\n")
+    out.push("@vertex fn vs_c3d_shadow(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) rgba: u32) -> @builtin(position) vec4f {\n")
+    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba);\n  let dp = ${disp_call}; return u3d.vp * (u3d.model * vec4f(dp, 1.0));\n}\n")
+    out.push("@vertex fn vs_c3d_shadow_inst(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) rgba: u32, @location(4) mx: vec4f, @location(5) my: vec4f, @location(6) mz: vec4f, @location(7) mw: vec4f, @location(8) tint: vec4f) -> @builtin(position) vec4f {\n")
+    out.push("  let lp = p; let ln = n; let vcol = unpack_rgba_c3d(rgba) * tint;\n  let dp = ${disp_call}; let modm = mat4x4f(mx, my, mz, mw); return u3d.vp * (modm * vec4f(dp, 1.0));\n}\n")
+    out.push("@fragment fn fs_c3d(in: C3dVary) -> @location(0) vec4f {\n")
+    out.push("  let sd_dims = vec2f(max(textureDimensions(sdepth_tex), vec2u(1u))); g_f3d_screen_uv = in.pos.xy / sd_dims;\n")
+    out.push("  var c = shade_3d(in.wpos, in.wnrm, in.uv, in.color);\n")
+    out.push("  let mx = u3d.env_params.x;\n")
+    out.push("  c = vec4f(clamp(c.xyz, vec3f(0.0), vec3f(mx)), clamp(c.w, 0.0, 1.0));\n")
+    out.push("  if (c.w <= 0.0) { discard; }\n  return c;\n}\n")
     out
 }
 
-/// Emits `(vs, vs_inst, fs)` WebGL2 GLSL ES 3.00 source with `u_params[16]` vec4 uniform array.
+/// Emits `(vs, vs_inst, fs)` WebGL2 GLSL ES 3.00 source with `u_params[16]`, `u_env[9]`, and `u_ext[59]`.
 pub fn emit_glsl300_3d(prog: view Shader3DProg) -> (str, str, str) {
     let disp_call = if prog.displace_idx != S3D_NONE { "displace(lp, ln, uv, vcol)" } else { "lp" }
     let disp_n_call = if prog.displace_nrm_idx != S3D_NONE { "displace_normal(lp, ln, uv, vcol)" } else { "ln" }
-    let u_decl = "uniform mat4 u3d_vp;\nuniform mat4 u3d_model;\nuniform mat4 u3d_light_vp;\nuniform vec4 u3d_camera_pos;\nuniform vec4 u3d_light_dir;\nuniform vec4 u3d_light_color;\nuniform vec4 u3d_fog_color;\nuniform vec4 u3d_fog_params;\nuniform vec4 u3d_env_params;\nuniform vec4 u_params[16];\n"
+    let u_decl = "uniform mat4 u3d_vp;\nuniform mat4 u3d_model;\nuniform mat4 u3d_light_vp;\nuniform vec4 u3d_camera_pos;\nuniform vec4 u3d_light_dir;\nuniform vec4 u3d_light_color;\nuniform vec4 u3d_fog_color;\nuniform vec4 u3d_fog_params;\nuniform vec4 u3d_env_params;\nuniform vec4 u_params[16];\nuniform vec4 u_env[9];\nuniform vec4 u_ext[59];\n"
+    let aux_decl = "uniform sampler2D u_aux0;\nuniform sampler2D u_aux1;\nuniform sampler2D u_aux2;\nuniform sampler2D u_aux3;\nvec4 f3d_sample_aux_lod(int slot, vec2 uv, float lod) {\n  if (slot == 1) return textureLod(u_aux1, uv, lod);\n  if (slot == 2) return textureLod(u_aux2, uv, lod);\n  if (slot == 3) return textureLod(u_aux3, uv, lod);\n  return textureLod(u_aux0, uv, lod);\n}\n"
     let consts = s3d_emit_consts(prog, S3D_TGT_GLSL300)
     let vs_fns = s3d_emit_funcs_for_stage(prog, S3D_TGT_GLSL300, false)
-    let vs = "#version 300 es\nprecision highp float;\nuniform float u_flip_y;\n${u_decl}${consts}${vs_fns}"
+    let vs = "#version 300 es\nprecision highp float;\nuniform float u_flip_y;\n${u_decl}${aux_decl}${consts}${vs_fns}"
     vs.push("layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec3 a_nrm;\nlayout(location=2) in vec2 a_uv;\nlayout(location=3) in vec4 a_col;\n")
     vs.push("out vec3 v_wpos; out vec3 v_wnrm; out vec2 v_uv; out vec4 v_col;\n")
     vs.push("void main() {\n  vec3 lp = a_pos; vec3 ln = a_nrm; vec2 uv = a_uv; vec4 vcol = a_col;\n")
@@ -1617,7 +1965,7 @@ pub fn emit_glsl300_3d(prog: view Shader3DProg) -> (str, str, str) {
     vs.push("  vec3 rn = (u3d_model * vec4(dn, 0.0)).xyz; float rnl = length(rn);\n")
     vs.push("  vec4 clip = u3d_vp * wp; clip.z = clip.z * 2.0 - clip.w; clip.y *= u_flip_y; gl_Position = clip; v_wpos = wp.xyz; v_wnrm = (rnl > 1e-8) ? (rn / rnl) : vec3(0.0, 1.0, 0.0); v_uv = uv; v_col = vcol;\n}\n")
 
-    let vsi = "#version 300 es\nprecision highp float;\nuniform float u_flip_y;\n${u_decl}${consts}${vs_fns}"
+    let vsi = "#version 300 es\nprecision highp float;\nuniform float u_flip_y;\n${u_decl}${aux_decl}${consts}${vs_fns}"
     vsi.push("layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec3 a_nrm;\nlayout(location=2) in vec2 a_uv;\nlayout(location=3) in vec4 a_col;\n")
     vsi.push("layout(location=4) in vec4 i_mx;\nlayout(location=5) in vec4 i_my;\nlayout(location=6) in vec4 i_mz;\nlayout(location=7) in vec4 i_mw;\nlayout(location=8) in vec4 i_tint;\n")
     vsi.push("out vec3 v_wpos; out vec3 v_wnrm; out vec2 v_uv; out vec4 v_col;\n")
@@ -1627,19 +1975,78 @@ pub fn emit_glsl300_3d(prog: view Shader3DProg) -> (str, str, str) {
     vsi.push("  vec3 rn = (modm * vec4(dn, 0.0)).xyz; float rnl = length(rn);\n")
     vsi.push("  vec4 clip = u3d_vp * wp; clip.z = clip.z * 2.0 - clip.w; clip.y *= u_flip_y; gl_Position = clip; v_wpos = wp.xyz; v_wnrm = (rnl > 1e-8) ? (rn / rnl) : vec3(0.0, 1.0, 0.0); v_uv = uv; v_col = vcol;\n}\n")
 
-    let fs = "#version 300 es\nprecision highp float;\n${u_decl}"
-    fs.push("uniform sampler2D u_alb;\nuniform sampler2D u_aux;\nuniform sampler2D u_shadow;\n")
+    let fs = "#version 300 es\nprecision highp float;\nuniform float u_flip_y;\n${u_decl}${aux_decl}"
+    fs.push("uniform sampler2D u_alb;\nuniform sampler2D u_shadow;\nuniform sampler2D u_sdepth;\n")
     fs.push("vec4 f3d_sample_albedo(vec2 uv) { return texture(u_alb, uv); }\n")
-    fs.push("vec4 f3d_sample_aux(vec2 uv) { return texture(u_aux, uv); }\n")
-    fs.push("float f3d_sample_shadow(vec3 wpos) {\n  if (u3d_light_dir.w <= 0.0) return 1.0;\n  vec4 lc = u3d_light_vp * vec4(wpos, 1.0); if (lc.w <= 1e-6) return 1.0;\n  vec3 ndc = lc.xyz / lc.w; float ux = ndc.x * 0.5 + 0.5; float uy = ndc.y * 0.5 + 0.5;\n  if (ndc.z < 0.0 || ndc.z > 1.0 || ux < 0.0 || ux > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n  ivec2 dims = textureSize(u_shadow, 0); bool csm = (dims.x > dims.y);\n  float inv_w = 1.0 / float(max(dims.x, 1)); float ux_a = csm ? (ux * 0.5) : ux;\n  float u_min = 0.5 * inv_w; float u_max = csm ? (0.5 - 0.5 * inv_w) : (1.0 - 0.5 * inv_w);\n  float u_step = csm ? (u3d_env_params.z * 0.5) : u3d_env_params.z;\n  float occ = 0.0;\n  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n    float md = texture(u_shadow, vec2(clamp(ux_a + float(dx) * u_step, u_min, u_max), clamp(uy + float(dy) * u3d_env_params.z, 0.0, 1.0))).r;\n    if (ndc.z - u3d_env_params.y > md) occ += 1.0;\n  }\n  return 1.0 - (occ / 9.0) * u3d_light_dir.w;\n}\n")
-    fs.push("vec3 f3d_apply_fog(vec3 col, vec3 wpos) {\n  float m = u3d_fog_color.w; if (m < 0.5) return col;\n  float dist = length(wpos - u3d_camera_pos.xyz);\n  float fd = (m < 1.5) ? clamp((dist - u3d_fog_params.x) / max(u3d_fog_params.y - u3d_fog_params.x, 0.0001), 0.0, 1.0)\n    : ((m < 2.5) ? clamp(1.0 - exp(-u3d_fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d_fog_params.z * dist) * (u3d_fog_params.z * dist)), 0.0, 1.0));\n  float fh = (u3d_env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d_fog_params.w, 0.0) * u3d_env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n  return mix(col, u3d_fog_color.xyz, max(fd, fh));\n}\n")
+    fs.push("float f3d_sample_scene_depth(vec2 uv) { return texture(u_sdepth, clamp(uv, vec2(0.0), vec2(1.0))).r; }\n")
+    fs.push("vec2 f3d_screen_uv() { vec2 uv = gl_FragCoord.xy / vec2(max(textureSize(u_sdepth, 0), ivec2(1))); if (u_flip_y < 0.0) uv.y = 1.0 - uv.y; return uv; }\n")
+    fs.push("vec2 f3d_vogel(int i, int total, float rot) {\n  float r = sqrt((float(i) + 0.5) / float(total)); float th = float(i) * 2.39996323 + rot; return vec2(cos(th) * r, sin(th) * r);\n}\n")
+    fs.push("float f3d_sample_shadow(vec3 wpos) {\n  if (u3d_light_dir.w <= 0.0) return 1.0;\n")
+    fs.push("  ivec2 dims = textureSize(u_shadow, 0); bool use_csm = (u_ext[9].x > 0.5) && (dims.x > dims.y);\n")
+    fs.push("  float cam_dist = length(wpos - u3d_camera_pos.xyz); bool use_c1 = use_csm && (cam_dist > u_ext[9].y);\n")
+    fs.push("  mat4 lvp = use_c1 ? mat4(u_ext[5], u_ext[6], u_ext[7], u_ext[8]) : u3d_light_vp;\n")
+    fs.push("  vec4 lc = lvp * vec4(wpos, 1.0); if (lc.w <= 1e-6) return 1.0;\n")
+    fs.push("  vec3 ndc = lc.xyz / lc.w; float ux_loc = ndc.x * 0.5 + 0.5; float uy = ndc.y * 0.5 + 0.5;\n")
+    fs.push("  if (ndc.z < 0.0 || ndc.z > 1.0 || ux_loc < 0.0 || ux_loc > 1.0 || uy < 0.0 || uy > 1.0) return 1.0;\n")
+    fs.push("  float inv_sz = (u_env[4].w > 0.0) ? u_env[4].w : u3d_env_params.z;\n")
+    fs.push("  float bias = use_c1 ? u_ext[9].w : u3d_env_params.y;\n")
+    fs.push("  float half_tx = use_csm ? (0.25 * inv_sz) : (0.5 * inv_sz);\n")
+    fs.push("  float u_min = use_csm ? (use_c1 ? (0.5 + half_tx) : half_tx) : half_tx;\n")
+    fs.push("  float u_max = use_csm ? (use_c1 ? (1.0 - half_tx) : (0.5 - half_tx)) : (1.0 - half_tx);\n")
+    fs.push("  float ux_a = use_csm ? ((use_c1 ? 0.5 : 0.0) + ux_loc * 0.5) : ux_loc;\n")
+    fs.push("  float u_scale = use_csm ? 0.5 : 1.0;\n")
+    fs.push("  if (u_ext[9].z > 0.0) {\n")
+    fs.push("    float rot = fract(sin(wpos.x * 12.9898 + wpos.z * 78.233) * 43758.5453) * 6.2831853;\n")
+    fs.push("    float sr = u_ext[9].z * inv_sz; float bsum = 0.0; float bcnt = 0.0;\n")
+    fs.push("    for (int bi = 0; bi < 8; bi++) {\n      vec2 off = f3d_vogel(bi, 8, rot);\n")
+    fs.push("      float md = texture(u_shadow, vec2(clamp(ux_a + off.x * sr * u_scale, u_min, u_max), clamp(uy + off.y * sr, 0.0, 1.0))).r;\n")
+    fs.push("      if (ndc.z - bias > md) { bsum += md; bcnt += 1.0; }\n    }\n")
+    fs.push("    if (bcnt > 0.0) {\n      float avgb = bsum / bcnt;\n")
+    fs.push("      float pen = clamp((ndc.z - avgb) / max(avgb, 0.02), 0.15, 1.5) * u_ext[9].z * inv_sz; float occ = 0.0;\n")
+    fs.push("      for (int pi = 0; pi < 16; pi++) {\n        vec2 off = f3d_vogel(pi, 16, rot);\n")
+    fs.push("        float md = texture(u_shadow, vec2(clamp(ux_a + off.x * pen * u_scale, u_min, u_max), clamp(uy + off.y * pen, 0.0, 1.0))).r;\n")
+    fs.push("        if (ndc.z - bias > md) occ += 1.0;\n      }\n")
+    fs.push("      return 1.0 - (occ / 16.0) * u3d_light_dir.w;\n    }\n    return 1.0;\n  }\n")
+    fs.push("  float occ = 0.0;\n")
+    fs.push("  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {\n")
+    fs.push("    float md = texture(u_shadow, vec2(clamp(ux_a + float(dx) * inv_sz * u_scale, u_min, u_max), clamp(uy + float(dy) * inv_sz, 0.0, 1.0))).r;\n")
+    fs.push("    if (ndc.z - bias > md) occ += 1.0;\n  }\n")
+    fs.push("  return 1.0 - (occ / 9.0) * u3d_light_dir.w;\n}\n")
+    fs.push("vec3 f3d_eval_extra_lights(vec3 wpos, vec3 normal) {\n")
+    fs.push("  float nl = length(normal); vec3 n = (nl > 1e-8) ? (normal / nl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("  int cnt = min(int(u_ext[10].x + 0.5), 12); vec3 acc = vec3(0.0);\n")
+    fs.push("  for (int i = 0; i < 12; i++) {\n    if (i >= cnt) break;\n")
+    fs.push("    vec4 pk = u_ext[11 + i * 4]; vec4 dr = u_ext[12 + i * 4]; vec4 ci = u_ext[13 + i * 4]; vec4 cp = u_ext[14 + i * 4];\n")
+    fs.push("    int kind = int(pk.w + 0.5); if (kind == 0) continue;\n")
+    fs.push("    vec3 lv = vec3(0.0); float att = 0.0;\n")
+    fs.push("    if (kind == 1) { float dl = length(dr.xyz); lv = (dl > 1e-8) ? (dr.xyz / dl) : vec3(0.0, 1.0, 0.0); att = 1.0; }\n")
+    fs.push("    else { vec3 dv = pk.xyz - wpos; float dist = length(dv); lv = (dist > 1e-8) ? (dv / dist) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("      float rf = (dr.w > 0.0) ? max(1.0 - dist / dr.w, 0.0) : 1.0; att = (rf * rf) / (1.0 + 0.25 * dist * dist);\n")
+    fs.push("      if (kind == 3) { float sl = length(dr.xyz); vec3 sd = (sl > 1e-8) ? (dr.xyz / sl) : vec3(0.0, -1.0, 0.0);\n")
+    fs.push("        float cd = dot(-lv, sd); att *= clamp((cd - cp.y) / max(cp.x - cp.y, 0.0001), 0.0, 1.0); } }\n")
+    fs.push("    acc += ci.xyz * (max(ci.w, 0.0) * att * max(dot(n, lv), 0.0));\n  }\n  return acc;\n}\n")
+    fs.push("vec3 f3d_sample_sky_ibl(vec3 dir, float roughness) {\n")
+    fs.push("  float dl = length(dir); vec3 d = (dl > 1e-8) ? (dir / dl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("  float r = clamp(roughness, 0.0, 1.0); float up = clamp(d.y, 0.0, 1.0) * (1.0 - r * 0.65); float dn = clamp(-d.y, 0.0, 1.0) * (1.0 - r * 0.65); float mid = 1.0 - up - dn;\n")
+    fs.push("  vec3 col = u_env[6].xyz * mid + u_env[5].xyz * up + u_env[7].xyz * dn;\n")
+    fs.push("  if (u_env[8].w > 0.0) { float sl = length(u_env[8].xyz); vec3 sd = (sl > 1e-8) ? (u_env[8].xyz / sl) : vec3(0.0, 1.0, 0.0);\n")
+    fs.push("    col += vec3(1.0, 0.96, 0.85) * (pow(max(dot(d, sd), 0.0), 32.0 + (4.0 - 32.0) * r) * u_env[8].w); }\n")
+    fs.push("  return col * max(u_env[6].w, 1.0);\n}\n")
+    fs.push("vec3 f3d_apply_fog(vec3 col, vec3 wpos) {\n")
+    fs.push("  float m = u3d_fog_color.w; if (m < 0.5) return col;\n")
+    fs.push("  float dist = length(wpos - u3d_camera_pos.xyz);\n")
+    fs.push("  float fd = (m < 1.5) ? clamp((dist - u3d_fog_params.x) / max(u3d_fog_params.y - u3d_fog_params.x, 0.0001), 0.0, 1.0)\n")
+    fs.push("    : ((m < 2.5) ? clamp(1.0 - exp(-u3d_fog_params.z * dist), 0.0, 1.0) : clamp(1.0 - exp(-(u3d_fog_params.z * dist) * (u3d_fog_params.z * dist)), 0.0, 1.0));\n")
+    fs.push("  float fh = (u3d_env_params.w > 0.0) ? clamp(exp(-max(wpos.y - u3d_fog_params.w, 0.0) * u3d_env_params.w) * (1.0 - exp(-dist * 0.08)) * 0.6, 0.0, 1.0) : 0.0;\n")
+    fs.push("  return mix(col, u3d_fog_color.xyz, max(fd, fh));\n}\n")
     fs.push(consts)
     fs.push(s3d_emit_funcs_for_stage(prog, S3D_TGT_GLSL300, true))
     fs.push("in vec3 v_wpos; in vec3 v_wnrm; in vec2 v_uv; in vec4 v_col;\n")
-    fs.push("out vec4 o_col;\nvoid main() {\n  vec4 c = shade_3d(v_wpos, v_wnrm, v_uv, v_col);\n  float mx = u3d_env_params.x;\n  c = vec4(clamp(c.xyz, vec3(0.0), vec3(mx)), clamp(c.w, 0.0, 1.0));\n  if (c.w <= 0.0) discard;\n  o_col = c;\n}\n")
+    fs.push("out vec4 o_col;\nvoid main() {\n  vec4 c = shade_3d(v_wpos, v_wnrm, v_uv, v_col);\n  float mx = u3d_env_params.x;\n")
+    fs.push("  c = vec4(clamp(c.xyz, vec3(0.0), vec3(mx)), clamp(c.w, 0.0, 1.0));\n")
+    fs.push("  if (c.w <= 0.0) discard;\n  o_col = c;\n}\n")
     (vs, vsi, fs)
 }
-
 // -------------------------------------------------------------------------
 // Bounded Pure-Blood CPU Evaluator (Headless.Software Parity)
 // -------------------------------------------------------------------------
@@ -1732,9 +2139,79 @@ priv struct S3dExecCtx {
     param_vals: Vec<S3dVal>
     textures: view TextureSlotMap
     albedo_tex: TextureId
-    aux_tex: TextureId
+    aux_tex: [TextureId; 4]
+    scene_depth_tex: TextureId
+    screen_uv: math.Vec2
+    sky: Skybox3D
+    has_ibl: bool
+    extra_lights: ExtraLights3D
     shadow_val: f32
     steps: u64
+}
+
+priv fn s3d_eval_extra_lights_cpu(wpos: math.Vec3, normal: math.Vec3, extra: view ExtraLights3D) -> S3dVal {
+    let n = normal.normalize_or_zero()
+    if n.length_sq() <= 1e-8f32 { n = math.Vec3.Y }
+    let cnt = std.num.min(extra.count, 12u32)
+    let acc_r = 0.0f32
+    let acc_g = 0.0f32
+    let acc_b = 0.0f32
+    for i in 0..cnt.to_u64() {
+        let l = extra.lights[i]
+        let lv = math.Vec3.ZERO
+        let att = 0.0f32
+        match l.kind {
+            .Off => { continue }
+            .Directional => {
+                lv = l.dir.normalize_or_zero()
+                att = 1.0f32
+            }
+            .Point => {
+                let dvec = l.position.sub(wpos)
+                let dist = dvec.length()
+                lv = if dist > 1e-8f32 { dvec.scale(1.0f32 / dist) } else { math.Vec3.Y }
+                let rf = if l.range > 0.0f32 { std.f32.max(1.0f32 - dist / l.range, 0.0f32) } else { 1.0f32 }
+                att = (rf * rf) / (1.0f32 + 0.25f32 * dist * dist)
+            }
+            .Spot => {
+                let dvec = l.position.sub(wpos)
+                let dist = dvec.length()
+                lv = if dist > 1e-8f32 { dvec.scale(1.0f32 / dist) } else { math.Vec3.Y }
+                let rf = if l.range > 0.0f32 { std.f32.max(1.0f32 - dist / l.range, 0.0f32) } else { 1.0f32 }
+                att = (rf * rf) / (1.0f32 + 0.25f32 * dist * dist)
+                let sd = l.dir.normalize_or_zero()
+                let cd = lv.neg().dot(sd)
+                att = att * std.f32.clamp((cd - l.outer_cos) / std.f32.max(l.inner_cos - l.outer_cos, 0.0001f32), 0.0f32, 1.0f32)
+            }
+        }
+        let ndl = std.f32.max(n.dot(lv), 0.0f32)
+        let w = std.f32.max(l.intensity, 0.0f32) * att * ndl
+        acc_r = acc_r + (l.color.r.to_f32() / 255.0f32) * w
+        acc_g = acc_g + (l.color.g.to_f32() / 255.0f32) * w
+        acc_b = acc_b + (l.color.b.to_f32() / 255.0f32) * w
+    }
+    s3d_vf(S3D_T_VEC3F, acc_r, acc_g, acc_b, 0.0f32)
+}
+
+priv fn s3d_eval_sky_ibl_cpu(dir: math.Vec3, roughness: f32, sky: Skybox3D) -> S3dVal {
+    let d = dir.normalize_or_zero()
+    if d.length_sq() <= 1e-8f32 { d = math.Vec3.Y }
+    let r = std.f32.clamp(roughness, 0.0f32, 1.0f32)
+    let up = std.f32.clamp(d.y, 0.0f32, 1.0f32) * (1.0f32 - r * 0.65f32)
+    let dn = std.f32.clamp(-d.y, 0.0f32, 1.0f32) * (1.0f32 - r * 0.65f32)
+    let mid = 1.0f32 - up - dn
+    let cr = (sky.horizon.r.to_f32() * mid + sky.zenith.r.to_f32() * up + sky.ground.r.to_f32() * dn) / 255.0f32
+    let cg = (sky.horizon.g.to_f32() * mid + sky.zenith.g.to_f32() * up + sky.ground.g.to_f32() * dn) / 255.0f32
+    let cb = (sky.horizon.b.to_f32() * mid + sky.zenith.b.to_f32() * up + sky.ground.b.to_f32() * dn) / 255.0f32
+    if sky.sun_glow > 0.0f32 {
+        let sd = sky.sun_dir.normalize_or_zero()
+        let g = std.f32.pow(std.f32.max(d.dot(sd), 0.0f32), 32.0f32 + (4.0f32 - 32.0f32) * r) * sky.sun_glow
+        cr = cr + g
+        cg = cg + 0.96f32 * g
+        cb = cb + 0.85f32 * g
+    }
+    let mult = std.f32.max(sky.ibl_strength, 1.0f32)
+    s3d_vf(S3D_T_VEC3F, cr * mult, cg * mult, cb * mult, 0.0f32)
 }
 
 priv fn s3d_find_var(env: [S3dEnvVar], ni: u32) -> Option<u64> {
@@ -1867,9 +2344,45 @@ priv fn s3d_eval_expr(prog: view Shader3DProg, mut ctx: S3dExecCtx, mut env: Vec
                 let tc = ctx.textures.sample_rgba_f32(ctx.albedo_tex, av[0u64].f0, av[0u64].f1)
                 return s3d_vf(S3D_T_VEC4F, tc.0, tc.1, tc.2, tc.3)
             }
-            if nm == "sample_aux" && av.len() >= 1u64 {
-                let tc = ctx.textures.sample_rgba_f32(ctx.aux_tex, av[0u64].f0, av[0u64].f1)
+            if nm == "sample_aux_lod" && av.len() >= 2u64 {
+                let si = std.num.clamp(av[0u64].f0.to_i32(), 0, 3).to_u64()
+                let tc = ctx.textures.sample_rgba_f32(ctx.aux_tex[si], av[1u64].f0, av[1u64].f1)
                 return s3d_vf(S3D_T_VEC4F, tc.0, tc.1, tc.2, tc.3)
+            }
+            if nm == "sample_aux" {
+                if av.len() >= 2u64 {
+                    let si = std.num.clamp(av[0u64].f0.to_i32(), 0, 3).to_u64()
+                    let tc = ctx.textures.sample_rgba_f32(ctx.aux_tex[si], av[1u64].f0, av[1u64].f1)
+                    return s3d_vf(S3D_T_VEC4F, tc.0, tc.1, tc.2, tc.3)
+                }
+                if av.len() >= 1u64 {
+                    let tc = ctx.textures.sample_rgba_f32(ctx.aux_tex[0u64], av[0u64].f0, av[0u64].f1)
+                    return s3d_vf(S3D_T_VEC4F, tc.0, tc.1, tc.2, tc.3)
+                }
+            }
+            if nm == "sample_scene_depth" && av.len() >= 1u64 {
+                let d = ctx.textures.sample_depth_f32(ctx.scene_depth_tex, av[0u64].f0, av[0u64].f1)
+                return s3d_vf(S3D_T_FLOAT, d, 0.0f32, 0.0f32, 0.0f32)
+            }
+            if nm == "screen_uv" {
+                return s3d_vf(S3D_T_VEC2F, ctx.screen_uv.x, ctx.screen_uv.y, 0.0f32, 0.0f32)
+            }
+            if nm == "eval_extra_lights" && av.len() >= 2u64 {
+                return s3d_eval_extra_lights_cpu(
+                    math.Vec3.new(av[0u64].f0, av[0u64].f1, av[0u64].f2),
+                    math.Vec3.new(av[1u64].f0, av[1u64].f1, av[1u64].f2),
+                    ctx.extra_lights,
+                )
+            }
+            if nm == "sample_sky_ibl" && av.len() >= 2u64 {
+                return s3d_eval_sky_ibl_cpu(
+                    math.Vec3.new(av[0u64].f0, av[0u64].f1, av[0u64].f2),
+                    av[1u64].f0,
+                    ctx.sky,
+                )
+            }
+            if (nm == "dFdx" || nm == "dFdy" || nm == "dpdx" || nm == "dpdy" || nm == "fwidth") && av.len() >= 1u64 {
+                return s3d_vf(av[0u64].ty, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
             }
             if nm == "sample_shadow" { return s3d_vf(S3D_T_FLOAT, ctx.shadow_val, 0.0f32, 0.0f32, 0.0f32) }
             if nm == "apply_fog" && av.len() >= 2u64 { return s3d_apply_fog_cpu(av[0u64], av[1u64], ctx.scene) }
@@ -2107,7 +2620,8 @@ priv struct Shader3DSlot {
     alive: bool
     prog: Option<Shader3DProg>
     param_vals: Vec<S3dVal>
-    aux_tex: TextureId
+    aux_tex: [TextureId; 4]
+    scene_depth_tex: TextureId
     cached_msl: Option<str>
     cached_glsl450: Option<(str, str, str)>
     cached_hlsl50: Option<str>
@@ -2150,7 +2664,8 @@ pub fn Shader3DSlotMap.load_wgsl(mut m: Shader3DSlotMap, _id: str, source: str) 
         m.slots[si].alive = true
         m.slots[si].prog = .Some(move prog)
         m.slots[si].param_vals = move pvals
-        m.slots[si].aux_tex = TextureId.NONE
+        m.slots[si].aux_tex = [TextureId.NONE; 4]
+        m.slots[si].scene_depth_tex = TextureId.NONE
         m.slots[si].cached_msl = .None
         m.slots[si].cached_glsl450 = .None
         m.slots[si].cached_hlsl50 = .None
@@ -2167,7 +2682,8 @@ pub fn Shader3DSlotMap.load_wgsl(mut m: Shader3DSlotMap, _id: str, source: str) 
         alive: true,
         prog: .Some(move prog),
         param_vals: move pvals,
-        aux_tex: TextureId.NONE,
+        aux_tex: [TextureId.NONE; 4],
+        scene_depth_tex: TextureId.NONE,
         cached_msl: .None,
         cached_glsl450: .None,
         cached_hlsl50: .None,
@@ -2192,7 +2708,8 @@ pub fn Shader3DSlotMap.remove(mut m: Shader3DSlotMap, id: Shader3DId) -> bool {
     m.slots[idx].alive = false
     m.slots[idx].prog = .None
     m.slots[idx].param_vals.clear()
-    m.slots[idx].aux_tex = TextureId.NONE
+    m.slots[idx].aux_tex = [TextureId.NONE; 4]
+    m.slots[idx].scene_depth_tex = TextureId.NONE
     m.slots[idx].cached_msl = .None
     m.slots[idx].cached_glsl450 = .None
     m.slots[idx].cached_hlsl50 = .None
@@ -2254,14 +2771,41 @@ pub fn Shader3DSlotMap.set_color(mut m: Shader3DSlotMap, id: Shader3DId, name: s
 }
 
 pub fn Shader3DSlotMap.set_aux_texture(mut m: Shader3DSlotMap, id: Shader3DId, tex: TextureId) -> bool {
-    if !m.is_valid(id) { return false }
-    m.slots[id.id.to_u64()].aux_tex = tex
-    true
+    m.set_aux_texture_slot(id, 0u32, tex)
 }
 
 pub fn Shader3DSlotMap.aux_texture(m: view Shader3DSlotMap, id: Shader3DId) -> TextureId {
+    m.aux_texture_slot(id, 0u32)
+}
+
+pub fn Shader3DSlotMap.set_aux_texture_slot(mut m: Shader3DSlotMap, id: Shader3DId, slot: u32, tex: TextureId) -> bool {
+    if !m.is_valid(id) || slot >= 4u32 { return false }
+    m.slots[id.id.to_u64()].aux_tex[slot.to_u64()] = tex
+    true
+}
+
+pub fn Shader3DSlotMap.aux_texture_slot(m: view Shader3DSlotMap, id: Shader3DId, slot: u32) -> TextureId {
+    if !m.is_valid(id) || slot >= 4u32 { return TextureId.NONE }
+    m.slots[id.id.to_u64()].aux_tex[slot.to_u64()]
+}
+
+pub fn Shader3DSlotMap.set_scene_depth_texture(mut m: Shader3DSlotMap, id: Shader3DId, tex: TextureId) -> bool {
+    if !m.is_valid(id) { return false }
+    m.slots[id.id.to_u64()].scene_depth_tex = tex
+    true
+}
+
+pub fn Shader3DSlotMap.scene_depth_texture(m: view Shader3DSlotMap, id: Shader3DId) -> TextureId {
     if !m.is_valid(id) { return TextureId.NONE }
-    m.slots[id.id.to_u64()].aux_tex
+    m.slots[id.id.to_u64()].scene_depth_tex
+}
+
+pub fn Shader3DSlotMap.has_displace(m: view Shader3DSlotMap, id: Shader3DId) -> bool {
+    if !m.is_valid(id) { return false }
+    match m.slots[id.id.to_u64()].prog {
+        .Some(ref_p) => ref_p.displace_idx != S3D_NONE,
+        .None => false,
+    }
 }
 
 pub fn Shader3DSlotMap.set_backend_handle(mut m: Shader3DSlotMap, id: Shader3DId, slot: u32, gen: u32) -> bool {
@@ -2397,6 +2941,11 @@ pub fn Shader3DSlotMap.eval_vertex(
                 textures,
                 albedo_tex: TextureId.NONE,
                 aux_tex: m.slots[idx].aux_tex,
+                scene_depth_tex: m.slots[idx].scene_depth_tex,
+                screen_uv: math.Vec2.ZERO,
+                sky: Skybox3D.default(),
+                has_ibl: false,
+                extra_lights: ExtraLights3D.empty(),
                 shadow_val: 1.0f32,
                 steps: 0u64,
             }
@@ -2423,8 +2972,8 @@ pub fn Shader3DSlotMap.eval_vertex(
     }
 }
 
-/// Evaluates `shade_3d` on CPU for `Headless.Software` fragment parity.
-pub fn Shader3DSlotMap.eval_fragment(
+/// Evaluates `shade_3d` on CPU for `Headless.Software` fragment parity with screen UV, IBL, and extra lights.
+pub fn Shader3DSlotMap.eval_fragment_ex(
     m: view Shader3DSlotMap,
     id: Shader3DId,
     wpos: math.Vec3,
@@ -2435,6 +2984,10 @@ pub fn Shader3DSlotMap.eval_fragment(
     albedo_tex: TextureId,
     textures: view TextureSlotMap,
     shadow_val: f32,
+    screen_uv: math.Vec2,
+    sky: Skybox3D,
+    has_ibl: bool,
+    extra_lights: ExtraLights3D,
 ) -> (f32, f32, f32, f32) {
     if !m.is_valid(id) { return color }
     let idx = id.id.to_u64()
@@ -2447,6 +3000,11 @@ pub fn Shader3DSlotMap.eval_fragment(
                 textures,
                 albedo_tex,
                 aux_tex: m.slots[idx].aux_tex,
+                scene_depth_tex: m.slots[idx].scene_depth_tex,
+                screen_uv,
+                sky,
+                has_ibl,
+                extra_lights: extra_lights.clone(),
                 shadow_val,
                 steps: 0u64,
             }
@@ -2467,4 +3025,34 @@ pub fn Shader3DSlotMap.eval_fragment(
         }
         .None => color,
     }
+}
+
+/// Evaluates `shade_3d` on CPU for `Headless.Software` fragment parity.
+pub fn Shader3DSlotMap.eval_fragment(
+    m: view Shader3DSlotMap,
+    id: Shader3DId,
+    wpos: math.Vec3,
+    normal: math.Vec3,
+    uv: math.Vec2,
+    color: (f32, f32, f32, f32),
+    scene: Shader3DSceneUniforms,
+    albedo_tex: TextureId,
+    textures: view TextureSlotMap,
+    shadow_val: f32,
+) -> (f32, f32, f32, f32) {
+    m.eval_fragment_ex(
+        id,
+        wpos,
+        normal,
+        uv,
+        color,
+        scene,
+        albedo_tex,
+        textures,
+        shadow_val,
+        math.Vec2.ZERO,
+        Skybox3D.default(),
+        false,
+        ExtraLights3D.empty(),
+    )
 }

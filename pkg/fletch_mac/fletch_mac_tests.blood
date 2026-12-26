@@ -2156,3 +2156,97 @@ test "M61 macOS 82-key map, MouseCursor, portable backing_scale/resize/close int
         assert MacSys.file_dialog_poll(mut buf, mut st) == 0 && st[0u64] == 0
     }
 }
+
+@target(os: "macos")
+test "M62 macOS Metal Shader3D multi-aux, vertex sample_aux_lod, scene depth, extra lights, sky IBL, and displaced shadow pass" {
+    let m62_wgsl = "struct Params {
+  tint: vec4f,
+  disp_scale: f32,
+  rough: f32,
+  _p0: f32,
+  _p1: f32,
+};
+
+fn displace(pos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+  let h = sample_aux_lod(0, uv, 0.0).r * params.disp_scale;
+  return vec3f(pos.x, pos.y + h, pos.z);
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+  let a0 = sample_aux(0, uv).rgb;
+  let a1 = sample_aux(1, uv).rgb;
+  let a2 = sample_aux(2, uv).rgb;
+  let a3 = sample_aux(3, uv).rgb;
+  let sd = sample_scene_depth(screen_uv());
+  let ex = eval_extra_lights(wpos, normal);
+  let ibl = sample_sky_ibl(normal, params.rough);
+  let sh = sample_shadow(wpos);
+  let df = length(fwidth(wpos.xz));
+  let base = (a0 + a1 + a2 + a3) * 0.25 * params.tint.rgb;
+  let col = base * (0.25 + 0.75 * sh) + ex * 0.5 + ibl * 0.3 + vec3f(sd * 0.08 + df * 0.01);
+  return vec4f(col, 1.0);
+}
+"
+    provide { fletch_mac.MacSys, fletch_mac.Offscreen(128u32, 96u32) } {
+        let rt = fletch.load_render_texture(128u32, 96u32)
+        let t0 = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(255u8, 60u8, 60u8)))
+        let t1 = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(60u8, 255u8, 60u8)))
+        let t2 = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(60u8, 60u8, 255u8)))
+        let t3 = fletch.load_texture_from_image(fletch.gen_image_color(4u32, 4u32, fletch.Rgba.rgb(255u8, 230u8, 60u8)))
+        let sh = fletch.load_shader_3d_wgsl("mtl_m62", m62_wgsl)?
+        assert fletch.set_shader_3d_vec4(sh, "tint", math.Vec4.new(1.0f32, 1.0f32, 1.0f32, 1.0f32))
+        assert fletch.set_shader_3d_f32(sh, "disp_scale", 0.5f32)
+        assert fletch.set_shader_3d_f32(sh, "rough", 0.25f32)
+        assert fletch.set_shader_3d_texture_slot(sh, 0u32, t0)
+        assert fletch.set_shader_3d_texture_slot(sh, 1u32, t1)
+        assert fletch.set_shader_3d_texture_slot(sh, 2u32, t2)
+        assert fletch.set_shader_3d_texture_slot(sh, 3u32, t3)
+        assert fletch.set_shader_3d_scene_depth(sh, fletch.render_texture_depth(rt))
+
+        let ld = math.Vec3.new(0.4f32, 0.8f32, 0.4f32).normalize_or_zero()
+        let cam = fletch.Camera3D { position: math.Vec3.new(0.0f32, 3.8f32, 6.8f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 40.0f32 }
+        let plane = fletch.gen_mesh_plane(8.0f32, 8.0f32, fletch.WHITE)
+        let cube = fletch.gen_mesh_cube(1.4f32, 1.4f32, 1.4f32, fletch.WHITE)
+        let extra = fletch.ExtraLights3D.empty()
+        let _ = extra.push(fletch.Light3D.point(math.Vec3.new(1.2f32, 1.8f32, 0.8f32), fletch.GOLD, 6.0f32, 1.4f32))
+        let sky = fletch.Skybox3D { zenith: fletch.SKYBLUE, horizon: fletch.WHITE, ground: fletch.DARKGRAY, sun_dir: ld, ibl_strength: 0.8f32, sun_glow: 0.5f32 }
+        let shcfg = fletch.ShadowConfig.ortho_for_light(ld, math.Vec3.ZERO, 6.0f32, 0.1f32, 12.0f32, 128u32, 0.01f32, 0.7f32)
+
+        fletch.begin_texture_mode(rt)
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_3d(cube, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+
+        fletch.begin_shadow_pass_3d(shcfg)
+        fletch.begin_shader_mode_3d(sh, 0.0f32)
+        fletch.draw_mesh_3d(cube, math.Mat4.from_translation(math.Vec3.new(0.0f32, 0.8f32, 0.0f32)), fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+        fletch.end_shadow_pass_3d()
+
+        fletch.clear_background(fletch.Rgba.rgb(12u8, 16u8, 28u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_ibl_3d(sky)
+        fletch.set_extra_lights_3d(extra)
+        fletch.begin_shader_mode_3d(sh, 0.0f32)
+        fletch.draw_mesh_3d(plane, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+        fletch.end_mode_3d()
+        let img_a = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        fletch.clear_background(fletch.Rgba.rgb(12u8, 16u8, 28u8))
+        fletch.begin_mode_3d(cam)
+        fletch.set_extra_lights_3d(fletch.ExtraLights3D.empty())
+        fletch.draw_mesh_3d(plane, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.DARKGRAY)
+        fletch.end_mode_3d()
+        let img_b = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+
+        let diff = image.diff(img_a, img_b, image.DiffOptions.within(4u8))?
+        assert diff.mismatched > 500u64
+        assert fletch.unload_shader_3d(sh)
+        assert fletch.unload_render_texture(rt)
+    }
+}

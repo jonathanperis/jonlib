@@ -430,7 +430,7 @@ pub fn terra_web_frame(
     }
     push_web_hud_trail(mut world, w, h)
 
-    let (ok, vis_chunks) = provide { fletch_web.GpuPassCanvas(w, h) } {
+    let (ok, vis_chunks) = provide { fletch_web.GpuPassCanvasLite(w, h) } {
         let assets = terra_core.TerraAssets.create(world)
         let vc = terra_core.render_terra_frame(world, mut assets, w, h)
         let ok_base = fletch_web.FrameControl.export_frame(

@@ -263,7 +263,7 @@ for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, 
   const dv2 = must(2048 * 20), di2 = must(4096 * 4), dd2 = must(32 * 16), dtd = must(8 * 16), dtp = must(4096), dhdr = must(64);
   const dsd3 = must(32 * 32), dd3x = must(32 * 32), dinst = must(16 * 80), dd2x = must(64 * 32);
   const drtd = must(8 * 32), dpfx = must(16 * 64), denv = must(144), dsky = must(80), dehdr = must(64);
-  const dext3 = must(944), dcdesc = must(8 * 40), dcdraw = must(8 * 560), dcsrc = must(65536);
+  const dext3 = must(944), dcdesc = must(8 * 40), dcdraw = must(8 * 576), dcsrc = must(65536);
   const okM57 = e.fletch_web_build_m57_diorama_frame(
     320, 240, 8,
     dv3.p, 4096, di3.p, 12288, dd3.p, 32, du3.p, 32,
@@ -288,7 +288,7 @@ for (const b of [mv3, mi3, md3, mu3, mv2, mi2, md2, mtd, mtp, mhdr, msd3, md3x, 
   const descs = readM15Shader3DDescs(e.memory, dcdesc.p, meh[10]);
   const draws = readM15Shader3DDraws(e.memory, dcdraw.p, meh[11]);
   assert.equal(descs.length, meh[10]);
-  assert.equal(draws.byteLength, meh[11] * 560);
+  assert.equal(draws.byteLength, meh[11] * 576);
   assert.ok(descs[0].wgslLen > 100 && descs[0].vsLen > 100 && descs[0].fsLen > 100);
   for (const b of [dv3, di3, dd3, du3, dv2, di2, dd2, dtd, dtp, dhdr, dsd3, dd3x, dinst, dd2x, drtd, dpfx, denv, dsky, dehdr, dext3, dcdesc, dcdraw, dcsrc]) e.blood_free(b.p, b.n);
 }

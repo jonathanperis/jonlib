@@ -144,6 +144,28 @@ pub layer fletch_android.AudioOutput(sample_rate: u32, headless: bool): fletch.A
     fn set_master_effect(slot: u32, effect: fletch.AudioEffect) { Shared.with_mutex(state) { mut s => s.mixer.set_master_effect(slot, effect) } }
     fn clear_master_effects() { Shared.with_mutex(state) { mut s => s.mixer.clear_master_effects() } }
     fn set_master_volume(volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_master_volume(volume) } }
+    fn set_bus_volume(bus: fletch.AudioBus, volume: f32) { Shared.with_mutex(state) { mut s => s.mixer.set_bus_volume(bus, volume) } }
+    fn get_bus_volume(bus: fletch.AudioBus) -> f32 { Shared.with_mutex(state) { s => s.mixer.get_bus_volume(bus) } }
+    fn play_sound_on_bus(id: fletch.SoundId, bus: fletch.AudioBus, volume: f32, pan: f32, pitch: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play_on_bus(id, bus, volume, pan, pitch, looping) }
+    }
+    fn play_sound_3d_on_bus(id: fletch.SoundId, bus: fletch.AudioBus, source: fletch.AudioSource3D, volume: f32, looping: bool) -> i32 {
+        Shared.with_mutex(state) { mut s => s.mixer.play_3d_on_bus(id, bus, source, volume, looping) }
+    }
+    fn set_music_bus(id: fletch.MusicId, bus: fletch.AudioBus) { Shared.with_mutex(state) { mut s => s.mixer.set_music_bus(id, bus) } }
+    fn set_bus_ducking(bus: fletch.AudioBus, mode: fletch.AudioDuckMode, target_gain: f32, attack_sec: f32, release_sec: f32) {
+        Shared.with_mutex(state) { mut s => s.mixer.set_bus_ducking(bus, mode, target_gain, attack_sec, release_sec) }
+    }
+    fn trigger_bus_duck(active: bool) { Shared.with_mutex(state) { mut s => s.mixer.trigger_bus_duck(active) } }
+    fn set_music_loop_points(id: fletch.MusicId, start_sec: f32, end_sec: f32, xfade_sec: f32) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.set_music_loop_points(id, start_sec, end_sec, xfade_sec) }
+    }
+    fn fade_music(id: fletch.MusicId, target_volume: f32, duration_sec: f32, stop_on_end: bool) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.fade_music(id, target_volume, duration_sec, stop_on_end) }
+    }
+    fn crossfade_music(from_id: fletch.MusicId, to_id: fletch.MusicId, duration_sec: f32) -> bool {
+        Shared.with_mutex(state) { mut s => s.mixer.crossfade_music(from_id, to_id, duration_sec) }
+    }
     fn active_voices() -> u32 { Shared.with_mutex(state) { s => s.mixer.active_voice_count() } }
     fn pump_audio(frames: u64) -> u64 {
         Shared.with_mutex(state) { mut s =>

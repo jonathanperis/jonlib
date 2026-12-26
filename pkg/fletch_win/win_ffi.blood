@@ -364,6 +364,7 @@ extern service WinSys {
         scene: WinShader3DScene,
         params: [u8],
     ) -> i32 = "fletch_win_set_custom_shader_3d"
+    fn set_custom_shader_3d_slot(handle: u64, slot_idx: u32, tex_slot: u32, tex_gen: u32) = "fletch_win_set_custom_shader_3d_slot"
     fn clear_custom_shader_3d(handle: u64) = "fletch_win_clear_custom_shader_3d"
     fn set_material_maps(
         handle: u64,
