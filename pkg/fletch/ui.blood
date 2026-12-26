@@ -177,12 +177,21 @@ pub struct UiContext {
     pub modal_active: bool
     pub prev_modal_active: bool
     pub in_modal: bool
+    pub modal_depth: u32
+    pub modal_max_depth: u32
+    pub prev_modal_max_depth: u32
+    pub modal_rect: Rect
+    pub prev_modal_rect: Rect
+    modal_rect_stack: [Rect; 8]
     pub pending_tooltip: str
     pub pending_tooltip_anchor: Rect
     pub popup_active: bool
     pub prev_popup_active: bool
     pub popup_id: u32
+    pub prev_popup_id: u32
     pub popup_kind: u8
+    pub popup_modal_depth: u32
+    pub prev_popup_modal_depth: u32
     pub popup_rect: Rect
     pub prev_popup_rect: Rect
     pub popup_anchor_h: i32
@@ -193,8 +202,11 @@ pub struct UiContext {
     pub popup_scroll_y: f32
     pub popup_scroll_owner: u32
     pub popup_hovered_idx: i32
+    pub popup_nav_idx: i32
+    pub popup_nav_owner: u32
     pub popup_max_h: i32
     pub popup_consumed_click: bool
+    pub ime: ImeComposition
     focus_order: Vec<u32>
     focus_bounds: Vec<Rect>
     stick_up_held: bool
@@ -208,6 +220,7 @@ pub struct UiContext {
 pub fn UiContext.new(style: UiStyle) -> UiContext {
     let chars: [u32; 16] = [0u32; 16]
     let clips: [Rect; 8] = [Rect { x: 0, y: 0, w: 0, h: 0 }; 8]
+    let mrects: [Rect; 8] = [Rect { x: 0, y: 0, w: 0, h: 0 }; 8]
     let focus_order: Vec<u32> = []
     let focus_bounds: Vec<Rect> = []
     UiContext {
@@ -263,12 +276,21 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         modal_active: false,
         prev_modal_active: false,
         in_modal: false,
+        modal_depth: 0u32,
+        modal_max_depth: 0u32,
+        prev_modal_max_depth: 0u32,
+        modal_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        prev_modal_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
+        modal_rect_stack: mrects,
         pending_tooltip: "",
         pending_tooltip_anchor: Rect { x: 0, y: 0, w: 0, h: 0 },
         popup_active: false,
         prev_popup_active: false,
         popup_id: 0u32,
+        prev_popup_id: 0u32,
         popup_kind: 0u8,
+        popup_modal_depth: 0u32,
+        prev_popup_modal_depth: 0u32,
         popup_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
         prev_popup_rect: Rect { x: 0, y: 0, w: 0, h: 0 },
         popup_anchor_h: 20,
@@ -279,8 +301,11 @@ pub fn UiContext.new(style: UiStyle) -> UiContext {
         popup_scroll_y: 0.0f32,
         popup_scroll_owner: 0u32,
         popup_hovered_idx: -1,
+        popup_nav_idx: -1,
+        popup_nav_owner: 0u32,
         popup_max_h: 240,
         popup_consumed_click: false,
+        ime: ImeComposition.empty(),
         focus_order,
         focus_bounds,
         stick_up_held: false,
@@ -398,23 +423,47 @@ pub fn UiContext.set_tooltip(mut ui: UiContext, anchor: Rect, text: str) {
     ui.pending_tooltip_anchor = anchor
 }
 
+pub fn UiContext.set_viewport(mut ui: UiContext, viewport: Rect) {
+    if viewport.w > 0 && viewport.h > 0 {
+        ui.last_viewport = viewport
+    }
+}
+
+pub fn UiContext.set_ime_composition(mut ui: UiContext, ime: ImeComposition) {
+    ui.ime = ime.duplicate()
+}
+
+priv fn ui_ime_active(ui: view UiContext) -> bool {
+    ui.ime.active && ui.ime.preedit.len() > 0u64
+}
+
 priv fn apply_raw_input(mut ui: UiContext, inp: UiRawInput, chars: [u32], char_n: u64) {
     ui.hot_id = 0u32
     ui.hot_sub = 0u8
     ui.clip_depth = 0u64
-    ui.prev_modal_active = ui.modal_active
+    ui.prev_modal_max_depth = ui.modal_max_depth
+    ui.prev_modal_active = ui.prev_modal_max_depth > 0u32
+    ui.prev_modal_rect = ui.modal_rect
+    ui.modal_max_depth = 0u32
+    ui.modal_depth = 0u32
     ui.modal_active = false
     ui.in_modal = false
+    ui.modal_rect = Rect { x: 0, y: 0, w: 0, h: 0 }
     ui.pending_tooltip = ""
     ui.pending_tooltip_anchor = Rect { x: 0, y: 0, w: 0, h: 0 }
     ui.prev_popup_active = ui.popup_active
+    ui.prev_popup_id = ui.popup_id
     ui.prev_popup_rect = ui.popup_rect
+    ui.prev_popup_modal_depth = ui.popup_modal_depth
     ui.popup_active = false
+    ui.popup_id = 0u32
     ui.popup_kind = 0u8
+    ui.popup_modal_depth = 0u32
     ui.popup_anchor_h = 20
     ui.popup_items.clear()
     ui.popup_hovered_idx = -1
     ui.popup_consumed_click = false
+    ui.ime = ImeComposition.empty()
     ui.focus_order.clear()
     ui.focus_bounds.clear()
     ui.mouse = if inp.mouse.x.is_finite() && inp.mouse.y.is_finite() { inp.mouse } else { math.Vec2.ZERO }
@@ -495,6 +544,8 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
     let gp_avail = is_gamepad_available(0u32)
     let mods = get_key_modifiers()
     let prim = mods.primary_shortcut()
+    let z_hit = is_key_pressed(.Z) || is_key_pressed_repeat(.Z)
+    let y_hit = is_key_pressed(.Y) || is_key_pressed_repeat(.Y)
     let raw = UiRawInput {
         mouse: get_mouse_position(),
         wheel_y: wheel.y,
@@ -520,8 +571,8 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
         shortcut_copy: prim && is_key_pressed(.C),
         shortcut_cut: prim && is_key_pressed(.X),
         shortcut_paste: prim && is_key_pressed(.V),
-        shortcut_undo: prim && !mods.shift && is_key_pressed(.Z),
-        shortcut_redo: prim && (is_key_pressed(.Y) || (mods.shift && is_key_pressed(.Z))),
+        shortcut_undo: prim && !mods.shift && z_hit,
+        shortcut_redo: prim && (y_hit || (mods.shift && z_hit)),
         modifiers: mods,
         nav_up: stick_up || (gp_avail && is_gamepad_button_pressed(0u32, .DpadUp)),
         nav_down: stick_down || (gp_avail && is_gamepad_button_pressed(0u32, .DpadDown)),
@@ -533,6 +584,7 @@ pub fn UiContext.begin_frame(mut ui: UiContext) needs { Input } {
         nav_next_tab: gp_avail && is_gamepad_button_pressed(0u32, .RightBumper),
     }
     apply_raw_input(mut ui, raw, chars, n)
+    ui.ime = get_ime_composition()
 }
 
 priv fn rect_center_f64(r: Rect) -> (f64, f64) {
@@ -553,7 +605,8 @@ priv fn ui_step_focus_spatial(mut ui: UiContext) {
         }
     }
     if cur_idx == count {
-        ui.nav_focus_id = ui.focus_order[0u64]
+        ui.nav_focus_id = if ui.key_tab && ui.modifiers.shift { ui.focus_order[count - 1u64] } else { ui.focus_order[0u64] }
+        if ui.key_tab { ui.gamepad_mode = true }
         return
     }
     if ui.key_tab {
@@ -594,7 +647,11 @@ pub fn UiContext.end_frame(mut ui: UiContext) {
         ui.active_id = 0u32
         ui.active_sub = 0u8
     }
-    if ui.key_tab || ui.nav_up || ui.nav_down || ui.nav_left || ui.nav_right {
+    if !ui.popup_active && (ui.key_tab || ui.nav_up || ui.nav_down || ui.nav_left || ui.nav_right) {
+        if ui.key_tab && ui.focus_id != 0u32 {
+            ui.nav_focus_id = ui.focus_id
+            ui.focus_id = 0u32
+        }
         ui_step_focus_spatial(mut ui)
     } else if ui.gamepad_mode && ui.focus_order.len() > 0u64 {
         let found = for i in 0..ui.focus_order.len() {
@@ -609,7 +666,8 @@ pub fn UiContext.end_frame(mut ui: UiContext) {
 }
 
 pub fn ui_is_blocked_by_modal(ui: view UiContext) -> bool {
-    ui.prev_modal_active && !ui.in_modal
+    let top_depth = std.num.max(ui.prev_modal_max_depth, ui.modal_max_depth)
+    top_depth > 0u32 && ui.modal_depth < top_depth
 }
 
 pub fn ui_register_focusable(mut ui: UiContext, id: u32, bounds: Rect) {
@@ -636,16 +694,49 @@ pub fn ui_draw_focus_ring(ui: view UiContext, id: u32, bounds: Rect) needs { Dra
 pub fn ui_begin_modal(mut ui: UiContext, bounds: Rect, title: str, viewport: Rect) needs { Draw } {
     if viewport.w > 0 && viewport.h > 0 {
         draw_rectangle(viewport.x, viewport.y, viewport.w, viewport.h, Rgba.new(0u8, 0u8, 0u8, 140u8))
+        ui.last_viewport = viewport
+    }
+    if ui.modal_depth < 8u32 {
+        ui.modal_rect_stack[ui.modal_depth.to_u64()] = bounds
+    }
+    ui.modal_depth = ui.modal_depth + 1u32
+    if ui.modal_depth > ui.modal_max_depth {
+        ui.modal_max_depth = ui.modal_depth
     }
     ui.modal_active = true
     ui.in_modal = true
-    ui.focus_order.clear()
-    ui.focus_bounds.clear()
+    ui.modal_rect = bounds
+    if ui.modal_depth > ui.prev_modal_max_depth {
+        ui.active_id = 0u32
+        ui.active_sub = 0u8
+        ui.focus_id = 0u32
+    }
+    if ui.popup_active && ui.popup_modal_depth < ui.modal_depth {
+        ui.popup_active = false
+        ui.popup_id = 0u32
+        ui.popup_kind = 0u8
+        ui.popup_items.clear()
+        ui.popup_rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+        ui.popup_nav_owner = 0u32
+        ui.popup_nav_idx = -1
+    }
+    if ui.modal_depth >= ui.prev_modal_max_depth {
+        ui.focus_order.clear()
+        ui.focus_bounds.clear()
+    }
     ui_panel(ui, bounds, title)
 }
 
 pub fn ui_end_modal(mut ui: UiContext) {
-    ui.in_modal = false
+    if ui.modal_depth > 0u32 {
+        ui.modal_depth = ui.modal_depth - 1u32
+    }
+    ui.in_modal = ui.modal_depth > 0u32
+    if ui.modal_depth > 0u32 && ui.modal_depth <= 8u32 {
+        ui.modal_rect = ui.modal_rect_stack[(ui.modal_depth - 1u32).to_u64()]
+    } else if ui.modal_depth == 0u32 {
+        ui.modal_rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
 }
 
 priv fn ui_font_px(s: UiStyle) -> i32 {
@@ -698,8 +789,14 @@ priv fn rect_intersect_i64(a: Rect, b: Rect) -> Rect {
 
 priv fn ui_point_in_ctx(ui: view UiContext, bounds: Rect, p: math.Vec2) -> bool {
     if ui_is_blocked_by_modal(ui) { return false }
-    if ui.prev_popup_active && rect_contains_i64(ui.prev_popup_rect, p) { return false }
-    if ui.popup_active && rect_contains_i64(ui.popup_rect, p) { return false }
+    if ui.prev_popup_active && ui.modal_depth <= ui.prev_popup_modal_depth {
+        if rect_contains_i64(ui.prev_popup_rect, p) { return false }
+        if ui.mouse_pressed || ui.mouse_released || ui.right_pressed { return false }
+    }
+    if ui.popup_active && ui.modal_depth <= ui.popup_modal_depth {
+        if rect_contains_i64(ui.popup_rect, p) { return false }
+        if ui.mouse_pressed || ui.mouse_released || ui.right_pressed { return false }
+    }
     if !rect_contains_i64(bounds, p) { return false }
     if ui.clip_depth > 0u64 {
         let top = ui.clip_stack[ui.clip_depth - 1u64]
@@ -876,7 +973,7 @@ pub fn ui_slider_f32(
     let hi64 = hi.to_f64()
     let span64 = hi64 - lo64
     let is_active = is_valid_id && ui.active_id == id && ui.active_sub == 0u8
-    if is_active && (ui.mouse_down || ui.mouse_pressed || ui.mouse_released) && span64 > 0.0 {
+    if is_active && (ui.mouse_down || ui.mouse_pressed || ui.mouse_released) && span64 > 0.0 && !ui_is_blocked_by_modal(ui) {
         let t64 = std.f64.clamp((ui.mouse.x.to_f64() - bounds.x.to_f64()) / bounds.w.to_f64(), 0.0, 1.0)
         val = std.f32.clamp((lo64 * (1.0 - t64) + hi64 * t64).to_f32(), lo, hi)
     } else if is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && span64 > 0.0 && !ui_is_blocked_by_modal(ui) {
@@ -1167,7 +1264,7 @@ priv fn textbox_ex_core(
         }
     }
     if state.dragging {
-        if ui.mouse_down && is_valid_id && ui.active_id == id {
+        if ui.mouse_down && is_valid_id && ui.active_id == id && !ui_is_blocked_by_modal(ui) {
             let rel_x = ui.mouse.x - (bounds.x + pad).to_f32() + state.scroll_x
             let pos = tb_byte_at_x(ui, text, rel_x)
             state.set_caret(pos, true)
@@ -1180,8 +1277,18 @@ priv fn textbox_ex_core(
     let did_cut = false
     let cut_slice = ""
     let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+        ui.focus_id = id
+        focused = true
+    }
+    let ime_on = ui_ime_active(ui)
     if focused {
-        if ui.key_escape || ui.nav_cancel {
+        if !ime_on && (ui.key_escape || ui.nav_cancel) {
+            ui.focus_id = 0u32
+            state.dragging = false
+            focused = false
+        } else if !ime_on && ui.key_tab {
+            ui.nav_focus_id = id
             ui.focus_id = 0u32
             state.dragging = false
             focused = false
@@ -1231,36 +1338,38 @@ priv fn textbox_ex_core(
                     state.set_caret(res.1, false)
                 }
             }
-            if ui.key_left {
-                let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).0 } else { tb_prev_utf8(text, state.cursor_byte) }
-                state.set_caret(next_p, ui.modifiers.shift)
-            }
-            if ui.key_right {
-                let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).1 } else { tb_next_utf8(text, state.cursor_byte) }
-                state.set_caret(next_p, ui.modifiers.shift)
-            }
-            if ui.key_home { state.set_caret(0u64, ui.modifiers.shift) }
-            if ui.key_end { state.set_caret(text.len(), ui.modifiers.shift) }
-            if ui.key_backspace {
-                let rng = state.selection_range(text.len())
-                if rng.1 > rng.0 {
-                    let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false) }
-                } else if state.cursor_byte > 0u64 {
-                    let prev_p = tb_prev_utf8(text, state.cursor_byte)
-                    let res = tb_replace_range(text, prev_p, state.cursor_byte, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+            if !ime_on {
+                if ui.key_left {
+                    let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).0 } else { tb_prev_utf8(text, state.cursor_byte) }
+                    state.set_caret(next_p, ui.modifiers.shift)
                 }
-            }
-            if ui.key_delete {
-                let rng = state.selection_range(text.len())
-                if rng.1 > rng.0 {
-                    let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false) }
-                } else if state.cursor_byte < text.len() {
-                    let next_p = tb_next_utf8(text, state.cursor_byte)
-                    let res = tb_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false) }
+                if ui.key_right {
+                    let next_p = if state.has_sel && !ui.modifiers.shift { state.selection_range(text.len()).1 } else { tb_next_utf8(text, state.cursor_byte) }
+                    state.set_caret(next_p, ui.modifiers.shift)
+                }
+                if ui.key_home { state.set_caret(0u64, ui.modifiers.shift) }
+                if ui.key_end { state.set_caret(text.len(), ui.modifiers.shift) }
+                if ui.key_backspace {
+                    let rng = state.selection_range(text.len())
+                    if rng.1 > rng.0 {
+                        let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false) }
+                    } else if state.cursor_byte > 0u64 {
+                        let prev_p = tb_prev_utf8(text, state.cursor_byte)
+                        let res = tb_replace_range(text, prev_p, state.cursor_byte, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false) }
+                    }
+                }
+                if ui.key_delete {
+                    let rng = state.selection_range(text.len())
+                    if rng.1 > rng.0 {
+                        let res = tb_replace_range(text, rng.0, rng.1, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false) }
+                    } else if state.cursor_byte < text.len() {
+                        let next_p = tb_next_utf8(text, state.cursor_byte)
+                        let res = tb_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false) }
+                    }
                 }
             }
             if !ui.modifiers.primary_shortcut() {
@@ -1274,7 +1383,7 @@ priv fn textbox_ex_core(
                     }
                 }
             }
-            if ui.key_enter {
+            if !ime_on && ui.key_enter {
                 committed = true
                 ui.focus_id = 0u32
                 state.dragging = false
@@ -1283,8 +1392,14 @@ priv fn textbox_ex_core(
         }
     }
     let rng = state.selection_range(text.len())
-    let total_w = ui.measure_text(text).to_f32()
-    let caret_x_abs = ui.measure_text(text[0u64..std.num.min(state.cursor_byte, text.len())]).to_f32()
+    let cur_clamped = std.num.min(state.cursor_byte, text.len())
+    let show_ime = focused && ime_on
+    let pre_w_i = ui.measure_text(text[0u64..cur_clamped])
+    let ime_w_i = if show_ime { ui.measure_text(ui.ime.preedit) } else { 0 }
+    let ime_cur = if show_ime { snap_utf8_boundary(ui.ime.preedit, ui.ime.cursor_byte) } else { 0u64 }
+    let ime_cur_w_i = if show_ime { ui.measure_text(ui.ime.preedit[0u64..ime_cur]) } else { 0 }
+    let total_w = (ui.measure_text(text) + ime_w_i).to_f32()
+    let caret_x_abs = (pre_w_i + ime_cur_w_i).to_f32()
     let iw_f = inner_w.to_f32()
     let max_sx = std.f32.max(0.0f32, total_w - iw_f + 4.0f32)
     if caret_x_abs - state.scroll_x > iw_f - 2.0f32 {
@@ -1307,7 +1422,22 @@ priv fn textbox_ex_core(
         let sx1 = base_x + ui.measure_text(text[0u64..rng.1])
         draw_rectangle(sx0, ty, std.num.max(1, sx1 - sx0), fh, s.selection_bg)
     }
-    ui.draw_text_at(text, base_x, ty, s.text)
+    if show_ime {
+        if cur_clamped > 0u64 {
+            ui.draw_text_at(text[0u64..cur_clamped], base_x, ty, s.text)
+        }
+        let ix = base_x + pre_w_i
+        if ime_w_i > 0 {
+            draw_rectangle(ix, ty, ime_w_i, fh, s.control_hover)
+            ui.draw_text_at(ui.ime.preedit, ix, ty, s.text)
+            draw_rectangle(ix, ty + fh, ime_w_i, 1, s.accent)
+        }
+        if cur_clamped < text.len() {
+            ui.draw_text_at(text[cur_clamped..text.len()], ix + ime_w_i, ty, s.text)
+        }
+    } else {
+        ui.draw_text_at(text, base_x, ty, s.text)
+    }
     if focused && bounds.w > 2 && bounds.h > 2 {
         let cx = base_x + caret_x_abs.to_i32()
         let cy = clamp_i64_to_i32(bounds.y.to_i64() + std.num.min(3, bounds.h / 4).to_i64())
@@ -1387,12 +1517,21 @@ pub fn ui_textbox(
     }
     let committed = false
     let focused = is_valid_id && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    if !focused && is_valid_id && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+        ui.focus_id = id
+        focused = true
+    }
+    let ime_on = ui_ime_active(ui)
     if focused {
-        if ui.key_escape || ui.nav_cancel {
+        if !ime_on && (ui.key_escape || ui.nav_cancel) {
+            ui.focus_id = 0u32
+            focused = false
+        } else if !ime_on && ui.key_tab {
+            ui.nav_focus_id = id
             ui.focus_id = 0u32
             focused = false
         } else {
-            if ui.key_backspace || ui.key_delete {
+            if !ime_on && (ui.key_backspace || ui.key_delete) {
                 let next_text = trim_last_utf8_char(text).clone()
                 text = next_text
             }
@@ -1407,7 +1546,7 @@ pub fn ui_textbox(
                     }
                 }
             }
-            if ui.key_enter {
+            if !ime_on && ui.key_enter {
                 committed = true
                 ui.focus_id = 0u32
                 focused = false
@@ -1421,17 +1560,48 @@ pub fn ui_textbox(
     ui_draw_border(bounds, s.border_width, if focused { s.accent } else if hovered { s.control_hover } else { s.border })
     ui_draw_focus_ring(ui, id, bounds)
     let inner_w = std.num.max(0, bounds.w - pad * 2)
+    let show_ime = focused && ime_on
     let shown = textbox_visible_tail(text, inner_w, ui_font_px(s))
     let ty = clamp_i64_to_i32(bounds.y.to_i64() + (bounds.h.to_i64() - fh.to_i64()) / 2i64)
-    ui.draw_text_at(shown, clamp_i64_to_i32(bounds.x.to_i64() + pad.to_i64()), ty, s.text)
-    if focused && bounds.w > 2 && bounds.h > 2 {
-        let cx64 = bounds.x.to_i64() + pad.to_i64() + ui.measure_text(shown).to_i64() + 1i64
-        let max_cx64 = bounds.x.to_i64() + (bounds.w.to_i64() - 2i64)
-        if cx64 >= bounds.x.to_i64() && cx64 < max_cx64 {
-            let cx = clamp_i64_to_i32(cx64)
+    if show_ime {
+        let clip_r = Rect { x: bounds.x + pad, y: bounds.y + 1, w: inner_w, h: std.num.max(0, bounds.h - 2) }
+        let eff_clip = if ui.clip_depth > 0u64 { rect_intersect_i64(ui.clip_stack[ui.clip_depth - 1u64], clip_r) } else { clip_r }
+        begin_scissor_mode(eff_clip.x, eff_clip.y, eff_clip.w, eff_clip.h)
+        let shown_w = ui.measure_text(shown)
+        let ime_w = ui.measure_text(ui.ime.preedit)
+        let ime_cur = snap_utf8_boundary(ui.ime.preedit, ui.ime.cursor_byte)
+        let ime_cur_w = ui.measure_text(ui.ime.preedit[0u64..ime_cur])
+        let shift_x = std.num.max(0, shown_w + ime_w - inner_w + 2)
+        let base_x = clamp_i64_to_i32(bounds.x.to_i64() + pad.to_i64() - shift_x.to_i64())
+        ui.draw_text_at(shown, base_x, ty, s.text)
+        let ix = base_x + shown_w
+        if ime_w > 0 {
+            draw_rectangle(ix, ty, ime_w, fh, s.control_hover)
+            ui.draw_text_at(ui.ime.preedit, ix, ty, s.text)
+            draw_rectangle(ix, ty + fh, ime_w, 1, s.accent)
+        }
+        if bounds.w > 2 && bounds.h > 2 {
             let cy = clamp_i64_to_i32(bounds.y.to_i64() + std.num.min(3, bounds.h / 4).to_i64())
             let ch = std.num.max(1, bounds.h - std.num.min(6, (bounds.h / 4) * 2))
-            draw_rectangle(cx, cy, std.num.min(2, clamp_i64_to_i32(max_cx64 - cx64)), ch, s.accent)
+            draw_rectangle(ix + ime_cur_w, cy, 2, ch, s.accent)
+        }
+        if ui.clip_depth > 0u64 {
+            let parent = ui.clip_stack[ui.clip_depth - 1u64]
+            begin_scissor_mode(parent.x, parent.y, parent.w, parent.h)
+        } else {
+            end_scissor_mode()
+        }
+    } else {
+        ui.draw_text_at(shown, clamp_i64_to_i32(bounds.x.to_i64() + pad.to_i64()), ty, s.text)
+        if focused && bounds.w > 2 && bounds.h > 2 {
+            let cx64 = bounds.x.to_i64() + pad.to_i64() + ui.measure_text(shown).to_i64() + 1i64
+            let max_cx64 = bounds.x.to_i64() + (bounds.w.to_i64() - 2i64)
+            if cx64 >= bounds.x.to_i64() && cx64 < max_cx64 {
+                let cx = clamp_i64_to_i32(cx64)
+                let cy = clamp_i64_to_i32(bounds.y.to_i64() + std.num.min(3, bounds.h / 4).to_i64())
+                let ch = std.num.max(1, bounds.h - std.num.min(6, (bounds.h / 4) * 2))
+                draw_rectangle(cx, cy, std.num.min(2, clamp_i64_to_i32(max_cx64 - cx64)), ch, s.accent)
+            }
         }
     }
     committed

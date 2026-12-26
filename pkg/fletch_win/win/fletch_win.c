@@ -4938,15 +4938,46 @@ int32_t fletch_win_poll_dropped_file(uint64_t handle, uint8_t *out_utf8, size_t 
     return (int32_t)cp;
 }
 
+static size_t win_utf8_trunc_len(const char *s, size_t total_len, size_t max_bytes) {
+    size_t n = total_len < max_bytes ? total_len : max_bytes;
+    if (n < total_len && n > 0u) {
+        size_t back = n;
+        while (back > 0u && (((uint8_t)s[back]) & 0xC0u) == 0x80u) {
+            back -= 1u;
+        }
+        if (back < n) {
+            uint8_t lead = (uint8_t)s[back];
+            size_t need = 1u;
+            if ((lead & 0xE0u) == 0xC0u) need = 2u;
+            else if ((lead & 0xF0u) == 0xE0u) need = 3u;
+            else if ((lead & 0xF8u) == 0xF0u) need = 4u;
+            if (back + need > n) {
+                n = back;
+            }
+        }
+    }
+    return n;
+}
+
+static uint32_t win_utf8_snap_cursor(const char *s, size_t len, size_t cur) {
+    size_t c = cur < len ? cur : len;
+    while (c > 0u && c < len && (((uint8_t)s[c]) & 0xC0u) == 0x80u) {
+        c -= 1u;
+    }
+    return (uint32_t)c;
+}
+
 int32_t fletch_win_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t cap, uint32_t *cursor_out, size_t cursor_out_len) {
     if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = 0u;
     if (handle == 0u || out_utf8 == NULL || cap == 0u) return 0;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
     size_t len = strnlen(c->ime_preedit, sizeof(c->ime_preedit) - 1u);
     if (len == 0u) return 0;
-    size_t cp = len < cap ? len : cap;
-    memcpy(out_utf8, c->ime_preedit, cp);
-    if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = c->ime_cursor;
+    size_t cp = win_utf8_trunc_len(c->ime_preedit, len, cap);
+    if (cp > 0u) memcpy(out_utf8, c->ime_preedit, cp);
+    if (cursor_out != NULL && cursor_out_len > 0u) {
+        *cursor_out = win_utf8_snap_cursor(c->ime_preedit, cp, (size_t)c->ime_cursor);
+    }
     return (int32_t)cp;
 }
 

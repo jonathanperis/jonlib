@@ -35,9 +35,14 @@ pub struct UiColorPickerState {
     pub val: f32 = 1.0f32
     pub alpha: f32 = 1.0f32
     pub initialized: bool = false
+    pub last_synced: Rgba = Rgba.new(0u8, 0u8, 0u8, 0u8)
     pub hex_buf: [u8; 9]
     pub hex_len: u8 = 0u8
     pub hex_editing: bool = false
+    pub hex_cursor: u8 = 0u8
+    pub hex_anchor: u8 = 0u8
+    pub hex_has_sel: bool = false
+    pub hex_dragging: bool = false
 }
 
 pub fn UiColorPickerState.new() -> UiColorPickerState {
@@ -54,6 +59,7 @@ pub struct UiMultilineState {
     pub has_sel: bool = false
     pub scroll_x: f32 = 0.0f32
     pub word_wrap: bool = false
+    pub wrap_end_affinity: bool = false
     pub preferred_col_x: i32 = -1
     pub dragging: bool = false
     pub undo_requested: bool = false
@@ -182,6 +188,18 @@ priv fn ui_resolve_popup_rect(raw: Rect, anchor_h: i32, row_h: i32, viewport: Re
     r
 }
 
+priv fn popup_ensure_visible(nav_idx: i32, row_h: i32, vis_h: i32, max_scroll: f32, scroll_y: f32) -> f32 {
+    let top = (nav_idx * row_h).to_f32()
+    let bot = top + row_h.to_f32()
+    let next = if scroll_y.is_finite() { scroll_y } else { 0.0f32 }
+    if top < next {
+        next = top
+    } else if bot > next + vis_h.to_f32() {
+        next = bot - vis_h.to_f32()
+    }
+    if next.is_finite() { std.f32.clamp(next, 0.0f32, max_scroll) } else { 0.0f32 }
+}
+
 /// Immediate-mode combo box with deferred end-of-frame popup overlay, click consumption, and scrollable max-height.
 pub fn ui_dropdown_ex(
     mut ui: UiContext,
@@ -193,20 +211,33 @@ pub fn ui_dropdown_ex(
     max_height_px: i32,
 ) -> bool needs { Draw } {
     if bounds.w <= 0 || bounds.h <= 0 || items.len() == 0u64 { return false }
-    let max_idx = (items.len() - 1u64).to_i32()
+    let count = items.len().to_i32()
+    let max_idx = count - 1
     if selected < 0 { selected = 0 }
     if selected > max_idx { selected = max_idx }
 
     let changed = false
+    let just_toggled = false
     let label = items[selected.to_u64()]
     if ui_button_sub(mut ui, id, 0u8, bounds, "${label} v") {
         open = !open
+        just_toggled = true
+        if open {
+            ui.popup_nav_owner = id
+            ui.popup_nav_idx = selected
+        } else if ui.popup_nav_owner == id {
+            ui.popup_nav_owner = 0u32
+            ui.popup_nav_idx = -1
+        }
     }
 
     if open {
+        if ui_is_blocked_by_modal(ui) {
+            return false
+        }
         let s = ui.style
         let row_h = std.num.max(bounds.h, ui.line_height() + ui_pad(s) * 2)
-        let content_h = row_h * items.len().to_i32()
+        let content_h = row_h * count
         let vis_h = std.num.min(content_h, std.num.max(row_h, max_height_px))
         let raw_list_r = Rect {
             x: bounds.x,
@@ -219,54 +250,105 @@ pub fn ui_dropdown_ex(
             ui.popup_scroll_y = 0.0f32
             ui.popup_scroll_owner = id
         }
+        if ui.popup_nav_owner != id || ui.popup_nav_idx < 0 || ui.popup_nav_idx >= count {
+            ui.popup_nav_owner = id
+            ui.popup_nav_idx = selected
+        }
         let max_scroll = std.f32.max(0.0f32, (content_h - list_r.h).to_f32())
         ui.popup_scroll_y = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
-        let in_list = !ui_is_blocked_by_modal(ui) && rect_contains_i64(list_r, ui.mouse)
-        if in_list && ui.wheel_y != 0.0f32 {
-            ui.popup_scroll_y = std.f32.clamp(ui.popup_scroll_y - ui.wheel_y * 24.0f32, 0.0f32, max_scroll)
-            ui.wheel_y = 0.0f32
+        if ui.key_escape || ui.nav_cancel {
+            open = false
+            ui.popup_nav_owner = 0u32
+            ui.popup_nav_idx = -1
+            ui.key_escape = false
+            ui.nav_cancel = false
+        } else {
+            if ui.key_up || ui.nav_up {
+                ui.popup_nav_idx = if ui.popup_nav_idx <= 0 { count - 1 } else { ui.popup_nav_idx - 1 }
+                ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, list_r.h, max_scroll, ui.popup_scroll_y)
+                ui.key_up = false
+                ui.nav_up = false
+            } else if ui.key_down || ui.nav_down {
+                ui.popup_nav_idx = if ui.popup_nav_idx + 1 >= count { 0 } else { ui.popup_nav_idx + 1 }
+                ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, list_r.h, max_scroll, ui.popup_scroll_y)
+                ui.key_down = false
+                ui.nav_down = false
+            } else if ui.key_home {
+                ui.popup_nav_idx = 0
+                ui.popup_scroll_y = 0.0f32
+                ui.key_home = false
+            } else if ui.key_end {
+                ui.popup_nav_idx = count - 1
+                ui.popup_scroll_y = max_scroll
+                ui.key_end = false
+            }
+            if ui.key_enter || (!just_toggled && ui.nav_confirm) {
+                if ui.popup_nav_idx >= 0 && ui.popup_nav_idx < count && ui.popup_nav_idx != selected {
+                    selected = ui.popup_nav_idx
+                    changed = true
+                }
+                open = false
+                ui.popup_nav_owner = 0u32
+                ui.popup_nav_idx = -1
+                ui.key_enter = false
+                ui.nav_confirm = false
+            }
         }
         let hovered_idx = -1
-        if in_list {
-            let rel_y = ui.mouse.y - list_r.y.to_f32() + ui.popup_scroll_y
-            if rel_y >= 0.0f32 {
-                let hi = (rel_y / row_h.to_f32()).to_i32()
-                if hi >= 0 && hi < items.len().to_i32() { hovered_idx = hi }
+        if open {
+            let in_list = rect_contains_i64(list_r, ui.mouse)
+            if in_list && ui.wheel_y != 0.0f32 {
+                ui.popup_scroll_y = std.f32.clamp(ui.popup_scroll_y - ui.wheel_y * 24.0f32, 0.0f32, max_scroll)
+                ui.wheel_y = 0.0f32
             }
-            if ui.mouse_pressed {
-                ui.popup_consumed_click = true
-                ui.mouse_pressed = false
-            }
-            if ui.mouse_released {
-                if hovered_idx >= 0 {
-                    if hovered_idx != selected {
-                        selected = hovered_idx
-                        changed = true
+            if in_list {
+                let rel_y = ui.mouse.y - list_r.y.to_f32() + ui.popup_scroll_y
+                if rel_y >= 0.0f32 {
+                    let hi = (rel_y / row_h.to_f32()).to_i32()
+                    if hi >= 0 && hi < count {
+                        hovered_idx = hi
+                        ui.popup_nav_idx = hi
                     }
-                    open = false
                 }
+                if ui.mouse_pressed {
+                    ui.popup_consumed_click = true
+                    ui.mouse_pressed = false
+                }
+                if ui.mouse_released {
+                    if hovered_idx >= 0 {
+                        if hovered_idx != selected {
+                            selected = hovered_idx
+                            changed = true
+                        }
+                        open = false
+                        ui.popup_nav_owner = 0u32
+                        ui.popup_nav_idx = -1
+                    }
+                    ui.popup_consumed_click = true
+                    ui.mouse_pressed = false
+                    ui.mouse_released = false
+                    ui.mouse_down = false
+                }
+            } else if !just_toggled && (ui.mouse_pressed || ui.right_pressed) {
+                open = false
+                ui.popup_nav_owner = 0u32
+                ui.popup_nav_idx = -1
                 ui.popup_consumed_click = true
                 ui.mouse_pressed = false
                 ui.mouse_released = false
-                ui.mouse_down = false
+                ui.right_pressed = false
             }
-        } else if !ui_is_blocked_by_modal(ui) && (ui.key_escape || ui.nav_cancel) {
-            open = false
-        } else if !ui_is_blocked_by_modal(ui) && ui.mouse_pressed && !rect_contains_i64(bounds, ui.mouse) {
-            open = false
-            ui.popup_consumed_click = true
-            ui.mouse_pressed = false
-            ui.mouse_released = false
         }
         if open {
             ui.popup_active = true
             ui.popup_id = id
             ui.popup_kind = 1u8
+            ui.popup_modal_depth = ui.modal_depth
             ui.popup_rect = list_r
             ui.popup_anchor_h = bounds.h
             ui.popup_selected = selected
             ui.popup_row_h = row_h
-            ui.popup_hovered_idx = hovered_idx
+            ui.popup_hovered_idx = if hovered_idx >= 0 { hovered_idx } else { ui.popup_nav_idx }
             ui.popup_max_h = max_height_px
             queue_popup_items(mut ui, items)
         }
@@ -385,7 +467,7 @@ pub fn ui_split_pane(
         }
     }
     let is_active = id != 0u32 && ui.active_id == id && ui.active_sub == 0u8
-    if is_active && (ui.mouse_down || ui.mouse_pressed) && span > 0 {
+    if is_active && (ui.mouse_down || ui.mouse_pressed) && span > 0 && !ui_is_blocked_by_modal(ui) {
         let next_t = match axis {
             .Horizontal => (ui.mouse.x - bounds.x.to_f32() - hpx.to_f32() * 0.5f32) / span.to_f32(),
             .Vertical => (ui.mouse.y - bounds.y.to_f32() - hpx.to_f32() * 0.5f32) / span.to_f32(),
@@ -434,7 +516,12 @@ pub fn ui_context_menu(
     mut state: UiContextMenuState,
     viewport: Rect,
 ) -> i32 {
+    if viewport.w > 0 && viewport.h > 0 {
+        ui.last_viewport = viewport
+    }
     if !state.open || items.len() == 0u64 { return -1 }
+    if ui_is_blocked_by_modal(ui) { return -1 }
+    let count = items.len().to_i32()
     let s = ui.style
     let fh = ui.line_height()
     let pad = ui_pad(s)
@@ -444,7 +531,7 @@ pub fn ui_context_menu(
         let tw = ui.measure_text(items[i]) + pad * 2
         if tw > max_w { max_w = tw }
     }
-    let content_h = row_h * items.len().to_i32()
+    let content_h = row_h * count
     let max_h = if viewport.h > 16 { std.num.max(row_h, viewport.h - 8) } else { content_h }
     let vis_h = std.num.min(content_h, max_h)
     let px = state.anchor.x.to_i32()
@@ -460,56 +547,104 @@ pub fn ui_context_menu(
         ui.popup_scroll_y = 0.0f32
         ui.popup_scroll_owner = id
     }
+    if ui.popup_nav_owner != id || ui.popup_nav_idx < 0 || ui.popup_nav_idx >= count {
+        ui.popup_nav_owner = id
+        ui.popup_nav_idx = 0
+    }
     let max_scroll = std.f32.max(0.0f32, (content_h - vis_h).to_f32())
     ui.popup_scroll_y = if ui.popup_scroll_y.is_finite() { std.f32.clamp(ui.popup_scroll_y, 0.0f32, max_scroll) } else { 0.0f32 }
-    let in_menu = !ui_is_blocked_by_modal(ui) && rect_contains_i64(menu_r, ui.mouse)
-    if in_menu && ui.wheel_y != 0.0f32 {
-        ui.popup_scroll_y = std.f32.clamp(ui.popup_scroll_y - ui.wheel_y * 24.0f32, 0.0f32, max_scroll)
-        ui.wheel_y = 0.0f32
-    }
     let picked = -1
     let hovered_idx = -1
-    if in_menu {
-        let rel_y = ui.mouse.y - menu_r.y.to_f32() + ui.popup_scroll_y
-        if rel_y >= 0.0f32 {
-            let hi = (rel_y / row_h.to_f32()).to_i32()
-            if hi >= 0 && hi < items.len().to_i32() { hovered_idx = hi }
+    if ui.key_escape || ui.nav_cancel {
+        state.open = false
+        ui.popup_nav_owner = 0u32
+        ui.popup_nav_idx = -1
+        ui.key_escape = false
+        ui.nav_cancel = false
+    } else {
+        if ui.key_up || ui.nav_up {
+            ui.popup_nav_idx = if ui.popup_nav_idx <= 0 { count - 1 } else { ui.popup_nav_idx - 1 }
+            ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, vis_h, max_scroll, ui.popup_scroll_y)
+            ui.key_up = false
+            ui.nav_up = false
+        } else if ui.key_down || ui.nav_down {
+            ui.popup_nav_idx = if ui.popup_nav_idx + 1 >= count { 0 } else { ui.popup_nav_idx + 1 }
+            ui.popup_scroll_y = popup_ensure_visible(ui.popup_nav_idx, row_h, vis_h, max_scroll, ui.popup_scroll_y)
+            ui.key_down = false
+            ui.nav_down = false
+        } else if ui.key_home {
+            ui.popup_nav_idx = 0
+            ui.popup_scroll_y = 0.0f32
+            ui.key_home = false
+        } else if ui.key_end {
+            ui.popup_nav_idx = count - 1
+            ui.popup_scroll_y = max_scroll
+            ui.key_end = false
         }
-        if hovered_idx >= 0 {
-            ui.hot_id = id
-            ui.hot_sub = (hovered_idx.to_u64() & 0xFFu64).to_u8()
+        if ui.key_enter || ui.nav_confirm {
+            picked = ui.popup_nav_idx
+            state.open = false
+            ui.popup_nav_owner = 0u32
+            ui.popup_nav_idx = -1
+            ui.key_enter = false
+            ui.nav_confirm = false
         }
-        if ui.mouse_pressed {
-            ui.popup_consumed_click = true
-            ui.mouse_pressed = false
+    }
+    if state.open {
+        let in_menu = rect_contains_i64(menu_r, ui.mouse)
+        if in_menu && ui.wheel_y != 0.0f32 {
+            ui.popup_scroll_y = std.f32.clamp(ui.popup_scroll_y - ui.wheel_y * 24.0f32, 0.0f32, max_scroll)
+            ui.wheel_y = 0.0f32
         }
-        if ui.mouse_released {
-            if hovered_idx >= 0 {
-                picked = hovered_idx
-                state.open = false
+        if in_menu {
+            let rel_y = ui.mouse.y - menu_r.y.to_f32() + ui.popup_scroll_y
+            if rel_y >= 0.0f32 {
+                let hi = (rel_y / row_h.to_f32()).to_i32()
+                if hi >= 0 && hi < count {
+                    hovered_idx = hi
+                    ui.popup_nav_idx = hi
+                }
             }
+            if hovered_idx >= 0 {
+                ui.hot_id = id
+                ui.hot_sub = (hovered_idx.to_u64() & 0xFFu64).to_u8()
+            }
+            if ui.mouse_pressed {
+                ui.popup_consumed_click = true
+                ui.mouse_pressed = false
+            }
+            if ui.mouse_released {
+                if hovered_idx >= 0 {
+                    picked = hovered_idx
+                    state.open = false
+                    ui.popup_nav_owner = 0u32
+                    ui.popup_nav_idx = -1
+                }
+                ui.popup_consumed_click = true
+                ui.mouse_pressed = false
+                ui.mouse_released = false
+                ui.mouse_down = false
+            }
+        } else if ui.mouse_pressed || (ui.right_pressed && ui.prev_popup_active && ui.prev_popup_id == id) {
+            state.open = false
+            ui.popup_nav_owner = 0u32
+            ui.popup_nav_idx = -1
             ui.popup_consumed_click = true
             ui.mouse_pressed = false
             ui.mouse_released = false
-            ui.mouse_down = false
+            ui.right_pressed = false
         }
-    } else if !ui_is_blocked_by_modal(ui) && (ui.key_escape || ui.nav_cancel) {
-        state.open = false
-    } else if !ui_is_blocked_by_modal(ui) && ui.mouse_pressed {
-        state.open = false
-        ui.popup_consumed_click = true
-        ui.mouse_pressed = false
-        ui.mouse_released = false
     }
     if state.open {
         ui.popup_active = true
         ui.popup_id = id
         ui.popup_kind = 2u8
+        ui.popup_modal_depth = ui.modal_depth
         ui.popup_rect = menu_r
         ui.popup_anchor_h = 0
         ui.popup_selected = -1
         ui.popup_row_h = row_h
-        ui.popup_hovered_idx = hovered_idx
+        ui.popup_hovered_idx = if hovered_idx >= 0 { hovered_idx } else { ui.popup_nav_idx }
         ui.popup_max_h = max_h
         queue_popup_items(mut ui, items)
     }
@@ -553,7 +688,12 @@ pub fn ui_draw_pending_popup(mut ui: UiContext, viewport: Rect) needs { Draw } {
         let thumb_y = r.y + 1 + std.f32.round(travel.to_f32() * (sy / max_scroll)).to_i32()
         draw_rectangle(r.x + r.w - bar_w - 1, thumb_y, bar_w, thumb_h, s.accent)
     }
-    end_scissor_mode()
+    if ui.clip_depth > 0u64 {
+        let parent = ui.clip_stack[ui.clip_depth - 1u64]
+        begin_scissor_mode(parent.x, parent.y, parent.w, parent.h)
+    } else {
+        end_scissor_mode()
+    }
     ui_draw_border(r, s.border_width, s.accent)
     ui.popup_kind = 0u8
 }
@@ -592,23 +732,120 @@ pub fn ui_draw_pending_tooltip(mut ui: UiContext, viewport: Rect) needs { Draw }
     ui_draw_overlays(mut ui, viewport)
 }
 
-/// HSV color picker (SV square + hue strip + alpha strip + swatch + `#RRGGBBAA` readout).
-pub fn ui_color_picker(
+priv fn cp_hex_string(s: UiColorPickerState) -> str {
+    let tmp = ""
+    let n = std.num.min(s.hex_len.to_u64(), 9u64)
+    for i in 0..n { tmp.push(std.text.from_scalar(s.hex_buf[i].to_u32())) }
+    tmp
+}
+
+priv fn cp_hex_sel_range(s: UiColorPickerState) -> (u8, u8) {
+    let c = std.num.min(s.hex_cursor, s.hex_len)
+    if !s.hex_has_sel { return (c, c) }
+    let a = std.num.min(s.hex_anchor, s.hex_len)
+    if a <= c { (a, c) } else { (c, a) }
+}
+
+priv fn cp_hex_set_caret(mut s: UiColorPickerState, pos: u8, extend: bool) {
+    let p = std.num.min(pos, s.hex_len)
+    if extend {
+        if !s.hex_has_sel { s.hex_anchor = std.num.min(s.hex_cursor, s.hex_len) }
+        s.hex_cursor = p
+        s.hex_has_sel = s.hex_anchor != s.hex_cursor
+    } else {
+        s.hex_cursor = p
+        s.hex_anchor = p
+        s.hex_has_sel = false
+    }
+}
+
+priv fn cp_is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn cp_hex_replace_bytes(mut s: UiColorPickerState, lo_raw: u8, hi_raw: u8, ins: [u8]) -> bool {
+    let lo = std.num.min(lo_raw, s.hex_len).to_u64()
+    let hi = std.num.min(std.num.max(lo_raw, hi_raw), s.hex_len).to_u64()
+    let n = s.hex_len.to_u64()
+    let out: [u8; 9] = [0u8; 9]
+    let k = 0u64
+    for i in 0..lo {
+        if k < 9u64 { out[k] = s.hex_buf[i]; k = k + 1u64 }
+    }
+    let suffix_has_hash = hi < n && s.hex_buf[hi] == '#'
+    let inserted = 0u64
+    for i in 0..ins.len() {
+        let b = ins[i]
+        if k >= 9u64 { break }
+        if cp_is_hex_digit(b) || (b == '#' && k == 0u64 && !suffix_has_hash) {
+            out[k] = b
+            k = k + 1u64
+            inserted = inserted + 1u64
+        }
+    }
+    let new_cur = k
+    for i in hi..n {
+        if k < 9u64 { out[k] = s.hex_buf[i]; k = k + 1u64 }
+    }
+    let changed = inserted > 0u64 || hi > lo
+    s.hex_buf = out
+    s.hex_len = k.to_u8()
+    cp_hex_set_caret(mut s, new_cur.to_u8(), false)
+    changed
+}
+
+priv fn cp_hex_idx_at_x(ui: view UiContext, s: UiColorPickerState, rel_x: f32) -> u8 {
+    let n = std.num.min(s.hex_len.to_u64(), 9u64)
+    if n == 0u64 || rel_x <= 0.0f32 { return 0u8 }
+    let full = cp_hex_string(s)
+    let best = 0u64
+    let best_d = rel_x.abs()
+    for i in 1..=n {
+        let wx = ui.measure_text(full[0u64..i]).to_f32()
+        let d = (wx - rel_x).abs()
+        if d <= best_d {
+            best_d = d
+            best = i
+        }
+    }
+    best.to_u8()
+}
+
+priv fn cp_has_paste_typed(ui: view UiContext) -> bool {
+    if !ui.modifiers.primary_shortcut() { return false }
+    for i in 0..ui.typed_len {
+        let cp = ui.typed_chars[i]
+        if cp == 'v' || cp == 'V' { return true }
+    }
+    false
+}
+
+priv fn color_picker_core(
     mut ui: UiContext,
     id: u32,
     bounds: Rect,
     mut color: Rgba,
     mut state: UiColorPickerState,
-) -> bool needs { Draw } {
-    if bounds.w < 40 || bounds.h < 40 { return false }
-    if !state.initialized {
+    clip_paste: Option<str>,
+    allow_cut: bool,
+) -> (bool, bool, bool, str, u8, u8) needs { Draw } {
+    // Returns (changed, want_copy, did_cut, cut_slice, sel_lo, sel_hi)
+    if bounds.w < 40 || bounds.h < 40 { return (false, false, false, "", 0u8, 0u8) }
+    if !state.initialized || (!state.hex_editing && color != state.last_synced) {
         let hsv = rgb_to_hsv(color)
         state.hue = hsv.0
         state.sat = hsv.1
         state.val = hsv.2
         state.alpha = color.a.to_f32() / 255.0f32
+        state.last_synced = color
         state.initialized = true
     }
+    if state.hex_len > 9u8 { state.hex_len = 9u8 }
+    if state.hex_cursor > state.hex_len { state.hex_cursor = state.hex_len }
+    if state.hex_anchor > state.hex_len { state.hex_anchor = state.hex_len }
+    if state.hex_cursor == state.hex_anchor { state.hex_has_sel = false }
+    if id != 0u32 { ui_register_focusable(mut ui, id, bounds) }
+
     let s = ui.style
     let pad = ui_pad(s)
     let fh = ui.line_height()
@@ -624,84 +861,208 @@ pub fn ui_color_picker(
     ui_draw_border(bounds, s.border_width, s.border)
 
     let changed = false
+    let hsv_changed = false
+    let want_copy = false
+    let did_cut = false
+    let cut_slice = ""
     let fy = sv_r.y + sv_r.h + pad
     let hex_r = Rect { x: sv_r.x + 24, y: fy, w: std.num.max(32, bounds.x + bounds.w - pad - (sv_r.x + 24)), h: footer_h }
-    if state.hex_editing && id != 0u32 && (ui.focus_id != id || (ui.mouse_pressed && !ui_point_in_ctx(ui, hex_r, ui.mouse))) {
-        let cur_s = ""
-        for i in 0..state.hex_len.to_u64() { cur_s.push(std.text.from_scalar(state.hex_buf[i].to_u32())) }
+    let blocked = ui_is_blocked_by_modal(ui)
+    if blocked {
+        state.hex_dragging = false
+        if state.hex_editing && id != 0u32 && ui.focus_id != id {
+            state.hex_editing = false
+            if ui.active_id == id && ui.active_sub == 4u8 {
+                ui.active_id = 0u32
+                ui.active_sub = 0u8
+            }
+        }
+    } else if state.hex_editing && id != 0u32 && (ui.focus_id != id || (ui.mouse_pressed && !ui_point_in_ctx(ui, hex_r, ui.mouse))) {
+        let cur_s = cp_hex_string(state)
         if parse_rgba_hex(cur_s) is .Some(parsed) {
             color = parsed
             let hsv = rgb_to_hsv(color)
             state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
+            state.last_synced = color
             changed = true
         }
         state.hex_editing = false
+        state.hex_dragging = false
+        if ui.active_id == id && ui.active_sub == 4u8 {
+            ui.active_id = 0u32
+            ui.active_sub = 0u8
+        }
         if ui.focus_id == id { ui.focus_id = 0u32 }
     }
-    if id != 0u32 && ui.mouse_pressed && ui.active_id == 0u32 && !ui_is_blocked_by_modal(ui) {
+    if id != 0u32 && !state.hex_editing && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !blocked {
+        ui.focus_id = id
+        state.hex_editing = true
+        let hstr = format_rgba_hex(color)
+        let hl = std.num.min(hstr.len(), 9u64)
+        for i in 0..hl { state.hex_buf[i] = hstr.byte(i) }
+        state.hex_len = hl.to_u8()
+        state.hex_anchor = 0u8
+        state.hex_cursor = state.hex_len
+        state.hex_has_sel = state.hex_len > 0u8
+    }
+    if id != 0u32 && ui.mouse_pressed && ui.active_id == 0u32 && !blocked {
         if ui_point_in_ctx(ui, sv_r, ui.mouse) {
-            ui.active_id = id; ui.active_sub = 1u8; state.hex_editing = false
+            ui.active_id = id; ui.active_sub = 1u8; state.hex_editing = false; state.hex_dragging = false
             if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, hue_r, ui.mouse) {
-            ui.active_id = id; ui.active_sub = 2u8; state.hex_editing = false
+            ui.active_id = id; ui.active_sub = 2u8; state.hex_editing = false; state.hex_dragging = false
             if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, alpha_r, ui.mouse) {
-            ui.active_id = id; ui.active_sub = 3u8; state.hex_editing = false
+            ui.active_id = id; ui.active_sub = 3u8; state.hex_editing = false; state.hex_dragging = false
             if ui.focus_id == id { ui.focus_id = 0u32 }
         } else if ui_point_in_ctx(ui, hex_r, ui.mouse) {
             ui.focus_id = id
+            ui.active_id = id
+            ui.active_sub = 4u8
             if !state.hex_editing {
                 state.hex_editing = true
                 let hstr = format_rgba_hex(color)
                 let hl = std.num.min(hstr.len(), 9u64)
                 for i in 0..hl { state.hex_buf[i] = hstr.byte(i) }
                 state.hex_len = hl.to_u8()
+                state.hex_cursor = state.hex_len
+                state.hex_anchor = 0u8
+                state.hex_has_sel = false
             }
+            let pos = cp_hex_idx_at_x(ui, state, ui.mouse.x - (hex_r.x + 4).to_f32())
+            cp_hex_set_caret(mut state, pos, ui.modifiers.shift)
+            state.hex_dragging = true
         }
     }
-    if id != 0u32 && ui.active_id == id && (ui.mouse_down || ui.mouse_pressed) {
+    if state.hex_dragging {
+        if id != 0u32 && ui.mouse_down && ui.active_id == id && ui.active_sub == 4u8 && !blocked {
+            let pos = cp_hex_idx_at_x(ui, state, ui.mouse.x - (hex_r.x + 4).to_f32())
+            cp_hex_set_caret(mut state, pos, true)
+        } else {
+            state.hex_dragging = false
+        }
+    }
+    if id != 0u32 && ui.active_id == id && (ui.mouse_down || ui.mouse_pressed) && !blocked {
         if ui.active_sub == 1u8 {
             state.sat = std.f32.clamp((ui.mouse.x - sv_r.x.to_f32()) / sv_r.w.to_f32(), 0.0f32, 1.0f32)
             state.val = std.f32.clamp(1.0f32 - (ui.mouse.y - sv_r.y.to_f32()) / sv_r.h.to_f32(), 0.0f32, 1.0f32)
+            hsv_changed = true
             changed = true
         } else if ui.active_sub == 2u8 {
             state.hue = std.f32.clamp(((ui.mouse.y - hue_r.y.to_f32()) / hue_r.h.to_f32()) * 360.0f32, 0.0f32, 359.9f32)
+            hsv_changed = true
             changed = true
         } else if ui.active_sub == 3u8 {
             state.alpha = std.f32.clamp(1.0f32 - (ui.mouse.y - alpha_r.y.to_f32()) / alpha_r.h.to_f32(), 0.0f32, 1.0f32)
+            hsv_changed = true
             changed = true
         }
     }
-    if changed && !state.hex_editing {
+    if hsv_changed && !state.hex_editing {
         let base = color_from_hsv(state.hue, state.sat, state.val)
         color = Rgba.new(base.r, base.g, base.b, std.f32.round(state.alpha * 255.0f32).to_u8())
+        state.last_synced = color
     }
-    if state.hex_editing && id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui) {
+    if state.hex_editing && id != 0u32 && ui.focus_id == id && !blocked {
         if ui.key_escape || ui.nav_cancel {
             state.hex_editing = false
+            state.hex_dragging = false
+            if ui.active_id == id && ui.active_sub == 4u8 {
+                ui.active_id = 0u32
+                ui.active_sub = 0u8
+            }
             ui.focus_id = 0u32
         } else {
-            if ui.key_backspace && state.hex_len > 0u8 {
-                state.hex_len = state.hex_len - 1u8
-            }
-            for i in 0..ui.typed_len {
-                let cp = ui.typed_chars[i]
-                let ok_ch = cp == '#' || (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F')
-                if ok_ch && state.hex_len < 9u8 {
-                    state.hex_buf[state.hex_len.to_u64()] = cp.to_u8()
-                    state.hex_len = state.hex_len + 1u8
+            let do_all = ui.shortcut_select_all
+            let do_copy = ui.shortcut_copy
+            let do_cut = ui.shortcut_cut
+            if ui.modifiers.primary_shortcut() {
+                for i in 0..ui.typed_len {
+                    let cp = ui.typed_chars[i]
+                    if cp == 'a' || cp == 'A' { do_all = true }
+                    else if cp == 'c' || cp == 'C' { do_copy = true }
+                    else if cp == 'x' || cp == 'X' { do_cut = true }
                 }
             }
-            if ui.key_enter {
-                let cur_s = ""
-                for i in 0..state.hex_len.to_u64() { cur_s.push(std.text.from_scalar(state.hex_buf[i].to_u32())) }
+            if do_all {
+                state.hex_anchor = 0u8
+                state.hex_cursor = state.hex_len
+                state.hex_has_sel = state.hex_len > 0u8
+            }
+            if do_copy { want_copy = true }
+            if do_cut && allow_cut {
+                let rng = cp_hex_sel_range(state)
+                if rng.1 > rng.0 {
+                    let full = cp_hex_string(state)
+                    cut_slice = full[rng.0.to_u64()..rng.1.to_u64()].clone()
+                    let empty_b: [u8; 0] = []
+                    if cp_hex_replace_bytes(mut state, rng.0, rng.1, empty_b) {
+                        did_cut = true
+                    }
+                }
+            }
+            if clip_paste is .Some(pasted) {
+                let pbytes: [u8] = pasted
+                let rng = cp_hex_sel_range(state)
+                let _ = cp_hex_replace_bytes(mut state, rng.0, rng.1, pbytes)
+            }
+            if ui.key_left {
+                let rng = cp_hex_sel_range(state)
+                let np = if state.hex_has_sel && !ui.modifiers.shift { rng.0 } else if state.hex_cursor > 0u8 { state.hex_cursor - 1u8 } else { 0u8 }
+                cp_hex_set_caret(mut state, np, ui.modifiers.shift)
+            }
+            if ui.key_right {
+                let rng = cp_hex_sel_range(state)
+                let np = if state.hex_has_sel && !ui.modifiers.shift { rng.1 } else if state.hex_cursor < state.hex_len { state.hex_cursor + 1u8 } else { state.hex_len }
+                cp_hex_set_caret(mut state, np, ui.modifiers.shift)
+            }
+            if ui.key_home { cp_hex_set_caret(mut state, 0u8, ui.modifiers.shift) }
+            if ui.key_end { cp_hex_set_caret(mut state, state.hex_len, ui.modifiers.shift) }
+            if ui.key_backspace {
+                let rng = cp_hex_sel_range(state)
+                let empty_b: [u8; 0] = []
+                if rng.1 > rng.0 {
+                    let _ = cp_hex_replace_bytes(mut state, rng.0, rng.1, empty_b)
+                } else if state.hex_cursor > 0u8 {
+                    let _ = cp_hex_replace_bytes(mut state, state.hex_cursor - 1u8, state.hex_cursor, empty_b)
+                }
+            }
+            if ui.key_delete {
+                let rng = cp_hex_sel_range(state)
+                let empty_b: [u8; 0] = []
+                if rng.1 > rng.0 {
+                    let _ = cp_hex_replace_bytes(mut state, rng.0, rng.1, empty_b)
+                } else if state.hex_cursor < state.hex_len {
+                    let _ = cp_hex_replace_bytes(mut state, state.hex_cursor, state.hex_cursor + 1u8, empty_b)
+                }
+            }
+            if !ui.modifiers.primary_shortcut() {
+                for i in 0..ui.typed_len {
+                    let cp = ui.typed_chars[i]
+                    if cp < 128u32 {
+                        let ch_b: [u8; 1] = [cp.to_u8()]
+                        let rng = cp_hex_sel_range(state)
+                        let _ = cp_hex_replace_bytes(mut state, rng.0, rng.1, ch_b)
+                    }
+                }
+            }
+            if ui.key_enter || ui.key_tab {
+                let cur_s = cp_hex_string(state)
                 if parse_rgba_hex(cur_s) is .Some(parsed) {
                     color = parsed
                     let hsv = rgb_to_hsv(color)
                     state.hue = hsv.0; state.sat = hsv.1; state.val = hsv.2; state.alpha = color.a.to_f32() / 255.0f32
+                    state.last_synced = color
                     changed = true
                 }
+                let was_tab = ui.key_tab
                 state.hex_editing = false
+                state.hex_dragging = false
+                if ui.active_id == id && ui.active_sub == 4u8 {
+                    ui.active_id = 0u32
+                    ui.active_sub = 0u8
+                }
+                if was_tab { ui.nav_focus_id = id }
                 ui.focus_id = 0u32
             }
         }
@@ -757,15 +1118,66 @@ pub fn ui_color_picker(
     ui_draw_border(Rect { x: sv_r.x, y: fy, w: 20, h: footer_h }, 1, s.border)
     draw_rectangle(hex_r.x, hex_r.y, hex_r.w, hex_r.h, if state.hex_editing { s.control_active } else { s.control_bg })
     ui_draw_border(hex_r, 1, if state.hex_editing { s.accent } else { s.border })
-    let shown_hex = if state.hex_editing {
-        let tmp = ""
-        for i in 0..state.hex_len.to_u64() { tmp.push(std.text.from_scalar(state.hex_buf[i].to_u32())) }
-        tmp
-    } else {
-        format_rgba_hex(color)
+    ui_draw_focus_ring(ui, id, bounds)
+    let shown_hex = if state.hex_editing { cp_hex_string(state) } else { format_rgba_hex(color) }
+    let rng = cp_hex_sel_range(state)
+    let hex_clip = Rect { x: hex_r.x + 2, y: hex_r.y + 1, w: std.num.max(0, hex_r.w - 4), h: std.num.max(0, hex_r.h - 2) }
+    let eff_clip = if ui.clip_depth > 0u64 { rect_intersect_i64(ui.clip_stack[ui.clip_depth - 1u64], hex_clip) } else { hex_clip }
+    begin_scissor_mode(eff_clip.x, eff_clip.y, eff_clip.w, eff_clip.h)
+    let tx0 = hex_r.x + 4
+    let ty0 = fy + (footer_h - fh) / 2
+    if state.hex_editing && rng.1 > rng.0 {
+        let sx0 = tx0 + ui.measure_text(shown_hex[0u64..rng.0.to_u64()])
+        let sx1 = tx0 + ui.measure_text(shown_hex[0u64..rng.1.to_u64()])
+        draw_rectangle(sx0, ty0, std.num.max(1, sx1 - sx0), fh, s.selection_bg)
     }
-    ui.draw_text_at(shown_hex, hex_r.x + 4, fy + (footer_h - fh) / 2, s.text)
-    changed
+    ui.draw_text_at(shown_hex, tx0, ty0, s.text)
+    if state.hex_editing {
+        let cx = tx0 + ui.measure_text(shown_hex[0u64..std.num.min(state.hex_cursor.to_u64(), shown_hex.len())])
+        draw_rectangle(cx, hex_r.y + 2, 2, std.num.max(1, hex_r.h - 4), s.accent)
+    }
+    if ui.clip_depth > 0u64 {
+        let parent = ui.clip_stack[ui.clip_depth - 1u64]
+        begin_scissor_mode(parent.x, parent.y, parent.w, parent.h)
+    } else {
+        end_scissor_mode()
+    }
+    (changed, want_copy, did_cut, cut_slice, rng.0, rng.1)
+}
+
+/// HSV color picker (SV square + hue strip + alpha strip + swatch + `#RRGGBBAA` readout/editor).
+pub fn ui_color_picker(
+    mut ui: UiContext,
+    id: u32,
+    bounds: Rect,
+    mut color: Rgba,
+    mut state: UiColorPickerState,
+) -> bool needs { Draw } {
+    color_picker_core(mut ui, id, bounds, mut color, mut state, .None, false).0
+}
+
+/// HSV color picker with OS `Clipboard` copy/cut/paste support inside the `#RRGGBBAA` hex editor.
+pub fn ui_color_picker_clipboard(
+    mut ui: UiContext,
+    id: u32,
+    bounds: Rect,
+    mut color: Rgba,
+    mut state: UiColorPickerState,
+) -> bool needs { Draw, Clipboard } {
+    let is_focused = id != 0u32 && state.hex_editing && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    let want_paste = is_focused && (ui.shortcut_paste || cp_has_paste_typed(ui))
+    let paste_opt: Option<str> = if want_paste { .Some(clipboard_get_text()) } else { .None }
+    let res = color_picker_core(mut ui, id, bounds, mut color, mut state, paste_opt, true)
+    if res.2 {
+        let _ = clipboard_set_text(res.3)
+    } else if res.1 {
+        let full = if state.hex_editing { cp_hex_string(state) } else { format_rgba_hex(color) }
+        let lo = std.num.min(res.4.to_u64(), full.len())
+        let hi = std.num.min(res.5.to_u64(), full.len())
+        let slice = if hi > lo { full[lo..hi].clone() } else { full.clone() }
+        let _ = clipboard_set_text(slice)
+    }
+    res.0
 }
 
 priv fn prev_utf8_boundary(s: str, pos: u64) -> u64 {
@@ -864,11 +1276,12 @@ priv fn ml_byte_at_x(ui: view UiContext, text: str, ls: u64, le: u64, rel_x: f32
     best
 }
 
-priv fn ml_visual_row_of(lines: [(u64, u64)], cursor: u64) -> u64 {
+priv fn ml_visual_row_of(lines: [(u64, u64)], cursor: u64, wrap_end: bool) -> u64 {
     for i in 0..lines.len() {
         let sp = lines[i]
         if cursor >= sp.0 && (cursor <= sp.1 || i + 1u64 == lines.len()) {
             if i + 1u64 < lines.len() && cursor == sp.1 && lines[i + 1u64].0 == sp.1 {
+                if wrap_end { return i }
                 continue
             }
             return i
@@ -901,6 +1314,11 @@ priv fn multiline_edit_core(
     let vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
     let hovered = ui_point_in_ctx(ui, bounds, ui.mouse)
     if id != 0u32 { ui_register_focusable(mut ui, id, bounds) }
+    if id != 0u32 && hovered {
+        ui.hot_id = id
+        ui.hot_sub = 0u8
+    }
+    let caret_moved = false
     if ui.mouse_pressed && !ui_is_blocked_by_modal(ui) {
         if id != 0u32 && hovered && ui.active_id == 0u32 {
             ui.focus_id = id
@@ -911,29 +1329,27 @@ priv fn multiline_edit_core(
             let sp = vlines[row_i]
             let rx = ui.mouse.x - (bounds.x + pad).to_f32() + (if state.word_wrap { 0.0f32 } else { state.scroll_x })
             let pos = ml_byte_at_x(ui, text, sp.0, sp.1, rx)
-            if row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0 {
-                pos = prev_utf8_boundary(text, sp.1)
-            }
+            state.wrap_end_affinity = row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0
             state.set_caret(pos, ui.modifiers.shift)
             state.preferred_col_x = -1
             state.dragging = true
+            caret_moved = true
         } else if id != 0u32 && !hovered && ui.focus_id == id {
             ui.focus_id = 0u32
             state.dragging = false
         }
     }
     if state.dragging {
-        if ui.mouse_down && id != 0u32 && ui.active_id == id {
+        if ui.mouse_down && id != 0u32 && ui.active_id == id && !ui_is_blocked_by_modal(ui) {
             let ly0 = (bounds.y + pad).to_f32() - state.scroll_y
             let row_i = std.num.clamp(((ui.mouse.y - ly0) / row_h.to_f32()).to_i64(), 0i64, (vlines.len() - 1u64).to_i64()).to_u64()
             let sp = vlines[row_i]
             let rx = ui.mouse.x - (bounds.x + pad).to_f32() + (if state.word_wrap { 0.0f32 } else { state.scroll_x })
             let pos = ml_byte_at_x(ui, text, sp.0, sp.1, rx)
-            if row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0 {
-                pos = prev_utf8_boundary(text, sp.1)
-            }
+            state.wrap_end_affinity = row_i + 1u64 < vlines.len() && vlines[row_i + 1u64].0 == sp.1 && pos == sp.1 && sp.1 > sp.0
             state.set_caret(pos, true)
             state.preferred_col_x = -1
+            caret_moved = true
         } else {
             state.dragging = false
         }
@@ -943,8 +1359,18 @@ priv fn multiline_edit_core(
     let did_cut = false
     let cut_slice = ""
     let focused = id != 0u32 && ui.focus_id == id && !ui_is_blocked_by_modal(ui)
+    if !focused && id != 0u32 && ui.gamepad_mode && ui.nav_focus_id == id && ui.nav_confirm && !ui_is_blocked_by_modal(ui) {
+        ui.focus_id = id
+        focused = true
+    }
+    let ime_on = ui_ime_active(ui)
     if focused {
-        if ui.key_escape || ui.nav_cancel {
+        if !ime_on && (ui.key_escape || ui.nav_cancel) {
+            ui.focus_id = 0u32
+            state.dragging = false
+            focused = false
+        } else if !ime_on && ui.key_tab {
+            ui.nav_focus_id = id
             ui.focus_id = 0u32
             state.dragging = false
             focused = false
@@ -970,6 +1396,8 @@ priv fn multiline_edit_core(
                 state.anchor_byte = 0u64
                 state.cursor_byte = text.len()
                 state.has_sel = text.len() > 0u64
+                state.wrap_end_affinity = false
+                caret_moved = true
             }
             if do_undo { state.undo_requested = true }
             if do_redo { state.redo_requested = true }
@@ -982,9 +1410,11 @@ priv fn multiline_edit_core(
                     if rep.2 {
                         text = rep.0
                         state.set_caret(rep.1, false)
+                        state.wrap_end_affinity = false
                         state.preferred_col_x = -1
                         did_cut = true
                         changed = true
+                        caret_moved = true
                         vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
                     }
                 }
@@ -995,79 +1425,106 @@ priv fn multiline_edit_core(
                 if res.2 {
                     text = res.0
                     state.set_caret(res.1, false)
+                    state.wrap_end_affinity = false
                     state.preferred_col_x = -1
                     changed = true
+                    caret_moved = true
                     vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
                 }
             }
-            if ui.key_left {
-                let rng = state.selection_range(text.len())
-                let np = if rng.1 > rng.0 && !ui.modifiers.shift { rng.0 } else { prev_utf8_boundary(text, state.cursor_byte) }
-                state.set_caret(np, ui.modifiers.shift)
-                state.preferred_col_x = -1
-            }
-            if ui.key_right {
-                let rng = state.selection_range(text.len())
-                let np = if rng.1 > rng.0 && !ui.modifiers.shift { rng.1 } else { next_utf8_boundary(text, state.cursor_byte) }
-                state.set_caret(np, ui.modifiers.shift)
-                state.preferred_col_x = -1
-            }
-            if ui.key_up || ui.key_down {
-                let cur_row = ml_visual_row_of(vlines, state.cursor_byte)
-                let sp = vlines[cur_row]
-                if state.preferred_col_x < 0 {
-                    state.preferred_col_x = ui.measure_text(text[sp.0..std.num.clamp(state.cursor_byte, sp.0, sp.1)])
+            if !ime_on {
+                if ui.key_left {
+                    let rng = state.selection_range(text.len())
+                    let np = if rng.1 > rng.0 && !ui.modifiers.shift { rng.0 } else { prev_utf8_boundary(text, state.cursor_byte) }
+                    state.set_caret(np, ui.modifiers.shift)
+                    state.wrap_end_affinity = false
+                    state.preferred_col_x = -1
+                    caret_moved = true
                 }
-                let tgt_row = if ui.key_up {
-                    if cur_row > 0u64 { cur_row - 1u64 } else { 0u64 }
-                } else {
-                    if cur_row + 1u64 < vlines.len() { cur_row + 1u64 } else { vlines.len() - 1u64 }
+                if ui.key_right {
+                    let rng = state.selection_range(text.len())
+                    let np = if rng.1 > rng.0 && !ui.modifiers.shift { rng.1 } else { next_utf8_boundary(text, state.cursor_byte) }
+                    state.set_caret(np, ui.modifiers.shift)
+                    state.wrap_end_affinity = false
+                    state.preferred_col_x = -1
+                    caret_moved = true
                 }
-                let tsp = vlines[tgt_row]
-                let np = ml_byte_at_x(ui, text, tsp.0, tsp.1, state.preferred_col_x.to_f32())
-                if tgt_row + 1u64 < vlines.len() && vlines[tgt_row + 1u64].0 == tsp.1 && np == tsp.1 && tsp.1 > tsp.0 {
-                    np = prev_utf8_boundary(text, tsp.1)
+                if ui.key_up || ui.key_down || ui.key_page_up || ui.key_page_down {
+                    let cur_row = ml_visual_row_of(vlines, state.cursor_byte, state.wrap_end_affinity)
+                    let sp = vlines[cur_row]
+                    if state.preferred_col_x < 0 {
+                        state.preferred_col_x = ui.measure_text(text[sp.0..std.num.clamp(state.cursor_byte, sp.0, sp.1)])
+                    }
+                    let page_rows = std.num.max(1u64, (std.num.max(row_h, bounds.h - pad * 2) / row_h).to_u64())
+                    let step_rows = if ui.key_page_up || ui.key_page_down { page_rows } else { 1u64 }
+                    let tgt_row = if ui.key_up || ui.key_page_up {
+                        if cur_row > step_rows { cur_row - step_rows } else { 0u64 }
+                    } else {
+                        std.num.min(vlines.len() - 1u64, cur_row + step_rows)
+                    }
+                    let tsp = vlines[tgt_row]
+                    let np = ml_byte_at_x(ui, text, tsp.0, tsp.1, state.preferred_col_x.to_f32())
+                    state.wrap_end_affinity = tgt_row + 1u64 < vlines.len() && vlines[tgt_row + 1u64].0 == tsp.1 && np == tsp.1 && tsp.1 > tsp.0
+                    state.set_caret(np, ui.modifiers.shift)
+                    caret_moved = true
                 }
-                state.set_caret(np, ui.modifiers.shift)
-            }
-            if ui.key_home {
-                let lb = ml_line_bounds(text, state.cursor_byte)
-                state.set_caret(if ui.modifiers.primary_shortcut() { 0u64 } else { lb.0 }, ui.modifiers.shift)
-                state.preferred_col_x = -1
-            }
-            if ui.key_end {
-                let lb = ml_line_bounds(text, state.cursor_byte)
-                state.set_caret(if ui.modifiers.primary_shortcut() { text.len() } else { lb.1 }, ui.modifiers.shift)
-                state.preferred_col_x = -1
-            }
-            if ui.key_backspace {
-                let rng = state.selection_range(text.len())
-                if rng.1 > rng.0 {
-                    let res = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
-                } else if state.cursor_byte > 0u64 {
-                    let prev_p = prev_utf8_boundary(text, state.cursor_byte)
-                    let res = multiline_replace_range(text, prev_p, state.cursor_byte, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                if ui.key_home {
+                    if ui.modifiers.primary_shortcut() {
+                        state.set_caret(0u64, ui.modifiers.shift)
+                    } else {
+                        let cur_row = ml_visual_row_of(vlines, state.cursor_byte, state.wrap_end_affinity)
+                        state.set_caret(vlines[cur_row].0, ui.modifiers.shift)
+                    }
+                    state.wrap_end_affinity = false
+                    state.preferred_col_x = -1
+                    caret_moved = true
                 }
-                state.preferred_col_x = -1
-            }
-            if ui.key_delete {
-                let rng = state.selection_range(text.len())
-                if rng.1 > rng.0 {
-                    let res = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
-                } else if state.cursor_byte < text.len() {
-                    let next_p = next_utf8_boundary(text, state.cursor_byte)
-                    let res = multiline_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
-                    if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                if ui.key_end {
+                    if ui.modifiers.primary_shortcut() {
+                        state.set_caret(text.len(), ui.modifiers.shift)
+                        state.wrap_end_affinity = false
+                    } else {
+                        let cur_row = ml_visual_row_of(vlines, state.cursor_byte, state.wrap_end_affinity)
+                        let sp = vlines[cur_row]
+                        state.set_caret(sp.1, ui.modifiers.shift)
+                        state.wrap_end_affinity = cur_row + 1u64 < vlines.len() && vlines[cur_row + 1u64].0 == sp.1 && sp.1 > sp.0
+                    }
+                    state.preferred_col_x = -1
+                    caret_moved = true
                 }
-                state.preferred_col_x = -1
-            }
-            if ui.key_enter {
-                let rng = state.selection_range(text.len())
-                let res = multiline_replace_range(text, rng.0, rng.1, "\n", max_bytes)
-                if res.2 { text = res.0; state.set_caret(res.1, false); state.preferred_col_x = -1; changed = true }
+                if ui.key_backspace {
+                    let rng = state.selection_range(text.len())
+                    if rng.1 > rng.0 {
+                        let res = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                    } else if state.cursor_byte > 0u64 {
+                        let prev_p = prev_utf8_boundary(text, state.cursor_byte)
+                        let res = multiline_replace_range(text, prev_p, state.cursor_byte, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                    }
+                    state.wrap_end_affinity = false
+                    state.preferred_col_x = -1
+                    caret_moved = true
+                }
+                if ui.key_delete {
+                    let rng = state.selection_range(text.len())
+                    if rng.1 > rng.0 {
+                        let res = multiline_replace_range(text, rng.0, rng.1, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                    } else if state.cursor_byte < text.len() {
+                        let next_p = next_utf8_boundary(text, state.cursor_byte)
+                        let res = multiline_replace_range(text, state.cursor_byte, next_p, "", max_bytes)
+                        if res.2 { text = res.0; state.set_caret(res.1, false); changed = true }
+                    }
+                    state.wrap_end_affinity = false
+                    state.preferred_col_x = -1
+                    caret_moved = true
+                }
+                if ui.key_enter {
+                    let rng = state.selection_range(text.len())
+                    let res = multiline_replace_range(text, rng.0, rng.1, "\n", max_bytes)
+                    if res.2 { text = res.0; state.set_caret(res.1, false); state.wrap_end_affinity = false; state.preferred_col_x = -1; changed = true; caret_moved = true }
+                }
             }
             if !ui.modifiers.primary_shortcut() {
                 for i in 0..ui.typed_len {
@@ -1076,25 +1533,29 @@ priv fn multiline_edit_core(
                         let ch = std.text.from_scalar(cp)
                         let rng = state.selection_range(text.len())
                         let res = multiline_replace_range(text, rng.0, rng.1, ch, max_bytes)
-                        if res.2 { text = res.0; state.set_caret(res.1, false); state.preferred_col_x = -1; changed = true }
+                        if res.2 { text = res.0; state.set_caret(res.1, false); state.wrap_end_affinity = false; state.preferred_col_x = -1; changed = true; caret_moved = true }
                     }
                 }
             }
         }
     }
     vlines = ml_build_visual_lines(ui, text, inner_w, state.word_wrap)
+    let caret_row = ml_visual_row_of(vlines, state.cursor_byte, state.wrap_end_affinity)
+    let show_ime = focused && ime_on
+    let ime_w_i = if show_ime { ui.measure_text(ui.ime.preedit) } else { 0 }
+    let ime_cur = if show_ime { snap_utf8_boundary(ui.ime.preedit, ui.ime.cursor_byte) } else { 0u64 }
+    let ime_cur_w_i = if show_ime { ui.measure_text(ui.ime.preedit[0u64..ime_cur]) } else { 0 }
     let max_lw = 0.0f32
     for i in 0..vlines.len() {
         let sp = vlines[i]
-        let lw = ui.measure_text(text[sp.0..sp.1]).to_f32()
+        let lw = (ui.measure_text(text[sp.0..sp.1]) + (if i == caret_row { ime_w_i } else { 0 })).to_f32()
         if lw > max_lw { max_lw = lw }
     }
     if state.word_wrap {
         state.scroll_x = 0.0f32
     } else {
-        let cr = ml_visual_row_of(vlines, state.cursor_byte)
-        let csp = vlines[cr]
-        let cx_abs = ui.measure_text(text[csp.0..std.num.clamp(state.cursor_byte, csp.0, csp.1)]).to_f32()
+        let csp = vlines[caret_row]
+        let cx_abs = (ui.measure_text(text[csp.0..std.num.clamp(state.cursor_byte, csp.0, csp.1)]) + ime_cur_w_i).to_f32()
         let iw_f = inner_w.to_f32()
         let max_sx = std.f32.max(0.0f32, max_lw - iw_f + 6.0f32)
         if cx_abs - state.scroll_x > iw_f - 4.0f32 { state.scroll_x = cx_abs - iw_f + 4.0f32 }
@@ -1103,9 +1564,19 @@ priv fn multiline_edit_core(
     }
     let content_h = (vlines.len().to_i32() * row_h + pad * 2).to_f32()
     let max_sy = std.f32.max(0.0f32, content_h - bounds.h.to_f32())
-    if hovered && ui.wheel_y != 0.0f32 {
+    let wheeled = hovered && ui.wheel_y != 0.0f32
+    if wheeled {
         state.scroll_y = state.scroll_y - ui.wheel_y * (row_h * 2).to_f32()
         ui.wheel_y = 0.0f32
+    } else if focused && caret_moved {
+        let c_top = (caret_row.to_i32() * row_h).to_f32()
+        let c_bot = c_top + row_h.to_f32()
+        let vis_h = std.num.max(row_h, bounds.h - pad * 2).to_f32()
+        if c_top < state.scroll_y {
+            state.scroll_y = c_top
+        } else if c_bot > state.scroll_y + vis_h {
+            state.scroll_y = c_bot - vis_h
+        }
     }
     state.scroll_y = if state.scroll_y.is_finite() { std.f32.clamp(state.scroll_y, 0.0f32, max_sy) } else { 0.0f32 }
     draw_rectangle(bounds.x, bounds.y, bounds.w, bounds.h, if focused { s.control_active } else { s.control_bg })
@@ -1114,7 +1585,6 @@ priv fn multiline_edit_core(
     let rng = state.selection_range(text.len())
     let sx_off = if state.word_wrap { 0 } else { state.scroll_x.to_i32() }
     let ly = bounds.y + pad - state.scroll_y.to_i32()
-    let caret_row = ml_visual_row_of(vlines, state.cursor_byte)
     for i in 0..vlines.len() {
         let sp = vlines[i]
         if rng.1 > rng.0 {
@@ -1126,12 +1596,31 @@ priv fn multiline_edit_core(
                 draw_rectangle(x0, ly, std.num.max(2, x1 - x0), row_h, s.selection_bg)
             }
         }
-        if sp.1 > sp.0 {
-            ui.draw_text_at(text[sp.0..sp.1], bounds.x + pad - sx_off, ly, s.text)
-        }
-        if focused && i == caret_row {
-            let cx = bounds.x + pad - sx_off + ui.measure_text(text[sp.0..std.num.clamp(state.cursor_byte, sp.0, sp.1)])
-            draw_rectangle(cx, ly, 2, fh, s.accent)
+        if show_ime && i == caret_row {
+            let cur_in = std.num.clamp(state.cursor_byte, sp.0, sp.1)
+            let lx0 = bounds.x + pad - sx_off
+            if cur_in > sp.0 {
+                ui.draw_text_at(text[sp.0..cur_in], lx0, ly, s.text)
+            }
+            let pre_w = ui.measure_text(text[sp.0..cur_in])
+            let ix = lx0 + pre_w
+            if ime_w_i > 0 {
+                draw_rectangle(ix, ly, ime_w_i, fh, s.control_hover)
+                ui.draw_text_at(ui.ime.preedit, ix, ly, s.text)
+                draw_rectangle(ix, ly + fh, ime_w_i, 1, s.accent)
+            }
+            if sp.1 > cur_in {
+                ui.draw_text_at(text[cur_in..sp.1], ix + ime_w_i, ly, s.text)
+            }
+            draw_rectangle(ix + ime_cur_w_i, ly, 2, fh, s.accent)
+        } else {
+            if sp.1 > sp.0 {
+                ui.draw_text_at(text[sp.0..sp.1], bounds.x + pad - sx_off, ly, s.text)
+            }
+            if focused && i == caret_row {
+                let cx = bounds.x + pad - sx_off + ui.measure_text(text[sp.0..std.num.clamp(state.cursor_byte, sp.0, sp.1)])
+                draw_rectangle(cx, ly, 2, fh, s.accent)
+            }
         }
         ly = ly + row_h
     }

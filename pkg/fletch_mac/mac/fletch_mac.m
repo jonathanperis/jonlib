@@ -1339,9 +1339,9 @@ static void fletch_mac_emit_utf16_chars(FletchMacCtx *c, NSString *chars) {
     }
 }
 
-static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
-    size_t n = strnlen(s, maxBytes);
-    if (n == maxBytes && maxBytes > 0u) {
+static size_t fletch_mac_utf8_trunc_len(const char *s, size_t totalLen, size_t maxBytes) {
+    size_t n = totalLen < maxBytes ? totalLen : maxBytes;
+    if (n < totalLen && n > 0u) {
         size_t back = n;
         while (back > 0u && (((uint8_t)s[back]) & 0xC0u) == 0x80u) {
             back -= 1u;
@@ -1352,12 +1352,20 @@ static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
             if ((lead & 0xE0u) == 0xC0u) need = 2u;
             else if ((lead & 0xF0u) == 0xE0u) need = 3u;
             else if ((lead & 0xF8u) == 0xF0u) need = 4u;
-            if (back + need > maxBytes) {
+            if (back + need > n) {
                 n = back;
             }
         }
     }
     return n;
+}
+
+static uint32_t fletch_mac_utf8_snap_cursor(const char *s, size_t len, size_t cur) {
+    size_t c = cur < len ? cur : len;
+    while (c > 0u && c < len && (((uint8_t)s[c]) & 0xC0u) == 0x80u) {
+        c -= 1u;
+    }
+    return (uint32_t)c;
 }
 
 - (NSPoint)toTopLeft:(NSEvent *)event {
@@ -1390,6 +1398,14 @@ static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
     if (c == nil) {
         return;
     }
+    BOOL isCmdOrCtrl = (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+    if (!isCmdOrCtrl) {
+        BOOL hadMarked = (markedText.length > 0u);
+        [self interpretKeyEvents:@[event]];
+        if (hadMarked || markedText.length > 0u) {
+            return;
+        }
+    }
     int32_t key = map_mac_keycode(event.keyCode);
     if (key >= 0 && key < 82) {
         if ((event.modifierFlags & NSEventModifierFlagCommand) != 0) {
@@ -1400,9 +1416,6 @@ static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
         } else {
             [c pushEventKind:FLETCH_EV_KEY_DOWN code:(uint32_t)key a:0.0f b:0.0f];
         }
-    }
-    if ((event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) == 0) {
-        [self interpretKeyEvents:@[event]];
     }
 }
 
@@ -1439,17 +1452,25 @@ static size_t fletch_mac_utf8_trunc_len(const char *s, size_t maxBytes) {
     [markedText setString:text];
     markedRange = NSMakeRange(0u, text.length);
     NSUInteger loc = selRange.location > text.length ? text.length : selRange.location;
+    if (loc > 0u && loc < text.length) {
+        unichar prev = [text characterAtIndex:(loc - 1u)];
+        unichar cur = [text characterAtIndex:loc];
+        if (prev >= 0xD800u && prev <= 0xDBFFu && cur >= 0xDC00u && cur <= 0xDFFFu) {
+            loc -= 1u;
+        }
+    }
     NSUInteger len = selRange.length;
     if (loc + len > text.length) len = text.length - loc;
     selectedRange = NSMakeRange(loc, len);
     if (c != nil) {
         const char *utf8 = text.UTF8String;
         if (utf8 != NULL) {
-            size_t copied = fletch_mac_utf8_trunc_len(utf8, 511u);
+            size_t total = strlen(utf8);
+            size_t copied = fletch_mac_utf8_trunc_len(utf8, total, 511u);
             memcpy(c->imePreedit, utf8, copied);
             c->imePreedit[copied] = '\0';
             NSUInteger byteOff = [[text substringToIndex:loc] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-            c->imeCursor = (uint32_t)(byteOff > copied ? copied : byteOff);
+            c->imeCursor = fletch_mac_utf8_snap_cursor(c->imePreedit, copied, (size_t)byteOff);
         } else {
             c->imePreedit[0] = '\0';
             c->imeCursor = 0u;
@@ -6102,9 +6123,11 @@ int32_t fletch_mac_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t ca
         FletchMacCtx *ctx = (__bridge FletchMacCtx *)(void *)(uintptr_t)handle;
         size_t len = strnlen(ctx->imePreedit, sizeof(ctx->imePreedit) - 1u);
         if (len == 0u) return 0;
-        size_t cp = len < cap ? len : cap;
-        memcpy(out_utf8, ctx->imePreedit, cp);
-        if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = ctx->imeCursor;
+        size_t cp = fletch_mac_utf8_trunc_len(ctx->imePreedit, len, cap);
+        if (cp > 0u) memcpy(out_utf8, ctx->imePreedit, cp);
+        if (cursor_out != NULL && cursor_out_len > 0u) {
+            *cursor_out = fletch_mac_utf8_snap_cursor(ctx->imePreedit, cp, (size_t)ctx->imeCursor);
+        }
         return (int32_t)cp;
     }
 }

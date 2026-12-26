@@ -661,6 +661,35 @@ static uint32_t wl_scale_int(const FletchLinuxWindow *win) {
 }
 #endif
 
+static size_t linux_utf8_trunc_len(const char *s, size_t total_len, size_t max_bytes) {
+    size_t n = total_len < max_bytes ? total_len : max_bytes;
+    if (n < total_len && n > 0u) {
+        size_t back = n;
+        while (back > 0u && (((uint8_t)s[back]) & 0xC0u) == 0x80u) {
+            back -= 1u;
+        }
+        if (back < n) {
+            uint8_t lead = (uint8_t)s[back];
+            size_t need = 1u;
+            if ((lead & 0xE0u) == 0xC0u) need = 2u;
+            else if ((lead & 0xF0u) == 0xE0u) need = 3u;
+            else if ((lead & 0xF8u) == 0xF0u) need = 4u;
+            if (back + need > n) {
+                n = back;
+            }
+        }
+    }
+    return n;
+}
+
+static uint32_t linux_utf8_snap_cursor(const char *s, size_t len, size_t cur) {
+    size_t c = cur < len ? cur : len;
+    while (c > 0u && c < len && (((uint8_t)s[c]) & 0xC0u) == 0x80u) {
+        c -= 1u;
+    }
+    return (uint32_t)c;
+}
+
 #if FLETCH_HAVE_WAYLAND || FLETCH_HAVE_X11
 static uint32_t linux_decode_utf8_one(const uint8_t *s, size_t n, size_t *pos) {
     if (*pos >= n) return 0u;
@@ -691,6 +720,30 @@ static uint32_t linux_decode_utf8_one(const uint8_t *s, size_t n, size_t *pos) {
     }
     *pos += 1u;
     return 0u;
+}
+
+static size_t linux_utf8_byte_to_char(const char *s, size_t byte_len, size_t byte_off) {
+    size_t lim = byte_off < byte_len ? byte_off : byte_len;
+    size_t chars = 0u;
+    size_t i = 0u;
+    while (i < lim) {
+        if ((((uint8_t)s[i]) & 0xC0u) != 0x80u) chars += 1u;
+        i += 1u;
+    }
+    return chars;
+}
+
+static size_t linux_utf8_char_to_byte(const char *s, size_t byte_len, size_t char_idx) {
+    size_t chars = 0u;
+    size_t i = 0u;
+    while (i < byte_len) {
+        if ((((uint8_t)s[i]) & 0xC0u) != 0x80u) {
+            if (chars == char_idx) return i;
+            chars += 1u;
+        }
+        i += 1u;
+    }
+    return byte_len;
 }
 
 static void linux_push_utf8_chars(FletchLinuxWindow *win, const char *utf8, size_t len) {
@@ -1351,10 +1404,12 @@ static void wl_ti_preedit(void *data, struct zwp_text_input_v3 *ti, const char *
     FletchLinuxWindow *win = (FletchLinuxWindow *)data;
     if (win == NULL) return;
     if (text != NULL && text[0] != '\0') {
-        size_t n = strnlen(text, 511u);
+        size_t total = strlen(text);
+        size_t n = linux_utf8_trunc_len(text, total, 511u);
         memcpy(win->wl_ti_preedit_pend, text, n);
         win->wl_ti_preedit_pend[n] = '\0';
-        win->wl_ti_cursor_pend = (cb >= 0 && (size_t)cb <= n) ? (uint32_t)cb : (uint32_t)n;
+        size_t raw_cur = cb >= 0 ? (size_t)cb : n;
+        win->wl_ti_cursor_pend = linux_utf8_snap_cursor(win->wl_ti_preedit_pend, n, raw_cur);
     } else {
         win->wl_ti_preedit_pend[0] = '\0';
         win->wl_ti_cursor_pend = 0u;
@@ -1366,7 +1421,8 @@ static void wl_ti_commit_str(void *data, struct zwp_text_input_v3 *ti, const cha
     FletchLinuxWindow *win = (FletchLinuxWindow *)data;
     if (win == NULL) return;
     if (text != NULL && text[0] != '\0') {
-        size_t n = strnlen(text, 511u);
+        size_t total = strlen(text);
+        size_t n = linux_utf8_trunc_len(text, total, 511u);
         memcpy(win->wl_ti_commit_pend, text, n);
         win->wl_ti_commit_pend[n] = '\0';
     } else {
@@ -1383,6 +1439,9 @@ static void wl_ti_done(void *data, struct zwp_text_input_v3 *ti, uint32_t serial
         memcpy(win->ime_preedit, win->wl_ti_preedit_pend, 512u);
         win->ime_cursor = win->wl_ti_cursor_pend;
         win->wl_ti_preedit_dirty = 0;
+    } else {
+        win->ime_preedit[0] = '\0';
+        win->ime_cursor = 0u;
     }
     if (win->wl_ti_commit_dirty) {
         size_t cl = strnlen(win->wl_ti_commit_pend, 511u);
@@ -1665,33 +1724,51 @@ static void x11_xim_preedit_draw(XIM xim, XPointer client_data, XPointer call_da
     FletchLinuxWindow *win = (FletchLinuxWindow *)client_data;
     XIMPreeditDrawCallbackStruct *pd = (XIMPreeditDrawCallbackStruct *)call_data;
     if (win == NULL || pd == NULL) return;
-    if (pd->text == NULL || pd->text->length == 0) {
-        if (pd->chg_first == 0 && pd->chg_length > 0) {
-            win->ime_preedit[0] = '\0';
-            win->ime_cursor = 0u;
+    size_t old_len = strnlen(win->ime_preedit, 511u);
+    size_t old_chars = linux_utf8_byte_to_char(win->ime_preedit, old_len, old_len);
+    size_t c0 = pd->chg_first < 0 ? 0u : (size_t)pd->chg_first;
+    if (c0 > old_chars) c0 = old_chars;
+    size_t clen = pd->chg_length < 0 ? 0u : (size_t)pd->chg_length;
+    if (c0 + clen > old_chars) clen = old_chars - c0;
+    size_t b0 = linux_utf8_char_to_byte(win->ime_preedit, old_len, c0);
+    size_t b1 = linux_utf8_char_to_byte(win->ime_preedit, old_len, c0 + clen);
+
+    char ins[512];
+    size_t ins_len = 0u;
+    if (pd->text != NULL && pd->text->length > 0) {
+        if (!pd->text->encoding_is_wchar && pd->text->string.multi_byte != NULL) {
+            size_t total = strlen(pd->text->string.multi_byte);
+            ins_len = linux_utf8_trunc_len(pd->text->string.multi_byte, total, 511u);
+            if (ins_len > 0u) memcpy(ins, pd->text->string.multi_byte, ins_len);
+        } else if (pd->text->encoding_is_wchar && pd->text->string.wide_char != NULL) {
+            size_t wlen = (size_t)pd->text->length;
+            for (size_t i = 0u; i < wlen && ins_len + 4u < sizeof(ins); i++) {
+                uint32_t cp = (uint32_t)pd->text->string.wide_char[i];
+                if (cp < 0x80u) { ins[ins_len++] = (char)cp; }
+                else if (cp < 0x800u) { ins[ins_len++] = (char)(0xC0u | (cp >> 6)); ins[ins_len++] = (char)(0x80u | (cp & 0x3Fu)); }
+                else if (cp < 0x10000u) { ins[ins_len++] = (char)(0xE0u | (cp >> 12)); ins[ins_len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); ins[ins_len++] = (char)(0x80u | (cp & 0x3Fu)); }
+                else if (cp <= 0x10FFFFu) { ins[ins_len++] = (char)(0xF0u | (cp >> 18)); ins[ins_len++] = (char)(0x80u | ((cp >> 12) & 0x3Fu)); ins[ins_len++] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); ins[ins_len++] = (char)(0x80u | (cp & 0x3Fu)); }
+            }
         }
-        return;
     }
-    if (!pd->text->encoding_is_wchar && pd->text->string.multi_byte != NULL) {
-        size_t n = strnlen(pd->text->string.multi_byte, 511u);
-        memcpy(win->ime_preedit, pd->text->string.multi_byte, n);
-        win->ime_preedit[n] = '\0';
-        win->ime_cursor = (uint32_t)(pd->caret >= 0 && (size_t)pd->caret <= n ? (size_t)pd->caret : n);
-    } else if (pd->text->encoding_is_wchar && pd->text->string.wide_char != NULL) {
-        size_t wlen = (size_t)pd->text->length;
-        char tmp[512];
-        size_t out = 0u;
-        for (size_t i = 0u; i < wlen && out + 4u < sizeof(tmp); i++) {
-            uint32_t cp = (uint32_t)pd->text->string.wide_char[i];
-            if (cp < 0x80u) { tmp[out++] = (char)cp; }
-            else if (cp < 0x800u) { tmp[out++] = (char)(0xC0u | (cp >> 6)); tmp[out++] = (char)(0x80u | (cp & 0x3Fu)); }
-            else if (cp < 0x10000u) { tmp[out++] = (char)(0xE0u | (cp >> 12)); tmp[out++] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); tmp[out++] = (char)(0x80u | (cp & 0x3Fu)); }
-            else if (cp <= 0x10FFFFu) { tmp[out++] = (char)(0xF0u | (cp >> 18)); tmp[out++] = (char)(0x80u | ((cp >> 12) & 0x3Fu)); tmp[out++] = (char)(0x80u | ((cp >> 6) & 0x3Fu)); tmp[out++] = (char)(0x80u | (cp & 0x3Fu)); }
-        }
-        tmp[out] = '\0';
-        memcpy(win->ime_preedit, tmp, out + 1u);
-        win->ime_cursor = (uint32_t)out;
+    ins[ins_len] = '\0';
+
+    char out[512];
+    size_t pos = 0u;
+    size_t pre_cp = linux_utf8_trunc_len(win->ime_preedit, b0, 511u);
+    if (pre_cp > 0u) { memcpy(out + pos, win->ime_preedit, pre_cp); pos += pre_cp; }
+    if (pos < 511u && ins_len > 0u) {
+        size_t ins_cp = linux_utf8_trunc_len(ins, ins_len, 511u - pos);
+        if (ins_cp > 0u) { memcpy(out + pos, ins, ins_cp); pos += ins_cp; }
     }
+    if (pos < 511u && b1 < old_len) {
+        size_t suf_cp = linux_utf8_trunc_len(win->ime_preedit + b1, old_len - b1, 511u - pos);
+        if (suf_cp > 0u) { memcpy(out + pos, win->ime_preedit + b1, suf_cp); pos += suf_cp; }
+    }
+    out[pos] = '\0';
+    memcpy(win->ime_preedit, out, pos + 1u);
+    size_t caret_chars = pd->caret >= 0 ? (size_t)pd->caret : 0u;
+    win->ime_cursor = (uint32_t)linux_utf8_char_to_byte(win->ime_preedit, pos, caret_chars);
 }
 
 static void x11_xim_preedit_caret(XIM xim, XPointer client_data, XPointer call_data) {
@@ -1700,9 +1777,33 @@ static void x11_xim_preedit_caret(XIM xim, XPointer client_data, XPointer call_d
     XIMPreeditCaretCallbackStruct *pc = (XIMPreeditCaretCallbackStruct *)call_data;
     if (win == NULL || pc == NULL) return;
     size_t n = strnlen(win->ime_preedit, 511u);
-    if (pc->position >= 0 && (size_t)pc->position <= n) {
-        win->ime_cursor = (uint32_t)pc->position;
+    size_t total_chars = linux_utf8_byte_to_char(win->ime_preedit, n, n);
+    size_t cur_char = linux_utf8_byte_to_char(win->ime_preedit, n, win->ime_cursor < n ? (size_t)win->ime_cursor : n);
+    switch (pc->direction) {
+        case XIMAbsolutePosition:
+            cur_char = pc->position >= 0 ? (size_t)pc->position : 0u;
+            break;
+        case XIMForwardChar:
+        case XIMForwardWord:
+            if (cur_char < total_chars) cur_char += 1u;
+            break;
+        case XIMBackwardChar:
+        case XIMBackwardWord:
+            if (cur_char > 0u) cur_char -= 1u;
+            break;
+        case XIMLineStart:
+            cur_char = 0u;
+            break;
+        case XIMLineEnd:
+            cur_char = total_chars;
+            break;
+        case XIMDontChange:
+        default:
+            break;
     }
+    if (cur_char > total_chars) cur_char = total_chars;
+    pc->position = (int)cur_char;
+    win->ime_cursor = (uint32_t)linux_utf8_char_to_byte(win->ime_preedit, n, cur_char);
 }
 
 static int try_init_x11(FletchLinuxWindow *win, const char *title, uint32_t w, uint32_t h) {
@@ -1764,12 +1865,21 @@ static int try_init_x11(FletchLinuxWindow *win, const char *title, uint32_t w, u
     if (xim != NULL) {
         XIMStyles *styles = NULL;
         int has_cb = 0;
+        XIMStyle cb_style = 0u;
         if (XGetIMValues(xim, XNQueryInputStyle, &styles, NULL) == NULL && styles != NULL) {
             for (unsigned short si = 0u; si < styles->count_styles; si++) {
-                if ((styles->supported_styles[si] & (XIMPreeditCallbacks | XIMStatusNothing)) ==
+                XIMStyle st = styles->supported_styles[si];
+                if ((st & (XIMPreeditCallbacks | XIMStatusNothing)) ==
                     (XIMPreeditCallbacks | XIMStatusNothing)) {
+                    cb_style = XIMPreeditCallbacks | XIMStatusNothing;
                     has_cb = 1;
                     break;
+                }
+                if (cb_style == 0u &&
+                    (st & (XIMPreeditCallbacks | XIMStatusNone)) ==
+                    (XIMPreeditCallbacks | XIMStatusNone)) {
+                    cb_style = XIMPreeditCallbacks | XIMStatusNone;
+                    has_cb = 1;
                 }
             }
             XFree(styles);
@@ -1788,7 +1898,7 @@ static int try_init_x11(FletchLinuxWindow *win, const char *title, uint32_t w, u
                 NULL);
             if (pre_attr != NULL) {
                 xic = XCreateIC(xim,
-                    XNInputStyle, XIMPreeditCallbacks | XIMStatusNothing,
+                    XNInputStyle, cb_style,
                     XNClientWindow, xwin,
                     XNFocusWindow, xwin,
                     XNPreeditAttributes, pre_attr,
@@ -5475,16 +5585,20 @@ uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events,
                     break;
                 case FocusOut:
                     if (win->x11_xic != NULL) XUnsetICFocus(win->x11_xic);
+                    win->ime_preedit[0] = '\0';
+                    win->ime_cursor = 0u;
                     memset(win->x11_key_down, 0, sizeof(win->x11_key_down));
                     break;
                 case KeyPress: {
                     uint32_t kc = xev.xkey.keycode;
-                    uint32_t evdev_kc = kc >= 8u ? kc - 8u : kc;
-                    int is_rep = (kc < 256u && win->x11_key_down[kc] != 0u);
-                    if (kc < 256u) win->x11_key_down[kc] = 1u;
-                    linux_push_event(win, is_rep ? FLETCH_EV_KEY_REPEAT : FLETCH_EV_KEY_DOWN, evdev_kc, 0.0f, 0.0f);
+                    if (kc > 0u) {
+                        uint32_t evdev_kc = kc >= 8u ? kc - 8u : kc;
+                        int is_rep = (kc < 256u && win->x11_key_down[kc] != 0u);
+                        if (kc < 256u) win->x11_key_down[kc] = 1u;
+                        linux_push_event(win, is_rep ? FLETCH_EV_KEY_REPEAT : FLETCH_EV_KEY_DOWN, evdev_kc, 0.0f, 0.0f);
+                    }
 #if FLETCH_HAVE_X11_XUTIL
-                    if ((xev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0u) {
+                    if (kc == 0u || (xev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) == 0u) {
                         if (win->x11_xic != NULL) {
                             char ch_buf[64];
                             Status st = 0;
@@ -10038,8 +10152,10 @@ int32_t fletch_linux_get_ime_preedit(uint64_t handle, uint8_t *out_utf8, size_t 
     FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
     size_t len = strnlen(win->ime_preedit, sizeof(win->ime_preedit) - 1u);
     if (len == 0u) return 0;
-    size_t cp = len < cap ? len : cap;
-    memcpy(out_utf8, win->ime_preedit, cp);
-    if (cursor_out != NULL && cursor_out_len > 0u) *cursor_out = win->ime_cursor;
+    size_t cp = linux_utf8_trunc_len(win->ime_preedit, len, cap);
+    if (cp > 0u) memcpy(out_utf8, win->ime_preedit, cp);
+    if (cursor_out != NULL && cursor_out_len > 0u) {
+        *cursor_out = linux_utf8_snap_cursor(win->ime_preedit, cp, (size_t)win->ime_cursor);
+    }
     return (int32_t)cp;
 }

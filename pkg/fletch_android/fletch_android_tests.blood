@@ -725,6 +725,7 @@ test "R3-07 Android Vulkan copy_render_texture_depth snapshot parity" {
     }
 }
 
+@target(os: "linux")
 test "R3-09 Android audio partial-push carry respects frames cap and bus DSP" {
     provide { AndroidSys, fletch_android.AudioOutput(4800u32, true) } {
         let sid = fletch.load_sound_clip(fletch.SoundClip.sine(4800u32, 220.0f32, 2.0f32, 0.35f32))

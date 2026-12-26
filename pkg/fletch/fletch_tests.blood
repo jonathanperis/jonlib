@@ -12201,3 +12201,414 @@ test "R3-14 adaptive 16-stream BGM, bus gain ramp, per-bus DSP, gapless linear-i
         clear_bus_effects(.Music)
     }
 }
+
+test "R3-11 UI nested modals, popup z-order/dead-zone, popup nav, focus nav, and IME preedit" {
+    let vp = Rect { x: 0, y: 0, w: 320, h: 240 }
+    let no_chars: [u32; 0] = []
+    let idle = UiRawInput {
+        mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+        key_backspace: false, key_enter: false, key_escape: false,
+    }
+    provide { fletch.Input.Test, fletch.Headless.Software(320u32, 240u32), fletch.Headless.Platform } {
+        let ui = UiContext.new(UiStyle.dark())
+        ui.set_viewport(vp)
+
+        // 1. Nested modal stack (depth 1 -> depth 2), post-modal blocking, and stale prev_popup_rect bypass inside modal.
+        let click_inner = UiRawInput {
+            mouse: math.Vec2.new(120.0f32, 100.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: true, mouse_released: true,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        // Frame 1: seed a background popup overlapping the modal, then open modal depth 1 -> popup suppressed.
+        ui.begin_frame_raw(idle, no_chars)
+        let dd_sel = 0
+        let dd_open = true
+        let _ = ui_dropdown_ex(mut ui, 1u32, Rect { x: 100, y: 60, w: 120, h: 20 }, ["A", "B", "C"], mut dd_sel, mut dd_open, 100)
+        assert ui.popup_active
+        ui_begin_modal(mut ui, Rect { x: 60, y: 40, w: 200, h: 160 }, "Outer", vp)
+        assert !ui.popup_active && ui.modal_depth == 1u32
+        ui_end_modal(mut ui)
+        assert ui_is_blocked_by_modal(ui)
+        assert !ui_button(mut ui, 2u32, Rect { x: 10, y: 10, w: 60, h: 20 }, "After")
+        ui.end_frame()
+
+        // Frame 2: warmup with nested modal depth 2 so prev_modal_max_depth becomes 2.
+        ui.begin_frame_raw(idle, no_chars)
+        ui_begin_modal(mut ui, Rect { x: 40, y: 20, w: 240, h: 200 }, "Outer", vp)
+        ui_begin_modal(mut ui, Rect { x: 80, y: 60, w: 160, h: 120 }, "Inner", vp)
+        ui_end_modal(mut ui)
+        ui_end_modal(mut ui)
+        ui.end_frame()
+
+        // Frame 3: stale background prev_popup_active exists, open nested modal depth 2.
+        ui.begin_frame_raw(click_inner, no_chars)
+        ui.prev_popup_active = true
+        ui.prev_popup_rect = Rect { x: 80, y: 70, w: 140, h: 80 }
+        ui.prev_popup_modal_depth = 0u32
+        ui_begin_modal(mut ui, Rect { x: 40, y: 20, w: 240, h: 200 }, "Outer", vp)
+        assert !ui_button(mut ui, 3u32, Rect { x: 100, y: 80, w: 80, h: 40 }, "OuterBtnPre")
+        ui_begin_modal(mut ui, Rect { x: 80, y: 60, w: 160, h: 120 }, "Inner", vp)
+        assert ui.modal_depth == 2u32
+        assert ui_button(mut ui, 4u32, Rect { x: 100, y: 80, w: 80, h: 40 }, "InnerBtn")
+        ui_end_modal(mut ui)
+        assert ui.modal_depth == 1u32
+        assert !ui_button(mut ui, 5u32, Rect { x: 100, y: 80, w: 80, h: 40 }, "OuterBtnPost")
+        ui_end_modal(mut ui)
+        ui.end_frame()
+
+        // Frame 3: outer modal alone active -> still blocked while prev_modal_max_depth == 2, then frame 4 restores outer.
+        ui.begin_frame_raw(idle, no_chars)
+        ui_begin_modal(mut ui, Rect { x: 40, y: 20, w: 240, h: 200 }, "Outer", vp)
+        let _ = ui_button(mut ui, 3u32, Rect { x: 100, y: 80, w: 80, h: 40 }, "OuterBtn")
+        ui_end_modal(mut ui)
+        ui.end_frame()
+        ui.begin_frame_raw(click_inner, no_chars)
+        ui_begin_modal(mut ui, Rect { x: 40, y: 20, w: 240, h: 200 }, "Outer", vp)
+        assert ui_button(mut ui, 3u32, Rect { x: 100, y: 80, w: 80, h: 40 }, "OuterBtn")
+        ui_end_modal(mut ui)
+        ui.end_frame()
+        // Flush modal release (2 frames).
+        ui.begin_frame_raw(idle, no_chars); ui.end_frame()
+        ui.begin_frame_raw(idle, no_chars); ui.end_frame()
+
+        // 2. Popup dead-zone: outside click on button rendered BEFORE dropdown does not fire button.
+        let dd_items: [str; 4] = ["Alpha", "Beta", "Gamma", "Delta"]
+        dd_open = true
+        dd_sel = 0
+        ui.begin_frame_raw(idle, no_chars)
+        let _ = ui_button(mut ui, 10u32, Rect { x: 200, y: 10, w: 80, h: 24 }, "Before")
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        ui.end_frame()
+        let click_before = UiRawInput {
+            mouse: math.Vec2.new(220.0f32, 20.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: true, mouse_released: true,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(click_before, no_chars)
+        assert !ui_button(mut ui, 10u32, Rect { x: 200, y: 10, w: 80, h: 24 }, "Before")
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert !dd_open
+        ui.end_frame()
+
+        // 3. Dropdown Escape while hovered, keyboard/gamepad nav, and focus-nav paused while popup open.
+        dd_open = true
+        dd_sel = 0
+        let esc_hover = UiRawInput {
+            mouse: math.Vec2.new(30.0f32, 40.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: true,
+        }
+        ui.begin_frame_raw(esc_hover, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert !dd_open
+
+        dd_open = true
+        ui.nav_focus_id = 11u32
+        let key_down = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_down: true, key_tab: true,
+        }
+        ui.begin_frame_raw(key_down, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        let _ = ui_button(mut ui, 12u32, Rect { x: 10, y: 150, w: 80, h: 20 }, "Other")
+        ui.end_frame()
+        assert ui.popup_active && ui.popup_nav_idx == 1 && ui.nav_focus_id == 11u32
+        let key_end = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_end: true,
+        }
+        ui.begin_frame_raw(key_end, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert ui.popup_nav_idx == 3
+        let key_home = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_home: true,
+        }
+        ui.begin_frame_raw(key_home, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert ui.popup_nav_idx == 0
+        let key_up = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_up: true,
+        }
+        ui.begin_frame_raw(key_up, no_chars)
+        let _ = ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert ui.popup_nav_idx == 3
+        let key_enter = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: true, key_escape: false,
+        }
+        ui.begin_frame_raw(key_enter, no_chars)
+        assert ui_dropdown_ex(mut ui, 11u32, Rect { x: 10, y: 10, w: 100, h: 20 }, dd_items, mut dd_sel, mut dd_open, 100)
+        assert sel_eq(dd_sel, 3) && !dd_open
+
+        // Context menu Escape while hovered and gamepad nav_down + nav_confirm.
+        let cm = UiContextMenuState { open: true, anchor: math.Vec2.new(20.0f32, 20.0f32) }
+        let cm_items: [str; 3] = ["Cut", "Copy", "Paste"]
+        ui.begin_frame_raw(esc_hover, no_chars)
+        let _ = ui_context_menu(mut ui, 15u32, cm_items, mut cm, vp)
+        assert !cm.open
+        cm.open = true
+        let nav_d = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_down: true,
+        }
+        ui.begin_frame_raw(nav_d, no_chars)
+        let _ = ui_context_menu(mut ui, 15u32, cm_items, mut cm, vp)
+        let nav_ok = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_confirm: true,
+        }
+        ui.begin_frame_raw(nav_ok, no_chars)
+        assert ui_context_menu(mut ui, 15u32, cm_items, mut cm, vp) == 1 && !cm.open
+
+        // 4. Shift+Tab initial focus picks last item with gamepad_mode, Tab exits focused textbox, nav_confirm focuses textbox_ex.
+        let ui2 = UiContext.new(UiStyle.dark())
+        let shift_tab = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_tab: true,
+            modifiers: KeyModifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        }
+        let tb_txt = "abc"
+        let tbs = UiTextboxState.new()
+        ui2.begin_frame_raw(shift_tab, no_chars)
+        let _ = ui_button(mut ui2, 20u32, Rect { x: 10, y: 10, w: 60, h: 20 }, "First")
+        let _ = ui_textbox_ex(mut ui2, 21u32, Rect { x: 10, y: 40, w: 80, h: 20 }, mut tb_txt, mut tbs, 32u64)
+        ui2.end_frame()
+        assert ui2.gamepad_mode && ui2.nav_focus_id == 21u32
+        ui2.begin_frame_raw(nav_ok, no_chars)
+        let _ = ui_button(mut ui2, 20u32, Rect { x: 10, y: 10, w: 60, h: 20 }, "First")
+        let _ = ui_textbox_ex(mut ui2, 21u32, Rect { x: 10, y: 40, w: 80, h: 20 }, mut tb_txt, mut tbs, 32u64)
+        ui2.end_frame()
+        assert ui2.focus_id == 21u32
+        let tab_only = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_tab: true,
+        }
+        ui2.begin_frame_raw(tab_only, no_chars)
+        let _ = ui_button(mut ui2, 20u32, Rect { x: 10, y: 10, w: 60, h: 20 }, "First")
+        let _ = ui_textbox_ex(mut ui2, 21u32, Rect { x: 10, y: 40, w: 80, h: 20 }, mut tb_txt, mut tbs, 32u64)
+        ui2.end_frame()
+        assert ui2.focus_id == 0u32 && ui2.nav_focus_id == 20u32
+
+        // 5. IME preedit suppresses backspace/enter/escape and draws pixels in ui_textbox, ui_textbox_ex, ui_multiline_textbox.
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_ime_composition("ka", 2u64)
+        let t_simple = "hi"
+        let t_ex = "ok"
+        let t_ml = "ln"
+        let tbs2 = UiTextboxState.new()
+        let mls2 = UiMultilineState.new()
+        let ime_keys = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: true, key_enter: true, key_escape: true,
+        }
+        clear_background(BLACK)
+        ui2.begin_frame_raw(ime_keys, no_chars)
+        ui2.set_ime_composition(get_ime_composition())
+        ui2.focus_id = 30u32
+        assert !ui_textbox(mut ui2, 30u32, Rect { x: 10, y: 10, w: 120, h: 22 }, mut t_simple, 32u64)
+        assert t_simple == "hi" && ui2.focus_id == 30u32
+        ui2.focus_id = 31u32
+        assert !ui_textbox_ex(mut ui2, 31u32, Rect { x: 10, y: 40, w: 120, h: 22 }, mut t_ex, mut tbs2, 32u64)
+        assert t_ex == "ok" && ui2.focus_id == 31u32
+        ui2.focus_id = 32u32
+        assert !ui_multiline_textbox(mut ui2, 32u32, Rect { x: 10, y: 70, w: 140, h: 40 }, mut t_ml, mut mls2, 64u64)
+        assert t_ml == "ln" && ui2.focus_id == 32u32
+        let img = fletch.Headless.snapshot_image()
+        let lit = 0u64
+        for y in 12u32..105u32 {
+            for x in 12u32..120u32 {
+                let p = image_get_pixel(img, x, y)
+                if p.r > 200u8 || p.g > 200u8 || p.b > 200u8 { lit = lit + 1u64 }
+            }
+        }
+        assert lit > 10u64
+        fletch.Input.Test.clear_ime_composition()
+        ui2.begin_frame()
+        assert !ui2.ime.active
+        ui2.focus_id = 31u32
+        tbs2.cursor_byte = 2u64
+        let commit_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: true, key_escape: false,
+        }
+        let committed_ch: [u32; 1] = ['!']
+        ui2.begin_frame_raw(commit_raw, committed_ch)
+        assert ui_textbox_ex(mut ui2, 31u32, Rect { x: 10, y: 40, w: 120, h: 22 }, mut t_ex, mut tbs2, 32u64)
+        assert t_ex == "ok!"
+    }
+}
+
+priv fn sel_eq(a: i32, b: i32) -> bool { a == b }
+
+test "R3-16 UI multiline auto-scroll/PageUp/PageDown/wrap-end/Tab/Undo-repeat and color picker external sync/hex editor" {
+    let no_chars: [u32; 0] = []
+    let idle = UiRawInput {
+        mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+        key_backspace: false, key_enter: false, key_escape: false,
+    }
+    provide { fletch.Input.Test, fletch.Headless.Software(320u32, 240u32), fletch.Headless.Platform } {
+        let ui = UiContext.new(UiStyle.dark())
+        let ml_r = Rect { x: 10, y: 10, w: 100, h: 42 }
+        let doc = "L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9"
+        let mls = UiMultilineState.new()
+        ui.focus_id = 40u32
+
+        // 1. PageDown / PageUp + vertical scroll_y auto-scroll.
+        let pg_dn = UiRawInput {
+            mouse: math.Vec2.new(20.0f32, 20.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_page_down: true,
+        }
+        ui.begin_frame_raw(pg_dn, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 40u32, ml_r, mut doc, mut mls, 256u64)
+        assert ui.hot_id == 40u32
+        assert mls.cursor_byte >= 9u64 && mls.scroll_y > 0.0f32
+        ui.begin_frame_raw(pg_dn, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 40u32, ml_r, mut doc, mut mls, 256u64)
+        let sy_low = mls.scroll_y
+        assert sy_low >= 20.0f32
+        let pg_up = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_page_up: true,
+        }
+        ui.begin_frame_raw(pg_up, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 40u32, ml_r, mut doc, mut mls, 256u64)
+        ui.begin_frame_raw(pg_up, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 40u32, ml_r, mut doc, mut mls, 256u64)
+        assert mls.scroll_y < sy_low && mls.cursor_byte <= 2u64
+
+        // 2. Word-wrap End keeps exact wrap boundary sp.1 with wrap_end_affinity; Home jumps to visual start.
+        let wdoc = "abcdefghij klmnopqrst"
+        let wmls = UiMultilineState.new()
+        wmls.word_wrap = true
+        wmls.cursor_byte = 2u64
+        ui.focus_id = 41u32
+        let end_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_end: true,
+        }
+        ui.begin_frame_raw(end_raw, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 41u32, Rect { x: 10, y: 60, w: 104, h: 60 }, mut wdoc, mut wmls, 128u64)
+        assert wmls.wrap_end_affinity && wmls.cursor_byte == 11u64
+        let home_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_home: true,
+        }
+        ui.begin_frame_raw(home_raw, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 41u32, Rect { x: 10, y: 60, w: 104, h: 60 }, mut wdoc, mut wmls, 128u64)
+        assert !wmls.wrap_end_affinity && wmls.cursor_byte == 0u64
+
+        // 3. Multiline Tab blur + nav_confirm focus + Ctrl+Z key-repeat undo request.
+        let tab_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, key_tab: true,
+        }
+        ui.begin_frame_raw(tab_raw, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 41u32, Rect { x: 10, y: 60, w: 104, h: 60 }, mut wdoc, mut wmls, 128u64)
+        let _ = ui_button(mut ui, 42u32, Rect { x: 10, y: 130, w: 60, h: 20 }, "Next")
+        ui.end_frame()
+        assert ui.focus_id == 0u32 && ui.nav_focus_id == 42u32
+        ui.nav_focus_id = 41u32
+        ui.gamepad_mode = true
+        let nav_ok = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false, nav_confirm: true,
+        }
+        ui.begin_frame_raw(nav_ok, no_chars)
+        let _ = ui_multiline_textbox(mut ui, 41u32, Rect { x: 10, y: 60, w: 104, h: 60 }, mut wdoc, mut wmls, 128u64)
+        assert ui.focus_id == 41u32
+        fletch.Input.Test.begin_frame()
+        fletch.Input.Test.set_key(.LeftControl, true)
+        fletch.Input.Test.set_key_repeat(.Z)
+        ui.begin_frame()
+        assert ui.shortcut_undo
+        let _ = ui_multiline_textbox(mut ui, 41u32, Rect { x: 10, y: 60, w: 104, h: 60 }, mut wdoc, mut wmls, 128u64)
+        assert wmls.undo_requested
+        fletch.Input.Test.set_key(.LeftControl, false)
+
+        // 4. Color picker external mutation sync, black hue preservation, blur-commit exact hex, modal guard, and full hex editor.
+        let cp_r = Rect { x: 160, y: 10, w: 140, h: 120 }
+        let pcol = Rgba.new(255u8, 0u8, 0u8, 255u8)
+        let cps = UiColorPickerState.new()
+        ui.begin_frame_raw(idle, no_chars)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert cps.initialized && (cps.hue - 0.0f32).abs() < 1.0f32
+        // External mutation to black re-syncs HSV.
+        pcol = Rgba.new(0u8, 0u8, 0u8, 255u8)
+        ui.begin_frame_raw(idle, no_chars)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert cps.val == 0.0f32
+        // Changing hue on unchanged black stays preserved.
+        cps.hue = 210.0f32
+        ui.begin_frame_raw(idle, no_chars)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert (cps.hue - 210.0f32).abs() < 0.1f32
+        // External mutation to translucent green re-syncs hue + alpha.
+        pcol = Rgba.new(0u8, 255u8, 0u8, 128u8)
+        ui.begin_frame_raw(idle, no_chars)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert (cps.hue - 120.0f32).abs() < 1.0f32 && (cps.alpha - (128.0f32 / 255.0f32)).abs() < 0.02f32
+
+        // Click hex box, reject '#' mid-string and primary_shortcut chars, blur-commit exact #12345678 without HSV clobber.
+        let click_hex = UiRawInput {
+            mouse: math.Vec2.new(230.0f32, 118.0f32), wheel_y: 0.0f32, mouse_down: false, mouse_pressed: true, mouse_released: true,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(click_hex, no_chars)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        ui.end_frame()
+        assert cps.hex_editing
+        let ctrl_all_ch: [u32; 1] = ['a']
+        let ctrl_all = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+            modifiers: KeyModifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        }
+        ui.begin_frame_raw(ctrl_all, ctrl_all_ch)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert cps.hex_has_sel && cps.hex_len == 9u8
+        let bad_seq: [u32; 10] = ['#', '1', '#', '2', '3', '4', '5', '6', '7', '8']
+        ui.begin_frame_raw(idle, bad_seq)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert cps.hex_len == 9u8
+        // Primary shortcut suppresses typed 'f'.
+        let ctrl_f: [u32; 1] = ['f']
+        ui.begin_frame_raw(ctrl_all, ctrl_f)
+        let _ = ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert cps.hex_buf[1u64] == '1'
+        // Blur-commit by clearing focus_id preserves exact RGBA #12345678.
+        ui.focus_id = 0u32
+        ui.begin_frame_raw(idle, no_chars)
+        assert ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert pcol == Rgba.new(0x12u8, 0x34u8, 0x56u8, 0x78u8) && !cps.hex_editing
+
+        // Clipboard cut/paste in ui_color_picker_clipboard + modal drag/blur block.
+        assert clipboard_set_text("#AABBCCDD")
+        ui.begin_frame_raw(click_hex, no_chars)
+        let _ = ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        ui.end_frame()
+        assert cps.hex_editing
+        let paste_raw = UiRawInput {
+            mouse: math.Vec2.ZERO, wheel_y: 0.0f32, mouse_down: false, mouse_pressed: false, mouse_released: false,
+            key_backspace: false, key_enter: true, key_escape: false, shortcut_select_all: true, shortcut_paste: true,
+        }
+        ui.begin_frame_raw(paste_raw, no_chars)
+        assert ui_color_picker_clipboard(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert pcol == Rgba.new(0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8)
+
+        // Modal-blocked click neither drags SV square nor blur-commits.
+        let vp = Rect { x: 0, y: 0, w: 320, h: 240 }
+        ui.begin_frame_raw(idle, no_chars)
+        ui_begin_modal(mut ui, Rect { x: 10, y: 10, w: 100, h: 80 }, "M", vp)
+        ui_end_modal(mut ui)
+        ui.end_frame()
+        let saved_col = pcol
+        ui.active_id = 50u32
+        ui.active_sub = 1u8
+        let drag_sv = UiRawInput {
+            mouse: math.Vec2.new(170.0f32, 20.0f32), wheel_y: 0.0f32, mouse_down: true, mouse_pressed: true, mouse_released: false,
+            key_backspace: false, key_enter: false, key_escape: false,
+        }
+        ui.begin_frame_raw(drag_sv, no_chars)
+        assert !ui_color_picker(mut ui, 50u32, cp_r, mut pcol, mut cps)
+        assert pcol == saved_col
+    }
+}
