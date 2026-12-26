@@ -25,6 +25,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <xinput.h>
 
 #define FLETCH_WIN_EV_CAP 512u
@@ -1232,13 +1233,13 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     ImmReleaseContext(hwnd, himc);
                 }
             }
-            break;
+            return DefWindowProcA(hwnd, msg, wp, lp);
         case WM_IME_ENDCOMPOSITION:
             if (c != NULL) {
                 c->ime_preedit[0] = '\0';
                 c->ime_cursor = 0u;
             }
-            break;
+            return DefWindowProcA(hwnd, msg, wp, lp);
         case WM_LBUTTONDOWN:
             if (c != NULL) win_push_event(c, FLETCH_WIN_EV_MOUSE_DOWN, 0u, 0.0f, 0.0f);
             return 0;
@@ -3898,8 +3899,12 @@ int32_t fletch_win_app_data_dir(const char *app_name, uint8_t *out_utf8, size_t 
     wchar_t leaf[256];
     if (MultiByteToWideChar(CP_UTF8, 0u, app_name, -1, leaf, 255) <= 0) return 0;
     wchar_t full[1400];
-    int wn = swprintf(full, 1400u, L"%ls\\%ls", base, leaf);
-    if (wn <= 0) return 0;
+    size_t blen = wcslen(base);
+    size_t llen = wcslen(leaf);
+    if (blen == 0u || llen == 0u || blen + 1u + llen >= 1400u) return 0;
+    memcpy(full, base, blen * sizeof(wchar_t));
+    full[blen] = L'\\';
+    memcpy(full + blen + 1u, leaf, (llen + 1u) * sizeof(wchar_t));
     int needed = WideCharToMultiByte(CP_UTF8, 0u, full, -1, NULL, 0, NULL, NULL);
     if (needed <= 1 || (size_t)(needed - 1) > cap) return 0;
     WideCharToMultiByte(CP_UTF8, 0u, full, -1, (char *)out_utf8, (int)cap, NULL, NULL);
