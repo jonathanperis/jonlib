@@ -264,6 +264,7 @@ extern service LinuxSys {
     fn rt_create_ex(handle: u64, w: u32, h: u32, samples: u32, hdr: i32) -> u64 = "fletch_linux_rt_create_ex"
     fn rt_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "fletch_linux_rt_tex_packed"
     fn rt_depth_tex_packed(handle: u64, rt_slot: u32, rt_gen: u32) -> u64 = "fletch_linux_rt_depth_tex_packed"
+    fn rt_copy_depth(handle: u64, src_slot: u32, src_gen: u32, dst_slot: u32, dst_gen: u32) -> i32 = "fletch_linux_rt_copy_depth"
     fn rt_destroy(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_destroy"
     fn rt_valid(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_valid"
     fn rt_begin(handle: u64, rt_slot: u32, rt_gen: u32) -> i32 = "fletch_linux_rt_begin"

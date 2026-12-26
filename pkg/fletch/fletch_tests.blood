@@ -11587,3 +11587,73 @@ test "M63 UI UTF-8 snap, max u32 id, AltGr, and flipped popup rect" {
         assert mls.cursor_byte == 3u64
     }
 }
+
+test "R3-07 copy_render_texture_depth and R3-13.2 sloped SSR ray-depth march" {
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 60.0f32,
+        projection: .Perspective,
+        z_near: 0.5f32,
+        z_far: 20.0f32,
+    }
+    let quad = Mesh3D {
+        vertices: [
+            Vertex3D.solid(math.Vec3.new(-2.0f32, -2.0f32, 0.0f32), math.Vec3.Z, BLUE),
+            Vertex3D.solid(math.Vec3.new(2.0f32, -2.0f32, 0.0f32), math.Vec3.Z, BLUE),
+            Vertex3D.solid(math.Vec3.new(2.0f32, 2.0f32, 0.0f32), math.Vec3.Z, BLUE),
+            Vertex3D.solid(math.Vec3.new(-2.0f32, 2.0f32, 0.0f32), math.Vec3.Z, BLUE),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    provide { Headless.Software(32u32, 24u32) } {
+        let rt_a = load_render_texture_hdr(32u32, 24u32, 1u32)
+        let rt_b = load_render_texture_hdr(32u32, 24u32, 1u32)
+        let rt_small = load_render_texture_hdr(16u32, 16u32, 1u32)
+        assert !copy_render_texture_depth(rt_a, rt_a)
+        assert !copy_render_texture_depth(rt_a, rt_small)
+        begin_texture_mode(rt_a)
+        assert !copy_render_texture_depth(rt_a, rt_b)
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        draw_mesh_3d(quad, math.Mat4.IDENTITY, TextureId.NONE, WHITE)
+        end_mode_3d()
+        end_texture_mode()
+        assert copy_render_texture_depth(rt_a, rt_b)
+        assert unload_render_texture(rt_small)
+        assert unload_render_texture(rt_b)
+        assert unload_render_texture(rt_a)
+    }
+
+    // Sloped floor (deeper toward top) + bright background pillar (sd > d0 at reflection origin) + close foreground blocker.
+    let pfx_textures = TextureSlotMap.new()
+    let col_id = pfx_textures.insert_hdr(16u32, 16u32)
+    let dep_id = pfx_textures.insert_depth(16u32, 16u32)
+    let preview = gen_image_color(16u32, 16u32, BLACK)
+    let col_buf: Vec<f32> = Vec.filled(16u64 * 16u64 * 4u64, 0.0f32)
+    let dep_buf: Vec<f32> = Vec.filled(16u64 * 16u64, 0.9f32)
+    for y in 0..16u64 {
+        let slope_d = 0.85f32 - y.to_f32() * 0.015f32
+        for x in 0..16u64 {
+            let off = (y * 16u64 + x) * 4u64
+            let is_pillar = x >= 2u64 && x <= 6u64 && y >= 4u64 && y <= 6u64
+            let is_fg = x >= 10u64 && x <= 14u64 && y >= 4u64 && y <= 6u64
+            col_buf[off] = if is_pillar || is_fg { 0.95f32 } else { 0.15f32 }
+            col_buf[off + 1u64] = if is_pillar { 0.85f32 } else if is_fg { 0.1f32 } else { 0.15f32 }
+            col_buf[off + 2u64] = if is_pillar { 0.25f32 } else { 0.2f32 }
+            col_buf[off + 3u64] = 1.0f32
+            dep_buf[y * 16u64 + x] = if is_pillar { 0.75f32 } else if is_fg { 0.20f32 } else { slope_d }
+        }
+    }
+    assert pfx_textures.update_hdr(col_id, col_buf, preview)
+    assert pfx_textures.update_depth(dep_id, dep_buf)
+    let fb_ssr = Framebuffer.new(16u32, 16u32)
+    apply_postfx_cpu_depth(mut fb_ssr, pfx_textures, col_id, dep_id, RectF.new(0.0f32, 0.0f32, 16.0f32, 16.0f32), PostFxPass.ssr(1.0f32, 24.0f32, 0.15f32, 1.0f32), 0.0f32)
+    let ssr_img = fb_ssr.to_image()
+    let bg_refl = image_get_pixel(ssr_img, 4u32, 8u32)
+    let fg_smear = image_get_pixel(ssr_img, 12u32, 8u32)
+    let open_floor = image_get_pixel(ssr_img, 4u32, 14u32)
+    assert bg_refl.r > open_floor.r
+    assert fg_smear.r <= open_floor.r + 2u8
+}

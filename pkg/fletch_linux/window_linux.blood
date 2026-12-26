@@ -1114,6 +1114,18 @@ priv fn LinuxContext.load_render_texture_ex(mut ctx: LinuxContext, rt_w: u32, rt
     }
 }
 
+pub fn LinuxContext.copy_render_texture_depth(mut ctx: LinuxContext, src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool needs { LinuxSys } {
+    if ctx.vk_active {
+        if src.is_none() || dst.is_none() || src.id == dst.id || src.width != dst.width || src.height != dst.height { return false }
+        ctx.flush()
+        LinuxSys.rt_copy_depth(ctx.handle, src.id, src.gen, dst.id, dst.gen) != 0
+    } else {
+        if src.id == dst.id || !ctx.render_targets.is_valid(src) || !ctx.render_targets.is_valid(dst) { return false }
+        if src.width != dst.width || src.height != dst.height { return false }
+        false
+    }
+}
+
 pub fn LinuxContext.unload_render_texture(mut ctx: LinuxContext, rt: fletch.RenderTextureId) -> bool needs { LinuxSys } {
     if ctx.vk_active {
         if rt.is_none() { return false }
@@ -1762,6 +1774,9 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
     }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
     }
@@ -2125,6 +2140,9 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     }
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
     }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }

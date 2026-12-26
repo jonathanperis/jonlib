@@ -1575,6 +1575,7 @@ pub service Draw {
     fn load_render_texture(width: u32, height: u32) -> RenderTextureId
     fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId
     fn load_render_texture_hdr(width: u32, height: u32, samples: u32) -> RenderTextureId
+    fn copy_render_texture_depth(src: RenderTextureId, dst: RenderTextureId) -> bool
     fn unload_render_texture(rt: RenderTextureId) -> bool
     fn is_render_texture_valid(rt: RenderTextureId) -> bool
     fn begin_texture_mode(rt: RenderTextureId)
@@ -1617,6 +1618,7 @@ pub fn end_scissor_mode() needs { Draw } { Draw.end_scissor_mode() }
 pub fn load_render_texture(width: u32, height: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture(width, height) }
 pub fn load_render_texture_msaa(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_msaa(width, height, samples) }
 pub fn load_render_texture_hdr(width: u32, height: u32, samples: u32) -> RenderTextureId needs { Draw } { Draw.load_render_texture_hdr(width, height, samples) }
+pub fn copy_render_texture_depth(src: RenderTextureId, dst: RenderTextureId) -> bool needs { Draw } { Draw.copy_render_texture_depth(src, dst) }
 pub fn unload_render_texture(rt: RenderTextureId) -> bool needs { Draw } { Draw.unload_render_texture(rt) }
 pub fn is_render_texture_valid(rt: RenderTextureId) -> bool needs { Draw } { Draw.is_render_texture_valid(rt) }
 pub fn begin_texture_mode(rt: RenderTextureId) needs { Draw } { Draw.begin_texture_mode(rt) }

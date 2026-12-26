@@ -2250,3 +2250,55 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
         assert fletch.unload_render_texture(rt)
     }
 }
+
+@target(os: "macos")
+test "R3-07 macOS Metal copy_render_texture_depth enables same-frame depth-tested Shader3D reads" {
+    let cam = fletch.Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 4.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 60.0f32,
+        projection: .Perspective,
+        z_near: 0.5f32,
+        z_far: 20.0f32,
+    }
+    let wall = fletch.Mesh3D {
+        vertices: [
+            fletch.Vertex3D.solid(math.Vec3.new(-2.0f32, -2.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+            fletch.Vertex3D.solid(math.Vec3.new(2.0f32, -2.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+            fletch.Vertex3D.solid(math.Vec3.new(2.0f32, 2.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+            fletch.Vertex3D.solid(math.Vec3.new(-2.0f32, 2.0f32, 0.0f32), math.Vec3.Z, fletch.RED),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    let depth_read_wgsl = "struct Params { unused: vec4f, }\nfn displace(p: vec3f, n: vec3f, uv: vec2f, col: vec4f) -> vec3f { return p; }\nfn shade_3d(wp: vec3f, wn: vec3f, uv: vec2f, col: vec4f) -> vec4f { let d = sample_scene_depth(screen_uv()); return vec4f(0.0, d, 0.0, 1.0); }\n"
+    provide { fletch_mac.MacSys, fletch_mac.Offscreen(64u32, 48u32) } {
+        let rt_scene = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        let rt_snap = fletch.load_render_texture_hdr(64u32, 48u32, 1u32)
+        assert !rt_scene.is_none() && !rt_snap.is_none()
+        assert !fletch.copy_render_texture_depth(rt_scene, rt_scene)
+        fletch.begin_texture_mode(rt_scene)
+        assert !fletch.copy_render_texture_depth(rt_scene, rt_snap)
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.draw_mesh_3d(wall, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_mode_3d()
+        fletch.end_texture_mode()
+        assert fletch.copy_render_texture_depth(rt_scene, rt_snap)
+        let sh = fletch.load_shader_3d_wgsl("r3_07_depth_read", depth_read_wgsl)?
+        fletch.set_shader_3d_scene_depth(sh, fletch.render_texture_depth(rt_snap))
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.begin_shader_mode_3d(sh, 0.0f32)
+        fletch.draw_mesh_3d(wall, math.Mat4.IDENTITY, fletch.TextureId.NONE, fletch.WHITE)
+        fletch.end_shader_mode_3d()
+        fletch.end_mode_3d()
+        let img = fletch_mac.Offscreen.snapshot_image()
+        assert !fletch_mac.Offscreen.last_frame_failed()
+        let p = fletch.image_get_pixel(img, 32u32, 24u32)
+        assert p.g > 180u8 && p.g < 252u8
+        assert fletch.unload_shader_3d(sh)
+        assert fletch.unload_render_texture(rt_snap)
+        assert fletch.unload_render_texture(rt_scene)
+    }
+}

@@ -401,16 +401,25 @@ priv fn pack_web_pbr_slots(mut r: WebGpuRecorder, maps: fletch.PbrMaterialMaps, 
     ns | (ms << 10u32) | (es << 20u32) | blend_bits
 }
 
+priv fn WebGpuRecorder.rt_phase_bit(r: WebGpuRecorder, target_rt_slot: u32) -> u32 {
+    if target_rt_slot > 0u32 && target_rt_slot < 32u32 && (r.post_depth_copy_mask & (1u32 << target_rt_slot)) != 0u32 {
+        0x01000000u32
+    } else {
+        0u32
+    }
+}
+
 priv fn WebGpuRecorder.pack_d3_tex_slot(r: WebGpuRecorder, slot: u32, tex: fletch.TextureId, maps: fletch.PbrMaterialMaps) -> u32 {
     if slot > 65535u32 { return 0u32 }
     let a_sf = (r.textures.get_sampler_flags(tex) >> 1u32) & 3u32
     let n_sf = (r.textures.get_sampler_flags(maps.normal_map) >> 1u32) & 3u32
     let m_sf = (r.textures.get_sampler_flags(maps.metallic_roughness_map) >> 1u32) & 3u32
     let e_sf = (r.textures.get_sampler_flags(maps.emissive_map) >> 1u32) & 3u32
+    let p_bit = r.rt_phase_bit(r.active_rt_id())
     let dt = (r.render_state_3d.depth_test.code() & 3u32) << 27u32
     let dnw = if r.render_state_3d.depth_write { 0u32 } else { 1u32 << 29u32 }
     let cm = (r.render_state_3d.cull_mode.code() & 3u32) << 30u32
-    slot | (a_sf << 16u32) | (n_sf << 18u32) | (m_sf << 20u32) | (e_sf << 22u32) | dt | dnw | cm
+    slot | (a_sf << 16u32) | (n_sf << 18u32) | (m_sf << 20u32) | (e_sf << 22u32) | p_bit | dt | dnw | cm
 }
 
 priv fn WebGpuRecorder.pack_tex_upload_slot(r: WebGpuRecorder, raw_slot: u32) -> u32 {
@@ -581,6 +590,7 @@ pub struct WebGpuRecorder {
     pub draw_seq: u32
     pub rt_pass_seq: u32
     pub resumed_rt_dirty: bool
+    pub post_depth_copy_mask: u32
     pub pending_retire_rt_slots: Vec<u32>
     pub gpu_meshes: fletch.GpuMeshSlotMap
     pub mesh_gpu_slots: Vec<u32>
@@ -656,6 +666,7 @@ pub fn WebGpuRecorder.new(width: u32, height: u32) -> WebGpuRecorder {
         draw_seq: 0u32,
         rt_pass_seq: 0u32,
         resumed_rt_dirty: false,
+        post_depth_copy_mask: 0u32,
         pending_retire_rt_slots: [],
         gpu_meshes: fletch.GpuMeshSlotMap.new(),
         mesh_gpu_slots: [],
@@ -1441,8 +1452,10 @@ pub fn WebGpuRecorder.reset_frame(mut r: WebGpuRecorder) {
     r.draw_seq = 0u32
     r.rt_pass_seq = 0u32
     r.resumed_rt_dirty = false
+    r.post_depth_copy_mask = 0u32
     for d in mut r.rt_descs {
         d.pad0 = 0u32
+        d.pad1 = d.pad1 & 0x0001FFFFu32
     }
     if r.pending_retire_rt_slots.len() > 0u64 {
         let pend = std.mem.replace(mut r.pending_retire_rt_slots, [])
@@ -2568,6 +2581,69 @@ pub fn WebGpuRecorder.load_rt_gpu_ex(mut r: WebGpuRecorder, rt_w: u32, rt_h: u32
     rt
 }
 
+pub fn WebGpuRecorder.copy_render_texture_depth(mut r: WebGpuRecorder, src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+    if src.is_none() || dst.is_none() || src.id == dst.id { return false }
+    if !r.render_targets.is_valid(src) || !r.render_targets.is_valid(dst) { return false }
+    if src.width != dst.width || src.height != dst.height { return false }
+    for ti in 0..r.target_stack.len() {
+        let act = r.target_stack[ti]
+        if act.id == src.id || act.id == dst.id { return false }
+    }
+    if r.gpu_rt_mode {
+        let src_slot = r.map_rt_slot(src)
+        let dst_slot = r.map_rt_slot(dst)
+        if src_slot == 0u32 || dst_slot == 0u32 || src_slot >= 32u32 { return false }
+        let updated = for i in 0..r.rt_descs.len() {
+            if r.rt_descs[i].rt_slot == dst_slot {
+                r.rt_descs[i].pad1 = (r.rt_descs[i].pad1 & 0x0001FFFFu32) | ((src_slot & 0xFFu32) << 17u32)
+                break true
+            }
+        } else { false }
+        if !updated { return false }
+        r.post_depth_copy_mask = r.post_depth_copy_mask | (1u32 << src_slot)
+        return true
+    }
+    let si = src.id.to_u64()
+    let di = dst.id.to_u64()
+    let src_dtex = r.render_targets.slots[si].depth_texture
+    let dst_dtex = r.render_targets.slots[di].depth_texture
+    if src_dtex.is_none() || dst_dtex.is_none() { return false }
+    let need = src.width.to_u64() * src.height.to_u64()
+    let copied: Vec<f32> = Vec.filled(need, 1.0f32)
+    let have_src = false
+    if r.textures.is_valid(src_dtex) {
+        let src_ti = src_dtex.id.to_u64()
+        if r.textures.slots[src_ti].depth_pixels.len() >= need {
+            for k in 0..need { copied[k] = r.textures.slots[src_ti].depth_pixels[k] }
+            have_src = true
+        }
+    }
+    if !have_src {
+        match r.render_targets.slots[si].fb {
+            .Some(sfb) => {
+                if sfb.depth.len() >= need {
+                    for k in 0..need { copied[k] = sfb.depth[k] }
+                    have_src = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if !have_src { return false }
+    if !r.textures.update_depth(dst_dtex, copied) { return false }
+    let dst_fb_opt = std.mem.replace(mut r.render_targets.slots[di].fb, .None)
+    match dst_fb_opt {
+        .Some(dfb) => {
+            if dfb.depth.len() >= need {
+                for k in 0..need { dfb.depth[k] = copied[k] }
+            }
+            r.render_targets.slots[di].fb = .Some(move dfb)
+        }
+        .None => {}
+    }
+    true
+}
+
 pub fn WebGpuRecorder.load_rt_gpu(mut r: WebGpuRecorder, rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
     r.load_rt_gpu_ex(rt_w, rt_h, samples, false)
 }
@@ -3476,6 +3552,13 @@ pub layer fletch_web.GpuPassCanvasLite(width: u32, height: u32): fletch.Draw, fl
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut r => r.load_rt_gpu_ex(rt_w, rt_h, samples, true) }
     }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d_gpu()
+            r.flush_2d_gpu()
+            r.copy_render_texture_depth(src, dst)
+        }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
             for ti in 0..r.target_stack.len() {
@@ -4227,6 +4310,13 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut r => r.load_rt_gpu_ex(rt_w, rt_h, samples, true) }
+    }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            r.flush_3d_gpu()
+            r.flush_2d_gpu()
+            r.copy_render_texture_depth(src, dst)
+        }
     }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r =>
@@ -5240,6 +5330,13 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
             let tex = r.textures.insert_hdr(rt_w, rt_h)
             let depth_tex = r.textures.insert_depth(rt_w, rt_h)
             r.render_targets.insert_ex(rt_w, rt_h, tex, depth_tex, samples, true)
+        }
+    }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r =>
+            Shared.with_mutex(s3d_state) { mut s3d => flush_3d_with_s3d(mut r, mut s3d) }
+            r.flush_2d()
+            r.copy_render_texture_depth(src, dst)
         }
     }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {

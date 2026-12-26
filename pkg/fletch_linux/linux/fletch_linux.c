@@ -1651,8 +1651,8 @@ static int x11_xim_preedit_start(XIC xic, XPointer client_data, XPointer call_da
     return -1;
 }
 
-static void x11_xim_preedit_done(XIC xic, XPointer client_data, XPointer call_data) {
-    (void)xic; (void)call_data;
+static void x11_xim_preedit_done(XIM xim, XPointer client_data, XPointer call_data) {
+    (void)xim; (void)call_data;
     FletchLinuxWindow *win = (FletchLinuxWindow *)client_data;
     if (win != NULL) {
         win->ime_preedit[0] = '\0';
@@ -1660,8 +1660,8 @@ static void x11_xim_preedit_done(XIC xic, XPointer client_data, XPointer call_da
     }
 }
 
-static void x11_xim_preedit_draw(XIC xic, XPointer client_data, XPointer call_data) {
-    (void)xic;
+static void x11_xim_preedit_draw(XIM xim, XPointer client_data, XPointer call_data) {
+    (void)xim;
     FletchLinuxWindow *win = (FletchLinuxWindow *)client_data;
     XIMPreeditDrawCallbackStruct *pd = (XIMPreeditDrawCallbackStruct *)call_data;
     if (win == NULL || pd == NULL) return;
@@ -1694,8 +1694,8 @@ static void x11_xim_preedit_draw(XIC xic, XPointer client_data, XPointer call_da
     }
 }
 
-static void x11_xim_preedit_caret(XIC xic, XPointer client_data, XPointer call_data) {
-    (void)xic;
+static void x11_xim_preedit_caret(XIM xim, XPointer client_data, XPointer call_data) {
+    (void)xim;
     FletchLinuxWindow *win = (FletchLinuxWindow *)client_data;
     XIMPreeditCaretCallbackStruct *pc = (XIMPreeditCaretCallbackStruct *)call_data;
     if (win == NULL || pc == NULL) return;
@@ -1776,7 +1776,7 @@ static int try_init_x11(FletchLinuxWindow *win, const char *title, uint32_t w, u
         }
         XIC xic = NULL;
         if (has_cb) {
-            XIMCallback cb_start = { (XPointer)win, x11_xim_preedit_start };
+            XIMCallback cb_start = { (XPointer)win, (XIMProc)(void (*)(void))x11_xim_preedit_start };
             XIMCallback cb_done  = { (XPointer)win, x11_xim_preedit_done };
             XIMCallback cb_draw  = { (XPointer)win, x11_xim_preedit_draw };
             XIMCallback cb_caret = { (XPointer)win, x11_xim_preedit_caret };
@@ -6190,7 +6190,7 @@ uint64_t fletch_linux_rt_create_ex(uint64_t handle, uint32_t w, uint32_t h, uint
     }
     ts->alive = 1u;
 
-    VkImageUsageFlags d_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (win->vk_depth_sampled_ok ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
+    VkImageUsageFlags d_usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (win->vk_depth_sampled_ok ? VK_IMAGE_USAGE_SAMPLED_BIT : 0u);
     VkImage d_img = VK_NULL_HANDLE;
     VkDeviceMemory d_mem = VK_NULL_HANDLE;
     VkImageView d_view = VK_NULL_HANDLE;
@@ -6495,6 +6495,51 @@ int32_t fletch_linux_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen
     return (win->vk_rt[rt_slot].alive && win->vk_rt[rt_slot].gen == rt_gen) ? 1 : 0;
 #else
     (void)handle; (void)rt_slot; (void)rt_gen;
+    return 0;
+#endif
+}
+
+int32_t fletch_linux_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t src_gen, uint32_t dst_slot, uint32_t dst_gen) {
+#if FLETCH_HAVE_VK_RENDER
+    if (handle == 0u || src_gen == 0u || dst_gen == 0u || src_slot == dst_slot) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    if (!win->vk_ready || src_slot >= win->vk_rt_len || dst_slot >= win->vk_rt_len) return 0;
+    FletchVkRtSlot *src = &win->vk_rt[src_slot];
+    FletchVkRtSlot *dst = &win->vk_rt[dst_slot];
+    if (!src->alive || src->gen != src_gen || !dst->alive || dst->gen != dst_gen) return 0;
+    if (src->width == 0u || src->height == 0u || src->width != dst->width || src->height != dst->height) return 0;
+    for (int32_t si = 0; si < win->vk_rt_depth; si++) {
+        if (win->vk_rt_stack[si] == (int32_t)src_slot || win->vk_rt_stack[si] == (int32_t)dst_slot) return 0;
+    }
+    if (src->depth_img == VK_NULL_HANDLE || dst->depth_img == VK_NULL_HANDLE) return 0;
+    VkCommandBuffer cb = vk_begin_once(win);
+    if (cb == VK_NULL_HANDLE) return 0;
+    VkImageAspectFlags aspect = vk_depth_barrier_aspect(win);
+    VkImageLayout end_layout = win->vk_depth_sampled_ok
+        ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    VkImageLayout src_old = src->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : src->depth_layout;
+    VkImageLayout dst_old = dst->depth_layout == VK_IMAGE_LAYOUT_UNDEFINED ? end_layout : dst->depth_layout;
+    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, src_old, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, dst_old, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy region;
+    memset(&region, 0, sizeof(region));
+    region.srcSubresource.aspectMask = aspect;
+    region.srcSubresource.layerCount = 1u;
+    region.dstSubresource.aspectMask = aspect;
+    region.dstSubresource.layerCount = 1u;
+    region.extent.width = src->width;
+    region.extent.height = src->height;
+    region.extent.depth = 1u;
+    vkCmdCopyImage(cb, src->depth_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->depth_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+    vk_transition_image_ex(cb, src->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, end_layout);
+    vk_transition_image_ex(cb, dst->depth_img, aspect, 0u, 1u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, end_layout);
+    if (vk_end_once(win, cb) <= 0) return 0;
+    src->depth_layout = end_layout;
+    dst->depth_layout = end_layout;
+    return 1;
+#else
+    (void)handle; (void)src_slot; (void)src_gen; (void)dst_slot; (void)dst_gen;
     return 0;
 #endif
 }

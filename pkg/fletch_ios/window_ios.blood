@@ -375,6 +375,14 @@ pub fn IosContext.load_render_texture_ex(mut ctx: IosContext, width: u32, height
     }
 }
 
+pub fn IosContext.copy_render_texture_depth(mut ctx: IosContext, src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool needs { IosSys } {
+    if ctx.handle == 0u64 || ctx.frame_failed || src.is_none() || dst.is_none() || src.id == dst.id { return false }
+    if src.width != dst.width || src.height != dst.height { return false }
+    ctx.flush()
+    if ctx.frame_failed { return false }
+    IosSys.rt_copy_depth(ctx.handle, src.id, src.gen, dst.id, dst.gen) != 0
+}
+
 pub fn IosContext.unload_render_texture(mut ctx: IosContext, rt: fletch.RenderTextureId) -> bool needs { IosSys } {
     if ctx.handle == 0u64 || rt.is_none() { return false }
     ctx.flush()
@@ -1722,6 +1730,9 @@ pub layer fletch_ios.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
     }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
     }
@@ -2025,6 +2036,9 @@ pub layer fletch_ios.App(title: str, width: u32, height: u32): fletch.Draw, flet
     }
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { mut ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
     }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }

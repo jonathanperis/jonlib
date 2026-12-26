@@ -2305,19 +2305,28 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
       } else {
         let tx = 1.0 / fw;
         let ty = 1.0 / fh;
+        let dl = sample_depth_clamped(in.uv + vec2f(-tx, 0.0));
         let dr = sample_depth_clamped(in.uv + vec2f(tx, 0.0));
+        let du = sample_depth_clamped(in.uv + vec2f(0.0, -ty));
         let dd = sample_depth_clamped(in.uv + vec2f(0.0, ty));
-        let sn = normalize(vec3f((d0 - dr) * 24.0, (d0 - dd) * 24.0, 1.0));
-        let rdir = normalize(vec2f(sn.x, sn.y - 0.35));
+        let gx = (dr - dl) * 0.5;
+        let gy = (dd - du) * 0.5;
+        let sn = normalize(vec3f(gx * 24.0, gy * 24.0, -1.0));
+        let up_w = clamp(-sn.y * 4.0 + 0.65, 0.0, 1.0);
+        let raw_rd = vec2f(-2.0 * sn.z * sn.x, -2.0 * sn.z * sn.y - 0.15);
+        let rd_len = length(raw_rd);
+        let safe_len = max(rd_len, 0.0001);
+        let rdir = select(vec2f(0.0, -1.0), raw_rd / safe_len, rd_len > 0.0001);
         let step_px = max(pfx.p.y, 4.0) * 0.125;
-        let suv1 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let sd1 = sample_depth_clamped(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 < d0 && (d0 - sd1) < pfx.p.z;
-        let suv2 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let sd2 = sample_depth_clamped(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 < d0 && (d0 - sd2) < pfx.p.z;
-        let suv3 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 3.0); let sd3 = sample_depth_clamped(suv3); let ok3 = suv3.x > 0.01 && suv3.x < 0.99 && suv3.y > 0.01 && suv3.y < 0.99 && sd3 < 0.999 && sd3 < d0 && (d0 - sd3) < pfx.p.z;
-        let suv4 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 4.0); let sd4 = sample_depth_clamped(suv4); let ok4 = suv4.x > 0.01 && suv4.x < 0.99 && suv4.y > 0.01 && suv4.y < 0.99 && sd4 < 0.999 && sd4 < d0 && (d0 - sd4) < pfx.p.z;
-        let suv5 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 5.0); let sd5 = sample_depth_clamped(suv5); let ok5 = suv5.x > 0.01 && suv5.x < 0.99 && suv5.y > 0.01 && suv5.y < 0.99 && sd5 < 0.999 && sd5 < d0 && (d0 - sd5) < pfx.p.z;
-        let suv6 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 6.0); let sd6 = sample_depth_clamped(suv6); let ok6 = suv6.x > 0.01 && suv6.x < 0.99 && suv6.y > 0.01 && suv6.y < 0.99 && sd6 < 0.999 && sd6 < d0 && (d0 - sd6) < pfx.p.z;
-        let suv7 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 7.0); let sd7 = sample_depth_clamped(suv7); let ok7 = suv7.x > 0.01 && suv7.x < 0.99 && suv7.y > 0.01 && suv7.y < 0.99 && sd7 < 0.999 && sd7 < d0 && (d0 - sd7) < pfx.p.z;
-        let suv8 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 8.0); let sd8 = sample_depth_clamped(suv8); let ok8 = suv8.x > 0.01 && suv8.x < 0.99 && suv8.y > 0.01 && suv8.y < 0.99 && sd8 < 0.999 && sd8 < d0 && (d0 - sd8) < pfx.p.z;
+        let ray_dz = max((gx * rdir.x + gy * rdir.y) * step_px * 0.55, 0.0);
+        let suv1 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 1.0); let rd1 = d0 + ray_dz * 1.0; let sd1 = sample_depth_clamped(suv1); let ok1 = suv1.x > 0.01 && suv1.x < 0.99 && suv1.y > 0.01 && suv1.y < 0.99 && sd1 < 0.999 && sd1 <= rd1 && (rd1 - sd1) < pfx.p.z && (d0 - sd1) < pfx.p.z;
+        let suv2 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 2.0); let rd2 = d0 + ray_dz * 2.0; let sd2 = sample_depth_clamped(suv2); let ok2 = suv2.x > 0.01 && suv2.x < 0.99 && suv2.y > 0.01 && suv2.y < 0.99 && sd2 < 0.999 && sd2 <= rd2 && (rd2 - sd2) < pfx.p.z && (d0 - sd2) < pfx.p.z;
+        let suv3 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 3.0); let rd3 = d0 + ray_dz * 3.0; let sd3 = sample_depth_clamped(suv3); let ok3 = suv3.x > 0.01 && suv3.x < 0.99 && suv3.y > 0.01 && suv3.y < 0.99 && sd3 < 0.999 && sd3 <= rd3 && (rd3 - sd3) < pfx.p.z && (d0 - sd3) < pfx.p.z;
+        let suv4 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 4.0); let rd4 = d0 + ray_dz * 4.0; let sd4 = sample_depth_clamped(suv4); let ok4 = suv4.x > 0.01 && suv4.x < 0.99 && suv4.y > 0.01 && suv4.y < 0.99 && sd4 < 0.999 && sd4 <= rd4 && (rd4 - sd4) < pfx.p.z && (d0 - sd4) < pfx.p.z;
+        let suv5 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 5.0); let rd5 = d0 + ray_dz * 5.0; let sd5 = sample_depth_clamped(suv5); let ok5 = suv5.x > 0.01 && suv5.x < 0.99 && suv5.y > 0.01 && suv5.y < 0.99 && sd5 < 0.999 && sd5 <= rd5 && (rd5 - sd5) < pfx.p.z && (d0 - sd5) < pfx.p.z;
+        let suv6 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 6.0); let rd6 = d0 + ray_dz * 6.0; let sd6 = sample_depth_clamped(suv6); let ok6 = suv6.x > 0.01 && suv6.x < 0.99 && suv6.y > 0.01 && suv6.y < 0.99 && sd6 < 0.999 && sd6 <= rd6 && (rd6 - sd6) < pfx.p.z && (d0 - sd6) < pfx.p.z;
+        let suv7 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 7.0); let rd7 = d0 + ray_dz * 7.0; let sd7 = sample_depth_clamped(suv7); let ok7 = suv7.x > 0.01 && suv7.x < 0.99 && suv7.y > 0.01 && suv7.y < 0.99 && sd7 < 0.999 && sd7 <= rd7 && (rd7 - sd7) < pfx.p.z && (d0 - sd7) < pfx.p.z;
+        let suv8 = in.uv + vec2f(rdir.x * tx, rdir.y * ty) * (step_px * 8.0); let rd8 = d0 + ray_dz * 8.0; let sd8 = sample_depth_clamped(suv8); let ok8 = suv8.x > 0.01 && suv8.x < 0.99 && suv8.y > 0.01 && suv8.y < 0.99 && sd8 < 0.999 && sd8 <= rd8 && (rd8 - sd8) < pfx.p.z && (d0 - sd8) < pfx.p.z;
         var hit_uv = in.uv; var hit_f = 0.0;
         if (ok1) { hit_uv = suv1; hit_f = 8.0 / 9.0; }
         else if (ok2) { hit_uv = suv2; hit_f = 7.0 / 9.0; }
@@ -2330,7 +2339,7 @@ fn bloom_tap(uv: vec2f, thr: f32) -> vec3f {
         let ex = min(hit_uv.x, 1.0 - hit_uv.x);
         let ey = min(hit_uv.y, 1.0 - hit_uv.y);
         let ef = clamp(min(ex, ey) * pfx.p.w * 4.0, 0.0, 1.0);
-        let hw = clamp(hit_f * ef * pfx.p.x, 0.0, 1.0);
+        let hw = clamp(hit_f * ef * up_w * pfx.p.x, 0.0, 1.0);
         let hc = sample_clamped(hit_uv).rgb * tr;
         col = vec4f(mix(c0.rgb, hc, hw), c0.a);
       }
@@ -3150,16 +3159,26 @@ void main() {
       col = c0;
     } else {
       float tx = 1.0 / fw, ty = 1.0 / fh;
+      float dl = sampleDepthClamped(v_uv + vec2(-tx, 0.0));
       float dr = sampleDepthClamped(v_uv + vec2(tx, 0.0));
+      float du = sampleDepthClamped(v_uv + vec2(0.0, -ty));
       float dd = sampleDepthClamped(v_uv + vec2(0.0, ty));
-      vec3 sn = normalize(vec3((d0 - dr) * 24.0, (d0 - dd) * 24.0, 1.0));
-      vec2 rdir = normalize(vec2(sn.x, sn.y - 0.35));
+      float gx = (dr - dl) * 0.5;
+      float gy = (dd - du) * 0.5;
+      vec3 sn = normalize(vec3(gx * 24.0, gy * 24.0, -1.0));
+      float upW = clamp(-sn.y * 4.0 + 0.65, 0.0, 1.0);
+      vec2 rawRd = vec2(-2.0 * sn.z * sn.x, -2.0 * sn.z * sn.y - 0.15);
+      float rdLen = length(rawRd);
+      vec2 rdir = rdLen > 0.0001 ? (rawRd / max(rdLen, 0.0001)) : vec2(0.0, -1.0);
       float stepPx = max(u_p.y, 4.0) * 0.125;
+      float rayDz = max((gx * rdir.x + gy * rdir.y) * stepPx * 0.55, 0.0);
       vec2 hitUv = v_uv; float hitF = 0.0;
       for (int si = 1; si <= 8; si++) {
-        vec2 suv = v_uv + vec2(rdir.x * tx, rdir.y * ty) * (stepPx * float(si));
+        float sf = float(si);
+        vec2 suv = v_uv + vec2(rdir.x * tx, rdir.y * ty) * (stepPx * sf);
+        float rayD = d0 + rayDz * sf;
         float sd = sampleDepthClamped(suv);
-        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sd < 0.999 && sd < d0 && (d0 - sd) < u_p.z) {
+        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sd < 0.999 && sd <= rayD && (rayD - sd) < u_p.z && (d0 - sd) < u_p.z) {
           hitUv = suv;
           hitF = float(9 - si) / 9.0;
           break;
@@ -3168,7 +3187,7 @@ void main() {
       float ex = min(hitUv.x, 1.0 - hitUv.x);
       float ey = min(hitUv.y, 1.0 - hitUv.y);
       float ef = clamp(min(ex, ey) * u_p.w * 4.0, 0.0, 1.0);
-      float hw = clamp(hitF * ef * u_p.x, 0.0, 1.0);
+      float hw = clamp(hitF * ef * upW * u_p.x, 0.0, 1.0);
       vec3 hc = sampleClamped(hitUv).rgb * tr;
       col = vec4(mix(c0.rgb, hc, hw), c0.a);
     }
@@ -3372,7 +3391,7 @@ function readM15RtDescs(memory, ptr, count) {
     out.push({
       rtSlot: u[b], texSlot: u[b + 1], width: u[b + 2], height: u[b + 3],
       clearRgba: u[b + 4], samples: u[b + 5], passOrder: u[b + 6],
-      depthTexSlot: pad1 & 0xFFFF, hdr: (pad1 & 0x10000) !== 0,
+      depthTexSlot: pad1 & 0xFFFF, hdr: (pad1 & 0x10000) !== 0, copyDepthFromRt: (pad1 >>> 17) & 0xFF,
     });
   }
   return out;
@@ -4039,7 +4058,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
           if (cached) { cached.colorTex.destroy(); cached.depthTex.destroy(); }
           const colorFmt = rt.hdr ? "rgba16float" : "rgba8unorm";
           const colorTex = device.createTexture({ size: [rt.width, rt.height], format: colorFmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-          const dTex = device.createTexture({ size: [rt.width, rt.height], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+          const dTex = device.createTexture({ size: [rt.width, rt.height], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST });
           const cv = colorTex.createView();
           const dv = dTex.createView();
           cached = { colorTex, depthTex: dTex, colorView: cv, depthView: dv, depthViewId: nextViewId++, w: rt.width, h: rt.height, texSlot: rt.texSlot, depthTexSlot: rt.depthTexSlot, hdr: rt.hdr, ent: makeTexEntries(cv) };
@@ -4281,10 +4300,11 @@ async function createM15WebGpuBackend(canvas, width, height) {
         sp.end();
       }
 
-      const emit3dList = (pass, pipes, rtSlot, drawSky) => {
+      const emit3dList = (pass, pipes, rtSlot, drawSky, phaseFilter = null) => {
         const selfTex = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.texSlot || 0) : 0;
         for (const item of d3x) {
           if ((item.targetRt & 0xFF) !== rtSlot) continue;
+          if (phaseFilter !== null && (((item.texSlot & 0x01000000) !== 0) ? 1 : 0) !== phaseFilter) continue;
           const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
           const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
           if (meshSlot > 0 && !gm) continue;
@@ -4496,6 +4516,7 @@ async function createM15WebGpuBackend(canvas, width, height) {
 
       // 2. Offscreen GPU RenderTexture2D passes ordered by `passOrder` so producers always populate texMap/depthMap before consumers (W02).
       const orderedRts = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      const copiedDepthRts = new Set();
       for (const rt of orderedRts) {
         const entry = rtMap.get(rt.rtSlot);
         if (!entry) continue;
@@ -4505,22 +4526,45 @@ async function createM15WebGpuBackend(canvas, width, height) {
         });
         emit2dAndPfx(rp2, rtPipes, rt.rtSlot, rt.width, rt.height, false);
         rp2.end();
-        const has3d = d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot);
-        if (has3d) {
+        const has3dP0 = d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot && (item.texSlot & 0x01000000) === 0);
+        const has3dP1 = d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot && (item.texSlot & 0x01000000) !== 0);
+        const srcCached = rtCache.get(rt.rtSlot);
+        const isCopyDst = rt.copyDepthFromRt > 0;
+        if (has3dP0) {
           const rp3 = enc.beginRenderPass({
             colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
-            depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
+            depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: copiedDepthRts.has(rt.rtSlot) ? "load" : "clear", depthStoreOp: "store" },
           });
-          emit3dList(rp3, rtPipes, rt.rtSlot, false);
+          emit3dList(rp3, rtPipes, rt.rtSlot, false, 0);
           rp3.end();
-        } else if (rt.depthTexSlot !== 0) {
+        } else if (rt.depthTexSlot !== 0 && !isCopyDst) {
           const rpd = enc.beginRenderPass({
             colorAttachments: [],
             depthStencilAttachment: { view: entry.depthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
           });
           rpd.end();
         }
-        if (rt.depthTexSlot !== 0) depthMap.set(rt.depthTexSlot, { view: entry.depthView, viewId: entry.depthViewId });
+        if (srcCached) {
+          for (const dstRt of orderedRts) {
+            if (dstRt.copyDepthFromRt === rt.rtSlot && dstRt.rtSlot !== rt.rtSlot) {
+              const dstCached = rtCache.get(dstRt.rtSlot);
+              if (dstCached && dstCached.w === srcCached.w && dstCached.h === srcCached.h) {
+                enc.copyTextureToTexture({ texture: srcCached.depthTex }, { texture: dstCached.depthTex }, [srcCached.w, srcCached.h, 1]);
+                copiedDepthRts.add(dstRt.rtSlot);
+                if (dstRt.depthTexSlot !== 0) depthMap.set(dstRt.depthTexSlot, { view: dstCached.depthView, viewId: dstCached.depthViewId });
+              }
+            }
+          }
+        }
+        if (has3dP1) {
+          const rp3p1 = enc.beginRenderPass({
+            colorAttachments: [{ view: entry.colorView, loadOp: "load", storeOp: "store" }],
+            depthStencilAttachment: { view: entry.depthView, depthLoadOp: "load", depthStoreOp: "store" },
+          });
+          emit3dList(rp3p1, rtPipes, rt.rtSlot, false, 1);
+          rp3p1.end();
+        }
+        if (rt.depthTexSlot !== 0 && !isCopyDst) depthMap.set(rt.depthTexSlot, { view: entry.depthView, viewId: entry.depthViewId });
         const hasRtPfx = pfxs.some((pf) => pf.targetRt === rt.rtSlot && (pf.flags & 1) !== 0);
         const hasRtOverlay2d = d2x.some((item) => ((item.flags >>> 8) & 255) === rt.rtSlot && (item.flags & 1) !== 0);
         if (hasRtPfx || hasRtOverlay2d) {
@@ -5211,7 +5255,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
 
-      const emit3d = (rtSlot, vpW, vpH, flipY, drawSky, depthMapGl) => {
+      const emit3d = (rtSlot, vpW, vpH, flipY, drawSky, depthMapGl, phaseFilter = null) => {
         const selfTex = rtSlot > 0 ? (rtSelfTex.get(rtSlot) || 0) : 0;
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
@@ -5222,6 +5266,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.activeTexture(gl.TEXTURE0);
         for (const item of d3x) {
           if ((item.targetRt & 0xFF) !== rtSlot) continue;
+          if (phaseFilter !== null && (((item.texSlot & 0x01000000) !== 0) ? 1 : 0) !== phaseFilter) continue;
           const meshSlot = (item.targetRt >>> 16) & 0xFFFF;
           const gm = meshSlot > 0 ? meshCache.get(meshSlot) : null;
           if (meshSlot > 0 && !gm) continue;
@@ -5502,24 +5547,45 @@ function createM15WebGl2Backend(canvas, width, height) {
 
       // 2b. Offscreen GPU RenderTexture2D FBO passes ordered by `passOrder` (flipped Y so row 0 = screen y=0).
       const orderedRtsGl = [...rtds].sort((a, b) => (a.passOrder || 0x7FFFFFFF) - (b.passOrder || 0x7FFFFFFF));
+      const copiedDepthRtsGl = new Set();
       for (const rt of orderedRtsGl) {
         if (!seenRtSlots.has(rt.rtSlot)) continue;
         const cached = rtCache.get(rt.rtSlot);
         if (!cached) continue;
+        const isCopyDstGl = rt.copyDepthFromRt > 0;
         gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
         const rc = unpackClear(rt.clearRgba);
         gl.viewport(0, 0, rt.width, rt.height);
         gl.disable(gl.SCISSOR_TEST);
         gl.clearColor(rc.r, rc.g, rc.b, rc.a);
         gl.clearDepth(1.0);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clear(gl.COLOR_BUFFER_BIT | ((isCopyDstGl || copiedDepthRtsGl.has(rt.rtSlot)) ? 0 : gl.DEPTH_BUFFER_BIT));
         gl.bindFramebuffer(gl.FRAMEBUFFER, cached.colorFbo);
         emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, false, depthMapGl);
         gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
-        emit3d(rt.rtSlot, rt.width, rt.height, -1.0, false, depthMapGl);
+        emit3d(rt.rtSlot, rt.width, rt.height, -1.0, false, depthMapGl, 0);
+        for (const dstRt of orderedRtsGl) {
+          if (dstRt.copyDepthFromRt === rt.rtSlot && dstRt.rtSlot !== rt.rtSlot) {
+            const dstCached = rtCache.get(dstRt.rtSlot);
+            if (dstCached && dstCached.w === cached.w && dstCached.h === cached.h) {
+              gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cached.fbo);
+              gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dstCached.fbo);
+              gl.blitFramebuffer(0, 0, cached.w, cached.h, 0, 0, dstCached.w, dstCached.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+              gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+              gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+              copiedDepthRtsGl.add(dstRt.rtSlot);
+              if (dstRt.depthTexSlot !== 0) depthMapGl.set(dstRt.depthTexSlot, dstCached.depthTex);
+            }
+          }
+        }
+        const has3dP1Gl = d3x.some((item) => (item.targetRt & 0xFF) === rt.rtSlot && (item.texSlot & 0x01000000) !== 0);
+        if (has3dP1Gl) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, cached.fbo);
+          emit3d(rt.rtSlot, rt.width, rt.height, -1.0, false, depthMapGl, 1);
+        }
         // Bind color-only FBO during overlay PostFX so reading this RT's depthTex never triggers a GL feedback loop.
         gl.bindFramebuffer(gl.FRAMEBUFFER, cached.colorFbo);
-        if (rt.depthTexSlot !== 0) depthMapGl.set(rt.depthTexSlot, cached.depthTex);
+        if (rt.depthTexSlot !== 0 && !isCopyDstGl) depthMapGl.set(rt.depthTexSlot, cached.depthTex);
         emit2dAndPfxGl(rt.rtSlot, rt.width, rt.height, -1.0, true, depthMapGl);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         if (rt.texSlot !== 0) texMap.set(rt.texSlot, cached.colorTex);

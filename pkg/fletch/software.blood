@@ -1398,6 +1398,69 @@ pub fn SoftwareRenderer.load_render_texture_hdr(
     r.render_targets.insert_ex(width, height, tex, dtex, samples, true)
 }
 
+pub fn SoftwareRenderer.copy_render_texture_depth(
+    mut r: SoftwareRenderer,
+    src: RenderTextureId,
+    dst: RenderTextureId,
+) -> bool {
+    r.flush()
+    if src.id == dst.id || !r.render_targets.is_valid(src) || !r.render_targets.is_valid(dst) {
+        return false
+    }
+    if src.width != dst.width || src.height != dst.height {
+        return false
+    }
+    for i in 0..r.target_stack.len() {
+        let act = r.target_stack[i]
+        if act.id == src.id || act.id == dst.id { return false }
+    }
+    let si = src.id.to_u64()
+    let di = dst.id.to_u64()
+    let src_dtex = r.render_targets.slots[si].depth_texture
+    let dst_dtex = r.render_targets.slots[di].depth_texture
+    if src_dtex.is_none() || dst_dtex.is_none() { return false }
+    let need = src.width.to_u64() * src.height.to_u64()
+    let copied: Vec<f32> = Vec.filled(need, 1.0f32)
+    let have_src = false
+    if r.textures.is_valid(src_dtex) {
+        let src_ti = src_dtex.id.to_u64()
+        if r.textures.slots[src_ti].depth_pixels.len() >= need {
+            for k in 0..need {
+                copied[k] = r.textures.slots[src_ti].depth_pixels[k]
+            }
+            have_src = true
+        }
+    }
+    if !have_src {
+        match r.render_targets.slots[si].fb {
+            .Some(sfb) => {
+                if sfb.depth.len() >= need {
+                    for k in 0..need {
+                        copied[k] = sfb.depth[k]
+                    }
+                    have_src = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if !have_src { return false }
+    if !r.textures.update_depth(dst_dtex, copied) { return false }
+    let dst_fb_opt = std.mem.replace(mut r.render_targets.slots[di].fb, .None)
+    match dst_fb_opt {
+        .Some(dfb) => {
+            if dfb.depth.len() >= need {
+                for k in 0..need {
+                    dfb.depth[k] = copied[k]
+                }
+            }
+            r.render_targets.slots[di].fb = .Some(move dfb)
+        }
+        .None => {}
+    }
+    true
+}
+
 pub fn SoftwareRenderer.unload_render_texture(mut r: SoftwareRenderer, rt: RenderTextureId) -> bool {
     r.flush()
     match r.render_targets.remove_pair(rt) {
@@ -2030,6 +2093,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> RenderTextureId {
         Shared.with_mutex(state) { mut r => r.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
+    fn copy_render_texture_depth(src: RenderTextureId, dst: RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut r => r.copy_render_texture_depth(src, dst) }
     }
     fn unload_render_texture(rt: RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut r => r.unload_render_texture(rt) }

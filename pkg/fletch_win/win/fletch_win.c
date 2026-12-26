@@ -2667,6 +2667,24 @@ int32_t fletch_win_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) 
     return (c->rt[rt_slot].alive && c->rt[rt_slot].gen == rt_gen) ? 1 : 0;
 }
 
+int32_t fletch_win_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t src_gen, uint32_t dst_slot, uint32_t dst_gen) {
+    if (handle == 0u || src_gen == 0u || dst_gen == 0u || src_slot == dst_slot) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    if (!c->d3d_ready || src_slot >= c->rt_len || dst_slot >= c->rt_len) return 0;
+    FletchWinRtSlot *src = &c->rt[src_slot];
+    FletchWinRtSlot *dst = &c->rt[dst_slot];
+    if (!src->alive || src->gen != src_gen || !dst->alive || dst->gen != dst_gen) return 0;
+    if (src->width == 0u || src->height == 0u || src->width != dst->width || src->height != dst->height) return 0;
+    for (int32_t si = 0; si < c->rt_depth; si++) {
+        if (c->rt_stack[si] == (int32_t)src_slot || c->rt_stack[si] == (int32_t)dst_slot) return 0;
+    }
+    if (src->depth_tex == NULL || dst->depth_tex == NULL) return 0;
+    ID3D11DeviceContext_OMSetRenderTargets(c->ic, 0u, NULL, NULL);
+    win_unbind_ps_srvs(c);
+    ID3D11DeviceContext_CopyResource(c->ic, (ID3D11Resource *)dst->depth_tex, (ID3D11Resource *)src->depth_tex);
+    return 1;
+}
+
 int32_t fletch_win_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
     if (handle == 0u || rt_gen == 0u) return 0;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
@@ -4880,6 +4898,7 @@ uint64_t fletch_win_rt_create_msaa(uint64_t h, uint32_t w, uint32_t ht, uint32_t
 uint64_t fletch_win_rt_create_ex(uint64_t h, uint32_t w, uint32_t ht, uint32_t smp, int32_t hdr) { (void)h; (void)w; (void)ht; (void)smp; (void)hdr; return 0u; }
 uint64_t fletch_win_rt_tex_packed(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0u; }
 uint64_t fletch_win_rt_depth_tex_packed(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0u; }
+int32_t fletch_win_rt_copy_depth(uint64_t h, uint32_t ss, uint32_t sg, uint32_t ds, uint32_t dg) { (void)h; (void)ss; (void)sg; (void)ds; (void)dg; return 0; }
 int32_t fletch_win_rt_destroy(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t fletch_win_rt_valid(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }
 int32_t fletch_win_rt_begin(uint64_t h, uint32_t s, uint32_t g) { (void)h; (void)s; (void)g; return 0; }

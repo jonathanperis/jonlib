@@ -167,6 +167,7 @@ uint64_t fletch_android_rt_create_msaa(uint64_t handle, uint32_t w, uint32_t h, 
 uint64_t fletch_android_rt_create_ex(uint64_t handle, uint32_t w, uint32_t h, uint32_t samples, int32_t hdr);
 uint64_t fletch_android_rt_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 uint64_t fletch_android_rt_depth_tex_packed(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
+int32_t fletch_android_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t src_gen, uint32_t dst_slot, uint32_t dst_gen);
 int32_t fletch_android_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t fletch_android_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);
 int32_t fletch_android_rt_begin(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen);

@@ -874,3 +874,20 @@ test "M61 Windows VK 82-key map, MouseCursor, backing_scale, and async FileDialo
         fletch.end_drawing()
     }
 }
+
+@target(os: "windows")
+test "R3-07 Windows D3D11 copy_render_texture_depth snapshot parity" {
+    provide { WinSys, fletch_win.Offscreen(32u32, 24u32) } {
+        let rt_a = fletch.load_render_texture_hdr(32u32, 24u32, 1u32)
+        let rt_b = fletch.load_render_texture_hdr(32u32, 24u32, 1u32)
+        assert !rt_a.is_none() && !rt_b.is_none()
+        assert !fletch.copy_render_texture_depth(rt_a, rt_a)
+        fletch.begin_texture_mode(rt_a)
+        assert !fletch.copy_render_texture_depth(rt_a, rt_b)
+        fletch.clear_background(fletch.BLACK)
+        fletch.end_texture_mode()
+        assert fletch.copy_render_texture_depth(rt_a, rt_b)
+        assert fletch.unload_render_texture(rt_b)
+        assert fletch.unload_render_texture(rt_a)
+    }
+}

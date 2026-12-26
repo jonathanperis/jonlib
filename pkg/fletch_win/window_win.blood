@@ -944,6 +944,12 @@ priv fn WinContext.load_render_texture_ex(ctx: WinContext, rt_w: u32, rt_h: u32,
     }
 }
 
+pub fn WinContext.copy_render_texture_depth(mut ctx: WinContext, src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool needs { WinSys } {
+    if ctx.handle == 0u64 || src.is_none() || dst.is_none() || src.id == dst.id || src.width != dst.width || src.height != dst.height { return false }
+    ctx.flush()
+    WinSys.rt_copy_depth(ctx.handle, src.id, src.gen, dst.id, dst.gen) != 0
+}
+
 pub fn WinContext.unload_render_texture(mut ctx: WinContext, rt: fletch.RenderTextureId) -> bool needs { WinSys } {
     if ctx.handle == 0u64 || rt.is_none() { return false }
     ctx.flush()
@@ -1537,6 +1543,9 @@ pub layer fletch_win.Offscreen(width: u32, height: u32): fletch.Draw, fletch.Dra
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
     }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
+    }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }
     }
@@ -1879,6 +1888,9 @@ pub layer fletch_win.Window(title: str, width: u32, height: u32): fletch.Draw, f
     }
     fn load_render_texture_hdr(rt_w: u32, rt_h: u32, samples: u32) -> fletch.RenderTextureId {
         Shared.with_mutex(state) { ctx => ctx.load_render_texture_hdr(rt_w, rt_h, samples) }
+    }
+    fn copy_render_texture_depth(src: fletch.RenderTextureId, dst: fletch.RenderTextureId) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.copy_render_texture_depth(src, dst) }
     }
     fn unload_render_texture(rt: fletch.RenderTextureId) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.unload_render_texture(rt) }

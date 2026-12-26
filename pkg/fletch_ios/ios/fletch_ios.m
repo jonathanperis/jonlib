@@ -2978,6 +2978,46 @@ int32_t fletch_ios_rt_valid(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) 
     return (ctx->rtSlots[rt_slot].alive && ctx->rtSlots[rt_slot].gen == rt_gen) ? 1 : 0;
 }
 
+int32_t fletch_ios_rt_copy_depth(uint64_t handle, uint32_t src_slot, uint32_t src_gen, uint32_t dst_slot, uint32_t dst_gen) {
+    if (handle == 0u || src_gen == 0u || dst_gen == 0u || src_slot == dst_slot) return 0;
+    if (!fletch_ios_flush_2d(handle)) return 0;
+    @autoreleasepool {
+        FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
+        if ((size_t)src_slot >= ctx->rtLen || (size_t)dst_slot >= ctx->rtLen) return 0;
+        FletchRtSlot *src = &ctx->rtSlots[src_slot];
+        FletchRtSlot *dst = &ctx->rtSlots[dst_slot];
+        if (!src->alive || src->gen != src_gen || !dst->alive || dst->gen != dst_gen) return 0;
+        if (src->width == 0u || src->height == 0u || src->width != dst->width || src->height != dst->height) return 0;
+        for (int32_t si = 0; si < ctx->rtDepth; si++) {
+            if (ctx->rtStack[si] == (int32_t)src_slot || ctx->rtStack[si] == (int32_t)dst_slot) return 0;
+        }
+        if (src->depthTex == nil || dst->depthTex == nil) return 0;
+        BOOL createdBuf = NO;
+        if (ctx->currentCmdBuf == nil) {
+            ctx->currentCmdBuf = [ctx->queue commandBuffer];
+            createdBuf = (ctx->currentCmdBuf != nil);
+        }
+        if (ctx->currentCmdBuf == nil) return 0;
+        id<MTLBlitCommandEncoder> blit = [ctx->currentCmdBuf blitCommandEncoder];
+        if (blit == nil) {
+            if (createdBuf) ctx->currentCmdBuf = nil;
+            return 0;
+        }
+        [blit copyFromTexture:src->depthTex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(src->width, src->height, 1)
+                    toTexture:dst->depthTex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        dst->pendingDepthClear = NO;
+        return 1;
+    }
+}
+
 int32_t fletch_ios_rt_destroy(uint64_t handle, uint32_t rt_slot, uint32_t rt_gen) {
     if (handle == 0u || rt_gen == 0u) return 0;
     (void)fletch_ios_flush_2d(handle);

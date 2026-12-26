@@ -578,3 +578,21 @@ test "M60 iOS Metal PBR parity vs Headless.Software, sRGB, RenderState3D, anisot
     let diff = image.diff(sw, ios, image.DiffOptions.within(6u8))?
     assert diff.mismatched <= 180u64
 }
+
+@target(os: "macos")
+test "R3-07 iOS Metal copy_render_texture_depth snapshot parity" {
+    provide { fletch_ios.IosSys, fletch_ios.Offscreen(32u32, 24u32) } {
+        let rt_a = fletch.load_render_texture_hdr(32u32, 24u32, 1u32)
+        let rt_b = fletch.load_render_texture_hdr(32u32, 24u32, 1u32)
+        assert !rt_a.is_none() && !rt_b.is_none()
+        assert !fletch.copy_render_texture_depth(rt_a, rt_a)
+        fletch.begin_texture_mode(rt_a)
+        assert !fletch.copy_render_texture_depth(rt_a, rt_b)
+        fletch.clear_background(fletch.BLACK)
+        fletch.end_texture_mode()
+        assert fletch.copy_render_texture_depth(rt_a, rt_b)
+        assert fletch.unload_render_texture(rt_b)
+        assert fletch.unload_render_texture(rt_a)
+        assert !fletch_ios.Offscreen.last_frame_failed()
+    }
+}
