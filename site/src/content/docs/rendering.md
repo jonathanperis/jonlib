@@ -27,10 +27,10 @@ All rendering primitives live in `pkg/fletch` and produce identical command stre
 
 Write fragment shaders once in WGSL using Blood's `pkg/shader`. Codegen is **lazy** per backend — unused emitters are stripped by LLVM ThinLTO (shrinking `nebula_drift_web.wasm` by `-226 KB`).
 
-- **CPU (`Headless.Software`):** Bounded recursive-descent evaluator supporting `sample_tex(uv)`.
-- **Metal / iOS:** Native MSL 3.x pipelines with transitive texture/sampler argument threading.
-- **Vulkan / Android:** Pure-Blood transpiler emits GLSL 450 (`std140`) compiled via `shaderc`.
-- **D3D11:** Pure-Blood transpiler emits HLSL SM 5.0 (`cbuffer` explicit padding) compiled via `D3DCompile`.
+- **CPU (`Headless.Software`):** Bounded recursive-descent evaluator supporting `sample_tex(uv)`, `sample_depth(uv)`, and `sample_shadow(uv)` (`draw_shader_texture_depth`).
+- **Metal / iOS:** Native MSL 3.x pipelines with transitive texture/sampler argument threading (`texture(2)`/`sampler(2)` for `sample_shadow`).
+- **Vulkan / Android:** Pure-Blood transpiler emits GLSL 450 (`std140`, `binding=4` for `sample_shadow`) compiled via `shaderc`.
+- **D3D11:** Pure-Blood transpiler emits HLSL SM 5.0 (`cbuffer` explicit padding, `t2`/`s2` for `sample_shadow`) compiled via `D3DCompile`.
 - **Custom 3D WGSL Shaders (`shader3d.blood`):** Bind vertex/fragment shaders directly onto `Draw3D` meshes via `load_shader_3d_wgsl` / `begin_shader_mode_3d` / `end_shader_mode_3d` / `set_shader_3d_*` (`Shader3DId`, `288 B` `Shader3DSceneUniforms`, `Shader3DSlotMap`). Ships 3 presets (`SHADER_3D_WATER_WGSL`, `SHADER_3D_FOLIAGE_WIND_WGSL`, `SHADER_3D_CLAY_STRATA_WGSL`), CPU evaluation, and 5 lazy emitters (`emit_msl_3d`, `emit_glsl450_3d`, `emit_hlsl50_3d`, `emit_wgsl_3d`, `emit_glsl300_3d`) with cross-API clip/shadow parity.
 - **15 built-in `PostFxKind` presets + depth/HDR diorama stack:** `Passthrough`, `Bloom`, `CrtScanline`, `ChromaticAberration`, `VignetteGrade`, `WaterRipple`, `EdgeDetect`, `AgxTonemap` (`agx_tonemap_buffer` kernel `18/0` loop-proved), `DualKawaseDown` / `DualKawaseUp` (plus `DualKawaseBloomChain`), `TiltShiftDof`, `SsaoContactShadow`, `VolumetricMist`, `CasSharpen` (AMD FidelityFX CAS), and `Ssr` (depth-aware Screen-Space Reflections) via `draw_postfx` / `draw_postfx_depth`. Output clamps automatically widen to `65504.0` RGB on HDR targets.
 - **Color space, render state & anisotropy:** Explicit `TextureColorSpace` (`.Srgb`/`.Linear` + `load_texture_srgb`, `srgb_rgba8_to_linear_batch` `18/0`), unified Cook-Torrance GGX diffuse parity across all 7 backends, `RenderState3D` (`begin_render_state_3d`/`end_render_state_3d`: `depth_test`, `depth_write`, `cull_mode`, 3D/`Shader3D` `BlendMode`), `1x`-`16x` anisotropic filtering, in-place `update_mesh_gpu`, `KHR_materials_emissive_strength`, and `EXT_meshopt_compression` + KTX2 v2 compressed textures (`meshopt_reconstruct_vertex_plane` `8/0`).

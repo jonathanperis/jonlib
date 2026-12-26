@@ -95,7 +95,7 @@ export const WASM_METRICS = {
 
 export const SITE_META = {
   name: 'Fletch',
-  version: 'v0.1.0-beta.2',
+  version: 'v0.1.0-beta.3',
   bloodVersion: '0.0.22',
   repoUrl: 'https://github.com/jonathanperis/fletch',
   releasesUrl: 'https://github.com/jonathanperis/fletch/releases',
@@ -105,7 +105,7 @@ export const SITE_META = {
   authorGithub: 'https://github.com/jonathanperis',
   bmcUrl: 'https://buymeacoffee.com/jonathanperis',
   pixKey: '19362f78-50ac-49fc-ad02-a67527d15e5a',
-  testCount: 275,
+  testCount: 281,
   propertyCount: 63,
   proofCount: 59,
   workloadCount: 44,
@@ -647,12 +647,12 @@ export const WASM_DEMOS: WasmDemo[] = [
 ];
 
 export const DOCS_NAV: DocNavEntry[] = [
-  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-beta.2, run tests, and render your first headless or native frame.' },
+  { slug: '', title: 'Getting Started', section: 'Start', order: 1, shortDesc: 'Install Blood 0.0.22, add v0.1.0-beta.3, run tests, and render your first headless or native frame.' },
   { slug: 'architecture', title: 'Architecture & Effects', section: 'Start', order: 2, shortDesc: 'caps: [] core boundary, service/layer/provide, generational handles, and 400B PBR ABI.' },
   { slug: 'rendering', title: 'Rendering & Shaders', section: 'Core Engine', order: 3, shortDesc: '2D batcher, retained GpuMeshId, in-place updates, sRGB/Linear color, RenderState3D, anisotropy, custom 3D WGSL shaders, HDR RGBA16F & Depth32F, GGX/clearcoat/SSS PBR, fog, CSM/PCSS, 16 lights, 15 PostFX passes, KTX2/meshopt, Studio UI kit, models, LOD, and fonts.' },
   { slug: 'simulation', title: 'Simulation & Physics', section: 'Core Engine', order: 4, shortDesc: 'FixedStepLoop, world_synergy unified step_with_collision, CollisionWorld2D/3D, PhysicsWorld2D/3D (GJK+EPA), Ragdoll3D, Cloth3D & IK.' },
   { slug: 'world-ai', title: 'World, Terrain & AI', section: 'Core Engine', order: 5, shortDesc: 'TerrainField DDA, decals, prop scatter, TileMap2D, GridAStar, FlowField2D, NavMesh3D & Bvh3D.' },
   { slug: 'audio-input', title: 'Audio, Input & Replays', section: 'Core Engine', order: 6, shortDesc: 'WAV/QOA/FLAC/Ogg/MP3 codecs, sub-buses, ducking, loop crossfade, 3D spatial audio, zero-alloc DSP, 82 keys, MouseCursor, async FileDialog, Clipboard/Shell/drops/IME, gestures, and FRPL replays.' },
   { slug: 'backends', title: 'Backends & Wasm32', section: 'Platform & Proof', order: 7, shortDesc: '7 hardware targets, OS platform layers, GpuPassCanvas/GpuPassCanvasLite, AudioWorklet, and zero-import Wasm32 ThinLTO builds.' },
-  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '59/59 proved kernels, 63 std.Tape properties, macOS + Linux ASan suites, and v0.1.0-beta.2 benchmarks.' },
+  { slug: 'verification', title: 'Verification & Benchmarks', section: 'Platform & Proof', order: 8, shortDesc: '59/59 proved kernels, 63 std.Tape properties, macOS + Linux ASan suites, and v0.1.0-beta.3 benchmarks.' },
 ];

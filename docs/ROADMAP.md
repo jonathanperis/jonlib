@@ -440,3 +440,15 @@
 
 ## M70 — Release `v0.1.0-beta.2` & Round 4 Handback *(Done)*
 - Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-beta.2`, rebuilt site Wasm32 (`691,360 B` / `194,702 B` / `420,881 B` Linux `clang 18`; `677,767 B` / `190,392 B` / `410,341 B` macOS `clang 23`; all `0` imports), synced `CHANGELOG.md`, `README.md`, `docs/BENCHMARKS.md`, and `site/`, published `v0.1.0-beta.2` tag/release, and delivered the Round 4 adversarial review handback.
+
+## M71 — P0 `EXT_meshopt` Fix, Diagnostics & Streaming MP3 (`R4-P2`, `R4-05b`, `R4-04`) *(Done)*
+- Fixed `meshopt_decode_index_buffer` `0xFE`/`0xFF` `codeaux == 0x00` reset (`48/48` real GLBs parsed cleanly), mapped `MeshoptError` semantically into `ModelError`, added pure-Blood streaming `Mp3Stream` (`~37×` RAM reduction on World 1 3-stem BGM), and added sample-locked `play_music_sync` across all 7 backends.
+
+## M72 — Web Touch/4-Gamepad/Host Helpers, Cross-OS Rumble & `sample_shadow` (`R4-02`, `R4-01`, `R4-03`) *(Done)*
+- Expanded `WebInputPacketEx` to `308 B` (4 gamepads + 10 touches), added DOM touch listeners, hardened `createWebHostHelpers()`, raised `M15_DEFAULT_LIMITS` (`maxTp=4,194,304`, `maxInst=512`), added `set_gamepad_vibration` across all 7 backends (`XInputSetState`, `evdev FF_RUMBLE`, `CoreHaptics`, Android stub, Web `vibrationActuator`), and exposed `sample_shadow(uv)` + `draw_shader_texture_depth` across CPU/Metal/Vulkan/D3D11.
+
+## M73 — Adversarial Review #21 & Full Remediation *(Done)*
+- Audited `bc22ebf..378a628` across 4 axes in [ADVERSARIAL-REVIEW-M73.md](ADVERSARIAL-REVIEW-M73.md) and resolved **`33/33`** findings (`0 P0`, `11 P1`, `22 P2`), passing 3/3 OS CI (`linux` `261/261`, `macos` `281/281`, `windows` `249/249`), `63/63` properties, `59/59` strict `--prove` kernels, `64` macOS + `43` Linux ASan tests, `6/6` real-asset `round4_probe` (`48/48` GLBs), and hardware Metal Chrome 159 CDP (`16/16`, `15/15` PNGs visually verified).
+
+## M74 — Release `v0.1.0-beta.3` & Round 5 Handback *(Done)*
+- Bumped all 7 `pkg/*/package.blood` manifests to `0.1.0-beta.3`, verified site Wasm32 (`691,360 B` / `194,702 B` / `420,881 B` Linux `clang 18`, `0` imports), synced `CHANGELOG.md`, `README.md`, `docs/BENCHMARKS.md`, and `site/`, published `v0.1.0-beta.3` tag/release, and delivered the Round 5 adversarial review handback.

@@ -12,7 +12,7 @@ Fletch is pinned to **Blood `0.0.22`** in `workspace.blood`. Its simulation and 
 - **Blood `0.0.22`** installed under `~/.blood/bin` (export `PATH="$HOME/.blood/bin:$PATH"`).
 - Native target SDKs only when building hardware backends (macOS Xcode/Metal, Linux Vulkan + `shaderc` + Wayland/X11, Windows MSVC/D3D11, or LLVM/LLD matching majors for Wasm32 release ThinLTO).
 
-## Add Fletch to Your Project (`v0.1.0-beta.2`)
+## Add Fletch to Your Project (`v0.1.0-beta.3`)
 
 Pin both the pure core (`caps: []`) and your target backend to a SemVer tag on GitHub Releases:
 
@@ -21,20 +21,20 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood new my_game && cd my_game
 
 # Pure simulation + software rasterizer (caps: [], zero FFI)
-blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch
 blood pkg add math
 blood pkg add image
 
 # Pure Wasm32 WebGPU/WebGL2 library (caps: [], zero --allow-ffi)
-blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch_web
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch_web
 
 # Optional native backend (macOS Metal + CoreAudio example)
-blood pkg add github:jonathanperis/fletch@v0.1.0-beta.2 --path pkg/fletch_mac --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch_mac --allow-ffi
 
 blood pkg lock && blood pkg fetch
 ```
 
-All 7 `pkg/*` manifests declare `version: "0.1.0-beta.2"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency (`pkg/fletch_web` also carries zero `ffi:`). See [Backends & Wasm32](/fletch/docs/backends/) for Linux, Windows, iOS, Android, and Wasm32 host notes.
+All 7 `pkg/*` manifests declare `version: "0.1.0-beta.3"`, `caps: []`, and `test_caps: []` with zero `pkg/audio` dependency (`pkg/fletch_web` also carries zero `ffi:`). See [Backends & Wasm32](/fletch/docs/backends/) for Linux, Windows, iOS, Android, and Wasm32 host notes.
 
 ## Clone & Verify (Engine Repo)
 

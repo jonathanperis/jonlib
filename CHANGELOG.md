@@ -2,6 +2,54 @@
 
 All notable changes to **Fletch** are documented in this file.
 
+## [0.1.0-beta.3] - 2026-12-26
+
+Resolves all Source Audit Round 4 items (`R4-P2`, `R4-01`, `R4-02`, `R4-03`, `R4-04`, `R4-05b`), verifies `6/6` real-asset probes (`48/48` `EXT_meshopt_compression` GLBs, `50/50` MP3 stems, `72/72` 2K BC7 KTX2 textures), and fixes all **33/33** findings from Adversarial Review #21 (`docs/ADVERSARIAL-REVIEW-M73.md`: `0 P0`, `11 P1`, `22 P2`).
+
+### Install
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch_web   # zero --allow-ffi
+blood pkg add github:jonathanperis/fletch@v0.1.0-beta.3 --path pkg/fletch_mac --allow-ffi
+blood pkg add math
+blood pkg add image
+blood pkg lock
+blood pkg fetch
+```
+
+### Changes
+
+- **P0 `EXT_meshopt_compression` Multi-Primitive Reset & Diagnostics (`R4-P2`, `R4-05b`):**
+  - Fixed `meshopt_decode_index_buffer` (`pkg/fletch/meshopt.blood`) so both `codetri == 0xFE` and `0xFF` reset `next = 0` when `codeaux == 0x00`, fixing all multi-primitive `EXT_meshopt_compression` GLBs (`48/48` real GLBs parsed cleanly with `0` non-finite vertices/skin weights).
+  - Mapped `MeshoptError` variants semantically into `ModelError` (`model.blood`) instead of collapsing errors to `InvalidGlb`, split `Truncated` vs `TrailingData` cursor checks, rejected post-decompression filters on `TRIANGLES`/`INDICES`, added strict `bufferView.byteStride`/`buffer`/`filter` validation, and added `meshopt_encode_index_sequence_checked`.
+- **Streaming MP3 Music Decoder & Sample-Locked Multi-Stem Start (`R4-04`):**
+  - Added pure-Blood streaming `Mp3Stream` (`mp3.blood`) with frame-by-frame bit-reservoir/MDCT/QMF state, Xing/LAME priming/padding trim, `open_pretrimmed`, full-frame `synth_pcm = false` open probe, and dynamic `min_reserv` (`511`/`255`) backward seek pre-roll. Cuts World 1 3-stem BGM RAM from `18.43 MB` eager PCM down to `~0.37 MB` compressed + `~105 KB` scratch (`~37×` reduction; all 50 stems `1.97 MB` compressed vs `96.83 MB` PCM).
+  - Added `Mixer.insert_music_mp3` (keeping `Mp3Stream.open` outside mixer mutexes across all 6 audio layers) and atomic frame-0 aligned `play_music_sync(ids: [MusicId])` across `Mixer`, `service Audio`, and all 7 backends.
+- **Cross-OS Gamepad Rumble / Haptics (`R4-01`):**
+  - Added `set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool` on `service Input` and `InputState` across all 7 backends: Windows `XInputSetState`, Linux `evdev` `FF_RUMBLE` (`EVIOCSFF`/`EV_FF`), macOS & iOS `CoreHaptics` (`hapticPlayersL/R[4]`, identity reconciliation across index compaction, warm engines, `GCHapticsLocalityDefault` fallback), Android NDK-safe stub, and Web `Gamepad.vibrationActuator` (`playGamepadRumble`).
+- **Web Multi-Touch, 4 Gamepads, Host Helpers & Default Ceilings (`R4-02`):**
+  - Added full DOM touch listeners forwarding up to 10 touch points and expanded `WebInputPacketEx` to `308 B` forwarding all 4 gamepads (`gp_connected_mask`, buttons, axes), 5-bit mouse button masks, same-frame key-repeat preservation, and modifier folding into `fletch_web.Input`.
+  - Extended `createWebHostHelpers()` with `urlHash()`, `setUrlHash(hash)`, hardened `replaceUrl(url)`, duplicate-preserving hash-aware `urlParams()`, and validated `playGamepadRumble(...)`.
+  - Raised `M15_DEFAULT_LIMITS` (`maxTp=4,194,304`, `maxInst=512`, `maxD3x=256`, `maxU3=256`, `maxD3=256`, `maxTd=64`, `maxSd3=128`) while scoping `mountNebulaWeb`/`mountTerraWeb` to compact `COMPACT_DEMO_LIMITS`.
+- **Custom PostFX `sample_shadow(uv)` (`R4-03`):**
+  - Exposed `sample_shadow(uv)` and `draw_shader_texture_depth` alongside `sample_depth(uv)` across CPU (`Headless.Software`), Metal (macOS/iOS `texture(2)`/`sampler(2)`), Vulkan (Linux/Android `binding=4`), and D3D11 (`t2`/`s2`) with `!shadowActive` / shadow-off `1.0` fallback and collision-safe sentinel rewriting (`shader_transpile.blood`). On Web (`pkg/fletch_web`), removed unused PostFX shadow bindings from preset shaders; custom shadow+depth raymarch uses fullscreen `Shader3D` directly on WebGPU/WebGL2.
+- **Adversarial Review #21 (`docs/ADVERSARIAL-REVIEW-M73.md`):**
+  - Resolved `33/33` verified findings (`0 P0`, `11 P1`, `22 P2`) across `meshopt`/`model`, streaming MP3/`play_music_sync`, cross-OS rumble/`sample_shadow` shims, and Web input/helpers/limits/PostFX, with targeted regression tests across `pkg/fletch`, `pkg/fletch_web`, and `verify.mjs`.
+
+### Verification
+
+- `blood check`: `ok: check`; `blood lint pkg/ examples/`: `ok: 0 lint findings`.
+- Cross-OS CI (`3/3` green on `c15d082`): macOS **`281/281`** (`50` skipped), Linux **`261/261`** (`68` skipped), Windows **`249/249`** (`82` skipped), `0` failed, `0` refused.
+- `blood test --seeds 0:64 -k 'property:'`: **`63/63`** passed across Linux, macOS, and Windows.
+- Standalone `--prove`: **`59/59`** kernels at `0 checked` (`'(^|[^0-9])0 checked([^0-9]|$)'`) across Linux, macOS, and Windows.
+- Sanitizers (`--asan`): macOS **`64`** tests (`fletch_mac` `35`, `fletch_ios` `7`, `showcase` `14`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`) + Linux Lavapipe/Xvfb/Weston **`43`** tests (`fletch_linux` `21`, `fletch_android` `12`, `nebula_drift` `1`, `nebula_core` `1`, `terra_bot` `1`, `terra_core` `4`, `terra_bot_web` `1`, X11 `1`, Wayland `1`).
+- Real-asset probe (`round4_probe`): **`6/6` passed** (`48/48` GLBs, `99` parts, `69,810` verts, `333,462` idxs, `0` non-finite, `45` clearcoat, `27` emissive, `14` anim, `7` skins, `44` clips, `0` skin_nf; `72/72` KTX2s; `50/50` MP3s; `20/20` Shader3D targets; `4/4` resizes; `8/8` RT unloads).
+- `hello_frame`: `fnv1a=14484642444526898942`.
+- Wasm32 `--emit cdylib --release --opt z` (`clang 18` / `lld 18`): `fletch_web` `691,360 B`, `nebula_drift_web` `194,702 B`, `terra_bot_web` `420,881 B` — all `0` imports, `gpumesh=ok`, `hdr_diorama=ok`, `m57_diorama=ok`, `stable30=ok`, `helpers=ok` (raised `M15_DEFAULT_LIMITS` verified).
+- Hardware Metal Chrome 159 CDP (`verify_browser.mjs`, Mac Mini, SHA-256-verified Pages Wasm32): **`16/16`** passed (`0` console/WebGPU/AudioWorklet errors, `15/15` PNGs visually audited and pixel-diffed vs baseline with zero regressions).
+
 ## [0.1.0-beta.2] - 2026-12-26
 
 Completes all 18/18 Round-3 Studio audit items (`R3-01`–`R3-18`) across desktop OS backends, `Shader3D`/PostFX, WebGPU/WebGL2, glTF PBR/meshopt, dynamic Huffman codecs, KTX2/BC7, native audio rings/WASAPI/DSP/MP3, and immediate-mode Studio UI, plus resolves all **47/47** findings from Adversarial Review #20 (`docs/ADVERSARIAL-REVIEW-M69.md`). Also unifies `fletch.WindowControl`, adds GA4 Consent Mode v2 to the docs site, and passes `16/16` live Metal Chrome 159 CDP checks (15/15 PNGs visually audited).
