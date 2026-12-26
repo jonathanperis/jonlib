@@ -16,7 +16,7 @@ Package {
             c_sources: ["ios/fletch_ios.m"]
             include_dirs: ["ios"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Metal", "Foundation", "QuartzCore", "AudioToolbox", "GameController"]
+            frameworks: ["AppKit", "Metal", "Foundation", "QuartzCore", "AudioToolbox", "GameController", "CoreHaptics"]
         }
     }
 }

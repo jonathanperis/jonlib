@@ -1879,6 +1879,9 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
     fn draw_shader_texture(id: fletch.ShaderId, tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
     }
+    fn draw_shader_texture_depth(id: fletch.ShaderId, tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_depth_impl(id, tex, depth_tex, dst, time, seed) }
+    }
     fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
     }
@@ -2259,6 +2262,9 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     fn draw_shader_texture(id: fletch.ShaderId, tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_impl(id, tex, dst, time, seed) }
     }
+    fn draw_shader_texture_depth(id: fletch.ShaderId, tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut ctx => ctx.draw_shader_texture_depth_impl(id, tex, depth_tex, dst, time, seed) }
+    }
     fn draw_postfx(pass: fletch.PostFxPass, tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut ctx => ctx.draw_postfx_impl(pass, tex, dst, time) }
     }
@@ -2303,6 +2309,15 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     fn is_gamepad_button_up(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { ctx => ctx.input.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: fletch.GamepadAxis) -> f32 { Shared.with_mutex(state) { ctx => ctx.input.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut ctx => ctx.input.set_gamepad_deadzone(deadzone) } }
+    fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool {
+        Shared.with_mutex(state) { mut ctx =>
+            if !ctx.input.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) {
+                return false
+            }
+            let (lm, rm, dur) = ctx.input.get_gamepad_vibration(pad)
+            LinuxSys.set_gamepad_vibration(ctx.handle, pad, lm, rm, dur) != 0
+        }
+    }
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { ctx => ctx.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { ctx => ctx.input.touch_point_id(index) } }

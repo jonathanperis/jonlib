@@ -161,6 +161,7 @@ int32_t fletch_win_d3d_is_active(uint64_t handle);
 int32_t fletch_win_d3d_is_warp(uint64_t handle);
 uint32_t fletch_win_poll_events(uint64_t handle, FletchWinEvent *out_events, size_t cap);
 uint32_t fletch_win_poll_gamepads(FletchWinGamepad *out_pads, size_t cap);
+int32_t fletch_win_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec);
 
 uint64_t fletch_win_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 int32_t fletch_win_supports_compressed_texture(uint64_t handle, uint32_t fmt);

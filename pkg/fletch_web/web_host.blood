@@ -1,6 +1,6 @@
 namespace fletch_web
 
-/// 96-byte extended browser input packet carrying all 82 `fletch.Key` states, modifiers, DPI scale, and gamepad 0.
+/// 308-byte extended browser input packet carrying all 82 `fletch.Key` states, modifiers, DPI scale, 4 gamepads, and 10 touch points.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Eq)
 pub struct WebInputPacketEx {
@@ -15,8 +15,12 @@ pub struct WebInputPacketEx {
     pub modifiers: u32
     pub backing_scale: f32
     pub flags: u32
-    pub gp_buttons: u32
-    pub gp_axes: [f32; 6]
+    pub gp_connected_mask: u32
+    pub gp_buttons: [u32; 4]
+    pub gp_axes: [f32; 24]
+    pub touch_count: u32
+    pub touch_ids: [i32; 10]
+    pub touch_xy: [f32; 20]
 }
 
 pub fn WebInputPacketEx.zero() -> WebInputPacketEx {
@@ -32,12 +36,25 @@ pub fn WebInputPacketEx.zero() -> WebInputPacketEx {
         modifiers: 0u32,
         backing_scale: 1.0f32,
         flags: 0u32,
-        gp_buttons: 0u32,
-        gp_axes: [0.0f32; 6],
+        gp_connected_mask: 0u32,
+        gp_buttons: [0u32; 4],
+        gp_axes: [0.0f32; 24],
+        touch_count: 0u32,
+        touch_ids: [0; 10],
+        touch_xy: [0.0f32; 20],
     }
 }
 
-/// Host control surface for injecting browser DOM/Gamepad/clipboard/file-drop state into `fletch_web.Input`.
+/// Pending dual-rumble command queued by `fletch_web.Input.set_gamepad_vibration`.
+@derive(Copy, Eq)
+pub struct GamepadRumble {
+    pub left: f32 = 0.0f32
+    pub right: f32 = 0.0f32
+    pub duration: f32 = 0.0f32
+    pub pending: bool = false
+}
+
+/// Host control surface for injecting browser DOM/Touch/Gamepad/clipboard/file-drop state into `fletch_web.Input`.
 pub service fletch_web.InputControl {
     fn apply_packet_ex(pkt: WebInputPacketEx)
     fn push_text_input(text: str)
@@ -47,6 +64,7 @@ pub service fletch_web.InputControl {
     fn push_dropped_file(name: str)
     fn set_gamepad_name(pad: u32, name: str)
     fn set_mouse_cursor_host(cursor: fletch.MouseCursor)
+    fn take_gamepad_vibration(pad: u32) -> GamepadRumble
 }
 
 /// Host control surface bridging browser clipboard, URL opens, file picker, and storage into `fletch_web.Platform`.
@@ -60,10 +78,15 @@ pub service fletch_web.PlatformControl {
 
 priv struct WebInputHostState {
     inp: fletch.InputState
+    pending_rumble: [GamepadRumble; 4]
 }
 
 priv fn new_web_input_state() -> Shared<Mutex<WebInputHostState>> {
-    Shared.new_mutex(WebInputHostState { inp: fletch.InputState.new() })
+    let empty = GamepadRumble { left: 0.0f32, right: 0.0f32, duration: 0.0f32, pending: false }
+    Shared.new_mutex(WebInputHostState {
+        inp: fletch.InputState.new(),
+        pending_rumble: [empty; 4],
+    })
 }
 
 priv fn release_web_input_state(move s: Shared<Mutex<WebInputHostState>>) {
@@ -99,15 +122,37 @@ priv fn apply_web_pkt_to_state(mut s: fletch.InputState, pkt: WebInputPacketEx) 
     s.window_resized = (pkt.flags & 1u32) != 0u32
     s.close_requested = (pkt.flags & 2u32) != 0u32
     s.cursor_hidden = (pkt.flags & 4u32) != 0u32
-    if s.gamepads.len() > 0u64 {
-        s.gamepads[0u64].connected = (pkt.flags & 8u32) != 0u32
+    let conn_mask = pkt.gp_connected_mask
+    if (pkt.flags & 8u32) != 0u32 {
+        conn_mask = conn_mask | 1u32
+    }
+    let pad_n = std.num.min(s.gamepads.len(), 4u64)
+    for pi in 0..pad_n {
+        let connected = ((conn_mask >> pi.to_u32()) & 1u32) != 0u32
+        s.gamepads[pi].connected = connected
+        let btns = pkt.gp_buttons[pi]
+        let axis_base = pi * 6u64
         for bi in 0..fletch.GAMEPAD_BUTTON_COUNT {
-            s.gamepads[0u64].curr_buttons[bi] = ((pkt.gp_buttons >> bi.to_u32()) & 1u32) != 0u32
+            s.gamepads[pi].curr_buttons[bi] = connected && ((btns >> bi.to_u32()) & 1u32) != 0u32
         }
         for ai in 0..6u64 {
-            let av = pkt.gp_axes[ai]
-            s.gamepads[0u64].axes[ai] = if std.f32.is_finite(av) { std.f32.clamp(av, -1.0f32, 1.0f32) } else { 0.0f32 }
+            let av = pkt.gp_axes[axis_base + ai]
+            s.gamepads[pi].axes[ai] = if connected && std.f32.is_finite(av) { std.f32.clamp(av, -1.0f32, 1.0f32) } else { 0.0f32 }
         }
+        if !connected {
+            s.gamepads[pi].rumble_left = 0.0f32
+            s.gamepads[pi].rumble_right = 0.0f32
+            s.gamepads[pi].rumble_duration = 0.0f32
+        }
+    }
+    s.clear_all_touches()
+    let tc = std.num.min(pkt.touch_count.to_u64(), fletch.MAX_TOUCH_POINTS)
+    for ti in 0..tc {
+        let tx = pkt.touch_xy[ti * 2u64]
+        let ty = pkt.touch_xy[ti * 2u64 + 1u64]
+        let px = if std.f32.is_finite(tx) { tx } else { 0.0f32 }
+        let py = if std.f32.is_finite(ty) { ty } else { 0.0f32 }
+        s.set_touch_point(pkt.touch_ids[ti], math.Vec2.new(px, py))
     }
     let _ = pkt.modifiers
 }
@@ -146,6 +191,19 @@ pub layer fletch_web.Input: fletch.Input, fletch_web.InputControl {
     fn is_gamepad_button_up(pad: u32, btn: fletch.GamepadButton) -> bool { Shared.with_mutex(state) { s => s.inp.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: fletch.GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.inp.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.inp.set_gamepad_deadzone(deadzone) } }
+    fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool {
+        Shared.with_mutex(state) { mut s =>
+            if !s.inp.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) {
+                return false
+            }
+            let pi = pad.to_u64()
+            if pi < 4u64 {
+                let (lm, rm, dur) = s.inp.get_gamepad_vibration(pad)
+                s.pending_rumble[pi] = GamepadRumble { left: lm, right: rm, duration: dur, pending: true }
+            }
+            true
+        }
+    }
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.inp.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.inp.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.inp.touch_point_id(index) } }
@@ -178,6 +236,17 @@ pub layer fletch_web.Input: fletch.Input, fletch_web.InputControl {
     }
     fn set_mouse_cursor_host(cursor: fletch.MouseCursor) {
         Shared.with_mutex(state) { mut s => s.inp.mouse_cursor = cursor }
+    }
+    fn take_gamepad_vibration(pad: u32) -> GamepadRumble {
+        Shared.with_mutex(state) { mut s =>
+            let pi = pad.to_u64()
+            if pi >= 4u64 {
+                return GamepadRumble { left: 0.0f32, right: 0.0f32, duration: 0.0f32, pending: false }
+            }
+            let out = s.pending_rumble[pi]
+            s.pending_rumble[pi] = GamepadRumble { left: 0.0f32, right: 0.0f32, duration: 0.0f32, pending: false }
+            out
+        }
     }
 }
 

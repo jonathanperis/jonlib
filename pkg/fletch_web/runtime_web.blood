@@ -3815,6 +3815,7 @@ pub layer fletch_web.GpuPassCanvasLite(width: u32, height: u32): fletch.Draw, fl
     fn draw_shader(_id: fletch.ShaderId, _time: f32, _seed: f32) {}
     fn draw_shader_quad(_id: fletch.ShaderId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
     fn draw_shader_texture(_id: fletch.ShaderId, _tex: fletch.TextureId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
+    fn draw_shader_texture_depth(_id: fletch.ShaderId, _tex: fletch.TextureId, _depth_tex: fletch.TextureId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
     fn draw_postfx_depth(pass: fletch.PostFxPass, color_tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut r => r.push_postfx_cmd_gpu(pass, color_tex, depth_tex, dst, time) }
     }
@@ -4653,6 +4654,7 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     fn draw_shader(_id: fletch.ShaderId, _time: f32, _seed: f32) {}
     fn draw_shader_quad(_id: fletch.ShaderId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
     fn draw_shader_texture(_id: fletch.ShaderId, _tex: fletch.TextureId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
+    fn draw_shader_texture_depth(_id: fletch.ShaderId, _tex: fletch.TextureId, _depth_tex: fletch.TextureId, _dst: fletch.RectF, _time: f32, _seed: f32) {}
     fn draw_postfx_depth(pass: fletch.PostFxPass, color_tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32) {
         Shared.with_mutex(state) { mut r => r.push_postfx_cmd_gpu(pass, color_tex, depth_tex, dst, time) }
     }
@@ -5836,6 +5838,9 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
         Shared.with_mutex(state) { mut r => r.draw_shader_quad_impl(id, dst, time, seed) }
     }
     fn draw_shader_texture(id: fletch.ShaderId, _tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_quad_impl(id, dst, time, seed) }
+    }
+    fn draw_shader_texture_depth(id: fletch.ShaderId, _tex: fletch.TextureId, _depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut r => r.draw_shader_quad_impl(id, dst, time, seed) }
     }
     fn draw_postfx_depth(pass: fletch.PostFxPass, color_tex: fletch.TextureId, depth_tex: fletch.TextureId, dst: fletch.RectF, time: f32) {

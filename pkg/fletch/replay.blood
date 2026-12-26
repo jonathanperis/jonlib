@@ -510,6 +510,7 @@ pub layer fletch.Headless.Replay(replay: InputReplay): Input, Time, ReplayContro
     fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.input.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.input.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.input.set_gamepad_deadzone(deadzone) } }
+    fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool { Shared.with_mutex(state) { mut s => s.input.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) } }
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.input.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.input.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.input.touch_point_id(index) } }

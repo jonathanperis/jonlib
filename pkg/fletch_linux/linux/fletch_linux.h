@@ -148,6 +148,7 @@ _Static_assert(sizeof(FletchLinuxGamepad) == 108, "FletchLinuxGamepad must be 10
 
 uint32_t fletch_linux_poll_events(uint64_t handle, FletchLinuxEvent *out_events, size_t cap);
 uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pads, size_t cap);
+int32_t fletch_linux_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec);
 int32_t fletch_linux_vk_is_active(uint64_t handle);
 uint64_t fletch_linux_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 uint64_t fletch_linux_tex_create_srgb(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);

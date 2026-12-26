@@ -761,6 +761,26 @@ priv fn find_sample_depth_fn(body: str) -> Option<str> {
     .None
 }
 
+priv fn find_sample_shadow_fn(body: str) -> Option<str> {
+    let marker = find_substr(body, "0.00048828125", 0u64) ?? return .None
+    let back = marker
+    while back > 0u64 {
+        let p = back - 1u64
+        if body[p..body.len()].starts_with("static float _sf_") {
+            let name_start = p + 13u64
+            let ne = name_start
+            while ne < body.len() && is_id_cont(body.byte(ne)) { ne = ne + 1u64 }
+            let slice_end = std.num.min(marker + 64u64, body.len())
+            if find_substr(body[p..slice_end], "0.942477", 0u64) is .Some(_) {
+                return .Some(body[name_start..ne].clone())
+            }
+            return .None
+        }
+        back = p
+    }
+    .None
+}
+
 priv fn fn_def_span_typed(body: str, ret_type: str, fn_name: str) -> Option<(u64, u64, u64, u64)> {
     let needle = "static $ret_type $fn_name("
     let start = find_substr(body, needle, 0u64) ?? return .None
@@ -955,20 +975,24 @@ priv fn collect_callers(body: str, defs: [(str, u64, u64, u64)], seed_fn: str) -
     need
 }
 
-/// Rewrites `pkg/shader` emitted MSL 3.x to bind `sample_tex` (`texture(0)`) and/or
-/// `sample_depth` (`texture(1)` as `depth2d<float>`), and widens RGB output clamp for HDR targets.
+/// Rewrites `pkg/shader` emitted MSL 3.x to bind `sample_tex` (`texture(0)`),
+/// `sample_depth` (`texture(1)` as `depth2d<float>`), and/or `sample_shadow` (`texture(2)` as `depth2d<float>`),
+/// and widens RGB output clamp for HDR targets.
 pub fn rewrite_msl_with_texture(msl: str) -> str {
     let parts = extract_msl_parts(msl)
     let tex_fn_opt = find_sample_tex_fn(parts.body)
     let depth_fn_opt = find_sample_depth_fn(parts.body)
-    if tex_fn_opt.is_none() && depth_fn_opt.is_none() {
+    let shadow_fn_opt = find_sample_shadow_fn(parts.body)
+    if tex_fn_opt.is_none() && depth_fn_opt.is_none() && shadow_fn_opt.is_none() {
         return widen_msl_hdr_clamp(msl)
     }
     let body = parts.body.clone()
     let has_tex = false
     let has_depth = false
+    let has_shadow = false
     let tex_fn = ""
     let depth_fn = ""
+    let shadow_fn = ""
     if tex_fn_opt is .Some(tfn) {
         if fn_def_span(body, tfn) is .Some((_st, lp, rp, _ep)) {
             let arg_name = first_param_name(body[lp + 1u64..rp])
@@ -987,7 +1011,16 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
             has_depth = true
         }
     }
-    if !has_tex && !has_depth {
+    if shadow_fn_opt is .Some(sfn) {
+        if fn_def_span_typed(body, "float", sfn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(body[lp + 1u64..rp])
+            let msl_stub = "static inline float $sfn(float2 $arg_name) { return _shadow_tex.sample(_shadow_samp, clamp($arg_name, float2(0.0f), float2(1.0f))); }"
+            body = replace_depth_fn_def(body, sfn, msl_stub)
+            shadow_fn = sfn
+            has_shadow = true
+        }
+    }
+    if !has_tex && !has_depth && !has_shadow {
         return widen_msl_hdr_clamp(msl)
     }
 
@@ -1013,6 +1046,14 @@ pub fn rewrite_msl_with_texture(msl: str) -> str {
         entry_extra_sig.push(", depth2d<float> _depth_tex [[texture(1)]], sampler _depth_samp [[sampler(1)]]")
         if entry_extra_call.len() > 0u64 { entry_extra_call.push(", ") }
         entry_extra_call.push("_depth_tex, _depth_samp")
+    }
+    if has_shadow {
+        let defs_s = find_sf_defs(updated_body)
+        let need_s = collect_callers(updated_body, defs_s, shadow_fn)
+        updated_body = rewrite_msl_fn_args(updated_body, need_s, "depth2d<float> _shadow_tex, sampler _shadow_samp", "_shadow_tex, _shadow_samp", 0u32)
+        entry_extra_sig.push(", depth2d<float> _shadow_tex [[texture(2)]], sampler _shadow_samp [[sampler(2)]]")
+        if entry_extra_call.len() > 0u64 { entry_extra_call.push(", ") }
+        entry_extra_call.push("_shadow_tex, _shadow_samp")
     }
     let tail = msl[body_end..msl.len()].clone()
 
@@ -1092,6 +1133,17 @@ pub fn transpile_msl_to_glsl450(msl: str) -> str {
             tex_decl.push("layout(set=0, binding=3) uniform sampler2D _depth_tex;\n")
         }
     }
+    if find_sample_shadow_fn(raw_body) is .Some(shadow_fn) {
+        if fn_def_span_typed(raw_body, "float", shadow_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_depth_fn_def(
+                raw_body,
+                shadow_fn,
+                "static float $shadow_fn(float2 $arg_name) { return texture(_shadow_tex, clamp($arg_name, float2(0.0f), float2(1.0f))).r; }",
+            )
+            tex_decl.push("layout(set=0, binding=4) uniform sampler2D _shadow_tex;\n")
+        }
+    }
     let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, false)), false)
     let call_args = "gl_FragCoord.xy / _f_ubo.resolution, gl_FragCoord.xy"
     if parts.uses_frame { call_args.push(", _f_ubo") }
@@ -1139,6 +1191,17 @@ pub fn transpile_msl_to_hlsl50(msl: str) -> str {
                 "static float $depth_fn(float2 $arg_name) { return _depth_tex.Sample(_depth_samp, saturate($arg_name)).r; }",
             )
             tex_decl.push("Texture2D<float> _depth_tex : register(t1);\nSamplerState _depth_samp : register(s1);\n")
+        }
+    }
+    if find_sample_shadow_fn(raw_body) is .Some(shadow_fn) {
+        if fn_def_span_typed(raw_body, "float", shadow_fn) is .Some((_st, lp, rp, _ep)) {
+            let arg_name = first_param_name(raw_body[lp + 1u64..rp])
+            raw_body = replace_depth_fn_def(
+                raw_body,
+                shadow_fn,
+                "static float $shadow_fn(float2 $arg_name) { return _shadow_tex.Sample(_shadow_samp, saturate($arg_name)).r; }",
+            )
+            tex_decl.push("Texture2D<float> _shadow_tex : register(t2);\nSamplerState _shadow_samp : register(s2);\n")
         }
     }
     let body = rewrite_tokens(rewrite_param_refs(rewrite_line_prefixes(raw_body, true)), true)

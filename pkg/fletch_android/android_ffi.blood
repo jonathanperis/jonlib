@@ -239,6 +239,7 @@ extern service AndroidSys {
     fn now_ns() -> u64 = "fletch_android_now_ns"
     fn poll_events(handle: u64, mut out_events: [AndroidEvent]) -> u32 = "fletch_android_poll_events"
     fn poll_gamepads(handle: u64, mut out_pads: [AndroidGamepad]) -> u32 = "fletch_android_poll_gamepads"
+    fn set_gamepad_vibration(handle: u64, pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> i32 = "fletch_android_set_gamepad_vibration"
     fn vk_is_active(handle: u64) -> i32 = "fletch_android_vk_is_active"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_android_tex_create"
     fn tex_create_srgb(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_android_tex_create_srgb"

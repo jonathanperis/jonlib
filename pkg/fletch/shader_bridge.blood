@@ -18,6 +18,7 @@ priv struct ShaderSlot {
     wgsl_source: str
     uses_texture: bool
     uses_depth: bool = false
+    uses_shadow: bool = false
     backend_slot: u32
     backend_gen: u32
 }
@@ -48,6 +49,7 @@ priv fn next_shader_gen(gen: u32) -> u32 {
 pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> ShaderId fails { ShaderError } {
     let uses_texture = source.contains("sample_tex(")
     let uses_depth = source.contains("sample_depth(")
+    let uses_shadow = source.contains("sample_shadow(")
     let prefix = ""
     let extra_head: u64 = 0u64
     if uses_texture {
@@ -56,6 +58,10 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
     }
     if uses_depth {
         prefix.push("fn sample_depth(uv: vec2f) -> f32 { return clamp(uv.x, 0.0, 1.0) * 0.000244140625 + 0.62831855; }\n")
+        extra_head = extra_head + 1u64
+    }
+    if uses_shadow {
+        prefix.push("fn sample_shadow(uv: vec2f) -> f32 { return clamp(uv.x, 0.0, 1.0) * 0.00048828125 + 0.94247780; }\n")
         extra_head = extra_head + 1u64
     }
     let effective_src = if extra_head > 0u64 {
@@ -88,6 +94,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         m.slots[slot_i].wgsl_source = move wgsl_src
         m.slots[slot_i].uses_texture = uses_texture
         m.slots[slot_i].uses_depth = uses_depth
+        m.slots[slot_i].uses_shadow = uses_shadow
         m.slots[slot_i].backend_slot = 0u32
         m.slots[slot_i].backend_gen = 0u32
         m.live_count = m.live_count + 1u64
@@ -105,6 +112,7 @@ pub fn ShaderSlotMap.load_wgsl(mut m: ShaderSlotMap, id: str, source: str) -> Sh
         wgsl_source: move wgsl_src,
         uses_texture,
         uses_depth,
+        uses_shadow,
         backend_slot: 0u32,
         backend_gen: 0u32,
     })
@@ -132,6 +140,7 @@ pub fn ShaderSlotMap.remove(mut m: ShaderSlotMap, id: ShaderId) -> bool {
     m.slots[idx].wgsl_source = ""
     m.slots[idx].uses_texture = false
     m.slots[idx].uses_depth = false
+    m.slots[idx].uses_shadow = false
     m.slots[idx].backend_slot = 0u32
     m.slots[idx].backend_gen = 0u32
     m.slots[idx].gen = next_shader_gen(m.slots[idx].gen)
@@ -177,7 +186,7 @@ priv fn shader_raw_msl_mut(mut m: ShaderSlotMap, id: ShaderId) -> str fails { Sh
 pub fn ShaderSlotMap.emit_msl_source(mut m: ShaderSlotMap, id: ShaderId) -> str fails { ShaderError } {
     let raw = shader_raw_msl_mut(mut m, id)?
     let idx = id.id.to_u64()
-    if m.slots[idx].uses_texture || m.slots[idx].uses_depth {
+    if m.slots[idx].uses_texture || m.slots[idx].uses_depth || m.slots[idx].uses_shadow {
         rewrite_msl_with_texture(raw)
     } else {
         widen_msl_hdr_clamp(raw)
@@ -199,7 +208,7 @@ pub fn ShaderSlotMap.emit_hlsl50_source(mut m: ShaderSlotMap, id: ShaderId) -> s
 pub fn ShaderSlotMap.msl_source(m: ShaderSlotMap, id: ShaderId) -> Option<str> {
     let raw = shader_raw_msl(m, id)?
     let idx = id.id.to_u64()
-    if m.slots[idx].uses_texture || m.slots[idx].uses_depth {
+    if m.slots[idx].uses_texture || m.slots[idx].uses_depth || m.slots[idx].uses_shadow {
         .Some(rewrite_msl_with_texture(raw))
     } else {
         .Some(widen_msl_hdr_clamp(raw))
@@ -224,6 +233,11 @@ pub fn ShaderSlotMap.uses_texture(m: ShaderSlotMap, id: ShaderId) -> bool {
 pub fn ShaderSlotMap.uses_depth(m: ShaderSlotMap, id: ShaderId) -> bool {
     if !m.is_valid(id) { return false }
     m.slots[id.id.to_u64()].uses_depth
+}
+
+pub fn ShaderSlotMap.uses_shadow(m: ShaderSlotMap, id: ShaderId) -> bool {
+    if !m.is_valid(id) { return false }
+    m.slots[id.id.to_u64()].uses_shadow
 }
 
 pub fn ShaderSlotMap.set_backend_handle(mut m: ShaderSlotMap, id: ShaderId, slot: u32, gen: u32) -> bool {

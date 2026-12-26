@@ -238,6 +238,7 @@ extern service LinuxSys {
     fn now_ns() -> u64 = "fletch_linux_now_ns"
     fn poll_events(handle: u64, mut out_events: [LinuxEvent]) -> u32 = "fletch_linux_poll_events"
     fn poll_gamepads(handle: u64, mut out_pads: [LinuxGamepad]) -> u32 = "fletch_linux_poll_gamepads"
+    fn set_gamepad_vibration(handle: u64, pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> i32 = "fletch_linux_set_gamepad_vibration"
     fn vk_is_active(handle: u64) -> i32 = "fletch_linux_vk_is_active"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_linux_tex_create"
     fn tex_create_srgb(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_linux_tex_create_srgb"

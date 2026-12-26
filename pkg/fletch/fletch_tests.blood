@@ -13118,3 +13118,75 @@ test "M71 Round 4: EXT_meshopt 0xFE reset (R4-P2), MeshoptError mapping (R4-05b)
         assert is_music_playing(a) && is_music_playing(b)
     }
 }
+
+test "M72 R4-01 gamepad vibration clamping and service dispatch" {
+    let st = InputState.new()
+    assert !st.set_gamepad_vibration(0u32, 0.5f32, 0.5f32, 1.0f32)
+    st.set_gamepad_connected(1u32, true, "Pad1")
+    assert st.set_gamepad_vibration(1u32, 1.5f32, -0.5f32, 99.0f32)
+    let (lm, rm, dur) = st.get_gamepad_vibration(1u32)
+    assert lm == 1.0f32 && rm == 0.0f32 && dur == 60.0f32
+    assert st.set_gamepad_vibration(1u32, std.f32.NAN, std.f32.INFINITY, 0.5f32)
+    let (lm2, rm2, dur2) = st.get_gamepad_vibration(1u32)
+    assert lm2 == 0.0f32 && rm2 == 0.0f32 && dur2 == 0.0f32
+    assert !st.set_gamepad_vibration(4u32, 1.0f32, 1.0f32, 1.0f32)
+
+    provide { Input.Test } {
+        assert !set_gamepad_vibration(0u32, 0.5f32, 0.5f32, 0.5f32)
+        Input.Test.set_gamepad_connected(0u32, true, "TestPad")
+        assert set_gamepad_vibration(0u32, 0.7f32, 0.3f32, 0.25f32)
+        assert set_gamepad_vibration(0u32, 0.0f32, 0.0f32, 0.0f32)
+    }
+}
+
+test "M72 R4-03 sample_shadow transpilation and CPU evaluation" {
+    let src = "fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; let s = sample_shadow(uv) + k; return vec4f(s, s, s, 1.0); }"
+    let sm = ShaderSlotMap.new()
+    let sid = sm.load_wgsl("m72_shadow_probe", src)?
+    assert sm.uses_shadow(sid)
+    assert !sm.uses_depth(sid)
+    assert !sm.uses_texture(sid)
+    let msl = sm.emit_msl_source(sid)?
+    assert msl.contains("texture(2)") && msl.contains("sampler(2)")
+    let glsl = sm.emit_glsl450_source(sid)?
+    assert glsl.contains("layout(set=0, binding=4) uniform sampler2D _shadow_tex;")
+    let hlsl = sm.emit_hlsl50_source(sid)?
+    assert hlsl.contains("register(t2)") && hlsl.contains("register(s2)")
+
+    let r = SoftwareRenderer.new(8u32, 8u32)
+    let sh = r.shaders.load_wgsl("m72_sh_cpu", src)?
+    // Shadow disabled -> fallback 1.0 (white).
+    r.clear(BLACK)
+    r.draw_shader_texture_impl(sh, TextureId.NONE, RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), 0.0f32, 0.0f32)
+    assert r.get_pixel(4u32, 4u32).r == 255u8
+    // Shadow enabled with 0.25 depth -> darker gray (64).
+    r.shadow_map = Vec.filled(16u64, 0.25f32)
+    r.shadow_w = 4u32
+    r.shadow_h = 4u32
+    r.shadow_cfg.enabled = true
+    r.clear(BLACK)
+    r.draw_shader_texture_impl(sh, TextureId.NONE, RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), 0.0f32, 0.0f32)
+    let px = r.get_pixel(4u32, 4u32)
+    assert px.r >= 60u8 && px.r <= 68u8 && px.a == 255u8
+
+    // Exercise draw_shader_texture_depth via service Draw combining sample_depth + sample_shadow.
+    let combo_src = "fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; let d = sample_depth(uv) + k; let s = sample_shadow(uv); return vec4f(d, s, 0.0, 1.0); }"
+    let depth_img = image.Image { w: 4u32, h: 4u32, pixels: Vec.filled(64u64, 0u8) }
+    for pi in 0..16u64 {
+        let base = pi * 4u64
+        depth_img.pixels[base] = 128u8
+        depth_img.pixels[base + 1u64] = 128u8
+        depth_img.pixels[base + 2u64] = 128u8
+        depth_img.pixels[base + 3u64] = 255u8
+    }
+    provide { Headless.Software(8u32, 8u32) } {
+        let csh = load_shader_wgsl("m72_combo_depth_shadow", combo_src)?
+        let dtex = load_texture_from_image(depth_img)
+        clear_background(BLACK)
+        draw_shader_texture_depth(csh, TextureId.NONE, dtex, RectF.new(0.0f32, 0.0f32, 8.0f32, 8.0f32), 0.0f32, 0.0f32)
+        let cp = Headless.get_pixel(4u32, 4u32)
+        assert cp.r >= 120u8 && cp.r <= 136u8 && cp.g == 255u8 && cp.b == 0u8 && cp.a == 255u8
+        assert unload_texture(dtex)
+        assert unload_shader(csh)
+    }
+}

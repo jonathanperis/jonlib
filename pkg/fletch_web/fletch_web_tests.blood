@@ -1534,3 +1534,42 @@ test "M69 Review #20 Web regressions: W01-W03, W07, S05-Web" {
     // W01: unpack_c3d_idx1 round-trips draw index > 255.
     assert unpack_c3d_idx1(pack_c3d_target_rt(0u32, 300u32), pack_c3d_color_flags(300u32, 0u32, .Alpha)) == 300u32
 }
+
+test "M72 R4-01/R4-02 Web 4-gamepad, 10-touch packet, and queued rumble" {
+    provide { fletch_web.Input } {
+        let pkt = WebInputPacketEx.zero()
+        pkt.gp_connected_mask = 0b1010u32 // pads 1 and 3 connected
+        pkt.gp_buttons[1u64] = 1u32 << 0u32
+        pkt.gp_axes[6u64] = 0.75f32
+        pkt.gp_buttons[3u64] = 1u32 << 2u32
+        pkt.gp_axes[18u64] = -0.5f32
+        pkt.touch_count = 10u32
+        for ti in 0..10u64 {
+            pkt.touch_ids[ti] = 100 + ti.to_i32()
+            pkt.touch_xy[ti * 2u64] = (ti * 10u64).to_f32()
+            pkt.touch_xy[ti * 2u64 + 1u64] = (ti * 5u64).to_f32()
+        }
+        pkt.touch_xy[0u64] = std.f32.NAN
+        InputControl.apply_packet_ex(pkt)
+        assert !fletch.is_gamepad_available(0u32)
+        assert fletch.is_gamepad_available(1u32)
+        assert !fletch.is_gamepad_available(2u32)
+        assert fletch.is_gamepad_available(3u32)
+        assert fletch.is_gamepad_button_down(1u32, .FaceDown)
+        assert fletch.get_gamepad_axis_movement(1u32, .LeftX) > 0.5f32
+        assert fletch.get_gamepad_axis_movement(3u32, .LeftX) < -0.3f32
+        assert fletch.get_touch_point_count() == 10u32
+        assert fletch.get_touch_point_id(0u32) == 100
+        assert fletch.get_touch_position(0u32).x == 0.0f32
+        assert fletch.get_touch_point_id(9u32) == 109
+        assert fletch.get_touch_position(9u32).x == 90.0f32
+        assert fletch.get_touch_position(9u32).y == 45.0f32
+
+        assert !fletch.set_gamepad_vibration(0u32, 0.5f32, 0.5f32, 0.5f32)
+        assert fletch.set_gamepad_vibration(1u32, 0.8f32, 0.2f32, 0.4f32)
+        let r1 = InputControl.take_gamepad_vibration(1u32)
+        assert r1.pending && std.f32.abs(r1.left - 0.8f32) < 0.001f32 && std.f32.abs(r1.right - 0.2f32) < 0.001f32
+        let r1_again = InputControl.take_gamepad_vibration(1u32)
+        assert !r1_again.pending
+    }
+}

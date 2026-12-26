@@ -150,6 +150,7 @@ _Static_assert(sizeof(FletchAndroidGamepad) == 108, "FletchAndroidGamepad must b
 
 uint32_t fletch_android_poll_events(uint64_t handle, FletchAndroidEvent *out_events, size_t cap);
 uint32_t fletch_android_poll_gamepads(uint64_t handle, FletchAndroidGamepad *out_pads, size_t cap);
+int32_t fletch_android_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec);
 int32_t fletch_android_vk_is_active(uint64_t handle);
 uint64_t fletch_android_tex_create(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);
 uint64_t fletch_android_tex_create_srgb(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *rgba, size_t len);

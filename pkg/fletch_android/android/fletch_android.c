@@ -2556,7 +2556,9 @@ static void vk_update_env_shadow_view(FletchAndroidWindow *win, VkImageView view
         .imageView = view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet w = {
+    VkWriteDescriptorSet ws[2];
+    uint32_t wn = 0u;
+    ws[wn++] = (VkWriteDescriptorSet){
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = win->vk_env_desc,
         .dstBinding = 1u,
@@ -2564,7 +2566,17 @@ static void vk_update_env_shadow_view(FletchAndroidWindow *win, VkImageView view
         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .pImageInfo = &sii,
     };
-    vkUpdateDescriptorSets(win->vk_dev, 1u, &w, 0u, NULL);
+    if (win->vk_sh_desc != VK_NULL_HANDLE) {
+        ws[wn++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = win->vk_sh_desc,
+            .dstBinding = 4u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &sii,
+        };
+    }
+    vkUpdateDescriptorSets(win->vk_dev, wn, ws, 0u, NULL);
 }
 
 static void vk_update_env_inst_buf(FletchAndroidWindow *win, VkBuffer buf, VkDeviceSize range) {
@@ -3815,16 +3827,17 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
         win->bound_inst_size = sizeof(FletchAndroidInstance3D);
     }
 
-    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + source sampler (binding 2) + depth sampler (binding 3).
-    VkDescriptorSetLayoutBinding sh_bindings[4] = {
+    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + source (binding 2) + depth (binding 3) + shadow (binding 4).
+    VkDescriptorSetLayoutBinding sh_bindings[5] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo sh_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 4u,
+        .bindingCount = 5u,
         .pBindings = sh_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &sh_dslci, NULL, &win->vk_sh_dsl) != VK_SUCCESS) goto fail;
@@ -3898,11 +3911,12 @@ static int vk_init_renderer(FletchAndroidWindow *win, VkPhysicalDevice phys, uin
         .imageView = win->vk_dummy_shadow_view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet sh_wds[2] = {
+    VkWriteDescriptorSet sh_wds[3] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_wii },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
     };
-    vkUpdateDescriptorSets(win->vk_dev, 2u, sh_wds, 0u, NULL);
+    vkUpdateDescriptorSets(win->vk_dev, 3u, sh_wds, 0u, NULL);
     VkDescriptorImageInfo pbr_init_ii = {
         .sampler = win->vk_samplers[0],
         .imageView = win->vk_white.view,
@@ -6092,6 +6106,7 @@ int32_t fletch_android_shadow_begin(
     win->vk_shadow_csm = 0;
     win->vk_shadow_cascade = 0u;
     win->vk_env3d = *env;
+    vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
     win->vk_shadow_active = 1;
     win->vk_shadow_pending_clear = 1;
     return 1;
@@ -6260,6 +6275,7 @@ int32_t fletch_android_begin_shadow_cascade_3d(
         win->vk_shadow_cascade = 1u;
     }
     win->vk_shadow_csm = 1;
+    vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
     win->vk_shadow_active = 1;
     return 1;
 #else
@@ -7603,6 +7619,11 @@ uint32_t fletch_android_window_backend(uint64_t handle) {
 uint32_t fletch_android_vulkan_devices(uint64_t handle) {
     if (handle == 0u) return 0u;
     return ((FletchAndroidWindow *)(uintptr_t)handle)->vk_device_count;
+}
+
+int32_t fletch_android_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec) {
+    (void)handle; (void)pad; (void)left_motor; (void)right_motor; (void)duration_sec;
+    return 0;
 }
 
 uint32_t fletch_android_poll_gamepads(uint64_t handle, FletchAndroidGamepad *out_pads, size_t cap) {

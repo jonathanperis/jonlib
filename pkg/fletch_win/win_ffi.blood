@@ -242,6 +242,7 @@ extern service WinSys {
     fn d3d_is_warp(handle: u64) -> i32 = "fletch_win_d3d_is_warp"
     fn poll_events(handle: u64, mut out_events: [WinEvent]) -> u32 = "fletch_win_poll_events"
     fn poll_gamepads(mut out_pads: [WinGamepad]) -> u32 = "fletch_win_poll_gamepads"
+    fn set_gamepad_vibration(handle: u64, pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> i32 = "fletch_win_set_gamepad_vibration"
     fn tex_create(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_win_tex_create"
     fn tex_create_srgb(handle: u64, w: u32, h: u32, rgba: [u8]) -> u64 = "fletch_win_tex_create_srgb"
     fn supports_compressed_texture(handle: u64, fmt: u32) -> i32 = "fletch_win_supports_compressed_texture"

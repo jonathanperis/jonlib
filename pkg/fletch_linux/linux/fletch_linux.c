@@ -99,6 +99,11 @@ FLETCH_LINUX_DEP_LIB("asound");
 #include <linux/input-event-codes.h>
 #define FLETCH_HAVE_INPUT_CODES 1
 #endif
+#if __has_include(<linux/input.h>) && __has_include(<dirent.h>)
+#include <dirent.h>
+#include <linux/input.h>
+#define FLETCH_HAVE_FF_RUMBLE 1
+#endif
 #include <stdio.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -107,6 +112,10 @@ FLETCH_LINUX_DEP_LIB("asound");
 
 #ifndef FLETCH_HAVE_JOYSTICK
 #define FLETCH_HAVE_JOYSTICK 0
+#endif
+
+#ifndef FLETCH_HAVE_FF_RUMBLE
+#define FLETCH_HAVE_FF_RUMBLE 0
 #endif
 
 #ifndef FLETCH_HAVE_WAYLAND
@@ -597,6 +606,10 @@ typedef struct FletchLinuxWindow {
 #endif
 #if FLETCH_HAVE_JOYSTICK
     int js_fds[4];
+    int js_ev_fds[4];
+    int js_ff_id[4];
+    uint8_t js_ff_active[4];
+    uint64_t js_ff_end_ns[4];
     FletchLinuxGamepad js_state[4];
     uint8_t js_axes_count[4];
     uint8_t js_axmap[4][64];
@@ -3503,7 +3516,9 @@ static void vk_update_env_shadow_view(FletchLinuxWindow *win, VkImageView view) 
         .imageView = view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet w = {
+    VkWriteDescriptorSet ws[2];
+    uint32_t wn = 0u;
+    ws[wn++] = (VkWriteDescriptorSet){
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = win->vk_env_desc,
         .dstBinding = 1u,
@@ -3511,7 +3526,17 @@ static void vk_update_env_shadow_view(FletchLinuxWindow *win, VkImageView view) 
         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .pImageInfo = &sii,
     };
-    vkUpdateDescriptorSets(win->vk_dev, 1u, &w, 0u, NULL);
+    if (win->vk_sh_desc != VK_NULL_HANDLE) {
+        ws[wn++] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = win->vk_sh_desc,
+            .dstBinding = 4u,
+            .descriptorCount = 1u,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &sii,
+        };
+    }
+    vkUpdateDescriptorSets(win->vk_dev, wn, ws, 0u, NULL);
 }
 
 static void vk_update_env_inst_buf(FletchLinuxWindow *win, VkBuffer buf, VkDeviceSize range) {
@@ -4766,16 +4791,17 @@ static int vk_init_renderer(FletchLinuxWindow *win, VkPhysicalDevice phys, uint3
         win->bound_inst_size = sizeof(FletchLinuxInstance3D);
     }
 
-    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + source sampler (binding 2) + depth sampler (binding 3).
-    VkDescriptorSetLayoutBinding sh_bindings[4] = {
+    // Custom WGSL fragment shader pipeline layout + Frame/Params UBOs + source (binding 2) + depth (binding 3) + shadow (binding 4).
+    VkDescriptorSetLayoutBinding sh_bindings[5] = {
         { .binding = 0u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 2u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
         { .binding = 3u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
+        { .binding = 4u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1u, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT },
     };
     VkDescriptorSetLayoutCreateInfo sh_dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 4u,
+        .bindingCount = 5u,
         .pBindings = sh_bindings,
     };
     if (vkCreateDescriptorSetLayout(win->vk_dev, &sh_dslci, NULL, &win->vk_sh_dsl) != VK_SUCCESS) goto fail;
@@ -4851,11 +4877,12 @@ static int vk_init_renderer(FletchLinuxWindow *win, VkPhysicalDevice phys, uint3
         .imageView = win->vk_dummy_shadow_view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    VkWriteDescriptorSet sh_wds[2] = {
+    VkWriteDescriptorSet sh_wds[3] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 2u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_wii },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 3u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = win->vk_sh_desc, .dstBinding = 4u, .descriptorCount = 1u, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &sh_dii },
     };
-    vkUpdateDescriptorSets(win->vk_dev, 2u, sh_wds, 0u, NULL);
+    vkUpdateDescriptorSets(win->vk_dev, 3u, sh_wds, 0u, NULL);
     VkDescriptorImageInfo pbr_init_ii = {
         .sampler = win->vk_samplers[0],
         .imageView = win->vk_white.view,
@@ -5495,7 +5522,11 @@ uint64_t fletch_linux_offscreen_create(uint32_t w, uint32_t h) {
     win->clear_rgba[3] = 255u;
     win->pending_clear = 1;
 #if FLETCH_HAVE_JOYSTICK
-    for (int i = 0; i < 4; i++) win->js_fds[i] = -1;
+    for (int i = 0; i < 4; i++) {
+        win->js_fds[i] = -1;
+        win->js_ev_fds[i] = -1;
+        win->js_ff_id[i] = -1;
+    }
 #endif
 #if FLETCH_HAVE_VULKAN
     try_init_vulkan(win);
@@ -5517,6 +5548,8 @@ uint64_t fletch_linux_window_create(const char *title, uint32_t w, uint32_t h) {
 #if FLETCH_HAVE_JOYSTICK
     for (int i = 0; i < 4; i++) {
         win->js_fds[i] = -1;
+        win->js_ev_fds[i] = -1;
+        win->js_ff_id[i] = -1;
     }
 #endif
 
@@ -5578,6 +5611,25 @@ void fletch_linux_window_destroy(uint64_t handle) {
 #endif
 #if FLETCH_HAVE_JOYSTICK
     for (int i = 0; i < 4; i++) {
+#if FLETCH_HAVE_FF_RUMBLE
+        if (win->js_ev_fds[i] >= 0) {
+            if (win->js_ff_id[i] >= 0) {
+                struct input_event stop_ev;
+                memset(&stop_ev, 0, sizeof(stop_ev));
+                stop_ev.type = EV_FF;
+                stop_ev.code = (uint16_t)win->js_ff_id[i];
+                stop_ev.value = 0;
+                ssize_t wr = write(win->js_ev_fds[i], &stop_ev, sizeof(stop_ev));
+                (void)wr;
+                (void)ioctl(win->js_ev_fds[i], EVIOCRMFF, win->js_ff_id[i]);
+                win->js_ff_id[i] = -1;
+            }
+            win->js_ff_active[i] = 0u;
+            win->js_ff_end_ns[i] = 0u;
+            (void)close(win->js_ev_fds[i]);
+            win->js_ev_fds[i] = -1;
+        }
+#endif
         if (win->js_fds[i] >= 0) {
             (void)close(win->js_fds[i]);
             win->js_fds[i] = -1;
@@ -7274,6 +7326,7 @@ int32_t fletch_linux_shadow_begin(
     win->vk_shadow_csm = 0;
     win->vk_shadow_cascade = 0u;
     win->vk_env3d = *env;
+    vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
     win->vk_shadow_active = 1;
     win->vk_shadow_pending_clear = 1;
     return 1;
@@ -7442,6 +7495,7 @@ int32_t fletch_linux_begin_shadow_cascade_3d(
         win->vk_shadow_cascade = 1u;
     }
     win->vk_shadow_csm = 1;
+    vk_update_env_shadow_view(win, win->vk_dummy_shadow_view);
     win->vk_shadow_active = 1;
     return 1;
 #else
@@ -8994,6 +9048,98 @@ uint32_t fletch_linux_vulkan_devices(uint64_t handle) {
     return ((FletchLinuxWindow *)(uintptr_t)handle)->vk_device_count;
 }
 
+#if FLETCH_HAVE_JOYSTICK && FLETCH_HAVE_FF_RUMBLE
+static int linux_open_evdev_for_js(size_t js_idx) {
+    char dirpath[64];
+    (void)snprintf(dirpath, sizeof(dirpath), "/sys/class/input/js%zu/device", js_idx);
+    DIR *dir = opendir(dirpath);
+    if (dir == NULL) return -1;
+    int found_fd = -1;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "event", 5u) != 0) continue;
+        char evpath[96];
+        (void)snprintf(evpath, sizeof(evpath), "/dev/input/%s", ent->d_name);
+        int fd = open(evpath, O_RDWR | O_NONBLOCK);
+        if (fd < 0) continue;
+        unsigned long ff_bits[(FF_MAX / (sizeof(unsigned long) * 8u)) + 1u];
+        memset(ff_bits, 0, sizeof(ff_bits));
+        if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ff_bits)), ff_bits) >= 0) {
+            size_t bit_w = (size_t)FF_RUMBLE / (sizeof(unsigned long) * 8u);
+            size_t bit_b = (size_t)FF_RUMBLE % (sizeof(unsigned long) * 8u);
+            if ((ff_bits[bit_w] & (1UL << bit_b)) != 0UL) {
+                found_fd = fd;
+                break;
+            }
+        }
+        (void)close(fd);
+    }
+    closedir(dir);
+    return found_fd;
+}
+#endif
+
+int32_t fletch_linux_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec) {
+#if FLETCH_HAVE_JOYSTICK && FLETCH_HAVE_FF_RUMBLE
+    if (handle == 0u || pad >= 4u) return 0;
+    FletchLinuxWindow *win = (FletchLinuxWindow *)(uintptr_t)handle;
+    size_t i = (size_t)pad;
+    if (win->js_fds[i] < 0) return 0;
+    float lm = isfinite(left_motor) ? (left_motor < 0.0f ? 0.0f : (left_motor > 1.0f ? 1.0f : left_motor)) : 0.0f;
+    float rm = isfinite(right_motor) ? (right_motor < 0.0f ? 0.0f : (right_motor > 1.0f ? 1.0f : right_motor)) : 0.0f;
+    float dur = isfinite(duration_sec) ? (duration_sec < 0.0f ? 0.0f : (duration_sec > 60.0f ? 60.0f : duration_sec)) : 0.0f;
+    if ((dur <= 0.0f || (lm == 0.0f && rm == 0.0f)) && win->js_ev_fds[i] < 0) {
+        win->js_ff_active[i] = 0u;
+        win->js_ff_end_ns[i] = 0u;
+        return 0;
+    }
+    if (win->js_ev_fds[i] < 0) {
+        win->js_ev_fds[i] = linux_open_evdev_for_js(i);
+    }
+    if (win->js_ev_fds[i] < 0) return 0;
+    if (dur <= 0.0f || (lm == 0.0f && rm == 0.0f)) {
+        if (win->js_ff_id[i] >= 0) {
+            struct input_event stop_ev;
+            memset(&stop_ev, 0, sizeof(stop_ev));
+            stop_ev.type = EV_FF;
+            stop_ev.code = (uint16_t)win->js_ff_id[i];
+            stop_ev.value = 0;
+            ssize_t wr = write(win->js_ev_fds[i], &stop_ev, sizeof(stop_ev));
+            (void)wr;
+        }
+        win->js_ff_active[i] = 0u;
+        win->js_ff_end_ns[i] = 0u;
+        return 1;
+    }
+    struct ff_effect eff;
+    memset(&eff, 0, sizeof(eff));
+    eff.type = FF_RUMBLE;
+    eff.id = (int16_t)win->js_ff_id[i];
+    eff.u.rumble.strong_magnitude = (uint16_t)(lm * 65535.0f + 0.5f);
+    eff.u.rumble.weak_magnitude = (uint16_t)(rm * 65535.0f + 0.5f);
+    eff.replay.length = (uint16_t)(dur * 1000.0f + 0.5f);
+    eff.replay.delay = 0u;
+    if (ioctl(win->js_ev_fds[i], EVIOCSFF, &eff) < 0) {
+        return 0;
+    }
+    win->js_ff_id[i] = (int)eff.id;
+    struct input_event play_ev;
+    memset(&play_ev, 0, sizeof(play_ev));
+    play_ev.type = EV_FF;
+    play_ev.code = (uint16_t)eff.id;
+    play_ev.value = 1;
+    if (write(win->js_ev_fds[i], &play_ev, sizeof(play_ev)) != (ssize_t)sizeof(play_ev)) {
+        return 0;
+    }
+    win->js_ff_active[i] = 1u;
+    win->js_ff_end_ns[i] = fletch_linux_now_ns() + (uint64_t)((double)dur * 1000000000.0);
+    return 1;
+#else
+    (void)handle; (void)pad; (void)left_motor; (void)right_motor; (void)duration_sec;
+    return 0;
+#endif
+}
+
 uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pads, size_t cap) {
     if (handle == 0u || out_pads == NULL || cap == 0u) {
         return 0u;
@@ -9119,10 +9265,38 @@ uint32_t fletch_linux_poll_gamepads(uint64_t handle, FletchLinuxGamepad *out_pad
                 errno = 0;
             }
             if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+#if FLETCH_HAVE_FF_RUMBLE
+                if (win->js_ev_fds[i] >= 0) {
+                    if (win->js_ff_id[i] >= 0) {
+                        (void)ioctl(win->js_ev_fds[i], EVIOCRMFF, win->js_ff_id[i]);
+                        win->js_ff_id[i] = -1;
+                    }
+                    win->js_ff_active[i] = 0u;
+                    win->js_ff_end_ns[i] = 0u;
+                    (void)close(win->js_ev_fds[i]);
+                    win->js_ev_fds[i] = -1;
+                }
+#endif
                 (void)close(win->js_fds[i]);
                 win->js_fds[i] = -1;
                 win->js_state[i].connected = 0u;
             }
+#if FLETCH_HAVE_FF_RUMBLE
+            if (win->js_ff_active[i] && win->js_ev_fds[i] >= 0 && win->js_ff_id[i] >= 0) {
+                uint64_t now_ns = fletch_linux_now_ns();
+                if (now_ns >= win->js_ff_end_ns[i]) {
+                    struct input_event stop_ev;
+                    memset(&stop_ev, 0, sizeof(stop_ev));
+                    stop_ev.type = EV_FF;
+                    stop_ev.code = (uint16_t)win->js_ff_id[i];
+                    stop_ev.value = 0;
+                    ssize_t wr = write(win->js_ev_fds[i], &stop_ev, sizeof(stop_ev));
+                    (void)wr;
+                    win->js_ff_active[i] = 0u;
+                    win->js_ff_end_ns[i] = 0u;
+                }
+            }
+#endif
             if (win->js_state[i].connected) {
                 out_pads[i] = win->js_state[i];
                 count += 1u;

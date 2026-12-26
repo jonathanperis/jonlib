@@ -1,7 +1,7 @@
 // Zero-dependency Node verifier for freestanding zero-import fletch_web & nebula_drift_web Wasm32 builds.
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers, createAudioStreamer } from "./bridge.mjs";
+import { readM15MeshDescs, readM15Ext3D, readM15Shader3DDescs, readM15Shader3DDraws, createWebHostHelpers, createAudioStreamer, attachWebInputListeners, WEB_INPUT_PACKET_EX_BYTES } from "./bridge.mjs";
 
 const args = process.argv.slice(2);
 if (args.length < 1) {
@@ -567,4 +567,109 @@ if (terraPath) {
   assert.ok(Number.isFinite(sc) && sc >= 0.25 && sc <= 8);
   assert.equal(typeof createAudioStreamer, "function");
   assert.equal(typeof h.openFilePicker, "function");
+}
+
+// M72 host helper, touch, 4-gamepad, keyboard/modifier, and rumble checks.
+{
+  assert.equal(WEB_INPUT_PACKET_EX_BYTES, 308);
+  const h = createWebHostHelpers();
+  const prevLoc = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const prevHist = Object.getOwnPropertyDescriptor(globalThis, "history");
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const replaced = [];
+  const rumbleCalls = [];
+  const makeTarget = () => {
+    const map = new Map();
+    return {
+      addEventListener(t, fn) { if (!map.has(t)) map.set(t, []); map.get(t).push(fn); },
+      removeEventListener(t, fn) {
+        const arr = map.get(t);
+        if (arr) map.set(t, arr.filter((f) => f !== fn));
+      },
+      dispatch(t, ev) { for (const fn of (map.get(t) || [])) fn(ev); },
+      getBoundingClientRect() { return { left: 10, top: 20, width: 320, height: 240 }; },
+    };
+  };
+  try {
+    const mockLoc = { href: "https://example.com/fletch/?a=search&c=1#stage=2&a=hash", origin: "https://example.com", search: "?a=search&c=1", hash: "#stage=2&a=hash" };
+    Object.defineProperty(globalThis, "location", { value: mockLoc, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "history", { value: { replaceState(_s, _t, u) { replaced.push(u); } }, configurable: true, writable: true });
+    const params = h.urlParams();
+    assert.equal(params.get("stage"), "2");
+    assert.equal(params.get("a"), "search", "search must override hash");
+    assert.equal(params.get("c"), "1");
+    assert.equal(h.urlHash(), "#stage=2&a=hash");
+    assert.equal(h.setUrlHash("level=4"), true);
+    assert.equal(mockLoc.hash, "#level=4");
+    assert.equal(h.replaceUrl("/fletch/?ok=1"), true);
+    assert.equal(h.replaceUrl("https://evil.example/x"), false);
+    assert.equal(h.replaceUrl("/bad\nurl"), false);
+    assert.deepEqual(replaced, ["/fletch/?ok=1"]);
+
+    const pads = [
+      { connected: true, buttons: [{ pressed: true }], axes: [0.5, -0.25], vibrationActuator: { playEffect(kind, opts) { rumbleCalls.push({ kind, opts }); return Promise.resolve(); }, reset() { rumbleCalls.push({ reset: true }); return Promise.resolve(); } } },
+      { connected: true, buttons: [{ pressed: false }, { pressed: true }], axes: [-0.5, 0.75] },
+      null,
+      { connected: true, buttons: [{ pressed: false }, { pressed: false }, { pressed: true }], axes: [0.0, 0.0, 0.9] },
+    ];
+    Object.defineProperty(globalThis, "navigator", { value: { getGamepads: () => pads }, configurable: true, writable: true });
+    assert.equal(h.playGamepadRumble(0, 1.5, -0.2, 0.4), true);
+    assert.equal(h.playGamepadRumble(0, 0, 0, 0), true);
+    assert.equal(h.playGamepadRumble(1, 0.5, 0.5, 0.2), false);
+    assert.equal(h.playGamepadRumble(4, 0.5, 0.5, 0.2), false);
+    assert.equal(rumbleCalls.length, 2);
+    assert.equal(rumbleCalls[0].kind, "dual-rumble");
+    assert.equal(rumbleCalls[0].opts.strongMagnitude, 1);
+    assert.equal(rumbleCalls[0].opts.weakMagnitude, 0);
+    assert.equal(rumbleCalls[0].opts.duration, 400);
+    assert.equal(rumbleCalls[1].reset, true);
+
+    const mockWin = makeTarget();
+    const mockCanvas = makeTarget();
+    Object.defineProperty(globalThis, "window", { value: mockWin, configurable: true, writable: true });
+    const listener = attachWebInputListeners(mockCanvas);
+    mockWin.dispatch("keydown", { code: "Home", shiftKey: true, ctrlKey: false, altKey: true, metaKey: false, repeat: false });
+    mockWin.dispatch("keydown", { code: "Home", shiftKey: true, ctrlKey: false, altKey: true, metaKey: false, repeat: true });
+    const touches = [];
+    for (let i = 0; i < 10; i++) touches.push({ identifier: 100 + i, clientX: 10 + i * 5, clientY: 20 + i * 3 });
+    mockCanvas.dispatch("touchstart", { cancelable: true, preventDefault() {}, changedTouches: touches });
+    mockCanvas.dispatch("touchmove", { cancelable: true, preventDefault() {}, changedTouches: [{ identifier: 100, clientX: 50, clientY: 60 }] });
+    const mem = new WebAssembly.Memory({ initial: 1 });
+    listener.writePacketEx(mem, 0, 1, 2.0);
+    const u32 = new Uint32Array(mem.buffer, 0, WEB_INPUT_PACKET_EX_BYTES >>> 2);
+    const i32 = new Int32Array(mem.buffer, 0, WEB_INPUT_PACKET_EX_BYTES >>> 2);
+    const f32 = new Float32Array(mem.buffer, 0, WEB_INPUT_PACKET_EX_BYTES >>> 2);
+    assert.equal((u32[2] >>> 2) & 1, 1, "keys_down Home");
+    assert.equal((u32[5] >>> 2) & 1, 1, "keys_pressed Home");
+    assert.equal((u32[8] >>> 2) & 1, 1, "keys_repeat Home");
+    assert.equal(u32[14], 1 | 4, "modifiers Shift|Alt");
+    assert.equal(f32[15], 2.0, "backingScale");
+    assert.equal(u32[16], 1 | 8, "flags resized|gp0");
+    assert.equal(u32[17], 0b1011, "gp_connected_mask pads 0,1,3");
+    assert.equal(u32[18], 1, "pad0 btn0");
+    assert.equal(u32[19], 2, "pad1 btn1");
+    assert.equal(u32[21], 4, "pad3 btn2");
+    assert.equal(f32[22], 0.5, "pad0 axis0");
+    assert.equal(f32[28], -0.5, "pad1 axis0");
+    assert.ok(Math.abs(f32[42] - 0.9) < 1e-6, "pad3 axis2");
+    assert.equal(u32[46], 10, "touch_count");
+    assert.equal(i32[47], 100, "touch0 id");
+    assert.equal(f32[57], 40, "touch0 moved x");
+    assert.equal(f32[58], 40, "touch0 moved y");
+    assert.equal(i32[56], 109, "touch9 id");
+    mockCanvas.dispatch("touchend", { changedTouches: [{ identifier: 109, clientX: 0, clientY: 0 }] });
+    mockWin.dispatch("keyup", { code: "Home", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+    listener.writePacketEx(mem, 0, 0, 1.0);
+    assert.equal(u32[2], 0, "keys_down cleared");
+    assert.equal(u32[5], 0, "keys_pressed cleared");
+    assert.equal(u32[8], 0, "keys_repeat cleared");
+    assert.equal(u32[46], 9, "touch_count decremented");
+    listener.dispose();
+  } finally {
+    if (prevLoc) Object.defineProperty(globalThis, "location", prevLoc); else delete globalThis.location;
+    if (prevHist) Object.defineProperty(globalThis, "history", prevHist); else delete globalThis.history;
+    if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav); else delete globalThis.navigator;
+    if (prevWin) Object.defineProperty(globalThis, "window", prevWin); else delete globalThis.window;
+  }
 }

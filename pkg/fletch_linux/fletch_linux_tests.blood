@@ -1213,3 +1213,26 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
         assert p1.a == 255u8 && p1.r > 80u8 && p1.g > 60u8
     }
 }
+
+test "M72 R4-01/R4-03 Linux rumble fallback and sample_shadow shader binding" {
+    let sh_src = "fn shade(uv: vec2f, px: vec2f) -> vec4f { let k = px.x * 0.0; let s = sample_shadow(uv) + k; return vec4f(s, s * 0.5, 0.2, 1.0); }"
+    let (vk_on, img) = provide { LinuxSys, fletch_linux.Offscreen(32u32, 32u32) } {
+        let rh = LinuxSys.offscreen_create(32u32, 32u32)
+        assert rh != 0u64
+        assert LinuxSys.set_gamepad_vibration(rh, 0u32, 0.5f32, 0.5f32, 0.25f32) == 0
+        assert LinuxSys.set_gamepad_vibration(rh, 4u32, 1.0f32, 1.0f32, 1.0f32) == 0
+        LinuxSys.window_destroy(rh)
+        let on = fletch_linux.OffscreenControl.vulkan_is_active()
+        let sid = fletch.load_shader_wgsl("m72_vk_sh", sh_src)?
+        fletch.clear_background(fletch.BLACK)
+        fletch.draw_shader_texture(sid, fletch.TextureId.NONE, fletch.RectF.new(0.0f32, 0.0f32, 32.0f32, 32.0f32), 0.0f32, 0.0f32)
+        let out = fletch_linux.OffscreenControl.snapshot_image()
+        assert fletch.unload_shader(sid)
+        assert !fletch_linux.OffscreenControl.last_frame_failed()
+        (on, out)
+    }
+    if vk_on {
+        let px = fletch.image_get_pixel(img, 16u32, 16u32)
+        assert px.a == 255u8 && px.r >= 240u8
+    }
+}

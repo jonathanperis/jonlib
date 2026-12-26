@@ -675,12 +675,27 @@ priv fn tsw_eval_vec_ctor(lanes: u8, args: [shader.V]) -> shader.V {
     out
 }
 
+priv fn tsw_sample_shadow_f32(shadow_map: [f32], shadow_w: u32, shadow_h: u32, u: f32, v: f32) -> f32 {
+    if shadow_w == 0u32 || shadow_h == 0u32 { return 1.0f32 }
+    let need = shadow_w.to_u64() * shadow_h.to_u64()
+    if shadow_map.len() < need { return 1.0f32 }
+    let cu = tsw_clamp_f(u, 0.0f32, 1.0f32)
+    let cv = tsw_clamp_f(v, 0.0f32, 1.0f32)
+    let sx = std.num.min((cu * shadow_w.to_f32()).to_u64(), shadow_w.to_u64() - 1u64)
+    let sy = std.num.min((cv * shadow_h.to_f32()).to_u64(), shadow_h.to_u64() - 1u64)
+    let d = shadow_map[sy * shadow_w.to_u64() + sx]
+    if std.f32.is_finite(d) { d } else { 1.0f32 }
+}
+
 priv fn tsw_eval_builtin(
     name: str,
     args: [shader.V],
     textures: TextureSlotMap,
     tex: TextureId,
     depth_tex: TextureId,
+    shadow_map: [f32],
+    shadow_w: u32,
+    shadow_h: u32,
 ) -> shader.V {
     if name == "sample_tex" {
         let uv = if args.len() > 0u64 { args[0u64] } else { shader.vf(2u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32) }
@@ -694,6 +709,12 @@ priv fn tsw_eval_builtin(
         let u = tsw_clamp_f(uv.as_f(0u8), 0.0f32, 1.0f32)
         let v = tsw_clamp_f(uv.as_f(1u8), 0.0f32, 1.0f32)
         return shader.vf1(textures.sample_depth_f32(depth_tex, u, v))
+    }
+    if name == "sample_shadow" {
+        let uv = if args.len() > 0u64 { args[0u64] } else { shader.vf(2u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+        let u = tsw_clamp_f(uv.as_f(0u8), 0.0f32, 1.0f32)
+        let v = tsw_clamp_f(uv.as_f(1u8), 0.0f32, 1.0f32)
+        return shader.vf1(tsw_sample_shadow_f32(shadow_map, shadow_w, shadow_h, u, v))
     }
     if name == "vec2f" { return tsw_eval_vec_ctor(2u8, args) }
     if name == "vec3f" { return tsw_eval_vec_ctor(3u8, args) }
@@ -942,6 +963,9 @@ priv fn tsw_eval_expr(
     textures: TextureSlotMap,
     tex: TextureId,
     depth_tex: TextureId,
+    shadow_map: [f32],
+    shadow_w: u32,
+    shadow_h: u32,
 ) -> shader.V {
     if expr_idx == TSW_NONE || expr_idx.to_u64() >= prog.exprs.len() { return shader.vzero() }
     if !vm.enter() { return shader.vzero() }
@@ -987,11 +1011,11 @@ priv fn tsw_eval_expr(
                 return res
             }
         }
-        let base_v = tsw_eval_expr(prog, mut vm, local_base, e.a, frame, schema, params, textures, tex, depth_tex)
+        let base_v = tsw_eval_expr(prog, mut vm, local_base, e.a, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         res = tsw_swizzle(base_v, field)
     } else if e.op == TSW_E_UNARY {
         let op = prog.names[e.a.to_u64()]
-        let v = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex, depth_tex)
+        let v = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         if op == "-" {
             let out = shader.vf(v.n, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
             for i in 0..v.n { out.set_f(i, -v.as_f(i)) }
@@ -1007,13 +1031,13 @@ priv fn tsw_eval_expr(
         }
     } else if e.op == TSW_E_BIN {
         let op = prog.names[e.a.to_u64()]
-        let lv = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex, depth_tex)
+        let lv = tsw_eval_expr(prog, mut vm, local_base, e.b, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         if op == "&&" && !tsw_truthy(lv, 0u8) {
             res = shader.vb1(false)
         } else if op == "||" && tsw_truthy(lv, 0u8) {
             res = shader.vb1(true)
         } else {
-            let rv = tsw_eval_expr(prog, mut vm, local_base, e.c, frame, schema, params, textures, tex, depth_tex)
+            let rv = tsw_eval_expr(prog, mut vm, local_base, e.c, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             res = tsw_eval_bin(op, lv, rv)
         }
     } else if e.op == TSW_E_CALL {
@@ -1022,7 +1046,7 @@ priv fn tsw_eval_expr(
         for ai in 0..e.n.to_u64() {
             let idx = e.b.to_u64() + ai
             let ae = if idx < prog.args.len() { prog.args[idx] } else { TSW_NONE }
-            arg_vals.push(tsw_eval_expr(prog, mut vm, local_base, ae, frame, schema, params, textures, tex, depth_tex))
+            arg_vals.push(tsw_eval_expr(prog, mut vm, local_base, ae, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h))
         }
         let user_fi: u32 = TSW_NONE
         for fi in 0..prog.funcs.len() {
@@ -1040,14 +1064,14 @@ priv fn tsw_eval_expr(
                 vm.locals.push(TswLocal { name: fn_def.params[pi].clone(), val: pv })
             }
             vm.ret_val = shader.vzero()
-            let _ = tsw_exec_stmt(prog, mut vm, saved_len, fn_def.body, frame, schema, params, textures, tex, depth_tex)
+            let _ = tsw_exec_stmt(prog, mut vm, saved_len, fn_def.body, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             res = vm.ret_val
             vm.ret_val = saved_ret
             while vm.locals.len() > saved_len {
                 let _ = vm.locals.try_pop()
             }
         } else {
-            res = tsw_eval_builtin(fname, arg_vals, textures, tex, depth_tex)
+            res = tsw_eval_builtin(fname, arg_vals, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         }
     }
     vm.depth -= 1u64
@@ -1108,6 +1132,9 @@ priv fn tsw_exec_stmt(
     textures: TextureSlotMap,
     tex: TextureId,
     depth_tex: TextureId,
+    shadow_map: [f32],
+    shadow_w: u32,
+    shadow_h: u32,
 ) -> u8 {
     if stmt_idx == TSW_NONE || stmt_idx.to_u64() >= prog.stmts.len() { return TSW_FLOW_NEXT }
     if !vm.enter() { return TSW_FLOW_RET }
@@ -1115,19 +1142,19 @@ priv fn tsw_exec_stmt(
     let flow: u8 = TSW_FLOW_NEXT
     if st.op == TSW_S_LET {
         let name = prog.names[st.a.to_u64()]
-        let v = tsw_eval_expr(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex)
+        let v = tsw_eval_expr(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         vm.locals.push(TswLocal { name: name.clone(), val: v })
     } else if st.op == TSW_S_ASSIGN {
         let name = prog.names[st.a.to_u64()]
         let op = prog.names[st.b.to_u64()]
         let swz = if st.c != TSW_NONE { prog.names[st.c.to_u64()] } else { "" }
-        let rhs = tsw_eval_expr(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex, depth_tex)
+        let rhs = tsw_eval_expr(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         tsw_apply_assign(mut vm, local_base, name, op, swz, rhs)
     } else if st.op == TSW_S_EXPR {
-        let _ = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex)
+        let _ = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
     } else if st.op == TSW_S_RET {
         if st.a != TSW_NONE {
-            vm.ret_val = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex)
+            vm.ret_val = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         }
         flow = TSW_FLOW_RET
     } else if st.op == TSW_S_BREAK {
@@ -1139,38 +1166,38 @@ priv fn tsw_exec_stmt(
         for i in 0..st.n.to_u64() {
             let idx = st.a.to_u64() + i
             let child = if idx < prog.list.len() { prog.list[idx] } else { TSW_NONE }
-            flow = tsw_exec_stmt(prog, mut vm, local_base, child, frame, schema, params, textures, tex, depth_tex)
+            flow = tsw_exec_stmt(prog, mut vm, local_base, child, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             if flow != TSW_FLOW_NEXT { break }
         }
         while vm.locals.len() > saved {
             let _ = vm.locals.try_pop()
         }
     } else if st.op == TSW_S_IF {
-        let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex)
+        let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         if tsw_truthy(cv, 0u8) {
-            flow = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex)
+            flow = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         } else if st.c != TSW_NONE {
-            flow = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex, depth_tex)
+            flow = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         }
     } else if st.op == TSW_S_LOOP {
         let saved = vm.locals.len()
         if st.d != TSW_NONE {
-            let _ = tsw_exec_stmt(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex, depth_tex)
+            let _ = tsw_exec_stmt(prog, mut vm, local_base, st.d, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         }
         while vm.loop_iters < TSW_MAX_LOOP && vm.steps < TSW_MAX_STEPS {
             if st.a != TSW_NONE {
-                let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex)
+                let cv = tsw_eval_expr(prog, mut vm, local_base, st.a, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
                 if !tsw_truthy(cv, 0u8) { break }
             }
             vm.loop_iters += 1u64
-            let bf = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex)
+            let bf = tsw_exec_stmt(prog, mut vm, local_base, st.b, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             if bf == TSW_FLOW_RET {
                 flow = TSW_FLOW_RET
                 break
             }
             if bf == TSW_FLOW_BREAK { break }
             if st.c != TSW_NONE {
-                let _ = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex, depth_tex)
+                let _ = tsw_exec_stmt(prog, mut vm, local_base, st.c, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             }
         }
         while vm.locals.len() > saved {
@@ -1181,14 +1208,17 @@ priv fn tsw_exec_stmt(
     flow
 }
 
-/// Evaluates `prog` across `dst` with both color (`sample_tex`) and depth (`sample_depth`) inputs.
-pub fn eval_textured_wgsl_to_fb_depth(
+/// Evaluates `prog` across `dst` with color (`sample_tex`), depth (`sample_depth`), and shadow (`sample_shadow`) inputs.
+pub fn eval_textured_wgsl_to_fb_depth_shadow(
     prog: TexShaderProg,
     schema: shader.Schema,
     params: [shader.V],
     textures: TextureSlotMap,
     tex: TextureId,
     depth_tex: TextureId,
+    shadow_map: [f32],
+    shadow_w: u32,
+    shadow_h: u32,
     dst: RectF,
     time: f32,
     dpr: f32,
@@ -1210,7 +1240,7 @@ pub fn eval_textured_wgsl_to_fb_depth(
         const_vals,
     }
     for ci in 0..prog.consts.len() {
-        let cv = tsw_eval_expr(prog, mut vm, 0u64, prog.consts[ci].expr, frame, schema, params, textures, tex, depth_tex)
+        let cv = tsw_eval_expr(prog, mut vm, 0u64, prog.consts[ci].expr, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
         vm.const_vals.push(cv)
     }
     let entry = prog.funcs[prog.entry_idx.to_u64()]
@@ -1237,7 +1267,7 @@ pub fn eval_textured_wgsl_to_fb_depth(
             vm.locals.clear()
             vm.locals.push(TswLocal { name: p0_name.clone(), val: shader.vf(2u8, u, v, 0.0f32, 0.0f32) })
             vm.locals.push(TswLocal { name: p1_name.clone(), val: shader.vf(2u8, px, py, 0.0f32, 0.0f32) })
-            let _ = tsw_exec_stmt(prog, mut vm, 0u64, entry.body, frame, schema, params, textures, tex, depth_tex)
+            let _ = tsw_exec_stmt(prog, mut vm, 0u64, entry.body, frame, schema, params, textures, tex, depth_tex, shadow_map, shadow_w, shadow_h)
             total_steps = total_steps + vm.steps
             let c = vm.ret_val
             if fb.hdr {
@@ -1260,6 +1290,25 @@ pub fn eval_textured_wgsl_to_fb_depth(
         }
         y += 1
     }
+}
+
+/// Evaluates `prog` across `dst` with both color (`sample_tex`) and depth (`sample_depth`) inputs.
+pub fn eval_textured_wgsl_to_fb_depth(
+    prog: TexShaderProg,
+    schema: shader.Schema,
+    params: [shader.V],
+    textures: TextureSlotMap,
+    tex: TextureId,
+    depth_tex: TextureId,
+    dst: RectF,
+    time: f32,
+    dpr: f32,
+    ptr: math.Vec2,
+    seed: f32,
+    mut fb: Framebuffer,
+) {
+    let empty_shadow: [f32] = []
+    eval_textured_wgsl_to_fb_depth_shadow(prog, schema, params, textures, tex, depth_tex, empty_shadow, 0u32, 0u32, dst, time, dpr, ptr, seed, mut fb)
 }
 
 /// Evaluates `prog` across `dst` writing straight-alpha blended/scissored pixels into `fb`.

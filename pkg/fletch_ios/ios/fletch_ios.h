@@ -193,6 +193,7 @@ _Static_assert(sizeof(FletchIosGamepad) == 108, "FletchIosGamepad must be 108 by
 
 uint32_t fletch_ios_poll_events(uint64_t handle, FletchIosEvent *out_events, size_t cap);
 uint32_t fletch_ios_poll_gamepads(FletchIosGamepad *out_pads, size_t cap);
+int32_t fletch_ios_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec);
 
 uint64_t fletch_ios_tex_create(
     uint64_t handle,

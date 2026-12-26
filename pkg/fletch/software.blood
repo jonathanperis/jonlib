@@ -1854,21 +1854,22 @@ pub fn SoftwareRenderer.draw_postfx_impl(
     r.draw_postfx_depth_impl(pass, tex, TextureId.NONE, dst, time)
 }
 
-pub fn SoftwareRenderer.draw_shader_texture_impl(
+pub fn SoftwareRenderer.draw_shader_texture_depth_impl(
     mut r: SoftwareRenderer,
     id: ShaderId,
     tex: TextureId,
+    depth_tex: TextureId,
     dst: RectF,
     time: f32,
     seed: f32,
 ) {
     if !r.shaders.is_valid(id) { return }
-    if !r.shaders.uses_texture(id) {
+    if !r.shaders.uses_texture(id) && !r.shaders.uses_depth(id) && !r.shaders.uses_shadow(id) {
         r.draw_shader_impl(id, .Some(dst), time, seed)
         return
     }
-    // Custom non-preset `sample_tex(uv)` WGSL shaders run natively on GPU backends; on the
-    // CPU reference renderer, evaluate the shader cleanly and composite with the sampled texture.
+    // Custom non-preset `sample_tex`/`sample_depth`/`sample_shadow` WGSL shaders run natively on GPU
+    // backends; on the CPU reference renderer, evaluate directly against color, depth, and active shadow map.
     r.flush()
     let w = r.active_width()
     let h = r.active_height()
@@ -1878,10 +1879,14 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
     let .Some((schema, vals)) = sv else { return }
     let prog_opt = find_or_parse_tex_prog(mut r.tex_progs, r.shaders, id)
     let .Some(pi) = prog_opt else { return }
+    let sh_active = r.shadow_cfg.enabled || r.csm_cfg.enabled
+    let sh_w = if sh_active { r.shadow_w } else { 0u32 }
+    let sh_h = if sh_active { r.shadow_h } else { 0u32 }
     if r.target_stack.len() > 0u64 {
         let rt = r.target_stack[r.target_stack.len() - 1u64]
         if r.render_targets.is_valid(rt) {
             let rt_i = rt.id.to_u64()
+            let eff_dtex = if depth_tex.is_none() { r.render_targets.slots[rt_i].depth_texture } else { depth_tex }
             let use_msaa = r.render_targets.slots[rt_i].msaa_samples > 1u32 && r.render_targets.slots[rt_i].msaa_fb is .Some(_)
             if use_msaa {
                 let prev_m = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
@@ -1889,7 +1894,7 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
                     .Some(mfb) => {
                         mfb.blend = r.blend_mode
                         mfb.scissor = scale_scissor_2x(r.scissor)
-                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
+                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, eff_dtex, r.shadow_map, sh_w, sh_h, scale_rect_2x(dst), time, 2.0f32, ptr, seed, mut mfb)
                         r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
                     }
                     .None => {}
@@ -1901,7 +1906,7 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
                         rfb.blend = r.blend_mode
                         rfb.render_state_3d = r.render_state_3d
                         rfb.scissor = r.scissor
-                        eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut rfb)
+                        eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, eff_dtex, r.shadow_map, sh_w, sh_h, dst, time, 1.0f32, ptr, seed, mut rfb)
                         r.render_targets.slots[rt_i].fb = .Some(move rfb)
                     }
                     .None => {}
@@ -1913,7 +1918,18 @@ pub fn SoftwareRenderer.draw_shader_texture_impl(
     r.fb.blend = r.blend_mode
     r.fb.render_state_3d = r.render_state_3d
     r.fb.scissor = r.scissor
-    eval_textured_wgsl_to_fb(r.tex_progs[pi].prog, schema, vals, r.textures, tex, dst, time, 1.0f32, ptr, seed, mut r.fb)
+    eval_textured_wgsl_to_fb_depth_shadow(r.tex_progs[pi].prog, schema, vals, r.textures, tex, depth_tex, r.shadow_map, sh_w, sh_h, dst, time, 1.0f32, ptr, seed, mut r.fb)
+}
+
+pub fn SoftwareRenderer.draw_shader_texture_impl(
+    mut r: SoftwareRenderer,
+    id: ShaderId,
+    tex: TextureId,
+    dst: RectF,
+    time: f32,
+    seed: f32,
+) {
+    r.draw_shader_texture_depth_impl(id, tex, TextureId.NONE, dst, time, seed)
 }
 
 pub fn SoftwareRenderer.snapshot_image(mut r: SoftwareRenderer) -> image.Image {
@@ -2255,6 +2271,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) {
         Shared.with_mutex(state) { mut r => r.draw_shader_texture_impl(id, tex, dst, time, seed) }
+    }
+    fn draw_shader_texture_depth(id: ShaderId, tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32, seed: f32) {
+        Shared.with_mutex(state) { mut r => r.draw_shader_texture_depth_impl(id, tex, depth_tex, dst, time, seed) }
     }
     fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) {
         Shared.with_mutex(state) { mut r => r.draw_postfx_impl(pass, tex, dst, time) }

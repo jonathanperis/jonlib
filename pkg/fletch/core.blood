@@ -612,6 +612,9 @@ pub struct GamepadState {
     pub curr_buttons: [bool; 16]
     pub prev_buttons: [bool; 16]
     pub axes: [f32; 6]
+    pub rumble_left: f32 = 0.0f32
+    pub rumble_right: f32 = 0.0f32
+    pub rumble_duration: f32 = 0.0f32
 }
 
 pub fn GamepadState.new() -> GamepadState {
@@ -965,6 +968,40 @@ pub fn InputState.set_gamepad_deadzone(mut s: InputState, deadzone: f32) {
     s.gamepad_deadzone = std.f32.clamp(deadzone, 0.0f32, 0.9f32)
 }
 
+pub fn InputState.set_gamepad_vibration(
+    mut s: InputState,
+    pad: u32,
+    left_motor: f32,
+    right_motor: f32,
+    duration_sec: f32,
+) -> bool {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected {
+        return false
+    }
+    let lm = if std.f32.is_finite(left_motor) { std.f32.clamp(left_motor, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let rm = if std.f32.is_finite(right_motor) { std.f32.clamp(right_motor, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let dur = if std.f32.is_finite(duration_sec) { std.f32.clamp(duration_sec, 0.0f32, 60.0f32) } else { 0.0f32 }
+    if dur <= 0.0f32 || (lm == 0.0f32 && rm == 0.0f32) {
+        s.gamepads[idx].rumble_left = 0.0f32
+        s.gamepads[idx].rumble_right = 0.0f32
+        s.gamepads[idx].rumble_duration = 0.0f32
+    } else {
+        s.gamepads[idx].rumble_left = lm
+        s.gamepads[idx].rumble_right = rm
+        s.gamepads[idx].rumble_duration = dur
+    }
+    true
+}
+
+pub fn InputState.get_gamepad_vibration(s: InputState, pad: u32) -> (f32, f32, f32) {
+    let idx = pad.to_u64()
+    if idx >= s.gamepads.len() || !s.gamepads[idx].connected {
+        return (0.0f32, 0.0f32, 0.0f32)
+    }
+    (s.gamepads[idx].rumble_left, s.gamepads[idx].rumble_right, s.gamepads[idx].rumble_duration)
+}
+
 pub fn InputState.is_gamepad_available(s: InputState, pad: u32) -> bool {
     let idx = pad.to_u64()
     idx < s.gamepads.len() && s.gamepads[idx].connected
@@ -1099,6 +1136,7 @@ pub service Input {
     fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool
     fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32
     fn set_gamepad_deadzone(deadzone: f32)
+    fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool
     fn get_touch_point_count() -> u32
     fn get_touch_position(index: u32) -> math.Vec2
     fn get_touch_point_id(index: u32) -> i32
@@ -1136,6 +1174,7 @@ pub fn is_gamepad_button_released(pad: u32, btn: GamepadButton) -> bool needs { 
 pub fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool needs { Input } { Input.is_gamepad_button_up(pad, btn) }
 pub fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 needs { Input } { Input.get_gamepad_axis_movement(pad, axis) }
 pub fn set_gamepad_deadzone(deadzone: f32) needs { Input } { Input.set_gamepad_deadzone(deadzone) }
+pub fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool needs { Input } { Input.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) }
 pub fn get_touch_point_count() -> u32 needs { Input } { Input.get_touch_point_count() }
 pub fn get_touch_position(index: u32) -> math.Vec2 needs { Input } { Input.get_touch_position(index) }
 pub fn get_touch_point_id(index: u32) -> i32 needs { Input } { Input.get_touch_point_id(index) }
@@ -1299,6 +1338,7 @@ pub layer fletch.Input.Test: Input, fletch.Input.TestControl {
     fn is_gamepad_button_up(pad: u32, btn: GamepadButton) -> bool { Shared.with_mutex(state) { s => s.is_gamepad_button_up(pad, btn) } }
     fn get_gamepad_axis_movement(pad: u32, axis: GamepadAxis) -> f32 { Shared.with_mutex(state) { s => s.get_gamepad_axis_movement(pad, axis) } }
     fn set_gamepad_deadzone(deadzone: f32) { Shared.with_mutex(state) { mut s => s.set_gamepad_deadzone(deadzone) } }
+    fn set_gamepad_vibration(pad: u32, left_motor: f32, right_motor: f32, duration_sec: f32) -> bool { Shared.with_mutex(state) { mut s => s.set_gamepad_vibration(pad, left_motor, right_motor, duration_sec) } }
     fn get_touch_point_count() -> u32 { Shared.with_mutex(state) { s => s.touch_point_count() } }
     fn get_touch_position(index: u32) -> math.Vec2 { Shared.with_mutex(state) { s => s.touch_position(index) } }
     fn get_touch_point_id(index: u32) -> i32 { Shared.with_mutex(state) { s => s.touch_point_id(index) } }
@@ -1591,6 +1631,7 @@ pub service Draw {
     fn draw_shader(id: ShaderId, time: f32, seed: f32)
     fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32)
     fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32)
+    fn draw_shader_texture_depth(id: ShaderId, tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32, seed: f32)
     fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32)
     fn draw_postfx_depth(pass: PostFxPass, color_tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32)
 }
@@ -1637,6 +1678,7 @@ pub fn set_shader_color(id: ShaderId, name: str, c: Rgba) -> bool needs { Draw }
 pub fn draw_shader(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }
 pub fn draw_shader_quad(id: ShaderId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_quad(id, dst, time, seed) }
 pub fn draw_shader_texture(id: ShaderId, tex: TextureId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_texture(id, tex, dst, time, seed) }
+pub fn draw_shader_texture_depth(id: ShaderId, tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32, seed: f32) needs { Draw } { Draw.draw_shader_texture_depth(id, tex, depth_tex, dst, time, seed) }
 pub fn draw_postfx(pass: PostFxPass, tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx(pass, tex, dst, time) }
 pub fn draw_postfx_depth(pass: PostFxPass, color_tex: TextureId, depth_tex: TextureId, dst: RectF, time: f32) needs { Draw } { Draw.draw_postfx_depth(pass, color_tex, depth_tex, dst, time) }
 pub fn begin_shader_mode(id: ShaderId, time: f32, seed: f32) needs { Draw } { Draw.draw_shader(id, time, seed) }

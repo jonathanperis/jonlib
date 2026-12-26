@@ -1008,6 +1008,8 @@ typedef struct FletchWinCtx {
     int32_t shadow_csm;
     uint32_t shadow_cascade;
     int32_t shadow_active;
+    uint64_t rumble_end_ms[4];
+    uint8_t rumble_active[4];
     FletchWinEnvShadowUniforms shadow_vp1;
     FletchWinExt3DUniforms ext3d;
     int32_t ext_dirty;
@@ -1401,6 +1403,14 @@ static LRESULT CALLBACK fletch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 c->pending_high_surrogate = 0u;
                 win_release_all_mouse_btns(c);
                 if (c->cursor_locked) ClipCursor(NULL);
+                for (DWORD ri = 0u; ri < 4u; ri++) {
+                    if (c->rumble_active[ri]) {
+                        XINPUT_VIBRATION zv = { 0u, 0u };
+                        (void)XInputSetState(ri, &zv);
+                        c->rumble_active[ri] = 0u;
+                        c->rumble_end_ms[ri] = 0u;
+                    }
+                }
             }
             return 0;
         case WM_SETFOCUS:
@@ -2112,6 +2122,14 @@ void fletch_win_destroy(uint64_t handle) {
     if (c->dyn_inst != NULL) { ID3D11Buffer_Release(c->dyn_inst); c->dyn_inst = NULL; }
     if (c->dyn_ib != NULL) { ID3D11Buffer_Release(c->dyn_ib); c->dyn_ib = NULL; }
     if (c->dyn_vb != NULL) { ID3D11Buffer_Release(c->dyn_vb); c->dyn_vb = NULL; }
+    for (DWORD ri = 0u; ri < 4u; ri++) {
+        if (c->rumble_active[ri]) {
+            XINPUT_VIBRATION zv = { 0u, 0u };
+            (void)XInputSetState(ri, &zv);
+            c->rumble_active[ri] = 0u;
+            c->rumble_end_ms[ri] = 0u;
+        }
+    }
     if (c->staging_tex != NULL) { ID3D11Texture2D_Release(c->staging_tex); c->staging_tex = NULL; }
     win_release_targets(c);
     if (c->swap != NULL) { IDXGISwapChain_Release(c->swap); c->swap = NULL; }
@@ -2146,6 +2164,15 @@ uint32_t fletch_win_poll_events(uint64_t handle, FletchWinEvent *out_events, siz
             DispatchMessageW(&msg);
         }
     }
+    uint64_t now_ms = GetTickCount64();
+    for (DWORD ri = 0u; ri < 4u; ri++) {
+        if (c->rumble_active[ri] && now_ms >= c->rumble_end_ms[ri]) {
+            XINPUT_VIBRATION zv = { 0u, 0u };
+            (void)XInputSetState(ri, &zv);
+            c->rumble_active[ri] = 0u;
+            c->rumble_end_ms[ri] = 0u;
+        }
+    }
     if (out_events == NULL || cap == 0u) return 0u;
     uint32_t n = 0u;
     while (c->ev_count > 0u && (size_t)n < cap) {
@@ -2155,6 +2182,31 @@ uint32_t fletch_win_poll_events(uint64_t handle, FletchWinEvent *out_events, siz
         n += 1u;
     }
     return n;
+}
+
+int32_t fletch_win_set_gamepad_vibration(uint64_t handle, uint32_t pad, float left_motor, float right_motor, float duration_sec) {
+    if (handle == 0u || pad >= 4u) return 0;
+    FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
+    float lm = isfinite(left_motor) ? (left_motor < 0.0f ? 0.0f : (left_motor > 1.0f ? 1.0f : left_motor)) : 0.0f;
+    float rm = isfinite(right_motor) ? (right_motor < 0.0f ? 0.0f : (right_motor > 1.0f ? 1.0f : right_motor)) : 0.0f;
+    float dur = isfinite(duration_sec) ? (duration_sec < 0.0f ? 0.0f : (duration_sec > 60.0f ? 60.0f : duration_sec)) : 0.0f;
+    XINPUT_VIBRATION vib;
+    if (dur <= 0.0f || (lm == 0.0f && rm == 0.0f)) {
+        vib.wLeftMotorSpeed = 0u;
+        vib.wRightMotorSpeed = 0u;
+        DWORD rc = XInputSetState((DWORD)pad, &vib);
+        c->rumble_active[pad] = 0u;
+        c->rumble_end_ms[pad] = 0u;
+        return rc == ERROR_SUCCESS ? 1 : 0;
+    }
+    vib.wLeftMotorSpeed = (WORD)(lm * 65535.0f + 0.5f);
+    vib.wRightMotorSpeed = (WORD)(rm * 65535.0f + 0.5f);
+    if (XInputSetState((DWORD)pad, &vib) != ERROR_SUCCESS) {
+        return 0;
+    }
+    c->rumble_active[pad] = 1u;
+    c->rumble_end_ms[pad] = GetTickCount64() + (uint64_t)((double)dur * 1000.0);
+    return 1;
 }
 
 uint32_t fletch_win_poll_gamepads(FletchWinGamepad *out_pads, size_t cap) {
@@ -4231,10 +4283,11 @@ int32_t fletch_win_shader_draw_tex_depth(
     ID3D11DeviceContext_PSSetShader(c->ic, ss->ps, NULL, 0u);
     ID3D11Buffer *cbs[2] = { c->cb_sh_frame, c->cb_sh_params };
     ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 2u, cbs);
-    ID3D11ShaderResourceView *srvs[2] = { src_srv, d_srv };
-    ID3D11SamplerState *smps[2] = { src_samp, c->shadow_sampler };
-    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 2u, srvs);
-    ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 2u, smps);
+    ID3D11ShaderResourceView *sh_srv = (c->env3d.shadow_params[0] > 0.5f && c->shadow_srv != NULL) ? c->shadow_srv : c->dummy_shadow_srv;
+    ID3D11ShaderResourceView *srvs[3] = { src_srv, d_srv, sh_srv };
+    ID3D11SamplerState *smps[3] = { src_samp, c->shadow_sampler, c->shadow_sampler };
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 3u, srvs);
+    ID3D11DeviceContext_PSSetSamplers(c->ic, 0u, 3u, smps);
     ID3D11DeviceContext_Draw(c->ic, 3u, 0u);
     win_unbind_ps_srvs(c);
     return 1;
@@ -5020,6 +5073,7 @@ int32_t fletch_win_d3d_is_active(uint64_t h) { (void)h; return 0; }
 int32_t fletch_win_d3d_is_warp(uint64_t h) { (void)h; return 0; }
 uint32_t fletch_win_poll_events(uint64_t h, FletchWinEvent *e, size_t c) { (void)h; (void)e; (void)c; return 0u; }
 uint32_t fletch_win_poll_gamepads(FletchWinGamepad *p, size_t c) { (void)p; (void)c; return 0u; }
+int32_t fletch_win_set_gamepad_vibration(uint64_t h, uint32_t p, float l, float r, float d) { (void)h; (void)p; (void)l; (void)r; (void)d; return 0; }
 uint64_t fletch_win_tex_create(uint64_t h, uint32_t w, uint32_t ht, const uint8_t *r, size_t l) { (void)h; (void)w; (void)ht; (void)r; (void)l; return 0u; }
 uint64_t fletch_win_tex_create_srgb(uint64_t h, uint32_t w, uint32_t ht, const uint8_t *r, size_t l) { (void)h; (void)w; (void)ht; (void)r; (void)l; return 0u; }
 int32_t fletch_win_supports_compressed_texture(uint64_t h, uint32_t f) { (void)h; (void)f; return 0; }
