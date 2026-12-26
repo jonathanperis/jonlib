@@ -103,9 +103,10 @@ typedef struct FletchAndroidShader3DScene {
     float fog_color[4];
     float fog_params[4];
     float env_params[4];
+    float rig_lights[12][4];
 } FletchAndroidShader3DScene;
 
-_Static_assert(sizeof(FletchAndroidShader3DScene) == 288, "FletchAndroidShader3DScene must be 288 bytes");
+_Static_assert(sizeof(FletchAndroidShader3DScene) == 480, "FletchAndroidShader3DScene must be 480 bytes");
 
 typedef struct FletchAndroidSkyboxUniforms {
     float inv_vp[16];

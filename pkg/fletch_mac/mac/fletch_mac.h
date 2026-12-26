@@ -129,9 +129,10 @@ typedef struct FletchShader3DScene {
     float fog_color[4];
     float fog_params[4];
     float env_params[4];
+    float rig_lights[12][4];
 } FletchShader3DScene;
 
-_Static_assert(sizeof(FletchShader3DScene) == 288, "FletchShader3DScene must be 288 bytes");
+_Static_assert(sizeof(FletchShader3DScene) == 480, "FletchShader3DScene must be 480 bytes");
 
 typedef struct FletchInstance3D {
     float model[16];

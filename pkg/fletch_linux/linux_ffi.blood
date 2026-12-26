@@ -117,6 +117,7 @@ pub struct LinuxShader3DScene {
     pub fog_color: [f32; 4]
     pub fog_params: [f32; 4]
     pub env_params: [f32; 4]
+    pub rig_lights: [[f32; 4]; 12]
 }
 
 @repr(C)

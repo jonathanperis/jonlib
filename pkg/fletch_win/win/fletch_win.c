@@ -1047,12 +1047,12 @@ typedef struct FletchWinCtx {
     int32_t c3d_active;
     uint32_t c3d_slot;
     uint32_t c3d_gen;
-    uint32_t c3d_aux_slot[4];
-    uint32_t c3d_aux_gen[4];
+    uint32_t c3d_aux_slot[8];
+    uint32_t c3d_aux_gen[8];
     uint32_t c3d_depth_slot;
     uint32_t c3d_depth_gen;
     FletchWinShader3DScene c3d_scene;
-    uint8_t c3d_params[256];
+    uint8_t c3d_params[1024];
     uint32_t *tex_free;
     size_t tex_free_len;
     size_t tex_free_cap;
@@ -1642,7 +1642,7 @@ static int win_init_d3d(FletchWinCtx *c, HWND hwnd, uint32_t w, uint32_t h) {
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_ext3d))) return 0;
     cbd.ByteWidth = (UINT)sizeof(FletchWinShader3DScene);
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_c3d_scene))) return 0;
-    cbd.ByteWidth = 256u;
+    cbd.ByteWidth = 1024u;
     if (FAILED(ID3D11Device_CreateBuffer(c->dev, &cbd, NULL, &c->cb_c3d_params))) return 0;
     memset(&c->ext3d, 0, sizeof(c->ext3d));
     c->ext3d.pbr_ext[2] = 0.2f;
@@ -1883,13 +1883,13 @@ static int win_is_active_rt_tex(const FletchWinCtx *c, uint32_t slot, uint32_t g
 }
 
 static void win_unbind_ps_srvs(FletchWinCtx *c) {
-    ID3D11ShaderResourceView *nulls[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
-    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 8u, nulls);
+    ID3D11ShaderResourceView *nulls[12] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11DeviceContext_PSSetShaderResources(c->ic, 0u, 12u, nulls);
 }
 
 static void win_unbind_vs_srvs(FletchWinCtx *c) {
-    ID3D11ShaderResourceView *nulls[5] = { NULL, NULL, NULL, NULL, NULL };
-    ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 5u, nulls);
+    ID3D11ShaderResourceView *nulls[9] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11DeviceContext_VSSetShaderResources(c->ic, 2u, 9u, nulls);
 }
 
 static void win_reclaim_tex_slot(FletchWinCtx *c, uint32_t slot) {
@@ -3116,9 +3116,11 @@ static int win_submit_common(
             ID3D11DeviceContext_VSSetShader(c->ic, (instanced && cs->vs_shadow_inst != NULL) ? cs->vs_shadow_inst : cs->vs_shadow, NULL, 0u);
             ID3D11DeviceContext_PSSetShader(c->ic, NULL, NULL, 0u);
             ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 0u, 2u, scbs);
-            ID3D11ShaderResourceView *aux_srvs[4] = { c->white_srv, c->white_srv, c->white_srv, c->white_srv };
-            ID3D11SamplerState *aux_smps[4] = { c->samplers[0], c->samplers[0], c->samplers[0], c->samplers[0] };
-            for (uint32_t ai = 0u; ai < 4u; ai++) {
+            ID3D11ShaderResourceView *aux_srvs[8];
+            ID3D11SamplerState *aux_smps[8];
+            for (uint32_t ai = 0u; ai < 8u; ai++) {
+                aux_srvs[ai] = c->white_srv;
+                aux_smps[ai] = c->samplers[0];
                 if (c->c3d_aux_gen[ai] != 0u && c->c3d_aux_slot[ai] < c->tex_len &&
                     !win_is_active_rt_tex(c, c->c3d_aux_slot[ai], c->c3d_aux_gen[ai]) &&
                     c->tex[c->c3d_aux_slot[ai]].alive && c->tex[c->c3d_aux_slot[ai]].gen == c->c3d_aux_gen[ai] &&
@@ -3127,8 +3129,8 @@ static int win_submit_common(
                     aux_smps[ai] = win_tex_sampler(c, &c->tex[c->c3d_aux_slot[ai]]);
                 }
             }
-            ID3D11DeviceContext_VSSetShaderResources(c->ic, 3u, 4u, aux_srvs);
-            ID3D11DeviceContext_VSSetSamplers(c->ic, 2u, 4u, aux_smps);
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 3u, 8u, aux_srvs);
+            ID3D11DeviceContext_VSSetSamplers(c->ic, 2u, 8u, aux_smps);
         } else {
             ID3D11DeviceContext_UpdateSubresource(c->ic, (ID3D11Resource *)c->cb_env, 0u, NULL, senv, 0u, 0u);
             c->env_dirty = 1;
@@ -3176,9 +3178,11 @@ static int win_submit_common(
             ID3D11DeviceContext_PSSetShader(c->ic, cs->ps, NULL, 0u);
             ID3D11DeviceContext_VSSetConstantBuffers(c->ic, 0u, 4u, cbs);
             ID3D11DeviceContext_PSSetConstantBuffers(c->ic, 0u, 4u, cbs);
-            ID3D11ShaderResourceView *aux_srvs[4] = { c->white_srv, c->white_srv, c->white_srv, c->white_srv };
-            ID3D11SamplerState *aux_smps[4] = { c->samplers[0], c->samplers[0], c->samplers[0], c->samplers[0] };
-            for (uint32_t ai = 0u; ai < 4u; ai++) {
+            ID3D11ShaderResourceView *aux_srvs[8];
+            ID3D11SamplerState *aux_smps[8];
+            for (uint32_t ai = 0u; ai < 8u; ai++) {
+                aux_srvs[ai] = c->white_srv;
+                aux_smps[ai] = c->samplers[0];
                 if (c->c3d_aux_gen[ai] != 0u && c->c3d_aux_slot[ai] < c->tex_len &&
                     !win_is_active_rt_tex(c, c->c3d_aux_slot[ai], c->c3d_aux_gen[ai]) &&
                     c->tex[c->c3d_aux_slot[ai]].alive && c->tex[c->c3d_aux_slot[ai]].gen == c->c3d_aux_gen[ai] &&
@@ -3188,10 +3192,10 @@ static int win_submit_common(
                     aux_smps[ai] = win_tex_sampler(c, ats);
                 }
             }
-            ID3D11DeviceContext_VSSetShaderResources(c->ic, 3u, 4u, aux_srvs);
-            ID3D11DeviceContext_VSSetSamplers(c->ic, 2u, 4u, aux_smps);
-            ID3D11DeviceContext_PSSetShaderResources(c->ic, 3u, 4u, aux_srvs);
-            ID3D11DeviceContext_PSSetSamplers(c->ic, 2u, 4u, aux_smps);
+            ID3D11DeviceContext_VSSetShaderResources(c->ic, 3u, 8u, aux_srvs);
+            ID3D11DeviceContext_VSSetSamplers(c->ic, 2u, 8u, aux_smps);
+            ID3D11DeviceContext_PSSetShaderResources(c->ic, 3u, 8u, aux_srvs);
+            ID3D11DeviceContext_PSSetSamplers(c->ic, 2u, 8u, aux_smps);
             ID3D11ShaderResourceView *sd_srv = c->dummy_shadow_srv;
             if (c->c3d_depth_gen != 0u && c->c3d_depth_slot < c->tex_len &&
                 !win_is_active_rt_tex(c, c->c3d_depth_slot, c->c3d_depth_gen)) {
@@ -3200,7 +3204,7 @@ static int win_submit_common(
                     sd_srv = dts->srv;
                 }
             }
-            ID3D11DeviceContext_PSSetShaderResources(c->ic, 7u, 1u, &sd_srv);
+            ID3D11DeviceContext_PSSetShaderResources(c->ic, 11u, 1u, &sd_srv);
         } else {
             FletchWinUniforms3D u_copy = *uniforms;
             u_copy.l3_cone[3] = win_active_is_hdr(c) ? 1.0f : 0.0f;
@@ -3667,7 +3671,7 @@ int32_t fletch_win_set_custom_shader_3d(
     c->c3d_scene = *scene;
     memset(c->c3d_params, 0, sizeof(c->c3d_params));
     if (params_ptr != NULL && params_len > 0u) {
-        size_t cp = params_len < 256u ? params_len : 256u;
+        size_t cp = params_len < sizeof(c->c3d_params) ? params_len : sizeof(c->c3d_params);
         memcpy(c->c3d_params, params_ptr, cp);
     }
     return 1;
@@ -3676,10 +3680,10 @@ int32_t fletch_win_set_custom_shader_3d(
 void fletch_win_set_custom_shader_3d_slot(uint64_t handle, uint32_t slot_idx, uint32_t tex_slot, uint32_t tex_gen) {
     if (handle == 0u) return;
     FletchWinCtx *c = (FletchWinCtx *)(uintptr_t)handle;
-    if (slot_idx < 4u) {
+    if (slot_idx < 8u) {
         c->c3d_aux_slot[slot_idx] = tex_slot;
         c->c3d_aux_gen[slot_idx] = tex_gen;
-    } else if (slot_idx == 4u) {
+    } else if (slot_idx == 8u) {
         c->c3d_depth_slot = tex_slot;
         c->c3d_depth_gen = tex_gen;
     }

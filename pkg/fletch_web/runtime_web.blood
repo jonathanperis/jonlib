@@ -273,7 +273,7 @@ priv fn to_web_ext3d(e: fletch.Ext3DUniforms) -> WebExt3DUniforms {
     }
 }
 
-/// 288-byte custom 3D shader scene uniform block matching `fletch.Shader3DSceneUniforms`.
+/// 480-byte custom 3D shader scene uniform block matching `fletch.Shader3DSceneUniforms`.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Eq)
 pub struct WebShader3DScene {
@@ -295,6 +295,7 @@ pub struct WebShader3DScene {
     pub fog_color: [f32; 4]
     pub fog_params: [f32; 4]
     pub env_params: [f32; 4]
+    pub rig_lights: [[f32; 4]; 12]
 }
 
 priv fn to_web_c3d_scene(s: fletch.Shader3DSceneUniforms) -> WebShader3DScene {
@@ -308,6 +309,7 @@ priv fn to_web_c3d_scene(s: fletch.Shader3DSceneUniforms) -> WebShader3DScene {
         fog_color: s.fog_color,
         fog_params: s.fog_params,
         env_params: s.env_params,
+        rig_lights: s.rig_lights,
     }
 }
 
@@ -327,20 +329,17 @@ pub struct WebShader3DDesc {
     pub fs_len: u32
 }
 
-/// 576-byte per-draw custom 3D shader binding + 4 aux texture slots + scene depth + uniforms.
+/// 1552-byte per-draw custom 3D shader binding + 8 aux texture slots + scene depth + 480B scene + 1024B uniforms.
 @repr(C)
 @derive(abi.C, Eq)
 pub struct WebShader3DDraw {
     pub shader_slot: u32
     pub shader_gen: u32
-    pub aux_tex_slot0: u32
-    pub aux_tex_slot1: u32
-    pub aux_tex_slot2: u32
-    pub aux_tex_slot3: u32
+    pub aux_tex_slots: [u32; 8]
     pub scene_depth_slot: u32
     pub flags: u32
     pub scene: WebShader3DScene
-    pub params: [[u32; 4]; 16]
+    pub params: [[u32; 4]; 64]
 }
 
 priv fn read_u32_le_buf(buf: [u8], off: u64) -> u32 {
@@ -351,10 +350,10 @@ priv fn read_u32_le_buf(buf: [u8], off: u64) -> u32 {
         | (buf[off + 3u64].to_u32() << 24u32)
 }
 
-priv fn unpack_params_u32_16(bytes: [u8]) -> [[u32; 4]; 16] {
+priv fn unpack_params_u32_64(bytes: [u8]) -> [[u32; 4]; 64] {
     let z: [u32; 4] = [0u32; 4]
-    let out: [[u32; 4]; 16] = [z; 16]
-    for i in 0..16u64 {
+    let out: [[u32; 4]; 64] = [z; 64]
+    for i in 0..64u64 {
         let base = i * 16u64
         out[i] = [
             read_u32_le_buf(bytes, base),
@@ -1894,6 +1893,13 @@ pub fn WebShader3DState.set_vec4(mut s: WebShader3DState, id: fletch.Shader3DId,
     }
 }
 
+pub fn WebShader3DState.set_vec4_at(mut s: WebShader3DState, id: fletch.Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+    match std.mem.replace(mut s.shaders_3d, .None) {
+        .Some(sm) => { let ok = sm.set_vec4_at(id, name, index, v); s.shaders_3d = .Some(move sm); ok }
+        .None => false,
+    }
+}
+
 pub fn WebShader3DState.set_color(mut s: WebShader3DState, id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
     match std.mem.replace(mut s.shaders_3d, .None) {
         .Some(sm) => { let ok = sm.set_color(id, name, c); s.shaders_3d = .Some(move sm); ok }
@@ -1987,35 +1993,36 @@ priv fn WebShader3DState.push_draw(
         r.batch3d.fog,
         is_hdr,
     )
-    let pbytes = sm.pack_params_256(sid)
-    let t0 = sm.aux_texture_slot(sid, 0u32)
-    let t1 = sm.aux_texture_slot(sid, 1u32)
-    let t2 = sm.aux_texture_slot(sid, 2u32)
-    let t3 = sm.aux_texture_slot(sid, 3u32)
+    let pbytes = sm.pack_params_1024(sid)
+    let raw_aux: [fletch.TextureId; 8] = [
+        sm.aux_texture_slot(sid, 0u32),
+        sm.aux_texture_slot(sid, 1u32),
+        sm.aux_texture_slot(sid, 2u32),
+        sm.aux_texture_slot(sid, 3u32),
+        sm.aux_texture_slot(sid, 4u32),
+        sm.aux_texture_slot(sid, 5u32),
+        sm.aux_texture_slot(sid, 6u32),
+        sm.aux_texture_slot(sid, 7u32),
+    ]
     let dt = sm.scene_depth_texture(sid)
     s.shaders_3d = .Some(move sm)
-    let a0 = r.map_tex_slot(t0)
-    let a1 = r.map_tex_slot(t1)
-    let a2 = r.map_tex_slot(t2)
-    let a3 = r.map_tex_slot(t3)
-    let sd = r.map_tex_slot(dt)
+    let aux_slots: [u32; 8] = [0u32; 8]
     let c3d_idx1 = (s.c3d_draws.len() + 1u64).to_u32()
-    if a0 != 0u32 { r.c3d_tex_refs.push((c3d_idx1, a0)) }
-    if a1 != 0u32 { r.c3d_tex_refs.push((c3d_idx1, a1)) }
-    if a2 != 0u32 { r.c3d_tex_refs.push((c3d_idx1, a2)) }
-    if a3 != 0u32 { r.c3d_tex_refs.push((c3d_idx1, a3)) }
+    for ai in 0..8u64 {
+        let mapped = r.map_tex_slot(raw_aux[ai])
+        aux_slots[ai] = mapped
+        if mapped != 0u32 { r.c3d_tex_refs.push((c3d_idx1, mapped)) }
+    }
+    let sd = r.map_tex_slot(dt)
     if sd != 0u32 { r.c3d_tex_refs.push((c3d_idx1, sd)) }
     s.c3d_draws.push(WebShader3DDraw {
         shader_slot: sid.id,
         shader_gen: sid.gen,
-        aux_tex_slot0: a0,
-        aux_tex_slot1: a1,
-        aux_tex_slot2: a2,
-        aux_tex_slot3: a3,
+        aux_tex_slots: aux_slots,
         scene_depth_slot: sd,
         flags: 0u32,
         scene: to_web_c3d_scene(scene),
-        params: unpack_params_u32_16(pbytes),
+        params: unpack_params_u32_64(pbytes),
     })
     s.c3d_draws.len().to_u32()
 }
@@ -3634,6 +3641,7 @@ pub layer fletch_web.GpuPassCanvasLite(width: u32, height: u32): fletch.Draw, fl
     fn set_shader_3d_vec2(_id: fletch.Shader3DId, _name: str, _v: math.Vec2) -> bool { false }
     fn set_shader_3d_vec3(_id: fletch.Shader3DId, _name: str, _v: math.Vec3) -> bool { false }
     fn set_shader_3d_vec4(_id: fletch.Shader3DId, _name: str, _v: math.Vec4) -> bool { false }
+    fn set_shader_3d_vec4_at(_id: fletch.Shader3DId, _name: str, _index: u32, _v: math.Vec4) -> bool { false }
     fn set_shader_3d_color(_id: fletch.Shader3DId, _name: str, _c: fletch.Rgba) -> bool { false }
     fn set_shader_3d_texture(_id: fletch.Shader3DId, _tex: fletch.TextureId) -> bool { false }
     fn set_shader_3d_texture_slot(_id: fletch.Shader3DId, _slot: u32, _tex: fletch.TextureId) -> bool { false }
@@ -4404,6 +4412,9 @@ pub layer fletch_web.GpuPassCanvas(width: u32, height: u32): fletch.Draw, fletch
     }
     fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
         Shared.with_mutex(s3d_state) { mut s3d => s3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_vec4_at(id: fletch.Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+        Shared.with_mutex(s3d_state) { mut s3d => s3d.set_vec4_at(id, name, index, v) }
     }
     fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
         Shared.with_mutex(s3d_state) { mut s3d => s3d.set_color(id, name, c) }
@@ -5533,6 +5544,9 @@ pub layer fletch_web.GpuCanvas(width: u32, height: u32): fletch.Draw, fletch.Dra
     }
     fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
         Shared.with_mutex(s3d_state) { mut s3d => s3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_vec4_at(id: fletch.Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+        Shared.with_mutex(s3d_state) { mut s3d => s3d.set_vec4_at(id, name, index, v) }
     }
     fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
         Shared.with_mutex(s3d_state) { mut s3d => s3d.set_color(id, name, c) }

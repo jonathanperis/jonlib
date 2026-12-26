@@ -781,9 +781,9 @@ test "M56 HDR RGBA16F RT, readable Depth32F, draw_postfx_depth, deferred depth r
 
 test "M57 web ABI sizes, CSM cascade encoding, and custom 3D shader export" {
     assert std.mem.size_of<WebExt3DUniforms>() == 944u64
-    assert std.mem.size_of<WebShader3DScene>() == 288u64
+    assert std.mem.size_of<WebShader3DScene>() == 480u64
     assert std.mem.size_of<WebShader3DDesc>() == 40u64
-    assert std.mem.size_of<WebShader3DDraw>() == 576u64
+    assert std.mem.size_of<WebShader3DDraw>() == 1552u64
 
     provide { fletch_web.GpuPassCanvas(128u32, 96u32) } {
         let ld = math.Vec3.new(0.4f32, 0.8f32, 0.4f32).normalize_or_zero()
@@ -843,7 +843,7 @@ test "M57 web ABI sizes, CSM cascade encoding, and custom 3D shader export" {
             rtd.push(WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
             pfx.push(WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
             cdesc.push(WebShader3DDesc { slot: 0u32, gen: 0u32, wgsl_off: 0u32, wgsl_len: 0u32, vs_off: 0u32, vs_len: 0u32, vsi_off: 0u32, vsi_len: 0u32, fs_off: 0u32, fs_len: 0u32 })
-            cdraw.push(WebShader3DDraw { shader_slot: 0u32, shader_gen: 0u32, aux_tex_slot0: 0u32, aux_tex_slot1: 0u32, aux_tex_slot2: 0u32, aux_tex_slot3: 0u32, scene_depth_slot: 0u32, flags: 0u32, scene: WebShader3DScene { vp_x: [0.0f32; 4], vp_y: [0.0f32; 4], vp_z: [0.0f32; 4], vp_w: [0.0f32; 4], model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], light_dir: [0.0f32; 4], light_color: [0.0f32; 4], fog_color: [0.0f32; 4], fog_params: [0.0f32; 4], env_params: [0.0f32; 4] }, params: [[0u32; 4]; 16] })
+            cdraw.push(WebShader3DDraw { shader_slot: 0u32, shader_gen: 0u32, aux_tex_slots: [0u32; 8], scene_depth_slot: 0u32, flags: 0u32, scene: WebShader3DScene { vp_x: [0.0f32; 4], vp_y: [0.0f32; 4], vp_z: [0.0f32; 4], vp_w: [0.0f32; 4], model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], light_dir: [0.0f32; 4], light_color: [0.0f32; 4], fog_color: [0.0f32; 4], fog_params: [0.0f32; 4], env_params: [0.0f32; 4], rig_lights: [[0.0f32; 4]; 12] }, params: [[0u32; 4]; 64] })
         }
         let hdr = WebSceneHeader { v3_count: 0u32, i3_count: 0u32, d3_count: 0u32, u3_count: 0u32, v2_count: 0u32, i2_count: 0u32, d2_count: 0u32, tex_count: 0u32, tex_bytes: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, score: 0u32, shield_pct: 0u32, cam_mode: 0u32, dsp_preset: 0u32 }
         let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
@@ -1073,7 +1073,7 @@ test "M62 GpuPassCanvasLite omits Shader3D and GpuPassCanvas packs 4 aux slots, 
             rtd.push(WebRtDesc { rt_slot: 0u32, tex_slot: 0u32, width: 0u32, height: 0u32, clear_rgba: 0u32, samples: 0u32, pad0: 0u32, pad1: 0u32 })
             pfx.push(WebPostFxCmd { kind: 0u32, src_tex_slot: 0u32, target_rt: 0u32, flags: 0u32, dst_x: 0.0f32, dst_y: 0.0f32, dst_w: 0.0f32, dst_h: 0.0f32, p0: 0.0f32, p1: 0.0f32, p2: 0.0f32, p3: 0.0f32, tint_r: 0.0f32, tint_g: 0.0f32, tint_b: 0.0f32, time_sec: 0.0f32 })
             cdesc.push(WebShader3DDesc { slot: 0u32, gen: 0u32, wgsl_off: 0u32, wgsl_len: 0u32, vs_off: 0u32, vs_len: 0u32, vsi_off: 0u32, vsi_len: 0u32, fs_off: 0u32, fs_len: 0u32 })
-            cdraw.push(WebShader3DDraw { shader_slot: 0u32, shader_gen: 0u32, aux_tex_slot0: 0u32, aux_tex_slot1: 0u32, aux_tex_slot2: 0u32, aux_tex_slot3: 0u32, scene_depth_slot: 0u32, flags: 0u32, scene: WebShader3DScene { vp_x: [0.0f32; 4], vp_y: [0.0f32; 4], vp_z: [0.0f32; 4], vp_w: [0.0f32; 4], model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], light_dir: [0.0f32; 4], light_color: [0.0f32; 4], fog_color: [0.0f32; 4], fog_params: [0.0f32; 4], env_params: [0.0f32; 4] }, params: [[0u32; 4]; 16] })
+            cdraw.push(WebShader3DDraw { shader_slot: 0u32, shader_gen: 0u32, aux_tex_slots: [0u32; 8], scene_depth_slot: 0u32, flags: 0u32, scene: WebShader3DScene { vp_x: [0.0f32; 4], vp_y: [0.0f32; 4], vp_z: [0.0f32; 4], vp_w: [0.0f32; 4], model_x: [0.0f32; 4], model_y: [0.0f32; 4], model_z: [0.0f32; 4], model_w: [0.0f32; 4], light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], camera_pos: [0.0f32; 4], light_dir: [0.0f32; 4], light_color: [0.0f32; 4], fog_color: [0.0f32; 4], fog_params: [0.0f32; 4], env_params: [0.0f32; 4], rig_lights: [[0.0f32; 4]; 12] }, params: [[0u32; 4]; 64] })
         }
         let hdr = WebSceneHeader { v3_count: 0u32, i3_count: 0u32, d3_count: 0u32, u3_count: 0u32, v2_count: 0u32, i2_count: 0u32, d2_count: 0u32, tex_count: 0u32, tex_bytes: 0u32, clear_rgba: 0u32, width: 0u32, height: 0u32, score: 0u32, shield_pct: 0u32, cam_mode: 0u32, dsp_preset: 0u32 }
         let env = WebEnvShadowUniforms { light_vp_x: [0.0f32; 4], light_vp_y: [0.0f32; 4], light_vp_z: [0.0f32; 4], light_vp_w: [0.0f32; 4], shadow_params: [0.0f32; 4], sky_zenith: [0.0f32; 4], sky_horizon: [0.0f32; 4], sky_ground: [0.0f32; 4], sun_dir_ibl: [0.0f32; 4] }
@@ -1085,7 +1085,7 @@ test "M62 GpuPassCanvasLite omits Shader3D and GpuPassCanvas packs 4 aux slots, 
         assert ehdr.shadow_d3_count == 1u32
         assert ((sd3[0u64].target_rt >> 8u32) & 0xFFu32) == 1u32
         assert ((d3x[0u64].target_rt >> 8u32) & 0xFFu32) == 2u32
-        assert cdraw[0u64].aux_tex_slot0 != 0u32 && cdraw[0u64].aux_tex_slot1 != 0u32 && cdraw[0u64].aux_tex_slot2 != 0u32 && cdraw[0u64].aux_tex_slot3 != 0u32
+        assert cdraw[0u64].aux_tex_slots[0] != 0u32 && cdraw[0u64].aux_tex_slots[1] != 0u32 && cdraw[0u64].aux_tex_slots[2] != 0u32 && cdraw[0u64].aux_tex_slots[3] != 0u32
         assert cdraw[0u64].scene_depth_slot != 0u32
         assert fletch.unload_shader_3d(sh)
         assert fletch.unload_render_texture(rt)

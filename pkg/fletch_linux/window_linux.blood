@@ -196,6 +196,7 @@ priv fn pack_linux_scene3d(s: view fletch.Shader3DSceneUniforms) -> LinuxShader3
         light_vp_x: s.light_vp_x, light_vp_y: s.light_vp_y, light_vp_z: s.light_vp_z, light_vp_w: s.light_vp_w,
         camera_pos: s.camera_pos, light_dir: s.light_dir, light_color: s.light_color,
         fog_color: s.fog_color, fog_params: s.fog_params, env_params: s.env_params,
+        rig_lights: s.rig_lights,
     }
 }
 
@@ -223,14 +224,14 @@ priv fn LinuxContext.push_active_custom_shader_3d(mut ctx: LinuxContext, cam: fl
     }
     let cpos = if ctx.shadow_active { math.Vec3.ZERO } else { cam.position }
     let sc = fletch.Shader3DSceneUniforms.pack(vp, model, cpos, ctx.active_shader_3d_time, ctx.batch3d.light_rig, ctx.shadow_cfg, ctx.batch3d.fog, false)
-    for si in 0..4u32 {
+    for si in 0..8u32 {
         let tex = ctx.shaders_3d.aux_texture_slot(ctx.active_shader_3d, si)
         LinuxSys.set_custom_shader_3d_slot(ctx.handle, si, tex.id, tex.gen)
     }
     let dtex = ctx.shaders_3d.scene_depth_texture(ctx.active_shader_3d)
-    LinuxSys.set_custom_shader_3d_slot(ctx.handle, 4u32, dtex.id, dtex.gen)
+    LinuxSys.set_custom_shader_3d_slot(ctx.handle, 8u32, dtex.id, dtex.gen)
     let aux = ctx.shaders_3d.aux_texture(ctx.active_shader_3d)
-    let params = ctx.shaders_3d.pack_params_256(ctx.active_shader_3d)
+    let params = ctx.shaders_3d.pack_params_1024(ctx.active_shader_3d)
     let _ = LinuxSys.set_custom_shader_3d(ctx.handle, bslot, bgen, aux.id, aux.gen, pack_linux_scene3d(sc), params)
 }
 
@@ -1687,6 +1688,9 @@ pub layer fletch_linux.Offscreen(width: u32, height: u32): fletch.Draw, fletch.D
     fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
     }
+    fn set_shader_3d_vec4_at(id: fletch.Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4_at(id, name, index, v) }
+    }
     fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }
     }
@@ -2053,6 +2057,9 @@ pub layer fletch_linux.Window(title: str, width: u32, height: u32): fletch.Draw,
     }
     fn set_shader_3d_vec4(id: fletch.Shader3DId, name: str, v: math.Vec4) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_vec4_at(id: fletch.Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_vec4_at(id, name, index, v) }
     }
     fn set_shader_3d_color(id: fletch.Shader3DId, name: str, c: fletch.Rgba) -> bool {
         Shared.with_mutex(state) { mut ctx => ctx.shaders_3d.set_color(id, name, c) }

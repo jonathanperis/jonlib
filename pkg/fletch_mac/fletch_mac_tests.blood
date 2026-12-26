@@ -1785,7 +1785,7 @@ test "M56 Metal HDR RGBA16F (1x + 4x MSAA), readable Depth32F, DualKawaseBloomCh
 @target(os: "macos")
 test "M57 Metal custom 3D WGSL shaders, GGX clearcoat/SSS, fog, 2-cascade CSM/PCSS, and 16 lights" {
     assert std.mem.size_of<MetalExt3DUniforms>() == 944u64
-    assert std.mem.size_of<MetalShader3DScene>() == 288u64
+    assert std.mem.size_of<MetalShader3DScene>() == 480u64
     provide { fletch_mac.MacSys, fletch_mac.Offscreen(128u32, 96u32) } {
         let ld = math.Vec3.new(0.45f32, 0.78f32, 0.42f32).normalize_or_zero()
         let cam = fletch.Camera3D {

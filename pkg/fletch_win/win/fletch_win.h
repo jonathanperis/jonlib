@@ -114,9 +114,10 @@ typedef struct FletchWinShader3DScene {
     float fog_color[4];
     float fog_params[4];
     float env_params[4];
+    float rig_lights[12][4];
 } FletchWinShader3DScene;
 
-FLETCH_WIN_SA(sizeof(FletchWinShader3DScene) == 288, shader3d_scene_288);
+FLETCH_WIN_SA(sizeof(FletchWinShader3DScene) == 480, shader3d_scene_480);
 
 typedef struct FletchWinSkyboxUniforms {
     float inv_vp[16];

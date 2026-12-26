@@ -827,7 +827,7 @@ test "M56 Linux Vulkan HDR RGBA16F (1x + 4x MSAA), readable Depth32F, and dioram
 
 test "M57 Linux ABI struct sizes for Ext3DUniforms and Shader3DScene" {
     assert std.mem.size_of<LinuxExt3DUniforms>() == 944u64
-    assert std.mem.size_of<LinuxShader3DScene>() == 288u64
+    assert std.mem.size_of<LinuxShader3DScene>() == 480u64
 }
 
 @target(os: "linux")
@@ -1085,5 +1085,100 @@ test "R3-07 Linux Vulkan copy_render_texture_depth snapshot parity" {
         assert fletch.unload_render_texture(rt_b)
         assert fletch.unload_render_texture(rt_a)
         assert !fletch_linux.OffscreenControl.last_frame_failed()
+    }
+}
+
+@target(os: "linux")
+test "M66B Linux Vulkan shaderc SPIR-V compile and Lavapipe render (R3-06, R3-08, R3-13.1)" {
+    let s3d_wgsl = "
+struct Params {
+    tint: vec4f,
+    palette: array<vec4f, 20>,
+}
+
+const W3: array<f32, 3> = array<f32, 3>(0.25, 0.5, 0.25);
+
+fn mix_col(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return mix(a, b, clamp(t, 0.0, 1.0));
+}
+
+fn displace_world(wpos: vec3f, wnrm: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+    let iid = f32(instance_id());
+    v_aux0 = vec4f(uv.x, uv.y, iid, 1.0);
+    set_varying_1(vec4f(local_pos().x, local_normal().z, 0.0, 1.0));
+    return world_pos(local_pos()) + vec3f(0.0, iid * 0.5, 0.0);
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    if (uv.x < 0.02) { discard; }
+    var acc: vec3f = vec3f(0.0);
+    var i: u32 = 0u;
+    while (i < 3u) {
+        acc += params.palette[i].xyz * W3[i];
+        i++;
+    }
+    let m3 = mat3x3f(1.0);
+    let r = m3 * (acc + params.palette[19].xyz * 0.5);
+    let inv_s = inversesqrt(4.0) * 0.01;
+    let rem_v = (5.0 % 2.0) * 0.01 + mod(-0.5, 2.0) * 0.01;
+    let a7 = sample_aux(7, uv);
+    let extra = eval_extra_lights_pbr(wpos, normal, a7.xyz, 0.1, 0.4);
+    let dterm = clamp(abs(dFdx(v_aux0.x)) + abs(dFdy(v_aux0.y)) + fwidth(uv.x) + inv_s + rem_v, 0.0, 0.1);
+    let base = mix_col(clamp(r * a7.xyz + extra, 0.0, 1.0), params.tint.xyz, 0.35) + vec3f(dterm);
+    return vec4f(clamp(apply_fog(base, wpos), 0.0, 1.0), 1.0);
+}
+"
+    let quad = fletch.Mesh3D {
+        vertices: [
+            fletch.Vertex3D.new(math.Vec3.new(-0.8f32, -0.8f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.1f32, 0.1f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(0.8f32, -0.8f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.9f32, 0.1f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(0.8f32, 0.8f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.9f32, 0.9f32), fletch.WHITE),
+            fletch.Vertex3D.new(math.Vec3.new(-0.8f32, 0.8f32, 0.0f32), math.Vec3.Z, math.Vec2.new(0.1f32, 0.9f32), fletch.WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    let insts: [fletch.Instance3D; 2] = [
+        fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(-1.0f32, 0.0f32, 0.0f32)), fletch.WHITE),
+        fletch.Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(1.0f32, -0.5f32, 0.0f32)), fletch.WHITE),
+    ]
+    let cam = fletch.Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 4.0f32,
+        projection: .Orthographic,
+        z_near: 0.1f32,
+        z_far: 20.0f32,
+    }
+    let (vk_on, img) = provide { LinuxSys, fletch_linux.Offscreen(64u32, 48u32) } {
+        let on = fletch_linux.OffscreenControl.vulkan_is_active()
+        let aux_img = fletch.gen_image_color(4u32, 4u32, fletch.Rgba { r: 220u8, g: 240u8, b: 80u8, a: 255u8 })
+        let aux7 = fletch.load_texture_from_image(aux_img)
+        let sh = fletch.load_shader_3d_wgsl("m66b_vk_full", s3d_wgsl)?
+        assert fletch.set_shader_3d_texture_slot(sh, 7u32, aux7)
+        assert fletch.set_shader_3d_vec4(sh, "tint", math.Vec4.new(0.9f32, 0.3f32, 0.1f32, 1.0f32))
+        assert fletch.set_shader_3d_vec4_at(sh, "palette", 0u32, math.Vec4.new(0.2f32, 0.8f32, 0.2f32, 1.0f32))
+        assert fletch.set_shader_3d_vec4_at(sh, "palette", 19u32, math.Vec4.new(0.8f32, 0.8f32, 0.1f32, 1.0f32))
+        let rig = fletch.LightRig.default()
+        rig.lights[1] = fletch.Light3D.point(math.Vec3.new(1.0f32, 0.5f32, 2.0f32), fletch.WHITE, 1.5f32, 12.0f32)
+        fletch.clear_background(fletch.BLACK)
+        fletch.begin_mode_3d(cam)
+        fletch.set_light_rig_3d(rig)
+        fletch.set_fog_3d(fletch.Fog3D.off())
+        fletch.begin_shader_mode_3d(sh, 0.0f32)
+        fletch.draw_mesh_instanced_3d(quad, insts, fletch.TextureId.NONE)
+        fletch.end_shader_mode_3d()
+        fletch.end_mode_3d()
+        let out = fletch_linux.OffscreenControl.snapshot_image()
+        assert fletch.unload_shader_3d(sh)
+        assert fletch.unload_texture(aux7)
+        assert !fletch_linux.OffscreenControl.last_frame_failed()
+        (on, out)
+    }
+    if vk_on {
+        let p0 = fletch.image_get_pixel(img, 18u32, 24u32)
+        let p1 = fletch.image_get_pixel(img, 46u32, 24u32)
+        assert p0.a == 255u8 && p0.r > 80u8 && p0.g > 60u8
+        assert p1.a == 255u8 && p1.r > 80u8 && p1.g > 60u8
     }
 }

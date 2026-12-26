@@ -619,8 +619,8 @@ async function runM57DioramaCase(label, backendName, outName) {
     const must = (n) => ({ p: e.blood_alloc(n, 16) >>> 0, n });
     const ext3 = must(944);
     const cdesc = must(8 * 40);
-    const cdraw = must(8 * 576);
-    const csrc = must(65536);
+    const cdraw = must(8 * 1552);
+    const csrc = must(131072);
     const renderer = await createM15WebRenderer({ canvas, width: 320, height: 240, preferredBackend: "${backendName}" });
     const cleanup = () => {
       renderer.dispose();
@@ -638,7 +638,7 @@ async function runM57DioramaCase(label, backendName, outName) {
         s.v2.p, s.lim.maxV2, s.i2.p, s.lim.maxI2, s.d2.p, s.lim.maxD2, s.td.p, s.lim.maxTd, s.tp.p, s.lim.maxTp, s.hdr.p,
         s.sd3.p, s.lim.maxSd3, s.d3x.p, s.lim.maxD3x, s.inst.p, s.lim.maxInst, s.d2x.p, s.lim.maxD2x,
         s.rtd.p, s.lim.maxRtd, s.pfx.p, s.lim.maxPfx, s.env.p, s.sky.p, s.ehdr.p,
-        ext3.p, cdesc.p, 8, cdraw.p, 8, csrc.p, 65536,
+        ext3.p, cdesc.p, 8, cdraw.p, 8, csrc.p, 131072,
       ) >>> 0;
       if (ok !== 1) throw new Error("fletch_web_build_m57_diorama_frame failed");
       const eh = new Uint32Array(e.memory.buffer, s.ehdr.p, 16);

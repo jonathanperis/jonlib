@@ -1444,11 +1444,12 @@ const M15_ENV_BYTES = 144;
 const M15_ENV_BUF_BYTES = 160;
 const M15_EXT3D_BYTES = 944;
 const M15_EXT3D_BUF_BYTES = 960;
-const M15_C3D_SCENE_BYTES = 288;
+const M15_C3D_HEADER_BYTES = 48;
+const M15_C3D_SCENE_BYTES = 480;
 const M15_C3D_SCENE_STRIDE = 512;
-const M15_C3D_PARAMS_BYTES = 256;
+const M15_C3D_PARAMS_BYTES = 1024;
 const M15_C3D_DESC_BYTES = 40;
-const M15_C3D_DRAW_BYTES = 576;
+const M15_C3D_DRAW_BYTES = 1552;
 const M15_SKY_BYTES = 80;
 const M15_VP_STRIDE = 256;
 const M15_PFX_STRIDE = 256;
@@ -3532,6 +3533,14 @@ async function createM15WebGpuBackend(canvas, width, height) {
       { binding: 7, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
       { binding: 8, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
       { binding: 9, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 10, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 11, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 12, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 13, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 14, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 15, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 16, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 17, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
     ],
   });
   const bglC3dSh = device.createBindGroupLayout({
@@ -4166,8 +4175,8 @@ async function createM15WebGpuBackend(canvas, width, height) {
         if (c3dCount * M15_C3D_PARAMS_BYTES > c3dParamsStaging.length) c3dParamsStaging = new Uint8Array(c3dCount * M15_C3D_PARAMS_BYTES);
         for (let ci = 0; ci < c3dCount; ci++) {
           const base = ci * M15_C3D_DRAW_BYTES;
-          c3dSceneStaging.set(c3dDrawsStaging.subarray(base + 32, base + 32 + M15_C3D_SCENE_BYTES), ci * M15_C3D_SCENE_STRIDE);
-          c3dParamsStaging.set(c3dDrawsStaging.subarray(base + 32 + M15_C3D_SCENE_BYTES, base + M15_C3D_DRAW_BYTES), ci * M15_C3D_PARAMS_BYTES);
+          c3dSceneStaging.set(c3dDrawsStaging.subarray(base + M15_C3D_HEADER_BYTES, base + M15_C3D_HEADER_BYTES + M15_C3D_SCENE_BYTES), ci * M15_C3D_SCENE_STRIDE);
+          c3dParamsStaging.set(c3dDrawsStaging.subarray(base + M15_C3D_HEADER_BYTES + M15_C3D_SCENE_BYTES, base + M15_C3D_DRAW_BYTES), ci * M15_C3D_PARAMS_BYTES);
         }
         const gs = ensureGpuBuf(ubC3dScene, c3dCount * M15_C3D_SCENE_STRIDE, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
         const gp = ensureGpuBuf(ubC3dParams, c3dCount * M15_C3D_PARAMS_BYTES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
@@ -4234,12 +4243,12 @@ async function createM15WebGpuBackend(canvas, width, height) {
             else { sp.setVertexBuffer(0, vb3); sp.setIndexBuffer(ib3, "uint32"); }
             if (shC3dIdx1 > 0 && shC3dIdx1 <= c3dCount) {
               const cBase = (shC3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
-              const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 8);
+              const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
               const shPipes = getC3dShadowPipes(cU[0], cU[1]);
               if (shPipes) {
                 sp.setViewport(casc * shadowSize, 0, shadowSize, shadowSize, 0, 1);
                 lastCasc = -1;
-                const aEnts = [2, 3, 4, 5].map((idx) => {
+                const aEnts = [2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
                   const rs = cU[idx];
                   const ent = rs !== 0 ? (texMap.get(rs) || whiteEnt) : whiteEnt;
                   const an = rs !== 0 ? (texAnisoMap.get(rs) || 0) : 0;
@@ -4248,20 +4257,17 @@ async function createM15WebGpuBackend(canvas, width, height) {
                 const tkey = `sh:${aEnts.map((e) => `${e.ent.viewId}:${e.an}`).join(":")}`;
                 let shTexBg = c3dTexBgCache.get(tkey);
                 if (!shTexBg) {
+                  const entries = [
+                    { binding: 0, resource: getGpuSampler(1, 0) },
+                    { binding: 1, resource: whiteEnt.view },
+                  ];
+                  for (let ai = 0; ai < 8; ai++) {
+                    entries.push({ binding: 2 + ai * 2, resource: aEnts[ai].ent.view });
+                    entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(1, aEnts[ai].an) });
+                  }
                   shTexBg = device.createBindGroup({
                     layout: bglC3dTex,
-                    entries: [
-                      { binding: 0, resource: getGpuSampler(1, 0) },
-                      { binding: 1, resource: whiteEnt.view },
-                      { binding: 2, resource: aEnts[0].ent.view },
-                      { binding: 3, resource: getGpuSampler(1, aEnts[0].an) },
-                      { binding: 4, resource: aEnts[1].ent.view },
-                      { binding: 5, resource: getGpuSampler(1, aEnts[1].an) },
-                      { binding: 6, resource: aEnts[2].ent.view },
-                      { binding: 7, resource: getGpuSampler(1, aEnts[2].an) },
-                      { binding: 8, resource: aEnts[3].ent.view },
-                      { binding: 9, resource: getGpuSampler(1, aEnts[3].an) },
-                    ],
+                    entries,
                   });
                   c3dTexBgCache.set(tkey, shTexBg);
                 }
@@ -4325,10 +4331,10 @@ async function createM15WebGpuBackend(canvas, width, height) {
           const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
           if (c3dIdx1 > 0 && c3dIdx1 <= c3dCount) {
             const cBase = (c3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
-            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 8);
+            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
             const cPipes = getC3dPipes(cU[0], cU[1], pipes.fmt, pipes.depthFmt);
             if (cPipes) {
-              const aEnts = [2, 3, 4, 5].map((idx) => {
+              const aEnts = [2, 3, 4, 5, 6, 7, 8, 9].map((idx) => {
                 const raw = cU[idx];
                 const safe = (selfTex !== 0 && raw === selfTex) ? 0 : raw;
                 const ae = safe !== 0 ? (texMap.get(safe) || whiteEnt) : whiteEnt;
@@ -4338,24 +4344,21 @@ async function createM15WebGpuBackend(canvas, width, height) {
               const tkey = `${ent.viewId}:${texSflags}:${texAniso}:${aEnts.map((e) => `${e.ent.viewId}:${e.an}`).join(":")}`;
               let cTexBg = c3dTexBgCache.get(tkey);
               if (!cTexBg) {
+                const entries = [
+                  { binding: 0, resource: getGpuSampler(texSflags, texAniso) },
+                  { binding: 1, resource: ent.view },
+                ];
+                for (let ai = 0; ai < 8; ai++) {
+                  entries.push({ binding: 2 + ai * 2, resource: aEnts[ai].ent.view });
+                  entries.push({ binding: 3 + ai * 2, resource: getGpuSampler(1, aEnts[ai].an) });
+                }
                 cTexBg = device.createBindGroup({
                   layout: bglC3dTex,
-                  entries: [
-                    { binding: 0, resource: getGpuSampler(texSflags, texAniso) },
-                    { binding: 1, resource: ent.view },
-                    { binding: 2, resource: aEnts[0].ent.view },
-                    { binding: 3, resource: getGpuSampler(1, aEnts[0].an) },
-                    { binding: 4, resource: aEnts[1].ent.view },
-                    { binding: 5, resource: getGpuSampler(1, aEnts[1].an) },
-                    { binding: 6, resource: aEnts[2].ent.view },
-                    { binding: 7, resource: getGpuSampler(1, aEnts[2].an) },
-                    { binding: 8, resource: aEnts[3].ent.view },
-                    { binding: 9, resource: getGpuSampler(1, aEnts[3].an) },
-                  ],
+                  entries,
                 });
                 c3dTexBgCache.set(tkey, cTexBg);
               }
-              const sdRaw = cU[6];
+              const sdRaw = cU[10];
               const selfDepth = rtSlot > 0 ? (rtMap.get(rtSlot)?.desc.depthTexSlot || 0) : 0;
               const sdSafe = (sdRaw !== 0 && sdRaw !== selfDepth) ? sdRaw : 0;
               let sdView = dummyShadowView;
@@ -5025,6 +5028,7 @@ function createM15WebGl2Backend(canvas, width, height) {
     fcol: gl.getUniformLocation(prog, "u3d_fog_color"),
     fpar: gl.getUniformLocation(prog, "u3d_fog_params"),
     epar: gl.getUniformLocation(prog, "u3d_env_params"),
+    rig: gl.getUniformLocation(prog, "u3d_rig_lights"),
     params: gl.getUniformLocation(prog, "u_params"),
     env: gl.getUniformLocation(prog, "u_env"),
     ext: gl.getUniformLocation(prog, "u_ext"),
@@ -5034,6 +5038,10 @@ function createM15WebGl2Backend(canvas, width, height) {
     aux1: gl.getUniformLocation(prog, "u_aux1"),
     aux2: gl.getUniformLocation(prog, "u_aux2"),
     aux3: gl.getUniformLocation(prog, "u_aux3"),
+    aux4: gl.getUniformLocation(prog, "u_aux4"),
+    aux5: gl.getUniformLocation(prog, "u_aux5"),
+    aux6: gl.getUniformLocation(prog, "u_aux6"),
+    aux7: gl.getUniformLocation(prog, "u_aux7"),
     sdepth: gl.getUniformLocation(prog, "u_sdepth"),
   });
 
@@ -5199,16 +5207,16 @@ function createM15WebGl2Backend(canvas, width, height) {
           const shEnv = casc === 1 ? envArrC1 : envArr;
           if (shC3dIdx1 > 0 && shC3dIdx1 <= c3dCount) {
             const cBase = (shC3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
-            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 8);
+            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
             const cEnt = c3dProgCache.get(`${cU[0]}:${cU[1]}`);
             if (cEnt) {
-              const sf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 32, 72);
-              const pf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 32 + M15_C3D_SCENE_BYTES, 64);
+              const sf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + M15_C3D_HEADER_BYTES, 120);
+              const pf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + M15_C3D_HEADER_BYTES + M15_C3D_SCENE_BYTES, 256);
               const isInst = item.instanceCount > 0;
               const loc = isInst ? cEnt.locShI : cEnt.locSh;
               gl.colorMask(false, false, false, false);
               gl.useProgram(isInst ? cEnt.progShInst : cEnt.progSh);
-              for (let ai = 0; ai < 4; ai++) {
+              for (let ai = 0; ai < 8; ai++) {
                 const raw = cU[2 + ai];
                 gl.activeTexture(gl.TEXTURE2 + ai);
                 gl.bindTexture(gl.TEXTURE_2D, raw !== 0 ? (texMap.get(raw) || whiteTex) : whiteTex);
@@ -5219,11 +5227,16 @@ function createM15WebGl2Backend(canvas, width, height) {
               gl.uniformMatrix4fv(loc.vp, false, shEnv.subarray(0, 16));
               gl.uniformMatrix4fv(loc.model, false, sf.subarray(16, 32));
               if (loc.cam) gl.uniform4fv(loc.cam, sf.subarray(48, 52));
+              if (loc.rig) gl.uniform4fv(loc.rig, sf.subarray(72, 120));
               if (loc.params) gl.uniform4fv(loc.params, pf);
               if (loc.aux0) gl.uniform1i(loc.aux0, 2);
               if (loc.aux1) gl.uniform1i(loc.aux1, 3);
               if (loc.aux2) gl.uniform1i(loc.aux2, 4);
               if (loc.aux3) gl.uniform1i(loc.aux3, 5);
+              if (loc.aux4) gl.uniform1i(loc.aux4, 6);
+              if (loc.aux5) gl.uniform1i(loc.aux5, 7);
+              if (loc.aux6) gl.uniform1i(loc.aux6, 8);
+              if (loc.aux7) gl.uniform1i(loc.aux7, 9);
               if (isInst) {
                 if (!inRange(item.firstInstance, item.instanceCount, ex.instCount)) { gl.colorMask(true, true, true, true); continue; }
                 gl.bindVertexArray(gm ? gm.vao3Inst : vao3Inst);
@@ -5251,7 +5264,7 @@ function createM15WebGl2Backend(canvas, width, height) {
             gl.drawElements(gl.TRIANGLES, item.indexCount, gl.UNSIGNED_INT, item.firstIndex * 4);
           }
         }
-        for (let ui = 2; ui <= 5; ui++) gl.bindSampler(ui, null);
+        for (let ui = 2; ui <= 9; ui++) gl.bindSampler(ui, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
 
@@ -5317,25 +5330,25 @@ function createM15WebGl2Backend(canvas, width, height) {
           const c3dIdx1 = (item.targetRt >>> 8) & 0xFF;
           if (c3dIdx1 > 0 && c3dIdx1 <= c3dCount) {
             const cBase = (c3dIdx1 - 1) * M15_C3D_DRAW_BYTES;
-            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 8);
+            const cU = new Uint32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase, 12);
             const cEnt = c3dProgCache.get(`${cU[0]}:${cU[1]}`);
             if (cEnt) {
-              for (let ai = 0; ai < 4; ai++) {
+              for (let ai = 0; ai < 8; ai++) {
                 const raw = cU[2 + ai];
                 const safe = (selfTex !== 0 && raw === selfTex) ? 0 : raw;
                 gl.activeTexture(gl.TEXTURE2 + ai);
                 gl.bindTexture(gl.TEXTURE_2D, safe !== 0 ? (texMap.get(safe) || whiteTex) : whiteTex);
                 gl.bindSampler(2 + ai, getGlSampler(1, safe !== 0 ? (texAnisoMap.get(safe) || 0) : 0));
               }
-              const sdRaw = cU[6];
+              const sdRaw = cU[10];
               const selfDepth = rtSlot > 0 ? (rtSelfDepth.get(rtSlot) || 0) : 0;
               const sdSafe = (sdRaw !== 0 && sdRaw !== selfDepth) ? sdRaw : 0;
-              gl.activeTexture(gl.TEXTURE6);
+              gl.activeTexture(gl.TEXTURE10);
               gl.bindTexture(gl.TEXTURE_2D, sdSafe !== 0 ? (depthMapGl.get(sdSafe) || dummyDepthTex) : dummyDepthTex);
-              gl.bindSampler(6, null);
+              gl.bindSampler(10, null);
               gl.activeTexture(gl.TEXTURE0);
-              const sf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 32, 72);
-              const pf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + 32 + M15_C3D_SCENE_BYTES, 64);
+              const sf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + M15_C3D_HEADER_BYTES, 120);
+              const pf = new Float32Array(c3dDrawsStaging.buffer, c3dDrawsStaging.byteOffset + cBase + M15_C3D_HEADER_BYTES + M15_C3D_SCENE_BYTES, 256);
               const isInst = item.instanceCount > 0;
               const loc = isInst ? cEnt.locI : cEnt.loc;
               gl.useProgram(isInst ? cEnt.progInst : cEnt.prog);
@@ -5349,6 +5362,7 @@ function createM15WebGl2Backend(canvas, width, height) {
               gl.uniform4fv(loc.fcol, sf.subarray(60, 64));
               gl.uniform4fv(loc.fpar, sf.subarray(64, 68));
               gl.uniform4fv(loc.epar, sf.subarray(68, 72));
+              if (loc.rig) gl.uniform4fv(loc.rig, sf.subarray(72, 120));
               if (loc.params) gl.uniform4fv(loc.params, pf);
               if (loc.env) gl.uniform4fv(loc.env, envArr);
               ext3dF32[42] = vpW;
@@ -5360,7 +5374,11 @@ function createM15WebGl2Backend(canvas, width, height) {
               if (loc.aux1) gl.uniform1i(loc.aux1, 3);
               if (loc.aux2) gl.uniform1i(loc.aux2, 4);
               if (loc.aux3) gl.uniform1i(loc.aux3, 5);
-              if (loc.sdepth) gl.uniform1i(loc.sdepth, 6);
+              if (loc.aux4) gl.uniform1i(loc.aux4, 6);
+              if (loc.aux5) gl.uniform1i(loc.aux5, 7);
+              if (loc.aux6) gl.uniform1i(loc.aux6, 8);
+              if (loc.aux7) gl.uniform1i(loc.aux7, 9);
+              if (loc.sdepth) gl.uniform1i(loc.sdepth, 10);
               if (isInst) {
                 gl.bindVertexArray(gm ? gm.vao3Inst : vao3Inst);
                 bindInstBase(item.firstInstance);
@@ -5417,10 +5435,7 @@ function createM15WebGl2Backend(canvas, width, height) {
         gl.depthMask(true);
         gl.depthFunc(gl.LESS);
         gl.bindSampler(0, null);
-        gl.bindSampler(2, null);
-        gl.bindSampler(3, null);
-        gl.bindSampler(4, null);
-        gl.bindSampler(5, null);
+        for (let ui = 2; ui <= 9; ui++) gl.bindSampler(ui, null);
       };
 
       const emit2dAndPfxGl = (rtSlot, vpW, vpH, flipY, overlayMode, depthMapGl) => {

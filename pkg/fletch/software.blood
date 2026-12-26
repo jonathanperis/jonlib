@@ -1002,6 +1002,71 @@ pub fn SoftwareRenderer.draw_skybox_3d(mut r: SoftwareRenderer, sky: Skybox3D) {
     r.fb.draw_skybox(cam, sky)
 }
 
+priv fn SoftwareRenderer.render_custom_mesh_3d(
+    mut r: SoftwareRenderer,
+    verts: [Vertex3D],
+    indices: [u32],
+    model: math.Mat4,
+    instance_id: u32,
+    texture: TextureId,
+    tint: Rgba,
+) {
+    if verts.len() == 0u64 || indices.len() < 3u64 || indices.len() % 3u64 != 0u64 { return }
+    r.draw_calls = r.draw_calls + 1u64
+    r.total_vertices = r.total_vertices + verts.len()
+    r.total_indices = r.total_indices + indices.len()
+    if r.shadow_active {
+        if r.csm_cfg.enabled {
+            let lvp = if r.shadow_cascade == 0u32 { r.csm_cfg.cascade0.light_vp } else { r.csm_cfg.cascade1.light_vp }
+            let x_off = if r.shadow_cascade == 0u32 { 0u32 } else { r.shadow_h }
+            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_w, r.shadow_h, x_off, r.shadow_h, verts, indices, model, instance_id, lvp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
+        } else {
+            rasterize_shadow_mesh_3d_custom_atlas(mut r.shadow_map, r.shadow_size, r.shadow_size, 0u32, r.shadow_size, verts, indices, model, instance_id, r.shadow_cfg.light_vp, r.batch3d.light_rig, r.batch3d.fog, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_cfg)
+        }
+        return
+    }
+    let .Some(cam) = r.batch3d.camera else { return }
+    if r.target_stack.len() > 0u64 {
+        let rt = r.target_stack[r.target_stack.len() - 1u64]
+        if r.render_targets.is_valid(rt) {
+            let rt_i = rt.id.to_u64()
+            if r.render_targets.slots[rt_i].msaa_samples >= 2u32 {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].msaa_fb, .None)
+                match prev {
+                    .Some(mfb) => {
+                        mfb.blend = r.blend_mode
+                        mfb.render_state_3d = r.render_state_3d
+                        mfb.scissor = match r.scissor {
+                            .Some(sc) => .Some(Rect { x: sc.x * 2, y: sc.y * 2, w: sc.w * 2, h: sc.h * 2 }),
+                            .None => .None,
+                        }
+                        mfb.rasterize_mesh_3d_custom(cam, verts, indices, model, instance_id, texture, tint, r.batch3d.light_rig, r.batch3d.fog, r.batch3d.material_ext, r.batch3d.extra_lights, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
+                        r.render_targets.slots[rt_i].msaa_fb = .Some(move mfb)
+                    }
+                    .None => {}
+                }
+            } else {
+                let prev = std.mem.replace(mut r.render_targets.slots[rt_i].fb, .None)
+                match prev {
+                    .Some(rfb) => {
+                        rfb.blend = r.blend_mode
+                        rfb.render_state_3d = r.render_state_3d
+                        rfb.scissor = r.scissor
+                        rfb.rasterize_mesh_3d_custom(cam, verts, indices, model, instance_id, texture, tint, r.batch3d.light_rig, r.batch3d.fog, r.batch3d.material_ext, r.batch3d.extra_lights, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
+                        r.render_targets.slots[rt_i].fb = .Some(move rfb)
+                    }
+                    .None => {}
+                }
+            }
+            return
+        }
+    }
+    r.fb.blend = r.blend_mode
+    r.fb.render_state_3d = r.render_state_3d
+    r.fb.scissor = r.scissor
+    r.fb.rasterize_mesh_3d_custom(cam, verts, indices, model, instance_id, texture, tint, r.batch3d.light_rig, r.batch3d.fog, r.batch3d.material_ext, r.batch3d.extra_lights, r.shaders_3d, r.active_shader_3d, r.active_shader_3d_time, r.textures, r.shadow_map, r.shadow_w, r.shadow_h, r.shadow_cfg, r.csm_cfg, r.skybox, r.has_ibl)
+}
+
 pub fn SoftwareRenderer.draw_mesh_instanced_3d(
     mut r: SoftwareRenderer,
     mesh: Mesh3D,
@@ -1010,6 +1075,13 @@ pub fn SoftwareRenderer.draw_mesh_instanced_3d(
 ) {
     if instances.len() == 0u64 || mesh.indices.len() == 0u64 { return }
     r.flush_3d()
+    let use_custom = !r.active_shader_3d.is_none() && r.shaders_3d.is_valid(r.active_shader_3d)
+    if use_custom {
+        for i in 0..instances.len() {
+            r.render_custom_mesh_3d(mesh.vertices, mesh.indices, instances[i].to_mat4(), i.to_u32(), texture, instances[i].to_tint())
+        }
+        return
+    }
     let saved_mat = r.batch3d.material
     for i in 0..instances.len() {
         let m = instances[i].to_mat4()
@@ -1060,6 +1132,20 @@ pub fn SoftwareRenderer.draw_mesh_gpu(
     texture: TextureId,
     tint: Rgba,
 ) {
+    let use_custom = !r.active_shader_3d.is_none() && r.shaders_3d.is_valid(r.active_shader_3d)
+    if use_custom && r.gpu_meshes.is_valid(id) {
+        r.flush_3d()
+        let idx = id.id.to_u64()
+        let saved = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+        match saved {
+            .Some(ref_m) => {
+                r.render_custom_mesh_3d(ref_m.vertices, ref_m.indices, transform, 0u32, texture, tint)
+                r.gpu_meshes.slots[idx].mesh = .Some(move ref_m)
+            }
+            .None => {}
+        }
+        return
+    }
     r.gpu_meshes.push_to_batch(id, mut r.batch3d, transform, texture, tint)
 }
 
@@ -1071,6 +1157,21 @@ pub fn SoftwareRenderer.draw_mesh_gpu_instanced(
 ) {
     if instances.len() == 0u64 || !r.gpu_meshes.is_valid(id) || id.index_count == 0u32 { return }
     r.flush_3d()
+    let use_custom = !r.active_shader_3d.is_none() && r.shaders_3d.is_valid(r.active_shader_3d)
+    if use_custom {
+        let idx = id.id.to_u64()
+        let saved = std.mem.replace(mut r.gpu_meshes.slots[idx].mesh, .None)
+        match saved {
+            .Some(ref_m) => {
+                for i in 0..instances.len() {
+                    r.render_custom_mesh_3d(ref_m.vertices, ref_m.indices, instances[i].to_mat4(), i.to_u32(), texture, instances[i].to_tint())
+                }
+                r.gpu_meshes.slots[idx].mesh = .Some(move ref_m)
+            }
+            .None => {}
+        }
+        return
+    }
     let saved_mat = r.batch3d.material
     for i in 0..instances.len() {
         let m = instances[i].to_mat4()
@@ -1112,6 +1213,12 @@ pub fn SoftwareRenderer.push_mesh_3d(
     texture: TextureId,
     tint: Rgba,
 ) {
+    let use_custom = !r.active_shader_3d.is_none() && r.shaders_3d.is_valid(r.active_shader_3d)
+    if use_custom {
+        r.flush_3d()
+        r.render_custom_mesh_3d(mesh.vertices, mesh.indices, transform, 0u32, texture, tint)
+        return
+    }
     r.batch3d.push_mesh(mesh, transform, texture, tint)
 }
 
@@ -1967,6 +2074,9 @@ pub layer fletch.Headless.Software(width: u32, height: u32): Draw, Draw3D, fletc
     }
     fn set_shader_3d_vec4(id: Shader3DId, name: str, v: math.Vec4) -> bool {
         Shared.with_mutex(state) { mut r => r.shaders_3d.set_vec4(id, name, v) }
+    }
+    fn set_shader_3d_vec4_at(id: Shader3DId, name: str, index: u32, v: math.Vec4) -> bool {
+        Shared.with_mutex(state) { mut r => r.shaders_3d.set_vec4_at(id, name, index, v) }
     }
     fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool {
         Shared.with_mutex(state) { mut r => r.shaders_3d.set_color(id, name, c) }

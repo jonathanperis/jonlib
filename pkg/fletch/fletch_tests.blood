@@ -9968,7 +9968,7 @@ priv fn build_glb_with_clearcoat_specular() -> Vec<u8> {
 
 test "M57 GGX, clearcoat, wrap-SSS, fog, 16 lights, and CSM/PCSS math" {
     assert std.mem.size_of<Ext3DUniforms>() == 944u64
-    assert std.mem.size_of<Shader3DSceneUniforms>() == 288u64
+    assert std.mem.size_of<Shader3DSceneUniforms>() == 480u64
 
     let n = math.Vec3.Y
     let v = math.Vec3.new(0.0f32, 0.7f32, 0.714f32).normalize_or_zero()
@@ -11324,7 +11324,7 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
         assert set_shader_3d_texture_slot(sh, 1u32, t1)
         assert set_shader_3d_texture_slot(sh, 2u32, t2)
         assert set_shader_3d_texture_slot(sh, 3u32, t3)
-        assert !set_shader_3d_texture_slot(sh, 4u32, t0)
+        assert !set_shader_3d_texture_slot(sh, 8u32, t0)
         assert set_shader_3d_scene_depth(sh, render_texture_depth(rt))
 
         let cam = Camera3D { position: math.Vec3.new(0.0f32, 3.0f32, 6.0f32), target: math.Vec3.ZERO, up: math.Vec3.Y, fovy: 45.0f32, projection: .Perspective, z_near: 0.2f32, z_far: 30.0f32 }
@@ -11456,7 +11456,7 @@ fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
     let out_wgsl = emit_wgsl_3d(prog)
     let gl3 = emit_glsl300_3d(prog)
     assert m63_count_sub(hlsl, "_f3d_vs_boost") >= 1u64
-    assert m63_count_sub(hlsl, "float boost(") == 1u64
+    assert m63_count_sub(hlsl, "float boost(") == 2u64
     assert m63_count_sub(out_wgsl, "_f3d_vs_boost") >= 1u64
     assert m63_count_sub(out_wgsl, "fn boost(") == 1u64
     assert m63_count_sub(gl3.2, "u_flip_y > 0.0") >= 1u64
@@ -11656,4 +11656,248 @@ test "R3-07 copy_render_texture_depth and R3-13.2 sloped SSR ray-depth march" {
     let open_floor = image_get_pixel(ssr_img, 4u32, 14u32)
     assert bg_refl.r > open_floor.r
     assert fg_smear.r <= open_floor.r + 2u8
+}
+
+test "R3-08 Shader3D transpiler ceilings, arrays, mat3x3f, derivatives, varyings, discard, and 8 aux slots" {
+    let src = "
+struct Params {
+    tint: vec4f,
+    palette: array<vec4f, 20>,
+    flags: vec4f,
+}
+
+const WEIGHTS: array<f32, 3> = array<f32, 3>(0.25, 0.5, 0.25);
+
+fn forward_mix(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return helper_inner(a, b, t);
+}
+
+fn helper_inner(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return mix(a, b, clamp(t, 0.0, 1.0));
+}
+
+fn displace(pos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+    v_aux0 = vec4f(uv.x, uv.y, f32(instance_id()), pos.x);
+    set_varying_1(vec4f(local_pos().y, local_normal().y, 1.0, 0.0));
+    return pos;
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    if (uv.x < 0.05 && params.flags.y > 0.5) {
+        discard;
+    }
+    var acc: vec3f = vec3f(0.0);
+    var i: u32 = 0u;
+    while (i < 3u) {
+        acc += params.palette[i].xyz * WEIGHTS[i];
+        i++;
+    }
+    let last_p = params.palette[19].xyz;
+    let m3 = mat3x3f(1.0);
+    let m_rot = transpose(m3);
+    let r = m_rot * (acc + last_p * 0.25);
+    let k_rem = 5.5 % 2.0;
+    let k_mod = mod(-0.5, 2.0);
+    let inv_l = inversesqrt(4.0) + inverseSqrt(16.0) + rsqrt(4.0);
+    let mc = clamp(r, 0.0, 1.0);
+    let ms = smoothstep(0.0, 1.0, mc);
+    let mn = min(ms, 1.0);
+    let mx = max(mn, 0.0);
+    let pv = pow(max(mx, 0.01), vec3f(1.0, 1.0, 1.0));
+    let st = step(vec3f(0.0), pv);
+    let at = atan2(vec2f(1.0, 0.0), vec2f(0.0, 1.0));
+    let a7 = sample_aux(7, uv);
+    let dx = dFdx(v_aux0.x);
+    let dy = dFdy(v_aux0.y);
+    let fw = fwidth(uv.x);
+    let dboost = clamp(abs(dx) + abs(dy) + fw + k_rem * 0.01 + k_mod * 0.01 + inv_l * 0.01 + at.x * 0.01, 0.0, 0.5);
+    let out_rgb = forward_mix(mx * st * a7.xyz, params.tint.xyz, 0.25) + vec3f(dboost);
+    return vec4f(clamp(out_rgb, 0.0, 1.0), 1.0);
+}
+"
+    let prog = parse_shader_3d_wgsl(src)?
+    let msl = emit_msl_3d(prog)
+    let glsl = emit_glsl450_3d(prog)
+    let hlsl = emit_hlsl50_3d(prog)
+    let wgsl = emit_wgsl_3d(prog)
+    let es = emit_glsl300_3d(prog)
+
+    assert msl.contains("_aux7") && msl.contains("texture(10)") && msl.contains("rig_lights") && msl.contains("in.v_aux0") && msl.contains("discard_fragment()")
+    assert glsl.0.contains("binding=13") && glsl.2.contains("binding=9") && glsl.2.contains("rig_lights") && glsl.2.contains("discard;")
+    assert hlsl.contains("u_aux7 : register(t10)") && hlsl.contains("u_sdepth : register(t11)") && hlsl.contains("rig_lights[12]") && hlsl.contains("discard;")
+    assert wgsl.contains("tex_aux7") && wgsl.contains("@location(4) v_aux0") && wgsl.contains("rig_lights: array<vec4f, 12>") && wgsl.contains("discard;")
+    assert es.2.contains("u_params[64]") && es.2.contains("u_aux7") && es.2.contains("u3d_rig_lights[12]") && es.2.contains("(-u_flip_y) * dFdy")
+
+    // Verify 1024B struct Params packing (>256B), array element indexing, aux slot 7, and CPU eval + discard.
+    let sm = Shader3DSlotMap.new()
+    let sid = sm.load_wgsl("r3_08_full", src)?
+    assert sm.uses_derivatives(sid)
+    assert sm.has_displace(sid)
+    let texs = TextureSlotMap.new()
+    let green_img = gen_image_color(2u32, 2u32, Rgba { r: 64u8, g: 240u8, b: 80u8, a: 255u8 })
+    let aux7 = texs.insert(move green_img)
+    assert sm.set_aux_texture_slot(sid, 7u32, aux7)
+    assert !sm.set_aux_texture_slot(sid, 8u32, aux7)
+    assert sm.aux_texture_slot(sid, 7u32) == aux7
+    assert sm.set_vec4(sid, "tint", math.Vec4.new(0.2f32, 0.8f32, 0.2f32, 1.0f32))
+    assert sm.set_vec4_at(sid, "palette", 0u32, math.Vec4.new(0.8f32, 0.6f32, 0.4f32, 1.0f32))
+    assert sm.set_vec4_at(sid, "palette", 19u32, math.Vec4.new(1.0f32, 0.2f32, 0.4f32, 1.0f32))
+    assert sm.set_vec4(sid, "flags", math.Vec4.new(0.0f32, 1.0f32, 0.0f32, 0.0f32))
+    let packed = sm.pack_params_1024(sid)
+    assert packed.len() == 1024u64
+    // palette[19] starts at vec4 slot 1 + 19 = 20 -> byte offset 320 (> 256B!).
+    let p19_x = std.f32.from_bits(
+        packed[320u64].to_u32()
+        | (packed[321u64].to_u32() << 8u32)
+        | (packed[322u64].to_u32() << 16u32)
+        | (packed[323u64].to_u32() << 24u32),
+    )
+    assert std.f32.abs(p19_x - 1.0f32) < 0.001f32
+
+    let sc = Shader3DSceneUniforms.pack(math.Mat4.IDENTITY, math.Mat4.IDENTITY, math.Vec3.ZERO, 0.0f32, LightRig.default(), ShadowConfig.default(), Fog3D.off(), false)
+    let (_vp, _vn, va0, va1) = sm.eval_vertex_ex(sid, math.Vec3.new(1.0f32, 2.0f32, 0.0f32), math.Vec3.Y, math.Vec2.new(0.4f32, 0.6f32), WHITE, math.Mat4.IDENTITY, 7u32, sc, texs)
+    assert std.f32.abs(va0.z - 7.0f32) < 0.001f32
+    assert std.f32.abs(va1.x - 2.0f32) < 0.001f32
+
+    let dd = S3dDerivDeltas {
+        active: true,
+        dx_wpos: math.Vec3.ZERO, dy_wpos: math.Vec3.ZERO,
+        dx_wnrm: math.Vec3.ZERO, dy_wnrm: math.Vec3.ZERO,
+        dx_uv: math.Vec2.new(0.25f32, 0.0f32), dy_uv: math.Vec2.ZERO,
+        dx_col: math.Vec4.ZERO, dy_col: math.Vec4.ZERO,
+        dx_v0: math.Vec4.new(0.1f32, 0.0f32, 0.0f32, 0.0f32), dy_v0: math.Vec4.new(0.0f32, 0.2f32, 0.0f32, 0.0f32),
+        dx_v1: math.Vec4.ZERO, dy_v1: math.Vec4.ZERO,
+    }
+    let disc = sm.eval_fragment_ex_full(sid, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.new(0.01f32, 0.5f32), (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), ExtraLights3D.empty(), va0, va1, dd)
+    assert disc.3 == 0.0f32
+    let lit = sm.eval_fragment_ex_full(sid, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.new(0.5f32, 0.5f32), (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), ExtraLights3D.empty(), va0, va1, dd)
+    assert lit.3 == 1.0f32 && lit.1 > lit.0 && lit.1 > 0.35f32
+    // Derivative boost should differ strictly from zero-derivative evaluation.
+    let lit0 = sm.eval_fragment_ex_full(sid, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.new(0.5f32, 0.5f32), (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), ExtraLights3D.empty(), va0, va1, S3dDerivDeltas.none())
+    assert lit.0 > lit0.0 + 0.001f32
+}
+
+test "R3-06 instanced displace_world, instance_id, world_pos, color and shadow parity" {
+    let src = "
+fn displace_world(wpos: vec3f, wnrm: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+    let lift = f32(instance_id()) * 1.5;
+    v_aux0 = vec4f(wpos.x, local_pos().x, lift, 1.0);
+    return world_pos(local_pos()) + vec3f(0.0, lift, 0.0);
+}
+
+fn displace_world_normal(wpos: vec3f, wnrm: vec3f, uv: vec2f, color: vec4f) -> vec3f {
+    return wnrm;
+}
+
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    let r = select(0.2, 1.0, v_aux0.z > 0.5);
+    return vec4f(r, 0.3, 0.2, 1.0);
+}
+"
+    let quad = Mesh3D {
+        vertices: [
+            Vertex3D.solid(math.Vec3.new(-0.6f32, -0.6f32, 0.0f32), math.Vec3.Z, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.6f32, -0.6f32, 0.0f32), math.Vec3.Z, WHITE),
+            Vertex3D.solid(math.Vec3.new(0.6f32, 0.6f32, 0.0f32), math.Vec3.Z, WHITE),
+            Vertex3D.solid(math.Vec3.new(-0.6f32, 0.6f32, 0.0f32), math.Vec3.Z, WHITE),
+        ],
+        indices: [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    }
+    let insts: [Instance3D; 2] = [
+        Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(-1.2f32, 0.0f32, 0.0f32)), WHITE),
+        Instance3D.from_transform(math.Mat4.from_translation(math.Vec3.new(1.2f32, -1.5f32, 0.0f32)), WHITE),
+    ]
+    let cam = Camera3D {
+        position: math.Vec3.new(0.0f32, 0.0f32, 6.0f32),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fovy: 4.0f32,
+        projection: .Orthographic,
+        z_near: 0.1f32,
+        z_far: 20.0f32,
+    }
+    provide { Headless.Software(64u32, 48u32) } {
+        let sh = load_shader_3d_wgsl("r3_06_inst_world", src)?
+        let gmesh = load_mesh_gpu(quad)
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_instanced_3d(quad, insts, TextureId.NONE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        let img_cpu = Headless.snapshot_image()
+
+        clear_background(BLACK)
+        begin_mode_3d(cam)
+        begin_shader_mode_3d(sh, 0.0f32)
+        draw_mesh_gpu_instanced(gmesh, insts, TextureId.NONE)
+        end_shader_mode_3d()
+        end_mode_3d()
+        let img_gpu = Headless.snapshot_image()
+
+        // Instance 0 stays at y=0 (x=-1.2 -> left), low red. Instance 1 lifts by +1.5 to y=0 (x=+1.2 -> right), high red.
+        let p0 = image_get_pixel(img_cpu, 16u32, 24u32)
+        let p1 = image_get_pixel(img_cpu, 48u32, 24u32)
+        let g1 = image_get_pixel(img_gpu, 48u32, 24u32)
+        assert p0.b > 20u8 && p0.r < 80u8
+        assert p1.r > 200u8 && g1.r > 200u8
+        assert unload_mesh_gpu(gmesh)
+        assert unload_shader_3d(sh)
+    }
+}
+
+test "R3-13.1 Shader3D eval_extra_lights, eval_extra_lights_pbr, rig_lights[1..3], and Fog3D parity" {
+    let src_diff = "
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    let lit = eval_extra_lights(wpos, normal);
+    return vec4f(lit, 1.0);
+}
+"
+    let src_pbr = "
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    let lit = eval_extra_lights_pbr(wpos, normal, vec3f(0.8, 0.8, 0.8), 0.2, 0.3);
+    return vec4f(lit, 1.0);
+}
+"
+    let src_fog = "
+fn shade_3d(wpos: vec3f, normal: vec3f, uv: vec2f, color: vec4f) -> vec4f {
+    return vec4f(apply_fog(vec3f(0.0, 0.0, 0.0), wpos), 1.0);
+}
+"
+    let sm = Shader3DSlotMap.new()
+    let s_diff = sm.load_wgsl("r3_13_diff", src_diff)?
+    let s_pbr = sm.load_wgsl("r3_13_pbr", src_pbr)?
+    let s_fog = sm.load_wgsl("r3_13_fog", src_fog)?
+    let texs = TextureSlotMap.new()
+
+    // Point light at d = 2.0 above origin: built-in attenuation = (1 - 2/10)^2 / (1 + 0.09*2 + 0.032*4) = 0.64 / 1.308.
+    let rig = LightRig.default()
+    rig.lights[1] = Light3D.point(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), WHITE, 1.0f32, 10.0f32)
+    let sc = Shader3DSceneUniforms.pack(math.Mat4.IDENTITY, math.Mat4.IDENTITY, math.Vec3.new(0.0f32, 2.0f32, 4.0f32), 0.0f32, rig, ShadowConfig.default(), Fog3D.off(), false)
+    let expected_atten = (0.8f32 * 0.8f32) / (1.0f32 + 0.09f32 * 2.0f32 + 0.032f32 * 4.0f32)
+    let c_rig = sm.eval_fragment_ex_full(s_diff, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), ExtraLights3D.empty(), math.Vec4.ZERO, math.Vec4.ZERO, S3dDerivDeltas.none())
+    assert std.f32.abs(c_rig.0 - expected_atten) < 0.005f32
+
+    let extra = ExtraLights3D.empty()
+    assert extra.push(Light3D.point(math.Vec3.new(0.0f32, 2.0f32, 0.0f32), WHITE, 1.0f32, 10.0f32))
+    let c_pbr = sm.eval_fragment_ex_full(s_pbr, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, Skybox3D.default(), false, Fog3D.off(), Material3DExt.default(), extra, math.Vec4.ZERO, math.Vec4.ZERO, S3dDerivDeltas.none())
+    assert c_pbr.0 > expected_atten && c_pbr.0 <= 1.0f32
+
+    // Fog3D max_opacity=0.5 + height_density=0.8 + sky_blend=1.0 should blend toward sky color and cap at 0.5.
+    let fog = Fog3D {
+        mode: .Linear,
+        color: Rgba { r: 255u8, g: 0u8, b: 0u8, a: 255u8 },
+        start: 1.0f32,
+        end: 5.0f32,
+        density: 0.05f32,
+        base_height: 0.0f32,
+        height_falloff: 0.5f32,
+        height_density: 0.8f32,
+        max_opacity: 0.5f32,
+        sky_blend: 1.0f32,
+    }
+    let sky = Skybox3D { zenith: Rgba { r: 0u8, g: 0u8, b: 255u8, a: 255u8 }, horizon: Rgba { r: 0u8, g: 200u8, b: 255u8, a: 255u8 }, ground: Rgba { r: 0u8, g: 50u8, b: 50u8, a: 255u8 } }
+    let sc_f = Shader3DSceneUniforms.pack(math.Mat4.IDENTITY, math.Mat4.IDENTITY, math.Vec3.new(0.0f32, 0.0f32, 20.0f32), 0.0f32, LightRig.default(), ShadowConfig.default(), fog, false)
+    let c_fog = sm.eval_fragment_ex_full(s_fog, math.Vec3.ZERO, math.Vec3.Y, math.Vec2.ZERO, (1.0f32, 1.0f32, 1.0f32, 1.0f32), sc_f, TextureId.NONE, texs, 1.0f32, math.Vec2.ZERO, sky, true, fog, Material3DExt.default(), ExtraLights3D.empty(), math.Vec4.ZERO, math.Vec4.ZERO, S3dDerivDeltas.none())
+    assert c_fog.0 < 0.05f32 && c_fog.2 > 0.35f32 && c_fog.2 < 0.55f32
 }

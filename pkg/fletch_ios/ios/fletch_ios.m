@@ -960,12 +960,12 @@ typedef struct FletchShader3DSlot {
     BOOL customShader3dActive;
     uint32_t customShader3dSlot;
     uint32_t customShader3dGen;
-    uint32_t customAuxSlot[4];
-    uint32_t customAuxGen[4];
+    uint32_t customAuxSlot[8];
+    uint32_t customAuxGen[8];
     uint32_t customSceneDepthSlot;
     uint32_t customSceneDepthGen;
     FletchShader3DScene customScene3d;
-    uint8_t customParams3d[256];
+    uint8_t customParams3d[1024];
     uint32_t pbrNormalSlot;
     uint32_t pbrNormalGen;
     uint32_t pbrMrSlot;
@@ -4471,10 +4471,10 @@ int32_t fletch_ios_set_custom_shader_3d(
 void fletch_ios_set_custom_shader_3d_slot(uint64_t handle, uint32_t slot_idx, uint32_t tex_slot, uint32_t tex_gen) {
     if (handle == 0u) return;
     FletchIosCtx *ctx = (__bridge FletchIosCtx *)(void *)(uintptr_t)handle;
-    if (slot_idx < 4u) {
+    if (slot_idx < 8u) {
         ctx->customAuxSlot[slot_idx] = tex_slot;
         ctx->customAuxGen[slot_idx] = tex_gen;
-    } else if (slot_idx == 4u) {
+    } else if (slot_idx == 8u) {
         ctx->customSceneDepthSlot = tex_slot;
         ctx->customSceneDepthGen = tex_gen;
     }
@@ -4716,8 +4716,8 @@ static int32_t submit_batch_3d_impl(
                 if (instBuf != nil) {
                     [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
                 }
-                [enc setVertexBytes:ctx->customParams3d length:256 atIndex:3];
-                for (uint32_t ai = 0u; ai < 4u; ai++) {
+                [enc setVertexBytes:ctx->customParams3d length:1024 atIndex:3];
+                for (uint32_t ai = 0u; ai < 8u; ai++) {
                     id<MTLSamplerState> as = ctx->samplers[0];
                     id<MTLTexture> at = lookup_texture_and_sampler(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai], &as);
                     if (is_active_rt_tex_slot(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai]) || at == ctx->shadowTex) {
@@ -4806,9 +4806,9 @@ static int32_t submit_batch_3d_impl(
                 [enc setVertexBuffer:vbuf offset:voff atIndex:0];
                 [enc setVertexBytes:&sc length:sizeof(FletchShader3DScene) atIndex:1];
                 if (instBuf != nil) [enc setVertexBuffer:instBuf offset:instOff atIndex:2];
-                [enc setVertexBytes:ctx->customParams3d length:256 atIndex:3];
+                [enc setVertexBytes:ctx->customParams3d length:1024 atIndex:3];
                 [enc setFragmentBytes:&sc length:sizeof(FletchShader3DScene) atIndex:0];
-                [enc setFragmentBytes:ctx->customParams3d length:256 atIndex:1];
+                [enc setFragmentBytes:ctx->customParams3d length:1024 atIndex:1];
                 [enc setFragmentBytes:&ctx->env3d length:sizeof(FletchEnvShadowUniforms) atIndex:2];
                 FletchExt3DUniforms extCopy = ctx->ext3d;
                 extCopy.extra_meta[2] = (float)target.width;
@@ -4816,7 +4816,7 @@ static int32_t submit_batch_3d_impl(
                 [enc setFragmentBytes:&extCopy length:sizeof(FletchExt3DUniforms) atIndex:3];
                 id<MTLTexture> shTex = (ctx->env3d.shadow_params[0] > 0.5f && ctx->shadowTex != nil) ? ctx->shadowTex : ctx->dummyShadowTex;
                 [enc setFragmentTexture:shTex atIndex:1];
-                for (uint32_t ai = 0u; ai < 4u; ai++) {
+                for (uint32_t ai = 0u; ai < 8u; ai++) {
                     id<MTLSamplerState> auxSmp = ctx->samplers[0];
                     id<MTLTexture> auxTex = lookup_texture_and_sampler(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai], &auxSmp);
                     if (is_active_rt_tex_slot(ctx, ctx->customAuxSlot[ai], ctx->customAuxGen[ai])) { auxTex = ctx->whiteTex; auxSmp = ctx->samplers[0]; }
@@ -4833,7 +4833,7 @@ static int32_t submit_batch_3d_impl(
                         sdepthTex = ds->tex;
                     }
                 }
-                [enc setFragmentTexture:sdepthTex atIndex:6];
+                [enc setFragmentTexture:sdepthTex atIndex:10];
                 for (size_t i = 0; i < cmd_count; i++) {
                     FletchDrawCmd cmd = cmds[i];
                     if (cmd.index_count == 0u || (size_t)cmd.first_index > index_count ||

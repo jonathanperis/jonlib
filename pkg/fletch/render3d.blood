@@ -2537,6 +2537,7 @@ pub service Draw3D {
     fn set_shader_3d_vec2(id: Shader3DId, name: str, v: math.Vec2) -> bool
     fn set_shader_3d_vec3(id: Shader3DId, name: str, v: math.Vec3) -> bool
     fn set_shader_3d_vec4(id: Shader3DId, name: str, v: math.Vec4) -> bool
+    fn set_shader_3d_vec4_at(id: Shader3DId, name: str, index: u32, v: math.Vec4) -> bool
     fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool
     fn set_shader_3d_texture(id: Shader3DId, tex: TextureId) -> bool
     fn set_shader_3d_texture_slot(id: Shader3DId, slot: u32, tex: TextureId) -> bool
@@ -2611,6 +2612,18 @@ pub fn set_shader_3d_vec3(id: Shader3DId, name: str, v: math.Vec3) -> bool needs
 }
 pub fn set_shader_3d_vec4(id: Shader3DId, name: str, v: math.Vec4) -> bool needs { Draw3D } {
     Draw3D.set_shader_3d_vec4(id, name, v)
+}
+pub fn set_shader_3d_vec4_at(id: Shader3DId, name: str, index: u32, v: math.Vec4) -> bool needs { Draw3D } {
+    Draw3D.set_shader_3d_vec4_at(id, name, index, v)
+}
+pub fn set_shader_3d_vec4_array(id: Shader3DId, name: str, values: [math.Vec4]) -> bool needs { Draw3D } {
+    let all_ok = true
+    for i in 0..values.len() {
+        if !Draw3D.set_shader_3d_vec4_at(id, name, i.to_u32(), values[i]) {
+            all_ok = false
+        }
+    }
+    all_ok
 }
 pub fn set_shader_3d_color(id: Shader3DId, name: str, c: Rgba) -> bool needs { Draw3D } {
     Draw3D.set_shader_3d_color(id, name, c)
@@ -3350,6 +3363,178 @@ pub fn rasterize_shadow_batch_3d_atlas(
     }
 }
 
+priv struct C3dClipVert {
+    clip: math.Vec4
+    wpos: math.Vec3
+    wnrm: math.Vec3
+    uv: math.Vec2
+    other: math.Vec3
+    a: f32
+    v_aux0: math.Vec4
+    v_aux1: math.Vec4
+}
+
+priv fn zero_c3d_clip_vert() -> C3dClipVert {
+    C3dClipVert {
+        clip: math.Vec4.ZERO, wpos: math.Vec3.ZERO, wnrm: math.Vec3.ZERO,
+        uv: math.Vec2.ZERO, other: math.Vec3.ZERO, a: 0.0f32,
+        v_aux0: math.Vec4.ZERO, v_aux1: math.Vec4.ZERO,
+    }
+}
+
+priv fn copy_c3d_clip_vert(v: view C3dClipVert) -> C3dClipVert {
+    C3dClipVert {
+        clip: v.clip, wpos: v.wpos, wnrm: v.wnrm, uv: v.uv,
+        other: v.other, a: v.a, v_aux0: v.v_aux0, v_aux1: v.v_aux1,
+    }
+}
+
+priv fn lerp_c3d_clip(a: view C3dClipVert, b: view C3dClipVert, t: f32) -> C3dClipVert {
+    C3dClipVert {
+        clip: math.Vec4.lerp(a.clip, b.clip, t),
+        wpos: math.Vec3.lerp(a.wpos, b.wpos, t),
+        wnrm: math.Vec3.lerp(a.wnrm, b.wnrm, t),
+        uv: math.Vec2.lerp(a.uv, b.uv, t),
+        other: math.Vec3.lerp(a.other, b.other, t),
+        a: a.a + (b.a - a.a) * t,
+        v_aux0: math.Vec4.lerp(a.v_aux0, b.v_aux0, t),
+        v_aux1: math.Vec4.lerp(a.v_aux1, b.v_aux1, t),
+    }
+}
+
+priv fn clip_c3d_poly_plane(in_v: [C3dClipVert], in_count: u64, use_z: bool, mut out: [C3dClipVert]) -> u64 {
+    let out_count: u64 = 0u64
+    if in_count == 0u64 { return 0u64 }
+    for i in 0..in_count {
+        let a: view C3dClipVert = in_v[i]
+        let b: view C3dClipVert = in_v[(i + 1u64) % in_count]
+        let da = if use_z { a.clip.z } else { a.clip.w - 0.001f32 }
+        let db = if use_z { b.clip.z } else { b.clip.w - 0.001f32 }
+        let a_in = da >= 0.0f32
+        let b_in = db >= 0.0f32
+        if a_in && b_in {
+            if out_count < 6u64 { out[out_count] = copy_c3d_clip_vert(b); out_count += 1u64 }
+        } else if a_in && !b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_c3d_clip(a, b, t); out_count += 1u64 }
+        } else if !a_in && b_in {
+            let t = da / (da - db)
+            if out_count < 6u64 { out[out_count] = lerp_c3d_clip(a, b, t); out_count += 1u64 }
+            if out_count < 6u64 { out[out_count] = copy_c3d_clip_vert(b); out_count += 1u64 }
+        }
+    }
+    out_count
+}
+
+priv struct C3dScreenVert {
+    sx: f32
+    sy: f32
+    sz: f32
+    inv_w: f32
+    wpos: math.Vec3
+    wnrm: math.Vec3
+    uv: math.Vec2
+    other: math.Vec3
+    a: f32
+    v_aux0: math.Vec4
+    v_aux1: math.Vec4
+}
+
+priv fn project_c3d_vert(cv: view C3dClipVert, fw: f32, fh: f32) -> C3dScreenVert {
+    let inv_w = 1.0f32 / cv.clip.w
+    C3dScreenVert {
+        sx: (cv.clip.x * inv_w + 1.0f32) * 0.5f32 * fw,
+        sy: (1.0f32 - cv.clip.y * inv_w) * 0.5f32 * fh,
+        sz: cv.clip.z * inv_w,
+        inv_w,
+        wpos: cv.wpos,
+        wnrm: cv.wnrm,
+        uv: cv.uv,
+        other: cv.other,
+        a: cv.a,
+        v_aux0: cv.v_aux0,
+        v_aux1: cv.v_aux1,
+    }
+}
+
+priv fn rasterize_shadow_tris_3d_custom_atlas(
+    mut shadow_map: [f32],
+    atlas_w: u32,
+    atlas_h: u32,
+    x_offset: u32,
+    tile_size: u32,
+    verts: [Vertex3D],
+    indices: [u32],
+    first_index: u64,
+    index_count: u64,
+    model: math.Mat4,
+    instance_id: u32,
+    light_vp: math.Mat4,
+    scene: view Shader3DSceneUniforms,
+    shaders_3d: view Shader3DSlotMap,
+    shader_id: Shader3DId,
+    textures: TextureSlotMap,
+) {
+    let v_len = verts.len()
+    let i_len = indices.len()
+    let idx = first_index
+    let end = first_index + index_count
+    while idx + 2u64 < end && idx + 2u64 < i_len {
+        let i0 = indices[idx].to_u64()
+        let i1 = indices[idx + 1u64].to_u64()
+        let i2 = indices[idx + 2u64].to_u64()
+        if i0 < v_len && i1 < v_len && i2 < v_len {
+            let va = verts[i0]
+            let vb = verts[i1]
+            let vc = verts[i2]
+            let (pa, na, _a0, _a1) = shaders_3d.eval_vertex_ex(shader_id, va.pos, va.normal, va.uv, va.color, model, instance_id, scene, textures)
+            let (pb, nb, _b0, _b1) = shaders_3d.eval_vertex_ex(shader_id, vb.pos, vb.normal, vb.uv, vb.color, model, instance_id, scene, textures)
+            let (pc, nc, _c0, _c1) = shaders_3d.eval_vertex_ex(shader_id, vc.pos, vc.normal, vc.uv, vc.color, model, instance_id, scene, textures)
+            rasterize_shadow_tri_atlas(
+                mut shadow_map,
+                atlas_w,
+                atlas_h,
+                x_offset,
+                tile_size,
+                Vertex3D.new(pa, na, va.uv, va.color),
+                Vertex3D.new(pb, nb, vb.uv, vb.color),
+                Vertex3D.new(pc, nc, vc.uv, vc.color),
+                light_vp,
+            )
+        }
+        idx += 3u64
+    }
+}
+
+/// Depth-only software shadow-map rasterization executing custom `Shader3DId` vertex displacement on local mesh data.
+pub fn rasterize_shadow_mesh_3d_custom_atlas(
+    mut shadow_map: [f32],
+    atlas_w: u32,
+    atlas_h: u32,
+    x_offset: u32,
+    tile_size: u32,
+    verts: [Vertex3D],
+    indices: [u32],
+    model: math.Mat4,
+    instance_id: u32,
+    light_vp: math.Mat4,
+    light_rig: view LightRig,
+    fog: Fog3D,
+    shaders_3d: view Shader3DSlotMap,
+    shader_id: Shader3DId,
+    time_sec: f32,
+    textures: TextureSlotMap,
+    shadow_cfg: view ShadowConfig,
+) {
+    if atlas_w == 0u32 || atlas_h == 0u32 || shadow_map.len() < atlas_w.to_u64() * atlas_h.to_u64() { return }
+    let scene = Shader3DSceneUniforms.pack(light_vp, model, math.Vec3.ZERO, time_sec, light_rig, shadow_cfg, fog, false)
+    rasterize_shadow_tris_3d_custom_atlas(
+        mut shadow_map, atlas_w, atlas_h, x_offset, tile_size,
+        verts, indices, 0u64, indices.len(), model, instance_id,
+        light_vp, scene, shaders_3d, shader_id, textures,
+    )
+}
+
 /// Depth-only software shadow-map rasterization executing custom `Shader3DId` vertex displacement.
 pub fn rasterize_shadow_batch_3d_custom_atlas(
     mut shadow_map: [f32],
@@ -3367,37 +3552,13 @@ pub fn rasterize_shadow_batch_3d_custom_atlas(
 ) {
     if atlas_w == 0u32 || atlas_h == 0u32 || shadow_map.len() < atlas_w.to_u64() * atlas_h.to_u64() { return }
     let scene = Shader3DSceneUniforms.pack(light_vp, math.Mat4.IDENTITY, math.Vec3.ZERO, time_sec, batch.light_rig, shadow_cfg, batch.fog, false)
-    let v_len = batch.vertices.len()
-    let i_len = batch.indices.len()
     for ci in 0..batch.commands.len() {
         let cmd = batch.commands[ci]
-        let idx = cmd.first_index.to_u64()
-        let end = idx + cmd.index_count.to_u64()
-        while idx + 2u64 < end && idx + 2u64 < i_len {
-            let i0 = batch.indices[idx].to_u64()
-            let i1 = batch.indices[idx + 1u64].to_u64()
-            let i2 = batch.indices[idx + 2u64].to_u64()
-            if i0 < v_len && i1 < v_len && i2 < v_len {
-                let va = batch.vertices[i0]
-                let vb = batch.vertices[i1]
-                let vc = batch.vertices[i2]
-                let (pa, na) = shaders_3d.eval_vertex(shader_id, va.pos, va.normal, va.uv, va.color, scene, textures)
-                let (pb, nb) = shaders_3d.eval_vertex(shader_id, vb.pos, vb.normal, vb.uv, vb.color, scene, textures)
-                let (pc, nc) = shaders_3d.eval_vertex(shader_id, vc.pos, vc.normal, vc.uv, vc.color, scene, textures)
-                rasterize_shadow_tri_atlas(
-                    mut shadow_map,
-                    atlas_w,
-                    atlas_h,
-                    x_offset,
-                    tile_size,
-                    Vertex3D.new(pa, na, va.uv, va.color),
-                    Vertex3D.new(pb, nb, vb.uv, vb.color),
-                    Vertex3D.new(pc, nc, vc.uv, vc.color),
-                    light_vp,
-                )
-            }
-            idx += 3u64
-        }
+        rasterize_shadow_tris_3d_custom_atlas(
+            mut shadow_map, atlas_w, atlas_h, x_offset, tile_size,
+            batch.vertices, batch.indices, cmd.first_index.to_u64(), cmd.index_count.to_u64(),
+            math.Mat4.IDENTITY, 0u32, light_vp, scene, shaders_3d, shader_id, textures,
+        )
     }
 }
 
@@ -3937,7 +4098,209 @@ pub fn Framebuffer.rasterize_batch_3d_env(
     fb.rasterize_batch_3d_env_ext(batch, textures, shadow_map, shadow_size, shadow_size, shadow_cfg, empty_csm, sky, has_ibl)
 }
 
-/// Depth-buffered custom 3D WGSL shader rasterization executing `displace`, `displace_normal`, and `shade_3d`.
+priv fn Framebuffer.rasterize_tris_3d_custom(
+    mut fb: Framebuffer,
+    cam_pos: math.Vec3,
+    vp: math.Mat4,
+    scene: view Shader3DSceneUniforms,
+    verts: [Vertex3D],
+    indices: [u32],
+    first_index: u64,
+    index_count: u64,
+    model: math.Mat4,
+    instance_id: u32,
+    texture: TextureId,
+    tint: Rgba,
+    fog: Fog3D,
+    mat_ext: Material3DExt,
+    extra_lights: view ExtraLights3D,
+    shaders_3d: view Shader3DSlotMap,
+    shader_id: Shader3DId,
+    textures: TextureSlotMap,
+    shadow_map: [f32],
+    atlas_w: u32,
+    atlas_h: u32,
+    shadow_cfg: view ShadowConfig,
+    csm_cfg: view CsmShadowConfig,
+    sky: Skybox3D,
+    has_ibl: bool,
+) {
+    let fw = fb.width.to_f32()
+    let fh = fb.height.to_f32()
+    let w_u64 = fb.width.to_u64()
+    let v_len = verts.len()
+    let i_len = indices.len()
+    let need_deriv = shaders_3d.uses_derivatives(shader_id)
+    let idx = first_index
+    let end = first_index + index_count
+    while idx + 2u64 < end && idx + 2u64 < i_len {
+        let i0 = indices[idx].to_u64()
+        let i1 = indices[idx + 1u64].to_u64()
+        let i2 = indices[idx + 2u64].to_u64()
+        if i0 < v_len && i1 < v_len && i2 < v_len {
+            let va = verts[i0]
+            let vb = verts[i1]
+            let vc = verts[i2]
+            let ca = va.color.tint(tint)
+            let cb = vb.color.tint(tint)
+            let cc = vc.color.tint(tint)
+            let (pa, na, va0, va1) = shaders_3d.eval_vertex_ex(shader_id, va.pos, va.normal, va.uv, ca, model, instance_id, scene, textures)
+            let (pb, nb, vb0, vb1) = shaders_3d.eval_vertex_ex(shader_id, vb.pos, vb.normal, vb.uv, cb, model, instance_id, scene, textures)
+            let (pc, nc, vc0, vc1) = shaders_3d.eval_vertex_ex(shader_id, vc.pos, vc.normal, vc.uv, cc, model, instance_id, scene, textures)
+            let poly: [C3dClipVert; 6] = [
+                C3dClipVert { clip: vp.mul_vec4(pa.extend(1.0f32)), wpos: pa, wnrm: na, uv: va.uv, other: math.Vec3.new(ca.r.to_f32() / 255.0f32, ca.g.to_f32() / 255.0f32, ca.b.to_f32() / 255.0f32), a: ca.a.to_f32() / 255.0f32, v_aux0: va0, v_aux1: va1 },
+                C3dClipVert { clip: vp.mul_vec4(pb.extend(1.0f32)), wpos: pb, wnrm: nb, uv: vb.uv, other: math.Vec3.new(cb.r.to_f32() / 255.0f32, cb.g.to_f32() / 255.0f32, cb.b.to_f32() / 255.0f32), a: cb.a.to_f32() / 255.0f32, v_aux0: vb0, v_aux1: vb1 },
+                C3dClipVert { clip: vp.mul_vec4(pc.extend(1.0f32)), wpos: pc, wnrm: nc, uv: vc.uv, other: math.Vec3.new(cc.r.to_f32() / 255.0f32, cc.g.to_f32() / 255.0f32, cc.b.to_f32() / 255.0f32), a: cc.a.to_f32() / 255.0f32, v_aux0: vc0, v_aux1: vc1 },
+                zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(),
+            ]
+            let buf1: [C3dClipVert; 6] = [zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert()]
+            let c1_n = clip_c3d_poly_plane(poly, 3u64, false, mut buf1)
+            if c1_n >= 3u64 {
+                let buf2: [C3dClipVert; 6] = [zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert(), zero_c3d_clip_vert()]
+                let c2_n = clip_c3d_poly_plane(buf1, c1_n, true, mut buf2)
+                if c2_n >= 3u64 {
+                    let p0 = project_c3d_vert(buf2[0u64], fw, fh)
+                    for k in 1u64..(c2_n - 1u64) {
+                        let a = p0
+                        let b = project_c3d_vert(buf2[k], fw, fh)
+                        let c = project_c3d_vert(buf2[k + 1u64], fw, fh)
+                        let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
+                        if !std.f32.is_finite(area) || std.f32.abs(area) < 0.000001f32 { continue }
+                        let rs = fb.render_state_3d
+                        if should_cull_area(rs.cull_mode, area) { continue }
+                        if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
+                        let x0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))), 0.0f32, fw).to_i32()
+                        let x1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))), 0.0f32, fw).to_i32()
+                        let y0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy))), 0.0f32, fh).to_i32()
+                        let y1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy))), 0.0f32, fh).to_i32()
+                        if x0 >= x1 || y0 >= y1 { continue }
+                        let inv_area = 1.0f32 / area
+                        let db0_dx = (b.sy - c.sy) * inv_area
+                        let db1_dx = (c.sy - a.sy) * inv_area
+                        let db2_dx = (a.sy - b.sy) * inv_area
+                        let db0_dy = (c.sx - b.sx) * inv_area
+                        let db1_dy = (a.sx - c.sx) * inv_area
+                        let db2_dy = (b.sx - a.sx) * inv_area
+                        let d_den_dx = a.inv_w * db0_dx + b.inv_w * db1_dx + c.inv_w * db2_dx
+                        let d_den_dy = a.inv_w * db0_dy + b.inv_w * db1_dy + c.inv_w * db2_dy
+                        let tl0 = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
+                        let tl1 = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
+                        let tl2 = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
+                        let y = y0
+                        while y < y1 {
+                            let py = y.to_f32() + 0.5f32
+                            let row_base = y.to_u64() * w_u64
+                            let x = x0
+                            while x < x1 {
+                                let px = x.to_f32() + 0.5f32
+                                let w0 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
+                                let w1 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
+                                let w2 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
+                                if (w0 > 0.0f32 || (w0 == 0.0f32 && tl0)) && (w1 > 0.0f32 || (w1 == 0.0f32 && tl1)) && (w2 > 0.0f32 || (w2 == 0.0f32 && tl2)) {
+                                    let b0 = w0 * inv_area; let b1 = w1 * inv_area; let b2 = w2 * inv_area
+                                    let z = a.sz * b0 + b.sz * b1 + c.sz * b2
+                                    let d_idx = row_base + x.to_u64()
+                                    if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && depth_test_passes(rs.depth_test, z, fb.depth[d_idx]) {
+                                        let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
+                                        if denom > 0.000000001f32 {
+                                            let inv_d = 1.0f32 / denom
+                                            let pc0 = a.inv_w * b0 * inv_d; let pc1 = b.inv_w * b1 * inv_d; let pc2 = c.inv_w * b2 * inv_d
+                                            let wpos = math.Vec3.new(a.wpos.x * pc0 + b.wpos.x * pc1 + c.wpos.x * pc2, a.wpos.y * pc0 + b.wpos.y * pc1 + c.wpos.y * pc2, a.wpos.z * pc0 + b.wpos.z * pc1 + c.wpos.z * pc2)
+                                            let n_raw = math.Vec3.new(a.wnrm.x * pc0 + b.wnrm.x * pc1 + c.wnrm.x * pc2, a.wnrm.y * pc0 + b.wnrm.y * pc1 + c.wnrm.y * pc2, a.wnrm.z * pc0 + b.wnrm.z * pc1 + c.wnrm.z * pc2)
+                                            let wn = n_raw.normalize_or_zero()
+                                            let uv = math.Vec2.new(a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2, a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2)
+                                            let vc_col = (a.other.x * pc0 + b.other.x * pc1 + c.other.x * pc2, a.other.y * pc0 + b.other.y * pc1 + c.other.y * pc2, a.other.z * pc0 + b.other.z * pc1 + c.other.z * pc2, a.a * pc0 + b.a * pc1 + c.a * pc2)
+                                            let v0i = math.Vec4.new(a.v_aux0.x * pc0 + b.v_aux0.x * pc1 + c.v_aux0.x * pc2, a.v_aux0.y * pc0 + b.v_aux0.y * pc1 + c.v_aux0.y * pc2, a.v_aux0.z * pc0 + b.v_aux0.z * pc1 + c.v_aux0.z * pc2, a.v_aux0.w * pc0 + b.v_aux0.w * pc1 + c.v_aux0.w * pc2)
+                                            let v1i = math.Vec4.new(a.v_aux1.x * pc0 + b.v_aux1.x * pc1 + c.v_aux1.x * pc2, a.v_aux1.y * pc0 + b.v_aux1.y * pc1 + c.v_aux1.y * pc2, a.v_aux1.z * pc0 + b.v_aux1.z * pc1 + c.v_aux1.z * pc2, a.v_aux1.w * pc0 + b.v_aux1.w * pc1 + c.v_aux1.w * pc2)
+                                            let d_deltas = S3dDerivDeltas.none()
+                                            if need_deriv {
+                                                let dpc0_x = (a.inv_w * db0_dx - pc0 * d_den_dx) * inv_d
+                                                let dpc1_x = (b.inv_w * db1_dx - pc1 * d_den_dx) * inv_d
+                                                let dpc2_x = (c.inv_w * db2_dx - pc2 * d_den_dx) * inv_d
+                                                let dpc0_y = (a.inv_w * db0_dy - pc0 * d_den_dy) * inv_d
+                                                let dpc1_y = (b.inv_w * db1_dy - pc1 * d_den_dy) * inv_d
+                                                let dpc2_y = (c.inv_w * db2_dy - pc2 * d_den_dy) * inv_d
+                                                let dn_x = math.Vec3.new(a.wnrm.x * dpc0_x + b.wnrm.x * dpc1_x + c.wnrm.x * dpc2_x, a.wnrm.y * dpc0_x + b.wnrm.y * dpc1_x + c.wnrm.y * dpc2_x, a.wnrm.z * dpc0_x + b.wnrm.z * dpc1_x + c.wnrm.z * dpc2_x)
+                                                let dn_y = math.Vec3.new(a.wnrm.x * dpc0_y + b.wnrm.x * dpc1_y + c.wnrm.x * dpc2_y, a.wnrm.y * dpc0_y + b.wnrm.y * dpc1_y + c.wnrm.y * dpc2_y, a.wnrm.z * dpc0_y + b.wnrm.z * dpc1_y + c.wnrm.z * dpc2_y)
+                                                d_deltas = S3dDerivDeltas {
+                                                    active: true,
+                                                    dx_wpos: math.Vec3.new(a.wpos.x * dpc0_x + b.wpos.x * dpc1_x + c.wpos.x * dpc2_x, a.wpos.y * dpc0_x + b.wpos.y * dpc1_x + c.wpos.y * dpc2_x, a.wpos.z * dpc0_x + b.wpos.z * dpc1_x + c.wpos.z * dpc2_x),
+                                                    dy_wpos: math.Vec3.new(a.wpos.x * dpc0_y + b.wpos.x * dpc1_y + c.wpos.x * dpc2_y, a.wpos.y * dpc0_y + b.wpos.y * dpc1_y + c.wpos.y * dpc2_y, a.wpos.z * dpc0_y + b.wpos.z * dpc1_y + c.wpos.z * dpc2_y),
+                                                    dx_wnrm: n_raw.add(dn_x).normalize_or_zero().sub(wn),
+                                                    dy_wnrm: n_raw.add(dn_y).normalize_or_zero().sub(wn),
+                                                    dx_uv: math.Vec2.new(a.uv.x * dpc0_x + b.uv.x * dpc1_x + c.uv.x * dpc2_x, a.uv.y * dpc0_x + b.uv.y * dpc1_x + c.uv.y * dpc2_x),
+                                                    dy_uv: math.Vec2.new(a.uv.x * dpc0_y + b.uv.x * dpc1_y + c.uv.x * dpc2_y, a.uv.y * dpc0_y + b.uv.y * dpc1_y + c.uv.y * dpc2_y),
+                                                    dx_col: math.Vec4.new(a.other.x * dpc0_x + b.other.x * dpc1_x + c.other.x * dpc2_x, a.other.y * dpc0_x + b.other.y * dpc1_x + c.other.y * dpc2_x, a.other.z * dpc0_x + b.other.z * dpc1_x + c.other.z * dpc2_x, a.a * dpc0_x + b.a * dpc1_x + c.a * dpc2_x),
+                                                    dy_col: math.Vec4.new(a.other.x * dpc0_y + b.other.x * dpc1_y + c.other.x * dpc2_y, a.other.y * dpc0_y + b.other.y * dpc1_y + c.other.y * dpc2_y, a.other.z * dpc0_y + b.other.z * dpc1_y + c.other.z * dpc2_y, a.a * dpc0_y + b.a * dpc1_y + c.a * dpc2_y),
+                                                    dx_v0: math.Vec4.new(a.v_aux0.x * dpc0_x + b.v_aux0.x * dpc1_x + c.v_aux0.x * dpc2_x, a.v_aux0.y * dpc0_x + b.v_aux0.y * dpc1_x + c.v_aux0.y * dpc2_x, a.v_aux0.z * dpc0_x + b.v_aux0.z * dpc1_x + c.v_aux0.z * dpc2_x, a.v_aux0.w * dpc0_x + b.v_aux0.w * dpc1_x + c.v_aux0.w * dpc2_x),
+                                                    dy_v0: math.Vec4.new(a.v_aux0.x * dpc0_y + b.v_aux0.x * dpc1_y + c.v_aux0.x * dpc2_y, a.v_aux0.y * dpc0_y + b.v_aux0.y * dpc1_y + c.v_aux0.y * dpc2_y, a.v_aux0.z * dpc0_y + b.v_aux0.z * dpc1_y + c.v_aux0.z * dpc2_y, a.v_aux0.w * dpc0_y + b.v_aux0.w * dpc1_y + c.v_aux0.w * dpc2_y),
+                                                    dx_v1: math.Vec4.new(a.v_aux1.x * dpc0_x + b.v_aux1.x * dpc1_x + c.v_aux1.x * dpc2_x, a.v_aux1.y * dpc0_x + b.v_aux1.y * dpc1_x + c.v_aux1.y * dpc2_x, a.v_aux1.z * dpc0_x + b.v_aux1.z * dpc1_x + c.v_aux1.z * dpc2_x, a.v_aux1.w * dpc0_x + b.v_aux1.w * dpc1_x + c.v_aux1.w * dpc2_x),
+                                                    dy_v1: math.Vec4.new(a.v_aux1.x * dpc0_y + b.v_aux1.x * dpc1_y + c.v_aux1.x * dpc2_y, a.v_aux1.y * dpc0_y + b.v_aux1.y * dpc1_y + c.v_aux1.y * dpc2_y, a.v_aux1.z * dpc0_y + b.v_aux1.z * dpc1_y + c.v_aux1.z * dpc2_y, a.v_aux1.w * dpc0_y + b.v_aux1.w * dpc1_y + c.v_aux1.w * dpc2_y),
+                                                }
+                                            }
+                                            let sh = sample_shadow_csm_pcss(shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, wpos, cam_pos)
+                                            let suv = math.Vec2.new(px / fw, py / fh)
+                                            let rgba = shaders_3d.eval_fragment_ex_full(shader_id, wpos, wn, uv, vc_col, scene, texture, textures, sh, suv, sky, has_ibl, fog, mat_ext, extra_lights, v0i, v1i, d_deltas)
+                                            if rgba.3 > 0.0f32 {
+                                                if rs.depth_write { fb.depth[d_idx] = z }
+                                                if fb.hdr {
+                                                    fb.set_pixel_hdr(x, y, rgba.0, rgba.1, rgba.2, rgba.3)
+                                                } else {
+                                                    fb.set_pixel(x, y, Rgba { r: unit_to_u8(rgba.0), g: unit_to_u8(rgba.1), b: unit_to_u8(rgba.2), a: unit_to_u8(rgba.3) })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                x += 1
+                            }
+                            y += 1
+                        }
+                    }
+                }
+            }
+        }
+        idx += 3u64
+    }
+}
+
+/// Depth-buffered custom 3D WGSL shader rasterization on local mesh geometry with per-draw `model` and `instance_id`.
+pub fn Framebuffer.rasterize_mesh_3d_custom(
+    mut fb: Framebuffer,
+    cam: Camera3D,
+    verts: [Vertex3D],
+    indices: [u32],
+    model: math.Mat4,
+    instance_id: u32,
+    texture: TextureId,
+    tint: Rgba,
+    light_rig: view LightRig,
+    fog: Fog3D,
+    mat_ext: Material3DExt,
+    extra_lights: view ExtraLights3D,
+    shaders_3d: view Shader3DSlotMap,
+    shader_id: Shader3DId,
+    time_sec: f32,
+    textures: TextureSlotMap,
+    shadow_map: [f32],
+    atlas_w: u32,
+    atlas_h: u32,
+    shadow_cfg: view ShadowConfig,
+    csm_cfg: view CsmShadowConfig,
+    sky: Skybox3D,
+    has_ibl: bool,
+) {
+    if fb.width == 0u32 || fb.height == 0u32 || !shaders_3d.is_valid(shader_id) { return }
+    let vp = cam.view_projection(fb.width.to_f32() / fb.height.to_f32())
+    let scene = Shader3DSceneUniforms.pack(vp, model, cam.position, time_sec, light_rig, shadow_cfg, fog, fb.hdr)
+    fb.rasterize_tris_3d_custom(
+        cam.position, vp, scene, verts, indices, 0u64, indices.len(), model, instance_id,
+        texture, tint, fog, mat_ext, extra_lights, shaders_3d, shader_id, textures,
+        shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, sky, has_ibl,
+    )
+}
+
+/// Depth-buffered custom 3D WGSL shader rasterization executing `displace`, `displace_normal`, `displace_world`, and `shade_3d`.
 pub fn Framebuffer.rasterize_batch_3d_custom(
     mut fb: Framebuffer,
     batch: Batcher3D,
@@ -3957,104 +4320,13 @@ pub fn Framebuffer.rasterize_batch_3d_custom(
     if fb.width == 0u32 || fb.height == 0u32 || !shaders_3d.is_valid(shader_id) { return }
     let vp = cam.view_projection(fb.width.to_f32() / fb.height.to_f32())
     let scene = Shader3DSceneUniforms.pack(vp, math.Mat4.IDENTITY, cam.position, time_sec, batch.light_rig, shadow_cfg, batch.fog, fb.hdr)
-    let fw = fb.width.to_f32()
-    let fh = fb.height.to_f32()
-    let w_u64 = fb.width.to_u64()
-    let v_len = batch.vertices.len()
-    let i_len = batch.indices.len()
     for ci in 0..batch.commands.len() {
         let cmd = batch.commands[ci]
-        let idx = cmd.first_index.to_u64()
-        let end = idx + cmd.index_count.to_u64()
-        while idx + 2u64 < end && idx + 2u64 < i_len {
-            let i0 = batch.indices[idx].to_u64()
-            let i1 = batch.indices[idx + 1u64].to_u64()
-            let i2 = batch.indices[idx + 2u64].to_u64()
-            if i0 < v_len && i1 < v_len && i2 < v_len {
-                let va = batch.vertices[i0]
-                let vb = batch.vertices[i1]
-                let vc = batch.vertices[i2]
-                let (pa, na) = shaders_3d.eval_vertex(shader_id, va.pos, va.normal, va.uv, va.color, scene, textures)
-                let (pb, nb) = shaders_3d.eval_vertex(shader_id, vb.pos, vb.normal, vb.uv, vb.color, scene, textures)
-                let (pc, nc) = shaders_3d.eval_vertex(shader_id, vc.pos, vc.normal, vc.uv, vc.color, scene, textures)
-                let poly: [EnvClipVert; 6] = [
-                    EnvClipVert { clip: vp.mul_vec4(pa.extend(1.0f32)), wpos: pa, wnrm: na, uv: va.uv, other: math.Vec3.new(va.color.r.to_f32() / 255.0f32, va.color.g.to_f32() / 255.0f32, va.color.b.to_f32() / 255.0f32), dir0: math.Vec3.ZERO, base_rgb: math.Vec3.ZERO, a: va.color.a.to_f32() / 255.0f32 },
-                    EnvClipVert { clip: vp.mul_vec4(pb.extend(1.0f32)), wpos: pb, wnrm: nb, uv: vb.uv, other: math.Vec3.new(vb.color.r.to_f32() / 255.0f32, vb.color.g.to_f32() / 255.0f32, vb.color.b.to_f32() / 255.0f32), dir0: math.Vec3.ZERO, base_rgb: math.Vec3.ZERO, a: vb.color.a.to_f32() / 255.0f32 },
-                    EnvClipVert { clip: vp.mul_vec4(pc.extend(1.0f32)), wpos: pc, wnrm: nc, uv: vc.uv, other: math.Vec3.new(vc.color.r.to_f32() / 255.0f32, vc.color.g.to_f32() / 255.0f32, vc.color.b.to_f32() / 255.0f32), dir0: math.Vec3.ZERO, base_rgb: math.Vec3.ZERO, a: vc.color.a.to_f32() / 255.0f32 },
-                    zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(),
-                ]
-                let buf1: [EnvClipVert; 6] = [zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert()]
-                let c1_n = clip_env_poly_plane(poly, 3u64, false, mut buf1)
-                if c1_n >= 3u64 {
-                    let buf2: [EnvClipVert; 6] = [zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert(), zero_env_clip_vert()]
-                    let c2_n = clip_env_poly_plane(buf1, c1_n, true, mut buf2)
-                    if c2_n >= 3u64 {
-                        let p0 = project_env_vert(buf2[0u64], fw, fh)
-                        for k in 1u64..(c2_n - 1u64) {
-                            let a = p0
-                            let b = project_env_vert(buf2[k], fw, fh)
-                            let c = project_env_vert(buf2[k + 1u64], fw, fh)
-                            let area = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
-                            if !std.f32.is_finite(area) || std.f32.abs(area) < 0.000001f32 { continue }
-                            let rs = fb.render_state_3d
-                            if should_cull_area(rs.cull_mode, area) { continue }
-                            if area < 0.0f32 { let tmp = b; b = c; c = tmp; area = -area }
-                            let x0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx))), 0.0f32, fw).to_i32()
-                            let x1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx))), 0.0f32, fw).to_i32()
-                            let y0 = std.f32.clamp(std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy))), 0.0f32, fh).to_i32()
-                            let y1 = std.f32.clamp(std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy))), 0.0f32, fh).to_i32()
-                            if x0 >= x1 || y0 >= y1 { continue }
-                            let inv_area = 1.0f32 / area
-                            let tl0 = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
-                            let tl1 = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
-                            let tl2 = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
-                            let y = y0
-                            while y < y1 {
-                                let py = y.to_f32() + 0.5f32
-                                let row_base = y.to_u64() * w_u64
-                                let x = x0
-                                while x < x1 {
-                                    let px = x.to_f32() + 0.5f32
-                                    let w0 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
-                                    let w1 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
-                                    let w2 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
-                                    if (w0 > 0.0f32 || (w0 == 0.0f32 && tl0)) && (w1 > 0.0f32 || (w1 == 0.0f32 && tl1)) && (w2 > 0.0f32 || (w2 == 0.0f32 && tl2)) {
-                                        let b0 = w0 * inv_area; let b1 = w1 * inv_area; let b2 = w2 * inv_area
-                                        let z = a.sz * b0 + b.sz * b1 + c.sz * b2
-                                        let d_idx = row_base + x.to_u64()
-                                        if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && depth_test_passes(rs.depth_test, z, fb.depth[d_idx]) {
-                                            let denom = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
-                                            if denom > 0.000000001f32 {
-                                                let inv_d = 1.0f32 / denom
-                                                let pc0 = a.inv_w * b0 * inv_d; let pc1 = b.inv_w * b1 * inv_d; let pc2 = c.inv_w * b2 * inv_d
-                                                let wpos = math.Vec3.new(a.wpos.x * pc0 + b.wpos.x * pc1 + c.wpos.x * pc2, a.wpos.y * pc0 + b.wpos.y * pc1 + c.wpos.y * pc2, a.wpos.z * pc0 + b.wpos.z * pc1 + c.wpos.z * pc2)
-                                                let wn = math.Vec3.new(a.wnrm.x * pc0 + b.wnrm.x * pc1 + c.wnrm.x * pc2, a.wnrm.y * pc0 + b.wnrm.y * pc1 + c.wnrm.y * pc2, a.wnrm.z * pc0 + b.wnrm.z * pc1 + c.wnrm.z * pc2).normalize_or_zero()
-                                                let uv = math.Vec2.new(a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2, a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2)
-                                                let vc_col = (a.other.x * pc0 + b.other.x * pc1 + c.other.x * pc2, a.other.y * pc0 + b.other.y * pc1 + c.other.y * pc2, a.other.z * pc0 + b.other.z * pc1 + c.other.z * pc2, a.a * pc0 + b.a * pc1 + c.a * pc2)
-                                                let sh = sample_shadow_csm_pcss(shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, wpos, cam.position)
-                                                let suv = math.Vec2.new(px / fw, py / fh)
-                                                let rgba = shaders_3d.eval_fragment_ex(shader_id, wpos, wn, uv, vc_col, scene, cmd.texture, textures, sh, suv, sky, has_ibl, batch.extra_lights)
-                                                if rgba.3 > 0.0f32 {
-                                                    if rs.depth_write { fb.depth[d_idx] = z }
-                                                    if fb.hdr {
-                                                        fb.set_pixel_hdr(x, y, rgba.0, rgba.1, rgba.2, rgba.3)
-                                                    } else {
-                                                        fb.set_pixel(x, y, Rgba { r: unit_to_u8(rgba.0), g: unit_to_u8(rgba.1), b: unit_to_u8(rgba.2), a: unit_to_u8(rgba.3) })
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    x += 1
-                                }
-                                y += 1
-                            }
-                        }
-                    }
-                }
-            }
-            idx += 3u64
-        }
+        fb.rasterize_tris_3d_custom(
+            cam.position, vp, scene, batch.vertices, batch.indices, cmd.first_index.to_u64(), cmd.index_count.to_u64(),
+            math.Mat4.IDENTITY, 0u32, cmd.texture, WHITE, batch.fog, batch.material_ext, batch.extra_lights,
+            shaders_3d, shader_id, textures, shadow_map, atlas_w, atlas_h, shadow_cfg, csm_cfg, sky, has_ibl,
+        )
     }
 }
 

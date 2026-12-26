@@ -116,7 +116,7 @@ pub struct IosExt3DUniforms {
     pub extra_lights: [[f32; 4]; 48]
 }
 
-/// 288-byte custom 3D shader scene uniform block matching `FletchShader3DScene`.
+/// 480-byte custom 3D shader scene uniform block matching `FletchShader3DScene`.
 @repr(C)
 @derive(abi.C, abi.Metal)
 pub struct IosShader3DScene {
@@ -138,6 +138,7 @@ pub struct IosShader3DScene {
     pub fog_color: [f32; 4]
     pub fog_params: [f32; 4]
     pub env_params: [f32; 4]
+    pub rig_lights: [[f32; 4]; 12]
 }
 
 /// 80-byte skybox unprojection uniforms matching `FletchSkyboxUniforms`.
